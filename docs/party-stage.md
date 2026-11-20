@@ -653,6 +653,27 @@ open until Spotify confirms or refuses. The
 confetti cannons fire 120 pieces from both bottom corners with drag, gravity
 and flipping, as one scene item in front of the stage.
 
+### The popup
+
+Command completions and song results are rows of one list, drawn by one
+delegate from one palette, `DeskPalette`. The panel above the composer hugs its
+rows, unfolds when it appears, and eases its height, its highlight and its
+scrolling. A command row shows its group's line icon, the name with the typed
+letters in the warm colour, its arguments and its help. On the right it says
+what the command would do from the current state, read as a discrete-event
+transition. A setting shows its current value, such as `/govor` šuti, `/ples`
+kolo, or samo kolo while an act is held. A command that changes state shows the
+transition it causes: `/pauza` svira → stoji, `/stihovi` zatvoreni → otvoreni,
+`/dalje` → the next title, `/natrag` → početak pjesme or → prethodna. A space
+after a name lists its choices, and the choice that is already the state
+carries a self-loop, sada ↺. A command that cannot take effect in the current
+state is dimmed and names the resource it lacks, ⊗ Spotify or ⊗ pjesma koja
+svira, as the console does. The row that Tab completes, the first one or the one
+the arrows picked, shows the key. A song row says upravo svira for the song
+playing and već u redu for one in the queue, and how a description matched it.
+A command supplies its state through two optional callbacks, `now` and
+`blocked`.
+
 ### Declared commands
 
 Commands can also be declared as data. The launcher passes

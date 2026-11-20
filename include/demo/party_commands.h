@@ -70,6 +70,10 @@ struct Command {
     QString group;         // heading in the command list
     QStringList choices;   // completions for the first argument
     std::function<void(const CommandCall&, CommandReply)> run;
+    // Discrete-event view for the Magic box: what the command would change from
+    // the current state, and why it cannot happen in this state.
+    std::function<QString()> now;       // current value, or the transition it causes ("svira → stoji")
+    std::function<QString()> blocked;   // the missing resource while the command cannot take effect
 };
 
 // Splits "/name arguments" into its word and arguments. Returns false when the
@@ -89,7 +93,7 @@ inline bool parseCommand(const QString& text, CommandCall& call)
 class Commands final : public QObject {
 public:
     // Modules built against a different layout refuse the shared object.
-    static constexpr int abi = 2;
+    static constexpr int abi = 3;
     // A declared command may run commands, which may run commands; a loop ends here.
     static constexpr int maxDepth = 6;
     static Commands* acquire(QObject* host)

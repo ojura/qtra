@@ -326,6 +326,11 @@ private:
                     reply(false, QStringLiteral("Odaberi ples: disko, trake, konga, stadion, kolo, tramvaj, auto ili zadrži.")); return;
                 }
                 cube_->window()->setProperty("partyDanceAct", act_); saveFormCycle(); invalidateScene();
+            }, [this] {
+                // The act on stage, or "samo kolo" while one is held.
+                QString shown = currentAct();
+                for (const auto& [croatian, act] : names) if (act == shown) shown = croatian;
+                return act_ == QStringLiteral("auto") ? shown : QStringLiteral("samo ") + shown;
             }});
         commands_->add(this, {QStringLiteral("konfeti"), {QStringLiteral("confetti"), QStringLiteral("bum")}, QString(),
             QStringLiteral("Topovi konfeta iz oba donja kuta"), QStringLiteral("Ples"), {},

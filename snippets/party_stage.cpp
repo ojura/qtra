@@ -23,6 +23,7 @@
 #include <QFileInfo>
 #include <QFileSystemWatcher>
 #include <QFontMetricsF>
+#include <QGraphicsOpacityEffect>
 #include <QHash>
 #include <QHelpEvent>
 #include <QHBoxLayout>
@@ -61,6 +62,7 @@
 #include <QShowEvent>
 #include <QSignalBlocker>
 #include <QStackedWidget>
+#include <QStyledItemDelegate>
 #include <QStatusBar>
 #include <QTextBrowser>
 #include <QTextCursor>
@@ -71,6 +73,7 @@
 #include <QUrl>
 #include <QUrlQuery>
 #include <QUuid>
+#include <QVariantAnimation>
 #include <QVBoxLayout>
 #include <QWindow>
 
@@ -603,17 +606,390 @@ struct Cue {
     qint64 createdAt = 0;
 };
 
-// Colours of the desk console's rows. The console is HTML in the chat
-// transcript; these are its only colours.
+// The Magic box popup. Command completions and song results are rows of one
+// list, drawn by one delegate from one palette. The panel around them hugs its
+// rows; its height, the highlight and its appearance move with easing.
+struct DeskPalette {
+    QColor surface{19, 30, 50}, surfaceLow{12, 19, 33}, edge{125, 228, 237, 60};
+    QColor text{240, 242, 247}, muted{133, 147, 166}, faint{96, 110, 132};
+    QColor accent{125, 228, 237}, warm{255, 188, 117};
+    // The console's transcript text and its outcome colours.
+    QColor consoleText{216, 227, 242}, ok{142, 216, 189}, error{255, 154, 138}, warning{242, 196, 118};
+};
+const DeskPalette& deskPalette() { static const DeskPalette palette; return palette; }
+
+enum MagicRole {
+    MagicKindRole = Qt::UserRole + 20,  // MagicKind
+    MagicNameRole,                       // command, choice or song title
+    MagicUsageRole,                      // command arguments, a choice's command, or the artist
+    MagicDetailRole,                     // command help, or how a song matched
+    MagicGroupRole,                      // command group, which picks the row's icon
+    MagicMatchRole,                      // characters of the name that the typed text matched
+    MagicTimeRole,                       // song duration
+    MagicNowRole,                        // a setting's current value, or "sada" on the active choice
+    MagicTagRole,                        // "upravo svira" or "već u redu" on a song
+    MagicLiveRole,                       // the tag belongs to the song playing now
+    MagicBlockedRole                     // why the command cannot take effect in this state
+};
+enum MagicKind { MagicSong = 1, MagicCommand, MagicChoice };
+
+// Line icons for the command groups, in the stage's rounded line-art style.
+void paintGroupIcon(QPainter& p, const QString& group, const QPointF& centre, double size, const QColor& ink)
+{
+    p.save(); p.translate(centre); p.scale(size / 24, size / 24);
+    p.setPen(QPen(ink, 1.9, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin)); p.setBrush(Qt::NoBrush);
+    const auto dot = [&](QPointF at, double radius) { p.save(); p.setPen(Qt::NoPen); p.setBrush(ink); p.drawEllipse(at, radius, radius); p.restore(); };
+    if (group == QStringLiteral("Govor")) {
+        QPainterPath bubble; bubble.addRoundedRect(QRectF(-10, -8, 14, 11), 4, 4);
+        bubble.moveTo(-6, 3); bubble.lineTo(-8, 8); bubble.lineTo(-2, 3);
+        p.drawPath(bubble);
+        p.drawArc(QRectF(2, -6, 6, 7), -60 * 16, 120 * 16); p.drawArc(QRectF(3, -9, 9, 13), -55 * 16, 110 * 16);
+    } else if (group == QStringLiteral("Izgled")) {
+        QPainterPath palette; palette.moveTo(0, -9);
+        palette.cubicTo(7, -9, 10, -4, 10, 0); palette.cubicTo(10, 4, 6, 4, 4.5, 4);
+        palette.cubicTo(2.5, 4, 2, 6, 3, 7.5); palette.cubicTo(4, 9.5, 2, 10, 0, 10);
+        palette.cubicTo(-6, 10, -10, 5, -10, 0); palette.cubicTo(-10, -5, -6, -9, 0, -9);
+        p.drawPath(palette);
+        dot({-5, -1}, 1.6); dot({-2, -5}, 1.6); dot({3, -5}, 1.6);
+    } else if (group == QStringLiteral("Ples")) {
+        p.drawLine(QPointF(-4, 6), QPointF(-4, -8)); p.drawLine(QPointF(7, 3), QPointF(7, -10));
+        p.drawLine(QPointF(-4, -8), QPointF(7, -10));
+        p.save(); p.setPen(Qt::NoPen); p.setBrush(ink);
+        p.translate(-7, 6); p.rotate(-20); p.drawEllipse(QPointF(), 3.4, 2.5); p.restore();
+        p.save(); p.setPen(Qt::NoPen); p.setBrush(ink);
+        p.translate(4, 3); p.rotate(-20); p.drawEllipse(QPointF(), 3.4, 2.5); p.restore();
+    } else if (group == QStringLiteral("Prizor")) {
+        QPainterPath star; star.moveTo(-1, -10);
+        star.quadTo(0.5, -2.5, 8, -1); star.quadTo(0.5, 0.5, -1, 8); star.quadTo(-2.5, 0.5, -10, -1); star.quadTo(-2.5, -2.5, -1, -10);
+        p.drawPath(star);
+        p.drawLine(QPointF(7.5, -9), QPointF(7.5, -5)); p.drawLine(QPointF(5.5, -7), QPointF(9.5, -7));
+    } else if (group == QStringLiteral("Razgovor")) {
+        QPainterPath bubble; bubble.addRoundedRect(QRectF(-10, -8, 20, 13), 5, 5);
+        bubble.moveTo(-4, 5); bubble.lineTo(-6, 9); bubble.lineTo(1, 5);
+        p.drawPath(bubble);
+        dot({-4.5, -1.5}, 1.3); dot({0, -1.5}, 1.3); dot({4.5, -1.5}, 1.3);
+    } else if (group == QStringLiteral("Reprodukcija")) {
+        QPainterPath play; play.moveTo(-6, -8); play.lineTo(7, 0); play.lineTo(-6, 8); play.closeSubpath();
+        p.drawPath(play);
+    } else if (group == QStringLiteral("Show")) {
+        p.drawLine(QPointF(-9, 7), QPointF(-3, 1)); p.drawLine(QPointF(-3, 1), QPointF(0, 4));
+        p.drawLine(QPointF(1, -9), QPointF(1, -5)); p.drawLine(QPointF(-1, -7), QPointF(3, -7));
+        p.drawLine(QPointF(5, -2), QPointF(9, -4)); dot({8, 5}, 1.5); dot({-6, -5}, 1.3);
+    } else {
+        p.drawEllipse(QPointF(), 4, 4);
+    }
+    p.restore();
+}
+
+// The popup's list: a highlight that springs between rows behind them, and
+// scrolling that eases to the highlighted row. While completing a command the
+// first row is the default target even before an arrow key picks one.
+class MagicList final : public QListWidget {
+public:
+    explicit MagicList(QWidget* parent) : QListWidget(parent)
+    {
+        QEasingCurve spring(QEasingCurve::OutBack); spring.setOvershoot(1.05);
+        slide_.setDuration(260); slide_.setEasingCurve(spring);
+        connect(&slide_, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) {
+            highlight_ = value.toRectF(); viewport()->update();
+        });
+        pop_.setDuration(420); pop_.setStartValue(0.0); pop_.setEndValue(1.0);
+        connect(&pop_, &QVariantAnimation::valueChanged, this, [this] { viewport()->update(); });
+        scroll_ = new QPropertyAnimation(verticalScrollBar(), QByteArrayLiteral("value"), this);
+        scroll_->setDuration(200); scroll_->setEasingCurve(QEasingCurve::OutCubic);
+        const auto later = [this] { QTimer::singleShot(0, this, [this] { retarget(false); }); };
+        connect(model(), &QAbstractItemModel::rowsInserted, this, later);
+        connect(model(), &QAbstractItemModel::rowsRemoved, this, later);
+        connect(model(), &QAbstractItemModel::modelReset, this, later);
+        connect(verticalScrollBar(), &QScrollBar::valueChanged, viewport(), qOverload<>(&QWidget::update));
+    }
+    void setCompletion(bool completion) { completion_ = completion; retarget(false); }
+    int targetRow() const { return currentRow() >= 0 ? currentRow() : completion_ && count() > 0 ? 0 : -1; }
+    // Between 0 and 1 while the highlight arrives at its row; 1 otherwise.
+    double arrival(int row) const { return row == targetRow() && pop_.state() == QAbstractAnimation::Running ? pop_.currentValue().toDouble() : 1; }
+protected:
+    void currentChanged(const QModelIndex& current, const QModelIndex& previous) override
+    {
+        QListWidget::currentChanged(current, previous); retarget(true);
+    }
+    void scrollTo(const QModelIndex& index, ScrollHint hint = EnsureVisible) override
+    {
+        if (!index.isValid()) return;
+        if (hint != EnsureVisible) { QListWidget::scrollTo(index, hint); return; }
+        // Where the row will be once a running scroll reaches its end.
+        const QRect rect = visualRect(index);
+        auto* bar = verticalScrollBar(); int target = scroll_->state() == QAbstractAnimation::Running ? scroll_->endValue().toInt() : bar->value();
+        const int top = rect.top() + bar->value() - target, bottom = rect.bottom() + bar->value() - target;
+        if (top < 0) target += top - 6; else if (bottom > viewport()->height()) target += bottom - viewport()->height() + 6;
+        target = std::clamp(target, bar->minimum(), bar->maximum());
+        if (target == bar->value()) return;
+        scroll_->stop(); scroll_->setStartValue(bar->value()); scroll_->setEndValue(target); scroll_->start();
+    }
+    void resizeEvent(QResizeEvent* event) override { QListWidget::resizeEvent(event); retarget(false); }
+    void paintEvent(QPaintEvent* event) override
+    {
+        if (shown_ && !highlight_.isEmpty()) {
+            // Warm on the left, cool on the right; quieter for the default target.
+            const auto& palette = deskPalette();
+            QPainter p(viewport()); p.setRenderHint(QPainter::Antialiasing);
+            const QRectF band = highlight_.translated(0, -verticalOffset());
+            const double strength = currentRow() >= 0 ? 1 : .55;
+            QLinearGradient fill(band.topLeft(), band.topRight());
+            QColor warm = palette.warm, cool = palette.accent;
+            warm.setAlphaF(.20 * strength); cool.setAlphaF(.07 * strength);
+            fill.setColorAt(0, warm); fill.setColorAt(1, cool);
+            QColor edge = palette.warm; edge.setAlphaF(.34 * strength);
+            p.setPen(QPen(edge, 1)); p.setBrush(fill); p.drawRoundedRect(band.adjusted(.5, .5, -.5, -.5), 12, 12);
+        }
+        QListWidget::paintEvent(event);
+    }
+private:
+    void retarget(bool animate)
+    {
+        executeDelayedItemsLayout();
+        const int row = targetRow();
+        if (row < 0 || !item(row)) { shown_ = false; target_ = -1; slide_.stop(); viewport()->update(); return; }
+        QRectF to = visualItemRect(item(row)); to.translate(0, verticalOffset()); to.adjust(4, 2, -4, -2);
+        if (!shown_ || !animate || !isVisible()) { slide_.stop(); highlight_ = to; shown_ = true; }
+        else if (slide_.state() != QAbstractAnimation::Running || slide_.endValue().toRectF() != to) {
+            slide_.stop(); slide_.setStartValue(highlight_); slide_.setEndValue(to); slide_.start();
+        }
+        if (row != target_ && isVisible()) { pop_.stop(); pop_.start(); }
+        target_ = row; viewport()->update();
+    }
+    QVariantAnimation slide_, pop_;
+    QPropertyAnimation* scroll_ = nullptr;
+    QRectF highlight_;
+    bool shown_ = false, completion_ = false;
+    int target_ = -1;
+};
+
+// One painter for every row of the Magic box popup.
+class MagicDelegate final : public QStyledItemDelegate {
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+    QSize sizeHint(const QStyleOptionViewItem&, const QModelIndex& index) const override
+    {
+        switch (index.data(MagicKindRole).toInt()) {
+        case MagicSong: return {0, 88};
+        case MagicChoice: return {0, 58};
+        default: return {0, 76};
+        }
+    }
+    void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override
+    {
+        const auto& palette = deskPalette();
+        auto& p = *painter; p.save(); p.setRenderHint(QPainter::Antialiasing); p.setRenderHint(QPainter::SmoothPixmapTransform);
+        const auto* list = dynamic_cast<const MagicList*>(option.widget);
+        const bool target = list && list->targetRow() == index.row();
+        const double arrival = list ? list->arrival(index.row()) : 1;
+        // Stale rows wait for their replacement; blocked commands are outside
+        // what the current state allows.
+        const QString blocked = index.data(MagicBlockedRole).toString();
+        if (!(option.state & QStyle::State_Enabled) || !blocked.isEmpty()) p.setOpacity(.45);
+        const QRectF row = QRectF(option.rect).adjusted(4, 2, -4, -2);
+        if ((option.state & QStyle::State_MouseOver) && !target) {
+            p.setPen(Qt::NoPen); p.setBrush(QColor(255, 255, 255, 12)); p.drawRoundedRect(row, 12, 12);
+        }
+        const int kind = index.data(MagicKindRole).toInt();
+        const QString name = index.data(MagicNameRole).toString(), usage = index.data(MagicUsageRole).toString();
+        const QString detail = index.data(MagicDetailRole).toString();
+        const auto font = [](int pixels, bool bold = false, bool italic = false) {
+            QFont result = stageFont(pixels, bold); result.setItalic(italic); return result;
+        };
+        // The leading mark (icon or cover) and where the text starts.
+        double left = row.left() + 14;
+        if (kind == MagicSong) {
+            const QRectF cover(left - 4, row.center().y() - 31, 62, 62);
+            QPainterPath round; round.addRoundedRect(cover, 11, 11);
+            const QIcon icon = qvariant_cast<QIcon>(index.data(Qt::DecorationRole));
+            p.save(); p.setClipPath(round);
+            if (!icon.isNull()) p.drawPixmap(cover.toRect(), icon.pixmap(QSize(124, 124)));
+            else p.fillRect(cover, QColor(43, 86, 109));
+            p.restore();
+            p.setPen(QPen(QColor(255, 255, 255, 28), 1)); p.setBrush(Qt::NoBrush); p.drawPath(round);
+            left = cover.right() + 16;
+        } else {
+            // The highlighted row's icon turns warm and gives one small hop.
+            const double hop = std::sin(std::clamp(arrival, 0.0, 1.0) * 3.14159265) * (1 - arrival) * 1.4;
+            paintGroupIcon(p, index.data(MagicGroupRole).toString(), QPointF(left + 15, row.center().y() - hop * 6),
+                           kind == MagicChoice ? 24 : 28, target ? palette.warm : palette.muted);
+            left += 46;
+        }
+        const auto elided = [](const QString& text, const QFont& f, double width) { return QFontMetricsF(f).elidedText(text, Qt::ElideRight, std::max(0.0, width)); };
+        const double right = row.right() - 14;
+        if (kind == MagicSong) {
+            const QFont titleFont = font(25, true), artistFont = font(22), timeFont = font(20);
+            // A song that plays now or already waits in the queue says so where
+            // its length would be; the length matters less once it is chosen.
+            const QString tag = index.data(MagicTagRole).toString();
+            const QString time = tag.isEmpty() ? index.data(MagicTimeRole).toString() : tag;
+            double titleRight = right;
+            if (!time.isEmpty()) {
+                p.setFont(tag.isEmpty() ? timeFont : font(20, true));
+                p.setPen(tag.isEmpty() ? palette.faint : index.data(MagicLiveRole).toBool() ? palette.warm : palette.accent);
+                const double width = QFontMetricsF(p.font()).horizontalAdvance(time);
+                p.drawText(QRectF(right - width, row.top() + 12, width, 30), Qt::AlignRight | Qt::AlignVCenter, time);
+                titleRight -= width + 14;
+            }
+            p.setFont(titleFont); p.setPen(palette.text);
+            p.drawText(QRectF(left, row.top() + 10, titleRight - left, 34), Qt::AlignLeft | Qt::AlignVCenter, elided(name, titleFont, titleRight - left));
+            // The artist, then how a description matched, set apart by a gap and
+            // the accent colour.
+            const double room = right - left;
+            const double howWidth = detail.isEmpty() ? 0 : std::min(room * .55, QFontMetricsF(artistFont).horizontalAdvance(detail));
+            p.setFont(artistFont); p.setPen(palette.muted);
+            const QString artist = elided(usage, artistFont, room - howWidth - (detail.isEmpty() ? 0 : 14));
+            const double artistWidth = QFontMetricsF(artistFont).horizontalAdvance(artist);
+            p.drawText(QRectF(left, row.top() + 44, artistWidth + 2, 30), Qt::AlignLeft | Qt::AlignVCenter, artist);
+            if (!detail.isEmpty()) {
+                p.setPen(palette.accent);
+                p.drawText(QRectF(left + artistWidth + 14, row.top() + 44, howWidth + 2, 30), Qt::AlignLeft | Qt::AlignVCenter,
+                           elided(detail, artistFont, howWidth));
+            }
+            p.restore();
+            return;
+        }
+        // Commands and choices. The right side says what the row is now and what
+        // Tab will do. ⊗ names the resource a blocked command lacks, as the
+        // console does after LARICS's matrix-based discrete-event notation.
+        const QString now = blocked.isEmpty() ? index.data(MagicNowRole).toString() : QStringLiteral("⊗ ") + blocked;
+        const QString key = target ? QStringLiteral("Tab ⇥") : QString();
+        const QFont nameFont = font(kind == MagicChoice ? 24 : 26, true), nowFont = font(21), keyFont = font(19, true);
+        const QFontMetricsF nameMetrics(nameFont), nowMetrics(nowFont);
+        const double keyWidth = key.isEmpty() ? 0 : QFontMetricsF(keyFont).horizontalAdvance(key);
+        const double lineTop = kind == MagicChoice ? row.top() : row.top() + 8;
+        const double lineHeight = kind == MagicChoice ? row.height() : 34;
+        const auto drawKey = [&](double top, double height) {
+            p.setFont(keyFont); p.setPen(palette.accent);
+            p.drawText(QRectF(right - keyWidth, top, keyWidth, height), Qt::AlignVCenter | Qt::AlignRight, key);
+        };
+        // A choice row is one line: the key, then the self-loop on the current state.
+        double nameRight = right;
+        if (kind == MagicChoice && !key.isEmpty()) { drawKey(row.top(), row.height()); nameRight -= keyWidth + 14; }
+        // The value takes what the name leaves, so a transition such as
+        // "zatvoreni → otvoreni" stays whole beside a short name.
+        const double nameWidth = std::min(nameMetrics.horizontalAdvance(name), (nameRight - left) * .55);
+        const double nowWidth = now.isEmpty() ? 0
+            : std::min(nowMetrics.horizontalAdvance(now), std::max((nameRight - left) * .34, nameRight - left - nameWidth - 24));
+        if (!now.isEmpty()) {
+            p.setFont(nowFont);
+            p.setPen(!blocked.isEmpty() ? palette.muted : kind == MagicChoice ? palette.warm : palette.accent);
+            p.drawText(QRectF(nameRight - nowWidth, lineTop, nowWidth, lineHeight), Qt::AlignVCenter | Qt::AlignRight, elided(now, nowFont, nowWidth));
+            nameRight -= nowWidth + 16;
+        }
+        // Typed letters of the name glow warm; the rest stays white.
+        const int matched = std::clamp(index.data(MagicMatchRole).toInt(), 0, int(name.size()));
+        const QString shownName = elided(name, nameFont, nameRight - left);
+        p.setFont(nameFont);
+        const QString head = shownName.left(matched), tail = shownName.mid(matched);
+        const double headWidth = nameMetrics.horizontalAdvance(head);
+        p.setPen(palette.warm); p.drawText(QRectF(left, lineTop, headWidth + 2, lineHeight), Qt::AlignLeft | Qt::AlignVCenter, head);
+        p.setPen(palette.text); p.drawText(QRectF(left + headWidth, lineTop, nameRight - left - headWidth, lineHeight), Qt::AlignLeft | Qt::AlignVCenter, tail);
+        if (!usage.isEmpty()) {
+            const QFont usageFont = font(kind == MagicChoice ? 21 : 22);
+            p.setFont(usageFont); p.setPen(kind == MagicChoice ? palette.faint : palette.muted);
+            const double from = left + nameMetrics.horizontalAdvance(shownName) + 12;
+            p.drawText(QRectF(from, lineTop, nameRight - from, lineHeight), Qt::AlignLeft | Qt::AlignVCenter, elided(usage, usageFont, nameRight - from));
+        }
+        // A command row's second line: its help, and the key if Tab completes it.
+        if (kind == MagicCommand) {
+            double detailRight = right;
+            if (!key.isEmpty()) { drawKey(row.top() + 42, 28); detailRight -= keyWidth + 14; }
+            if (!detail.isEmpty()) {
+                const QFont detailFont = font(21);
+                p.setFont(detailFont); p.setPen(palette.muted);
+                p.drawText(QRectF(left, row.top() + 42, detailRight - left, 28), Qt::AlignLeft | Qt::AlignVCenter, elided(detail, detailFont, detailRight - left));
+            }
+        }
+        p.restore();
+    }
+};
+
+// The surface behind the popup's content: a soft shadow, a rounded panel that
+// hugs its rows and unfolds upwards from the composer when it appears.
+class MagicPanel final : public QWidget {
+public:
+    static constexpr int side = 10, below = 9, inset = 6;
+    explicit MagicPanel(QWidget* parent) : QWidget(parent)
+    {
+        setAttribute(Qt::WA_NoSystemBackground); setAutoFillBackground(false);
+        grow_.setDuration(220); grow_.setEasingCurve(QEasingCurve::OutCubic);
+        connect(&grow_, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) { apply(value.toDouble()); });
+    }
+    // The content area's natural height; the panel follows it up to the room it has.
+    void setContentHeight(int content)
+    {
+        const double target = std::clamp(double(content + 2 * inset), 56.0, std::max(56.0, double(height() - below - 1)));
+        if (std::abs(target - target_) < .5 && surface_ > 0) return;
+        target_ = target;
+        if (!isVisible()) { grow_.stop(); apply(target); return; }
+        grow_.stop(); grow_.setStartValue(surface_); grow_.setEndValue(target); grow_.start();
+    }
+    // Showing fades the panel in while it unfolds; hiding is immediate.
+    void setShown(bool shown)
+    {
+        if (shown == isVisible()) return;
+        if (!shown) { grow_.stop(); setVisible(false); return; }
+        apply(std::max(56.0, target_ * .6)); setVisible(true);
+        grow_.stop(); grow_.setStartValue(surface_); grow_.setEndValue(target_); grow_.start();
+        auto* fade = new QGraphicsOpacityEffect(this); fade->setOpacity(0); setGraphicsEffect(fade);
+        auto* opacity = new QPropertyAnimation(fade, QByteArrayLiteral("opacity"), fade);
+        opacity->setDuration(170); opacity->setStartValue(0.0); opacity->setEndValue(1.0); opacity->setEasingCurve(QEasingCurve::OutCubic);
+        connect(opacity, &QPropertyAnimation::finished, this, [this, fade] { if (graphicsEffect() == fade) setGraphicsEffect(nullptr); });
+        opacity->start();
+    }
+    QRectF surface() const { return {double(side), height() - below - surface_, double(width() - 2 * side), surface_}; }
+protected:
+    void resizeEvent(QResizeEvent* event) override
+    {
+        QWidget::resizeEvent(event);
+        target_ = std::min(target_, std::max(56.0, double(height() - below - 1)));
+        apply(std::min(surface_ > 0 ? surface_ : target_, target_));
+    }
+    void paintEvent(QPaintEvent*) override
+    {
+        const auto& palette = deskPalette();
+        QPainter p(this); p.setRenderHint(QPainter::Antialiasing);
+        const QRectF panel = surface();
+        if (panel.height() < 2) return;
+        p.setPen(Qt::NoPen);
+        for (int i = 9; i >= 1; --i) {
+            p.setBrush(QColor(0, 0, 0, 9)); p.drawRoundedRect(panel.adjusted(-i, -i + 3, i, i + 3), 16 + i, 16 + i);
+        }
+        QLinearGradient fill(panel.topLeft(), panel.bottomLeft());
+        fill.setColorAt(0, palette.surface); fill.setColorAt(1, palette.surfaceLow);
+        p.setBrush(fill); p.setPen(QPen(palette.edge, 1)); p.drawRoundedRect(panel.adjusted(.5, .5, -.5, -.5), 16, 16);
+        p.setPen(QPen(QColor(255, 255, 255, 16), 1));
+        p.drawLine(QPointF(panel.left() + 16, panel.top() + 1.5), QPointF(panel.right() - 16, panel.top() + 1.5));
+    }
+private:
+    void apply(double value)
+    {
+        surface_ = std::max(0.0, value);
+        // The content follows the surface in the same frame, not one event later.
+        if (auto* box = layout()) {
+            box->setContentsMargins(side + inset, int(std::round(height() - below - surface_)) + inset, side + inset, below + inset);
+            box->activate();
+        }
+        setMask(QRegion(surface().toAlignedRect().adjusted(-side, -side, side, below)));
+        update();
+    }
+    QVariantAnimation grow_;
+    double surface_ = 0, target_ = 120;
+};
+
+// Colours of the desk console's rows, from the desk's one palette. The console
+// is HTML in the chat transcript; these are its only colours.
 struct ConsoleStyle {
-    static inline const QString command = QStringLiteral("#ffbc75");
-    static inline const QString arguments = QStringLiteral("#f0f2f7");
-    static inline const QString muted = QStringLiteral("#8593a6");
-    static inline const QString text = QStringLiteral("#d8e3f2");
-    static inline const QString ok = QStringLiteral("#8ed8bd");
-    static inline const QString error = QStringLiteral("#ff9a8a");
-    static inline const QString progress = QStringLiteral("#7de4ed");
-    static inline const QString warning = QStringLiteral("#f2c476");
+    static inline const QString command = deskPalette().warm.name();
+    static inline const QString arguments = deskPalette().text.name();
+    static inline const QString muted = deskPalette().muted.name();
+    static inline const QString text = deskPalette().consoleText.name();
+    static inline const QString ok = deskPalette().ok.name();
+    static inline const QString error = deskPalette().error.name();
+    static inline const QString progress = deskPalette().accent.name();
+    static inline const QString warning = deskPalette().warning.name();
 };
 
 class RequestDesk final : public QDockWidget {
@@ -630,14 +1006,15 @@ public:
             "QDockWidget { color:#f7f2ea; background:#101727; }"
             "QDockWidget::title { background:#202a3c; padding:15px; }"
             "QWidget#partyDeskBody { background:#101727; }"
-            "QWidget#partySuggestions { background:#183e56; border:2px solid #85e8f2; border-radius:10px; }"
             "QLabel { color:#c1cce0; }"
             "QLineEdit,QPlainTextEdit,QListWidget,QTextBrowser,QLabel#partySuggestionHint,QWidget#partySelectedSong { background:#080f1d; color:#f7f2ea; border:1px solid #344158; border-radius:10px; padding:11px; }"
-            "QListWidget#partyResults,QLabel#partySuggestionHint,QWidget#partySelectedSong { background:#183e56; color:#f3fcff; border:0; }"
+            "QListWidget#partyResults,QLabel#partySuggestionHint,QWidget#partySelectedSong,QStackedWidget#partySuggestionPages { background:transparent; border:0; padding:0; }"
+            "QLabel#partySuggestionHint { color:#aebcce; padding:14px 18px; }"
+            "QLabel#partySelectedTitle { color:#f0f2f7; font-weight:600; }"
+            "QLabel#partySelectedArtist { color:#8593a6; }"
+            "QPushButton#partyCancelSong { background:transparent; color:#d6e1ef; border:1px solid #3c4b63; font-weight:400; font-size:%2px; }"
+            "QPushButton#partyCancelSong:hover { border-color:#ffbc75; color:#ffffff; background:transparent; }"
             "QLineEdit:focus,QPlainTextEdit:focus { border-color:#7de4ed; }"
-            "QListWidget::item { padding:10px 4px; border-bottom:1px solid #49758c; }"
-            "QListWidget::item:hover { background:#2c617a; color:#ffffff; }"
-            "QListWidget::item:selected { background:#a2ebf0; color:#092536; border-left:5px solid #ffbc75; }"
             "QScrollBar:vertical { background:#13243a; border:0; }"
             "QScrollBar::handle:vertical { background:#9bb5d1; border-radius:4px; }"
             "QScrollBar::handle:vertical:hover { background:#d4efff; }"
@@ -688,21 +1065,30 @@ public:
             // Keep following that later extent until the reader interacts.
             if (followingBottom_) animateChatToBottom(220);
         });
-        suggestionArea_ = new QWidget(body); auto* suggestionArea = suggestionArea_;
+        suggestionArea_ = new MagicPanel(body); auto* suggestionArea = suggestionArea_;
         suggestionArea->setObjectName(QStringLiteral("partySuggestions"));
         suggestionArea->setFixedHeight(340); suggestionArea->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         auto* suggestionLayout = new QVBoxLayout(suggestionArea); suggestionLayout->setContentsMargins(3, 3, 3, 3); suggestionLayout->setSpacing(0);
         searchActivity_ = new QProgressBar(suggestionArea); searchActivity_->setObjectName(QStringLiteral("partySearchActivity"));
-        searchActivity_->setTextVisible(false); searchActivity_->setFixedHeight(5); searchActivity_->setRange(0, 1); searchActivity_->setValue(0);
-        searchActivity_->setStyleSheet(QStringLiteral("QProgressBar { background:#162235; border:0; } QProgressBar::chunk { background:#7de4ed; }"));
+        searchActivity_->setTextVisible(false); searchActivity_->setFixedHeight(3); searchActivity_->setRange(0, 1); searchActivity_->setValue(0);
+        searchActivity_->setStyleSheet(QStringLiteral("QProgressBar { background:transparent; border:0; border-radius:1px; margin:0 14px; }"
+                                                      " QProgressBar::chunk { background:#7de4ed; border-radius:1px; }"));
         suggestionLayout->addWidget(searchActivity_);
         suggestions_ = new QStackedWidget(suggestionArea); suggestions_->setObjectName(QStringLiteral("partySuggestionPages"));
         suggestions_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding); suggestionLayout->addWidget(suggestions_, 1);
-        results_ = new QListWidget(suggestions_); results_->setObjectName(QStringLiteral("partyResults"));
-        results_->setIconSize(QSize(72, 72));
+        results_ = new MagicList(suggestions_); results_->setObjectName(QStringLiteral("partyResults"));
+        results_->setItemDelegate(new MagicDelegate(results_)); results_->setFrameShape(QFrame::NoFrame);
+        // The list's own sheet outranks the desk's general scroll bar rules.
+        results_->setStyleSheet(QStringLiteral(
+            "QScrollBar:vertical { background:transparent; width:9px; margin:6px 2px 6px 0; border:0; }"
+            "QScrollBar::handle:vertical { background:#334259; border-radius:3px; min-height:36px; }"
+            "QScrollBar::handle:vertical:hover { background:#8593a6; }"
+            "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical { height:0; border:0; background:transparent; }"
+            "QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical { background:transparent; }"));
+        results_->viewport()->setAutoFillBackground(false);
         results_->setWordWrap(false); results_->setTextElideMode(Qt::ElideRight);
         results_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        results_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
+        results_->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
         results_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel); results_->verticalScrollBar()->setSingleStep(23);
         results_->setMouseTracking(true);
         suggestions_->addWidget(results_);
@@ -1040,11 +1426,14 @@ private:
     {
         // This child floats over the transcript and never participates in its
         // layout. Showing results or a selected song cannot move the composer.
+        // Its panel lines up with the composer; the widget is wider and taller
+        // by the panel's shadow, which also fills most of the gap below it.
         const QRect composer = message_->geometry();
         const QRect chat = chat_->geometry();
         const int height = std::max(1, std::min(340, chat.height()));
         suggestionArea_->setFixedHeight(height);
-        suggestionArea_->setGeometry(composer.x(), std::max(chat.y(), composer.y() - 11 - height), composer.width(), height);
+        suggestionArea_->setGeometry(composer.x() - MagicPanel::side, std::max(chat.y(), composer.y() - 11 + MagicPanel::below - height),
+                                     composer.width() + 2 * MagicPanel::side, height);
         const bool compact = height < 230;
         selectedTitle_->setFixedHeight(compact ? 36 : 73);
         auto* selectedLayout = selectedPage_->layout();
@@ -1053,8 +1442,12 @@ private:
         const bool selected = !selectedTrack_.isEmpty();
         const bool results = results_->count() > 0 && (suggestionState_ == QStringLiteral("results")
             || suggestionState_ == QStringLiteral("loading") || suggestionState_ == QStringLiteral("commands"));
-        suggestionArea_->setVisible(selected || results || descriptionActive_);
-        if (selected || results || descriptionActive_) suggestionArea_->raise();
+        // An unknown command says so in the popup instead of closing it.
+        const bool commandHint = suggestionState_ == QStringLiteral("commands") && suggestions_->currentWidget() == suggestionHint_;
+        const bool shown = selected || results || commandHint || descriptionActive_;
+        suggestionArea_->setContentHeight(suggestionContentHeight());
+        suggestionArea_->setShown(shown);
+        if (shown) suggestionArea_->raise();
         // The bubble's height follows its wrapped text in the label's own
         // stylesheet font, up to the height of the chat area.
         const int noticeWidth = std::max(1, chat.width() - 16);
@@ -1062,6 +1455,25 @@ private:
         notice_->setGeometry(chat.x() + 8, chat.y() + 8, noticeWidth,
                              std::clamp(notice_->heightForWidth(noticeWidth), 1, std::max(1, chat.height() - 16)));
         if (notice_->isVisible()) notice_->raise();
+    }
+    // What plays now and what waits in the queue, for the song rows' markers.
+    void setPlaybackContext(const QString& playingUri, const QSet<QString>& queuedUris)
+    {
+        playingUri_ = playingUri; queuedUris_ = queuedUris;
+    }
+    // The height the popup's current page needs: its rows, its hint text or
+    // the selected song with its Cancel button.
+    int suggestionContentHeight() const
+    {
+        const int width = std::max(1, suggestions_->width());
+        if (suggestions_->currentWidget() == results_) {
+            int rows = 0;
+            for (int i = 0; i < results_->count(); ++i) rows += results_->sizeHintForRow(i);
+            return rows + searchActivity_->height() + 4;
+        }
+        if (suggestions_->currentWidget() == suggestionHint_)
+            return suggestionHint_->heightForWidth(width) + searchActivity_->height();
+        return selectedPage_->sizeHint().height() + searchActivity_->height();
     }
     // The notice shows its whole message. Only a message taller than the chat
     // area is shortened, by whole words and with an ellipsis.
@@ -1207,18 +1619,37 @@ private:
     {
         cancelResultArtwork();
         party_scene::CommandCall call; party_scene::parseCommand(message_->toPlainText(), call);
-        const bool naming = !message_->toPlainText().trimmed().mid(1).contains(QRegularExpression(QStringLiteral("\\s")));
-        struct Row { QString label, completion, tip; };
+        // A space after the name, as Tab leaves it, already asks for the choices.
+        const QString typedText = message_->toPlainText();
+        const bool naming = !typedText.mid(typedText.indexOf(QLatin1Char('/')) + 1).contains(QRegularExpression(QStringLiteral("\\s")));
+        // Each row keeps its plain label for status and tooltips; the popup's
+        // delegate paints the name, arguments and help from the item roles.
+        struct Row { QString label, completion, tip; int kind; QString name, usage, detail, group; int matched; QString now = {}, blocked = {}; };
+        const auto value = [](const std::function<QString()>& read) { return read ? read() : QString(); };
         std::vector<Row> rows;
+        // "<tekst>" reads as "tekst", and "a|b|c" as "a, b ili c".
+        const auto arguments = [](QString usage) {
+            QStringList choices = usage.remove(QLatin1Char('<')).remove(QLatin1Char('>')).split(QLatin1Char('|'));
+            if (choices.size() < 2) return choices.join(QString());
+            const QString last = choices.takeLast();
+            return choices.join(QStringLiteral(", ")) + QStringLiteral(" ili ") + last;
+        };
         const party_scene::Command* chosen = naming ? nullptr : commands_->find(call.word);
         if (chosen) {
             const QString typed = party_scene::foldCommand(call.arguments);
+            // The choice that is already the state is a self-loop: picking it changes nothing.
+            const QString current = party_scene::foldCommand(value(chosen->now));
             for (const auto& choice : chosen->choices)
                 if (party_scene::foldCommand(choice).startsWith(typed))
-                    rows.push_back({QStringLiteral("/%1 %2").arg(call.word, choice), QStringLiteral("/%1 %2").arg(call.word, choice), chosen->help});
+                    rows.push_back({QStringLiteral("/%1 %2").arg(call.word, choice), QStringLiteral("/%1 %2").arg(call.word, choice), chosen->help,
+                                    MagicChoice, choice, QStringLiteral("/") + call.word, chosen->help, chosen->group, int(typed.size()),
+                                    !current.isEmpty() && party_scene::foldCommand(choice) == current ? QStringLiteral("sada ↺") : QString(),
+                                    value(chosen->blocked)});
             if (rows.empty())
                 rows.push_back({QStringLiteral("/%1 %2  ·  %3").arg(call.word, chosen->usage, chosen->help).simplified(),
-                                message_->toPlainText().trimmed(), chosen->help});
+                                message_->toPlainText().trimmed(), chosen->help, MagicCommand, QStringLiteral("/") + call.word,
+                                arguments(chosen->usage), chosen->help, chosen->group, int(call.word.size()) + 1,
+                                value(chosen->now), value(chosen->blocked)});
         } else if (naming) {
             const QString typed = party_scene::foldCommand(call.word);
             for (const auto* command : commands_->list()) {
@@ -1231,7 +1662,10 @@ private:
                 for (const auto& name : std::as_const(shown)) {
                     const bool alias = name != command->name;
                     rows.push_back({QStringLiteral("/%1 %2  ·  %3").arg(name, alias ? QString() : command->usage, command->help).simplified(),
-                                    QStringLiteral("/") + name + (argument && !alias ? QStringLiteral(" ") : QString()), command->help});
+                                    QStringLiteral("/") + name + (argument && !alias ? QStringLiteral(" ") : QString()), command->help,
+                                    MagicCommand, QStringLiteral("/") + name,
+                                    alias ? QStringLiteral("= /") + command->name : arguments(command->usage), command->help, command->group,
+                                    int(typed.size()) + 1, value(command->now), value(command->blocked)});
                 }
             }
         }
@@ -1240,10 +1674,14 @@ private:
             for (const auto& row : rows) {
                 auto* item = new QListWidgetItem(row.label, results_);
                 item->setData(commandRole, row.completion); item->setToolTip(row.tip);
+                item->setData(MagicKindRole, row.kind); item->setData(MagicNameRole, row.name); item->setData(MagicUsageRole, row.usage);
+                item->setData(MagicDetailRole, row.detail); item->setData(MagicGroupRole, row.group); item->setData(MagicMatchRole, row.matched);
+                item->setData(MagicNowRole, row.now); item->setData(MagicBlockedRole, row.blocked);
             }
         }
+        results_->setCompletion(true);
         results_->setEnabled(true); searchActivity_->setRange(0, 1); searchActivity_->setValue(0);
-        if (rows.empty()) suggestionHint(QStringLiteral("Nepoznata naredba /%1. Upiši / za popis.").arg(call.word), QStringLiteral("commands"));
+        if (rows.empty()) suggestionHint(QStringLiteral("Roboti ne znaju /%1.\nUpiši samo / i vidi što znaju.").arg(call.word), QStringLiteral("commands"));
         else { suggestions_->setCurrentWidget(results_); suggestionState_ = QStringLiteral("commands"); updateSuggestionOverlay(); }
     }
     void completeCommand(QListWidgetItem* item)
@@ -1420,6 +1858,11 @@ private:
         QStringList names; for (const auto& name : commands_->namesOf(command)) names << QStringLiteral("/") + name;
         if (names.size() > 1) call.say(QStringLiteral("imena: ") + names.join(QStringLiteral(", ")));
         if (!command->choices.isEmpty()) call.say(QStringLiteral("izbori: ") + command->choices.join(QStringLiteral(", ")));
+        // The same state the popup shows: the current value or transition, or
+        // the resource the command lacks right now.
+        const QString missing = command->blocked ? command->blocked() : QString();
+        if (!missing.isEmpty()) call.say(missing, party_scene::Output::Missing);
+        else if (command->now && !command->now().isEmpty()) call.say(QStringLiteral("sada: ") + command->now());
         call.say(QStringLiteral("skupina %1, modul %2").arg(command->group, ownerLabel(commands_->ownerOf(command))));
         reply(true, QString());
     }
@@ -1833,8 +2276,14 @@ private:
         cancelResultArtwork();
         const QSignalBlocker block(results_); results_->clear(); results_->setEnabled(true);
         const QFontMetrics fm(stageFont(UiMetrics::body)); const int width = std::max(100, suggestions_->width() - 140);
-        QPixmap placeholder(72, 72); placeholder.fill(QColor("#2b566d"));
-        { QPainter p(&placeholder); p.setPen(QColor("#b7e7ef")); p.setFont(stageFont(UiMetrics::icon)); p.drawText(placeholder.rect(), Qt::AlignCenter, QStringLiteral("♪")); }
+        // A cover that has not arrived yet: a quiet gradient with a note.
+        QPixmap placeholder(124, 124); placeholder.fill(Qt::transparent);
+        {
+            QPainter p(&placeholder); p.setRenderHint(QPainter::Antialiasing);
+            QLinearGradient shade(0, 0, 124, 124); shade.setColorAt(0, QColor("#2a4a63")); shade.setColorAt(1, QColor("#16263a"));
+            p.fillRect(placeholder.rect(), shade);
+            p.setPen(QColor(125, 228, 237, 150)); p.setFont(stageFont(54)); p.drawText(placeholder.rect(), Qt::AlignCenter, QStringLiteral("♪"));
+        }
         for (const auto& value : tracks) {
             if (results_->count() >= 20) break;
             const QJsonObject track = value.toObject();
@@ -1850,10 +2299,20 @@ private:
             item->setData(Qt::UserRole + 1, cached != nullptr);
             item->setData(Qt::UserRole, track.toVariantMap());
             item->setToolTip(trackTooltip(track));
-            item->setSizeHint(QSize(0, basis.isEmpty() ? 95 : 128));
+            item->setData(MagicKindRole, MagicSong); item->setData(MagicNameRole, text(track, "title"));
+            // Asking for the song that plays, or one already queued, gets nothing new.
+            const QString uri = text(track, "uri");
+            if (uri == playingUri_) { item->setData(MagicTagRole, QStringLiteral("upravo svira")); item->setData(MagicLiveRole, true); }
+            else if (queuedUris_.contains(uri)) item->setData(MagicTagRole, QStringLiteral("već u redu"));
+            item->setData(MagicUsageRole, text(track, "artist")); item->setData(MagicDetailRole, basis.toLower());
+            const double duration = number(track, "durationMs", 0);
+            if (duration > 0) {
+                const int seconds = int(std::round(duration / 1000));
+                item->setData(MagicTimeRole, QStringLiteral("%1:%2").arg(seconds / 60).arg(seconds % 60, 2, 10, QLatin1Char('0')));
+            }
             if (!artwork.isEmpty() && !cached && !resultArtQueue_.contains(artwork)) resultArtQueue_.enqueue(artwork);
         }
-        results_->setCurrentRow(-1);
+        results_->setCurrentRow(-1); results_->setCompletion(false);
         if (results_->count()) {
             suggestions_->setCurrentWidget(results_); suggestionState_ = QStringLiteral("results"); updateSuggestionOverlay();
         } else suggestionHint(note.isEmpty() ? QStringLiteral("Nema pjesama za taj upit.\nPoruku možeš poslati DJ-u.") : note,
@@ -2287,10 +2746,13 @@ private:
     QPointer<QNetworkReply> activeSearchReply_;
     QLineEdit* name_;
     QPlainTextEdit* message_;
-    QListWidget* results_;
+    MagicList* results_;
+    QString playingUri_;
+    QSet<QString> queuedUris_;
     QStackedWidget* suggestions_;
     QProgressBar* searchActivity_;
-    QWidget *selectedPage_, *suggestionArea_;
+    QWidget* selectedPage_;
+    MagicPanel* suggestionArea_;
     QPushButton *send_, *cancelSong_, *describe_, *alternate_;
     QLabel *presence_, *notice_, *suggestionHint_, *selectedTitle_, *selectedArtist_, *magicHelp_, *onlineBadge_ = nullptr;
     QTextBrowser* chat_;
@@ -2507,7 +2969,13 @@ public:
         loadImage(text(state, "qrPath"), qrPath_, qr_, QSize(320, 320));
         const auto book = state.value(QStringLiteral("bookMoment")).toObject();
         loadImage(text(book, "imagePath"), bookPath_, book_, QSize(2200, 1600));
-        if (desk_) desk_->setBase(requestUrl());
+        if (desk_) {
+            desk_->setBase(requestUrl());
+            QSet<QString> queued;
+            for (const auto& entry : state.value(QStringLiteral("queue")).toArray()) queued.insert(text(entry.toObject(), "uri"));
+            queued.remove(QString());
+            desk_->setPlaybackContext(text(state.value(QStringLiteral("nowPlaying")).toObject(), "uri"), queued);
+        }
         setProperty("revision", state.value(QStringLiteral("revision")).toVariant());
         setProperty("scene", sceneMode());
         setProperty("graphicsScale", graphicsScale());
@@ -4137,8 +4605,21 @@ private:
         if (!commands_) return;
         using party_scene::CommandCall; using party_scene::CommandReply;
         const auto add = [this](QString name, QStringList aliases, QString usage, QString help, QString group, QStringList choices,
-                                std::function<void(const CommandCall&, CommandReply)> run) {
-            commands_->add(this, {std::move(name), std::move(aliases), std::move(usage), std::move(help), std::move(group), std::move(choices), std::move(run)});
+                                std::function<void(const CommandCall&, CommandReply)> run, std::function<QString()> now = {},
+                                std::function<QString()> blocked = {}) {
+            commands_->add(this, {std::move(name), std::move(aliases), std::move(usage), std::move(help), std::move(group), std::move(choices),
+                                  std::move(run), std::move(now), std::move(blocked)});
+        };
+        // Live values for the Magic box, in the same words the choices use.
+        const auto sceneValue = [this](const char* key) { return state_.value(QStringLiteral("scene")).toObject().value(QLatin1String(key)); };
+        const auto named = [](const QString& value, const QList<QPair<QString, QString>>& names) {
+            for (const auto& [stored, shown] : names) if (stored == value) return shown;
+            return QString();
+        };
+        const auto aloud = [this] {
+            const auto speech = state_.value(QStringLiteral("speech")).toObject();
+            return speech.value(QStringLiteral("enabled")).toBool() && speech.value(QStringLiteral("available")).toBool()
+                ? QStringLiteral("naglas") : QStringLiteral("samo natpis");
         };
         const QString speech = QStringLiteral("Govor"), stage = QStringLiteral("Prizor"), look = QStringLiteral("Izgled"), playback = QStringLiteral("Reprodukcija");
 
@@ -4150,13 +4631,13 @@ private:
                 const bool named = !call.sender.isEmpty() && call.sender != QStringLiteral("Gost") && call.sender != QStringLiteral("Laptop");
                 startDelivery(0, words);
                 speakLine((named ? call.sender + QStringLiteral(" šalje posvetu: ") : QStringLiteral("Posveta: ")) + words, reply, &call);
-            });
+            }, aloud);
         add(QStringLiteral("reci"), {QStringLiteral("say"), QStringLiteral("kazi")}, QStringLiteral("<tekst>"),
             QStringLiteral("DJ izgovara tekst preko pjesme"), speech, {},
             [this](const CommandCall& call, CommandReply reply) {
                 if (call.arguments.simplified().isEmpty()) { reply(false, QStringLiteral("Što da kažem? /reci Dobro došli u laboratorij!")); return; }
                 speakLine(call.arguments.simplified(), reply, &call);
-            });
+            }, aloud);
         add(QStringLiteral("govor"), {QStringLiteral("tts"), QStringLiteral("speech")}, QStringLiteral("uključi|isključi|stanje"),
             QStringLiteral("Uključuje ili isključuje izgovor"), speech, {QStringLiteral("uključi"), QStringLiteral("isključi"), QStringLiteral("stanje")},
             [this](const CommandCall& call, CommandReply reply) {
@@ -4171,6 +4652,10 @@ private:
                     reply(true, !speech.value(QStringLiteral("available")).toBool() ? QStringLiteral("Govor nije dostupan na ovom računalu.")
                                 : speech.value(QStringLiteral("enabled")).toBool() ? QStringLiteral("Govor je uključen.") : QStringLiteral("Govor je isključen."));
                 });
+            }, [this] {
+                const auto speech = state_.value(QStringLiteral("speech")).toObject();
+                if (!speech.value(QStringLiteral("available")).toBool()) return QStringLiteral("bez glasa");
+                return speech.value(QStringLiteral("enabled")).toBool() ? QStringLiteral("priča") : QStringLiteral("šuti");
             });
         add(QStringLiteral("vic"), {QStringLiteral("joke"), QStringLiteral("šala")}, QString(),
             QStringLiteral("Laboratorijski vic na ekranu, i naglas kad je govor uključen"), speech, {},
@@ -4179,7 +4664,7 @@ private:
                 const QString words = jokes[jokeIndex_++ % jokes.size()];
                 if (state_.value(QStringLiteral("speech")).toObject().value(QStringLiteral("enabled")).toBool()) speakLine(words, reply);
                 else caption(words, std::max(7.0, words.size() / 15.0), reply);
-            });
+            }, aloud);
 
         add(QStringLiteral("natpis"), {QStringLiteral("caption"), QStringLiteral("cue"), QStringLiteral("titl")}, QStringLiteral("<tekst>"),
             QStringLiteral("Natpis na pozornici"), stage, {},
@@ -4228,7 +4713,7 @@ private:
         add(QStringLiteral("stihovi"), {QStringLiteral("lyrics")}, QString(), QStringLiteral("Uključuje ili isključuje stihove (Ctrl+L)"), stage, {},
             [this](const CommandCall&, CommandReply reply) {
                 setLyricsMode(!lyricsMode_); reply(true, lyricsMode_ ? QStringLiteral("Stihovi su otvoreni.") : QStringLiteral("Stihovi su zatvoreni."));
-            });
+            }, [this] { return lyricsMode_ ? QStringLiteral("otvoreni → zatvoreni") : QStringLiteral("zatvoreni → otvoreni"); });
 
         add(QStringLiteral("scena"), {QStringLiteral("scene")}, QStringLiteral("roboti|laseri|orbita|tiho|auto"), QStringLiteral("Što radi pozadina pozornice"), look,
             {QStringLiteral("roboti"), QStringLiteral("laseri"), QStringLiteral("orbita"), QStringLiteral("tiho"), QStringLiteral("auto")},
@@ -4238,6 +4723,9 @@ private:
                     {{QStringLiteral("tiho"), QStringLiteral("quiet")}, QStringLiteral("quiet")}, {{QStringLiteral("auto")}, QStringLiteral("auto")}});
                 if (mode.isEmpty()) { reply(false, QStringLiteral("Odaberi: roboti, laseri, orbita, tiho ili auto.")); return; }
                 scene({{QStringLiteral("mode"), mode}}, QStringLiteral("Scena: ") + call.arguments.simplified(), reply);
+            }, [sceneValue, named] {
+                return named(sceneValue("mode").toString(), {{QStringLiteral("robots"), QStringLiteral("roboti")}, {QStringLiteral("laser"), QStringLiteral("laseri")},
+                    {QStringLiteral("orbit"), QStringLiteral("orbita")}, {QStringLiteral("quiet"), QStringLiteral("tiho")}, {QStringLiteral("auto"), QStringLiteral("auto")}});
             });
         add(QStringLiteral("stil"), {QStringLiteral("style")}, QStringLiteral("grad|slap|prsten"), QStringLiteral("Kako zvuk crta valove"), look,
             {QStringLiteral("grad"), QStringLiteral("slap"), QStringLiteral("prsten")},
@@ -4246,6 +4734,9 @@ private:
                     {{QStringLiteral("slap"), QStringLiteral("waterfall")}, QStringLiteral("waterfall")}, {{QStringLiteral("prsten"), QStringLiteral("ring")}, QStringLiteral("ring")}});
                 if (style.isEmpty()) { reply(false, QStringLiteral("Odaberi: grad, slap ili prsten.")); return; }
                 scene({{QStringLiteral("audioStyle"), style}}, QStringLiteral("Stil zvuka: ") + call.arguments.simplified(), reply);
+            }, [sceneValue, named] {
+                return named(sceneValue("audioStyle").toString(), {{QStringLiteral("city"), QStringLiteral("grad")},
+                    {QStringLiteral("waterfall"), QStringLiteral("slap")}, {QStringLiteral("ring"), QStringLiteral("prsten")}});
             });
         const QList<QPair<QStringList, QString>> motifs{
             {{QStringLiteral("ploča"), QStringLiteral("record")}, QStringLiteral("record")}, {{QStringLiteral("zvučnik"), QStringLiteral("speaker")}, QStringLiteral("speaker")},
@@ -4267,6 +4758,14 @@ private:
                 scene({{QStringLiteral("songVisual"), theme == QStringLiteral("auto") ? QJsonValue() : QJsonValue(QJsonObject{
                           {QStringLiteral("trackUid"), uid}, {QStringLiteral("theme"), theme}})}},
                       QStringLiteral("Motiv do kraja pjesme: ") + call.arguments.simplified(), reply);
+            }, [this, sceneValue, motifs] {
+                // A chosen motif lasts until the song ends; otherwise the song picks.
+                const auto cue = sceneValue("songVisual").toObject();
+                if (text(cue, "trackUid") != text(state_.value(QStringLiteral("nowPlaying")).toObject(), "uid")) return QStringLiteral("auto");
+                for (const auto& [names, value] : motifs) if (value == text(cue, "theme")) return names.first();
+                return QStringLiteral("auto");
+            }, [this] {
+                return text(state_.value(QStringLiteral("nowPlaying")).toObject(), "uid").isEmpty() ? QStringLiteral("pjesma koja svira") : QString();
             });
         add(QStringLiteral("energija"), {QStringLiteral("energy")}, QStringLiteral("0–100"), QStringLiteral("Koliko je pozornica živa"), look,
             {QStringLiteral("100"), QStringLiteral("70"), QStringLiteral("30")},
@@ -4274,6 +4773,9 @@ private:
                 bool ok = false; const int value = call.arguments.toInt(&ok);
                 if (!ok || value < 0 || value > 100) { reply(false, QStringLiteral("Energija je broj od 0 do 100.")); return; }
                 scene({{QStringLiteral("energy"), value / 100.0}}, QStringLiteral("Energija: %1").arg(value), reply);
+            }, [sceneValue] {
+                const auto energy = sceneValue("energy");
+                return energy.isDouble() ? QString::number(qRound(energy.toDouble() * 100)) : QString();
             });
         add(QStringLiteral("paleta"), {QStringLiteral("palette")}, QStringLiteral("narančasta|led"), QStringLiteral("Boje pozornice"), look,
             {QStringLiteral("narančasta"), QStringLiteral("led")},
@@ -4282,14 +4784,14 @@ private:
                     {{QStringLiteral("led"), QStringLiteral("ice"), QStringLiteral("plava")}, QStringLiteral("ice")}});
                 if (palette.isEmpty()) { reply(false, QStringLiteral("Odaberi: narančasta ili led.")); return; }
                 scene({{QStringLiteral("palette"), palette}}, QStringLiteral("Paleta: ") + call.arguments.simplified(), reply);
-            });
+            }, [this] { return palette() == QStringLiteral("ice") ? QStringLiteral("led") : QStringLiteral("narančasta"); });
         add(QStringLiteral("veličina"), {QStringLiteral("velicina"), QStringLiteral("size")}, QStringLiteral("75–200"), QStringLiteral("Veličina robota u postocima"), look,
             {QStringLiteral("100"), QStringLiteral("150"), QStringLiteral("200")},
             [this](const CommandCall& call, CommandReply reply) {
                 bool ok = false; const int value = QString(call.arguments).remove(QLatin1Char('%')).trimmed().toInt(&ok);
                 if (!ok || value < 75 || value > 200) { reply(false, QStringLiteral("Veličina je postotak od 75 do 200.")); return; }
                 scene({{QStringLiteral("graphicsScale"), value / 100.0}}, QStringLiteral("Roboti su na %1 %.").arg(value), reply);
-            });
+            }, [this] { return QStringLiteral("%1 %").arg(qRound(graphicsScale() * 100)); });
         add(QStringLiteral("efekt"), {QStringLiteral("effect")}, QStringLiteral("ništa|sfera|möbius|mreža…"),
             QStringLiteral("3-D efekti oko kocke; uključuje stil prsten"), look,
             {QStringLiteral("ništa"), QStringLiteral("sfera"), QStringLiteral("möbius"), QStringLiteral("mreža"), QStringLiteral("sfera möbius")},
@@ -4306,6 +4808,15 @@ private:
                 QJsonObject change{{QStringLiteral("effect"), effect}};
                 if (effect) change.insert(QStringLiteral("audioStyle"), QStringLiteral("ring"));
                 scene(change, effect ? QStringLiteral("Efekti uz stil prsten.") : QStringLiteral("Efekti su isključeni."), reply);
+            }, [sceneValue] {
+                const int effect = sceneValue("effect").toInt();
+                QStringList shown;
+                if (effect & 1) shown << QStringLiteral("sfera");
+                if (effect & 2) shown << QStringLiteral("möbius");
+                if (effect & 4) shown << QStringLiteral("mreža");
+                if (shown.isEmpty()) return QStringLiteral("ništa");
+                const QString last = shown.takeLast();
+                return shown.isEmpty() ? last : shown.join(QStringLiteral(", ")) + QStringLiteral(" i ") + last;
             });
 
         // The same guarded dispatch as the shortcuts; the run stays open in the
@@ -4321,12 +4832,29 @@ private:
                 dispatchPlayback(direction, [reply](bool ok, const QString& notice) { reply(ok, notice); });
             };
         };
+        // Playback rows name the transition they cause, and say why when
+        // Spotify cannot take it now.
+        const auto spotifyBlocked = [this] { return playbackView().enabled ? QString() : QStringLiteral("Spotify"); };
         add(QStringLiteral("pauza"), {QStringLiteral("pause"), QStringLiteral("play"), QStringLiteral("pusti")}, QString(),
-            QStringLiteral("Pauza ili nastavak (Ctrl+P)"), playback, {}, playbackCommand(QString(), QStringLiteral("Šaljem Spotifyju…")));
+            QStringLiteral("Pauza ili nastavak (Ctrl+P)"), playback, {}, playbackCommand(QString(), QStringLiteral("Šaljem Spotifyju…")),
+            [this] {
+                const auto now = state_.value(QStringLiteral("nowPlaying")).toObject();
+                if (text(now, "title").isEmpty()) return QString();
+                return now.value(QStringLiteral("playing")).toBool() ? QStringLiteral("svira → stoji") : QStringLiteral("stoji → svira");
+            }, spotifyBlocked);
         add(QStringLiteral("dalje"), {QStringLiteral("next"), QStringLiteral("skip"), QStringLiteral("sljedeća")}, QString(),
-            QStringLiteral("Sljedeća pjesma (Ctrl+N)"), playback, {}, playbackCommand(QStringLiteral("next"), QStringLiteral("Tražim sljedeću pjesmu…")));
+            QStringLiteral("Sljedeća pjesma (Ctrl+N)"), playback, {}, playbackCommand(QStringLiteral("next"), QStringLiteral("Tražim sljedeću pjesmu…")),
+            [this] {
+                const QString next = text(state_.value(QStringLiteral("queue")).toArray().at(0).toObject(), "title");
+                return next.isEmpty() ? QString() : QStringLiteral("→ ") + next;
+            }, spotifyBlocked);
+        // Spotify's previous restarts a song that has played for a while.
         add(QStringLiteral("natrag"), {QStringLiteral("back"), QStringLiteral("prev"), QStringLiteral("previous")}, QString(),
-            QStringLiteral("Prethodna pjesma ili početak ove (Ctrl+B)"), playback, {}, playbackCommand(QStringLiteral("previous"), QStringLiteral("Vraćam pjesmu…")));
+            QStringLiteral("Prethodna pjesma ili početak ove (Ctrl+B)"), playback, {}, playbackCommand(QStringLiteral("previous"), QStringLiteral("Vraćam pjesmu…")),
+            [this] {
+                if (!trackClockKnown_) return QString();
+                return trackProgress() > 3000 ? QStringLiteral("→ početak pjesme") : QStringLiteral("→ prethodna");
+            }, spotifyBlocked);
     }
     // Declared commands are data: a name, help and steps that run other
     // commands, call a service action, show a caption or speak. {args} and
