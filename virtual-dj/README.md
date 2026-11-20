@@ -75,6 +75,8 @@ speech and dedications (`/posveta`, `/reci`, `/govor`), the stage (`/robot`,
 `/efekt`), the dance (`/kolo`, `/tramvaj`, `/konfeti`) and playback. Show macros
 live in [magic-commands.json](plugins/magic-commands.json) and change as soon as
 the file is saved; see [Magic box commands](../tools/party_dj/README.md#magic-box-commands).
+The transcript doubles as their console, with each run and its outcome between
+the messages; the DJ agent's runs appear there under its own name.
 
 ## Keep the next two or three songs intentional
 

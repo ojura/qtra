@@ -11,6 +11,7 @@
 #include <QApplication>
 #include <QBuffer>
 #include <QCache>
+#include <QClipboard>
 #include <QCursor>
 #include <QDateTime>
 #include <QDesktopServices>
@@ -36,6 +37,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMap>
 #include <QMainWindow>
 #include <QMenuBar>
 #include <QMouseEvent>
@@ -75,6 +77,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <deque>
 #include <functional>
 #include <memory>
 
@@ -600,6 +603,19 @@ struct Cue {
     qint64 createdAt = 0;
 };
 
+// Colours of the desk console's rows. The console is HTML in the chat
+// transcript; these are its only colours.
+struct ConsoleStyle {
+    static inline const QString command = QStringLiteral("#ffbc75");
+    static inline const QString arguments = QStringLiteral("#f0f2f7");
+    static inline const QString muted = QStringLiteral("#8593a6");
+    static inline const QString text = QStringLiteral("#d8e3f2");
+    static inline const QString ok = QStringLiteral("#8ed8bd");
+    static inline const QString error = QStringLiteral("#ff9a8a");
+    static inline const QString progress = QStringLiteral("#7de4ed");
+    static inline const QString warning = QStringLiteral("#f2c476");
+};
+
 class RequestDesk final : public QDockWidget {
 public:
     RequestDesk(QMainWindow* window, const QString& baseUrl, party_scene::Commands* commands)
@@ -657,6 +673,10 @@ public:
         chat_->setOpenLinks(false);
         connect(chat_, &QTextBrowser::anchorClicked, this, [this](const QUrl& url) {
             if (url.scheme() == QStringLiteral("recall") && url.path().toLongLong() == lastSentId_) recallMessage();
+            // A console job's line, or a command named in the console, goes
+            // back into the Magic box for editing.
+            if (url.scheme() == QStringLiteral("job")) if (const auto* job = consoleJob(url.path().toULongLong())) putInComposer(job->line);
+            if (url.scheme() == QStringLiteral("insert")) putInComposer(QUrl::fromPercentEncoding(url.path().toUtf8()));
         });
         chat_->setOpenExternalLinks(false); chat_->setMinimumHeight(175); layout->addWidget(chat_, 1);
         chat_->verticalScrollBar()->setObjectName(QStringLiteral("partyChatScroll"));
@@ -740,7 +760,7 @@ public:
         }
         idleClock_.start(); idleReturn_.setInterval(250);
         connect(&idleReturn_, &QTimer::timeout, this, [this] {
-            refreshWorkBadges(); updateDjPresence();
+            refreshWorkBadges(); updateDjPresence(); tickConsole();
             if (isVisible() && idleClock_.elapsed() >= 120000 && QApplication::mouseButtons() == Qt::NoButton
                 && !chat_->verticalScrollBar()->isSliderDown()) {
                 animateChatToBottom(800); idleClock_.restart();
@@ -748,6 +768,8 @@ public:
         });
         idleReturn_.start();
         registerDeskCommands();
+        history_ = settings.value(QStringLiteral("commandHistory")).toStringList();
+        consoleClock_.start(); restoreConsole(); connectConsole();
         updateComposerMode(); composerChanged();
         setWidget(body);
         chatPoll_.setInterval(1500);
@@ -761,7 +783,7 @@ public:
         });
         window->addDockWidget(Qt::RightDockWidgetArea, this); hide();
     }
-    ~RequestDesk() override { cancelSearch(); cancelResultArtwork(); }
+    ~RequestDesk() override { saveConsole(); cancelSearch(); cancelResultArtwork(); }
     void setBase(const QString& url)
     {
         const QUrl next(url);
@@ -806,7 +828,7 @@ public:
                 {QStringLiteral("panelBottomGap"), widget()->height() - send_->geometry().bottom() - 1},
                 {QStringLiteral("composerMode"), selectedTrack_.isEmpty() ? QStringLiteral("message") : QStringLiteral("dedication")},
                 {QStringLiteral("suggestionState"), suggestionState_}, {QStringLiteral("selectedTrack"), text(selectedTrack_, "title")},
-                {QStringLiteral("commands"), commandStatus()}};
+                {QStringLiteral("commands"), commandStatus()}, {QStringLiteral("console"), consoleStatus()}};
     }
     QJsonObject draft() const
     {
@@ -900,6 +922,12 @@ protected:
             const auto modifiers = key->modifiers() & ~Qt::KeypadModifier;
             if ((key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) && modifiers == Qt::NoModifier) {
                 sendMagic(); return true;
+            }
+            // Up in an empty box, or while it still shows a recalled line,
+            // browses the command history; Down returns toward the draft.
+            if (modifiers == Qt::NoModifier && (key->key() == Qt::Key_Up || key->key() == Qt::Key_Down)
+                && (browsingHistory() || (key->key() == Qt::Key_Up && message_->toPlainText().isEmpty() && !history_.isEmpty()))) {
+                stepHistory(key->key() == Qt::Key_Up ? -1 : 1); return true;
             }
             if (commandMode() && modifiers == Qt::NoModifier && key->key() == Qt::Key_Tab) {
                 completeCommand(commandPick_ >= 0 ? results_->item(commandPick_) : results_->item(0)); return true;
@@ -1241,15 +1269,25 @@ private:
         const quint64 generation = composerGeneration_;
         const QPointer<RequestDesk> self(this);
         const QString line = message_->toPlainText().trimmed();
+        remember(line);
+        const auto settled = std::make_shared<bool>(false);
         // The handler may reply at once or after a service round trip.
-        commands_->run(line, name(), [self, generation, line](bool ok, const QString& notice) {
+        commands_->run(line, name(), [self, generation, line, settled](bool ok, const QString& notice) {
             if (!self) return;
+            *settled = true;
             self->commandBusy_ = false; ++self->commandRuns_;
             self->lastCommand_ = {{QStringLiteral("line"), line}, {QStringLiteral("ok"), ok}, {QStringLiteral("notice"), notice}};
             if (ok && generation == self->composerGeneration_) { self->setComposerText(QString(), 0, 0); self->composerChanged(); }
             else self->updateComposerMode();
-            self->setNotice(notice);
+            // The console shows every outcome. The bubble repeats failures, and
+            // every outcome while the console rows are out of view.
+            if (!ok || !self->consoleVisible()) self->setNotice(notice);
         });
+        if (*settled) return;
+        // The run continues as a console job; the box takes the next command.
+        commandBusy_ = false;
+        if (generation == composerGeneration_) { setComposerText(QString(), 0, 0); composerChanged(); }
+        updateComposerMode();
     }
     // The desk's own commands: an explicit catalogue search and the list.
     void registerDeskCommands()
@@ -1267,15 +1305,431 @@ private:
                     searchOverride_ = QStringLiteral("music"); cancelSearch(); ++searchVersion_; searchDelay_.stop(); search();
                 });
             }});
-        commands_->add(this, {QStringLiteral("pomoć"), {QStringLiteral("pomoc"), QStringLiteral("help"), QStringLiteral("?")}, QString(),
-            QStringLiteral("Popis naredbi"), QStringLiteral("Razgovor"), {},
-            [this](const party_scene::CommandCall&, party_scene::CommandReply reply) {
-                reply(true, QStringLiteral("Upiši / i odaberi naredbu. Tab dovršava, strelice biraju, Enter izvršava."));
-                QTimer::singleShot(0, this, [this] {
-                    setComposerText(QStringLiteral("/"), 1, 1); composerChanged(); message_->setFocus();
-                });
+        commands_->add(this, {QStringLiteral("pomoć"), {QStringLiteral("pomoc"), QStringLiteral("help"), QStringLiteral("?")}, QStringLiteral("[naredba]"),
+            QStringLiteral("Popis naredbi, ili sve o jednoj"), QStringLiteral("Razgovor"), {},
+            [this](const party_scene::CommandCall& call, party_scene::CommandReply reply) {
+                if (!call.arguments.isEmpty()) { describeCommand(call, reply); return; }
+                if (!consoleVisible()) {
+                    // Without console rows the list opens above the box instead.
+                    reply(true, QStringLiteral("Upiši / i odaberi naredbu. Tab dovršava, strelice biraju, Enter izvršava."));
+                    QTimer::singleShot(0, this, [this] { setComposerText(QStringLiteral("/"), 1, 1); composerChanged(); message_->setFocus(); });
+                    return;
+                }
+                QString group; int count = 0;
+                for (const auto* command : commands_->list()) {
+                    if (command->group != group) { group = command->group; call.say(group.isEmpty() ? QStringLiteral("Ostalo") : group, party_scene::Output::Progress); }
+                    call.say(QStringLiteral("/%1 %2  %3").arg(command->name, command->usage, command->help).simplified()); ++count;
+                }
+                reply(true, QStringLiteral("%1 naredbi. Klik na naredbu stavlja je u Magic box; Tab dovršava, ↑ vraća prošle.").arg(count));
             }});
+        registerConsoleCommands();
     }
+    // The console's own commands: its view, history, re-runs and housekeeping.
+    void registerConsoleCommands()
+    {
+        using party_scene::CommandCall; using party_scene::CommandReply; using party_scene::Output;
+        const QString group = QStringLiteral("Konzola");
+        const auto add = [this, group](QString name, QStringList aliases, QString usage, QString help, QStringList choices,
+                                       std::function<void(const CommandCall&, CommandReply)> run) {
+            commands_->add(this, {std::move(name), std::move(aliases), std::move(usage), std::move(help), group, std::move(choices), std::move(run)});
+        };
+        add(QStringLiteral("očisti"), {QStringLiteral("ocisti"), QStringLiteral("clear"), QStringLiteral("cls")}, QString(),
+            QStringLiteral("Briše retke konzole; razgovor ostaje"), {},
+            [this](const CommandCall& call, CommandReply reply) {
+                // Runs still in progress stay, so their outcome has a row to land in.
+                jobs_.erase(std::remove_if(jobs_.begin(), jobs_.end(), [&](const ConsoleJob& job) {
+                    return job.state != JobRunning && job.id != call.job; }), jobs_.end());
+                notes_.clear(); consoleChanged();
+                reply(true, QStringLiteral("Konzola je očišćena; razgovor je ostao."));
+            });
+        add(QStringLiteral("povijest"), {QStringLiteral("history")}, QStringLiteral("[broj]"),
+            QStringLiteral("Zadnje naredbe; ↑ u praznom Magic boxu ih vraća"), {QStringLiteral("10"), QStringLiteral("50")},
+            [this](const CommandCall& call, CommandReply reply) {
+                bool number = false; const int wanted = call.arguments.toInt(&number);
+                const int count = std::clamp(number ? wanted : 15, 1, 200);
+                const qsizetype first = std::max<qsizetype>(0, history_.size() - count);
+                for (qsizetype i = first; i < history_.size(); ++i) call.say(QStringLiteral("%1  %2").arg(i + 1, 3).arg(history_[i]));
+                reply(true, history_.isEmpty() ? QStringLiteral("Povijest je prazna.")
+                                               : QStringLiteral("%1 od %2 naredbi u povijesti.").arg(history_.size() - first).arg(history_.size()));
+            });
+        add(QStringLiteral("ponovi"), {QStringLiteral("again"), QStringLiteral("!!")}, QStringLiteral("[#posao]"),
+            QStringLiteral("Ponovo pokreće zadnju naredbu ili posao s brojem"), {},
+            [this](const CommandCall& call, CommandReply reply) {
+                QString line;
+                const QString wanted = QString(call.arguments).remove(QLatin1Char('#')).trimmed();
+                if (!wanted.isEmpty()) {
+                    bool number = false; const quint64 id = wanted.toULongLong(&number);
+                    if (const auto* job = number ? consoleJob(id) : nullptr) line = job->line;
+                    else { reply(false, QStringLiteral("U konzoli nema posla #%1.").arg(wanted)); return; }
+                } else {
+                    for (auto job = jobs_.rbegin(); job != jobs_.rend() && line.isEmpty(); ++job) {
+                        party_scene::CommandCall parsed;
+                        if (job->id != call.job && !job->parent && party_scene::parseCommand(job->line, parsed)
+                            && commands_->find(parsed.word) != commands_->find(call.word)) line = job->line;
+                    }
+                    if (line.isEmpty()) { reply(false, QStringLiteral("Nema prethodne naredbe za ponoviti.")); return; }
+                }
+                call.say(QStringLiteral("ponavljam: ") + line, Output::Progress);
+                commands_->run(line, call.sender, reply, &call);
+            });
+        add(QStringLiteral("prikaz"), {QStringLiteral("view"), QStringLiteral("filtar"), QStringLiteral("filter")}, QStringLiteral("sve|razgovor|konzola"),
+            QStringLiteral("Što transkript prikazuje"), {QStringLiteral("sve"), QStringLiteral("razgovor"), QStringLiteral("konzola")},
+            [this](const CommandCall& call, CommandReply reply) {
+                const QString folded = party_scene::foldCommand(call.arguments.simplified());
+                QString view;
+                if (folded == QStringLiteral("sve") || folded == QStringLiteral("all")) view = QStringLiteral("sve");
+                else if (folded == QStringLiteral("razgovor") || folded == QStringLiteral("chat")) view = QStringLiteral("razgovor");
+                else if (folded == QStringLiteral("konzola") || folded == QStringLiteral("console")) view = QStringLiteral("konzola");
+                if (view.isEmpty()) { reply(false, QStringLiteral("Odaberi: /prikaz sve, /prikaz razgovor ili /prikaz konzola.")); return; }
+                setConsoleView(view);
+                reply(true, view == QStringLiteral("sve") ? QStringLiteral("Transkript prikazuje razgovor i konzolu.")
+                          : view == QStringLiteral("razgovor") ? QStringLiteral("Transkript prikazuje samo razgovor; /prikaz sve vraća konzolu.")
+                                                               : QStringLiteral("Transkript prikazuje samo konzolu; nove poruke broji redak iznad."));
+            });
+        add(QStringLiteral("moduli"), {QStringLiteral("modules")}, QString(), QStringLiteral("Koji modul nosi koje naredbe"), {},
+            [this](const CommandCall& call, CommandReply reply) {
+                QMap<QString, QStringList> owned; int size = 0;
+                for (const auto* command : commands_->list()) { owned[commands_->ownerOf(command)] << QStringLiteral("/") + command->name; ++size; }
+                for (auto owner = owned.begin(); owner != owned.end(); ++owner) {
+                    call.say(QStringLiteral("⊕ %1, %2 naredbi").arg(ownerLabel(owner.key())).arg(owner.value().size()), Output::Progress);
+                    call.say(owner.value().join(QStringLiteral(", ")));
+                }
+                reply(true, QStringLiteral("%1 naredbi u %2 modula.").arg(size).arg(owned.size()));
+            });
+        add(QStringLiteral("ispiši"), {QStringLiteral("ispisi"), QStringLiteral("echo")}, QStringLiteral("<tekst>"),
+            QStringLiteral("Ispisuje tekst u konzolu, korisno u naredbama iz datoteke"), {},
+            [](const CommandCall& call, CommandReply reply) {
+                if (call.arguments.isEmpty()) { reply(false, QStringLiteral("Što da ispišem? /ispiši Sve spremno.")); return; }
+                call.say(call.arguments); reply(true, QString());
+            });
+        add(QStringLiteral("kopiraj"), {QStringLiteral("copy")}, QString(), QStringLiteral("Kopira prikazani transkript kao tekst"), {},
+            [this](const CommandCall&, CommandReply reply) {
+                const QString words = chat_->toPlainText();
+                QApplication::clipboard()->setText(words);
+                reply(true, QStringLiteral("Kopirano je %1 redaka transkripta.").arg(words.count(QLatin1Char('\n')) + 1));
+            });
+    }
+    // Everything about one command: names, arguments, choices and its module.
+    void describeCommand(const party_scene::CommandCall& call, party_scene::CommandReply reply)
+    {
+        const QString word = QString(call.arguments).remove(QLatin1Char('/')).section(QLatin1Char(' '), 0, 0);
+        const auto* command = commands_->find(word);
+        if (!command) { reply(false, QStringLiteral("Nepoznata naredba /%1. Upiši / za popis.").arg(word)); return; }
+        call.say(QStringLiteral("/%1 %2").arg(command->name, command->usage).simplified(), party_scene::Output::Progress);
+        call.say(command->help);
+        QStringList names; for (const auto& name : commands_->namesOf(command)) names << QStringLiteral("/") + name;
+        if (names.size() > 1) call.say(QStringLiteral("imena: ") + names.join(QStringLiteral(", ")));
+        if (!command->choices.isEmpty()) call.say(QStringLiteral("izbori: ") + command->choices.join(QStringLiteral(", ")));
+        call.say(QStringLiteral("skupina %1, modul %2").arg(command->group, ownerLabel(commands_->ownerOf(command))));
+        reply(true, QString());
+    }
+    // The console's model: one job per command run, nested under the run that
+    // started it, with output lines and one outcome; notes record changes in
+    // the set of commands.
+    enum JobState { JobRunning, JobDone, JobFailed, JobInterrupted };
+    // seq orders lines and runs exactly as they were created; several can
+    // share one millisecond.
+    struct ConsoleLine { qint64 at = 0; party_scene::Output kind = party_scene::Output::Info; QString text; quint64 seq = 0; };
+    struct ConsoleJob {
+        quint64 id = 0, parent = 0, seq = 0; int depth = 0;
+        qint64 started = 0, finished = 0;
+        QString line, sender, notice;
+        JobState state = JobRunning;
+        std::vector<ConsoleLine> output;
+    };
+    struct ConsoleNote { qint64 at = 0; QString text; };
+    static constexpr int consoleJobLimit = 240, consoleOutputLimit = 80;
+    const ConsoleJob* consoleJob(quint64 id) const
+    {
+        for (const auto& job : jobs_) if (job.id == id) return &job;
+        return nullptr;
+    }
+    ConsoleJob* consoleJob(quint64 id)
+    {
+        for (auto& job : jobs_) if (job.id == id) return &job;
+        return nullptr;
+    }
+    void connectConsole()
+    {
+        if (!commands_) return;
+        party_scene::CommandConsole console;
+        console.started = [this](const party_scene::CommandCall& call, const QString& line, quint64 parent) {
+            ConsoleJob job; job.id = nextJob_++; job.parent = parent; job.depth = call.depth; job.seq = ++consoleSeq_;
+            job.started = QDateTime::currentMSecsSinceEpoch(); job.line = line.left(400);
+            job.sender = call.sender.isEmpty() ? QStringLiteral("pozornica") : call.sender.left(48);
+            jobs_.push_back(std::move(job));
+            const quint64 id = jobs_.back().id;
+            while (int(jobs_.size()) > consoleJobLimit) jobs_.pop_front();
+            consoleChanged();
+            return id;
+        };
+        console.output = [this](quint64 id, party_scene::Output kind, const QString& line) {
+            auto* job = consoleJob(id); if (!job) return;
+            if (int(job->output.size()) >= consoleOutputLimit) job->output.erase(job->output.begin());
+            job->output.push_back({QDateTime::currentMSecsSinceEpoch(), kind, line.left(600), ++consoleSeq_});
+            consoleChanged();
+        };
+        console.finished = [this](quint64 id, bool ok, const QString& notice) {
+            auto* job = consoleJob(id); if (!job) return;
+            job->state = ok ? JobDone : JobFailed; job->finished = QDateTime::currentMSecsSinceEpoch(); job->notice = notice.left(600);
+            consoleChanged();
+        };
+        commands_->setConsole(this, std::move(console));
+        snapshotCommands(false);
+    }
+    // Console changes in one event-loop pass render once.
+    void consoleChanged()
+    {
+        if (renderQueued_) return;
+        renderQueued_ = true;
+        QTimer::singleShot(0, this, [this] { renderQueued_ = false; renderTimeline(); });
+    }
+    // Every quarter second: note commands that came or went, and refresh the
+    // elapsed time of runs still in progress once a second.
+    void tickConsole()
+    {
+        if (!commands_) return;
+        if (commands_->revision() != commandRevision_) snapshotCommands(consoleClock_.elapsed() > 2000);
+        const bool running = std::any_of(jobs_.begin(), jobs_.end(), [](const ConsoleJob& job) { return job.state == JobRunning; });
+        if (running && consoleClock_.elapsed() - renderedAt_ >= 1000) consoleChanged();
+    }
+    static QString ownerLabel(const QString& owner)
+    {
+        if (owner == QStringLiteral("partyStage")) return QStringLiteral("pozornica");
+        if (owner == QStringLiteral("partyRequestPanel")) return QStringLiteral("konzola");
+        if (owner == QStringLiteral("partyDance")) return QStringLiteral("ples");
+        if (owner == QStringLiteral("partyCommandsFile")) return QStringLiteral("datoteka");
+        if (owner == QStringLiteral("partyCommandsAgent")) return QStringLiteral("agent");
+        return owner.isEmpty() ? QStringLiteral("modul") : owner;
+    }
+    // Notes the commands a module brought (⊕) or took away (⊖) since the last
+    // look, with how many commands are live afterwards.
+    void snapshotCommands(bool announce)
+    {
+        commandRevision_ = commands_->revision();
+        QMap<QString, QString> now;
+        for (const auto* command : commands_->list()) now.insert(command->name, commands_->ownerOf(command));
+        if (announce) {
+            QMap<QString, QStringList> added, removed;
+            for (auto i = now.begin(); i != now.end(); ++i)
+                if (!commandOwners_.contains(i.key()) || commandOwners_.value(i.key()) != i.value()) added[i.value()] << QStringLiteral("/") + i.key();
+            for (auto i = commandOwners_.begin(); i != commandOwners_.end(); ++i)
+                if (!now.contains(i.key())) removed[i.value()] << QStringLiteral("/") + i.key();
+            const qint64 at = QDateTime::currentMSecsSinceEpoch();
+            const QString live = QStringLiteral("(%1 naredbi)").arg(now.size());
+            for (auto i = added.begin(); i != added.end(); ++i)
+                notes_.push_back({at, QStringLiteral("⊕ %1: %2 %3").arg(ownerLabel(i.key()), i.value().join(QStringLiteral(", ")), live)});
+            for (auto i = removed.begin(); i != removed.end(); ++i)
+                notes_.push_back({at, QStringLiteral("⊖ %1: %2 %3").arg(ownerLabel(i.key()), i.value().join(QStringLiteral(", ")), live)});
+            while (notes_.size() > 120) notes_.erase(notes_.begin());
+            if (!added.isEmpty() || !removed.isEmpty()) consoleChanged();
+        }
+        commandOwners_ = now;
+    }
+    // A /name in console text that names a live command becomes a link that
+    // puts it into the Magic box.
+    QString linkCommands(const QString& words) const
+    {
+        static const QRegularExpression token(QStringLiteral("(^|[\\s(,·:])/([\\p{L}\\p{N}_!?-]+)"), QRegularExpression::UseUnicodePropertiesOption);
+        QString html; qsizetype last = 0;
+        auto matches = token.globalMatch(words);
+        while (matches.hasNext()) {
+            const auto match = matches.next();
+            const auto* command = commands_ ? commands_->find(match.captured(2)) : nullptr;
+            if (!command) continue;
+            const QString inserted = QStringLiteral("/") + match.captured(2) + (command->usage.isEmpty() ? QString() : QStringLiteral(" "));
+            html += words.mid(last, match.capturedStart(2) - 1 - last).toHtmlEscaped();
+            html += QStringLiteral("<a href='insert:%1' style='color:%2;text-decoration:none'>/%3</a>")
+                .arg(QString::fromUtf8(QUrl::toPercentEncoding(inserted)), ConsoleStyle::command, match.captured(2).toHtmlEscaped());
+            last = match.capturedEnd(2);
+        }
+        return html + words.mid(last).toHtmlEscaped();
+    }
+    // A number and its unit never wrap apart.
+    static QString duration(qint64 ms)
+    {
+        const QChar keep(0x00A0);
+        if (ms < 1000) return QString::number(ms) + keep + QStringLiteral("ms");
+        if (ms < 60000) return QString::number(ms / 1000.0, 'f', 1).replace(QLatin1Char('.'), QLatin1Char(',')) + keep + QStringLiteral("s");
+        return QString::number(ms / 60000) + keep + QStringLiteral("min") + keep + QString::number((ms % 60000) / 1000) + keep + QStringLiteral("s");
+    }
+    QString consoleRow(int depth, const QString& mark, const QString& colour, const QString& html, int top = 0, int bottom = 0) const
+    {
+        return QStringLiteral("<p style='margin:%1px 0 %2px %3px;font-family:\"DejaVu Sans Mono\",monospace;font-size:%4px;color:%5'>"
+                              "<span style='color:%6'>%7</span> %8</p>")
+            .arg(top).arg(bottom).arg(14 + 22 * depth).arg(UiMetrics::small).arg(ConsoleStyle::text, colour, mark, html);
+    }
+    QString jobHtml(const ConsoleJob& job) const
+    {
+        const int depth = std::min(job.depth, 6);
+        party_scene::CommandCall parsed; party_scene::parseCommand(job.line, parsed);
+        const QString arguments = parsed.arguments.isEmpty() ? QString()
+            : QStringLiteral(" <span style='color:%1'>%2</span>").arg(ConsoleStyle::arguments, parsed.arguments.toHtmlEscaped());
+        // A nested run shares its parent's time and usually its sender; it
+        // names only its number, and its sender when that differs.
+        const auto* parent = job.parent ? consoleJob(job.parent) : nullptr;
+        const QString meta = parent ? (parent->sender == job.sender ? QStringLiteral("#%1").arg(job.id)
+                                                                     : QStringLiteral("#%1&nbsp;&nbsp;%2").arg(job.id).arg(job.sender.toHtmlEscaped()))
+            : QStringLiteral("#%1&nbsp;&nbsp;%2&nbsp;&nbsp;%3").arg(job.id)
+                  .arg(QDateTime::fromMSecsSinceEpoch(job.started).toString(QStringLiteral("HH:mm:ss")), job.sender.toHtmlEscaped());
+        QString html = QStringLiteral("<p style='margin:%1px 0 2px %2px;font-family:\"DejaVu Sans Mono\",monospace;font-size:%3px'>"
+                                      "<a href='job:%4' style='color:%5;text-decoration:none'>%6 /%7</a>%8"
+                                      "<span style='color:%9;font-size:%10px'>&nbsp;&nbsp;%11</span></p>")
+            .arg(depth ? 2 : 9).arg(depth ? 14 + 22 * depth - 18 : 0).arg(UiMetrics::secondary)
+            .arg(job.id).arg(ConsoleStyle::command, depth ? QStringLiteral("↳") : QStringLiteral("›"), parsed.word.toHtmlEscaped(), arguments,
+                 ConsoleStyle::muted).arg(UiMetrics::small).arg(meta);
+        // Output lines and the runs this run started, in the order they happened;
+        // a step's announcement comes before the run it starts.
+        struct Item { quint64 seq; const ConsoleLine* line; const ConsoleJob* child; };
+        std::vector<Item> items;
+        for (const auto& line : job.output) items.push_back({line.seq, &line, nullptr});
+        for (const auto& child : jobs_) if (child.parent == job.id) items.push_back({child.seq, nullptr, &child});
+        std::stable_sort(items.begin(), items.end(), [](const Item& a, const Item& b) { return a.seq < b.seq; });
+        for (const auto& item : items) {
+            if (item.child) { html += jobHtml(*item.child); continue; }
+            const auto& line = *item.line;
+            const bool error = line.kind == party_scene::Output::Error, warning = line.kind == party_scene::Output::Warning;
+            const bool progress = line.kind == party_scene::Output::Progress, missing = line.kind == party_scene::Output::Missing;
+            html += consoleRow(depth, error ? QStringLiteral("✗") : warning ? QStringLiteral("⚠") : progress ? QStringLiteral("→")
+                                      : missing ? QStringLiteral("⊗") : QStringLiteral("&nbsp;"),
+                               error ? ConsoleStyle::error : warning || missing ? ConsoleStyle::warning : progress ? ConsoleStyle::progress : ConsoleStyle::muted,
+                               linkCommands(line.text));
+        }
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        if (job.state == JobRunning) {
+            const qint64 waited = now - job.started;
+            html += waited >= 60000
+                ? consoleRow(depth, QStringLiteral("⋯"), ConsoleStyle::warning, QStringLiteral("još bez odgovora nakon %1").arg(duration(waited)), 0, depth ? 2 : 10)
+                : consoleRow(depth, QStringLiteral("⋯"), ConsoleStyle::progress, QStringLiteral("radi već %1").arg(duration(waited)), 0, depth ? 2 : 10);
+        } else if (job.state == JobInterrupted) {
+            html += consoleRow(depth, QStringLiteral("⊘"), ConsoleStyle::warning, QStringLiteral("prekinuto: pozornica je ponovo učitana"), 0, depth ? 2 : 10);
+        } else {
+            const bool ok = job.state == JobDone;
+            const QString words = job.notice.isEmpty() ? (ok ? QStringLiteral("gotovo") : QStringLiteral("nije uspjelo")) : job.notice;
+            html += consoleRow(depth, ok ? QStringLiteral("✓") : QStringLiteral("✗"), ok ? ConsoleStyle::ok : ConsoleStyle::error,
+                               linkCommands(words) + QStringLiteral("&nbsp;&nbsp;<span style='color:%1'>%2</span>").arg(ConsoleStyle::muted, duration(job.finished - job.started)),
+                               0, depth ? 2 : 10);
+        }
+        return html;
+    }
+    QString noteHtml(const ConsoleNote& note) const
+    {
+        return consoleRow(0, QStringLiteral("&nbsp;"), ConsoleStyle::muted, QStringLiteral("<span style='color:%1'>%2&nbsp;&nbsp;%3</span>")
+            .arg(ConsoleStyle::muted, QDateTime::fromMSecsSinceEpoch(note.at).toString(QStringLiteral("HH:mm:ss")), linkCommands(note.text)), 6, 8);
+    }
+    bool consoleVisible() const { return commands_ && commands_->hasConsole() && consoleView_ != QStringLiteral("razgovor"); }
+    void setConsoleView(const QString& view)
+    {
+        consoleView_ = view; unseenMessages_ = 0;
+        showPresence(presenceBase_); renderTimeline(true);
+    }
+    // The line above the transcript names its view when the view hides a part.
+    void showPresence(const QString& base)
+    {
+        presenceBase_ = base;
+        QString words = base;
+        if (consoleView_ == QStringLiteral("konzola"))
+            words += unseenMessages_ ? QStringLiteral(" (samo konzola, skrivenih poruka: %1)").arg(unseenMessages_) : QStringLiteral(" (samo konzola)");
+        else if (consoleView_ == QStringLiteral("razgovor")) words += QStringLiteral(" (samo razgovor)");
+        presence_->setText(words);
+    }
+    void putInComposer(const QString& line)
+    {
+        if (line.isEmpty()) return;
+        setComposerText(line, int(line.size()), int(line.size())); composerChanged(); message_->setFocus();
+    }
+    // Shell-style history of the commands typed here, kept across restarts.
+    void remember(const QString& line)
+    {
+        if (history_.isEmpty() || history_.last() != line) history_.append(line);
+        while (history_.size() > 200) history_.removeFirst();
+        QSettings(QStringLiteral("qtra"), QStringLiteral("party")).setValue(QStringLiteral("commandHistory"), history_);
+        historyIndex_ = -1;
+    }
+    bool browsingHistory() const
+    {
+        return historyIndex_ >= 0 && historyIndex_ < history_.size() && message_->toPlainText() == history_[historyIndex_];
+    }
+    void stepHistory(int direction)
+    {
+        if (!browsingHistory()) { historyDraft_ = message_->toPlainText(); historyIndex_ = int(history_.size()); }
+        historyIndex_ = std::max(0, historyIndex_ + direction);
+        if (historyIndex_ >= history_.size()) {
+            // Past the newest line the draft returns, even an empty one.
+            historyIndex_ = -1;
+            setComposerText(historyDraft_, int(historyDraft_.size()), int(historyDraft_.size())); composerChanged();
+            return;
+        }
+        const QString line = history_[historyIndex_];
+        const int index = historyIndex_;
+        putInComposer(line);
+        historyIndex_ = index;
+    }
+    // The console survives a reload of the stage module: the window keeps it.
+    void saveConsole()
+    {
+        if (commands_) commands_->clearConsole(this);
+        QJsonArray jobs, notes;
+        for (const auto& job : jobs_) {
+            QJsonArray output;
+            for (const auto& line : job.output)
+                output.append(QJsonObject{{QStringLiteral("at"), line.at}, {QStringLiteral("kind"), int(line.kind)}, {QStringLiteral("text"), line.text},
+                                          {QStringLiteral("seq"), qint64(line.seq)}});
+            jobs.append(QJsonObject{{QStringLiteral("id"), qint64(job.id)}, {QStringLiteral("parent"), qint64(job.parent)}, {QStringLiteral("depth"), job.depth},
+                {QStringLiteral("seq"), qint64(job.seq)}, {QStringLiteral("started"), job.started}, {QStringLiteral("finished"), job.finished}, {QStringLiteral("line"), job.line},
+                {QStringLiteral("sender"), job.sender}, {QStringLiteral("notice"), job.notice}, {QStringLiteral("state"), int(job.state)},
+                {QStringLiteral("output"), output}});
+        }
+        for (const auto& note : notes_) notes.append(QJsonObject{{QStringLiteral("at"), note.at}, {QStringLiteral("text"), note.text}});
+        if (auto* host = window())
+            host->setProperty("partyDeskConsole", QJsonDocument(QJsonObject{{QStringLiteral("next"), qint64(nextJob_)}, {QStringLiteral("seq"), qint64(consoleSeq_)},
+                {QStringLiteral("view"), consoleView_}, {QStringLiteral("jobs"), jobs}, {QStringLiteral("notes"), notes}}).toJson(QJsonDocument::Compact));
+    }
+    void restoreConsole()
+    {
+        const auto saved = QJsonDocument::fromJson(window() ? window()->property("partyDeskConsole").toByteArray() : QByteArray()).object();
+        if (saved.isEmpty()) return;
+        nextJob_ = std::max<quint64>(1, quint64(number(saved, "next", 1))); consoleSeq_ = quint64(number(saved, "seq", 0));
+        const QString view = text(saved, "view");
+        if (view == QStringLiteral("razgovor") || view == QStringLiteral("konzola")) consoleView_ = view;
+        for (const auto& value : saved.value(QStringLiteral("jobs")).toArray()) {
+            const auto object = value.toObject();
+            ConsoleJob job; job.id = quint64(number(object, "id", 0)); job.parent = quint64(number(object, "parent", 0)); job.seq = quint64(number(object, "seq", 0));
+            job.depth = int(number(object, "depth", 0)); job.started = qint64(number(object, "started", 0));
+            job.finished = qint64(number(object, "finished", 0)); job.line = text(object, "line"); job.sender = text(object, "sender");
+            job.notice = text(object, "notice"); job.state = JobState(std::clamp(int(number(object, "state", 0)), 0, 3));
+            // Their callbacks belonged to the previous generation.
+            if (job.state == JobRunning) job.state = JobInterrupted;
+            for (const auto& line : object.value(QStringLiteral("output")).toArray()) {
+                const auto row = line.toObject();
+                job.output.push_back({qint64(number(row, "at", 0)), party_scene::Output(std::clamp(int(number(row, "kind", 0)), 0, 4)), text(row, "text"),
+                                      quint64(number(row, "seq", 0))});
+            }
+            if (job.id) jobs_.push_back(std::move(job));
+        }
+        for (const auto& value : saved.value(QStringLiteral("notes")).toArray())
+            notes_.push_back({qint64(number(value.toObject(), "at", 0)), text(value.toObject(), "text")});
+        showPresence(presenceBase_); renderTimeline(true);
+    }
+    QJsonObject consoleStatus() const
+    {
+        static const char* states[] = {"running", "ok", "failed", "interrupted"};
+        static const char* kinds[] = {"info", "progress", "warning", "error", "missing"};
+        QJsonArray jobs, notes;
+        for (auto job = jobs_.size() > 40 ? jobs_.end() - 40 : jobs_.begin(); job != jobs_.end(); ++job) {
+            QJsonArray output;
+            for (const auto& line : job->output) output.append(QJsonObject{{QStringLiteral("kind"), kinds[int(line.kind)]}, {QStringLiteral("text"), line.text}});
+            jobs.append(QJsonObject{{QStringLiteral("id"), qint64(job->id)}, {QStringLiteral("parent"), qint64(job->parent)}, {QStringLiteral("depth"), job->depth},
+                {QStringLiteral("line"), job->line}, {QStringLiteral("sender"), job->sender}, {QStringLiteral("state"), states[job->state]},
+                {QStringLiteral("notice"), job->notice}, {QStringLiteral("output"), output}});
+        }
+        for (const auto& note : notes_) notes.append(note.text);
+        return {{QStringLiteral("view"), consoleView_}, {QStringLiteral("attached"), commands_ && commands_->hasConsole()},
+                {QStringLiteral("jobs"), jobs}, {QStringLiteral("notes"), notes}, {QStringLiteral("unseenMessages"), unseenMessages_},
+                {QStringLiteral("history"), QJsonArray::fromStringList(history_.mid(std::max<qsizetype>(0, history_.size() - 20)))},
+                {QStringLiteral("browsingHistory"), browsingHistory()}, {QStringLiteral("presence"), presence_->text()}};
+    }
+    quint64 nextJobId() const { return nextJob_; }
     using Done = std::function<void(QJsonObject, QString)>;
     QNetworkReply* call(const QString& path, const QJsonObject* data, Done done)
     {
@@ -1549,55 +2003,76 @@ private:
                 continue;
             }
             messageIds_.insert(id); messages_.append(message); changed = true; conversationActivity = true;
+            if (consoleView_ == QStringLiteral("konzola")) ++unseenMessages_;
         }
         if (conversationActivity) idleClock_.restart();
         if (!changed) {
             if (followBottom) animateChatToBottom();
             return;
         }
+        renderTimeline(followBottom);
+    }
+    // The transcript is one timeline: guest and DJ messages, and the console's
+    // command runs and notes, in the order they happened. The view can show
+    // all of it, only the conversation or only the console.
+    void renderTimeline(bool followBottom = false)
+    {
         auto* scroll = chat_->verticalScrollBar();
         const bool atBottom = followBottom || scroll->value() >= scroll->maximum() - 8 || followingBottom_;
         chatScroll_->stop(); followingBottom_ = false;
-        const int oldScroll = scroll->value(); QString html;
-        QList<QJsonObject> ordered;
-        for (const auto& value : messages_) ordered.append(value.toObject());
-        std::stable_sort(ordered.begin(), ordered.end(), [](const QJsonObject& a, const QJsonObject& b) {
-            const double at = number(a, "createdAt", 0), bt = number(b, "createdAt", 0);
-            if (at != bt) return at < bt;
-            return a.value(QStringLiteral("id")).toVariant().toLongLong() < b.value(QStringLiteral("id")).toVariant().toLongLong();
-        });
-        for (const auto& message : ordered) {
-            const bool dj = text(message, "role") == QStringLiteral("assistant");
-            const QString author = dj ? QStringLiteral("DJ") : text(message, "name", QStringLiteral("Gost"));
-            const QString id = message.value(QStringLiteral("id")).toVariant().toString();
-            const QString receipt = dj ? QString() : QStringLiteral(" <span style='font-family:monospace;color:%1'>%2</span>")
-                .arg(text(message, "status") == QStringLiteral("read") ? QStringLiteral("#8994a6") : QStringLiteral("#080f1d"),
-                     text(message, "status") == QStringLiteral("read") ? QStringLiteral("✓") : QStringLiteral("&nbsp;"));
-            QString work;
-            if (!dj) {
-                const bool recorded = messageWork_.contains(id);
-                const QString state = recorded ? effectiveWork(messageWork_.value(id).toObject())
-                    : processingIds_.contains(id) ? QStringLiteral("active") : QString();
-                QString mark = QStringLiteral("&nbsp;"), colour = QStringLiteral("#080f1d");
-                if (state == QStringLiteral("active")) { mark = QStringLiteral("●"); colour = QStringLiteral("#ffb16c"); }
-                else if (state == QStringLiteral("waiting")) { mark = QStringLiteral("◷"); colour = QStringLiteral("#a8b9cb"); }
-                else if (state == QStringLiteral("blocked")) { mark = QStringLiteral("◇"); colour = QStringLiteral("#f2c476"); }
-                else if (state == QStringLiteral("unconfirmed")) { mark = QStringLiteral("?"); colour = QStringLiteral("#f2c476"); }
-                else if (state == QStringLiteral("completed")) { mark = QStringLiteral("◆"); colour = QStringLiteral("#8ed8bd"); }
-                else if (state == QStringLiteral("cancelled")) { mark = QStringLiteral("–"); colour = QStringLiteral("#8593a6"); }
-                work = recorded ? QStringLiteral(" <a href='work:%1' style='font-family:monospace;color:%2;text-decoration:none'>%3</a>").arg(id.toHtmlEscaped(), colour, mark)
-                    : QStringLiteral(" <span style='font-family:monospace;color:%1'>%2</span>").arg(colour, mark);
+        const int oldScroll = scroll->value();
+        struct Entry { qint64 at; quint64 order; QString html; };
+        std::vector<Entry> entries;
+        if (consoleView_ != QStringLiteral("konzola")) {
+            for (const auto& value : messages_) {
+                const auto message = value.toObject();
+                entries.push_back({qint64(number(message, "createdAt", 0)), message.value(QStringLiteral("id")).toVariant().toULongLong(),
+                                   messageHtml(message)});
             }
-            const QString recall = dj ? QString() : canRecall(message)
-                ? QStringLiteral(" <a href='recall:%1' style='color:#b3f4fa;font-family:monospace;font-size:%2px;font-weight:bold;text-decoration:none'>&nbsp;×&nbsp;</a>").arg(lastSentId_).arg(UiMetrics::icon)
-                : QStringLiteral(" <span style='font-family:monospace;font-size:%1px'>&nbsp;&nbsp;&nbsp;</span>").arg(UiMetrics::icon);
-            html += QStringLiteral("<p style='margin:8px 0 13px'><b style='color:%1'>%2</b>%3%4%5<br><span style='color:#f0f2f7'>%6</span></p>")
-                .arg(dj ? QStringLiteral("#ff9a58") : QStringLiteral("#7de4ed"), author.toHtmlEscaped(), receipt,
-                     work, recall,
-                     text(message, "text").toHtmlEscaped().replace(QChar('\n'), QStringLiteral("<br>")));
         }
+        if (consoleView_ != QStringLiteral("razgovor")) {
+            for (const auto& job : jobs_) if (!job.parent || !consoleJob(job.parent)) entries.push_back({job.started, job.id, jobHtml(job)});
+            for (const auto& note : notes_) entries.push_back({note.at, 0, noteHtml(note)});
+        }
+        std::stable_sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) {
+            return a.at != b.at ? a.at < b.at : a.order < b.order;
+        });
+        QString html;
+        for (const auto& entry : entries) html += entry.html;
         chat_->setHtml(html); scroll->setValue(oldScroll); workPresentation_ = workStates();
+        renderedAt_ = consoleClock_.elapsed();
         if (atBottom) animateChatToBottom();
+    }
+    QString messageHtml(const QJsonObject& message) const
+    {
+        const bool dj = text(message, "role") == QStringLiteral("assistant");
+        const QString author = dj ? QStringLiteral("DJ") : text(message, "name", QStringLiteral("Gost"));
+        const QString id = message.value(QStringLiteral("id")).toVariant().toString();
+        const QString receipt = dj ? QString() : QStringLiteral(" <span style='font-family:monospace;color:%1'>%2</span>")
+            .arg(text(message, "status") == QStringLiteral("read") ? QStringLiteral("#8994a6") : QStringLiteral("#080f1d"),
+                 text(message, "status") == QStringLiteral("read") ? QStringLiteral("✓") : QStringLiteral("&nbsp;"));
+        QString work;
+        if (!dj) {
+            const bool recorded = messageWork_.contains(id);
+            const QString state = recorded ? effectiveWork(messageWork_.value(id).toObject())
+                : processingIds_.contains(id) ? QStringLiteral("active") : QString();
+            QString mark = QStringLiteral("&nbsp;"), colour = QStringLiteral("#080f1d");
+            if (state == QStringLiteral("active")) { mark = QStringLiteral("●"); colour = QStringLiteral("#ffb16c"); }
+            else if (state == QStringLiteral("waiting")) { mark = QStringLiteral("◷"); colour = QStringLiteral("#a8b9cb"); }
+            else if (state == QStringLiteral("blocked")) { mark = QStringLiteral("◇"); colour = QStringLiteral("#f2c476"); }
+            else if (state == QStringLiteral("unconfirmed")) { mark = QStringLiteral("?"); colour = QStringLiteral("#f2c476"); }
+            else if (state == QStringLiteral("completed")) { mark = QStringLiteral("◆"); colour = QStringLiteral("#8ed8bd"); }
+            else if (state == QStringLiteral("cancelled")) { mark = QStringLiteral("–"); colour = QStringLiteral("#8593a6"); }
+            work = recorded ? QStringLiteral(" <a href='work:%1' style='font-family:monospace;color:%2;text-decoration:none'>%3</a>").arg(id.toHtmlEscaped(), colour, mark)
+                : QStringLiteral(" <span style='font-family:monospace;color:%1'>%2</span>").arg(colour, mark);
+        }
+        const QString recall = dj ? QString() : canRecall(message)
+            ? QStringLiteral(" <a href='recall:%1' style='color:#b3f4fa;font-family:monospace;font-size:%2px;font-weight:bold;text-decoration:none'>&nbsp;×&nbsp;</a>").arg(lastSentId_).arg(UiMetrics::icon)
+            : QStringLiteral(" <span style='font-family:monospace;font-size:%1px'>&nbsp;&nbsp;&nbsp;</span>").arg(UiMetrics::icon);
+        return QStringLiteral("<p style='margin:8px 0 13px'><b style='color:%1'>%2</b>%3%4%5<br><span style='color:#f0f2f7'>%6</span></p>")
+            .arg(dj ? QStringLiteral("#ff9a58") : QStringLiteral("#7de4ed"), author.toHtmlEscaped(), receipt,
+                 work, recall,
+                 text(message, "text").toHtmlEscaped().replace(QChar('\n'), QStringLiteral("<br>")));
     }
     void fetchChat()
     {
@@ -1625,9 +2100,7 @@ private:
             // Receipt refreshes revisit recent IDs without skipping any IDs that
             // still need to arrive through the incremental history cursor.
             if (!receipts && !incoming.isEmpty()) cursor_ = incoming.last().toObject().value(QStringLiteral("id")).toVariant().toString();
-            presence_->setText(activeWorkCount() == 0
-                ? QStringLiteral("Poruke i zahtjevi DJ-u")
-                : QStringLiteral("DJ radi na poruci…"));
+            showPresence(activeWorkCount() == 0 ? QStringLiteral("Poruke i zahtjevi DJ-u") : QStringLiteral("DJ radi na poruci…"));
         });
     }
     void sendMessage()
@@ -1785,8 +2258,8 @@ private:
     {
         if (workStates() == workPresentation_) return;
         appendMessages({}, true);
-        if (activeWorkCount() == 0 && presence_->text() == QStringLiteral("DJ radi na poruci…"))
-            presence_->setText(QStringLiteral("Razgovor s DJ-em"));
+        if (activeWorkCount() == 0 && presenceBase_ == QStringLiteral("DJ radi na poruci…"))
+            showPresence(QStringLiteral("Razgovor s DJ-em"));
     }
     QNetworkAccessManager network_{this};
     QTimer searchDelay_, chatPoll_, idleReturn_, descriptionPoll_, noticeDismiss_;
@@ -1794,6 +2267,16 @@ private:
     QPropertyAnimation* chatScroll_;
     QUrl base_;
     QPointer<party_scene::Commands> commands_;
+    std::deque<ConsoleJob> jobs_;
+    std::vector<ConsoleNote> notes_;
+    quint64 nextJob_ = 1, commandRevision_ = 0, consoleSeq_ = 0;
+    QMap<QString, QString> commandOwners_;
+    QString consoleView_ = QStringLiteral("sve"), presenceBase_ = QStringLiteral("Razgovor s DJ-em"), historyDraft_;
+    QStringList history_;
+    int historyIndex_ = -1, unseenMessages_ = 0;
+    bool renderQueued_ = false;
+    QElapsedTimer consoleClock_;
+    qint64 renderedAt_ = 0;
     static constexpr int commandRole = Qt::UserRole + 7;
     int commandPick_ = -1;
     qint64 commandRuns_ = 0;
@@ -2594,14 +3077,21 @@ private:
         if (direction != QStringLiteral("next") && direction != QStringLiteral("previous")) return;
         dispatchPlayback(direction);
     }
-    void dispatchPlayback(const QString& direction)
+    // The verified outcome goes to done when a command asked for it, and to
+    // the desk's notice for the shortcuts.
+    using PlaybackDone = std::function<void(bool ok, const QString& notice)>;
+    void dispatchPlayback(const QString& direction, PlaybackDone done = {})
     {
-        const auto control = playbackView(); if (!control.enabled) return;
+        const auto report = [this, done](bool ok, const QString& notice) {
+            if (done) done(ok, notice); else if (desk_) desk_->showNotice(notice);
+        };
+        const auto control = playbackView();
+        if (!control.enabled) { if (done) done(false, control.reason.isEmpty() ? QStringLiteral("Spotify trenutno nije spreman.") : control.reason); return; }
         QFile file(QFileInfo(stateFile_).dir().filePath(QStringLiteral("admin-token")));
-        if (!file.open(QIODevice::ReadOnly)) { if (desk_) desk_->showNotice(QStringLiteral("Privatna DJ kontrola nije dostupna.")); return; }
+        if (!file.open(QIODevice::ReadOnly)) { report(false, QStringLiteral("Privatna DJ kontrola nije dostupna.")); return; }
         const QByteArray token = file.read(4097).trimmed();
         if (token.isEmpty() || token.size() > 4096 || token.contains('\n') || token.contains('\r')) {
-            if (desk_) desk_->showNotice(QStringLiteral("Privatna DJ kontrola nije dostupna.")); return;
+            report(false, QStringLiteral("Privatna DJ kontrola nije dostupna.")); return;
         }
         QJsonObject data{{QStringLiteral("expectedCurrentUid"), control.uid}, {QStringLiteral("expectedDeviceId"), control.device},
                          {QStringLiteral("source"), QStringLiteral("native")}};
@@ -2614,7 +3104,7 @@ private:
         request.setTransferTimeout(12000); request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
         playbackBusy_ = true; const qint64 started = QDateTime::currentMSecsSinceEpoch(); updatePlaybackControl();
         auto* reply = controlNetwork_.post(request, QJsonDocument(data).toJson(QJsonDocument::Compact));
-        connect(reply, &QNetworkReply::finished, this, [this, reply, started, direction, desired = !control.paused, uid = control.uid, device = control.device] {
+        connect(reply, &QNetworkReply::finished, this, [this, reply, started, direction, done, desired = !control.paused, uid = control.uid, device = control.device] {
             const auto document = QJsonDocument::fromJson(reply->readAll()); const auto result = document.object();
             const auto observed = result.value(QStringLiteral("status")).toObject();
             const auto actual = observed.value(QStringLiteral("playbackState")).toObject();
@@ -2658,13 +3148,15 @@ private:
                     : QStringLiteral("Spotify je vratio prethodnu pjesmu.");
             }
             if (confirmed) {
-                if (desk_ && number(observed, "observedAt", 0) >= number(state_.value(QStringLiteral("spotify")).toObject(), "observedAt", 0))
+                if (done) done(true, notice);
+                else if (desk_ && number(observed, "observedAt", 0) >= number(state_.value(QStringLiteral("spotify")).toObject(), "observedAt", 0))
                     desk_->showNotice(notice);
             } else {
                 const QString error = text(result, "error", reply->error() == QNetworkReply::NoError
                     ? QStringLiteral("Spotify još nije potvrdio rezultat.") : reply->errorString());
                 const bool untouched = result.value(QStringLiteral("dispatched")).isBool() && !result.value(QStringLiteral("dispatched")).toBool();
-                if (desk_) desk_->showNotice((untouched ? QStringLiteral("Nije promijenjeno: ") : QStringLiteral("Ishod provjeravam: ")) + error);
+                const QString words = (untouched ? QStringLiteral("Nije promijenjeno: ") : QStringLiteral("Ishod provjeravam: ")) + error;
+                if (done) done(false, words); else if (desk_) desk_->showNotice(words);
             }
             playbackRefreshAfter_ = started;
             reply->deleteLater(); refreshPlaybackState(); updatePlaybackControl();
@@ -3573,13 +4065,16 @@ private:
     // Speaks over the playing song through the service's mixer. The service
     // always shows the words as a caption; speech needs /govor uključi and a
     // fresh playing occurrence.
-    void speakLine(const QString& words, party_scene::CommandReply reply)
+    // A run that asked for speech and got only the caption names the missing
+    // resource in its console row.
+    void speakLine(const QString& words, party_scene::CommandReply reply, const party_scene::CommandCall* call = nullptr)
     {
         adminPost(QStringLiteral("speak"), {{QStringLiteral("requestId"), QStringLiteral("magic-") + QUuid::createUuid().toString(QUuid::WithoutBraces)},
                                             {QStringLiteral("text"), words}, {QStringLiteral("caption"), true}},
-            [reply](QJsonObject data, QString error) {
+            [reply, run = call ? *call : party_scene::CommandCall{}](QJsonObject data, QString error) {
                 if (!error.isEmpty()) { reply(false, QStringLiteral("Nije izgovoreno: ") + error); return; }
                 if (data.value(QStringLiteral("queued")).toBool()) { reply(true, QStringLiteral("Izgovaram, a tekst je i na ekranu.")); return; }
+                run.say(QStringLiteral("govor"), party_scene::Output::Missing);
                 reply(true, QStringLiteral("Tekst je na ekranu, bez izgovora: ") + text(data, "error", QStringLiteral("govor nije dostupan.")));
             });
     }
@@ -3602,13 +4097,32 @@ private:
         missionStart_ = seconds(); missionKind_ = ((kind % 4) + 4) % 4;
         missionText_ = words; missionHoldsText_ = true;
     }
-    void startCountdown(int secondsLeft, const QString& finale)
+    void startCountdown(int secondsLeft, const QString& finale, const party_scene::CommandCall& call)
     {
         countdownStart_ = seconds(); countdownSeconds_ = secondsLeft; countdownFinale_ = finale;
-        // The finale fires the confetti through whichever module owns /konfeti.
-        QTimer::singleShot(secondsLeft * 1000, this, [this, started = countdownStart_] {
-            if (commands_ && started == countdownStart_) commands_->run(QStringLiteral("/konfeti"), QString(), [](bool, const QString&) {});
+        const double started = countdownStart_;
+        // Each second is a console line under the countdown's run. The finale
+        // fires the confetti through whichever module owns /konfeti, as a run
+        // nested under the countdown.
+        for (int left = secondsLeft - 1; left >= 1; --left)
+            QTimer::singleShot((secondsLeft - left) * 1000, this, [this, call, left, started] {
+                if (started == countdownStart_) call.say(QString::number(left), party_scene::Output::Progress);
+            });
+        QTimer::singleShot(secondsLeft * 1000, this, [this, call, finale, started] {
+            if (!commands_ || started != countdownStart_) return;
+            call.say(finale, party_scene::Output::Progress);
+            commands_->run(QStringLiteral("/konfeti"), call.sender, {}, &call);
         });
+    }
+    // Runs a command line for another program, such as the DJ agent. The
+    // console shows the run under the given sender, and its outcome lands
+    // there. Returns the run's console number, or 0 without a console.
+    qint64 runCommandLine(const QString& line, const QString& sender)
+    {
+        if (!commands_) return -1;
+        const qint64 job = desk_ && commands_->hasConsole() ? qint64(desk_->nextJobId()) : 0;
+        commands_->run(line, sender.isEmpty() ? QStringLiteral("agent") : sender.left(48), {});
+        return job;
     }
     // Matches an argument against a choice table without case or diacritics.
     static QString choose(const QString& argument, const QList<QPair<QStringList, QString>>& table)
@@ -3635,13 +4149,13 @@ private:
                 if (words.isEmpty()) { reply(false, QStringLiteral("Napiši posvetu: /posveta Ova je za ekipu iz C-11!")); return; }
                 const bool named = !call.sender.isEmpty() && call.sender != QStringLiteral("Gost") && call.sender != QStringLiteral("Laptop");
                 startDelivery(0, words);
-                speakLine((named ? call.sender + QStringLiteral(" šalje posvetu: ") : QStringLiteral("Posveta: ")) + words, reply);
+                speakLine((named ? call.sender + QStringLiteral(" šalje posvetu: ") : QStringLiteral("Posveta: ")) + words, reply, &call);
             });
         add(QStringLiteral("reci"), {QStringLiteral("say"), QStringLiteral("kazi")}, QStringLiteral("<tekst>"),
             QStringLiteral("DJ izgovara tekst preko pjesme"), speech, {},
             [this](const CommandCall& call, CommandReply reply) {
                 if (call.arguments.simplified().isEmpty()) { reply(false, QStringLiteral("Što da kažem? /reci Dobro došli u laboratorij!")); return; }
-                speakLine(call.arguments.simplified(), reply);
+                speakLine(call.arguments.simplified(), reply, &call);
             });
         add(QStringLiteral("govor"), {QStringLiteral("tts"), QStringLiteral("speech")}, QStringLiteral("uključi|isključi|stanje"),
             QStringLiteral("Uključuje ili isključuje izgovor"), speech, {QStringLiteral("uključi"), QStringLiteral("isključi"), QStringLiteral("stanje")},
@@ -3700,7 +4214,7 @@ private:
                 const int secondsLeft = number ? count : 10;
                 if (secondsLeft < 1 || secondsLeft > 60) { reply(false, QStringLiteral("Odbrojavanje traje od 1 do 60 sekundi.")); return; }
                 const QString finale = (number ? call.arguments.section(QLatin1Char(' '), 1) : call.arguments).simplified();
-                startCountdown(secondsLeft, finale.isEmpty() ? QStringLiteral("SADA!") : finale.left(40));
+                startCountdown(secondsLeft, finale.isEmpty() ? QStringLiteral("SADA!") : finale.left(40), call);
                 reply(true, QStringLiteral("Odbrojavam od %1.").arg(secondsLeft));
             });
         add(QStringLiteral("foto"), {QStringLiteral("photo"), QStringLiteral("slika")}, QString(), QStringLiteral("Fotografija iz knjige 30 godina LARICS-a"), stage, {},
@@ -3746,7 +4260,10 @@ private:
                 const QString theme = choose(call.arguments, motifs);
                 const QString uid = text(state_.value(QStringLiteral("nowPlaying")).toObject(), "uid");
                 if (theme.isEmpty()) { reply(false, QStringLiteral("Odaberi rekvizit: ploča, zvučnik, slušalice, mikrofon, boce, koktel, kompas, maslačak, žar ili auto.")); return; }
-                if (uid.isEmpty()) { reply(false, QStringLiteral("Motiv se veže uz pjesmu koja svira, a nijedna ne svira.")); return; }
+                if (uid.isEmpty()) {
+                    call.say(QStringLiteral("pjesma koja svira"), party_scene::Output::Missing);
+                    reply(false, QStringLiteral("Motiv se veže uz pjesmu koja svira, a nijedna ne svira.")); return;
+                }
                 scene({{QStringLiteral("songVisual"), theme == QStringLiteral("auto") ? QJsonValue() : QJsonValue(QJsonObject{
                           {QStringLiteral("trackUid"), uid}, {QStringLiteral("theme"), theme}})}},
                       QStringLiteral("Motiv do kraja pjesme: ") + call.arguments.simplified(), reply);
@@ -3791,19 +4308,25 @@ private:
                 scene(change, effect ? QStringLiteral("Efekti uz stil prsten.") : QStringLiteral("Efekti su isključeni."), reply);
             });
 
-        const auto playbackCommand = [this](QAction* action, QString started) {
-            return [this, action, started](const CommandCall&, CommandReply reply) {
+        // The same guarded dispatch as the shortcuts; the run stays open in the
+        // console until Spotify has confirmed or refused.
+        const auto playbackCommand = [this](QString direction, QString started) {
+            return [this, direction, started](const CommandCall& call, CommandReply reply) {
                 const auto control = playbackView();
-                if (!control.enabled) { reply(false, control.reason.isEmpty() ? QStringLiteral("Spotify trenutno nije spreman.") : control.reason); return; }
-                action->trigger(); reply(true, started);
+                if (!control.enabled) {
+                    call.say(QStringLiteral("Spotify"), party_scene::Output::Missing);
+                    reply(false, control.reason.isEmpty() ? QStringLiteral("Spotify trenutno nije spreman.") : control.reason); return;
+                }
+                call.say(started, party_scene::Output::Progress);
+                dispatchPlayback(direction, [reply](bool ok, const QString& notice) { reply(ok, notice); });
             };
         };
         add(QStringLiteral("pauza"), {QStringLiteral("pause"), QStringLiteral("play"), QStringLiteral("pusti")}, QString(),
-            QStringLiteral("Pauza ili nastavak (Ctrl+P)"), playback, {}, playbackCommand(playbackAction_, QStringLiteral("Šaljem Spotifyju…")));
+            QStringLiteral("Pauza ili nastavak (Ctrl+P)"), playback, {}, playbackCommand(QString(), QStringLiteral("Šaljem Spotifyju…")));
         add(QStringLiteral("dalje"), {QStringLiteral("next"), QStringLiteral("skip"), QStringLiteral("sljedeća")}, QString(),
-            QStringLiteral("Sljedeća pjesma (Ctrl+N)"), playback, {}, playbackCommand(nextAction_, QStringLiteral("Tražim sljedeću pjesmu…")));
+            QStringLiteral("Sljedeća pjesma (Ctrl+N)"), playback, {}, playbackCommand(QStringLiteral("next"), QStringLiteral("Tražim sljedeću pjesmu…")));
         add(QStringLiteral("natrag"), {QStringLiteral("back"), QStringLiteral("prev"), QStringLiteral("previous")}, QString(),
-            QStringLiteral("Prethodna pjesma ili početak ove (Ctrl+B)"), playback, {}, playbackCommand(previousAction_, QStringLiteral("Vraćam pjesmu…")));
+            QStringLiteral("Prethodna pjesma ili početak ove (Ctrl+B)"), playback, {}, playbackCommand(QStringLiteral("previous"), QStringLiteral("Vraćam pjesmu…")));
     }
     // Declared commands are data: a name, help and steps that run other
     // commands, call a service action, show a caption or speak. {args} and
@@ -3835,15 +4358,18 @@ private:
             for (const auto& choice : entry.value(QStringLiteral("choices")).toArray()) choices << choice.toString();
             commands_->add(owner, {name, aliases, text(entry, "usage"), text(entry, "help", QStringLiteral("Naredba iz datoteke")),
                 text(entry, "group", group), choices,
-                [this, steps, name](const party_scene::CommandCall& call, party_scene::CommandReply reply) {
-                    runSteps(steps, call); reply(true, QStringLiteral("/%1 je pokrenuta.").arg(name));
+                [this, steps](const party_scene::CommandCall& call, party_scene::CommandReply reply) {
+                    runSteps(steps, call, std::move(reply));
                 }});
             ++count;
         }
         commandsDeclared_ = count;
         return problems.join(QStringLiteral("; "));
     }
-    void runSteps(const QJsonArray& steps, const party_scene::CommandCall& call)
+    // Runs a declared command's steps. Each step announces itself in the
+    // console when it starts, commands it runs appear nested under this run,
+    // and this run answers once its last step has answered.
+    void runSteps(const QJsonArray& steps, const party_scene::CommandCall& call, party_scene::CommandReply reply)
     {
         const auto fill = [call](QString words) {
             return words.replace(QStringLiteral("{args}"), call.arguments).replace(QStringLiteral("{sender}"), call.sender).simplified();
@@ -3855,28 +4381,49 @@ private:
             if (value.isArray()) { QJsonArray array; for (const auto& item : value.toArray()) array.append(fillValue(item)); return array; }
             return value;
         };
-        // A failed step reports on the desk without stopping the others.
-        const auto report = [this](bool ok, const QString& notice) { if (!ok && desk_) desk_->showNotice(notice); };
+        struct Progress { int pending = 0, failed = 0, total = 0; party_scene::CommandReply reply; };
+        const auto progress = std::make_shared<Progress>();
+        progress->pending = progress->total = int(steps.size()); progress->reply = std::move(reply);
+        // A nested command reports in its own row; other steps report here.
+        const auto answered = [progress, call](bool ok, const QString& notice, bool nested) {
+            if (!nested && !notice.isEmpty()) call.say(notice, ok ? party_scene::Output::Info : party_scene::Output::Error);
+            if (!ok) ++progress->failed;
+            if (--progress->pending > 0) return;
+            progress->reply(progress->failed == 0, progress->failed == 0
+                ? QStringLiteral("Svi koraci su gotovi (%1).").arg(progress->total)
+                : QStringLiteral("%1 od %2 koraka nije uspjelo.").arg(progress->failed).arg(progress->total));
+        };
+        int index = 0;
         for (const auto& value : steps) {
-            const auto step = value.toObject();
-            std::function<void()> action;
+            const auto step = value.toObject(); ++index;
+            std::function<void()> action; QString label;
             if (step.contains(QStringLiteral("run"))) {
-                const QString line = fill(text(step, "run"));
-                action = [this, line, sender = call.sender, report] { if (commands_) commands_->run(line, sender, report); };
+                const QString line = fill(text(step, "run")); label = line;
+                action = [this, line, call, answered] {
+                    if (!commands_) { answered(false, QStringLiteral("naredbe nisu dostupne"), false); return; }
+                    commands_->run(line, call.sender, [answered](bool ok, const QString& notice) { answered(ok, notice, true); }, &call);
+                };
             } else if (step.contains(QStringLiteral("admin"))) {
                 const QString name = text(step, "admin"); const QJsonObject body = fillValue(step.value(QStringLiteral("body")).toObject()).toObject();
-                action = [this, name, body, report] {
-                    adminPost(name, body, [report](QJsonObject, QString error) { if (!error.isEmpty()) report(false, error); });
+                label = QStringLiteral("služba ") + name;
+                action = [this, name, body, answered] {
+                    adminPost(name, body, [answered](QJsonObject, QString error) { answered(error.isEmpty(), error, false); });
                 };
             } else if (step.contains(QStringLiteral("caption"))) {
                 const QString words = fill(text(step, "caption")); const double shown = number(step, "seconds", 7);
-                action = [this, words, shown, report] { caption(words, shown, report); };
+                label = QStringLiteral("natpis „%1”").arg(words);
+                action = [this, words, shown, answered] { caption(words, shown, [answered](bool ok, const QString& notice) { answered(ok, notice, false); }); };
             } else {
                 const QString words = fill(text(step, "speak"));
-                action = [this, words, report] { speakLine(words, report); };
+                label = QStringLiteral("govor „%1”").arg(words);
+                action = [this, words, answered] { speakLine(words, [answered](bool ok, const QString& notice) { answered(ok, notice, false); }); };
             }
+            const QString heading = QStringLiteral("korak %1/%2: %3").arg(index).arg(steps.size()).arg(label);
+            const auto begin = [call, heading, action] { call.say(heading, party_scene::Output::Progress); action(); };
             const double delay = number(step, "delay", 0);
-            if (delay <= 0) action(); else QTimer::singleShot(int(delay * 1000), this, action);
+            if (delay <= 0) { begin(); continue; }
+            call.say(QStringLiteral("korak %1/%2 počinje za %3 s").arg(index).arg(steps.size()).arg(delay));
+            QTimer::singleShot(int(delay * 1000), this, begin);
         }
     }
     // The commands file is watched: saving it replaces its commands at once.
@@ -4056,6 +4603,9 @@ void run(const RuntimeAgentHost* host)
     if (request.contains(QStringLiteral("commandsFile"))) stage->setCommandsFile(text(request, "commandsFile"));
     QString commandsProblem;
     if (request.value(QStringLiteral("commands")).isArray()) commandsProblem = stage->setAgentCommands(request.value(QStringLiteral("commands")).toArray());
+    qint64 commandJob = -1;
+    if (request.value(QStringLiteral("runCommand")).isString())
+        commandJob = stage->runCommandLine(text(request, "runCommand"), text(request, "sender"));
     if (request.contains(QStringLiteral("composerDraft"))) stage->restoreComposerDraft(request.value(QStringLiteral("composerDraft")).toObject());
     if (request.value(QStringLiteral("lyricsMode")).isBool()) stage->setLyricsMode(request.value(QStringLiteral("lyricsMode")).toBool());
     if (request.contains(QStringLiteral("panel"))) stage->showRequests(request.value(QStringLiteral("panel")).toBool());
@@ -4070,6 +4620,7 @@ void run(const RuntimeAgentHost* host)
     if (request.contains(QStringLiteral("setSearchIntent"))) intentResult = stage->setSearchIntent(request.value(QStringLiteral("setSearchIntent")).toObject());
     QJsonObject result = stage->status();
     if (!commandsProblem.isEmpty()) result.insert(QStringLiteral("commandsError"), commandsProblem);
+    if (commandJob >= 0) result.insert(QStringLiteral("commandJob"), commandJob);
     if (!intentResult.isEmpty()) result.insert(QStringLiteral("searchIntentResult"), intentResult);
     if (request.value(QStringLiteral("getComposerDraft")).toBool()) result.insert(QStringLiteral("composerDraft"), stage->composerDraft());
     host->complete_json(host->invocation_context, QJsonDocument(result).toJson(QJsonDocument::Compact).constData());

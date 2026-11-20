@@ -634,8 +634,10 @@ diacritics. A name or alias registered again replaces the older command, and an
 owner's commands leave with it, so a released or reloaded module takes its
 commands along without restarting the desk. The stage owns the speech, scene,
 caption, robot, countdown, photo, lyrics and playback commands, the dance owns
-`/ples` and `/konfeti`, and the desk owns `/pjesma` and `/pomoć`. A command
-reports back once with whether it did what it says and a notice for the desk.
+`/ples` and `/konfeti`, and the desk owns `/pjesma`, `/pomoć` and the console
+commands. A command reports back once with whether it did what it says and a
+notice; a second reply is ignored. It may also write console output lines, before
+or after that reply.
 
 Service commands post to `/api/admin/<action>` with the local admin token and
 the `qtra-native` operator label; a remote service or a missing token refuses
@@ -643,8 +645,11 @@ them before anything is sent. `/foto` without a filename shows a random
 photograph other than the one on screen. `/robot` and `/posveta` start a
 delivery that keeps its words for the whole bubble, which widens and wraps up to
 three lines. `/odbrojavanje` draws a large number with a sweeping ring in the
-time-driven overlay and, at zero, its finale word; the finale runs `/konfeti`
-through the registry, so it fires whichever module owns that command. The
+time-driven overlay and, at zero, its finale word; each second is a console
+line, and the finale runs `/konfeti` through the registry as a run nested under
+the countdown, so it fires whichever module owns that command. `/pauza`,
+`/dalje` and `/natrag` use the shortcuts' guarded dispatch, and their run stays
+open until Spotify confirms or refuses. The
 confetti cannons fire 120 pieces from both bottom corners with drag, gravity
 and flipping, as one scene item in front of the stage.
 
@@ -671,20 +676,75 @@ A step has exactly one of `run` (another command line), `admin` (`cue`, `speak`,
 `speak`, and an optional `delay` from 0 to 600 seconds after the command starts.
 `{args}` and `{sender}` are replaced in every string. A name has no spaces or
 slashes, and a command has 1 to 24 steps; the stage reports problems in
-`magicCommands.error` and on the desk. A failed step reports on the desk without
-stopping the others. Stage status lists every live command with its names,
+`magicCommands.error` and on the desk. Each step announces itself in the console
+when it starts, a command it runs is nested under it, and a failed step is
+reported there without stopping the others. The declared command's run answers
+once its last step has answered: ok when every step succeeded. Stage status lists every live command with its names,
 group and owner in `magicCommands`; the desk reports `commands` with the current
 suggestions, the run count and the last command.
 
+### Console
+
+The desk's transcript is also the commands' console: one timeline of guest and
+DJ messages, command runs and notes, in the order they happened. The registry
+tells one console about every run, whoever starts it: the Magic box, the
+countdown, a declared command's steps or the DJ agent through the stage's run
+request. A run shows its line (click it to put it back in the Magic box), its
+number, time and sender, its output lines (`→` progress, `⚠` warning, `✗` error,
+`⊗` a missing resource, and plain information) and its outcome with the time it
+took. A run started by
+another run is indented under it. Runs still working show how long they have
+been working, and after a minute that they have not answered yet. Any `/name`
+of a live command in the console is a link that puts it into the Magic box.
+
+A command started from the Magic box clears the box at once, unless it fails
+before answering; a command that keeps working continues as a console job, and
+the box takes the next command meanwhile. The console shows every outcome, and
+the notice bubble repeats only failures, or every outcome while the console rows
+are hidden. A run nested deeper than six levels fails instead of running, so a
+declared command that runs itself stops. When a module brings or takes away
+commands, a note marks the change with ⊕ or ⊖ and counts the live commands,
+for example `⊕ ples: /konfeti, /ples (31 naredbi)`. A run that lacked a
+resource it needs names it with `⊗`: Spotify for the playback commands, speech
+for `/posveta` and `/reci`, a playing song for `/motiv`. ⊕ and ⊗ are the OR and
+AND of the matrix-based discrete-event control in Bogdan, Lewis, Kovačić and
+Mireles, *Manufacturing Systems Control Design* (Springer, 2006).
+
+**Up** in an empty Magic box recalls the commands typed there, newest first,
+and **Down** returns toward the draft; the history keeps 200 lines across
+restarts. The console's own commands:
+
+| Command | Effect |
+| --- | --- |
+| `/pomoć [naredba]` | lists every command in the console, grouped, or everything about one: names, usage, choices, group and module |
+| `/povijest [broj]` | the last typed commands |
+| `/ponovi [#posao]` | runs the last command, or a numbered run, again, nested under itself |
+| `/prikaz sve\|razgovor\|konzola` | shows everything, only the conversation or only the console; the line above the transcript names a partial view and counts the messages it hides |
+| `/moduli` | which module carries which commands |
+| `/ispiši <tekst>` | prints text in the console, for declared commands |
+| `/očisti` | clears the console rows; the conversation stays |
+| `/kopiraj` | copies the shown transcript as text |
+
+The console outlives a reload of the stage module: the window keeps its runs,
+notes and view, and runs whose callbacks belonged to the old module show as
+interrupted. A run request with `runCommand` runs a command line as the DJ agent
+(`sender` names it, `agent` by default) and returns its console number as
+`commandJob`. The desk reports `console` with the view, the last 40 runs with
+their output, the notes, the hidden-message count and the history.
+
 ```sh
 python3 -m unittest discover -s tests -p test_party_stage.py -k magic_box -v
+python3 -m unittest discover -s tests -p test_party_stage.py -k console_multiplexes -v
 python3 -m unittest discover -s tests -p test_party_dance.py -k magic_box -v
 ```
 
 The first checks listing, filtering, diacritics, Tab completion, every service
 action with its token and operator label, rejected arguments that send nothing,
 robot messages, the countdown, `//` messages, a declared file that is edited
-while running, invalid declarations and agent commands. The second switches,
+while running, invalid declarations and agent commands. The console case checks
+the order of runs and messages in one transcript, nested step output, the depth
+limit, `/ponovi`, history keys, the views, `/očisti`, an agent run, notes for
+commands that come and go, and the console surviving a stage reload. The third switches,
 holds and resumes acts, fires confetti directly and from a countdown, and
 releases and reloads the dance to show its commands leaving and returning.
 

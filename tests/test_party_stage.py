@@ -767,6 +767,14 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
             self.eventually(lambda: self.run_stage()["commands"]["runs"] > runs, f"{words} did not finish")
         return self.run_stage()
 
+    def console_job(self, line, state=None):
+        """The latest console run of a command line, once it reaches the state."""
+        def find():
+            jobs = [j for j in self.run_stage()["console"]["jobs"] if j["line"] == line]
+            return jobs[-1] if jobs and (state is None or jobs[-1]["state"] == state) else None
+        self.eventually(lambda: find() is not None, f"{line} did not reach the console as {state or 'a run'}")
+        return find()
+
     def test_magic_box_commands_list_complete_and_run(self):
         (self.folder / "admin-token").write_text("private-fixture-token")
         self.state["nowPlaying"]["uid"] = "fixture-occurrence"
@@ -774,11 +782,12 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.run_stage(stateFile=str(self.state_file))
         listed = self.magic("/", enter=False)["commands"]
         self.assertTrue(listed["mode"])
-        for name in ("/posveta ", "/reci ", "/govor ", "/natpis ", "/robot ", "/odbrojavanje ", "/scena ", "/motiv ", "/pomoć"):
+        for name in ("/posveta ", "/reci ", "/govor ", "/natpis ", "/robot ", "/odbrojavanje ", "/scena ", "/motiv ", "/pomoć "):
             self.assertIn(name, listed["suggestions"])
         self.assertEqual(self.magic("/pos", enter=False)["commands"]["suggestions"], ["/posveta "])
         # Diacritics are optional, and an alias completes to itself.
-        self.assertEqual(self.magic("/pomoc", enter=False)["commands"]["suggestions"], ["/pomoć"])
+        # /pomoć takes an optional command name, so it completes with a space.
+        self.assertEqual(self.magic("/pomoc", enter=False)["commands"]["suggestions"], ["/pomoć "])
         self.assertEqual(self.magic("/say", enter=False)["commands"]["suggestions"], ["/say"])
         # The Spotify switch is live on Ctrl+Tab, so plain Tab stays with completion.
         # A stub helper only records that the stage asked for the switch.
@@ -804,22 +813,26 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         cue = acted("cue")
         self.assertEqual(cue["body"]["text"], "Bok, laboratorij!")
         self.assertEqual(cue["operator"], "qtra-native")
-        self.eventually(lambda: self.run_stage()["panelNotice"] == "Natpis je na ekranu.", "the caption was not confirmed")
+        # A success is reported in the console, not in a bubble over it.
+        self.assertEqual(self.console_job("/natpis Bok, laboratorij!", "ok")["notice"], "Natpis je na ekranu.")
+        self.assertNotEqual(self.run_stage()["panelNotice"], "Natpis je na ekranu.")
         self.assertEqual(self.composer_text(), "", "a completed command stayed in the box")
 
         status = self.magic("/posveta Ova je za C-11")
         self.assertEqual(acted("speak")["body"]["text"], "Posveta: Ova je za C-11")
         self.assertTrue(acted("speak")["body"]["caption"])
         self.assertEqual(status["delivery"]["text"], "Ova je za C-11")
-        self.eventually(lambda: self.run_stage()["panelNotice"].startswith("Tekst je na ekranu, bez izgovora"),
-                        "speech without a playing occurrence was not explained")
+        dedication = self.console_job("/posveta Ova je za C-11", "ok")
+        self.assertTrue(dedication["notice"].startswith("Tekst je na ekranu, bez izgovora"), "speech without a playing occurrence was not explained")
+        # The run names the resource it lacked.
+        self.assertIn({"kind": "missing", "text": "govor"}, dedication["output"])
 
         self.magic("/scena laseri"); self.assertEqual(acted("scene")["body"], {"mode": "laser"})
         self.magic("/efekt sfera möbius"); self.assertEqual(acted("scene", 2)["body"], {"effect": 3, "audioStyle": "ring"})
         self.magic("/motiv koktel")
         self.assertEqual(acted("scene", 3)["body"], {"songVisual": {"trackUid": "fixture-occurrence", "theme": "cocktail"}})
         self.magic("/govor uključi"); self.assertEqual(acted("configure")["body"], {"speechEnabled": True})
-        self.eventually(lambda: self.run_stage()["panelNotice"] == "Govor je uključen.", "speech was not reported on")
+        self.assertEqual(self.console_job("/govor uključi", "ok")["notice"], "Govor je uključen.")
 
         before = len(self.server.admin_actions)
         status = self.magic("/xyz")
@@ -858,6 +871,92 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertIn({"name": "agent", "names": ["agent"], "group": "Agent", "owner": "partyCommandsAgent"},
                       result["magicCommands"]["commands"])
         self.assertIn("admin smije", self.run_stage(commands=[{"name": "x", "steps": [{"admin": "skip"}]}])["commandsError"])
+
+    def test_console_multiplexes_runs_with_the_conversation(self):
+        (self.folder / "admin-token").write_text("private-fixture-token")
+        declared = self.folder / "magic-commands.json"
+        declared.write_text(json.dumps({"commands": [
+            {"name": "proba", "steps": [{"run": "/ispiši prvi {args}"}, {"caption": "Drugi", "seconds": 3}]},
+            {"name": "petlja", "steps": [{"run": "/petlja"}]}]}))
+        self.run_stage(stateFile=str(self.state_file), commandsFile=str(declared))
+        console = lambda: self.run_stage()["console"]
+        transcript = lambda: self.client.request("object.get", {"objectName": "partyChat", "property": "plainText"})
+        self.assertTrue(console()["attached"])
+
+        # Runs and messages share one transcript, in the order they happened.
+        self.magic("/natpis Bok")
+        self.console_job("/natpis Bok", "ok")
+        self.set_text("partyMessage", "Pozdrav, DJ!"); self.key("Return")
+        self.eventually(lambda: any(m.get("text") == "Pozdrav, DJ!" for m in self.server.messages), "the message was not sent")
+        self.server.messages.append({"id": 77, "role": "assistant", "name": "DJ", "text": "Evo konfeta.", "createdAt": int(time.time() * 1000)})
+        self.eventually(lambda: "Evo konfeta." in transcript(), "the DJ reply did not reach the transcript")
+        words = transcript()
+        self.assertLess(words.index("/natpis Bok"), words.index("Pozdrav, DJ!"))
+        self.assertLess(words.index("Pozdrav, DJ!"), words.index("Evo konfeta."))
+        self.assertIn("Natpis je na ekranu.", words)
+
+        # A declared command reports each step; the command a step runs is
+        # nested under it, and the declared run answers after its last step.
+        self.magic("/proba Ana")
+        parent = self.console_job("/proba Ana", "ok")
+        self.assertEqual(parent["notice"], "Svi koraci su gotovi (2).")
+        steps = [line["text"] for line in parent["output"]]
+        self.assertIn("korak 1/2: /ispiši prvi Ana", steps)
+        self.assertIn("korak 2/2: natpis „Drugi”", steps)
+        child = next(j for j in console()["jobs"] if j["parent"] == parent["id"])
+        self.assertEqual((child["line"], child["depth"], child["output"]), ("/ispiši prvi Ana", 1, [{"kind": "info", "text": "prvi Ana"}]))
+
+        # A command that runs itself stops at the depth limit.
+        self.magic("/petlja")
+        self.eventually(lambda: any("dublje od 6" in j["notice"] for j in console()["jobs"]), "the loop did not stop at the depth limit")
+        loop = [j for j in console()["jobs"] if j["line"] == "/petlja"]
+        self.assertEqual(sorted(j["depth"] for j in loop), list(range(8)))
+        self.assertEqual(next(j for j in loop if j["parent"] == 0)["state"], "failed")
+        self.assertEqual(self.client.request("hello", {})["pid"], self.process.pid)
+
+        # /ponovi runs the last command again, nested under its own run.
+        self.magic("/ispiši zadnje")
+        self.magic("/ponovi")
+        again = self.console_job("/ponovi", "ok")
+        self.assertTrue(any(j["parent"] == again["id"] and j["line"] == "/ispiši zadnje" for j in console()["jobs"]))
+
+        # Up in the empty box walks back through typed commands; Down returns.
+        self.assertEqual(self.composer_text(), "")
+        self.key("Up"); self.eventually(lambda: self.composer_text() == "/ponovi", "Up did not recall the last command")
+        self.key("Up"); self.eventually(lambda: self.composer_text() == "/ispiši zadnje", "Up did not reach the older command")
+        self.key("Down"); self.eventually(lambda: self.composer_text() == "/ponovi", "Down did not return")
+        self.key("Down"); self.eventually(lambda: self.composer_text() == "", "Down did not restore the empty draft")
+
+        # The console view hides the conversation and counts what it hides.
+        self.magic("/prikaz konzola")
+        self.server.messages.append({"id": 78, "role": "assistant", "name": "DJ", "text": "Skrivena poruka", "createdAt": int(time.time() * 1000)})
+        self.eventually(lambda: console()["unseenMessages"] == 1, "a hidden message was not counted")
+        self.assertIn("(samo konzola, skrivenih poruka: 1)", console()["presence"])
+        self.assertNotIn("Skrivena poruka", transcript())
+        self.magic("/prikaz sve")
+        self.eventually(lambda: "Skrivena poruka" in transcript(), "the conversation did not come back")
+
+        # /očisti clears the console rows and keeps the conversation.
+        self.magic("/očisti")
+        self.assertEqual([j["line"] for j in console()["jobs"]], ["/očisti"])
+        self.assertIn("Pozdrav, DJ!", transcript())
+        self.assertNotIn("/natpis Bok", transcript())
+
+        # The DJ agent runs commands through the stage under its own name.
+        job = self.run_stage(runCommand="/ispiši od agenta", sender="DJ")["commandJob"]
+        run = next(j for j in console()["jobs"] if j["id"] == job)
+        self.assertEqual((run["sender"], run["state"], run["output"]), ("DJ", "ok", [{"kind": "info", "text": "od agenta"}]))
+
+        # Editing the commands file notes what came and what went.
+        declared.write_text(json.dumps({"commands": [{"name": "nova", "steps": [{"caption": "Nova"}]}]}))
+        self.eventually(lambda: any(n.startswith("⊕ datoteka: /nova (") for n in console()["notes"]), "a new command was not noted")
+        self.assertTrue(any(n.startswith("⊖ datoteka: /petlja, /proba (") for n in console()["notes"]), console()["notes"])
+
+        # The console outlives a reload of the stage module.
+        before = [j["id"] for j in console()["jobs"]]
+        self.run_stage(restore=True)
+        self.run_stage(stateFile=str(self.state_file))
+        self.assertEqual([j["id"] for j in console()["jobs"]], before)
 
     def test_cursor_scope_covers_tooltips_dynamic_roles_and_release(self):
         # All pointer input stays on the fixture-owned Xvfb/PID, including a real

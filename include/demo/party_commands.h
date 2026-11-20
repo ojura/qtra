@@ -7,6 +7,10 @@
 // and a module's commands leave with the QObject that registered them. A name
 // registered again replaces the older command: a reloaded module takes over its
 // commands without restarting the desk.
+//
+// One console at a time watches every run, whoever starts it: the desk, the
+// countdown, a declared command's steps or the DJ agent. It hears the line, the
+// run's nesting, any output lines and the single outcome.
 #include <QHash>
 #include <QObject>
 #include <QPointer>
@@ -15,6 +19,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <memory>
 #include <vector>
 
 namespace party_scene {
@@ -29,14 +34,33 @@ inline QString foldCommand(QString words)
     return words;
 }
 
+// The kind of a console output line. Missing names a resource the run needs
+// and did not have (Spotify, speech, a playing song); the console shows it with
+// ⊗, the AND of the matrix-based discrete-event control the LARICS lab wrote on.
+enum class Output : quint8 { Info, Progress, Warning, Error, Missing };
+using CommandPrint = std::function<void(Output kind, const QString& line)>;
+
 struct CommandCall {
     QString word;        // the name or alias as typed, without the slash
     QString arguments;   // everything after the first whitespace, trimmed
-    QString sender;      // the desk's name field
+    QString sender;      // the desk's name field, or who else started the run
+    quint64 job = 0;     // the console's number for this run; 0 without a console
+    int depth = 0;       // 0 for a run started from outside, one more per command run by a command
+    CommandPrint print;  // writes the run's console output; empty without a console
+    // Output may be written any number of times, before or after the reply.
+    void say(const QString& line, Output kind = Output::Info) const { if (print) print(kind, line); }
 };
 
 // Reports once: whether the command did what it says, and a notice for the desk.
 using CommandReply = std::function<void(bool ok, const QString& notice)>;
+
+// Watches every run. started() numbers the run; parent is the number of the
+// run that started it, or 0.
+struct CommandConsole {
+    std::function<quint64(const CommandCall& call, const QString& line, quint64 parent)> started;
+    std::function<void(quint64 job, Output kind, const QString& line)> output;
+    std::function<void(quint64 job, bool ok, const QString& notice)> finished;
+};
 
 struct Command {
     QString name;          // canonical name without the slash
@@ -65,7 +89,9 @@ inline bool parseCommand(const QString& text, CommandCall& call)
 class Commands final : public QObject {
 public:
     // Modules built against a different layout refuse the shared object.
-    static constexpr int abi = 1;
+    static constexpr int abi = 2;
+    // A declared command may run commands, which may run commands; a loop ends here.
+    static constexpr int maxDepth = 6;
     static Commands* acquire(QObject* host)
     {
         if (auto* existing = host->findChild<QObject*>(QStringLiteral("partyCommands"), Qt::FindDirectChildrenOnly))
@@ -124,19 +150,55 @@ public:
         return {};
     }
     quint64 revision() const { return revision_; }
-    // Runs a command line. Unknown commands and commands without a handler
-    // report through the reply as well, so a caller always hears back once.
-    void run(const QString& text, const QString& sender, const CommandReply& reply) const
+    // One console watches the runs; a newer one replaces it, and it leaves with
+    // its owner.
+    void setConsole(QObject* owner, CommandConsole console)
     {
-        CommandCall call; call.sender = sender;
-        if (!parseCommand(text, call)) { reply(false, QStringLiteral("Naredba počinje kosom crtom, na primjer /pomoć.")); return; }
+        if (consoleWatch_) disconnect(consoleWatch_);
+        consoleOwner_ = owner; console_ = std::move(console);
+        consoleWatch_ = connect(owner, &QObject::destroyed, this, [this, owner] { clearConsole(owner); });
+    }
+    // QPointer is already null while its object emits destroyed().
+    void clearConsole(QObject* owner)
+    {
+        if (consoleOwner_ && consoleOwner_ != owner) return;
+        if (consoleWatch_) disconnect(consoleWatch_);
+        consoleOwner_.clear(); console_ = {};
+    }
+    bool hasConsole() const { return consoleOwner_ && console_.started; }
+    // Runs a command line. Unknown commands, commands without a handler and
+    // runs nested too deeply report through the reply as well, so a caller
+    // always hears back once; a second reply from a handler is ignored. A
+    // command that runs another passes its own call as the parent.
+    void run(const QString& text, const QString& sender, const CommandReply& reply, const CommandCall* parent = nullptr) const
+    {
+        CommandCall call; call.sender = sender; call.depth = parent ? parent->depth + 1 : 0;
+        const bool parsed = parseCommand(text, call);
+        const QPointer<QObject> owner = consoleOwner_;
+        const CommandConsole console = owner ? console_ : CommandConsole{};
+        if (console.started) call.job = console.started(call, text.trimmed(), parent ? parent->job : 0);
+        const quint64 job = call.job;
+        if (console.output)
+            call.print = [owner, output = console.output, job](Output kind, const QString& line) { if (owner) output(job, kind, line); };
+        const auto replied = std::make_shared<bool>(false);
+        const CommandReply finish = [owner, finished = console.finished, job, reply, replied](bool ok, const QString& notice) {
+            if (*replied) return;
+            *replied = true;
+            if (owner && finished) finished(job, ok, notice);
+            if (reply) reply(ok, notice);
+        };
+        if (!parsed) { finish(false, QStringLiteral("Naredba počinje kosom crtom, na primjer /pomoć.")); return; }
+        if (call.depth > maxDepth) {
+            finish(false, QStringLiteral("/%1 nije pokrenuta: naredbe se pokreću jedna iz druge dublje od %2 razina.").arg(call.word).arg(maxDepth));
+            return;
+        }
         const Command* command = find(call.word);
         if (!command || !command->run) {
-            reply(false, QStringLiteral("Nepoznata naredba /%1. Upiši / za popis.").arg(call.word)); return;
+            finish(false, QStringLiteral("Nepoznata naredba /%1. Upiši / za popis.").arg(call.word)); return;
         }
         // Copy the handler: running it may replace this very command.
         const auto handler = command->run;
-        handler(call, reply);
+        handler(call, finish);
     }
 private:
     explicit Commands(QObject* host) : QObject(host)
@@ -147,6 +209,9 @@ private:
     std::vector<Entry> entries_;
     QHash<QObject*, QMetaObject::Connection> watched_;
     quint64 revision_ = 0;
+    QPointer<QObject> consoleOwner_;
+    CommandConsole console_;
+    QMetaObject::Connection consoleWatch_;
 };
 
 } // namespace party_scene

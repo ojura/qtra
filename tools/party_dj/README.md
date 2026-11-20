@@ -35,9 +35,12 @@ blocked, completed and cancelled work have their own indicators.
 On the laptop, text that starts with `/` is a command. Typing `/` lists every
 command, filtered as you type; diacritics are optional, the arrows move the
 highlight, **Tab** completes and **Enter** runs. A partial name or a highlighted
-row completes first. The notice reports what happened, and a completed command
-leaves the box empty. `//text` sends `/text` to the DJ as an ordinary message.
-The phone page has no commands.
+row completes first. The transcript is also the commands' console: every run
+appears there between the messages, with its output and outcome, and the notice
+repeats only failures. A command that keeps working continues there while the
+box takes the next one. **Up** in an empty box recalls earlier commands.
+`//text` sends `/text` to the DJ as an ordinary message. The phone page has no
+commands.
 
 | Group | Commands |
 | --- | --- |
@@ -46,7 +49,8 @@ The phone page has no commands.
 | Izgled | `/scena roboti\|laseri\|orbita\|tiho\|auto`, `/stil grad\|slap\|prsten`, `/motiv <rekvizit>\|auto` (for the current song), `/energija 0–100`, `/paleta narančasta\|led`, `/veličina 75–200`, `/efekt ništa\|sfera\|möbius\|mreža` |
 | Ples | `/ples <ples>\|auto\|zadrži`, the direct jumps `/disko`, `/trake`, `/konga`, `/stadion`, `/kolo`, `/tramvaj`, and `/konfeti` |
 | Reprodukcija | `/pauza`, `/dalje`, `/natrag`, with the same guards as Ctrl+P, Ctrl+N and Ctrl+B |
-| Razgovor | `/pjesma <upit>` searches the catalogue even when the text reads like a message; `/pomoć` |
+| Razgovor | `/pjesma <upit>` searches the catalogue even when the text reads like a message; `/pomoć [naredba]` lists every command, or everything about one, in the console |
+| Konzola | `/povijest`, `/ponovi [#posao]`, `/prikaz sve\|razgovor\|konzola`, `/moduli`, `/ispiši <tekst>`, `/očisti`, `/kopiraj` |
 
 Speech needs `/govor uključi` and a playing song; without them the words still
 appear as a caption. Service commands use the local admin token, so they work
