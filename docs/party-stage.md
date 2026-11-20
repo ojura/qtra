@@ -554,11 +554,13 @@ cover a grey photograph without darkening it.
 
 ## Shared scene depth
 
-`include/demo/party_scene.h` owns one `partySceneDepth` QObject beneath the
+`include/demo/party_scene.h` owns a `partySceneDepth` QObject beneath the
 existing CubeWidget. The separately loaded stage, dance, orbit, Möbius and audio
-modules discover that same object and register explicit owners. The registry lives in the host object
-tree; it is not a static per-library registry. Each owner unregisters before
-destroying its drawing state. The last owner disconnects the frame hook and
+modules of one registry layout discover that same object and register explicit
+owners (see [Registry layouts](#registry-layouts) for modules of different
+layouts). The registry lives in the host object tree; it is not a static
+per-library registry. Each owner unregisters before destroying its drawing
+state. The last owner deletes the scene, which disconnects the frame hook and
 releases GL resources with the correct context current. The host retains loaded
 libraries, including the code belonging to the generation that created the
 registry, while other owners continue to use it.
@@ -678,6 +680,16 @@ and the delivery robot drives or flies along the lane. Each robot's depth comes
 from its floor point, and a flyer casts a floor shadow there. Without a
 provider the fleet keeps its original spread across the stage.
 
+The registry stays when its provider leaves, and the next act of its layout
+publishes into the same object. The stage acquires it once, when it is built,
+and its fleet follows a replaced dance's marks through that same object
+(`test_stage_fleet_follows_the_marks_of_a_replaced_dance` in
+`tests/test_party_dance.py`). An empty marks object of an older layout
+therefore stays under the cube after the last module of that layout has left.
+Deleting it when its provider leaves needs every reader to acquire the registry
+again when its pointer is null; the takeover of an older layout, in which the
+marks get an engine that is never deleted, would remove it too.
+
 | Act | Walkers | Flyer | Lane |
 | --- | --- | --- | --- |
 | disco | dance on the floor in front of the fans | circles the disco ball, passing in front of and behind it | in front of the fans |
@@ -697,6 +709,8 @@ python3 -m unittest discover -s tests -p test_party_dance.py -k shared_scene_bud
 python3 -m unittest discover -s tests -p test_party_dance.py -k shared_scene_rejects -v
 python3 -m unittest discover -s tests -p test_party_dance.py -k acts_place -v
 python3 -m unittest discover -s tests -p test_party_dance.py -k fleet_tags -v
+python3 -m unittest discover -s tests -p test_party_dance.py -k registry_layouts -v
+python3 -m unittest discover -s tests -p test_party_dance.py -k registry_leaves -v
 ```
 
 They draw a controlled real GL plane in front of and behind the fleet, check
@@ -715,6 +729,8 @@ provider replacement order. Its audio child preloads a bounded synthetic Pulse
 reader that accepts only the fixture's device token, with an unreachable Pulse
 server and autospawn disabled; it opens no desktop monitor. The affinity case
 rejects off-thread release, keeps owners intact and then succeeds on GUI retry.
+The registry layout cases run a dance of a second layout beside the stage and
+are described under [Registry layouts](#registry-layouts).
 `PARTY_DEPTH_CAPTURE=/tmp/depth.png` saves these fixtures' useful crossing views.
 All inputs, rendering and synthetic events stay in the fixture-owned display
 and host.
@@ -729,10 +745,106 @@ QAction handover, rollback loads the preserved prior binary at a fresh path so
 its new module statics can reconnect the old action. A retained module ID whose
 action pointer already exists is insufficient for that handover. Update only
 the replaced metadata keys after verifying the new owners and preserved state.
+The modules can be replaced one at a time even when the reload changes a
+registry layout: each new module uses or creates the registries of its own
+layout, as described next.
+
+### Registry layouts
+
+The scene, the marks and the commands registries are header-only classes, so
+every module compiles in the layout of the headers it was built from, and an
+object has the layout of the module that created it. Each class has a layout
+number (`Scene::abi`, `Formations::abi`, `Commands::abi`) that its objects
+carry in a property (`partySceneAbi`, `partyFormationAbi`, `partyCommandsAbi`).
+The number changes whenever the layout of the class, or of a type it holds,
+changes. `include/demo/party_registry.h` states the rule the three share.
+
+A module's `acquire` returns the cube's direct child with the registry's name
+and the module's own layout number, and creates one when there is none, so a
+module always gets a registry. The acquiring code has no adapter for an object
+of another layout, so it leaves that object to the modules of its layout. The
+scene deletes itself when its last owner leaves, and the commands when their
+last command owner and the console owner have left. Only those removals delete
+an object, so a module that has just acquired one keeps it until its first
+registration. The marks object stays when its provider leaves, because the
+stage reads it through the pointer it acquired when it was built (see
+[Fleet marks](#fleet-marks)).
+
+A registry object runs two kinds of code. What the scene does by itself (its
+frame hook, which records the owners' actors, keeps the tags it drew,
+rasterizes and composites, its timer and its front layer) is the copy compiled
+into the module that created the object, so a change to that code goes live
+only when the object is replaced, after its last owner has left. What a module
+calls, such as `acquire`, `addOwner`, `Frame::add`, `placeTag` and `addTag`,
+runs the calling module's own copy and goes live with that module. That holds
+for every reload, within one layout as well as across two.
+
+When a reload changes a layout, the first reloaded module creates the objects
+of the new layout beside the old ones, and the old objects stay until the last
+module of the old layout is released; the old marks object stays after that,
+empty. The cube keeps its children in creation
+order. A module built before this rule takes the first child with the
+registry's name (`QObject::findChild`) and gives up when its layout differs; the
+object of its own layout is the older one, so it keeps finding it. Such a
+module's removals do not delete an emptied command registry, so a command
+registry whose owners all came from such modules stays, without owners, after
+they leave. For as long as both layouts exist:
+
+- Two scenes draw in every frame the cube renders, in the order they were
+  created, each with its own frame hook, timer, front layer, atlas, fence and
+  GL objects. Each front layer copies only its own scene's front actors out of
+  that scene's atlas, after that scene's fence, and the layer shown last lies
+  above the other. Each scene has its own budget of 96 actors and 192 front
+  actors, so a frame can hold twice as many and the cube rasterizes two
+  atlases. Each scene sorts only its own actors and slices only its own geometry
+  owners' translucent passes, so the depth buffer alone orders the two scenes'
+  pixels. Opaque pixels are ordered correctly. Translucent pixels do not write
+  depth, so a pixel of the later scene is drawn over a translucent pixel of the
+  earlier one even where it lies behind it. A geometry owner's background pass
+  is drawn after the actors of the older scene; the audio module draws its
+  linear acts in that pass with depth testing off and additive blending, so
+  while it is in the newer scene its glow lies over the older scene's actors.
+- The desk lists and runs only the commands registered in the object of its
+  own layout, and the fleet reads only the marks published in the object of its
+  own layout. A new stage beside an old dance lists neither `/ples` nor
+  `/konfeti` and its fleet keeps its own spread, until the dance is reloaded
+  too.
+
+Taking over an object of an older layout, so that a reloaded module carries the
+old object's owners into its own, needs that layout's header kept in a
+namespace named after its layout number and an adapter that reads the old
+object's owners and registers them in the new object. The registries do not
+have such adapters today.
+
+The build target `test_party_dance_layout_shift` builds the dance with
+`PARTY_REGISTRY_ABI_SHIFT=1`, which adds one to the three layout numbers, from
+`tests/party_dance_layout_shift.cpp`, which sets the shift and includes the
+dance's source. Only an explicit build makes it:
+
+```sh
+cmake --build build/release --target test_party_dance_layout_shift
+python3 -m unittest discover -s tests -p test_party_dance.py -k registry_layouts -v
+python3 -m unittest discover -s tests -p test_party_dance.py -k registry_leaves -v
+```
+
+The layout cases run that dance beside a stage of the normal layout and check
+that each layout's scene draws its own actors with one owner and without an
+error, that both scenes' front layers show and repaint their own scene's front
+actors from that scene's atlas at the same time, and that the commands and
+marks stay in their layout's objects. They then release the stage and the
+shifted dance in either order and run a normal dance, and check that the scene
+and command objects leave with their last owner, that one scene and one command
+registry remain, and that both marks objects stay, the shifted one empty. The
+third case checks that the command registry leaves when it has no owner and is
+created again by the next acquire, and that the marks object stays and the next
+dance publishes into it. A probe module built in the test reports
+the cube's registries in child order with their layout numbers.
 
 ## Magic box commands
 
-`include/demo/party_commands.h` owns a third shared object, `partyCommands`.
+`include/demo/party_commands.h` owns a third shared object, `partyCommands`,
+one per registry layout (see [Registry layouts](#registry-layouts)). It deletes
+itself when its last command owner and its console owner have left.
 A module registers the commands it can carry out with itself as the owner; the
 desk lists, completes and dispatches whatever is registered at that moment.
 A command has a name, aliases, a usage line, a one-line help, a group and the

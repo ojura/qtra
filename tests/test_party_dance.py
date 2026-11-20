@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 import unittest
@@ -659,6 +660,321 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.stage.write_state()
         expect(current["automaticTheme"], "automatic", next_identity)
         self.run_dance(restore=True)
+
+    # Two registry layouts in one host (include/demo/party_registry.h). The
+    # second layout is the dance built with PARTY_REGISTRY_ABI_SHIFT=1, from the
+    # build target test_party_dance_layout_shift.
+
+    def registry_probe(self, shift):
+        """Loads a probe of the party registries of layout shift `shift` into this
+        test's host and returns a function that runs it. Run with front=True, the
+        probe adds an owner of its layout's scene that submits one front actor;
+        front=False removes that owner."""
+        probes = type(self).__dict__.get("_registry_probes")
+        if probes is None:
+            folder = tempfile.TemporaryDirectory(prefix="qtra-registry-probe-")
+            type(self).addClassCleanup(folder.cleanup)
+            probes = {"folder": Path(folder.name)}
+            type(self)._registry_probes = probes
+        if shift not in probes:
+            source = probes["folder"] / "registry_probe.cpp"
+            source.write_text(REGISTRY_PROBE)
+            library = probes["folder"] / f"registry_probe_{shift}.so"
+            compiled = subprocess.run([fixture.sys.executable, str(fixture.ROOT / "tools" / "compile_snippet.py"),
+                "--compile-db", str(fixture.BUILD / "compile_commands.json"), "--context", "snippets/party_stage.cpp",
+                "--source", str(source), "--output", str(library), f"--extra=-DPARTY_REGISTRY_ABI_SHIFT={shift}",
+                "--compact"], capture_output=True, text=True)
+            self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
+            probes[shift] = library
+        module = self.client.request("snippet.load", {"path": str(probes[shift])})["moduleId"]
+        return lambda **request: self.run_module(module, **request)
+
+    def run_module(self, module, **request):
+        operation = self.client.request("snippet.run", {"moduleId": module, "executor": "gui", "request": request})
+        result = self.client.wait_for_operation(operation["operationId"], timeout=10)["data"]
+        self.assertEqual(result["outcome"], "completed", result)
+        return result["result"]
+
+    def layouts(self, probe, name):
+        """The layout numbers of the cube's registries named `name`, in child order."""
+        return [layout for registry, layout in probe()["registries"] if registry == name]
+
+    def start_second_layout(self):
+        """Runs the layout-shifted dance beside the stage and checks that each
+        layout draws and keeps its commands and marks in its own registries.
+        Returns the shifted module's id, the two probes and the normal layout numbers."""
+        path = fixture.BUILD / "test_party_dance_layout_shift.so"
+        dance = fixture.BUILD / "agent_snippet_party_dance.so"
+        self.assertTrue(path.exists() and path.stat().st_mtime >= dance.stat().st_mtime,
+                        f"build the test variant after the dance: cmake --build {fixture.BUILD} "
+                        "--target test_party_dance_layout_shift")
+        normal, shifted = self.registry_probe(0), self.registry_probe(1)
+        layout = normal()["layout"]
+        self.assertEqual(shifted()["layout"], {key: value + 1 for key, value in layout.items()})
+        module = self.client.request("snippet.load", {"path": str(path)})["moduleId"]
+        self.assertEqual(self.run_module(module, stateFile=str(self.stage.state_file), agentSocket=self.beats.path,
+                                         act="kolo")["act"], "kolo")
+        # The older layout's objects come first among the cube's children, which
+        # is what a module that uses QObject::findChild relies on.
+        self.assertEqual(self.layouts(normal, "partySceneDepth"), [layout["scene"], layout["scene"] + 1])
+        self.assertEqual(self.layouts(normal, "partyCommands"), [layout["commands"], layout["commands"] + 1])
+        self.assertEqual(self.layouts(normal, "partyFormations"), [layout["formations"], layout["formations"] + 1])
+
+        def frames():
+            return normal()["scene"]["frames"], shifted()["scene"]["frames"]
+
+        self.stage.eventually(lambda: any(a["name"] == "fleet-VIV" for a in normal()["scene"]["actors"])
+                              and any(a["name"].startswith("dance.kolo.dancer.") for a in shifted()["scene"]["actors"]),
+                              "the two layouts' scenes did not both draw their actors")
+        before = frames()
+        self.stage.eventually(lambda: all(after > first + 2 for after, first in zip(frames(), before)),
+                              "the two scenes did not both keep drawing")
+        ours, theirs = normal(), shifted()
+        for probe in (ours, theirs):
+            self.assertEqual(probe["scene"]["owners"], 1, probe["scene"])
+            self.assertEqual(probe["scene"]["error"], "", probe["scene"])
+        ours_names = {a["name"] for a in ours["scene"]["actors"]}
+        theirs_names = {a["name"] for a in theirs["scene"]["actors"]}
+        self.assertFalse(any(name.startswith("dance.") for name in ours_names), ours_names)
+        self.assertFalse(any(name.startswith("fleet-") for name in theirs_names), theirs_names)
+        # The stage reports the scene of its own layout.
+        stage = self.stage.run_stage()
+        self.assertEqual(stage["sceneDepth"]["owners"], 1)
+        self.assertIn("fleet-VIV", {a["name"] for a in stage["sceneDepth"]["actors"]})
+        # Commands and marks stay within their layout: the stage's desk lists
+        # only its own layout's commands, and the dance publishes its marks
+        # where only the shifted layout's cast would read them.
+        self.assertEqual(set(theirs["commands"]["names"]), {"ples", "konfeti"})
+        self.assertFalse({"ples", "konfeti"} & set(ours["commands"]["names"]))
+        self.assertFalse({"ples", "konfeti"} & {c["name"] for c in stage["magicCommands"]["commands"]})
+        self.assertTrue(ours["commands"]["console"])
+        self.assertFalse(theirs["commands"]["console"])
+        self.assertFalse(ours["formations"]["active"])
+        self.assertTrue(theirs["formations"]["active"])
+        self.assertGreater(theirs["formations"]["walkers"], 0)
+        # Each scene's front layer copies its own scene's front actors out of
+        # that scene's atlas, after that scene's fence, in the same frames: the
+        # probe's actor in the normal layout's scene, the shifted dance's
+        # confetti in the other.
+        normal(front=True)
+
+        def fronts():
+            return normal()["scene"], shifted()["scene"]
+
+        def shown(scene):
+            front = [a for a in scene["actors"] if a["front"]]
+            return (scene["front"]["visible"] and scene["front"]["sharesAtlas"] and front
+                    and scene["front"]["quads"] == len(front))
+
+        self.stage.eventually(lambda: all(shown(scene) for scene in fronts()),
+                              "the two scenes' front layers did not both show their own actors")
+        ours, theirs = fronts()
+        self.assertEqual([a["name"] for a in ours["actors"] if a["front"]], ["probe.front"])
+        self.assertTrue(all(a["name"].startswith("dance.confetti.") for a in theirs["actors"] if a["front"]), theirs["actors"])
+        before = [scene["front"]["paints"] for scene in (ours, theirs)]
+        self.stage.eventually(lambda: all(scene["front"]["paints"] > first + 2 for scene, first in zip(fronts(), before)),
+                              "the two front layers did not both keep painting")
+        for scene in fronts():
+            self.assertEqual(scene["error"], "", scene)
+        normal(front=False)
+        self.stage.eventually(lambda: normal()["scene"]["owners"] == 1 and normal()["scene"]["front"]["quads"] == 0,
+                              "the probe's front actor did not leave the normal layout's scene")
+        return module, normal, shifted, layout
+
+    def test_two_registry_layouts_draw_side_by_side_and_part_with_the_stage_released_first(self):
+        module, normal, shifted, layout = self.start_second_layout()
+        both_marks = [layout["formations"], layout["formations"] + 1]
+        self.stage.run_stage(restore=True)
+        # The stage's scene and command registry leave with it. The marks
+        # registry it created stays: marks registries are never deleted.
+        self.assertEqual(self.layouts(normal, "partySceneDepth"), [layout["scene"] + 1])
+        self.assertEqual(self.layouts(normal, "partyCommands"), [layout["commands"] + 1])
+        self.assertEqual(self.layouts(normal, "partyFormations"), both_marks)
+        before = shifted()["scene"]["frames"]
+        self.stage.eventually(lambda: shifted()["scene"]["frames"] > before + 2, "the shifted dance stopped with the stage")
+        self.run_module(module, restore=True)
+        self.assertEqual(self.layouts(normal, "partySceneDepth"), [])
+        self.assertEqual(self.layouts(normal, "partyCommands"), [])
+        self.assertEqual(self.layouts(normal, "partyFormations"), both_marks)
+        self.assertFalse(shifted()["formations"]["active"])
+        self.assertFalse(any(o.get("objectName") == "partyDance" for o in self.client.request("object.list", {})))
+        self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path, act="kolo")
+        self.assertEqual(self.layouts(normal, "partySceneDepth"), [layout["scene"]])
+        self.assertEqual(self.layouts(normal, "partyCommands"), [layout["commands"]])
+        self.assertEqual(self.layouts(normal, "partyFormations"), both_marks)
+        final = normal()
+        self.assertEqual(final["scene"]["owners"], 1)
+        self.assertEqual(set(final["commands"]["names"]), {"ples", "konfeti"})
+        self.assertTrue(final["formations"]["active"])
+        self.assertFalse(shifted()["formations"]["active"])
+        before = self.run_dance()["frames"]
+        self.stage.eventually(lambda: self.run_dance()["frames"] > before + 2, "the normal dance did not draw")
+        self.assertEqual(normal()["scene"]["error"], "")
+        self.run_dance(restore=True)
+        self.assertEqual(normal()["registries"], [["partyFormations", number] for number in both_marks])
+        self.assertEqual(self.client.request("hello", {})["pid"], self.stage.process.pid)
+
+    def test_two_registry_layouts_part_with_the_dance_replaced_first(self):
+        module, normal, shifted, layout = self.start_second_layout()
+        both_marks = [layout["formations"], layout["formations"] + 1]
+        self.stage.run_stage(composerDraft={"text": "Nacrt ostaje dok se ples mijenja.", "cursor": 5, "anchor": 2})
+        draft = self.stage.editor_draft()
+        self.run_module(module, restore=True)
+        # The shifted layout's scene and commands leave with the shifted dance;
+        # its marks object stays, empty.
+        self.assertEqual(self.layouts(normal, "partySceneDepth"), [layout["scene"]])
+        self.assertEqual(self.layouts(normal, "partyCommands"), [layout["commands"]])
+        self.assertEqual(self.layouts(normal, "partyFormations"), both_marks)
+        self.assertFalse(shifted()["formations"]["active"])
+        self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path, act="kolo")
+        self.stage.eventually(lambda: self.stage.run_stage()["sceneDepth"]["owners"] == 2, "the normal dance did not join the stage's scene")
+        self.stage.eventually(lambda: {"ples", "konfeti"} <= {c["name"] for c in self.stage.run_stage()["magicCommands"]["commands"]},
+                              "the stage's desk did not list the normal dance's commands")
+        self.assertTrue(normal()["formations"]["active"])
+        self.assertEqual(self.stage.editor_draft(), draft)
+        self.stage.run_stage(restore=True)
+        self.assertEqual(self.layouts(normal, "partySceneDepth"), [layout["scene"]])
+        self.assertEqual(self.layouts(normal, "partyCommands"), [layout["commands"]])
+        self.assertEqual(self.layouts(normal, "partyFormations"), both_marks)
+        final = normal()
+        self.assertEqual(final["scene"]["owners"], 1)
+        self.assertEqual(set(final["commands"]["names"]), {"ples", "konfeti"})
+        self.assertFalse(final["commands"]["console"])
+        self.assertTrue(final["formations"]["active"])
+        before = final["scene"]["frames"]
+        self.stage.eventually(lambda: normal()["scene"]["frames"] > before + 2, "the dance stopped with the stage")
+        self.run_dance(restore=True)
+        self.assertEqual(normal()["registries"], [["partyFormations", number] for number in both_marks])
+
+    def test_command_registry_leaves_with_its_last_owner_and_marks_registry_stays(self):
+        normal = self.registry_probe(0)
+        layout = normal()["layout"]
+
+        def marks():
+            """The agent's ids of the cube's marks registries."""
+            return [o["id"] for o in self.client.request("object.list", {}) if o.get("objectName") == "partyFormations"]
+
+        # The stage registers commands and only reads marks; its marks registry
+        # has no provider yet.
+        self.assertEqual(self.layouts(normal, "partyCommands"), [layout["commands"]])
+        self.assertEqual(self.layouts(normal, "partyFormations"), [layout["formations"]])
+        self.assertFalse(normal()["formations"]["active"])
+        registry = marks()
+        self.assertEqual(len(registry), 1)
+        self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path, act="tram")
+        self.assertTrue(normal()["formations"]["active"])
+        self.assertEqual(marks(), registry)
+        # The marks registry stays when its provider leaves; the command
+        # registry keeps the stage's commands.
+        self.run_dance(restore=True)
+        self.assertEqual(marks(), registry)
+        self.assertFalse(normal()["formations"]["active"])
+        self.assertEqual(self.layouts(normal, "partyCommands"), [layout["commands"]])
+        self.assertFalse({"ples", "konfeti"} & set(normal()["commands"]["names"]))
+        self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path, act="tram")
+        self.assertEqual(marks(), registry)
+        self.assertTrue(normal()["formations"]["active"])
+        # The command registry leaves when the stage, its desk and the dance
+        # have all left, together with the scene. The marks registry stays.
+        self.stage.run_stage(restore=True)
+        self.assertEqual(self.layouts(normal, "partyCommands"), [layout["commands"]])
+        self.assertEqual(set(normal()["commands"]["names"]), {"ples", "konfeti"})
+        self.run_dance(restore=True)
+        self.assertEqual(normal()["registries"], [["partyFormations", layout["formations"]]])
+        self.assertEqual(marks(), registry)
+        # The next acquire creates the scene and the command registry again,
+        # the first registration keeps them, and the dance publishes its marks
+        # into the registry that stayed.
+        self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path, act="tram")
+        self.assertEqual(self.layouts(normal, "partySceneDepth"), [layout["scene"]])
+        self.assertEqual(self.layouts(normal, "partyCommands"), [layout["commands"]])
+        self.assertEqual(marks(), registry)
+        self.assertEqual(set(normal()["commands"]["names"]), {"ples", "konfeti"})
+        self.assertTrue(normal()["formations"]["active"])
+        self.stage.run_stage(stateFile=str(self.stage.state_file))
+        self.stage.eventually(lambda: self.stage.run_stage()["sceneDepth"]["owners"] == 2, "the stage did not join the new scene")
+        stage = self.stage.run_stage()
+        self.assertTrue({"ples", "konfeti"} <= {c["name"] for c in stage["magicCommands"]["commands"]})
+        self.assertTrue(normal()["commands"]["console"])
+        self.assertEqual(self.layouts(normal, "partyCommands"), [layout["commands"]])
+        self.stage.run_stage(restore=True)
+        self.run_dance(restore=True)
+        self.assertEqual(normal()["registries"], [["partyFormations", layout["formations"]]])
+        self.assertEqual(marks(), registry)
+
+    def test_stage_fleet_follows_the_marks_of_a_replaced_dance(self):
+        # The stage acquires the marks registry once (snippets/party_stage.cpp,
+        # PartyStage's constructor) and reads it through that pointer. The
+        # registry stays when the dance that provides the marks is released,
+        # so the next dance publishes its marks where the stage reads them.
+        def actors():
+            return {a["name"]: a for a in self.stage.run_stage()["sceneDepth"]["actors"]}
+
+        def walkers_on_the_platform():
+            scene = actors()
+            tram = scene.get("dance.tram.body")
+            return tram is not None and all(
+                walker in scene and scene[walker]["depth"] < tram["depth"]
+                and scene[walker]["bounds"][1] + scene[walker]["bounds"][3] > tram["bounds"][1] + tram["bounds"][3]
+                for walker in ("fleet-VIV", "fleet-Navines"))
+
+        self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path, act="tram")
+        self.stage.eventually(walkers_on_the_platform, "the first dance's marks did not place the walkers")
+        self.run_dance(restore=True)
+        self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path, act="tram")
+        self.stage.eventually(walkers_on_the_platform, "the replaced dance's marks did not place the walkers")
+
+
+# Reports the cube's party registries, in child order with their layout
+# numbers, and the state of those of the probe's own layout.
+REGISTRY_PROBE = r"""#include "agent/agent_abi.h"
+#include "cube_widget.h"
+#include "demo/party_commands.h"
+#include "demo/party_formation.h"
+#include "demo/party_scene.h"
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+namespace {
+void run(const RuntimeAgentHost* host) {
+    using namespace party_scene;
+    auto* cube=static_cast<CubeWidget*>(host->find_qobject(host->agent_context,"cubeView"));
+    const auto request=QJsonDocument::fromJson(QByteArray(host->request_json(host->invocation_context))).object();
+    if(request.contains("front")) {
+        // An owner of this layout's scene that submits one front actor.
+        const QString name=QStringLiteral("registryProbeFront%1").arg(int(Scene::abi));
+        delete cube->findChild<QObject*>(name,Qt::FindDirectChildrenOnly);
+        if(request.value("front").toBool()) {
+            auto* owner=new QObject(cube); owner->setObjectName(name);
+            Scene::acquire(cube)->addOwner(owner,[](Frame& frame) {
+                frame.front("probe.front",[](QPainter& p) { p.fillRect(QRectF(40,40,60,60),QColor(255,200,0)); });
+            });
+        }
+    }
+    QJsonArray registries;
+    for(QObject* child:cube->children()) {
+        const QString name=child->objectName();
+        const char* property=name=="partySceneDepth"?"partySceneAbi":name=="partyCommands"?"partyCommandsAbi"
+            :name=="partyFormations"?"partyFormationAbi":nullptr;
+        if(property) registries.append(QJsonArray{name,child->property(property).toInt()});
+    }
+    QJsonObject result{{"registries",registries},
+        {"layout",QJsonObject{{"scene",Scene::abi},{"commands",Commands::abi},{"formations",Formations::abi}}}};
+    if(auto* scene=findRegistry<Scene>(cube,"partySceneDepth","partySceneAbi",Scene::abi))
+        result.insert("scene",scene->status());
+    if(auto* commands=findRegistry<Commands>(cube,"partyCommands","partyCommandsAbi",Commands::abi)) {
+        QJsonArray names; for(const auto* command:commands->list()) names.append(command->name);
+        result.insert("commands",QJsonObject{{"names",names},{"console",commands->hasConsole()}});
+    }
+    if(auto* formations=findRegistry<Formations>(cube,"partyFormations","partyFormationAbi",Formations::abi))
+        result.insert("formations",QJsonObject{{"active",formations->active()},
+            {"walkers",int(formations->current().walkers.size())}});
+    host->complete_json(host->invocation_context,QJsonDocument(result).toJson(QJsonDocument::Compact).constData());
+}
+const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI,sizeof(RuntimeAgentSnippet),"private party registry probe",&run};
+}
+extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet_init(){return &descriptor;}
+"""
 
 
 if __name__ == "__main__":

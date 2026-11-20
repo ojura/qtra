@@ -1,9 +1,11 @@
 #pragma once
 
-// Shared by the separately loaded party modules. The registry lives once in the
-// cube's QObject tree, not in a DSO-local static. The host retains loaded DSOs,
-// so the first owner's inline vtable remains valid across independent reloads.
+// Shared by the separately loaded party modules. The registry lives in the
+// cube's QObject tree, once per registry layout (party_registry.h), not in a
+// DSO-local static. The host retains loaded DSOs, so the creating owner's
+// inline vtable remains valid across independent reloads.
 #include "cube_widget.h"
+#include "demo/party_registry.h"
 #include "demo/party_text.h"
 
 #include <QByteArray>
@@ -41,6 +43,12 @@
 #include <vector>
 
 namespace party_scene {
+
+// The layout number of Scene, Frame and the types they hold (party_registry.h).
+// 5: Frame and Scene carry fitted text records besides the tags.
+// 6: a sprite can be a front actor, drawn by the scene's front layer.
+// 7: front actors are rasterized into the atlas and the front layer copies them out.
+enum : int { sceneLayout = 7 + PARTY_REGISTRY_ABI_SHIFT };
 
 inline float groundDepth(double y)
 {
@@ -309,9 +317,19 @@ private:
 // from a cached image of its text, at its exact position with bilinear
 // filtering. The paint engine keeps that image's texture between frames.
 struct TextImage { QImage image; QPointF baseline; };   // baseline: the run's origin in image pixels
-inline const TextImage* textImage(const QString& text, const QFont& font, const QColor& color, qreal scaleX, qreal scaleY)
+// GCC gives a function-local static of an inline function one address in the
+// whole process (an STB_GNU_UNIQUE symbol), shared by every loaded module
+// whatever layout it was built with. The layout number in the template
+// argument gives the modules of each layout their own cache.
+template <int Layout>
+QHash<QString, TextImage>& textImageCache()
 {
     static QHash<QString, TextImage> cache;
+    return cache;
+}
+inline const TextImage* textImage(const QString& text, const QFont& font, const QColor& color, qreal scaleX, qreal scaleY)
+{
+    auto& cache = textImageCache<sceneLayout>();
     const QString key = font.key() + QLatin1Char('\x1f') + QString::number(color.rgba(), 16) + QLatin1Char('\x1f')
         + QString::number(scaleX, 'g', 6) + QLatin1Char('\x1f') + QString::number(scaleY, 'g', 6) + QLatin1Char('\x1f') + text;
     if (const auto found = cache.constFind(key); found != cache.constEnd()) return &found.value();
@@ -729,18 +747,33 @@ inline void addTag(Frame& frame, const QString& name, float depth, QPointF topCe
     if (frame.sprites.size() > recorded) frame.text.insert(name, party_text::record(words));
 }
 
+// The compositor of one registry layout. While scenes of two layouts exist,
+// each draws its own owners in every frame the cube renders, in the order the
+// scenes were created, with its own timer, front layer, atlas, fence and GL
+// objects, and each restores the GL state it changed. Each scene's front layer
+// copies only that scene's front actors out of that scene's atlas, after that
+// scene's fence; the layer shown last lies above the other. Each scene's Frame
+// has its own budget of actors and front actors, so one cube frame can hold
+// twice as many and rasterize two atlases. Each scene sorts only its own
+// actors and slices only its own geometry owners' translucent passes, so the
+// depth buffer alone orders the two scenes' pixels. Opaque pixels are ordered
+// correctly. Translucent pixels do not write depth, so a pixel of the later
+// scene is drawn over a translucent pixel of the earlier one even where it
+// lies behind it, and a geometry owner's background pass draws after every
+// actor of the earlier scene (the audio module draws its linear acts there
+// with depth testing off). That holds from the first to the last module of a
+// rolling reload in which a layout changed.
 class Scene final : public QObject {
 public:
-    // Modules built against a different Scene or Frame layout refuse the shared
-    // object. 5: Frame and Scene carry fitted text records besides the tags.
-    // 6: a sprite can be a front actor, drawn by the scene's front layer.
-    // 7: front actors are rasterized into the atlas and the front layer copies them out.
-    static constexpr int abi = 7;
+    enum : int { abi = sceneLayout };
     using Provider = std::function<void(Frame&)>;
+    // The cube's scene of this module's layout, created when there is none.
+    // The scene deletes itself when its last owner leaves; add first removes
+    // the owner without that check, so a module that has acquired the scene
+    // keeps it until its own first registration.
     static Scene* acquire(CubeWidget* cube)
     {
-        if (auto* existing = cube->findChild<QObject*>(QStringLiteral("partySceneDepth"), Qt::FindDirectChildrenOnly))
-            return existing->property("partySceneAbi").toInt() == abi ? static_cast<Scene*>(existing) : nullptr;
+        if (auto* existing = findRegistry<Scene>(cube, QStringLiteral("partySceneDepth"), "partySceneAbi", abi)) return existing;
         return new Scene(cube);
     }
     void addOwner(QObject* owner, Provider provider) { add(owner, std::move(provider), {}); }
@@ -822,7 +855,7 @@ private:
     }
     explicit Scene(CubeWidget* cube) : QObject(cube), cube_(cube)
     {
-        setObjectName(QStringLiteral("partySceneDepth")); setProperty("partySceneAbi", abi);
+        setObjectName(QStringLiteral("partySceneDepth")); setProperty("partySceneAbi", int(abi));
         recordClock_.start();
         // The cube's own animation timer drives frames. This timer keeps actors
         // moving only while that timer is stopped.

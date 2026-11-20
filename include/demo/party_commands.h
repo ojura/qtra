@@ -6,11 +6,15 @@
 // one is a named child of the host cube, so separately loaded modules share it,
 // and a module's commands leave with the QObject that registered them. A name
 // registered again replaces the older command: a reloaded module takes over its
-// commands without restarting the desk.
+// commands without restarting the desk. Modules of one registry layout share
+// one object (party_registry.h); the commands registered in an object of
+// another layout are not listed or run here.
 //
 // One console at a time watches every run, whoever starts it: the desk, the
 // countdown, a declared command's steps or the DJ agent. It hears the line, the
 // run's nesting, any output lines and the single outcome.
+#include "demo/party_registry.h"
+
 #include <QHash>
 #include <QObject>
 #include <QPointer>
@@ -92,14 +96,18 @@ inline bool parseCommand(const QString& text, CommandCall& call)
 
 class Commands final : public QObject {
 public:
-    // Modules built against a different layout refuse the shared object.
-    static constexpr int abi = 3;
+    // The layout number (party_registry.h).
+    enum : int { abi = 3 + PARTY_REGISTRY_ABI_SHIFT };
     // A declared command may run commands, which may run commands; a loop ends here.
     static constexpr int maxDepth = 6;
+    // The host's registry of this module's layout, created when there is none.
+    // The registry deletes itself when its last command owner and its console
+    // owner have left. Only those two removals delete it, so a module that has
+    // acquired it keeps it until its own first registration.
     static Commands* acquire(QObject* host)
     {
-        if (auto* existing = host->findChild<QObject*>(QStringLiteral("partyCommands"), Qt::FindDirectChildrenOnly))
-            return existing->property("partyCommandsAbi").toInt() == abi ? static_cast<Commands*>(existing) : nullptr;
+        if (auto* existing = findRegistry<Commands>(host, QStringLiteral("partyCommands"), "partyCommandsAbi", abi))
+            return existing;
         return new Commands(host);
     }
     void add(QObject* owner, Command command)
@@ -123,6 +131,7 @@ public:
             return !e.owner || e.owner == owner; }), entries_.end());
         if (watched_.contains(owner)) disconnect(watched_.take(owner));
         ++revision_;
+        deleteIfUnowned();
     }
     const Command* find(const QString& word) const
     {
@@ -168,6 +177,7 @@ public:
         if (consoleOwner_ && consoleOwner_ != owner) return;
         if (consoleWatch_) disconnect(consoleWatch_);
         consoleOwner_.clear(); console_ = {};
+        deleteIfUnowned();
     }
     bool hasConsole() const { return consoleOwner_ && console_.started; }
     // Runs a command line. Unknown commands, commands without a handler and
@@ -207,7 +217,14 @@ public:
 private:
     explicit Commands(QObject* host) : QObject(host)
     {
-        setObjectName(QStringLiteral("partyCommands")); setProperty("partyCommandsAbi", abi);
+        setObjectName(QStringLiteral("partyCommands")); setProperty("partyCommandsAbi", int(abi));
+    }
+    // Run by removeOwner and clearConsole. Callers hold the registry in a
+    // QPointer, which becomes null when this deletes it.
+    void deleteIfUnowned()
+    {
+        if (consoleOwner_ || std::any_of(entries_.begin(), entries_.end(), [](const Entry& e) { return bool(e.owner); })) return;
+        delete this;
     }
     struct Entry { QPointer<QObject> owner; Command command; QStringList names; };
     std::vector<Entry> entries_;
