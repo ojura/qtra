@@ -3072,6 +3072,15 @@ public:
         result.insert(QStringLiteral("magicCommands"), commandsStatus());
         result.insert(QStringLiteral("countdown"), QJsonObject{{QStringLiteral("active"), countdownActive()},
             {QStringLiteral("seconds"), countdownSeconds_}, {QStringLiteral("finale"), countdownFinale_}});
+        {
+            // The finale card at full size, as painted, so its fit can be checked.
+            const double u = std::clamp(std::min(width() / 1280.0, height() / 800.0), .65, 2.0);
+            const auto card = finaleCard(width(), height(), u);
+            const QRectF words = QFontMetricsF(card.font).boundingRect(card.text, Qt::AlignCenter | Qt::TextWordWrap, countdownFinale_);
+            result.insert(QStringLiteral("countdownCard"), QJsonObject{
+                {QStringLiteral("area"), bounds(countdownRect(width(), height(), u))}, {QStringLiteral("band"), bounds(card.band)},
+                {QStringLiteral("words"), bounds(words)}, {QStringLiteral("pixels"), card.font.pixelSize()}});
+        }
         result.insert(QStringLiteral("delivery"), QJsonObject{{QStringLiteral("kind"), robotName(missionKind_)},
             {QStringLiteral("text"), missionText_}, {QStringLiteral("age"), seconds() - missionStart_}});
         result.insert(QStringLiteral("sceneDepth"), scene_ ? scene_->status()
@@ -3216,13 +3225,41 @@ protected:
         } else {
             const double finale = -left;                                      // 0 → 2.2 s
             const double grow = smooth(std::min(1.0, finale / .25)), fade = smooth(std::min(1.0, (2.2 - finale) / .5));
+            const auto card = finaleCard(w, h, u);
             p.setOpacity(fade);
-            QFont font = stageFont(radius * .62 * (.7 + .3 * grow), true); p.setFont(font);
-            const QRectF band = QRectF(area.x(), centre.y() - radius * .55, area.width(), radius * 1.1);
-            p.setPen(Qt::NoPen); p.setBrush(QColor(6, 10, 22, 215)); p.drawRoundedRect(band, radius * .2, radius * .2);
-            p.setPen(orange); p.drawText(band, Qt::AlignCenter, countdownFinale_);
+            // The entrance scales the finished card, so the words keep the
+            // layout they were fitted to while the card grows.
+            const double scale = .7 + .3 * grow;
+            p.translate(centre); p.scale(scale, scale); p.translate(-centre);
+            p.setPen(Qt::NoPen); p.setBrush(QColor(6, 10, 22, 215)); p.drawRoundedRect(card.band, radius * .2, radius * .2);
+            p.setFont(card.font); p.setPen(orange); p.drawText(card.text, Qt::AlignCenter | Qt::TextWordWrap, countdownFinale_);
         }
         p.restore();
+    }
+    // The finale's card and words. The words take the largest size, up to the
+    // design size, at which they fit the countdown area in at most two lines;
+    // the card grows to hold them. Painting is clipped to the countdown area,
+    // so anything outside it would be cut off.
+    struct FinaleCard { QRectF band, text; QFont font; };
+    FinaleCard finaleCard(double w, double h, double u) const
+    {
+        const QRectF area = countdownRect(w, h, u);
+        const double radius = area.height() * .40, pad = radius * .14;
+        const QSizeF room(area.width() - 2 * pad, area.height() - 2 * pad);
+        const auto flags = Qt::AlignCenter | Qt::TextWordWrap;
+        QFont font = stageFont(radius * .62, true);
+        QRectF block;
+        for (int pixels = font.pixelSize(); ; pixels = std::max(12, int(pixels * .94))) {
+            font.setPixelSize(pixels);
+            const QFontMetricsF metrics(font);
+            block = metrics.boundingRect(QRectF(QPointF(), room), flags, countdownFinale_);
+            const bool fits = block.width() <= room.width() && block.height() <= std::min(room.height(), 2 * metrics.lineSpacing() + 1);
+            if (fits || pixels == 12) break;
+        }
+        const QPointF centre = area.center();
+        const QRectF band(area.x(), centre.y() - std::max(radius * .55, block.height() / 2 + pad),
+                          area.width(), std::max(radius * 1.1, block.height() + 2 * pad));
+        return {band, band.adjusted(pad, pad, -pad, -pad), font};
     }
     QRectF progressBar(double u) const
     {

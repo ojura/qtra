@@ -846,6 +846,19 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual(status["delivery"], {**status["delivery"], "kind": "VIV", "text": "Pozdrav iz C-11!"})
         status = self.magic("/odbrojavanje 3 REFREN!")
         self.assertEqual(status["countdown"], {"active": True, "seconds": 3, "finale": "REFREN!"})
+        short = status["countdownCard"]["pixels"]
+        # Long finale words shrink and wrap so that they stay inside their card,
+        # and the card inside the repainted countdown area: nothing is cut off.
+        status = self.magic("/odbrojavanje 1 SRETAN ROĐENDAN, STJEPANE!")
+        card = status["countdownCard"]
+
+        def inside(inner, outer):
+            return (inner[0] >= outer[0] - .5 and inner[1] >= outer[1] - .5
+                    and inner[0] + inner[2] <= outer[0] + outer[2] + .5 and inner[1] + inner[3] <= outer[1] + outer[3] + .5)
+
+        self.assertTrue(inside(card["words"], card["band"]), card)
+        self.assertTrue(inside(card["band"], card["area"]), card)
+        self.assertLess(card["pixels"], short, "the long finale kept the short one's size")
 
         # "//" sends text that starts with a slash to the DJ as a message.
         self.magic("//shrug")
