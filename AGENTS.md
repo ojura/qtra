@@ -32,6 +32,30 @@ an existing one (a reload script beside `agentctl reload`), never copy a table
 or a constant into a tool, and never keep a parallel record of what the host
 already knows. When a gap appears, fix it in the owner of the fact.
 
+## Improve qtra core where it falls short
+
+qtra's core is the agent runtime (`src/agent`, `include/agent`) and the tools
+that work with any application, such as `tools/agentctl.py`,
+`tools/compile_snippet.py` and `tools/private_display.py`. The party is one
+application on top of it (`snippets/`, `include/demo/`, `tools/party_dj/`,
+`tools/launch_party_stage.py`).
+
+- When application work runs into a gap in the core, such as a missing verb, a
+  step that only one application's script performs, or a check that blocks a
+  live change, close it in the core so every application gets it. A workaround
+  in an application's script or launcher is a second mechanism, and the next
+  application would copy it.
+- Keep application knowledge out of the core. The core provides mechanisms
+  (loading, reloading, handover through the stash, host start and recovery);
+  an application supplies data and policy (its modules and their requests, its
+  state file, its acts and commands). Before adding something to the core,
+  check that a second application would use it unchanged. When only the party
+  would, the party keeps that piece, and the core gets the general mechanism it
+  plugs into: agentctl starts and recovers hosts, and the party supplies its
+  manifest.
+- Report each core gap you found and how you closed it. When you leave one
+  open, say what closing it would take.
+
 ## Fix the process, not the spot
 
 When a flaw is pointed out, ask what produced it and change that, so the whole
