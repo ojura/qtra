@@ -3,10 +3,14 @@
 These rules apply to every agent working in this repository: the lead
 session, forks, subagents and teammates. Put them in every brief you write.
 
+An application keeps its own rules beside its code, and they apply on top of
+these to its files. The party's are in `tools/party_dj/AGENTS.md`; read them
+before working on any party file, wherever it is.
+
 ## Deploy into the running host; never restart
 
 qtra exists to change a running application. Never deploy by killing or
-relaunching the stage host or the party service.
+relaunching its host.
 
 - A rebuilt module goes into the running host with `tools/agentctl.py reload`.
   Anything shared between modules must survive a reload of any one of them.
@@ -20,17 +24,16 @@ relaunching the stage host or the party service.
   runs.
 - Starting a new host process is only for recovering a crashed host. Host
   start, attach and recovery belong in `tools/agentctl.py`, with each
-  application supplying only a manifest of its modules; today the party's
-  `tools/party_dj/launch.py start` still does it, and moves when agentctl has it.
+  application supplying only a manifest of its modules.
 
 ## One source of truth for every fact
 
 Each fact has one owner, and everything else reads it there: a module's
-executor, its handover state, which generation is loaded, where an act draws
-its sign, how text fits a box, a style rule. Never add a second mechanism beside
-an existing one (a reload script beside `agentctl reload`), never copy a table
-or a constant into a tool, and never keep a parallel record of what the host
-already knows. When a gap appears, fix it in the owner of the fact.
+executor, its handover state, which generation is loaded, a rule in these
+files. Never add a second mechanism beside an existing one (a reload script
+beside `agentctl reload`), never copy a table or a constant into a tool, and
+never keep a parallel record of what the host already knows. When a gap
+appears, fix it in the owner of the fact.
 
 ## Improve qtra core where it falls short
 
@@ -42,7 +45,8 @@ an application of it:
 - the cube demo: `src/` outside `src/agent`, the `qt_runtime_cube` executable,
   its `cube_patch_*` modules and the other modules in `snippets/`;
 - the party, which runs inside the cube's host: `snippets/party_*.cpp`,
-  `include/demo/`, `tools/party_dj/` and `tools/launch_party_stage.py`.
+  `include/demo/`, `tools/party_dj/`, `tools/launch_party_stage.py` and
+  `virtual-dj/`.
 
 Core code and core tools name no application, the cube included. Where they
 still do (`src/agent/module_manager.cpp`, the defaults of `agentctl.py`,
@@ -58,10 +62,10 @@ application when you work there.
   (loading, reloading, handover through the stash, host start and recovery);
   an application supplies data and policy (its modules and their requests, its
   state file, its acts and commands). Before adding something to the core,
-  check that a second application would use it unchanged. When only the party
-  would, the party keeps that piece, and the core gets the general mechanism it
-  plugs into: agentctl starts and recovers hosts, and the party supplies its
-  manifest.
+  check that a second application would use it unchanged. When only one
+  application would, that application keeps the piece, and the core gets the
+  general mechanism it plugs into: agentctl starts and recovers hosts, and each
+  application supplies its manifest.
 - Report each core gap you found and how you closed it. When you leave one
   open, say what closing it would take.
 
@@ -70,11 +74,9 @@ application when you work there.
 When a flaw is pointed out, ask what produced it and change that, so the whole
 class cannot recur:
 
-1. Move the rule into the shared code every case goes through: fleet tags are
-   placed against the bounds their robots drew, and every text box is fitted by
-   `party_text::fit`.
+1. Move the rule into the shared code every case goes through.
 2. Expose the rule's outcome in status, where it can be observed.
-3. Test it across every act or case.
+3. Test it across every case.
 
 Report the process change, not only the fix.
 
@@ -87,27 +89,25 @@ such claims before sending them, and challenge them in reports you relay.
 
 ## Module code
 
-- **Executors:** stage and dance modules build widgets and must run under the
-  `gui` executor. Running them under `render`, inside the cube's paint callback,
-  corrupted the live host's heap.
+- **Executors:** a module that builds widgets runs under the `gui` executor.
+  Building them inside the host's paint callback, under `render`, corrupted a
+  live host's heap.
 - **Teardown:** a QObject's children are deleted after its own members. An
   object whose children's signals reach its members must cut those connections
-  first in its destructor (`cutConnectionsInto` in `snippets/party_stage.cpp`).
-- **Shared registries:** the scene, command and formation registries are named
-  children of the host cube, one object per layout version
-  (`include/demo/party_registry.h`). A layout change raises its layout number.
+  first in its destructor.
 - **Module symbols:** every snippet module exports only the agent's entry points
-  (`include/agent/agent_module.map`). Function-local statics in party headers
-  are private to each module generation. State that must outlive a generation
-  goes through the host's stash or QObject properties.
+  (`include/agent/agent_module.map`), so function-local statics in the headers
+  it includes are private to each module generation. State that must outlive a
+  generation goes through the host's stash or QObject properties.
 
 ## Tests
 
 - Run tests on private displays (`tools/private_display.py`), never on the
-  user's screen. The stage fixture fills freed memory with a pattern by default
-  (`poison_freed=True`), so a teardown that touches destroyed memory fails
-  inside the test.
-- Never send real playback or queue commands to Spotify; the user tests those.
+  user's screen.
+- Run test hosts with freed memory filled with a pattern, so a teardown that
+  touches destroyed memory fails inside the test. Only the party's stage
+  fixture does this today (`tests/test_party_stage.py`); it belongs in the
+  core's private-host tooling.
 - Report a frame-rate measurement together with the load average it was taken
   at; other agents' software-rendered test hosts load the machine heavily.
 
@@ -124,9 +124,3 @@ such claims before sending them, and challenge them in reports you relay.
 - **Coordination:** the lead decides coordination questions (who fixes what,
   landing order, interim versus structural fixes) and reports the decision. Ask
   the user only about product decisions or actions with real risk.
-
-## Stage and desk style
-
-Elegant and playful, rich in meaning rather than decorative: no pills, no
-eyebrow labels, no "·" separators, no italics, little emoji. A standalone name
-tag under a scene actor is not a pill.
