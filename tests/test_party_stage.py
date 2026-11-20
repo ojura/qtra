@@ -208,6 +208,21 @@ class Service(BaseHTTPRequestHandler):
             observed = {"nowPlaying": now, "playbackState": actual, "observedAt": stamp, "queue": state.get("queue", [])}
             return self.reply({"ok": True, "action": "setPaused", "paused": data["paused"], "changed": True,
                                "device": actual["device"], "status": observed})
+        if self.path in ("/api/admin/cue", "/api/admin/speak", "/api/admin/scene", "/api/admin/configure", "/api/admin/book"):
+            # The Magic box's service actions, as the party service answers them.
+            action = self.path.rsplit("/", 1)[-1]
+            self.server.admin_actions.append({"action": action, "body": data, "operator": self.headers.get("X-DJ-Operator")})
+            if self.headers.get("Authorization") != "Bearer private-fixture-token":
+                return self.reply({"error": "DJ access required."}, 401)
+            if action == "speak":
+                return self.reply({"queued": False, "error": "Croatian speech is unavailable; the text stays on screen."})
+            if action == "configure":
+                return self.reply({"speech": {"available": True, "enabled": bool(data.get("speechEnabled", False))}})
+            if action == "book":
+                return self.reply({"bookMoment": {"title": "Fixture photo"}})
+            if action == "scene":
+                return self.reply({"scene": data})
+            return self.reply({"queued": True})
         if self.path == "/api/search/describe":
             self.server.description_posts.append(data)
             identifier = data["requestId"]
@@ -372,6 +387,7 @@ void pa_simple_free(pa_simple *stream) { free(stream); }
         self.server.processing_ids = []
         self.server.message_work = {}
         self.server.lyrics_requests = []
+        self.server.admin_actions = []
         self.server.lyrics_results, self.server.lyrics_gates, self.server.lyrics_statuses, self.server.lyrics_mutators = {}, {}, {}, {}
         self.server.state_reads = 0
         self.server.state_snapshot = {}
@@ -736,6 +752,100 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         middle = caption[1] + caption[3] / 2
         for x in (caption[0] + 8, caption[0] + caption[2] - 8):
             self.assertLess(luminance(x, middle), 60, "the caption band does not back its text")
+
+    def magic(self, words, enter=True):
+        """Types into the Magic box and, by default, presses Enter and waits for
+        the command's reply (or, for "//" text, the sent message)."""
+        runs = self.run_stage().get("commands", {}).get("runs", 0)
+        self.set_text("partyMessage", words)
+        if not enter:
+            return self.run_stage()
+        self.key("Return")
+        if words.startswith("//"):
+            self.eventually(lambda: self.composer_text() == "", "the message was not sent")
+        else:
+            self.eventually(lambda: self.run_stage()["commands"]["runs"] > runs, f"{words} did not finish")
+        return self.run_stage()
+
+    def test_magic_box_commands_list_complete_and_run(self):
+        (self.folder / "admin-token").write_text("private-fixture-token")
+        self.state["nowPlaying"]["uid"] = "fixture-occurrence"
+        self.write_state()
+        self.run_stage(stateFile=str(self.state_file))
+        listed = self.magic("/", enter=False)["commands"]
+        self.assertTrue(listed["mode"])
+        for name in ("/posveta ", "/reci ", "/govor ", "/natpis ", "/robot ", "/odbrojavanje ", "/scena ", "/motiv ", "/pomoć"):
+            self.assertIn(name, listed["suggestions"])
+        self.assertEqual(self.magic("/pos", enter=False)["commands"]["suggestions"], ["/posveta "])
+        # Diacritics are optional, and an alias completes to itself.
+        self.assertEqual(self.magic("/pomoc", enter=False)["commands"]["suggestions"], ["/pomoć"])
+        self.assertEqual(self.magic("/say", enter=False)["commands"]["suggestions"], ["/say"])
+        self.magic("/pos", enter=False); self.key("Tab")
+        self.eventually(lambda: self.composer_text() == "/posveta ", "Tab did not complete the command")
+
+        def acted(action, count=1):
+            self.eventually(lambda: sum(a["action"] == action for a in self.server.admin_actions) >= count,
+                            f"/{action} did not reach the service")
+            return [a for a in self.server.admin_actions if a["action"] == action][count - 1]
+
+        self.magic("/natpis Bok, laboratorij!")
+        cue = acted("cue")
+        self.assertEqual(cue["body"]["text"], "Bok, laboratorij!")
+        self.assertEqual(cue["operator"], "qtra-native")
+        self.eventually(lambda: self.run_stage()["panelNotice"] == "Natpis je na ekranu.", "the caption was not confirmed")
+        self.assertEqual(self.composer_text(), "", "a completed command stayed in the box")
+
+        status = self.magic("/posveta Ova je za C-11")
+        self.assertEqual(acted("speak")["body"]["text"], "Posveta: Ova je za C-11")
+        self.assertTrue(acted("speak")["body"]["caption"])
+        self.assertEqual(status["delivery"]["text"], "Ova je za C-11")
+        self.eventually(lambda: self.run_stage()["panelNotice"].startswith("Tekst je na ekranu, bez izgovora"),
+                        "speech without a playing occurrence was not explained")
+
+        self.magic("/scena laseri"); self.assertEqual(acted("scene")["body"], {"mode": "laser"})
+        self.magic("/efekt sfera möbius"); self.assertEqual(acted("scene", 2)["body"], {"effect": 3, "audioStyle": "ring"})
+        self.magic("/motiv koktel")
+        self.assertEqual(acted("scene", 3)["body"], {"songVisual": {"trackUid": "fixture-occurrence", "theme": "cocktail"}})
+        self.magic("/govor uključi"); self.assertEqual(acted("configure")["body"], {"speechEnabled": True})
+        self.eventually(lambda: self.run_stage()["panelNotice"] == "Govor je uključen.", "speech was not reported on")
+
+        before = len(self.server.admin_actions)
+        status = self.magic("/xyz")
+        self.assertEqual(status["panelNotice"], "Nepoznata naredba /xyz. Upiši / za popis.")
+        self.assertEqual(self.composer_text(), "/xyz", "an unknown command cleared the draft")
+        status = self.magic("/energija 400")
+        self.assertEqual(status["panelNotice"], "Energija je broj od 0 do 100.")
+        self.assertEqual(len(self.server.admin_actions), before, "a rejected command reached the service")
+
+        status = self.magic("/robot VIV Pozdrav iz C-11!")
+        self.assertEqual(status["delivery"], {**status["delivery"], "kind": "VIV", "text": "Pozdrav iz C-11!"})
+        status = self.magic("/odbrojavanje 3 REFREN!")
+        self.assertEqual(status["countdown"], {"active": True, "seconds": 3, "finale": "REFREN!"})
+
+        # "//" sends text that starts with a slash to the DJ as a message.
+        self.magic("//shrug")
+        self.eventually(lambda: any(m.get("text") == "/shrug" for m in self.server.messages), "the escaped message was not sent")
+
+        # Declared commands come from a watched file; saving it replaces them.
+        declared = self.folder / "magic-commands.json"
+        declared.write_text(json.dumps({"commands": [{"name": "proba", "help": "Probna naredba", "usage": "[ime]",
+            "steps": [{"run": "/natpis Iz datoteke {args}"}, {"caption": "Pozdrav, {sender}", "seconds": 4}]}]}))
+        self.run_stage(commandsFile=str(declared))
+        self.assertIn("/proba ", self.magic("/pro", enter=False)["commands"]["suggestions"])
+        self.magic("/proba Ana")
+        texts = lambda: [a["body"].get("text") for a in self.server.admin_actions if a["action"] == "cue"]
+        self.eventually(lambda: {"Iz datoteke Ana", "Pozdrav, Laptop"} <= set(texts()), "declared steps did not run")
+        declared.write_text(json.dumps({"commands": [{"name": "proba2", "steps": [{"caption": "Druga"}]}]}))
+        self.eventually(lambda: {"proba2"} == {c["name"] for c in self.run_stage()["magicCommands"]["commands"]
+                                               if c["owner"] == "partyCommandsFile"}, "the edited file did not replace its commands")
+        declared.write_text(json.dumps({"commands": [{"name": "loše ime", "steps": []}]}))
+        self.eventually(lambda: "ime bez razmaka" in self.run_stage()["magicCommands"]["error"], "an invalid declaration was accepted")
+        # The agent can declare commands through the run request too.
+        result = self.run_stage(commands=[{"name": "agent", "steps": [{"caption": "Od agenta"}]}])
+        self.assertNotIn("commandsError", result)
+        self.assertIn({"name": "agent", "names": ["agent"], "group": "Agent", "owner": "partyCommandsAgent"},
+                      result["magicCommands"]["commands"])
+        self.assertIn("admin smije", self.run_stage(commands=[{"name": "x", "steps": [{"admin": "skip"}]}])["commandsError"])
 
     def test_cursor_scope_covers_tooltips_dynamic_roles_and_release(self):
         # All pointer input stays on the fixture-owned Xvfb/PID, including a real

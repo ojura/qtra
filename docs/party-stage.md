@@ -621,6 +621,71 @@ its new module statics can reconnect the old action. A retained module ID whose
 action pointer already exists is insufficient for that handover. Update only
 the replaced metadata keys after verifying the new owners and preserved state.
 
+## Magic box commands
+
+`include/demo/party_commands.h` owns a third shared object, `partyCommands`.
+A module registers the commands it can carry out with itself as the owner; the
+desk lists, completes and dispatches whatever is registered at that moment.
+A command has a name, aliases, a usage line, a one-line help, a group and the
+choices for its first argument. Names match without case or Croatian
+diacritics. A name or alias registered again replaces the older command, and an
+owner's commands leave with it, so a released or reloaded module takes its
+commands along without restarting the desk. The stage owns the speech, scene,
+caption, robot, countdown, photo, lyrics and playback commands, the dance owns
+`/ples` and `/konfeti`, and the desk owns `/pjesma` and `/pomoć`. A command
+reports back once with whether it did what it says and a notice for the desk.
+
+Service commands post to `/api/admin/<action>` with the local admin token and
+the `qtra-native` operator label; a remote service or a missing token refuses
+them before anything is sent. `/foto` without a filename shows a random
+photograph other than the one on screen. `/robot` and `/posveta` start a
+delivery that keeps its words for the whole bubble, which widens and wraps up to
+three lines. `/odbrojavanje` draws a large number with a sweeping ring in the
+time-driven overlay and, at zero, its finale word; the finale runs `/konfeti`
+through the registry, so it fires whichever module owns that command. The
+confetti cannons fire 120 pieces from both bottom corners with drag, gravity
+and flipping, as one scene item in front of the stage.
+
+### Declared commands
+
+Commands can also be declared as data. The launcher passes
+`virtual-dj/plugins/magic-commands.json` (`--commands-file`) to the stage, which
+watches the file and its directory and replaces the declared commands whenever
+the file is saved. A run request's `commands` array declares commands for the
+agent in the same format; each request replaces the previous set.
+
+```json
+{"commands": [
+  {"name": "rođendan", "aliases": ["rodendan"], "group": "Show", "usage": "<ime>",
+   "help": "Rođendanska čestitka", "steps": [
+     {"run": "/odbrojavanje 3 SRETAN ROĐENDAN!"},
+     {"run": "/robot EagleRed Sretan rođendan, {args}!", "delay": 3.2},
+     {"speak": "Sretan rođendan, {args}!", "delay": 3.5}]}
+]}
+```
+
+A step has exactly one of `run` (another command line), `admin` (`cue`, `speak`,
+`scene` or `book`, with a `body`), `caption` (with optional `seconds`) or
+`speak`, and an optional `delay` from 0 to 600 seconds after the command starts.
+`{args}` and `{sender}` are replaced in every string. A name has no spaces or
+slashes, and a command has 1 to 24 steps; the stage reports problems in
+`magicCommands.error` and on the desk. A failed step reports on the desk without
+stopping the others. Stage status lists every live command with its names,
+group and owner in `magicCommands`; the desk reports `commands` with the current
+suggestions, the run count and the last command.
+
+```sh
+python3 -m unittest discover -s tests -p test_party_stage.py -k magic_box -v
+python3 -m unittest discover -s tests -p test_party_dance.py -k magic_box -v
+```
+
+The first checks listing, filtering, diacritics, Tab completion, every service
+action with its token and operator label, rejected arguments that send nothing,
+robot messages, the countdown, `//` messages, a declared file that is edited
+while running, invalid declarations and agent commands. The second switches,
+holds and resumes acts, fires confetti directly and from a countdown, and
+releases and reloads the dance to show its commands leaving and returning.
+
 ## Source context
 
 The fleet colours, rotor motion, wheel distance, cargo swing, and separation of

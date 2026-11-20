@@ -30,6 +30,32 @@ another draft is preserved. **F11** toggles fullscreen. A name and song dedicati
 are optional. Read receipts and work outcomes are separate: active, waiting,
 blocked, completed and cancelled work have their own indicators.
 
+### Magic box commands
+
+On the laptop, text that starts with `/` is a command. Typing `/` lists every
+command, filtered as you type; diacritics are optional, the arrows move the
+highlight, **Tab** completes and **Enter** runs. A partial name or a highlighted
+row completes first. The notice reports what happened, and a completed command
+leaves the box empty. `//text` sends `/text` to the DJ as an ordinary message.
+The phone page has no commands.
+
+| Group | Commands |
+| --- | --- |
+| Govor | `/posveta <tekst>`: a robot brings the dedication and the DJ speaks it over the song. `/reci <tekst>` (`/say`): speech. `/govor uključi\|isključi\|stanje`. `/vic`: a lab joke, spoken when speech is on |
+| Prizor | `/natpis <tekst>`, `/robot <ime> [poruka]`, `/dostava [poruka]`, `/odbrojavanje [sekunde] [završni tekst]` (confetti at zero), `/foto`, `/stihovi` |
+| Izgled | `/scena roboti\|laseri\|orbita\|tiho\|auto`, `/stil grad\|slap\|prsten`, `/motiv <rekvizit>\|auto` (for the current song), `/energija 0–100`, `/paleta narančasta\|led`, `/veličina 75–200`, `/efekt ništa\|sfera\|möbius\|mreža` |
+| Ples | `/ples <ples>\|auto\|zadrži`, the direct jumps `/disko`, `/trake`, `/konga`, `/stadion`, `/kolo`, `/tramvaj`, and `/konfeti` |
+| Reprodukcija | `/pauza`, `/dalje`, `/natrag`, with the same guards as Ctrl+P, Ctrl+N and Ctrl+B |
+| Razgovor | `/pjesma <upit>` searches the catalogue even when the text reads like a message; `/pomoć` |
+
+Speech needs `/govor uključi` and a playing song; without them the words still
+appear as a caption. Service commands use the local admin token, so they work
+only against the service on this laptop. The show macros (`/fešta`,
+`/rođendan <ime>`, `/refren`, `/val`, `/laku-noć`, `/dron-show`) come from
+`virtual-dj/plugins/magic-commands.json`; editing that file changes them
+immediately. See [the native stage reference](../../docs/party-stage.md#magic-box-commands)
+for the registry and the file format.
+
 Speech is disabled on new installs until deliberately configured for a session.
 When enabled, a nonempty dedication must be prepared before its exact requested
 occurrence starts. Its lifecycle distinguishes prepared, queued, starting,

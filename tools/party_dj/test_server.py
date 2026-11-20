@@ -795,6 +795,19 @@ class PartyTests(unittest.TestCase):
         self.assertFalse(reopened.admin('configure', {})['bookEnabled'])
         self.assertIsNone(reopened.snapshot()['bookMoment'])
 
+    def test_book_without_filename_shows_another_card(self):
+        filename = self.book_fixture()
+        directory = self.party.data / 'book'
+        (directory / 'second-photo.jpg').write_bytes(b'fixture-image')
+        (directory / 'cards.json').write_text(json.dumps([
+            {'path': filename, 'kind': 'photo', 'caption': 'Fixture photo'},
+            {'path': 'second-photo.jpg', 'kind': 'photo', 'caption': 'Second photo'}]))
+        first = Path(self.party.admin('book', {})['bookMoment']['imagePath']).name
+        for _ in range(6):
+            following = Path(self.party.admin('book', {})['bookMoment']['imagePath']).name
+            self.assertNotEqual(following, first, 'a random photo repeated the one on screen')
+            first = following
+
     def test_disabled_book_blocks_automatic_and_manual_display_until_reenabled(self):
         filename = self.book_fixture()
         self.party.admin('configure', {'bookEnabled': False})

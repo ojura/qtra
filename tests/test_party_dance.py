@@ -266,6 +266,43 @@ class PartyDance(unittest.TestCase):
         self.stage.eventually(lambda: actors()["fleet-VIV"]["bounds"][:2] != first[:2], "the inner pair did not move")
         self.run_dance(restore=True)
 
+    def test_magic_box_drives_acts_and_confetti_and_follows_module_lifetime(self):
+        self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path, act="auto")
+
+        def names():
+            return {c["name"] for c in self.stage.run_stage()["magicCommands"]["commands"]}
+
+        self.stage.eventually(lambda: {"ples", "konfeti"} <= names(), "the dance did not register its commands")
+        self.stage.magic("/kolo")
+        self.assertEqual(self.run_dance()["act"], "kolo")
+        self.assertTrue(self.run_dance()["autoActs"], "jumping to an act stopped the rotation")
+        self.stage.magic("/ples zadrži")
+        self.assertFalse(self.run_dance()["autoActs"])
+        self.stage.magic("/ples tramvaj")
+        self.assertEqual(self.run_dance()["act"], "tram")
+        self.stage.magic("/konfeti")
+        self.assertEqual(self.run_dance()["bursts"], 1)
+        self.stage.eventually(lambda: any(a["name"] == "dance.confetti.burst" for a in self.stage.run_stage()["sceneDepth"]["actors"]),
+                              "the confetti burst did not reach the scene")
+        # The countdown's finale fires /konfeti through whichever module owns it.
+        self.stage.magic("/odbrojavanje 1")
+        self.stage.eventually(lambda: self.run_dance()["bursts"] == 2, "the countdown finale did not fire the confetti", seconds=6)
+        # Releasing the dance takes its commands with it; a new generation brings them back.
+        self.run_dance(restore=True)
+        self.stage.eventually(lambda: not {"ples", "konfeti"} & names(), "released dance commands stayed registered")
+        self.stage.magic("/kolo")
+        self.stage.eventually(lambda: self.stage.run_stage()["panelNotice"] == "Nepoznata naredba /kolo. Upiši / za popis.",
+                              "a released command still ran")
+        import shutil
+        copy = self.stage.folder / "party-dance-next.so"
+        shutil.copyfile(fixture.BUILD / "agent_snippet_party_dance.so", copy)
+        self.module = self.client.request("snippet.load", {"path": str(copy)})["moduleId"]
+        self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path)
+        self.stage.eventually(lambda: {"ples", "konfeti"} <= names(), "the new dance generation did not register")
+        self.stage.magic("/disko")
+        self.assertEqual(self.run_dance()["act"], "disco")
+        self.run_dance(restore=True)
+
     def test_shared_scene_budget_and_independent_generation_release(self):
         self.stage.run_stage(composerDraft={"text": "Jedan zajednički prostor, isti nacrt.", "cursor": 20, "anchor": 4})
         draft = self.stage.editor_draft()

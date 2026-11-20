@@ -1330,7 +1330,15 @@ class Party:
                 if not self.book_enabled:
                     raise ValueError('Book and photo visuals are disabled. Enable bookEnabled to display them.')
                 filename = clean(body.get('filename', ''), 200)
-                card = next((c for c in self._book_cards() if Path(c.get('imagePath') or c.get('path') or c.get('image') or '').name == filename), None)
+                cards = self._book_cards()
+                named = lambda c: Path(c.get('imagePath') or c.get('path') or c.get('image') or '').name
+                if filename:
+                    card = next((c for c in cards if named(c) == filename), None)
+                else:
+                    # Without a filename, show any card other than the one on screen.
+                    shown = Path((self.book_moment or {}).get('imagePath') or '').name
+                    choices = [c for c in cards if named(c) and named(c) != shown] or cards
+                    card = secrets.choice(choices) if choices else None
                 if not card or not self._show_book(card, body.get('seconds', 35)):
                     raise ValueError('Choose a filename from book/cards.json.')
                 result = {'bookMoment': self.book_moment}

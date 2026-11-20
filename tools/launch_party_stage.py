@@ -73,6 +73,8 @@ def main() -> int:
     parser.add_argument("--runtime-dir", type=Path, help="PID, module IDs and log folder; defaults to the state file's folder")
     parser.add_argument("--socket", type=Path)
     parser.add_argument("--base-url", help="Native request/chat API base, such as http://127.0.0.1:8787")
+    parser.add_argument("--commands-file", default=str(ROOT / "virtual-dj" / "plugins" / "magic-commands.json"),
+                        help="Declared Magic box commands; an empty value skips them")
     parser.add_argument("--fullscreen", action="store_true")
     parser.add_argument("--panel", action="store_true")
     options = parser.parse_args()
@@ -144,6 +146,9 @@ def main() -> int:
         toggle_script = ROOT / "tools/party_dj/window_toggle.py"
         toggle_config = {"program": sys.executable, "script": str(toggle_script), "socket": str(socket), "data": str(runtime)}
         request = {"stateFile": str(state_file), "windowToggle": toggle_config}
+        # The stage watches this file; editing it changes the Magic box commands at once.
+        if options.commands_file:
+            request["commandsFile"] = str(Path(options.commands_file).expanduser().resolve())
         if options.fullscreen:
             request["fullscreen"] = True
         if options.panel:

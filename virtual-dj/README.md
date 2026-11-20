@@ -68,6 +68,13 @@ the observation deadline hold timed highlighting at the last trusted position.
 See [the native lyrics reference](../docs/party-stage.md#karaoke) for source,
 clock and rehearsal behavior, and [DECISIONS.md](DECISIONS.md) for the live outcome.
 
+The laptop's Magic box also takes slash commands: `/` lists them. They cover
+speech and dedications (`/posveta`, `/reci`, `/govor`), the stage (`/robot`,
+`/odbrojavanje`, `/natpis`, `/foto`), its looks (`/scena`, `/stil`, `/motiv`,
+`/efekt`), the dance (`/kolo`, `/tramvaj`, `/konfeti`) and playback. Show macros
+live in [magic-commands.json](plugins/magic-commands.json) and change as soon as
+the file is saved; see [Magic box commands](../tools/party_dj/README.md#magic-box-commands).
+
 ## Keep the next two or three songs intentional
 
 1. Read the current song, real explicit queue and recent history together.

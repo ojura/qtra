@@ -2,6 +2,7 @@
 // stream and submits its actors to the shared scene.
 #include "agent/agent_abi.h"
 #include "cube_widget.h"
+#include "demo/party_commands.h"
 #include "demo/party_formation.h"
 #include "demo/party_scene.h"
 
@@ -92,12 +93,15 @@ public:
         scene_->addOwner(this, [this](party_scene::Frame& frame) { submit(frame); });
         formations_ = party_scene::Formations::acquire(cube);
         if (formations_) formations_->setProvider(this, [this] { return formation(); });
+        commands_ = party_scene::Commands::acquire(cube);
+        registerCommands();
         poll_.start(); show(); stackBelowStage();
     }
     ~PartyDance() override
     {
         poll_.stop();
         if (formations_) formations_->clear(this);
+        if (commands_) commands_->removeOwner(this);
         if (scene_) scene_->removeOwner(this);
         if (cube_) cube_->removeEventFilter(this);
         socket_.abort();
@@ -143,7 +147,8 @@ public:
                 {QStringLiteral("particleLimit"), 24},
                 {QStringLiteral("theme"), theme_}, {QStringLiteral("songKey"), songKey_},
                 {QStringLiteral("themeSource"), themeSource_}, {QStringLiteral("automaticTheme"), automaticTheme_},
-                {QStringLiteral("songRevision"), songRevision_}};
+                {QStringLiteral("songRevision"), songRevision_}, {QStringLiteral("bursts"), bursts_},
+                {QStringLiteral("burstActive"), clock_.elapsed() / 1000.0 - burstStart_ < 4.6}};
     }
 protected:
     bool eventFilter(QObject* object, QEvent* event) override
@@ -187,6 +192,7 @@ private:
             }
         }
         submitConfetti(frame, w, h, u, t);
+        submitBurst(frame, w, h, u, t);
         ++frames_; drawMs_ = work.nsecsElapsed() / 1000000.0;
     }
     QString currentAct() const
@@ -283,6 +289,79 @@ private:
         cube_->window()->setProperty("partyDanceAutomaticTheme", automaticTheme_);
         cube_->window()->setProperty("partyDanceTheme", theme_);
         cube_->window()->setProperty("partyDanceThemeSource", themeSource_);
+    }
+    // The act's Magic box commands: /ples with one alias per act, and /konfeti.
+    void registerCommands()
+    {
+        if (!commands_) return;
+        static const QList<QPair<QString, QString>> names{{QStringLiteral("disko"), QStringLiteral("disco")},
+            {QStringLiteral("trake"), QStringLiteral("streamers")}, {QStringLiteral("konga"), QStringLiteral("conga")},
+            {QStringLiteral("stadion"), QStringLiteral("stadium")}, {QStringLiteral("kolo"), QStringLiteral("kolo")},
+            {QStringLiteral("tramvaj"), QStringLiteral("tram")}};
+        QStringList aliases{QStringLiteral("dance")}, choices;
+        for (const auto& [croatian, act] : names) { aliases << croatian; choices << croatian; }
+        choices << QStringLiteral("auto") << QStringLiteral("zadrži");
+        commands_->add(this, {QStringLiteral("ples"), aliases, QStringLiteral("<ples>|auto|zadrži"),
+            QStringLiteral("Mijenja ples; /kolo, /tramvaj i ostali odmah skaču na njega"), QStringLiteral("Ples"), choices,
+            [this](const party_scene::CommandCall& call, party_scene::CommandReply reply) {
+                // "/kolo" names the act itself; "/ples kolo" names it as an argument.
+                const QString word = party_scene::foldCommand(call.word) == QStringLiteral("ples")
+                    || party_scene::foldCommand(call.word) == QStringLiteral("dance") ? call.arguments : call.word;
+                const QString folded = party_scene::foldCommand(word.simplified());
+                QString act;
+                for (const auto& [croatian, name] : names)
+                    if (folded == party_scene::foldCommand(croatian) || folded == name) act = name;
+                const qint64 now = QDateTime::currentMSecsSinceEpoch();
+                if (!act.isEmpty()) {
+                    // Jump to the act; the automatic rotation continues from it.
+                    act_ = QStringLiteral("auto"); cycle_ = danceActs().indexOf(act); formStartedAt_ = now;
+                    reply(true, QStringLiteral("Ples: %1. Sljedeća promjena za %2 s.").arg(word.simplified()).arg(formIntervalMs_ / 1000));
+                } else if (folded == QStringLiteral("auto")) {
+                    act_ = QStringLiteral("auto"); formStartedAt_ = now;
+                    reply(true, QStringLiteral("Plesovi se opet izmjenjuju."));
+                } else if (folded == QStringLiteral("zadrzi") || folded == QStringLiteral("hold")) {
+                    act_ = currentAct();
+                    reply(true, QStringLiteral("Ples ostaje: %1. /ples auto nastavlja izmjenu.").arg(act_));
+                } else {
+                    reply(false, QStringLiteral("Odaberi ples: disko, trake, konga, stadion, kolo, tramvaj, auto ili zadrži.")); return;
+                }
+                cube_->window()->setProperty("partyDanceAct", act_); saveFormCycle(); invalidateScene();
+            }});
+        commands_->add(this, {QStringLiteral("konfeti"), {QStringLiteral("confetti"), QStringLiteral("bum")}, QString(),
+            QStringLiteral("Topovi konfeta iz oba donja kuta"), QStringLiteral("Ples"), {},
+            [this](const party_scene::CommandCall&, party_scene::CommandReply reply) {
+                burstStart_ = clock_.elapsed() / 1000.0; ++bursts_; invalidateScene();
+                reply(true, QStringLiteral("Konfeti!"));
+            }});
+    }
+    // Two confetti cannons in the bottom corners. Each piece leaves its cannon
+    // at its own moment, angle and speed; air drag slows it, gravity turns it
+    // back down, and it flips as it falls. All pieces are one scene item in
+    // front of the stage, so a burst adds one actor however many pieces it has.
+    void submitBurst(party_scene::Frame& frame, double w, double h, double u, double t)
+    {
+        const double age = t - burstStart_, life = 4.6;
+        if (age < 0 || age > life) return;
+        frame.add(QStringLiteral("dance.confetti.burst"), party_scene::groundDepth(.97), [&](QPainter& p) {
+            p.setPen(Qt::NoPen);
+            for (int i = 0; i < 120; ++i) {
+                const double r1 = fraction(i * .6180340), r2 = fraction(i * .4142136 + .3), r3 = fraction(i * .7320508 + .7);
+                const double flight = age - r3 * .35;
+                if (flight < 0) continue;
+                const int side = i % 2 ? 1 : -1;
+                const double angle = (60 + 24 * r1) * pi / 180, speed = h * (1.5 + .7 * r2), drag = 1.4;
+                const double travelled = speed * (1 - std::exp(-drag * flight)) / drag;
+                const QPointF cannon(side < 0 ? w * .02 : w * .98, h * 1.02);
+                const QPointF at = cannon + QPointF(-side * std::cos(angle) * travelled,
+                                                    -std::sin(angle) * travelled + .5 * h * .45 * flight * flight);
+                const double fade = std::clamp((life - age) / 1.1, 0.0, 1.0);
+                const double flip = std::abs(std::sin(flight * (6 + 7 * r2) + i));
+                p.save(); p.translate(at); p.rotate(flight * (220 + 300 * r1) * (i % 3 ? 1 : -1));
+                p.setBrush(opacity(color(i), .92 * fade));
+                p.drawRect(QRectF(-5 * u, -9 * u * flip, 10 * u, 18 * u * flip + 1));
+                p.restore();
+            }
+        });
     }
     KoloSet koloSet(double w, double h) const { return {QPointF(w * .5, h * .65), w * .32, h * .13}; }
     TramSet tramSet(double w, double h, double u, double t) const
@@ -751,6 +830,8 @@ private:
     QPointer<CubeWidget> cube_;
     QPointer<party_scene::Scene> scene_;
     QPointer<party_scene::Formations> formations_;
+    QPointer<party_scene::Commands> commands_;
+    double burstStart_ = -100; int bursts_ = 0;
     QTimer poll_; QElapsedTimer clock_, frameClock_; QLocalSocket socket_;
     QByteArray buffer_, bytes_; QString stateFile_, socketPath_, audioError_, stateError_, act_, songKey_;
     QString theme_ = QStringLiteral("record"), automaticTheme_ = QStringLiteral("record"), themeSource_ = QStringLiteral("automatic");

@@ -1,0 +1,75 @@
+{
+  "commands": [
+    {
+      "name": "fešta",
+      "aliases": ["festa", "party"],
+      "group": "Show",
+      "help": "Disko, konfeti, puna energija i robot s porukom",
+      "usage": "[poruka]",
+      "steps": [
+        {"run": "/ples disko"},
+        {"admin": "scene", "body": {"energy": 1, "mode": "robots"}},
+        {"run": "/konfeti"},
+        {"run": "/robot VIV {args}", "delay": 0.6},
+        {"caption": "FEŠTA!", "seconds": 5, "delay": 0.3}
+      ]
+    },
+    {
+      "name": "rođendan",
+      "aliases": ["rodendan", "birthday"],
+      "group": "Show",
+      "help": "Rođendanska čestitka: odbrojavanje, robot, konfeti i govor",
+      "usage": "<ime>",
+      "steps": [
+        {"run": "/odbrojavanje 3 SRETAN ROĐENDAN!"},
+        {"run": "/robot EagleRed Sretan rođendan, {args}!", "delay": 3.2},
+        {"speak": "Sretan rođendan, {args}! Roboti pjevaju s vama.", "delay": 3.5}
+      ]
+    },
+    {
+      "name": "refren",
+      "aliases": ["chorus"],
+      "group": "Show",
+      "help": "Odbrojavanje do refrena",
+      "usage": "[sekunde]",
+      "steps": [
+        {"run": "/odbrojavanje {args} REFREN!"}
+      ]
+    },
+    {
+      "name": "val",
+      "aliases": ["wave"],
+      "group": "Show",
+      "help": "Meksički val na stadionu",
+      "steps": [
+        {"run": "/stadion"},
+        {"caption": "Meksički val! Ruke gore kad dođe do vas.", "seconds": 6},
+        {"run": "/konfeti", "delay": 2.5}
+      ]
+    },
+    {
+      "name": "laku-noć",
+      "aliases": ["laku-noc", "goodnight"],
+      "group": "Show",
+      "help": "Mirna scena i oproštaj",
+      "steps": [
+        {"admin": "scene", "body": {"mode": "quiet", "energy": 0.2}},
+        {"run": "/robot MORUS Laku noć! Teret je isporučen, refreni su potrošeni."},
+        {"speak": "Laku noć i hvala što ste plesali s robotima.", "delay": 1}
+      ]
+    },
+    {
+      "name": "dron-show",
+      "aliases": ["dronshow"],
+      "group": "Show",
+      "help": "Sva četiri robota jedan za drugim",
+      "steps": [
+        {"run": "/robot EagleRed Visina stabilna, ritam pronađen."},
+        {"run": "/robot VIV Kotači na podiju!", "delay": 4.5},
+        {"run": "/robot Navines Paleta je zamijenjena playlistom.", "delay": 9},
+        {"run": "/robot MORUS Teret: jedan refren.", "delay": 13.5},
+        {"run": "/konfeti", "delay": 17}
+      ]
+    }
+  ]
+}
