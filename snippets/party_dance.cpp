@@ -123,6 +123,8 @@ public:
         }
         if (request.contains(QStringLiteral("startAct"))) cycle_ = danceActs().indexOf(request.value(QStringLiteral("startAct")).toString());
         if (request.contains(QStringLiteral("formSeconds"))) formIntervalMs_ = qRound64(request.value(QStringLiteral("formSeconds")).toDouble() * 1000);
+        if (request.contains(QStringLiteral("clockSeconds")))
+            clockOffset_ = request.value(QStringLiteral("clockSeconds")).toDouble() - clock_.elapsed() / 1000.0;
         if (request.contains(QStringLiteral("act")) || request.contains(QStringLiteral("startAct")) || request.contains(QStringLiteral("formSeconds"))) {
             formStartedAt_ = QDateTime::currentMSecsSinceEpoch(); saveFormCycle();
         }
@@ -148,7 +150,8 @@ public:
                 {QStringLiteral("theme"), theme_}, {QStringLiteral("songKey"), songKey_},
                 {QStringLiteral("themeSource"), themeSource_}, {QStringLiteral("automaticTheme"), automaticTheme_},
                 {QStringLiteral("songRevision"), songRevision_}, {QStringLiteral("bursts"), bursts_},
-                {QStringLiteral("burstActive"), clock_.elapsed() / 1000.0 - burstStart_ < 4.6}};
+                {QStringLiteral("burstActive"), seconds() - burstStart_ < 4.6},
+                {QStringLiteral("clockSeconds"), seconds()}};
     }
 protected:
     bool eventFilter(QObject* object, QEvent* event) override
@@ -174,7 +177,7 @@ private:
         decayPulse();
         QElapsedTimer work; work.start();
         const double w = width(), h = height(), u = std::min(w / 1440.0, h / 1000.0);
-        const double t = clock_.elapsed() / 1000.0;
+        const double t = seconds();
         if (w < 2 || h < 2) return;
         // Frame::add executes each painter callback immediately and records its drawing.
         if (currentAct() == QStringLiteral("kolo")) submitKolo(frame, w, h, u, t);
@@ -335,7 +338,7 @@ private:
         commands_->add(this, {QStringLiteral("konfeti"), {QStringLiteral("confetti"), QStringLiteral("bum")}, QString(),
             QStringLiteral("Topovi konfeta iz oba donja kuta"), QStringLiteral("Ples"), {},
             [this](const party_scene::CommandCall&, party_scene::CommandReply reply) {
-                burstStart_ = clock_.elapsed() / 1000.0; ++bursts_; invalidateScene();
+                burstStart_ = seconds(); ++bursts_; invalidateScene();
                 reply(true, QStringLiteral("Konfeti!"));
             }});
     }
@@ -368,7 +371,19 @@ private:
             });
         }
     }
+    // The act's clock in seconds. A test can set it (clockSeconds) to reach a
+    // moment of an act, such as the stadium card.
+    double seconds() const { return clock_.elapsed() / 1000.0 + clockOffset_; }
     KoloSet koloSet(double w, double h) const { return {QPointF(w * .5, h * .65), w * .32, h * .13}; }
+    // The acts' text areas. The drawing and the keep-clear regions published
+    // with the marks use these same boxes.
+    QRectF tramSignPanel(const TramSet& set, double u) const { return QRectF(set.x + 20 * u, set.y + 9 * u, set.width - 40 * u, 26 * u); }
+    QRectF stadiumCard(double w, double h, double u) const { return QRectF(w * .5 - 140 * u, h * .27 - 47 * u, 280 * u, 94 * u); }
+    static double stadiumCardOutline(double u) { return 4 * u; }
+    // The card shows from cardFrom to cardUntil seconds of every cardCycle
+    // seconds of the stadium act; performers are told cardLead seconds ahead.
+    static constexpr double cardCycle = 22, cardFrom = 1, cardUntil = 5, cardLead = .6;
+    static double stadiumCardPhase(double t) { return std::fmod(t, cardCycle); }
     TramSet tramSet(double w, double h, double u, double t) const
     {
         const double rail = h * .79, width = w * .79, height = 245 * u;
@@ -385,7 +400,7 @@ private:
     party_scene::Formation formation() const
     {
         party_scene::Formation result;
-        const double w = width(), h = height(), u = std::min(w / 1440.0, h / 1000.0), t = clock_.elapsed() / 1000.0;
+        const double w = width(), h = height(), u = std::min(w / 1440.0, h / 1000.0), t = seconds();
         if (!isVisible() || w < 2 || h < 2) return result;
         const auto facing = [](double velocity) { return velocity < 0 ? -1.0 : 1.0; };
         const QString act = currentAct();
@@ -411,6 +426,7 @@ private:
             result.flyers.push_back({QPointF(w * (.5 + .30 * std::sin(s)), set.rail + 34 * u), set.rail + 34 * u - flight,
                                      facing(std::cos(s)), false});
             result.laneY = platform; result.laneAltitude = platform - flight;
+            result.keepClear.push_back({QStringLiteral("dance.tram.sign"), tramSignPanel(set, u), true});
         } else if (act == QStringLiteral("conga")) {
             // The walkers join the end of the line; the flyer leads it.
             for (int k = 0; k < 2; ++k)
@@ -423,6 +439,12 @@ private:
             result.walkers = {{QPointF(w * .28, h * .63), 0, 1, false}, {QPointF(w * .72, h * .63), 0, -1, false}};
             result.flyers.push_back({QPointF(w * (.5 + .34 * std::sin(s)), h * .63), h * .27, facing(std::cos(s)), false});
             result.laneY = h * .63; result.laneAltitude = h * .25;
+            // The card is announced before it fades in, so performers move
+            // away before it shows. Half its outline lies outside its box.
+            const double phase = stadiumCardPhase(t), rim = stadiumCardOutline(u) / 2;
+            if (phase >= cardFrom - cardLead && phase < cardUntil + cardLead)
+                result.keepClear.push_back({QStringLiteral("dance.stadium.card"), stadiumCard(w, h, u).adjusted(-rim, -rim, rim, rim),
+                                            phase >= cardFrom && phase < cardUntil});
         } else if (act == QStringLiteral("streamers")) {
             // Walkers dance between the fans; the flyer weaves along the ribbons.
             const double s = t * .2;
@@ -614,16 +636,16 @@ private:
                         prop, col < 2 ? 1 : -1, t);
             });
         }
-        const double phase = std::fmod(t, 22.0);
-        if (phase >= 1 && phase < 5) {
-            const QRectF card(w * .5 - 140 * u, h * .27 - 47 * u, 280 * u, 94 * u);
+        const double phase = stadiumCardPhase(t);
+        if (phase >= cardFrom && phase < cardUntil) {
+            const QRectF card = stadiumCard(w, h, u);
             QFont font(QStringLiteral("DejaVu Sans")); font.setPixelSize(qRound(46 * u)); font.setBold(true);
             const auto words = party_text::fit(static_cast<int>(t / 22) % 2 ? QStringLiteral("BIS!") : QStringLiteral("OPA!"), font,
                                                card.adjusted(14 * u, 8 * u, -14 * u, -8 * u), Qt::AlignCenter, 1, font.pixelSize() * .8);
             frame.text.insert(QStringLiteral("dance.stadium.card"), party_text::record(words));
             frame.add(QStringLiteral("dance.stadium.card"), party_scene::groundDepth(.51), [&](QPainter& p) {
-                p.save(); p.setOpacity(std::clamp(std::min((phase - 1) / .7, (5 - phase) / .7), 0.0, 1.0));
-                p.setPen(QPen(color(2), 4 * u)); p.setBrush(QColor("#0b1829")); p.drawRoundedRect(card, 14 * u, 14 * u);
+                p.save(); p.setOpacity(std::clamp(std::min((phase - cardFrom) / .7, (cardUntil - phase) / .7), 0.0, 1.0));
+                p.setPen(QPen(color(2), stadiumCardOutline(u))); p.setBrush(QColor("#0b1829")); p.drawRoundedRect(card, 14 * u, 14 * u);
                 p.setPen(QColor("#f7fcff")); party_text::draw(p, words);
                 p.restore();
             });
@@ -785,7 +807,7 @@ private:
         const float depth = party_scene::groundDepth(rail / h);
         // The destination sign: the line number on the left, then, as on a
         // real tram, the destination and the next stop in turn.
-        const QRectF sign(x + 30 * u, y + 9 * u, tw - 60 * u, 26 * u);
+        const QRectF sign = tramSignPanel(set, u).adjusted(10 * u, 0, -10 * u, 0);
         QFont signFont(QStringLiteral("DejaVu Sans")); signFont.setPixelSize(qRound(18 * u)); signFont.setBold(true);
         const auto route = party_text::fit(QStringLiteral("30"), signFont, QRectF(sign.left(), sign.top(), 34 * u, sign.height()),
                                            Qt::AlignLeft | Qt::AlignVCenter, 1, signFont.pixelSize() * .8);
@@ -820,7 +842,7 @@ private:
                 p.restore();
             }
             p.setPen(Qt::NoPen); p.setBrush(QColor("#07263e"));
-            p.drawRoundedRect(QRectF(x + 20 * u, y + 9 * u, tw - 40 * u, 26 * u), 5 * u, 5 * u);
+            p.drawRoundedRect(tramSignPanel(set, u), 5 * u, 5 * u);
             p.setPen(QColor("#ffe59b")); party_text::draw(p, route); party_text::draw(p, stop);
             p.setPen(QPen(QColor("#e1f7ff"), 3 * u)); p.drawLine(QPointF(x + 16 * u, y + 207 * u), QPointF(x + tw - 16 * u, y + 207 * u));
             p.setPen(Qt::NoPen); p.setBrush(QColor("#ffe9aa"));
@@ -851,6 +873,7 @@ private:
     QPointer<party_scene::Commands> commands_;
     double burstStart_ = -100; int bursts_ = 0;
     QTimer poll_; QElapsedTimer clock_, frameClock_; QLocalSocket socket_;
+    double clockOffset_ = 0;
     QByteArray buffer_, bytes_; QString stateFile_, socketPath_, audioError_, stateError_, act_, songKey_;
     QString theme_ = QStringLiteral("record"), automaticTheme_ = QStringLiteral("record"), themeSource_ = QStringLiteral("automatic");
     quint64 frames_ = 0, beats_ = 0; qint64 formStartedAt_ = 0, formIntervalMs_ = 60000;
@@ -881,6 +904,12 @@ void run(const RuntimeAgentHost* host)
     }
     if (request.contains(QStringLiteral("startAct")) && !danceActs().contains(request.value(QStringLiteral("startAct")).toString())) {
         host->fail(host->invocation_context, "startAct must name a supported dance act"); return;
+    }
+    if (request.contains(QStringLiteral("clockSeconds"))) {
+        const auto value = request.value(QStringLiteral("clockSeconds"));
+        if (!value.isDouble() || !std::isfinite(value.toDouble()) || value.toDouble() < 0 || value.toDouble() > 1e6) {
+            host->fail(host->invocation_context, "clockSeconds must be a number from 0 to 1000000"); return;
+        }
     }
     if (request.contains(QStringLiteral("formSeconds"))) {
         const auto value = request.value(QStringLiteral("formSeconds")); const double seconds = value.toDouble();

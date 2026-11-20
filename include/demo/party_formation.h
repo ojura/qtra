@@ -5,6 +5,11 @@
 // current frame and keeps its own drawing. The act does not know which
 // performers visit, and the cast does not know which act is playing.
 //
+// Acts also publish the parts of their set that performers keep clear of: the
+// act's own text, such as the tram's destination sign or the stadium's card.
+// The cast knows how large its performers are drawn, so it moves each one out
+// of those regions (party_scene::clearOffset).
+//
 // Coordinates are the host cube's logical pixels, shared by every full-size
 // layer above it. Like the scene compositor, the registry is a named child of
 // the cube, so separately loaded modules of one registry layout find the same
@@ -23,8 +28,13 @@
 #include <QObject>
 #include <QPointF>
 #include <QPointer>
+#include <QRectF>
+#include <QString>
 
+#include <algorithm>
+#include <cmath>
 #include <functional>
+#include <limits>
 #include <vector>
 
 namespace party_scene {
@@ -36,16 +46,73 @@ struct Mark {
     bool carrying = false;   // the performer shows its prop at this mark
 };
 
+// A part of the set that no visiting performer, its prop or its speech
+// bubble may cover. An act publishes a region from shortly before it shows
+// its text, with `shown` false until then, so performers can move away in
+// time instead of jumping.
+struct KeepClear {
+    QString name;            // the text's name, as in the scene's text report
+    QRectF box;
+    bool shown = true;
+};
+
 struct Formation {
     std::vector<Mark> walkers, flyers;   // performers take marks in order
     double laneY = -1;                   // floor line for performers crossing the set; negative keeps the cast's own path
     double laneAltitude = 0;             // height above laneY for crossing flyers
+    std::vector<KeepClear> keepClear;    // the act's text, which performers keep clear of
 };
+
+// The shortest move that takes `box` at least `gap` pixels clear of every
+// region, as an offset. Moves are vertical, so a walker walks forward or back
+// and a flyer climbs or sinks; a horizontal move is used only when no
+// vertical one stays inside `limit`. Among moves of nearly equal length the
+// one along `prefer` wins, so a performer keeps the side it chose. Returns a
+// zero offset when the box is already clear, and the shortest move found when
+// none stays inside `limit`.
+inline QPointF clearOffset(const QRectF& box, const std::vector<QRectF>& regions, double gap, const QRectF& limit,
+                           QPointF prefer = {})
+{
+    std::vector<QRectF> grown;
+    for (const auto& region : regions) if (!region.isEmpty()) grown.push_back(region.adjusted(-gap, -gap, gap, gap));
+    const auto clear = [&](const QPointF& offset) {
+        const QRectF moved = box.translated(offset);
+        return std::none_of(grown.begin(), grown.end(), [&](const QRectF& r) { return r.intersects(moved); });
+    };
+    if (clear({})) return {};
+    std::vector<double> dx{0}, dy{0};
+    for (const auto& r : grown) {
+        dx.push_back(r.left() - box.right()); dx.push_back(r.right() - box.left());
+        dy.push_back(r.top() - box.bottom()); dy.push_back(r.bottom() - box.top());
+    }
+    const double preferLength = std::hypot(prefer.x(), prefer.y());
+    QPointF best; double bestCost = std::numeric_limits<double>::infinity();
+    for (const double x : dx) for (const double y : dy) {
+        const QPointF offset(x, y);
+        if (!clear(offset)) continue;
+        const double length = std::hypot(x, y);
+        double cost = length;
+        if (x != 0) cost += 1e6;                                            // vertical moves first
+        if (!limit.contains(box.translated(offset))) cost += 2e6;           // then moves that stay inside
+        if (preferLength > 0 && (x * prefer.x() + y * prefer.y()) < 0) cost += std::max(24.0, length * .25);
+        if (cost < bestCost) { bestCost = cost; best = offset; }
+    }
+    return best;
+}
+
+// Whether `box` keeps `gap` pixels from every region.
+inline bool keepsClear(const QRectF& box, const std::vector<QRectF>& regions, double gap = 0)
+{
+    return std::none_of(regions.begin(), regions.end(), [&](const QRectF& r) {
+        return !r.isEmpty() && r.adjusted(-gap, -gap, gap, gap).intersects(box);
+    });
+}
 
 class Formations final : public QObject {
 public:
     // The layout number (party_registry.h).
-    enum : int { abi = 1 + PARTY_REGISTRY_ABI_SHIFT };
+    // 2: Formation holds the act's keep-clear regions.
+    enum : int { abi = 2 + PARTY_REGISTRY_ABI_SHIFT };
     using Provider = std::function<Formation()>;
     // The host's registry of this module's layout, created when there is none.
     static Formations* acquire(QObject* host)

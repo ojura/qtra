@@ -480,6 +480,17 @@ public:
     void front(const QString& name, const std::function<void(QPainter&)>& draw)
     { record(name, cubeViewDistance, draw, false, true); }
     QSize size() const { return size_; }
+    // What `draw` would cover, measured as add() records it, without adding an
+    // actor. A cast measures a performer this way before it places it.
+    QRectF measure(const std::function<void(QPainter&)>& draw)
+    {
+        detail::Recording drawing;
+        device_.engine.target = &drawing;
+        { QPainter painter(&device_); painter.setRenderHint(QPainter::Antialiasing);
+          painter.setRenderHint(QPainter::TextAntialiasing); draw(painter); }
+        device_.engine.target = nullptr;
+        return drawing.bounds;
+    }
     // The newest actor submitted under this name, or null.
     const Sprite* sprite(const QString& name) const
     {
@@ -686,13 +697,14 @@ inline QSizeF tagSize(const QFont& font, const QString& text, double maxWidth = 
 // measured them, `gap` pixels away on the given side and centred on `anchorX`.
 // A prop the owner carries, a pose or a change to its drawing therefore cannot
 // separate the tag from its owner. The other side is used when the preferred
-// one leaves `limit` or covers a tag placed earlier in the frame; when both do,
+// one leaves `limit`, covers a tag placed earlier in the frame or covers one of
+// the `avoid` regions (an act's text, see party_formation.h); when both do,
 // the preferred side is kept and the placement is reported as overlapping, as
 // long as that box still reaches into `limit`. Returns the placement, with an
 // empty box, not recorded in the frame, when the owner drew nothing or when
 // neither side reaches into `limit`, so nothing is drawn for it.
 inline TagPlacement placeTag(Frame& frame, const QString& name, const QString& owner, double anchorX, QSizeF size,
-                             TagSide preferred, double gap, const QRectF& limit)
+                             TagSide preferred, double gap, const QRectF& limit, const std::vector<QRectF>& avoid = {})
 {
     TagPlacement placement{name, owner, {}, {}, preferred, false};
     const Sprite* actor = frame.sprite(owner);
@@ -708,7 +720,8 @@ inline TagPlacement placeTag(Frame& frame, const QString& name, const QString& o
         return QRectF(left, top, size.width(), size.height());
     };
     const auto covers = [&](const QRectF& candidate) {
-        return std::any_of(frame.tags.begin(), frame.tags.end(), [&](const TagPlacement& t) { return t.box.intersects(candidate); });
+        return std::any_of(frame.tags.begin(), frame.tags.end(), [&](const TagPlacement& t) { return t.box.intersects(candidate); })
+            || std::any_of(avoid.begin(), avoid.end(), [&](const QRectF& r) { return r.intersects(candidate); });
     };
     const TagSide other = preferred == TagSide::Above ? TagSide::Below : TagSide::Above;
     for (const TagSide side : {preferred, other}) {

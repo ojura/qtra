@@ -84,11 +84,15 @@
 #include <cmath>
 #include <deque>
 #include <functional>
+#include <limits>
+#include <map>
 #include <memory>
 
 namespace {
 constexpr double pi = 3.14159265358979323846;
 double unit(double x) { return std::clamp(x, 0.0, 1.0); }
+// The stage's layout unit: one unit is a pixel on a 1280 x 800 stage.
+double layoutUnit(double w, double h) { return std::clamp(std::min(w / 1280.0, h / 800.0), .65, 2.0); }
 double smooth(double x) { x = unit(x); return x * x * (3.0 - 2.0 * x); }
 double number(const QJsonObject& o, const char* key, double fallback)
 {
@@ -3295,8 +3299,35 @@ public:
             result.insert(QStringLiteral("text"), QJsonObject{{QStringLiteral("boxes"), boxes},
                 {QStringLiteral("overflow"), overflow}, {QStringLiteral("shortened"), shortened}});
         }
-        result.insert(QStringLiteral("delivery"), QJsonObject{{QStringLiteral("kind"), robotName(missionKind_)},
-            {QStringLiteral("text"), missionText_}, {QStringLiteral("age"), seconds() - missionStart_}});
+        {
+            const double age = seconds() - missionStart_;
+            QJsonObject delivery{{QStringLiteral("kind"), robotName(missionKind_)},
+                {QStringLiteral("text"), missionText_}, {QStringLiteral("age"), age}};
+            if (age > 4.5 && age < 11 && !bookShown_ && width() > 0 && height() > 0) {
+                const double w = width(), h = height(), u = layoutUnit(w, h);
+                const QRectF box = deliveryBubble(w, h, u, age).box;
+                delivery.insert(QStringLiteral("bubble"), QJsonArray{box.x(), box.y(), box.width(), box.height()});
+            }
+            result.insert(QStringLiteral("delivery"), delivery);
+            // The act's keep-clear regions as the last scene frame used them,
+            // and how far each performer moved out of them.
+            QJsonArray regions;
+            for (const auto& region : keepClear_)
+                regions.append(QJsonObject{{QStringLiteral("name"), region.name}, {QStringLiteral("shown"), region.shown},
+                    {QStringLiteral("box"), QJsonArray{region.box.x(), region.box.y(), region.box.width(), region.box.height()}}});
+            QJsonObject shifts;
+            for (const auto& [key, clearing] : clearings_)
+                shifts.insert(key, QJsonArray{clearing.offset.x(), clearing.offset.y()});
+            result.insert(QStringLiteral("keepClear"), QJsonObject{{QStringLiteral("regions"), regions}, {QStringLiteral("shifts"), shifts}});
+            // The marks the last scene frame read, and whether an act of this
+            // stage's registry layout provides them.
+            QJsonArray walkers, flyers;
+            for (const auto& mark : marks_.walkers) walkers.append(QJsonArray{mark.ground.x(), mark.ground.y()});
+            for (const auto& mark : marks_.flyers) flyers.append(QJsonArray{mark.ground.x(), mark.ground.y(), mark.altitude});
+            result.insert(QStringLiteral("marks"), QJsonObject{{QStringLiteral("active"), marksActive_},
+                {QStringLiteral("layout"), int(party_scene::Formations::abi)},
+                {QStringLiteral("walkers"), walkers}, {QStringLiteral("flyers"), flyers}, {QStringLiteral("laneY"), marks_.laneY}});
+        }
         result.insert(QStringLiteral("sceneDepth"), scene_ ? scene_->status()
             : QJsonObject{{QStringLiteral("error"), QStringLiteral("Shared scene compositor is unavailable")}});
         return result;
@@ -3395,7 +3426,7 @@ protected:
         animatedText_.clear(); textPass_ = &animatedText_;
         p.setRenderHint(QPainter::Antialiasing); p.setRenderHint(QPainter::TextAntialiasing);
         const double w = width(), h = height(), t = seconds();
-        const double u = std::clamp(std::min(w / 1280.0, h / 800.0), .65, 2.0);
+        const double u = layoutUnit(w, h);
         const QColor orange = palette() == QStringLiteral("ice") ? QColor("#7bdffc") : QColor("#ff8a42");
         const QRectF bar = progressBar(u);
         if (!bar.isEmpty() && dirty.intersects(bar.toAlignedRect())) {
@@ -3499,7 +3530,7 @@ protected:
         layerText_.clear(); textPass_ = &layerText_;
         p.setRenderHint(QPainter::Antialiasing); p.setRenderHint(QPainter::TextAntialiasing);
         const double w = width(), h = height();
-        const double u = std::clamp(std::min(w / 1280.0, h / 800.0), .65, 2.0);
+        const double u = layoutUnit(w, h);
         const QColor orange = palette() == QStringLiteral("ice") ? QColor("#7bdffc") : QColor("#ff8a42");
         const QColor cyan("#7de4ed"), white("#f7f2ea");
         const double margin = 34 * u;
@@ -4501,7 +4532,7 @@ private:
     QRegion animatedRegion(double t)
     {
         const double w = width(), h = height();
-        const double u = std::clamp(std::min(w / 1280.0, h / 800.0), .65, 2.0);
+        const double u = layoutUnit(w, h);
         QRegion region;
         const auto add = [&region](const QRectF& r) { if (!r.isEmpty()) region += r.toAlignedRect().adjusted(-4, -4, 4, 4); };
         // The track progress line advances with the playback clock, by about
@@ -4533,7 +4564,7 @@ private:
     }
     QRectF lyricsCard(double w, double h, double u) const
     {
-        return QRectF(34 * u, 292 * u, w - 68 * u, std::min(390 * u, graphicsBottom(w, h, u) - 310 * u));
+        return QRectF(34 * u, contentTop(u), w - 68 * u, std::min(390 * u, graphicsBottom(w, h, u) - 310 * u));
     }
     double graphicsScale() const
     {
@@ -4552,6 +4583,9 @@ private:
         const double height = std::min(128 * u, words.bounds.height() + 36 * u);
         return QRectF((w - width) / 2, h - 134 * u - height, width, height);
     }
+    // The top of the stage's content, below the header's cards: lyrics, the
+    // delivery robot and its bubble stay under it.
+    static double contentTop(double u) { return 292 * u; }
     double graphicsBottom(double w, double h, double u) const
     {
         Q_UNUSED(w);
@@ -4577,7 +4611,7 @@ private:
         if (!isVisible() || !cube_) return;
         const double w = width(), h = height(), t = seconds();
         if (w <= 0 || h <= 0) return;
-        const double u = std::clamp(std::min(w / 1280.0, h / 800.0), .65, 2.0);
+        const double u = layoutUnit(w, h);
         const QColor orange = palette() == QStringLiteral("ice") ? QColor("#7bdffc") : QColor("#ff8a42");
         const QColor cyan("#7de4ed");
         const QString mode = sceneMode();
@@ -4611,10 +4645,21 @@ private:
 
         });
         const auto formation = formations_ ? formations_->current() : party_scene::Formation{};
+        keepClear_ = formation.keepClear;
+        marksActive_ = formations_ && formations_->active();
+        marks_ = formation;
+        const QRectF stageArea(0, 0, w, h);
         if (mode == QStringLiteral("robots")) {
             for (int kind = 0; kind < 3; ++kind) {
-                const auto pose = fleetPose(kind, w, h, u, t, formation);
                 const QString id = QStringLiteral("fleet-") + robotName(kind);
+                // The robot as drawn, carried record included, moves out of the
+                // act's text (clearShift).
+                const auto raw = fleetPose(kind, w, h, u, t, formation);
+                const QRectF drawn = frame.measure([&](QPainter& p) {
+                    robot(p, kind, raw.at, raw.scale, t + kind, t * 18, raw.facing, pulse, raw.carrying);
+                });
+                const auto pose = moved(raw, clearShift(id, [&](QPointF shift) { return drawn.translated(shift); },
+                                                        std::max(drawn.width() * .5, 120 * u), stageArea, t), h);
                 if (pose.flying) frame.ground(id + QStringLiteral("-shadow"), [&](QPainter& p) {
                     // A flyer's shadow marks the floor point that sets its depth.
                     p.setPen(Qt::NoPen); p.setBrush(QColor(0, 0, 0, 72));
@@ -4629,19 +4674,44 @@ private:
         const double mission = t - missionStart_;
         if (mission >= 0 && mission < 17) {
             // The delivery actor flies or drives on the act's crossing lane. Its
-            // speech bubble remains screen UI, independent of scene depth.
-            const auto pose = deliveryPose(w, h, u, mission, formation);
-            frame.add(QStringLiteral("fleet-delivery"), pose.depth, [&](QPainter& p) {
-                robot(p, missionKind_, pose.at, pose.scale, t, pose.at.x(), 1, pulse, mission < 7.5);
-                if (mission >= 7.5 && mission < 13) {
-                    const double fade = std::min(1.0, (13 - mission) / 2), delivered = smooth((mission - 7.5) / 1.3);
-                    const QPointF pickup(pose.at.x() + (missionKind_ == 2 ? 47 * pose.scale : 0),
-                                         pose.at.y() + (robotFlies(missionKind_) ? 54 : missionKind_ == 2 ? -12 : -39) * pose.scale);
-                    const QPointF deck(w * .5, h * .57);
-                    p.save(); p.setOpacity(fade);
-                    disc(p, pickup * (1 - delivered) + deck * delivered, 28 * u * graphicsScale(), orange, t * 36); p.restore();
-                }
+            // speech bubble remains screen UI, independent of scene depth, but
+            // it belongs to the robot: from shortly before it shows, the robot
+            // and its bubble move out of the act's text together. The lane's
+            // move is vertical and starts well before the robot reaches the
+            // text, so it rises or sinks smoothly as it crosses.
+            fitDelivery(frame, w, h, u, mission, formation, t);
+            const auto raw = deliveryPose(w, h, u, mission, formation);
+            const bool carrying = mission < 7.5, talking = mission >= 3.5 && mission < 11.5 && !bookShown_;
+            const QRectF drawn = frame.measure([&](QPainter& p) {
+                robot(p, missionKind_, raw.at, raw.scale, t, raw.at.x(), 1, pulse, carrying);
             });
+            const auto pose = moved(raw, clearShift(QStringLiteral("fleet-delivery"), [&](QPointF shift) {
+                const QRectF robotBox = drawn.translated(shift);
+                return talking ? robotBox.united(bubbleAt(w, h, u, mission, moved(raw, shift, h)).box) : robotBox;
+            }, 240 * u, stageArea, t), h);
+            frame.add(QStringLiteral("fleet-delivery"), pose.depth, [&](QPainter& p) {
+                robot(p, missionKind_, pose.at, pose.scale, t, pose.at.x(), 1, pulse, carrying);
+            });
+            if (mission >= 7.5 && mission < 13) {
+                // The delivered record flies from the robot to the deck. When
+                // the deck lies on the act's text, the record lands next to it,
+                // on the side it comes from, so its flight does not cross it.
+                const double fade = std::min(1.0, (13 - mission) / 2), delivered = smooth((mission - 7.5) / 1.3);
+                const double radius = 28 * u * graphicsScale(), turn = t * 36;
+                const QPointF pickup(pose.at.x() + (missionKind_ == 2 ? 47 * pose.scale : 0),
+                                     pose.at.y() + (robotFlies(missionKind_) ? 54 : missionKind_ == 2 ? -12 : -39) * pose.scale);
+                const QPointF deck(w * .5, h * .57);
+                const QRectF record = frame.measure([&](QPainter& p) { disc(p, deck, radius, orange, turn); });
+                const QPointF landing = deck + clearShift(QStringLiteral("fleet-delivery-record"),
+                    [&](QPointF shift) { return record.translated(shift); }, 0, stageArea, t, QPointF(0, pickup.y() - deck.y()));
+                QPointF at = pickup * (1 - delivered) + landing * delivered;
+                const auto shown = keepClearBoxes(true);
+                if (!party_scene::keepsClear(record.translated(at - deck), shown, keepClearKept))
+                    at += party_scene::clearOffset(record.translated(at - deck), shown, keepClearGap, stageArea, QPointF(0, pickup.y() - at.y()));
+                frame.add(QStringLiteral("fleet-delivery-record"), pose.depth, [&](QPainter& p) {
+                    p.save(); p.setOpacity(fade); disc(p, at, radius, orange, turn); p.restore();
+                });
+            }
             fleetTag(frame, QStringLiteral("fleet-delivery"), missionKind_, pose, h, u, orange);
         }
     }
@@ -4686,7 +4756,7 @@ private:
         const bool flies = robotFlies(kind);
         const auto placed = party_scene::placeTag(frame, id + QStringLiteral("-tag"), id, pose.at.x(),
             party_scene::tagSize(font, name, widest), flies ? party_scene::TagSide::Above : party_scene::TagSide::Below,
-            3 * pose.scale, QRectF(0, 0, width(), h - 78 * u));
+            3 * pose.scale, QRectF(0, 0, width(), h - 78 * u), keepClearBoxes(false));
         if (placed.box.isEmpty()) return;
         const bool onFloor = !flies && placed.side == party_scene::TagSide::Below;
         const float depth = onFloor ? party_scene::groundDepth(placed.box.bottom() / h) : pose.depth;
@@ -4700,13 +4770,13 @@ private:
         FleetPose pose;
         const bool flies = robotFlies(missionKind_);
         const double approach = smooth(age / 5.5), leaving = smooth((age - 11.0) / 5.5);
-        const double top = 292 * u, bottom = graphicsBottom(w, h, u);
-        pose.scale = std::min((missionKind_ == 3 ? 3.3 : 1.45) * u * graphicsScale(),
-                              std::max(.65, (bottom - top - 36) / (flies ? 112 : 90)));
+        const double top = contentTop(u), bottom = graphicsBottom(w, h, u);
+        pose.scale = std::min({(missionKind_ == 3 ? 3.3 : 1.45) * u * graphicsScale(),
+                               std::max(smallestDelivery, (bottom - top - 36) / (flies ? 112 : 90)), deliveryFit_.scale});
         const double offscreen = 78 * pose.scale;
         const double x = age < 11 ? (-offscreen + approach * (w * .5 + offscreen)) : w * .5 + leaving * (w * .5 + offscreen);
         const double hop = flies ? std::sin(approach * pi) * 32 * u : 0;
-        pose.facing = 1; pose.carrying = age < 7.5;
+        pose.facing = 1; pose.carrying = age < 7.5; pose.flying = flies;
         if (formation.laneY >= 0) {
             pose.floor = QPointF(x, formation.laneY);
             pose.at = QPointF(x, formation.laneY - (flies ? formation.laneAltitude + hop : 23 * pose.scale));
@@ -4718,6 +4788,116 @@ private:
         pose.depth = party_scene::groundDepth(pose.floor.y() / h);
         return pose;
     }
+    // The delivery robot is as large as the room the act's text leaves on its
+    // lane: its bubble, its body and its carried record fit in the stretch of
+    // the frame's height, below the header, that the text leaves free where the
+    // robot is. A robot that fits keeps its size. The size eases toward its
+    // target, and changes at once when text appears already shown.
+    void fitDelivery(party_scene::Frame& frame, double w, double h, double u, double age,
+                     const party_scene::Formation& formation, double now)
+    {
+        auto& fit = deliveryFit_;
+        const double held = fit.scale;
+        fit.scale = std::numeric_limits<double>::infinity();
+        const auto natural = deliveryPose(w, h, u, age, formation);
+        fit.scale = held;
+        const QRectF drawn = frame.measure([&](QPainter& p) {
+            robot(p, missionKind_, natural.at, natural.scale, now, natural.at.x(), 1, 0, true);
+        });
+        // The bubble rises bubbleRise above the robot's reference point, and
+        // the drawing reaches `below` robot units under it.
+        const double below = (drawn.bottom() - natural.at.y()) / natural.scale, gap = keepClearGap;
+        const double bubbleHeight = bubbleAt(w, h, u, age, natural).box.height();
+        const auto extent = [&](double scale) {
+            FleetPose pose = natural; pose.scale = scale;
+            return bubbleRise(pose, bubbleHeight, u) + below * scale;
+        };
+        const double coverTop = natural.at.y() - bubbleRise(natural, bubbleHeight, u), coverBottom = drawn.bottom();
+        std::vector<std::pair<double, double>> stretches{{contentTop(u), h}};
+        for (const auto& region : keepClear_) {
+            std::vector<std::pair<double, double>> left;
+            for (const auto& [from, to] : stretches) {
+                const double a = region.box.top() - gap, b = region.box.bottom() + gap;
+                if (a > from) left.push_back({from, std::min(to, a)});
+                if (b < to) left.push_back({std::max(from, b), to});
+            }
+            stretches = left;
+        }
+        double target = natural.scale;
+        if (!keepClear_.empty() && !stretches.empty()) {
+            const double centre = (coverTop + coverBottom) / 2;
+            const auto distance = [&](const std::pair<double, double>& s) {
+                return centre < s.first ? s.first - centre : centre > s.second ? centre - s.second : 0.0;
+            };
+            const auto stretch = *std::min_element(stretches.begin(), stretches.end(),
+                [&](const auto& a, const auto& b) { return distance(a) < distance(b); });
+            const double room = stretch.second - stretch.first - 2 * gap;
+            if (coverBottom - coverTop > room) {
+                // The largest scale whose bubble, body and record fit the room.
+                double fits = smallestDelivery, fails = natural.scale;
+                for (int step = 0; step < 24; ++step) {
+                    const double middle = (fits + fails) / 2;
+                    (extent(middle) <= room ? fits : fails) = middle;
+                }
+                target = fits;
+            }
+        }
+        const double elapsed = now - fit.at;
+        bool snap = fit.at < 0 || elapsed < 0 || elapsed > .5 || !std::isfinite(fit.scale);
+        for (const auto& region : keepClear_) if (region.shown && !fit.regions.contains(region.name)) snap = true;
+        fit.scale = snap ? target : fit.scale + (target - fit.scale) * (1 - std::exp(-6 * elapsed));
+        fit.at = now; fit.regions.clear();
+        for (const auto& region : keepClear_) fit.regions << region.name;
+    }
+    // A pose moved by `shift`. A walker walks there, so its floor point and
+    // depth move with it; a flyer climbs or sinks above the same floor point.
+    FleetPose moved(FleetPose pose, QPointF shift, double h) const
+    {
+        pose.at += shift;
+        if (pose.flying) pose.floor.rx() += shift.x(); else pose.floor += shift;
+        pose.depth = party_scene::groundDepth(pose.floor.y() / h);
+        return pose;
+    }
+    // The act's keep-clear regions: every published one, or only those shown
+    // now. `approach` widens them sideways, so a performer moving across starts
+    // its move before it reaches the text.
+    std::vector<QRectF> keepClearBoxes(bool shownOnly, double approach = 0) const
+    {
+        std::vector<QRectF> boxes;
+        for (const auto& region : keepClear_)
+            if (!shownOnly || region.shown) boxes.push_back(region.box.adjusted(-approach, 0, approach, 0));
+        return boxes;
+    }
+    // How far a performer moves out of the act's keep-clear regions this frame.
+    // `cover(shift)` is what it covers when moved by `shift`: its measured
+    // drawing, and for the delivery robot its speech bubble. The move eases
+    // toward the shortest clear one (party_scene::clearOffset) and keeps the
+    // side it chose. A region that is shown is never covered: when the easing
+    // has not got far enough, or a region appears already shown, as when the
+    // act changes, the performer moves at once.
+    QPointF clearShift(const QString& key, const std::function<QRectF(QPointF)>& cover, double approach, const QRectF& limit,
+                       double now, QPointF prefer = {}) const
+    {
+        constexpr double gap = keepClearGap, kept = keepClearKept;
+        auto& state = clearings_[key];
+        const auto announced = keepClearBoxes(false, approach), shown = keepClearBoxes(true);
+        QPointF target;
+        for (int pass = 0; pass < 4; ++pass) {
+            // A bubble held below the header moves less than its robot, so the
+            // move is checked again from where it ends.
+            const QPointF more = party_scene::clearOffset(cover(target), announced, gap, limit, prefer.isNull() ? state.offset : prefer);
+            if (more.isNull()) break;
+            target += more;
+        }
+        const double elapsed = now - state.at;
+        bool snap = state.at < 0 || elapsed < 0 || elapsed > .5;
+        for (const auto& region : keepClear_) if (region.shown && !state.regions.contains(region.name)) snap = true;
+        state.offset = snap ? target : state.offset + (target - state.offset) * (1 - std::exp(-12 * elapsed));
+        if (!party_scene::keepsClear(cover(state.offset), shown, kept)) state.offset = target;
+        state.at = now; state.regions.clear();
+        for (const auto& region : keepClear_) state.regions << region.name;
+        return state.offset;
+    }
     // The speech bubble and its pointer to the delivery robot, in screen space.
     struct Bubble { QRectF box; QPointF anchor, tip; };
     // A robot message keeps its words for the whole bubble; an automatic
@@ -4726,9 +4906,29 @@ private:
     {
         return age < 7.5 || missionHoldsText_ ? missionText_ : QStringLiteral("Na tri!  Jedan, dva... refren.");
     }
+    // The bubble where the delivery robot is this frame: its lane, moved out of
+    // the act's text as the scene placed it. A shown text the bubble would
+    // still cover pushes the bubble away from it.
     Bubble deliveryBubble(double w, double h, double u, double age) const
     {
-        const auto pose = deliveryPose(w, h, u, age, formations_ ? formations_->current() : party_scene::Formation{});
+        const auto raw = deliveryPose(w, h, u, age, formations_ ? formations_->current() : party_scene::Formation{});
+        const auto clearing = clearings_.find(QStringLiteral("fleet-delivery"));
+        Bubble bubble = bubbleAt(w, h, u, age, clearing == clearings_.end() ? raw : moved(raw, clearing->second.offset, h));
+        const auto shown = keepClearBoxes(true);
+        if (!party_scene::keepsClear(bubble.box, shown, keepClearKept)) {
+            const QPointF away = party_scene::clearOffset(bubble.box, shown, keepClearGap, QRectF(0, 0, w, h));
+            bubble.box.translate(QPointF(0, std::round(away.y()))); bubble.anchor.ry() += std::round(away.y());
+        }
+        return bubble;
+    }
+    // How far the bubble's top lies above the delivery robot's reference point,
+    // before the bubble is held below the header (contentTop).
+    double bubbleRise(const FleetPose& pose, double height, double u) const
+    {
+        return 42 * pose.scale + 58 * u + (height - 49 * u);
+    }
+    Bubble bubbleAt(double w, double h, double u, double age, const FleetPose& pose) const
+    {
         // The bubble widens and wraps up to three lines for a robot message.
         const double width = (missionHoldsText_ ? 560 : 410) * u;
         const QFont font = uiFont(u, UiMetrics::secondary, true);
@@ -4739,7 +4939,7 @@ private:
         // Screen UI that moves does so on whole pixels: the raster engine puts
         // text on whole pixels, so a box moving by fractions would slide under
         // its own words.
-        const QRectF box(std::round(w * .5 - width / 2), std::round(std::max(292 * u, pose.at.y() - 42 * pose.scale - 58 * u - (height - 49 * u))),
+        const QRectF box(std::round(w * .5 - width / 2), std::round(std::max(contentTop(u), pose.at.y() - bubbleRise(pose, height, u))),
                          std::round(width), std::round(height));
         return {box, QPointF(std::clamp(pose.at.x(), box.left() + 12, box.right() - 12), box.bottom()),
                 QPointF(pose.at.x(), pose.at.y() - 28 * pose.scale)};
@@ -5281,6 +5481,21 @@ private:
     QPointer<CubeWidget> cube_;
     QPointer<party_scene::Scene> scene_;
     QPointer<party_scene::Formations> formations_;
+    // The act's keep-clear regions as the last scene frame read them, and each
+    // performer's move out of them: where it is, when it was last placed, and
+    // which regions were published then (clearShift).
+    std::vector<party_scene::KeepClear> keepClear_;
+    // Performers keep this many pixels from the act's text when they move out
+    // of it, and are moved at once when they come closer than keepClearKept.
+    static constexpr double keepClearGap = 6, keepClearKept = 4;
+    // The delivery robot is never drawn smaller than this scale.
+    static constexpr double smallestDelivery = .65;
+    party_scene::Formation marks_;
+    bool marksActive_ = false;
+    struct Clearing { QPointF offset; double at = -1; QStringList regions; };
+    mutable std::map<QString, Clearing> clearings_;
+    // The delivery robot's largest scale on the act's lane (fitDelivery).
+    struct DeliveryFit { double scale = std::numeric_limits<double>::infinity(), at = -1; QStringList regions; } deliveryFit_;
     QPointer<party_scene::Commands> commands_;
     QPointer<QObject> fileCommands_, agentCommands_;   // owners of declared commands
     QFileSystemWatcher commandsWatcher_;

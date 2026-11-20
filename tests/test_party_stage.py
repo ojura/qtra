@@ -2902,6 +2902,103 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
 
 
 @unittest.skipUnless(can_draw(), "a private display is required")
+class FleetKeepClear(unittest.TestCase):
+    def test_fleet_robots_move_out_of_an_acts_text(self):
+        # A probe act publishes marks for the fleet and puts its text across
+        # each robot: across both walkers, and across the flyer's carried
+        # record, announced first and shown a second later. Every robot moves
+        # out vertically, the walkers along the floor, and no robot, tag or
+        # shadow covers a shown text in any sampled frame.
+        stage = PartyStage()
+        self.addCleanup(stage.doCleanups)
+        stage.setUp()
+        client = stage.client
+        source, library = stage.folder / "act_probe.cpp", stage.folder / "act_probe.so"
+        source.write_text(r"""#include "agent/agent_abi.h"
+#include "cube_widget.h"
+#include "demo/party_formation.h"
+#include <QElapsedTimer>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QPointer>
+namespace {
+QPointer<CubeWidget> cube;
+QPointer<QObject> owner;
+QPointer<party_scene::Formations> formations;
+QElapsedTimer clock;
+party_scene::Formation formation() {
+ party_scene::Formation f;
+ const double w = cube->width(), h = cube->height(), t = clock.elapsed() / 1000.0;
+ f.walkers = {{QPointF(w * .3, h * .72), 0, 1, false}, {QPointF(w * .7, h * .72), 0, -1, false}};
+ f.flyers = {{QPointF(w * .5, h * .72), h * .32, 1, true}};
+ f.keepClear.push_back({QStringLiteral("probe.left"), QRectF(w * .3 - 70, h * .72 - 60, 140, 26), true});
+ f.keepClear.push_back({QStringLiteral("probe.right"), QRectF(w * .7 - 70, h * .72 - 60, 140, 26), true});
+ f.keepClear.push_back({QStringLiteral("probe.flyer"), QRectF(w * .5 - 160, h * .40 + 30, 320, 30), t >= 1.0});
+ return f;
+}
+void release(const RuntimeAgentHost* host) {
+ if (formations && owner) formations->clear(owner);
+ delete owner.data(); owner.clear(); formations.clear(); cube.clear();
+ host->complete_json(host->invocation_context, "{\"removed\":true}");
+}
+void run(const RuntimeAgentHost* host) {
+ const auto q = QJsonDocument::fromJson(QByteArray(host->request_json(host->invocation_context))).object();
+ if (q.value("restore").toBool()) { release(host); return; }
+ if (!cube) {
+  cube = static_cast<CubeWidget*>(host->find_qobject(host->agent_context, "cubeView"));
+  formations = party_scene::Formations::acquire(cube); owner = new QObject(cube); clock.start();
+  formations->setProvider(owner, formation);
+ }
+ host->complete_json(host->invocation_context, "{\"active\":true}");
+}
+const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnippet), "private keep-clear act fixture", &run, &release};
+}
+extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet_init() { return &descriptor; }
+""")
+        compiled = subprocess.run([sys.executable, str(ROOT / "tools" / "compile_snippet.py"),
+            "--compile-db", str(BUILD / "compile_commands.json"), "--context", "snippets/party_stage.cpp",
+            "--source", str(source), "--output", str(library), "--compact"], capture_output=True, text=True)
+        self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
+        stage.run_stage(stateFile=str(stage.state_file), fullscreen=False)
+        module = client.request("snippet.load", {"path": str(library)})["moduleId"]
+
+        def probe(**request):
+            started = client.request("snippet.run", {"moduleId": module, "executor": "gui", "request": request})
+            result = client.wait_for_operation(started["operationId"], timeout=10)["data"]
+            self.assertEqual(result["outcome"], "completed", result)
+
+        def overlaps(a, b):
+            return a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]
+
+        probe()
+        # The stage reads the probe's marks from the registry of its layout.
+        stage.eventually(lambda: stage.run_stage()["marks"]["active"], "the stage did not read the probe's marks")
+        marks = stage.run_stage()["marks"]
+        self.assertEqual((len(marks["walkers"]), len(marks["flyers"])), (2, 1), marks)
+        robots = ("fleet-EagleRed", "fleet-VIV", "fleet-Navines")
+        moved, shown_names, deadline = {}, set(), time.monotonic() + 4
+        while time.monotonic() < deadline:
+            status = stage.run_stage()
+            regions = [r for r in status["keepClear"]["regions"] if r["shown"]]
+            shown_names |= {r["name"] for r in regions}
+            for actor in status["sceneDepth"]["actors"]:
+                if not actor["name"].startswith("fleet-") or actor["name"] == "fleet-ambience":
+                    continue
+                for region in regions:
+                    self.assertFalse(overlaps(actor["bounds"], region["box"]), f"{actor['name']} covers {region}")
+            for name in robots:
+                shift = status["keepClear"]["shifts"].get(name)
+                if shift and abs(shift[1]) > 1:
+                    moved[name] = shift
+            time.sleep(.08)
+        self.assertEqual(shown_names, {"probe.left", "probe.right", "probe.flyer"})
+        self.assertEqual(set(moved), set(robots), moved)
+        for name, (dx, dy) in moved.items():
+            self.assertEqual(dx, 0, f"{name} moved sideways")
+        probe(restore=True)
+
+
+@unittest.skipUnless(can_draw(), "a private display is required")
 class SceneTransparency(unittest.TestCase):
     def test_shared_scene_transparency_ground_and_provider_order(self):
         stage = PartyStage()

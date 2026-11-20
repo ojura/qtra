@@ -535,8 +535,11 @@ service's slower background scene changes. The order is `disco`, `streamers`,
 until automatic mode is selected again. `startAct` selects the first form while
 keeping automatic mode, for example `{"act":"auto","startAct":"kolo"}`.
 Optional `formSeconds` accepts a whole number from 1 to 600 for deliberate cadence
-changes. Rotation continues with an unchanged or temporarily unreadable state
-file. Status exposes `availableActs`, `formation`, `formIntervalMs` and `nextActAt`.
+changes. `clockSeconds` sets the acts' clock, a number from 0 to 1000000, so a
+test can reach a moment of an act, such as the stadium card showing from 1 to 5
+seconds of every 22. Rotation continues with an unchanged or temporarily
+unreadable state file. Status exposes `availableActs`, `formation`,
+`formIntervalMs`, `nextActAt` and `clockSeconds`.
 Releasing or hot-reloading this module removes only
 its scene owner, timers and event connection; the audio and request-panel modules stay
 running. Use the GUI executor. The current choice survives a module reload in
@@ -699,6 +702,39 @@ marks get an engine that is never deleted, would remove it too.
 | kolo | turn a small ring inside the kolo, against its direction | circles above the dancers with a record | in front of the ring |
 | tram | wait on the platform in front of the tram | patrols above the roof, in front of the wire | the platform |
 
+An act's text is never covered by a visiting performer, its record, its name
+tag or its speech bubble. With its marks, an act publishes its text areas as
+keep-clear regions (`Formation::keepClear`), from the same boxes its drawing
+uses: the tram's destination sign for the whole act, and the stadium's card
+from 0.6 seconds before it fades in until it is gone, marked as not yet shown
+for those first 0.6 seconds. An act that adds text publishes it the same way.
+
+The act does not know how large the cast draws its performers, so the stage
+places them. Every frame it measures what each robot draws, carried record
+included, and moves the robot vertically out of every region with 6 pixels to
+spare (`party_scene::clearOffset`): a walker walks forward or back along the
+floor, a flyer climbs or sinks over the same floor point. A robot keeps the side
+it chose, and its move eases toward its target, so it leaves an announced region
+before the text shows. A shown region is never covered: when the easing has not
+got far enough, or text appears already shown, as when the act changes, the
+robot moves at once. For the delivery robot the regions count as if they were
+240u wider on each side, so its lane rises or sinks well before it reaches the
+text, and its speech bubble moves with it. When the act's text leaves the lane
+less height than the robot, its bubble and its record need, the robot is drawn
+smaller, down to what fits between the header and the text. The delivered
+record lands next to text that lies on the deck, on the side it comes from, so
+its flight does not cross it; on the tram it lands on the roof. Name tags treat
+the regions like other tags and move to their robot's other side.
+
+Stage status reports the regions as the last scene frame used them, and each
+performer's move, under `keepClear.regions` and `keepClear.shifts`;
+`delivery.bubble` is the speech bubble's box while it shows. `marks` reports the
+marks the last scene frame read: whether an act provides them, the registry
+layout, the walkers' and flyers' marks and the lane. Formation holds
+the regions, so the marks registry has layout 2 (`Formations::abi`). A dance and
+a stage of different layouts do not see each other's marks (see
+[Registry layouts](#registry-layouts)), so they are reloaded together.
+
 The focused private checks are:
 
 ```sh
@@ -711,6 +747,8 @@ python3 -m unittest discover -s tests -p test_party_dance.py -k acts_place -v
 python3 -m unittest discover -s tests -p test_party_dance.py -k fleet_tags -v
 python3 -m unittest discover -s tests -p test_party_dance.py -k registry_layouts -v
 python3 -m unittest discover -s tests -p test_party_dance.py -k registry_leaves -v
+python3 -m unittest discover -s tests -p test_party_dance.py -k keep_clear -v
+python3 -m unittest discover -s tests -p test_party_stage.py -k fleet_robots_move_out -v
 ```
 
 They draw a controlled real GL plane in front of and behind the fleet, check
@@ -721,7 +759,14 @@ tram's walkers stand nearer than the tram and below its wheels, that its flyer
 stays above the roof, and that the kolo's inner pair stays inside the ring and
 moves. The tags case runs every act over several frames and checks that each
 fleet tag touches what its own robot drew, that the flyer's tag is above it and
-that no tag covers another. The caption case shows a photograph with a white lower edge and checks
+that no tag covers another. The keep-clear case sends a delivery through every
+act, twice through the tram and through the stadium with the card timed to show
+while the delivery passes, and checks in every sampled frame that no fleet or
+delivery actor, record, tag or bubble covers a shown region, that each region
+encloses its text, and that the delivery and its record did move in the tram
+and the stadium. The fleet case loads a probe act whose text lies across both
+walkers and the flyer's record, and checks that each robot moves out vertically
+without covering it. The caption case shows a photograph with a white lower edge and checks
 that the photo ends above its caption band, that the band is dark beside its
 text, and that an unchanged state does not redraw the overlay layer. The transparency case uses the
 real Möbius/orbit providers, partial-alpha peers, tilted ground and reversed

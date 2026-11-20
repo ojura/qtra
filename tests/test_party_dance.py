@@ -418,6 +418,61 @@ class PartyDance(unittest.TestCase):
                 self.assertLessEqual({"dance.tram.route", "dance.tram.sign"}, texts, "the tram's sign was not fitted")
         self.run_dance(restore=True)
 
+    def test_performers_keep_clear_of_the_acts_text(self):
+        # An act's text (the tram's sign, the stadium's card) is never covered
+        # by a visiting performer, its record, its name tag or its bubble. A
+        # delivery crosses every act while the stage is sampled frame by frame;
+        # in the stadium the act's clock is set so the card shows while the
+        # delivery passes it. Every sample checks every fleet and delivery actor
+        # against the regions the stage used in that frame.
+        self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path)
+        self.stage.eventually(lambda: self.stage.run_stage()["marks"]["active"], "the stage did not read the dance's marks")
+
+        def overlaps(a, b):
+            return a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]
+
+        def inside(inner, outer):
+            return (inner[0] >= outer[0] - 1 and inner[1] >= outer[1] - 1 and inner[0] + inner[2] <= outer[0] + outer[2] + 1
+                    and inner[1] + inner[3] <= outer[1] + outer[3] + 1)
+
+        plan = [("disco", "EagleRed", None), ("streamers", "VIV", None), ("conga", "Navines", None), ("kolo", "MORUS", None),
+                ("tram", "MORUS", None), ("tram", "VIV", None), ("stadium", "MORUS", 22 * 5 - 4.6)]
+        moved = {}
+        for act, kind, clock in plan:
+            request = {"act": act}
+            if clock is not None:
+                request["clockSeconds"] = clock
+            self.run_dance(**request)
+            self.stage.magic(f"/robot {kind} Dostava za ekipu")
+            start, shown_samples = time.monotonic(), 0
+            while time.monotonic() - start < 17.5:
+                status = self.stage.run_stage()
+                regions = [r for r in status["keepClear"]["regions"] if r["shown"]]
+                shown_samples += bool(regions)
+                performers = {a["name"]: a["bounds"] for a in status["sceneDepth"]["actors"]
+                              if a["name"].startswith("fleet-") and a["name"] != "fleet-ambience"}
+                if "bubble" in status["delivery"]:
+                    performers["bubble"] = status["delivery"]["bubble"]
+                texts = status["text"]["boxes"]
+                for region in regions:
+                    label = f"{act} with {kind} at {status['delivery']['age']:.1f} s: {region['name']}"
+                    if region["name"] in texts:
+                        self.assertTrue(inside(texts[region["name"]]["box"], region["box"]), f"{label} does not enclose its text")
+                    for name, bounds in performers.items():
+                        self.assertFalse(overlaps(bounds, region["box"]), f"{label} is covered by {name} {bounds}")
+                for key, (dx, dy) in status["keepClear"]["shifts"].items():
+                    if regions and abs(dx) + abs(dy) > 1:
+                        moved.setdefault(act, set()).add(key)
+                time.sleep(.08)
+            if act in ("tram", "stadium"):
+                self.assertGreater(shown_samples, 15, f"{act}: its text was not shown during the delivery")
+        # The text was in the way somewhere, so the check above saw performers
+        # that moved, not only ones that were clear anyway.
+        self.assertIn("fleet-delivery", moved.get("tram", set()), moved)
+        self.assertIn("fleet-delivery-record", moved.get("tram", set()), moved)
+        self.assertIn("fleet-delivery", moved.get("stadium", set()), moved)
+        self.run_dance(restore=True)
+
     def test_shared_scene_budget_and_independent_generation_release(self):
         self.stage.run_stage(composerDraft={"text": "Jedan zajednički prostor, isti nacrt.", "cursor": 20, "anchor": 4})
         draft = self.stage.editor_draft()
