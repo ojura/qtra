@@ -780,8 +780,20 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         # Diacritics are optional, and an alias completes to itself.
         self.assertEqual(self.magic("/pomoc", enter=False)["commands"]["suggestions"], ["/pomoć"])
         self.assertEqual(self.magic("/say", enter=False)["commands"]["suggestions"], ["/say"])
+        # The Spotify switch is live on Ctrl+Tab, so plain Tab stays with completion.
+        # A stub helper only records that the stage asked for the switch.
+        switch, marker = self.folder / "record-switch.py", self.folder / "switch-requested"
+        switch.write_text("import pathlib, sys\n"
+                          "pathlib.Path(sys.argv[sys.argv.index('--data') + 1], 'switch-requested').write_text(sys.argv[1])\n")
+        self.run_stage(windowToggle={"program": sys.executable, "script": str(switch),
+                                     "socket": str(self.folder / "unused.sock"), "data": str(self.folder)})
         self.magic("/pos", enter=False); self.key("Tab")
         self.eventually(lambda: self.composer_text() == "/posveta ", "Tab did not complete the command")
+        self.assertFalse(marker.exists(), "plain Tab switched to Spotify")
+        self.key("ctrl+Tab")
+        self.eventually(marker.exists, "Ctrl+Tab did not request the Spotify switch")
+        self.assertEqual(marker.read_text(), "spotify")
+        self.assertEqual(self.composer_text(), "/posveta ", "Ctrl+Tab changed the draft")
 
         def acted(action, count=1):
             self.eventually(lambda: sum(a["action"] == action for a in self.server.admin_actions) >= count,
@@ -1073,7 +1085,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         draft, bounds = self.editor_draft(), self.magic_bounds()
         self.eventually(lambda: self.run_stage()["requestCardBounds"][2] > 0, "private header geometry was not painted")
         rendered = self.run_stage(); controls = rendered["shortcutControls"]
-        self.assertEqual([item["key"] for item in controls], ["Tab", "Ctrl+P", "Ctrl+K", "Ctrl+B", "Ctrl+N", "Ctrl+L"])
+        self.assertEqual([item["key"] for item in controls], ["Ctrl+Tab", "Ctrl+P", "Ctrl+K", "Ctrl+B", "Ctrl+N", "Ctrl+L"])
         self.assertTrue(all(item["key"] in item["label"] and not item["autoRepeat"] for item in controls))
         playback, request = rendered["playbackControl"]["bounds"], rendered["requestCardBounds"]
         for index, item in enumerate(controls):

@@ -74,23 +74,23 @@ class Desktop:
         windows = self.spotify_windows() if ready else {}
         binding_errors, installed = [], False
         # Each shortcut owns its own grabs: an F11 conflict must leave the
-        # already-working Tab return path available.
-        for key, label, bindings in self.shortcuts():
+        # already-working Ctrl+Tab return path available.
+        for key, label, bindings, modifiers in self.shortcuts():
             for identifier, window in list(bindings.items()):
                 if identifier not in windows:
-                    for modifier in self.modifiers:
+                    for modifier in modifiers:
                         window.ungrab_key(key, modifier, onerror=lambda *_: None)
                     del bindings[identifier]
             for identifier, window in windows.items():
                 if identifier in bindings:
                     continue
                 errors = []
-                for modifier in self.modifiers:
+                for modifier in modifiers:
                     window.grab_key(key, modifier, False, self.X.GrabModeAsync, self.X.GrabModeAsync,
                                     onerror=lambda problem, *_: errors.append(problem))
                 self.display.sync()
                 if errors:
-                    for modifier in self.modifiers:
+                    for modifier in modifiers:
                         window.ungrab_key(key, modifier, onerror=lambda *_: None)
                     binding_errors.append(f'{label} is already bound in the Spotify window.')
                 else:
@@ -104,7 +104,10 @@ class Desktop:
         return windows
 
     def shortcuts(self):
-        return ((self.tab, 'Tab', self.bound), (self.f11, 'F11', self.fullscreen_bound))
+        # Ctrl+Tab returns to qtra, so Spotify keeps plain Tab. Each key is
+        # grabbed with every Caps/Num Lock combination.
+        control = [self.X.ControlMask | modifier for modifier in self.modifiers]
+        return ((self.tab, 'Ctrl+Tab', self.bound, control), (self.f11, 'F11', self.fullscreen_bound, self.modifiers))
 
     def native(self, method, name='mainWindow'):
         with AgentClient(self.agent_socket, timeout=4) as client:
@@ -128,7 +131,7 @@ class Desktop:
         if window is None:
             window = max(windows.values(), key=lambda item: item.get_geometry().width * item.get_geometry().height)
         if window.id not in self.bound:
-            raise RuntimeError(self.last_error or 'Spotify Tab binding is unavailable.')
+            raise RuntimeError(self.last_error or 'Spotify Ctrl+Tab binding is unavailable.')
         fullscreen = self.atom('_NET_WM_STATE_FULLSCREEN')
         self.message(window, '_NET_WM_STATE', [1, fullscreen, 0, 2, 0])
         deadline = time.monotonic() + 2
@@ -193,7 +196,8 @@ class Desktop:
         return False
 
     def key(self, event):
-        if event.type == self.X.KeyPress and event.detail == self.tab and event.window.id in self.bound:
+        if (event.type == self.X.KeyPress and event.detail == self.tab and event.state & self.X.ControlMask
+                and event.window.id in self.bound):
             self.to_qtra()
             self.last_error = ''
         elif event.type == self.X.KeyPress and event.detail == self.f11 and event.window.id in self.fullscreen_bound:
@@ -214,9 +218,9 @@ class Desktop:
         return {'shown': 'spotify', 'window': window.id, 'fullscreen': not before}
 
     def close(self):
-        for key, unused_label, bindings in self.shortcuts():
+        for key, unused_label, bindings, modifiers in self.shortcuts():
             for window in bindings.values():
-                for modifier in self.modifiers:
+                for modifier in modifiers:
                     window.ungrab_key(key, modifier, onerror=lambda *_: None)
         self.display.sync()
         self.display.close()

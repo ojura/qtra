@@ -48,7 +48,8 @@ own message only before the DJ has accepted it, preserving another draft.
 **Ctrl+K** focuses the Magic box and explicitly searches its current text;
 **Ctrl+P** requests the opposite of the freshly observed playback state.
 Matching header controls beside the playback indicator show those shortcuts and
-**Tab** for switching to native Spotify. **Ctrl+N** requests the next song;
+**Ctrl+Tab** for switching to native Spotify; plain **Tab** completes Magic box
+commands. **Ctrl+N** requests the next song;
 **Ctrl+B** uses Spotify's previous behavior: near the start it returns to the
 previous song, while later it restarts the current song when seeking is allowed.
 **Ctrl+L** opens or closes **Stihovi** for the current recording. It keeps the

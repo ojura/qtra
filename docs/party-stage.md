@@ -35,7 +35,7 @@ new host. It writes `qtra.pid`, `qtra-modules.json`, and `qtra.log` beside the s
 file. The native request desk is always open (`--panel` remains compatible). `--state-file`, `--base-url`,
 `--socket`, `--runtime-dir`, and `--build-dir` select an alternative local setup.
 
-For the Tab switch to native Spotify, install the small X11 event dependency into
+For the Ctrl+Tab switch to native Spotify, install the small X11 event dependency into
 the existing local dependency folder:
 
 ```sh
@@ -48,7 +48,7 @@ in `windowToggle`. It owns `window-toggle.pid`, `window-toggle.sock`, and
 or release the binding; they do not change playback. The Qt action works in qtra
 on Wayland or X11. The return binding and Spotify's F11 binding require native
 Spotify's X11 window. The helper tracks each key independently, so an F11 conflict
-does not remove an available Tab binding; both release when qtra's return action
+does not remove an available Ctrl+Tab binding; both release when qtra's return action
 or owner disappears.
 
 For manual runtime control, start qtra with a dedicated socket:
@@ -117,17 +117,19 @@ showing its error; the client never retries that GET automatically.
 
 ## Guest controls
 
-- **Tab** switches qtra to fullscreen native Spotify, and **Tab** in Spotify
-  returns to qtra with the same draft and focus. The helper binds Tab only on
-  Spotify's managed windows; other applications retain their own Tab behavior.
-  Closing or relaunching Spotify refreshes those bindings. Switching windows
-  leaves the track, queue and volume alone.
+- **Ctrl+Tab** switches qtra to fullscreen native Spotify, and **Ctrl+Tab** in
+  Spotify returns to qtra with the same draft and focus. Plain **Tab** completes a
+  Magic box command and otherwise moves focus as usual. The helper binds Ctrl+Tab
+  only on Spotify's managed windows, so Spotify keeps plain Tab and other
+  applications keep their own Ctrl+Tab behavior. Closing or relaunching Spotify
+  refreshes those bindings. Switching windows leaves the track, queue and volume
+  alone.
   Matching clickable shortcut controls sit in the main-stage header beside the
-  observed playback button and directly above **Daj pjesmu**. They show **Tab**,
+  observed playback button and directly above **Daj pjesmu**. They show **Ctrl+Tab**,
   **Ctrl+P**, **Ctrl+K**, **Ctrl+B**, **Ctrl+N** and **Ctrl+L**. One `guestShortcuts`
   specification supplies the visible keys, labels and QAction bindings; the
   header controls share the playback button's style and scale. The lower Magic
-  box help retains its Tab reminder; the sidebar has no separate shortcut block.
+  box help retains its Ctrl+Tab reminder; the sidebar has no separate shortcut block.
 - The native request and chat panel stays open. Click **Zatraži pjesmu · R**, or
   press **R** or **Ctrl+K**, to focus its bottom **Magic box**, which accepts a song, artist, or a
   message to the DJ. Typing shows debounced results above it; **Pošalji poruku (Enter)** always
@@ -405,7 +407,7 @@ The follow-up fixtures also read actual XFixes cursor pixels through a stationar
 click/busy/disabled transition, exercise Ctrl+P/Ctrl+K, reject stale exact-draft
 intent cues, expire unchanged LLM leases and cancel stale result thumbnails.
 `python3 -m unittest discover -s tests -p test_window_toggle.py -v` runs the
-separate private Tab/F11 lifecycle fixture.
+separate private Ctrl+Tab/F11 lifecycle fixture.
 
 ## Procedural dance act
 

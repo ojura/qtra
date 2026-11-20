@@ -112,7 +112,9 @@ QFont uiFont(double scale, int pixels = UiMetrics::body, bool bold = false)
 enum class GuestShortcut : std::size_t { Spotify, Playback, Search, Previous, Next, Lyrics, Count };
 struct ShortcutSpec { const char* objectName; const char* key; const char* label; const char* alias; };
 constexpr std::array<ShortcutSpec, static_cast<std::size_t>(GuestShortcut::Count)> guestShortcuts{{
-    {"partySpotifyAction", "Tab", "Spotify", ""},
+    // Ctrl+Tab leaves plain Tab to the Magic box's command completion and to
+    // ordinary focus movement.
+    {"partySpotifyAction", "Ctrl+Tab", "Spotify", ""},
     {"partyPlaybackAction", "Ctrl+P", "Pauza", ""},
     {"partyRequestAction", "Ctrl+K", "Traži", "R"},
     {"partyPreviousAction", "Ctrl+B", "Natrag", ""},
@@ -2537,7 +2539,17 @@ private:
         playbackStatus_->setVisible(isVisible()); playbackStatus_->raise();
         playbackButton_->setVisible(isVisible()); playbackButton_->raise();
         const double gap = 6 * u;
-        const double preferredWidth = guestShortcuts.size() * 76 * u + gap * (guestShortcuts.size() - 1);
+        // A cell fits the widest key or label in the controls' own font and
+        // padding (controlStyle), so a longer key such as Ctrl+Tab is not clipped.
+        const QFontMetricsF controlText(uiFont(u, UiMetrics::small, true));
+        double widest = 0;
+        for (std::size_t i = 0; i < guestShortcuts.size(); ++i) {
+            const auto kind = static_cast<GuestShortcut>(i);
+            widest = std::max({widest, controlText.horizontalAdvance(shortcutKey(kind)),
+                               controlText.horizontalAdvance(shortcutAction(kind)->text())});
+        }
+        const double cellWidth = std::max(76 * u, widest + 2 * (std::max(1, qRound(2 * u)) + 1) + 10 * u);
+        const double preferredWidth = guestShortcuts.size() * cellWidth + gap * (guestShortcuts.size() - 1);
         const double availableWidth = width() - 34 * u - (playbackButton_->geometry().right() + 14 * u);
         const double rowWidth = std::min(std::max(requestCardWidth(width(), u), preferredWidth), std::max(1.0, availableWidth));
         const double rowX = width() - 34 * u - rowWidth;

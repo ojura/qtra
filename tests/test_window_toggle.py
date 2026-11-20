@@ -1,4 +1,4 @@
-"""Real Tab grabs and native draft restoration on an isolated X display."""
+"""Real Ctrl+Tab grabs and native draft restoration on an isolated X display."""
 from __future__ import annotations
 
 import os
@@ -210,8 +210,8 @@ class WindowToggle(unittest.TestCase):
         self.native.run_stage(composerDraft=draft)
         saved = self.native.run_stage(getComposerDraft=True)['composerDraft']
         self.eventually(lambda: self.status().get('fullscreenWindows') == [self.spotify.id], 'Spotify F11 was not bound')
-        self.native.key('Tab')
-        self.eventually(lambda: self.native_property('visible') is False, 'Tab did not switch to Spotify')
+        self.native.key('ctrl+Tab')
+        self.eventually(lambda: self.native_property('visible') is False, 'Ctrl+Tab did not switch to Spotify')
         self.assertTrue(self.is_fullscreen(self.spotify))
         self.key(self.spotify, 'F11')
         self.eventually(lambda: not self.is_fullscreen(self.spotify), 'F11 did not leave Spotify fullscreen')
@@ -237,8 +237,8 @@ class WindowToggle(unittest.TestCase):
         finally:
             missing.rename(self.socket)
         self.eventually(lambda: self.status().get('fullscreenWindows') == [self.spotify.id], 'F11 did not recover with qtra')
-        self.key(self.spotify, 'Tab')
-        self.eventually(lambda: self.native_property('visible') and self.native_focused(), 'Tab changed after F11')
+        self.key(self.spotify, 'ctrl+Tab')
+        self.eventually(lambda: self.native_property('visible') and self.native_focused(), 'Ctrl+Tab changed after F11')
         self.assertEqual(self.native.run_stage(getComposerDraft=True)['composerDraft'], saved)
         self.assertFalse(self.native.server.posts)
         self.assertFalse(self.native.server.requests)
@@ -247,16 +247,16 @@ class WindowToggle(unittest.TestCase):
         self.key(self.spotify, 'F11')
         self.native.eventually(lambda: self.received_key(self.spotify, 'F11'), 'stopping the helper retained F11')
 
-    def test_tab_round_trip_scope_relaunch_and_release(self):
+    def test_ctrl_tab_round_trip_scope_relaunch_and_release(self):
         draft = {'text': 'Ne šalji ovu poruku.\nSamo promijeni prikaz.', 'cursor': 12, 'anchor': 5}
         self.native.run_stage(composerDraft=draft)
         saved = self.native.run_stage(getComposerDraft=True)['composerDraft']
-        self.native.key('Tab')
-        self.eventually(lambda: self.native_property('visible') is False, 'native Tab did not switch away')
+        self.native.key('ctrl+Tab')
+        self.eventually(lambda: self.native_property('visible') is False, 'native Ctrl+Tab did not switch away')
         self.assertIn(self.x.intern_atom('_NET_WM_STATE_FULLSCREEN'),
                       self.spotify.get_full_property(self.x.intern_atom('_NET_WM_STATE'), Xatom.ATOM).value)
-        self.key(self.spotify, 'Tab')
-        self.eventually(lambda: self.native_property('visible') and self.native_focused(), 'Spotify Tab did not return focus to qtra')
+        self.key(self.spotify, 'ctrl+Tab')
+        self.eventually(lambda: self.native_property('visible') and self.native_focused(), 'Spotify Ctrl+Tab did not return focus to qtra')
         self.assertTrue(self.native_property('fullScreen'))
         self.assertEqual(self.native.run_stage(getComposerDraft=True)['composerDraft'], saved)
         subprocess.run(['xdotool', 'type', '--clearmodifiers', '--delay', '0', 'X'], env=self.native.environment, check=True)
@@ -266,54 +266,62 @@ class WindowToggle(unittest.TestCase):
         self.assertFalse(self.native.server.posts)
         self.assertFalse(self.native.server.requests)
 
-        self.key(self.other, 'Tab')
-        self.eventually(lambda: self.received_tab(self.other), 'an unrelated application lost Tab')
-        self.assertEqual(self.x.get_input_focus().focus.id, self.other.id)
-        self.key(self.spotify, 'shift+Tab')
-        self.eventually(lambda: self.received_tab(self.spotify), 'Shift+Tab was captured in Spotify')
-        self.assertEqual(self.x.get_input_focus().focus.id, self.spotify.id)
+        for key in ('Tab', 'ctrl+Tab'):
+            self.key(self.other, key)
+            self.eventually(lambda: self.received_tab(self.other), f'an unrelated application lost {key}')
+            self.assertEqual(self.x.get_input_focus().focus.id, self.other.id)
+        # Only Ctrl+Tab is grabbed, so Spotify keeps plain and Shift+Tab.
+        for key in ('Tab', 'shift+Tab'):
+            self.key(self.spotify, key)
+            self.eventually(lambda: self.received_tab(self.spotify), f'{key} was captured in Spotify')
+            self.assertEqual(self.x.get_input_focus().focus.id, self.spotify.id)
+            self.assertFalse(self.native_focused(), f'{key} returned to qtra')
+        self.key(self.spotify, 'ctrl+Tab')
+        self.eventually(lambda: self.native_property('visible') and self.native_focused(), 'Spotify Ctrl+Tab did not return again')
 
         missing = self.socket.with_suffix('.away')
         self.socket.rename(missing)
         try:
-            self.eventually(lambda: self.status().get('windows') == [], 'an unavailable qtra owner retained Tab')
-            self.key(self.spotify, 'Tab')
-            self.eventually(lambda: self.received_tab(self.spotify), 'Tab was swallowed while qtra was unavailable')
+            self.eventually(lambda: self.status().get('windows') == [], 'an unavailable qtra owner retained Ctrl+Tab')
+            self.key(self.spotify, 'ctrl+Tab')
+            self.eventually(lambda: self.received_tab(self.spotify), 'Ctrl+Tab was swallowed while qtra was unavailable')
         finally:
             missing.rename(self.socket)
-        self.eventually(lambda: self.status().get('windows') == [self.spotify.id], 'the qtra owner recovery did not rebind Tab')
+        self.eventually(lambda: self.status().get('windows') == [self.spotify.id], 'the qtra owner recovery did not rebind Ctrl+Tab')
         self.native.run_stage(restore=True)
-        self.eventually(lambda: self.status().get('windows') == [], 'releasing the native return action retained Tab')
+        self.eventually(lambda: self.status().get('windows') == [], 'releasing the native return action retained Ctrl+Tab')
         self.native.run_stage(stateFile=str(self.native.state_file), composerDraft=saved, fullscreen=True)
         self.eventually(lambda: self.status().get('windows') == [self.spotify.id], 'reloading the native stage did not restore the binding')
+        # A reloaded stage is a new desk with its own composerId; its draft content must survive.
+        kept = {key: saved[key] for key in ('text', 'cursor', 'anchor', 'query', 'queryCursor', 'queryAnchor', 'selectedTrack')}
 
         old = self.spotify.id
         self.windows.remove(self.spotify); self.spotify.destroy(); self.x.sync()
         self.root.change_property(self.x.intern_atom('_NET_CLIENT_LIST'), Xatom.WINDOW, 32, [item.id for item in self.windows]); self.x.sync()
         self.eventually(lambda: old not in self.status().get('windows', []), 'the destroyed Spotify grab remained')
-        self.native.key('Tab')
+        self.native.key('ctrl+Tab')
         self.eventually(lambda: bool(self.native.run_stage()['windowToggleError']), 'missing Spotify did not report an error')
         self.assertTrue(self.native_property('visible'))
-        self.assertEqual(self.native.run_stage(getComposerDraft=True)['composerDraft'], saved)
+        self.assertEqual(self.native.editor_draft(), kept)
         self.spotify = self.window('Spotify')
         self.eventually(lambda: self.status().get('windows') == [self.spotify.id], 'a relaunched Spotify window was not discovered')
-        self.native.key('Tab')
-        self.eventually(lambda: self.native_property('visible') is False, 'Tab did not reach the replacement Spotify window')
-        self.key(self.spotify, 'Tab')
+        self.native.key('ctrl+Tab')
+        self.eventually(lambda: self.native_property('visible') is False, 'Ctrl+Tab did not reach the replacement Spotify window')
+        self.key(self.spotify, 'ctrl+Tab')
         self.eventually(lambda: self.native_property('visible') and self.native_focused(), 'return from replacement Spotify failed')
-        self.assertEqual(self.native.run_stage(getComposerDraft=True)['composerDraft'], saved)
-        subprocess.run(['xdotool', 'key', '--clearmodifiers', 'Tab'], env=self.native.environment, check=True)
-        self.eventually(lambda: self.native_property('visible') is False, 'Tab after returning required another focus action')
-        subprocess.run(['xdotool', 'key', '--clearmodifiers', 'Tab'], env=self.native.environment, check=True)
+        self.assertEqual(self.native.editor_draft(), kept)
+        subprocess.run(['xdotool', 'key', '--clearmodifiers', 'ctrl+Tab'], env=self.native.environment, check=True)
+        self.eventually(lambda: self.native_property('visible') is False, 'Ctrl+Tab after returning required another focus action')
+        subprocess.run(['xdotool', 'key', '--clearmodifiers', 'ctrl+Tab'], env=self.native.environment, check=True)
         self.eventually(lambda: self.native_property('visible') and self.native_focused(), 'the second focus-preserving round trip failed')
         self.assertEqual(window_toggle.start(self.data, self.socket)['pid'], self.process.pid, 'start spawned a duplicate helper')
         window_toggle.request(self.data, 'stop')
         self.process.wait(3)
-        self.key(self.spotify, 'Tab')
+        self.key(self.spotify, 'ctrl+Tab')
         deadline = time.monotonic() + 2
         while not self.received_tab(self.spotify):
             if time.monotonic() >= deadline:
-                self.fail('stopping the helper did not release Tab')
+                self.fail('stopping the helper did not release Ctrl+Tab')
             time.sleep(.03)
         self.assertFalse((self.data / 'window-toggle.sock').exists())
 
@@ -322,7 +330,7 @@ class WindowToggleKeys(unittest.TestCase):
     """Pure key/grab fixtures; Desktop.__init__ and all native connections stay unused."""
     def make_desktop(self):
         desktop = window_toggle.Desktop.__new__(window_toggle.Desktop)
-        desktop.X = SimpleNamespace(KeyPress=2, GrabModeAsync=1)
+        desktop.X = SimpleNamespace(KeyPress=2, GrabModeAsync=1, ControlMask=4)
         desktop.display = Mock()
         desktop.agent_socket = '/private-fixture-only.sock'
         desktop.tab, desktop.f11 = 23, 95
@@ -339,7 +347,7 @@ class WindowToggleKeys(unittest.TestCase):
             {'name': 'qt-runtime-cube', 'uid': os.getuid()} if method == 'hello' else True)
         return client
 
-    def test_f11_conflict_does_not_remove_tab_and_can_recover_independently(self):
+    def test_f11_conflict_does_not_remove_ctrl_tab_and_can_recover_independently(self):
         desktop, window = self.make_desktop(), Mock(id=17)
         desktop.spotify_windows = Mock(return_value={17: window})
         conflict = [True]
@@ -358,10 +366,11 @@ class WindowToggleKeys(unittest.TestCase):
         self.assertEqual(desktop.fullscreen_bound, {17: window})
         self.assertEqual(desktop.last_error, '')
         tab_calls = [call for call in window.grab_key.call_args_list if call.args[0] == desktop.tab]
-        self.assertEqual([call.args[1] for call in tab_calls], desktop.modifiers)
-        self.assertTrue(all(call.args[1] in desktop.modifiers for call in window.grab_key.call_args_list))
+        self.assertEqual([call.args[1] for call in tab_calls], [4 | modifier for modifier in desktop.modifiers])
+        self.assertTrue(all(call.args[1] in desktop.modifiers for call in window.grab_key.call_args_list
+                            if call.args[0] == desktop.f11))
 
-    def test_f11_changes_only_the_focused_bound_window_and_keeps_tab_dispatch(self):
+    def test_f11_changes_only_the_focused_bound_window_and_keeps_ctrl_tab_dispatch(self):
         desktop, window = self.make_desktop(), Mock(id=17)
         desktop.bound = desktop.fullscreen_bound = {17: window}
         desktop.focus_is = Mock(return_value=True)
@@ -384,7 +393,9 @@ class WindowToggleKeys(unittest.TestCase):
         desktop.focus_is.return_value = False
         desktop.key(event)
         self.assertEqual(desktop.message.call_count, 2)
-        desktop.key(SimpleNamespace(type=2, detail=desktop.tab, window=window))
+        desktop.key(SimpleNamespace(type=2, detail=desktop.tab, state=0, window=window))
+        desktop.to_qtra.assert_not_called()
+        desktop.key(SimpleNamespace(type=2, detail=desktop.tab, state=4 | 16, window=window))
         desktop.to_qtra.assert_called_once_with()
         desktop.native.assert_not_called()
 
@@ -402,7 +413,8 @@ class WindowToggleKeys(unittest.TestCase):
                 self.assertEqual(desktop.bound, {})
                 self.assertEqual(desktop.fullscreen_bound, {})
                 self.assertEqual({(call.args[0], call.args[1]) for call in window.ungrab_key.call_args_list},
-                                 {(key, modifier) for key in (desktop.tab, desktop.f11) for modifier in desktop.modifiers})
+                                 {(desktop.tab, 4 | modifier) for modifier in desktop.modifiers}
+                                 | {(desktop.f11, modifier) for modifier in desktop.modifiers})
                 if not owner_present:
                     desktop.spotify_windows.assert_not_called()
 
@@ -411,7 +423,8 @@ class WindowToggleKeys(unittest.TestCase):
         desktop.bound, desktop.fullscreen_bound = {17: window}, {17: window}
         desktop.close()
         self.assertEqual({(call.args[0], call.args[1]) for call in window.ungrab_key.call_args_list},
-                         {(key, modifier) for key in (desktop.tab, desktop.f11) for modifier in desktop.modifiers})
+                         {(desktop.tab, 4 | modifier) for modifier in desktop.modifiers}
+                         | {(desktop.f11, modifier) for modifier in desktop.modifiers})
         desktop.display.close.assert_called_once_with()
         desktop.native.assert_not_called()
 
