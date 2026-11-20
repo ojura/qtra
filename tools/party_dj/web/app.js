@@ -306,8 +306,12 @@
       row.append(textNode('span', 'queue-position', String(index + 1).padStart(2, '0')));
       const info = textNode('div', 'track-info', '');
       info.append(textNode('span', 'track-title', track.title || 'Tražimo tvoju pjesmu…'));
-      const description = [track.artist, track.requestedBy ? 'za ' + track.requestedBy : ''].filter(Boolean).join(' / ');
-      if (description) info.append(textNode('div', 'track-artist', description));
+      // The artist, then whom the song is for in the accent colour.
+      if (track.artist || track.requestedBy) {
+        const description = textNode('div', 'track-artist', track.artist || '');
+        if (track.requestedBy) description.append(textNode('span', 'track-requester', 'za ' + track.requestedBy));
+        info.append(description);
+      }
       const labels = { queued: 'Dodano u Spotify', playing: 'Sada svira', pending: 'Čeka DJ-a', accepted: 'Čeka DJ-a', sending: 'Dodajem u Spotify…', processing: 'Dodajem u Spotify…', uncertain: 'Provjeravam Spotify…', failed: 'Pjesmu nije bilo moguće dodati', rejected: 'Zahtjev je odbijen' };
       const label = textNode('div', 'queue-status', labels[track.status] || 'Čeka DJ-a');
       label.dataset.status = track.status || 'pending';
@@ -445,15 +449,20 @@
     elements['chat-new'].hidden = true;
     elements['chat-unread'].hidden = true;
   }
+  // The read receipt, then the DJ's work on the message in its state's colour.
   function paintDelivery(entry) {
     const work = entry.message.work;
     const labels = { active: 'DJ radi na ovome', waiting: 'Na čekanju', blocked: 'Rad je blokiran',
       completed: 'Dovršeno', cancelled: 'Otkazano', unconfirmed: 'Stanje rada treba potvrdu' };
-    const parts = [];
-    if (entry.status === 'read') parts.push('DJ je pročitao');
-    if (work && labels[work.effectiveState || work.state]) parts.push(labels[work.effectiveState || work.state]);
+    const state = work && (work.effectiveState || work.state);
     const node = entry.node.querySelector('.chat-delivery');
-    node.textContent = parts.join(' · ');
+    node.textContent = '';
+    if (entry.status === 'read') node.append(textNode('span', 'chat-read', 'DJ je pročitao'));
+    if (labels[state]) {
+      const shown = textNode('span', 'chat-work', labels[state]);
+      shown.dataset.state = state;
+      node.append(shown);
+    }
     node.title = work ? [work.summary, work.outcome, ...(Array.isArray(work.evidence) ? work.evidence : [])].filter(Boolean).join('\n') : '';
   }
   function appendMessages(messages, own = false) {
@@ -474,10 +483,14 @@
       const testing = message.isTest || message.role === 'test';
       const bubble = textNode('article', 'chat-bubble ' + (assistant ? 'chat-dj' : 'chat-guest'), '');
       const meta = textNode('div', 'chat-meta', '');
-      meta.append(textNode('strong', '', (testing ? 'Proba · ' : '') + (assistant ? (message.name || 'Tvoj DJ') : (message.name || 'Gost'))));
+      // A test message keeps its sender's name, says "proba" after it, and
+      // has a dashed outline.
+      const sender = textNode('strong', '', assistant ? (message.name || 'Tvoj DJ') : (message.name || 'Gost'));
+      if (testing) { sender.append(textNode('span', 'chat-test', 'proba')); bubble.classList.add('chat-trial'); }
+      meta.append(sender);
       meta.append(textNode('time', '', chatTime(message.createdAt)));
       bubble.append(meta, textNode('p', 'chat-text', message.text || ''));
-      bubble.append(textNode('span', 'chat-delivery', message.status === 'read' ? 'DJ je pročitao' : ''));
+      bubble.append(textNode('div', 'chat-delivery', ''));
       let rawTime = message.createdAt;
       if (typeof rawTime === 'number' && rawTime < 1e12) rawTime *= 1000;
       const stamp = typeof rawTime === 'number' ? rawTime : Date.parse(rawTime || '');

@@ -50,7 +50,8 @@ async function fixture(state = {}) {
       if (enabled) names.add(name); else names.delete(name);
       this.className = [...names].join(' ');
     }
-    get textContent() { return this._text; }
+    // As in a browser, an element's text includes its descendants' text.
+    get textContent() { return this._text + this.children.map(node => node.textContent).join(''); }
     set textContent(value) { this._text = String(value); this.children = []; }
     get childNodes() { return this.children; }
     get firstChild() { return this.children[0]; }
@@ -385,7 +386,7 @@ assert.equal(f.presence().state, 'away');
 const f = await fixture({spotify: {connected: true},
   nowPlaying: {title: 'Original song title', artist: 'Original artist', progressMs: 60000,
     durationMs: 180000, observedAt: START, playing: false},
-  queue: [{title: 'Another original title', artist: 'Original artist', status: 'uncertain'}],
+  queue: [{title: 'Another original title', artist: 'Original artist', status: 'uncertain', requestedBy: 'Ana'}],
   mood: {label: 'singalong'}});
 assert.equal(f.elements.get('connection-text').textContent, 'Tu si s ekipom');
 assert.equal(f.elements.get('room-mood').textContent, 'Pjevamo');
@@ -394,10 +395,27 @@ assert.equal(f.elements.get('now-artist').textContent, 'Original artist');
 assert.equal(f.elements.get('track-progress').attributes['aria-valuetext'], '1:00 od 3:00');
 assert.equal(f.elements.get('queue').querySelector('.queue-status').textContent, 'Provjeravam Spotify…');
 assert.equal(f.elements.get('queue').querySelector('.track-title').textContent, 'Another original title');
+// The artist, then whom the song is for, set apart by colour, not a separator.
+const artist = f.elements.get('queue').querySelector('.track-artist');
+assert.equal(artist.firstChild ? artist._text : null, 'Original artist');
+assert.equal(artist.querySelector('.track-requester').textContent, 'za Ana');
 await f.reply({llm: lease()}, [{id: 1, role: 'user', text: 'Keep this original message.',
-  status: 'read', createdAt: START, work: {state: 'waiting'}}]);
-assert.equal(f.elements.get('chat-log').querySelector('.chat-text').textContent, 'Keep this original message.');
-assert.equal(f.elements.get('chat-log').querySelector('.chat-delivery').textContent, 'DJ je pročitao · Na čekanju');
+  status: 'read', createdAt: START, work: {state: 'waiting'}},
+  {id: 2, role: 'test', isTest: true, name: 'Operater', text: 'A test message.', createdAt: START + 1}]);
+const log = f.elements.get('chat-log');
+assert.equal(log.querySelector('.chat-text').textContent, 'Keep this original message.');
+// The read receipt and the work state are separate parts; the state carries
+// its own colour.
+const delivery = log.querySelector('.chat-delivery');
+assert.equal(delivery.querySelector('.chat-read').textContent, 'DJ je pročitao');
+assert.equal(delivery.querySelector('.chat-work').textContent, 'Na čekanju');
+assert.equal(delivery.querySelector('.chat-work').dataset.state, 'waiting');
+// A test message keeps its sender's name and says "proba" after it.
+const trial = log.children.find(node => node.className.split(/\s+/).includes('chat-trial'));
+assert.ok(trial, 'the test message is not marked');
+assert.equal(trial.querySelector('strong')._text, 'Operater');
+assert.equal(trial.querySelector('.chat-test').textContent, 'proba');
+for (const node of [log, f.elements.get('queue')]) assert.doesNotMatch(node.textContent, /[·•|]| \/ /);
 ''')
 
     def test_displayed_service_errors_are_localized_and_do_not_leak_unknown_details(self):
