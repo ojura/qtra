@@ -317,19 +317,12 @@ private:
 // from a cached image of its text, at its exact position with bilinear
 // filtering. The paint engine keeps that image's texture between frames.
 struct TextImage { QImage image; QPointF baseline; };   // baseline: the run's origin in image pixels
-// GCC gives a function-local static of an inline function one address in the
-// whole process (an STB_GNU_UNIQUE symbol), shared by every loaded module
-// whatever layout it was built with. The layout number in the template
-// argument gives the modules of each layout their own cache.
-template <int Layout>
-QHash<QString, TextImage>& textImageCache()
-{
-    static QHash<QString, TextImage> cache;
-    return cache;
-}
+// Each module has its own cache: modules export only the agent's entry points
+// (limit_module_exports in CMakeLists.txt), so this static is local to the
+// module that compiles it.
 inline const TextImage* textImage(const QString& text, const QFont& font, const QColor& color, qreal scaleX, qreal scaleY)
 {
-    auto& cache = textImageCache<sceneLayout>();
+    static QHash<QString, TextImage> cache;
     const QString key = font.key() + QLatin1Char('\x1f') + QString::number(color.rgba(), 16) + QLatin1Char('\x1f')
         + QString::number(scaleX, 'g', 6) + QLatin1Char('\x1f') + QString::number(scaleY, 'g', 6) + QLatin1Char('\x1f') + text;
     if (const auto found = cache.constFind(key); found != cache.constEnd()) return &found.value();

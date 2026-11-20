@@ -32,13 +32,15 @@
 // removes the owner, so a command registry whose owners all came from such
 // modules stays, without owners, after they leave.
 //
-// The layout numbers are enumerators, not static constexpr data members. GCC
-// emits an inline variable that code binds to a reference (passing it to
-// std::pair's constructor is enough) as an STB_GNU_UNIQUE symbol, which the
-// dynamic linker resolves to one address in the whole process, so every module
-// would read the number of the first module loaded. An enumerator has no
-// storage. The same holds for a function-local static in an inline function,
-// which is why the scene's text image cache is a template on the layout.
+// The layout numbers are enumerators, which have no storage, so a module reads
+// its own number however it is built. A static constexpr data member is an
+// inline variable: in a module exported with default visibility, code that
+// binds it to a reference (passing it to std::pair's constructor is enough)
+// makes GCC emit it as an STB_GNU_UNIQUE symbol, which the dynamic linker
+// resolves to one address in the whole process, the first loaded module's.
+// Modules this project builds export only the agent's entry points
+// (limit_module_exports in CMakeLists.txt), which keeps that data, and every
+// function-local static of these headers, the module's own.
 //
 // A test build adds PARTY_REGISTRY_ABI_SHIFT to the three layout numbers, to
 // build a module of a second layout from the same source.

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import json
 import sys
 import tempfile
@@ -10,6 +11,7 @@ TOOLS_DIR = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS_DIR))
 
 from compile_snippet import (
+    AGENT_MODULE_MAP,
     BuildOracleError,
     derive_shared_object_command,
     load_database,
@@ -101,6 +103,25 @@ class CompileSnippetTests(unittest.TestCase):
             entries = load_database(self.make_database(root))
             with self.assertRaises(BuildOracleError):
                 select_entry(entries, "does-not-exist.cpp")
+
+    def test_a_hidden_visibility_context_links_with_the_agent_module_map(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            entry = select_entry(load_database(self.make_database(root)), "src/widget.cpp")
+            snippet = root / "snippet.cpp"
+            snippet.write_text("extern \"C\" int x() { return 2; }\n", encoding="utf-8")
+            output = root / "snippet.so"
+            link = f"-Wl,--version-script={AGENT_MODULE_MAP}"
+            self.assertTrue(AGENT_MODULE_MAP.is_file())
+            # A context compiled the way limit_module_exports compiles agent
+            # modules is linked the same way.
+            module = dataclasses.replace(entry, arguments=(entry.arguments[0], "-fvisibility=hidden", *entry.arguments[1:]))
+            self.assertIn(link, derive_shared_object_command(module, snippet, output))
+            # Any other context, such as a host translation unit a patch is
+            # built against, keeps its exports.
+            self.assertNotIn(link, derive_shared_object_command(entry, snippet, output))
+            # The last visibility option counts.
+            self.assertNotIn(link, derive_shared_object_command(module, snippet, output, extra=["-fvisibility=default"]))
 
 
 if __name__ == "__main__":

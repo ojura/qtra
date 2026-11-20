@@ -317,9 +317,33 @@ else()
     set(RUNTIME_AGENT_CAN_STAMP FALSE)
 endif()
 
+# A module the agent loads exports the agent's two entry points and nothing
+# else, and binds everything else to its own definitions. Without this, every
+# inline function, template instance and the data C++ gives vague linkage
+# (function-local statics of inline functions, static data members of class
+# templates, inline variables) is a dynamic symbol of the module. GCC marks
+# that data STB_GNU_UNIQUE, and the dynamic linker gives every module that
+# defines it the copy of the first module loaded, RTLD_LOCAL or not, so a newer
+# generation of a module would go on using an older generation's statics; the
+# module's other dynamic symbols resolve to the host's copy first whenever the
+# host exports the same one. Hidden visibility makes the module's own code and
+# data local; the version script also makes local what system and Qt headers
+# declare with default visibility. References to the host and to Qt stay
+# ordinary imports. tests/test_module_statics.py checks both properties.
+set(AGENT_MODULE_MAP "${CMAKE_SOURCE_DIR}/include/agent/agent_module.map")
+function(limit_module_exports target)
+    if(UNIX AND NOT APPLE)
+        target_compile_options(${target} PRIVATE -fvisibility=hidden -fvisibility-inlines-hidden)
+        target_link_options(${target} PRIVATE "-Wl,--version-script=${AGENT_MODULE_MAP}")
+        set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS "${AGENT_MODULE_MAP}")
+    endif()
+endfunction()
+
 # Modules that reach into application types need this. A module built
-# without it loads and is reported as unstamped.
+# without it loads and is reported as unstamped. Every module stamped here
+# also limits its exports to the agent's entry points (limit_module_exports).
 function(stamp_with_host_build_id target)
+    limit_module_exports(${target})
     if(NOT RUNTIME_AGENT_CAN_STAMP)
         return()
     endif()

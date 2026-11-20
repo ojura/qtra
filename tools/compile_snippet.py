@@ -22,6 +22,9 @@ from typing import Any, Iterable, Sequence
 from read_build_id import BuildIdError, read_build_id
 
 
+AGENT_MODULE_MAP = Path(__file__).resolve().parents[1] / "include" / "agent" / "agent_module.map"
+
+
 class BuildOracleError(RuntimeError):
     pass
 
@@ -201,6 +204,15 @@ def derive_shared_object_command(
     if disable_access_control and "-fno-access-control" not in retained:
         retained.append("-fno-access-control")
     retained.extend(str(value) for value in extra)
+    # A context compiled with hidden visibility is a module the agent loads
+    # (limit_module_exports in CMakeLists.txt), which is also linked with the
+    # agent's version script so that it exports the agent's entry points and
+    # nothing else. compile_commands.json records compile options only, so the
+    # link option is added here. The last -fvisibility option is the one that
+    # counts, so an --extra one decides.
+    visibility = [token for token in retained if token.startswith("-fvisibility=")]
+    if visibility and visibility[-1] == "-fvisibility=hidden":
+        retained.append(f"-Wl,--version-script={AGENT_MODULE_MAP}")
     retained.extend(["-shared", str(source.resolve()), "-o", str(output.resolve())])
     return retained
 

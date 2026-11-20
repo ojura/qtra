@@ -395,6 +395,17 @@ Its descriptor points to a function receiving `RuntimeAgentHost`. The host ABI
 provides logging, structured events, QObject lookup, dynamic-symbol lookup,
 request JSON, completion/failure, and monotonic time.
 
+A module this project builds exports that initializer and its build stamp,
+`runtime_agent_target_build_id`, and nothing else. `limit_module_exports` in
+`CMakeLists.txt` compiles it with hidden visibility and links it with
+`include/agent/agent_module.map`, and `tools/compile_snippet.py` does the same
+for a context built that way. Every other symbol binds to the module's own
+definition, so a function-local static of an inline function or a static data
+member of a class template belongs to the module. Exported, GCC would make such
+data one address in the whole process, and a newer generation of the module
+would go on using an older generation's copy (`tests/test_module_statics.py`).
+Calls into the host and into Qt stay ordinary imports.
+
 The sample `snippets/inspect_cube.cpp` is intentionally compiled with GCC
 `-fno-access-control`. It includes the actual application header and directly
 reads/writes private `CubeWidget` fields. This bypasses setters, signals,
