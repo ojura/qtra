@@ -2761,6 +2761,102 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
 
 
 @unittest.skipUnless(can_draw(), "a private display is required")
+class SceneTags(unittest.TestCase):
+    def test_tags_follow_robots_to_the_frame_edge_and_report_only_what_is_drawn(self):
+        # A probe tags four robots in the shared scene: one partly past the right
+        # edge, one as tall as the frame (neither side has room for its tag),
+        # one entirely past the left edge, and one inside. The edge robot's tag
+        # stays in the frame at that edge. The scene reports only the tags it
+        # drew, with their sprites and text, never a placement outside the frame.
+        stage = PartyStage()
+        self.addCleanup(stage.doCleanups)
+        stage.setUp()
+        client = stage.client
+        source, library = stage.folder / "tag_probe.cpp", stage.folder / "tag_probe.so"
+        source.write_text(r"""#include "agent/agent_abi.h"
+#include "cube_widget.h"
+#include "demo/party_scene.h"
+#include <QJsonDocument>
+#include <QPointer>
+namespace {
+QPointer<CubeWidget> cube;
+QPointer<party_scene::Scene> scene;
+QPointer<QObject> owner;
+void robot(party_scene::Frame& frame, const QString& id, const QRectF& body) {
+ frame.add(id, 6.F, [&](QPainter& p) { p.fillRect(body, QColor(90, 160, 220)); });
+ QFont font(QStringLiteral("DejaVu Sans")); font.setPixelSize(24); font.setBold(true);
+ const QString name = id.section(QLatin1Char('.'), 1);
+ const auto placed = party_scene::placeTag(frame, id + QStringLiteral("-tag"), id, body.center().x(),
+  party_scene::tagSize(font, name, 300), party_scene::TagSide::Above, 4, QRectF(QPointF(), QSizeF(frame.size())));
+ if (placed.box.isEmpty()) return;
+ party_scene::addTag(frame, placed.name, 5.F, QPointF(placed.box.center().x(), placed.box.top()), name, font,
+  QColor(234, 246, 255), QColor(125, 228, 237), 300);
+}
+void paint(party_scene::Frame& frame) {
+ const double w = frame.size().width(), h = frame.size().height();
+ robot(frame, QStringLiteral("probe.edge"), QRectF(w - 40, h * .45, 160, 120));
+ robot(frame, QStringLiteral("probe.tall"), QRectF(w * .3, 2, 120, h - 4));
+ robot(frame, QStringLiteral("probe.gone"), QRectF(-400, h * .45, 160, 120));
+ robot(frame, QStringLiteral("probe.inside"), QRectF(w * .6, h * .45, 160, 120));
+}
+void release(const RuntimeAgentHost* host) {
+ if (scene) scene->removeOwner(owner);
+ delete owner.data(); owner.clear(); scene.clear(); cube.clear();
+ host->complete_json(host->invocation_context, "{\"removed\":true}");
+}
+void run(const RuntimeAgentHost* host) {
+ const auto q = QJsonDocument::fromJson(QByteArray(host->request_json(host->invocation_context))).object();
+ if (q.value("restore").toBool()) { release(host); return; }
+ if (!cube) {
+  cube = static_cast<CubeWidget*>(host->find_qobject(host->agent_context, "cubeView"));
+  scene = party_scene::Scene::acquire(cube); owner = new QObject(cube);
+  scene->addOwner(owner, paint);
+ }
+ QJsonObject result{{"scene", scene ? scene->status() : QJsonObject{}}, {"paneSize", QJsonArray{cube->width(), cube->height()}}};
+ host->complete_json(host->invocation_context, QJsonDocument(result).toJson(QJsonDocument::Compact).constData());
+}
+const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnippet), "private scene tag fixture", &run, &release};
+}
+extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet_init() { return &descriptor; }
+""")
+        compiled = subprocess.run([sys.executable, str(ROOT / "tools" / "compile_snippet.py"),
+            "--compile-db", str(BUILD / "compile_commands.json"), "--context", "snippets/party_stage.cpp",
+            "--source", str(source), "--output", str(library), "--compact"], capture_output=True, text=True)
+        self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
+        module = client.request("snippet.load", {"path": str(library)})["moduleId"]
+
+        def probe(**request):
+            started = client.request("snippet.run", {"moduleId": module, "executor": "gui", "request": request})
+            result = client.wait_for_operation(started["operationId"], timeout=10)["data"]
+            self.assertEqual(result["outcome"], "completed", result)
+            return result["result"]
+
+        stage.eventually(lambda: any(a["name"] == "probe.inside-tag" for a in probe()["scene"]["actors"]),
+                         "the probe's tags did not render")
+        for _ in range(3):
+            result = probe()
+            scene, width = result["scene"], result["paneSize"][0]
+            self.assertEqual(scene["error"], "")
+            actors = {a["name"] for a in scene["actors"]}
+            tags = {t["name"]: t for t in scene["tags"]}
+            self.assertEqual(set(tags), {"probe.edge-tag", "probe.inside-tag"}, scene["tags"])
+            self.assertLessEqual(set(tags), actors)
+            self.assertNotIn("probe.gone", actors)
+            self.assertIn("probe.tall", actors)
+            self.assertNotIn("probe.tall-tag", actors)
+            edge = tags["probe.edge-tag"]
+            self.assertGreaterEqual(edge["box"][0], 0, edge)
+            self.assertLessEqual(edge["box"][0] + edge["box"][2], width + .5, edge)
+            self.assertEqual(edge["side"], "above", edge)
+            self.assertGreaterEqual(edge["gap"], 0, edge)
+            self.assertLessEqual(edge["gap"], 12, edge)
+            probe_text = {name for name in scene["text"] if name.startswith("probe.")}
+            self.assertEqual(probe_text, {"probe.edge-tag", "probe.inside-tag"}, scene["text"])
+            time.sleep(.2)
+        probe(restore=True)
+
+
+@unittest.skipUnless(can_draw(), "a private display is required")
 class SceneTransparency(unittest.TestCase):
     def test_shared_scene_transparency_ground_and_provider_order(self):
         stage = PartyStage()

@@ -676,8 +676,10 @@ inline QSizeF tagSize(const QFont& font, const QString& text, double maxWidth = 
 // A prop the owner carries, a pose or a change to its drawing therefore cannot
 // separate the tag from its owner. The other side is used when the preferred
 // one leaves `limit` or covers a tag placed earlier in the frame; when both do,
-// the preferred side is kept and the placement is reported as overlapping.
-// Returns the placement, with an empty box when the owner drew nothing.
+// the preferred side is kept and the placement is reported as overlapping, as
+// long as that box still reaches into `limit`. Returns the placement, with an
+// empty box, not recorded in the frame, when the owner drew nothing or when
+// neither side reaches into `limit`, so nothing is drawn for it.
 inline TagPlacement placeTag(Frame& frame, const QString& name, const QString& owner, double anchorX, QSizeF size,
                              TagSide preferred, double gap, const QRectF& limit)
 {
@@ -685,10 +687,14 @@ inline TagPlacement placeTag(Frame& frame, const QString& name, const QString& o
     const Sprite* actor = frame.sprite(owner);
     if (!actor || !actor->drawing || actor->drawing->bounds.isEmpty()) return placement;
     placement.ownerBounds = actor->drawing->bounds;
+    // Across, the tag stays inside `limit`: when its owner is partly past the
+    // left or right edge, the tag sits at that edge, against the part still
+    // drawn, instead of outside the frame where nothing would show it.
     const auto box = [&](TagSide side) {
         const double top = side == TagSide::Above ? placement.ownerBounds.top() - gap - size.height()
                                                   : placement.ownerBounds.bottom() + gap;
-        return QRectF(anchorX - size.width() / 2, top, size.width(), size.height());
+        const double left = std::clamp(anchorX - size.width() / 2, limit.left(), std::max(limit.left(), limit.right() - size.width()));
+        return QRectF(left, top, size.width(), size.height());
     };
     const auto covers = [&](const QRectF& candidate) {
         return std::any_of(frame.tags.begin(), frame.tags.end(), [&](const TagPlacement& t) { return t.box.intersects(candidate); });
@@ -698,7 +704,11 @@ inline TagPlacement placeTag(Frame& frame, const QString& name, const QString& o
         const QRectF candidate = box(side);
         if (limit.contains(candidate) && !covers(candidate)) { placement.box = candidate; placement.side = side; break; }
     }
-    if (placement.box.isEmpty()) { placement.box = box(preferred); placement.overlaps = covers(placement.box); }
+    if (placement.box.isEmpty()) {
+        const QRectF fallback = box(preferred);
+        if (!limit.intersects(fallback)) return placement;
+        placement.box = fallback; placement.overlaps = covers(placement.box);
+    }
     frame.tags.push_back(placement);
     return placement;
 }
@@ -709,12 +719,14 @@ inline void addTag(Frame& frame, const QString& name, float depth, QPointF topCe
     const QRectF box(topCenter.x() - size.width() / 2, topCenter.y(), size.width(), size.height());
     const auto words = party_text::fit(text, font, box.adjusted(size.height() * .35, 0, -size.height() * .35, 0), Qt::AlignCenter, 1,
                                        std::max(10.0, font.pixelSize() * .75));
+    const auto recorded = frame.sprites.size();
     frame.add(name, depth, [&](QPainter& p) {
         p.setPen(QPen(edge, std::max(1.0, size.height() * .05))); p.setBrush(QColor(7, 12, 24, 216));
         p.drawRoundedRect(box, size.height() / 2, size.height() / 2);
         p.setPen(ink); party_text::draw(p, words);
     });
-    frame.text.insert(name, party_text::record(words));
+    // A tag outside the frame records no sprite, and its text is not reported.
+    if (frame.sprites.size() > recorded) frame.text.insert(name, party_text::record(words));
 }
 
 class Scene final : public QObject {
@@ -1128,6 +1140,11 @@ void main() {
             frontSprites_.assign(std::make_move_iterator(split), std::make_move_iterator(frame.sprites.end()));
             frame.sprites.erase(split, frame.sprites.end());
             sprites_ = std::move(frame.sprites); tags_ = std::move(frame.tags); error_ = frame.error; text_ = frame.text;
+            // Only tags whose sprite was recorded are drawn, so only those are
+            // reported; a placement whose box missed the frame is dropped here.
+            tags_.erase(std::remove_if(tags_.begin(), tags_.end(), [this](const TagPlacement& tag) {
+                return std::none_of(sprites_.begin(), sprites_.end(), [&](const Sprite& sprite) { return sprite.name == tag.name; });
+            }), tags_.end());
             size_ = size; forceRecord_ = false;
             average(recordMs_, lap());
             if ((!sprites_.empty() || !frontSprites_.empty()) && !rasterize(size)) { sprites_.clear(); frontSprites_.clear(); }

@@ -547,10 +547,13 @@ bounds its robot drew in the same frame, as the recorder measured them
 cannot separate the two. A walking robot's tag stands on the floor just in front
 of its wheels, so the floor rows in front of the robot never cover it. A flying
 robot's tag sits just above its rotors at its depth, because a carried record
-hangs below it. A tag moves to its robot's other side when its own side leaves
+hangs below it. A tag stays inside the stage across: when its robot is partly
+past the left or right edge, the tag sits at that edge, against the part still
+drawn. A tag moves to its robot's other side when its own side leaves
 the stage above the queue strip or would cover a tag placed earlier, and the
 stage status lists every tag in `sceneDepth.tags` with its owner, side, gap and
-whether it still overlaps another tag. A shared ground-plane depth function relates projected foot
+whether it still overlaps another tag. A tag whose box cannot reach the stage on
+either side is not placed, and the status lists only tags the scene drew. A shared ground-plane depth function relates projected foot
 positions to camera distance. Floors and shadows use that ground plane, while
 ambient marks occupy a far plane. Opaque pixels participate in depth testing
 and writes; transparent padding is discarded, and translucent edges and marks
