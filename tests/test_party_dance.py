@@ -303,6 +303,35 @@ class PartyDance(unittest.TestCase):
         self.assertEqual(self.run_dance()["act"], "disco")
         self.run_dance(restore=True)
 
+    def test_fleet_tags_sit_against_their_own_robots_in_every_act(self):
+        # A tag must read as its robot's: it touches what that robot drew this
+        # frame, a flyer's tag sits above (a carried record hangs below), and
+        # no tag covers another. Several frames per act cover moving marks.
+        self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path)
+        for act in ("disco", "streamers", "conga", "stadium", "kolo", "tram"):
+            self.run_dance(act=act)
+            self.stage.eventually(lambda: any(t["owner"] == "fleet-VIV" for t in self.stage.run_stage()["sceneDepth"]["tags"]),
+                                  f"{act}: the fleet tags did not render")
+            for _ in range(4):
+                scene = self.stage.run_stage()["sceneDepth"]
+                names = {a["name"] for a in scene["actors"]}
+                for tag in scene["tags"]:
+                    label = f"{act}: {tag['name']}"
+                    self.assertIn(tag["owner"], names, label)
+                    self.assertIn(tag["name"], names, label)
+                    self.assertGreaterEqual(tag["gap"], 0, label)
+                    self.assertLessEqual(tag["gap"], 12, label)
+                    self.assertFalse(tag["overlaps"], label)
+                    if tag["owner"] == "fleet-EagleRed":
+                        self.assertEqual(tag["side"], "above", label)
+                boxes = [t["box"] for t in scene["tags"]]
+                for i, a in enumerate(boxes):
+                    for b in boxes[i + 1:]:
+                        self.assertFalse(a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3],
+                                         f"{act}: tags overlap {a} {b}")
+                time.sleep(.3)
+        self.run_dance(restore=True)
+
     def test_shared_scene_budget_and_independent_generation_release(self):
         self.stage.run_stage(composerDraft={"text": "Jedan zajednički prostor, isti nacrt.", "cursor": 20, "anchor": 4})
         draft = self.stage.editor_draft()

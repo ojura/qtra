@@ -4468,18 +4468,23 @@ private:
         pose.depth = party_scene::groundDepth(pose.floor.y() / h);
         return pose;
     }
+    // Each tag sits against what its robot drew this frame (party_scene::placeTag).
     // A walker's tag stands on the floor just in front of its wheels, so the
-    // floor never covers it; a flyer's tag hangs below it at the flyer's depth.
+    // floor never covers it. A flyer's tag sits above its rotors, because a
+    // carried record hangs below it. A tag placed above stays at its robot's
+    // depth; one below a walker takes the floor's depth at its own bottom.
     void fleetTag(party_scene::Frame& frame, const QString& id, int kind, const FleetPose& pose, double h, double u, QColor accent) const
     {
         const QString name = robotName(kind);
         const QFont font = stageFont(std::clamp(pose.scale * 10, 14.0, 32.0), true);
-        const QSizeF size = party_scene::tagSize(font, name);
         const bool flies = robotFlies(kind);
-        double top = flies ? pose.at.y() + pose.scale * (pose.carrying ? 76 : 34) : pose.floor.y() + 3 * pose.scale;
-        top = std::min(top, h - 78 * u - size.height());
-        const float depth = flies ? pose.depth : party_scene::groundDepth((top + size.height()) / h);
-        party_scene::addTag(frame, id + QStringLiteral("-tag"), depth, QPointF(pose.at.x(), top), name, font,
+        const auto placed = party_scene::placeTag(frame, id + QStringLiteral("-tag"), id, pose.at.x(),
+            party_scene::tagSize(font, name), flies ? party_scene::TagSide::Above : party_scene::TagSide::Below,
+            3 * pose.scale, QRectF(0, 0, width(), h - 78 * u));
+        if (placed.box.isEmpty()) return;
+        const bool onFloor = !flies && placed.side == party_scene::TagSide::Below;
+        const float depth = onFloor ? party_scene::groundDepth(placed.box.bottom() / h) : pose.depth;
+        party_scene::addTag(frame, placed.name, depth, QPointF(placed.box.center().x(), placed.box.top()), name, font,
                             QColor("#eaf6ff"), alpha(accent, .55));
     }
     // The delivery robot crosses the set: in from the left, a pause at the

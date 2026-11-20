@@ -499,9 +499,16 @@ registry, while other owners continue to use it.
 The frame hook uses the host's current projection, framebuffer and depth buffer.
 Each fleet body, fleet name tag and each dancer, prop holder or scenery
 contribution is its own billboard. Wheels, hands, carried props and tram
-passengers stay with their body's drawing. A walking robot's tag stands on the
-floor just in front of its wheels, so the floor rows in front of the robot never
-cover it; a flying robot's tag hangs below it at its depth. A shared ground-plane depth function relates projected foot
+passengers stay with their body's drawing. A name tag is placed against the
+bounds its robot drew in the same frame, as the recorder measured them
+(`party_scene::placeTag`), so a carried prop, a pose or a change to the drawing
+cannot separate the two. A walking robot's tag stands on the floor just in front
+of its wheels, so the floor rows in front of the robot never cover it. A flying
+robot's tag sits just above its rotors at its depth, because a carried record
+hangs below it. A tag moves to its robot's other side when its own side leaves
+the stage above the queue strip or would cover a tag placed earlier, and the
+stage status lists every tag in `sceneDepth.tags` with its owner, side, gap and
+whether it still overlaps another tag. A shared ground-plane depth function relates projected foot
 positions to camera distance. Floors and shadows use that ground plane, while
 ambient marks occupy a far plane. Opaque pixels participate in depth testing
 and writes; transparent padding is discarded, and translucent edges and marks
@@ -592,6 +599,7 @@ python3 -m unittest discover -s tests -p test_party_stage.py -k book_caption_ban
 python3 -m unittest discover -s tests -p test_party_dance.py -k shared_scene_budget -v
 python3 -m unittest discover -s tests -p test_party_dance.py -k shared_scene_rejects -v
 python3 -m unittest discover -s tests -p test_party_dance.py -k acts_place -v
+python3 -m unittest discover -s tests -p test_party_dance.py -k fleet_tags -v
 ```
 
 They draw a controlled real GL plane in front of and behind the fleet, check
@@ -600,7 +608,9 @@ exercise 4K streamers within four atlas pages, and release/reload distinct
 module generations in both acquisition orders. The marks case checks that the
 tram's walkers stand nearer than the tram and below its wheels, that its flyer
 stays above the roof, and that the kolo's inner pair stays inside the ring and
-moves. The caption case shows a photograph with a white lower edge and checks
+moves. The tags case runs every act over several frames and checks that each
+fleet tag touches what its own robot drew, that the flyer's tag is above it and
+that no tag covers another. The caption case shows a photograph with a white lower edge and checks
 that the photo ends above its caption band, that the band is dark beside its
 text, and that an unchanged state does not redraw the overlay layer. The transparency case uses the
 real Möbius/orbit providers, partial-alpha peers, tilted ground and reversed

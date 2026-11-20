@@ -436,6 +436,16 @@ struct Sprite {
     QRect slot;
 };
 
+enum class TagSide { Above, Below };
+// Where a name tag was placed this frame, against which owner, for stage status
+// and tests.
+struct TagPlacement {
+    QString name, owner;
+    QRectF box, ownerBounds;
+    TagSide side = TagSide::Below;
+    bool overlaps = false;
+};
+
 class Frame {
 public:
     static constexpr int maxSprites = 96;
@@ -458,7 +468,14 @@ public:
     void ground(const QString& name, const std::function<void(QPainter&)>& draw)
     { add(name, cubeViewDistance, draw, true); }
     QSize size() const { return size_; }
+    // The newest actor submitted under this name, or null.
+    const Sprite* sprite(const QString& name) const
+    {
+        for (auto i = sprites.rbegin(); i != sprites.rend(); ++i) if (i->name == name) return &*i;
+        return nullptr;
+    }
     std::vector<Sprite> sprites;
+    std::vector<TagPlacement> tags;
     QString error;
 private:
     QSize size_;
@@ -466,12 +483,43 @@ private:
 };
 
 // A name tag: text on its own dark rounded backing, so it stays readable over
-// any scene content. The caller chooses the depth: a tag can stand on the floor
-// in front of a walking actor or hang below a flying one.
+// any scene content.
 inline QSizeF tagSize(const QFont& font, const QString& text)
 {
     const QFontMetricsF metrics(font);
     return {metrics.horizontalAdvance(text) + metrics.height(), metrics.height() * 1.32};
+}
+
+// Places a tag against the bounds its owner drew this frame, as the recorder
+// measured them, `gap` pixels away on the given side and centred on `anchorX`.
+// A prop the owner carries, a pose or a change to its drawing therefore cannot
+// separate the tag from its owner. The other side is used when the preferred
+// one leaves `limit` or covers a tag placed earlier in the frame; when both do,
+// the preferred side is kept and the placement is reported as overlapping.
+// Returns the placement, with an empty box when the owner drew nothing.
+inline TagPlacement placeTag(Frame& frame, const QString& name, const QString& owner, double anchorX, QSizeF size,
+                             TagSide preferred, double gap, const QRectF& limit)
+{
+    TagPlacement placement{name, owner, {}, {}, preferred, false};
+    const Sprite* actor = frame.sprite(owner);
+    if (!actor || !actor->drawing || actor->drawing->bounds.isEmpty()) return placement;
+    placement.ownerBounds = actor->drawing->bounds;
+    const auto box = [&](TagSide side) {
+        const double top = side == TagSide::Above ? placement.ownerBounds.top() - gap - size.height()
+                                                  : placement.ownerBounds.bottom() + gap;
+        return QRectF(anchorX - size.width() / 2, top, size.width(), size.height());
+    };
+    const auto covers = [&](const QRectF& candidate) {
+        return std::any_of(frame.tags.begin(), frame.tags.end(), [&](const TagPlacement& t) { return t.box.intersects(candidate); });
+    };
+    const TagSide other = preferred == TagSide::Above ? TagSide::Below : TagSide::Above;
+    for (const TagSide side : {preferred, other}) {
+        const QRectF candidate = box(side);
+        if (limit.contains(candidate) && !covers(candidate)) { placement.box = candidate; placement.side = side; break; }
+    }
+    if (placement.box.isEmpty()) { placement.box = box(preferred); placement.overlaps = covers(placement.box); }
+    frame.tags.push_back(placement);
+    return placement;
 }
 inline void addTag(Frame& frame, const QString& name, float depth, QPointF topCenter, const QString& text,
                    const QFont& font, const QColor& ink, const QColor& edge)
@@ -487,8 +535,8 @@ inline void addTag(Frame& frame, const QString& name, float depth, QPointF topCe
 
 class Scene final : public QObject {
 public:
-    // Modules built against a different Scene layout refuse the shared object.
-    static constexpr int abi = 3;
+    // Modules built against a different Scene or Frame layout refuse the shared object.
+    static constexpr int abi = 4;
     using Provider = std::function<void(Frame&)>;
     static Scene* acquire(CubeWidget* cube)
     {
@@ -516,7 +564,17 @@ public:
             {QStringLiteral("name"), sprite.name}, {QStringLiteral("depth"), sprite.depth},
             {QStringLiteral("ground"), sprite.ground}, {QStringLiteral("bounds"), QJsonArray{
                 sprite.bounds.x(), sprite.bounds.y(), sprite.bounds.width(), sprite.bounds.height()}}});
+        QJsonArray tags;
+        const auto rect = [](const QRectF& r) { return QJsonArray{r.x(), r.y(), r.width(), r.height()}; };
+        for (const auto& tag : tags_) tags.append(QJsonObject{
+            {QStringLiteral("name"), tag.name}, {QStringLiteral("owner"), tag.owner},
+            {QStringLiteral("side"), tag.side == TagSide::Above ? QStringLiteral("above") : QStringLiteral("below")},
+            {QStringLiteral("gap"), tag.side == TagSide::Above ? tag.ownerBounds.top() - tag.box.bottom()
+                                                               : tag.box.top() - tag.ownerBounds.bottom()},
+            {QStringLiteral("overlaps"), tag.overlaps}, {QStringLiteral("box"), rect(tag.box)},
+            {QStringLiteral("ownerBounds"), rect(tag.ownerBounds)}});
         return {{QStringLiteral("owners"), int(owners_.size())}, {QStringLiteral("frames"), qint64(frames_)},
+                {QStringLiteral("tags"), tags},
                 {QStringLiteral("rasterFrames"), qint64(rasterFrames_)}, {QStringLiteral("rasterPixels"), rasterPixels_},
                 {QStringLiteral("rasterScale"), rasterScale_}, {QStringLiteral("transparentDraws"), transparentDraws_},
                 {QStringLiteral("atlas"), QJsonObject{{QStringLiteral("pages"), pagesUsed_}, {QStringLiteral("capacity"), atlasPages_},
@@ -842,7 +900,7 @@ void main() {
             std::stable_sort(frame.sprites.begin(), frame.sprites.end(), [](const Sprite& a, const Sprite& b) {
                 return a.depth > b.depth;
             });
-            sprites_ = std::move(frame.sprites); error_ = frame.error; size_ = size; forceRecord_ = false;
+            sprites_ = std::move(frame.sprites); tags_ = std::move(frame.tags); error_ = frame.error; size_ = size; forceRecord_ = false;
             average(recordMs_, lap());
             if (!sprites_.empty() && !rasterize(size)) sprites_.clear();
             average(rasterMs_, lap());
@@ -968,6 +1026,7 @@ void main() {
     QSize pageSize_; int atlasPages_ = 0, pagesUsed_ = 0, samples_ = 4, maxTextureSize_ = 4096;
     std::vector<Owner> owners_;
     std::vector<Sprite> sprites_;
+    std::vector<TagPlacement> tags_;
     QMetaObject::Connection drawConnection_, contextConnection_;
     QTimer timer_; QElapsedTimer recordClock_; QSize size_;
     quint64 frames_ = 0, rasterFrames_ = 0; qint64 rasterPixels_ = 0; double rasterScale_ = 1;
