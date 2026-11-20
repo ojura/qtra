@@ -1143,6 +1143,16 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertTrue(windows)
         subprocess.run(["xdotool", "windowsize", windows[-1], "2560", "1600"], env=self.environment, check=True)
         control = lambda: self.run_stage()["playbackControl"]
+        def handled_ctrl_p():
+            # X delivers one client's key events in order, so once the Ctrl+K
+            # sent after Ctrl+P has moved focus back to the Magic box, the stage
+            # has handled the Ctrl+P too, whether it started a command or not.
+            self.client.request("object.invoke", {"objectName": "partyName", "method": "setFocus"})
+            self.assertFalse(self.client.request("object.get", {"objectName": "partyMessage", "property": "focus"}))
+            subprocess.run(["xdotool", "windowfocus", windows[-1]], env=self.environment, check=True)
+            subprocess.run(["xdotool", "key", "--clearmodifiers", "ctrl+p", "ctrl+k"], env=self.environment, check=True)
+            self.eventually(lambda: self.client.request("object.get", {"objectName": "partyMessage", "property": "focus"}),
+                            "the stage did not handle the keys sent after Ctrl+P")
         self.eventually(lambda: control()["enabled"], "private playback control never became ready")
         self.run_stage(composerDraft={"text": "Keep this exact draft and selection.", "cursor": 20, "anchor": 5})
         draft, bounds = self.editor_draft(), self.magic_bounds()
@@ -1160,7 +1170,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
             self.assertIn("Provjeravam", control()["verification"])
             self.eventually(lambda: self.cursor_image()["width"] == 48 and self.cursor_image()["opaque"] > 100,
                             "the stationary cursor was not restored after the disabled transition", seconds=2)
-            self.key("ctrl+p")
+            handled_ctrl_p()
             self.assertEqual(len(self.server.playback_requests), 1, "Ctrl+P duplicated an in-flight click")
         finally:
             self.server.playback_reply_gate.set()
@@ -1171,16 +1181,16 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.client.request("object.invoke", {"objectName": "partyName", "method": "setFocus"})
         subprocess.run(["xdotool", "key", "--clearmodifiers", "ctrl+k"], env=self.environment, check=True)
         self.eventually(lambda: self.client.request("object.get", {"objectName": "partyMessage", "property": "focus"}), "Ctrl+K did not focus the Magic box")
-        self.key("ctrl+p")
-        self.eventually(lambda: len(self.server.playback_requests) == 2 and control()["enabled"] and not control()["paused"],
-                        "Ctrl+P did not use the guarded explicit resume action")
+        handled_ctrl_p()
+        self.assertEqual(len(self.server.playback_requests), 2, "one Ctrl+P did not start exactly one resume")
+        self.eventually(lambda: control()["enabled"] and not control()["paused"], "Ctrl+P did not use the guarded explicit resume action")
         self.assertEqual(self.server.playback_commands, [True, False])
         self.assertEqual(self.editor_draft(), draft)
         self.assertEqual(self.magic_bounds(), bounds)
         self.state = copy.deepcopy(self.server.state_snapshot); self.state["revision"] += 1
         self.state["spotify"]["observedAt"] -= 11000; self.write_state()
         self.eventually(lambda: not control()["enabled"], "stale playback remained actionable")
-        self.key("ctrl+p"); self.assertEqual(len(self.server.playback_requests), 2, "stale Ctrl+P reached transport")
+        handled_ctrl_p(); self.assertEqual(len(self.server.playback_requests), 2, "stale Ctrl+P reached transport")
         self.assertGreater(self.cursor_image()["opaque"], 100, "the cursor disappeared over unavailable playback")
 
     def test_header_shortcuts_share_bindings_and_navigation_preserves_editor(self):
