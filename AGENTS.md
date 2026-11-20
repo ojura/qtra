@@ -18,8 +18,10 @@ relaunching the stage host or the party service.
   new capabilities, and the agent's endpoint rewires what is loaded. Design so
   that the agent can read, rewire, extend and take part in everything while it
   runs.
-- A host that has crashed is recovered with `tools/party_dj/launch.py start`;
-  that is recovery, not a deployment method.
+- Starting a new host process is only for recovering a crashed host. Host
+  start, attach and recovery belong in `tools/agentctl.py`, with each
+  application supplying only a manifest of its modules; today the party's
+  `tools/party_dj/launch.py start` still does it, and moves when agentctl has it.
 
 ## One source of truth for every fact
 
