@@ -27,6 +27,7 @@
 #include <QGraphicsOpacityEffect>
 #include <QHash>
 #include <QHelpEvent>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHideEvent>
 #include <QImageReader>
@@ -682,6 +683,84 @@ void paintGroupIcon(QPainter& p, const QString& group, const QPointF& centre, do
     p.restore();
 }
 
+// A label drawn by the shared fitting rule (include/demo/party_text.h). Its
+// text shrinks from the label's font size down to its minimum, wraps at word
+// boundaries up to its line count, and is cut at a whole word with "…" when it
+// still does not fit. QLabel keeps the whole text, so the `text` property and
+// the tooltip stay complete; shown() is what the reader sees.
+class FitLabel : public QLabel {
+public:
+    explicit FitLabel(QWidget* parent, int lines = 1, double minimumScale = .8)
+        : QLabel(parent), lines_(std::max(1, lines)), scale_(minimumScale)
+    {
+        setTextFormat(Qt::PlainText); setWordWrap(lines_ > 1);
+    }
+    // Ranges of the text set apart by weight or colour; positions count
+    // characters of text().
+    void setFormats(const QList<QTextLayout::FormatRange>& formats) { formats_ = formats; update(); }
+    party_text::Fit fitted() const
+    {
+        const QFont base = font();
+        const int pixels = base.pixelSize() > 0 ? base.pixelSize() : QFontInfo(base).pixelSize();
+        return party_text::fit(text(), base, QRectF(contentsRect()), int(alignment()), lines_, pixels * scale_, 0, formats_);
+    }
+    // How the text fits now, for status; empty while hidden or empty.
+    QJsonObject record() const { return isVisible() && !text().isEmpty() ? party_text::record(fitted()) : QJsonObject{}; }
+    QString shown() const { return text().isEmpty() ? QString() : QString(fitted().text).replace(QChar::LineSeparator, QLatin1Char('\n')); }
+    bool hasHeightForWidth() const override { return lines_ > 1; }
+    // The height the text takes at its own size, up to the line count.
+    int heightForWidth(int width) const override
+    {
+        if (text().isEmpty()) return height() - contentsRect().height();
+        const int frameX = width - (this->width() - contentsRect().width()), frameY = height() - contentsRect().height();
+        const QFont base = font();
+        const auto natural = party_text::fit(text(), base, QRectF(0, 0, std::max(1, frameX), 1e6), Qt::AlignLeft | Qt::AlignTop,
+                                             lines_, base.pixelSize() > 0 ? base.pixelSize() : QFontInfo(base).pixelSize(), 0, formats_);
+        return int(std::ceil(natural.bounds.height())) + frameY;
+    }
+    QSize sizeHint() const override
+    {
+        const QFontMetricsF metrics(font());
+        const int frameX = width() - contentsRect().width(), frameY = height() - contentsRect().height();
+        const QString first = text().section(QLatin1Char('\n'), 0, 0);
+        return {int(std::ceil(metrics.horizontalAdvance(first))) + frameX + 2, int(std::ceil(metrics.height() * lines_)) + frameY};
+    }
+    QSize minimumSizeHint() const override { return {0, 0}; }
+protected:
+    void paintEvent(QPaintEvent* event) override
+    {
+        QFrame::paintEvent(event);
+        if (text().isEmpty()) return;
+        QPainter p(this); p.setRenderHint(QPainter::TextAntialiasing);
+        p.setPen(palette().color(isEnabled() ? QPalette::Active : QPalette::Disabled, foregroundRole()));
+        party_text::draw(p, fitted());
+    }
+private:
+    int lines_;
+    double scale_;
+    QList<QTextLayout::FormatRange> formats_;
+};
+
+// QWidget deletes a widget's children, and QListWidget its model, after the
+// subclass's members are destroyed, and that teardown emits signals: a dock
+// hides, a scroll range changes, a running animation stops, a model is cleared.
+// A destructor whose class has handlers that use its members calls this first,
+// so those signals no longer reach the half-destroyed object.
+inline void cutConnectionsInto(QObject* self)
+{
+    self->disconnect();
+    for (QObject* child : self->findChildren<QObject*>()) child->disconnect(self);
+}
+
+// A key and what it does, set apart by weight and colour instead of a
+// separator: "Ctrl+Tab" in the accent, then the action in the label's colour.
+inline QList<QTextLayout::FormatRange> keyFormats(int keyLength, const QColor& key)
+{
+    QTextLayout::FormatRange range; range.start = 0; range.length = keyLength;
+    range.format.setFontWeight(QFont::Bold); range.format.setForeground(key);
+    return {range};
+}
+
 // The popup's list: a highlight that springs between rows behind them, and
 // scrolling that eases to the highlighted row. While completing a command the
 // first row is the default target even before an arrow key picks one.
@@ -702,12 +781,31 @@ public:
         connect(model(), &QAbstractItemModel::rowsInserted, this, later);
         connect(model(), &QAbstractItemModel::rowsRemoved, this, later);
         connect(model(), &QAbstractItemModel::modelReset, this, later);
+        // New rows are painted afresh, and their fits replace the old ones.
+        connect(model(), &QAbstractItemModel::rowsRemoved, this, [this] { text_.clear(); });
+        connect(model(), &QAbstractItemModel::modelReset, this, [this] { text_.clear(); });
         connect(verticalScrollBar(), &QScrollBar::valueChanged, viewport(), qOverload<>(&QWidget::update));
     }
+    // ~QListWidget clears the model, whose signals reach the handlers above.
+    ~MagicList() override { cutConnectionsInto(this); }
     void setCompletion(bool completion) { completion_ = completion; retarget(false); }
     int targetRow() const { return currentRow() >= 0 ? currentRow() : completion_ && count() > 0 ? 0 : -1; }
     // Between 0 and 1 while the highlight arrives at its row; 1 otherwise.
     double arrival(int row) const { return row == targetRow() && pop_.state() == QAbstractAnimation::Running ? pop_.currentValue().toDouble() : 1; }
+    // How the painted rows' texts fit, as "popup.<row>.<part>" in the list's
+    // viewport coordinates; the delegate notes each one as it paints it.
+    void noteText(int row, const QString& part, const party_text::Fit& fit) const
+    {
+        text_.insert(QStringLiteral("popup.%1.%2").arg(row + 1).arg(part), party_text::record(fit));
+    }
+    QJsonObject textRecords() const
+    {
+        QJsonObject result;
+        if (!isVisible()) return result;
+        for (auto it = text_.cbegin(); it != text_.cend(); ++it)
+            if (it.key().section(QLatin1Char('.'), 1, 1).toInt() <= count()) result.insert(it.key(), it.value());
+        return result;
+    }
 protected:
     void currentChanged(const QModelIndex& current, const QModelIndex& previous) override
     {
@@ -760,6 +858,7 @@ private:
     }
     QVariantAnimation slide_, pop_;
     QPropertyAnimation* scroll_ = nullptr;
+    mutable QMap<QString, QJsonObject> text_;
     QRectF highlight_;
     bool shown_ = false, completion_ = false;
     int target_ = -1;
@@ -817,7 +916,16 @@ public:
                            kind == MagicChoice ? 24 : 28, target ? palette.warm : palette.muted);
             left += 46;
         }
-        const auto elided = [](const QString& text, const QFont& f, double width) { return QFontMetricsF(f).elidedText(text, Qt::ElideRight, std::max(0.0, width)); };
+        // Each text of a row is cut at a whole word by the shared fitting rule,
+        // at its own size, so the rows of one list keep one size. The list
+        // keeps how each one fit for status.
+        const auto line = [&](const QString& part, const QString& words, const QFont& f, const QRectF& box, int alignment,
+                              const QList<QTextLayout::FormatRange>& formats = {}) {
+            const auto fit = party_text::fit(words, f, box, alignment | Qt::AlignVCenter, 1, f.pixelSize(), 0, formats);
+            party_text::draw(p, fit);
+            if (list) list->noteText(index.row(), part, fit);
+            return fit;
+        };
         const double right = row.right() - 14;
         if (kind == MagicSong) {
             const QFont titleFont = font(25, true), artistFont = font(22), timeFont = font(20);
@@ -827,26 +935,24 @@ public:
             const QString time = tag.isEmpty() ? index.data(MagicTimeRole).toString() : tag;
             double titleRight = right;
             if (!time.isEmpty()) {
-                p.setFont(tag.isEmpty() ? timeFont : font(20, true));
+                const QFont timeShown = tag.isEmpty() ? timeFont : font(20, true);
                 p.setPen(tag.isEmpty() ? palette.faint : index.data(MagicLiveRole).toBool() ? palette.warm : palette.accent);
-                const double width = QFontMetricsF(p.font()).horizontalAdvance(time);
-                p.drawText(QRectF(right - width, row.top() + 12, width, 30), Qt::AlignRight | Qt::AlignVCenter, time);
+                const double width = std::min(QFontMetricsF(timeShown).horizontalAdvance(time) + 1, (right - left) * .4);
+                line(QStringLiteral("time"), time, timeShown, QRectF(right - width, row.top() + 12, width, 30), Qt::AlignRight);
                 titleRight -= width + 14;
             }
-            p.setFont(titleFont); p.setPen(palette.text);
-            p.drawText(QRectF(left, row.top() + 10, titleRight - left, 34), Qt::AlignLeft | Qt::AlignVCenter, elided(name, titleFont, titleRight - left));
+            p.setPen(palette.text);
+            line(QStringLiteral("title"), name, titleFont, QRectF(left, row.top() + 10, titleRight - left, 34), Qt::AlignLeft);
             // The artist, then how a description matched, set apart by a gap and
             // the accent colour.
             const double room = right - left;
-            const double howWidth = detail.isEmpty() ? 0 : std::min(room * .55, QFontMetricsF(artistFont).horizontalAdvance(detail));
-            p.setFont(artistFont); p.setPen(palette.muted);
-            const QString artist = elided(usage, artistFont, room - howWidth - (detail.isEmpty() ? 0 : 14));
-            const double artistWidth = QFontMetricsF(artistFont).horizontalAdvance(artist);
-            p.drawText(QRectF(left, row.top() + 44, artistWidth + 2, 30), Qt::AlignLeft | Qt::AlignVCenter, artist);
+            const double howWidth = detail.isEmpty() ? 0 : std::min(room * .55, QFontMetricsF(artistFont).horizontalAdvance(detail) + 1);
+            p.setPen(palette.muted);
+            const auto artist = line(QStringLiteral("artist"), usage, artistFont,
+                                     QRectF(left, row.top() + 44, room - howWidth - (detail.isEmpty() ? 0 : 14), 30), Qt::AlignLeft);
             if (!detail.isEmpty()) {
                 p.setPen(palette.accent);
-                p.drawText(QRectF(left + artistWidth + 14, row.top() + 44, howWidth + 2, 30), Qt::AlignLeft | Qt::AlignVCenter,
-                           elided(detail, artistFont, howWidth));
+                line(QStringLiteral("match"), detail, artistFont, QRectF(left + artist.bounds.width() + 14, row.top() + 44, howWidth, 30), Qt::AlignLeft);
             }
             p.restore();
             return;
@@ -858,12 +964,12 @@ public:
         const QString key = target ? QStringLiteral("Tab ⇥") : QString();
         const QFont nameFont = font(kind == MagicChoice ? 24 : 26, true), nowFont = font(21), keyFont = font(19, true);
         const QFontMetricsF nameMetrics(nameFont), nowMetrics(nowFont);
-        const double keyWidth = key.isEmpty() ? 0 : QFontMetricsF(keyFont).horizontalAdvance(key);
+        const double keyWidth = key.isEmpty() ? 0 : QFontMetricsF(keyFont).horizontalAdvance(key) + 1;
         const double lineTop = kind == MagicChoice ? row.top() : row.top() + 8;
         const double lineHeight = kind == MagicChoice ? row.height() : 34;
         const auto drawKey = [&](double top, double height) {
-            p.setFont(keyFont); p.setPen(palette.accent);
-            p.drawText(QRectF(right - keyWidth, top, keyWidth, height), Qt::AlignVCenter | Qt::AlignRight, key);
+            p.setPen(palette.accent);
+            line(QStringLiteral("key"), key, keyFont, QRectF(right - keyWidth, top, keyWidth, height), Qt::AlignRight);
         };
         // A choice row is one line: the key, then the self-loop on the current state.
         double nameRight = right;
@@ -872,35 +978,32 @@ public:
         // "zatvoreni → otvoreni" stays whole beside a short name.
         const double nameWidth = std::min(nameMetrics.horizontalAdvance(name), (nameRight - left) * .55);
         const double nowWidth = now.isEmpty() ? 0
-            : std::min(nowMetrics.horizontalAdvance(now), std::max((nameRight - left) * .34, nameRight - left - nameWidth - 24));
+            : std::min(nowMetrics.horizontalAdvance(now) + 1, std::max((nameRight - left) * .34, nameRight - left - nameWidth - 24));
         if (!now.isEmpty()) {
-            p.setFont(nowFont);
             p.setPen(!blocked.isEmpty() ? palette.muted : kind == MagicChoice ? palette.warm : palette.accent);
-            p.drawText(QRectF(nameRight - nowWidth, lineTop, nowWidth, lineHeight), Qt::AlignVCenter | Qt::AlignRight, elided(now, nowFont, nowWidth));
+            line(QStringLiteral("now"), now, nowFont, QRectF(nameRight - nowWidth, lineTop, nowWidth, lineHeight), Qt::AlignRight);
             nameRight -= nowWidth + 16;
         }
         // Typed letters of the name glow warm; the rest stays white.
         const int matched = std::clamp(index.data(MagicMatchRole).toInt(), 0, int(name.size()));
-        const QString shownName = elided(name, nameFont, nameRight - left);
-        p.setFont(nameFont);
-        const QString head = shownName.left(matched), tail = shownName.mid(matched);
-        const double headWidth = nameMetrics.horizontalAdvance(head);
-        p.setPen(palette.warm); p.drawText(QRectF(left, lineTop, headWidth + 2, lineHeight), Qt::AlignLeft | Qt::AlignVCenter, head);
-        p.setPen(palette.text); p.drawText(QRectF(left + headWidth, lineTop, nameRight - left - headWidth, lineHeight), Qt::AlignLeft | Qt::AlignVCenter, tail);
+        QList<QTextLayout::FormatRange> typed;
+        if (matched > 0) { QTextLayout::FormatRange range; range.start = 0; range.length = matched; range.format.setForeground(palette.warm); typed = {range}; }
+        p.setPen(palette.text);
+        const auto shownName = line(QStringLiteral("name"), name, nameFont, QRectF(left, lineTop, nameRight - left, lineHeight), Qt::AlignLeft, typed);
         if (!usage.isEmpty()) {
             const QFont usageFont = font(kind == MagicChoice ? 21 : 22);
-            p.setFont(usageFont); p.setPen(kind == MagicChoice ? palette.faint : palette.muted);
-            const double from = left + nameMetrics.horizontalAdvance(shownName) + 12;
-            p.drawText(QRectF(from, lineTop, nameRight - from, lineHeight), Qt::AlignLeft | Qt::AlignVCenter, elided(usage, usageFont, nameRight - from));
+            p.setPen(kind == MagicChoice ? palette.faint : palette.muted);
+            const double from = left + shownName.bounds.width() + 12;
+            if (nameRight - from > 12)
+                line(QStringLiteral("usage"), usage, usageFont, QRectF(from, lineTop, nameRight - from, lineHeight), Qt::AlignLeft);
         }
         // A command row's second line: its help, and the key if Tab completes it.
         if (kind == MagicCommand) {
             double detailRight = right;
             if (!key.isEmpty()) { drawKey(row.top() + 42, 28); detailRight -= keyWidth + 14; }
             if (!detail.isEmpty()) {
-                const QFont detailFont = font(21);
-                p.setFont(detailFont); p.setPen(palette.muted);
-                p.drawText(QRectF(left, row.top() + 42, detailRight - left, 28), Qt::AlignLeft | Qt::AlignVCenter, elided(detail, detailFont, detailRight - left));
+                p.setPen(palette.muted);
+                line(QStringLiteral("help"), detail, font(21), QRectF(left, row.top() + 42, detailRight - left, 28), Qt::AlignLeft);
             }
         }
         p.restore();
@@ -996,7 +1099,7 @@ struct ConsoleStyle {
 class RequestDesk final : public QDockWidget {
 public:
     RequestDesk(QMainWindow* window, const QString& baseUrl, party_scene::Commands* commands)
-        : QDockWidget(QStringLiteral("DJ · pjesme i razgovor"), window), base_(baseUrl), commands_(commands)
+        : QDockWidget(QStringLiteral("Pjesme i razgovor s DJ-em"), window), base_(baseUrl), commands_(commands)
     {
         setObjectName(QStringLiteral("partyRequestPanel"));
         setAllowedAreas(Qt::RightDockWidgetArea);
@@ -1027,8 +1130,9 @@ public:
         auto* titleBar = new QWidget(this); titleBar->setObjectName(QStringLiteral("partyDeskTitleBar"));
         titleBar->setStyleSheet(QStringLiteral("QWidget#partyDeskTitleBar { background:#202a3c; }"));
         auto* titleLayout = new QHBoxLayout(titleBar); titleLayout->setContentsMargins(21, 13, 21, 13);
-        auto* title = new QLabel(QStringLiteral("DJ · razgovor"), titleBar); titleLayout->addWidget(title, 1);
-        onlineBadge_ = new QLabel(titleBar); onlineBadge_->setObjectName(QStringLiteral("partyDjOnlineBadge"));
+        title_ = new FitLabel(titleBar); title_->setObjectName(QStringLiteral("partyDeskTitle"));
+        title_->setText(QStringLiteral("Razgovor s DJ-em")); titleLayout->addWidget(title_, 1);
+        onlineBadge_ = new FitLabel(titleBar); onlineBadge_->setObjectName(QStringLiteral("partyDjOnlineBadge"));
         onlineBadge_->setAlignment(Qt::AlignRight | Qt::AlignVCenter); titleLayout->addWidget(onlineBadge_);
         setTitleBarWidget(titleBar); presenceClock_.start(); updateDjPresence();
         auto* body = new QWidget(this); body->setObjectName(QStringLiteral("partyDeskBody"));
@@ -1044,7 +1148,7 @@ public:
             QSettings(QStringLiteral("qtra"), QStringLiteral("party")).setValue(QStringLiteral("name"), name_->text().trimmed());
         });
         layout->addWidget(name_);
-        presence_ = new QLabel(QStringLiteral("Razgovor s DJ-em"), body); presence_->setWordWrap(true); layout->addWidget(presence_);
+        presence_ = new FitLabel(body, 2); presence_->setText(QStringLiteral("Razgovor s DJ-em")); layout->addWidget(presence_);
         presence_->setObjectName(QStringLiteral("partyDjPresence"));
         presence_->setFixedHeight(73); presence_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         chat_ = new QTextBrowser(body); chat_->setObjectName(QStringLiteral("partyChat"));
@@ -1100,17 +1204,16 @@ public:
         results_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel); results_->verticalScrollBar()->setSingleStep(23);
         results_->setMouseTracking(true);
         suggestions_->addWidget(results_);
-        suggestionHint_ = new QLabel(suggestions_); suggestionHint_->setObjectName(QStringLiteral("partySuggestionHint"));
-        suggestionHint_->setWordWrap(true); suggestionHint_->setTextFormat(Qt::PlainText);
+        suggestionHint_ = new FitLabel(suggestions_, 6); suggestionHint_->setObjectName(QStringLiteral("partySuggestionHint"));
         suggestionHint_->setAlignment(Qt::AlignCenter); suggestionHint_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
         suggestions_->addWidget(suggestionHint_);
         selectedPage_ = new QWidget(suggestions_); selectedPage_->setObjectName(QStringLiteral("partySelectedSong"));
         auto* selectedLayout = new QVBoxLayout(selectedPage_); selectedLayout->setContentsMargins(15, 13, 15, 13); selectedLayout->setSpacing(6);
-        selectedTitle_ = new QLabel(selectedPage_); selectedTitle_->setObjectName(QStringLiteral("partySelectedTitle"));
-        selectedTitle_->setTextFormat(Qt::PlainText); selectedTitle_->setWordWrap(true); selectedTitle_->setFixedHeight(73);
+        selectedTitle_ = new FitLabel(selectedPage_, 2); selectedTitle_->setObjectName(QStringLiteral("partySelectedTitle"));
+        selectedTitle_->setFixedHeight(73);
         selectedTitle_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed); selectedLayout->addWidget(selectedTitle_);
-        selectedArtist_ = new QLabel(selectedPage_); selectedArtist_->setObjectName(QStringLiteral("partySelectedArtist"));
-        selectedArtist_->setTextFormat(Qt::PlainText); selectedArtist_->setFixedHeight(36);
+        selectedArtist_ = new FitLabel(selectedPage_); selectedArtist_->setObjectName(QStringLiteral("partySelectedArtist"));
+        selectedArtist_->setFixedHeight(36);
         selectedArtist_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed); selectedLayout->addWidget(selectedArtist_);
         selectedLayout->addStretch(1);
         cancelSong_ = new QPushButton(QStringLiteral("Odustani od pjesme"), selectedPage_);
@@ -1127,9 +1230,20 @@ public:
         alternate_ = new QPushButton(QStringLiteral("Vrati skicu"), actions); alternate_->setObjectName(QStringLiteral("partyDraftButton"));
         for (auto* button : {describe_, alternate_}) { button->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding); actionLayout->addWidget(button, 1); }
         layout->addWidget(actions);
-        magicHelp_ = new QLabel(body); magicHelp_->setObjectName(QStringLiteral("partyMagicHelp"));
-        magicHelp_->setWordWrap(true); magicHelp_->setTextFormat(Qt::RichText); magicHelp_->setFixedHeight(73);
-        magicHelp_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed); layout->addWidget(magicHelp_);
+        // The Magic box's keys, each with what it does, in two columns: the
+        // key in the accent, the action in the label colour.
+        magicHelp_ = new QWidget(body); magicHelp_->setObjectName(QStringLiteral("partyMagicHelp"));
+        magicHelp_->setFixedHeight(73); magicHelp_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        auto* keyGrid = new QGridLayout(magicHelp_); keyGrid->setContentsMargins(0, 0, 0, 0);
+        keyGrid->setHorizontalSpacing(22); keyGrid->setVerticalSpacing(4);
+        for (std::size_t i = 0; i < keys_.size(); ++i) {
+            keys_[i] = new FitLabel(magicHelp_); keys_[i]->setObjectName(QStringLiteral("partyMagicKey%1").arg(i + 1));
+            keys_[i]->setStyleSheet(QStringLiteral("font-size:%1px;").arg(UiMetrics::small));
+            keys_[i]->setAlignment(Qt::AlignLeft | Qt::AlignVCenter); keys_[i]->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+            keyGrid->addWidget(keys_[i], int(i % 2), int(i / 2));
+        }
+        keyGrid->setColumnStretch(0, 5); keyGrid->setColumnStretch(1, 3);
+        layout->addWidget(magicHelp_);
         send_ = new QPushButton(QStringLiteral("Pošalji poruku (Enter)"), body); send_->setObjectName(QStringLiteral("partySendButton")); layout->addWidget(send_);
         searchDelay_.setSingleShot(true); searchDelay_.setInterval(330);
         connect(message_, &QPlainTextEdit::textChanged, this, [this] { composerChanged(); });
@@ -1141,8 +1255,10 @@ public:
         connect(alternate_, &QPushButton::clicked, this, [this] { restoreAlternateDraft(); });
         descriptionPoll_.setInterval(1500);
         connect(&descriptionPoll_, &QTimer::timeout, this, [this] { pollDescription(); });
-        notice_ = new QLabel(body); notice_->setObjectName(QStringLiteral("partyNotice"));
-        notice_->setWordWrap(true); notice_->setTextFormat(Qt::PlainText); notice_->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+        // The notice shows its whole message at its own size; only a message
+        // taller than the chat area is cut.
+        notice_ = new FitLabel(body, 1000, 1); notice_->setObjectName(QStringLiteral("partyNotice"));
+        notice_->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
         notice_->setAttribute(Qt::WA_TransparentForMouseEvents);
         notice_->setStyleSheet(QStringLiteral("background:#1d3446; color:#e7f8ff; border:1px solid #6bafc6; border-radius:10px; padding:9px; font-size:%1px;").arg(UiMetrics::secondary));
         notice_->hide(); noticeDismiss_.setSingleShot(true); noticeDismiss_.setInterval(6000);
@@ -1180,15 +1296,11 @@ public:
     ~RequestDesk() override
     {
         saveConsole(); cancelSearch(); cancelResultArtwork();
-        // QDockWidget and QWidget tear down the dock and its children after
-        // this class's members are destroyed, and that teardown emits signals:
+        // The base classes' teardown would otherwise reach the desk's handlers:
         // the dock hides (visibilityChanged stops chatPoll_), the transcript's
         // scroll range changes (a follow scroll is pushed into chatScrollRuns_),
         // a running scroll stops, the focused name field finishes editing.
-        // Every handler captures the desk, so every connection into it is cut
-        // while its members still exist.
-        disconnect();
-        for (QObject* child : findChildren<QObject*>()) child->disconnect(this);
+        cutConnectionsInto(this);
         chatScroll_->stop();
     }
     void setBase(const QString& url)
@@ -1232,7 +1344,7 @@ public:
                 {QStringLiteral("chatQuietCause"), quietCause_}, {QStringLiteral("chatQuietRestarts"), qint64(quietRestarts_)},
                 {QStringLiteral("chatScrolls"), chatScrollStatus()},
                 {QStringLiteral("composerCursorPixels"), message_->viewport()->cursor().pixmap().width()},
-                {QStringLiteral("searchCount"), results_->count()}, {QStringLiteral("panelNotice"), noticeShown_},
+                {QStringLiteral("searchCount"), results_->count()}, {QStringLiteral("panelNotice"), notice_->shown()},
                 {QStringLiteral("panelNoticeVisible"), notice_->isVisible()},
                 {QStringLiteral("panelBottomGap"), widget()->height() - send_->geometry().bottom() - 1},
                 {QStringLiteral("composerMode"), selectedTrack_.isEmpty() ? QStringLiteral("message") : QStringLiteral("dedication")},
@@ -1262,7 +1374,21 @@ public:
                 {QStringLiteral("selectedTrack"), selectedTrack_}};
     }
     void showNotice(const QString& words) { setNotice(words); }
-    QJsonObject noticeFit() const { return notice_->isVisible() ? noticeFit_ : QJsonObject{}; }
+    // How each desk text fits, by name, for the stage's status: the labels,
+    // the Magic box keys, the notice and the popup's rows. Hidden ones are left out.
+    QJsonObject textRecords() const
+    {
+        QJsonObject result = results_->textRecords();
+        const auto note = [&](const QString& name, const FitLabel* label) {
+            if (const auto record = label->record(); !record.isEmpty()) result.insert(name, record);
+        };
+        note(QStringLiteral("desk.title"), title_); note(QStringLiteral("desk.online"), onlineBadge_);
+        note(QStringLiteral("desk.presence"), presence_); note(QStringLiteral("desk.hint"), suggestionHint_);
+        note(QStringLiteral("desk.song.title"), selectedTitle_); note(QStringLiteral("desk.song.artist"), selectedArtist_);
+        for (std::size_t i = 0; i < keys_.size(); ++i) note(QStringLiteral("desk.keys.%1").arg(i + 1), keys_[i]);
+        note(QStringLiteral("notice"), notice_);
+        return result;
+    }
     void restoreDraft(const QJsonObject& draft)
     {
         if (draft.contains(QStringLiteral("lastSentMessageId"))) lastSentId_ = static_cast<qint64>(number(draft, "lastSentMessageId", 0));
@@ -1526,28 +1652,14 @@ private:
             return suggestionHint_->heightForWidth(width) + searchActivity_->height();
         return selectedPage_->sizeHint().height() + searchActivity_->height();
     }
-    // The notice shows its whole message. A message taller than the chat area
-    // is cut by the shared fitting rule (include/demo/party_text.h), in the
-    // label's own font; the label gets the fitted lines, so it does not wrap
-    // them differently.
+    // The notice floats over the chat at the height its message takes there.
     void setNotice(const QString& words)
     {
         notice_->setToolTip(words);
         notice_->setText(words);
         notice_->setVisible(!words.isEmpty());
-        noticeFit_ = {}; noticeShown_ = words;
         if (words.isEmpty()) { noticeDismiss_.stop(); return; }
         updateSuggestionOverlay();
-        const QWidget* chat = notice_->parentWidget();
-        const int frame = notice_->height() - notice_->contentsRect().height();
-        const QRect content = notice_->contentsRect();
-        const double room = std::max(1, (chat ? chat->height() : notice_->height()) - 16 - frame);
-        const auto fit = party_text::fit(words, notice_->font(), QRectF(content.x(), content.y(), std::max(1, content.width() - 2), room),
-                                         Qt::AlignLeft | Qt::AlignTop, 1000, notice_->font().pixelSize());
-        notice_->setText(party_text::lines(fit));
-        updateSuggestionOverlay();
-        noticeFit_ = party_text::record(fit);
-        noticeShown_ = QString(fit.text).replace(QChar::LineSeparator, QLatin1Char('\n'));
         notice_->raise();
         // Longer messages stay up longer.
         noticeDismiss_.start(std::clamp(int(4000 + words.size() * 45), 6000, 14000));
@@ -1573,8 +1685,13 @@ private:
         const bool song = !selectedTrack_.isEmpty();
         message_->setPlaceholderText(song ? QStringLiteral("Posveta uz pjesmu (po želji)…")
                                          : QStringLiteral("Magic box: pjesma, izvođač ili poruka DJ-u…"));
-        magicHelp_->setText(QStringLiteral("<b style=\"color:#7de4ed\">%1: qtra ↔ Spotify · /: naredbe</b><br>Shift+Enter: novi red · Esc: vrati")
-                           .arg(shortcutKey(GuestShortcut::Spotify).toHtmlEscaped()));
+        const std::array<std::pair<QString, QString>, 4> keys{{{shortcutKey(GuestShortcut::Spotify), QStringLiteral("qtra ↔ Spotify")},
+            {QStringLiteral("Shift+Enter"), QStringLiteral("novi red")}, {QStringLiteral("/"), QStringLiteral("naredbe")},
+            {QStringLiteral("Esc"), QStringLiteral("vrati")}}};
+        for (std::size_t i = 0; i < keys.size(); ++i) {
+            keys_[i]->setText(keys[i].first + QStringLiteral("  ") + keys[i].second);
+            keys_[i]->setFormats(keyFormats(int(keys[i].first.size()), deskPalette().accent));
+        }
         const bool command = commandMode();
         send_->setText(song ? QStringLiteral("Pošalji pjesmu (Enter)") : command ? QStringLiteral("Izvrši naredbu (Enter)")
                                                                           : QStringLiteral("Pošalji poruku (Enter)"));
@@ -1588,10 +1705,9 @@ private:
         alternate_->setText(alternateLabel_);
         if (song) {
             searchActivity_->setRange(0, 1); searchActivity_->setValue(0);
-            const QFontMetrics fm(stageFont(UiMetrics::body));
-            selectedTitle_->setText(fm.elidedText(text(selectedTrack_, "title"), Qt::ElideRight, 500));
+            selectedTitle_->setText(text(selectedTrack_, "title"));
             selectedTitle_->setToolTip(trackTooltip(selectedTrack_));
-            selectedArtist_->setText(fm.elidedText(text(selectedTrack_, "artist"), Qt::ElideRight, 500));
+            selectedArtist_->setText(text(selectedTrack_, "artist"));
             selectedArtist_->setToolTip(text(selectedTrack_, "artist"));
             suggestions_->setCurrentWidget(selectedPage_); suggestionState_ = QStringLiteral("selected");
         }
@@ -1704,7 +1820,7 @@ private:
                                     !current.isEmpty() && party_scene::foldCommand(choice) == current ? QStringLiteral("sada ↺") : QString(),
                                     value(chosen->blocked)});
             if (rows.empty())
-                rows.push_back({QStringLiteral("/%1 %2  ·  %3").arg(call.word, chosen->usage, chosen->help).simplified(),
+                rows.push_back({QStringLiteral("/%1 %2").arg(call.word, chosen->usage).simplified() + QStringLiteral(": ") + chosen->help,
                                 message_->toPlainText().trimmed(), chosen->help, MagicCommand, QStringLiteral("/") + call.word,
                                 arguments(chosen->usage), chosen->help, chosen->group, int(call.word.size()) + 1,
                                 value(chosen->now), value(chosen->blocked)});
@@ -1719,7 +1835,7 @@ private:
                 const bool argument = !command->usage.isEmpty() || !command->choices.isEmpty();
                 for (const auto& name : std::as_const(shown)) {
                     const bool alias = name != command->name;
-                    rows.push_back({QStringLiteral("/%1 %2  ·  %3").arg(name, alias ? QString() : command->usage, command->help).simplified(),
+                    rows.push_back({QStringLiteral("/%1 %2").arg(name, alias ? QString() : command->usage).simplified() + QStringLiteral(": ") + command->help,
                                     QStringLiteral("/") + name + (argument && !alias ? QStringLiteral(" ") : QString()), command->help,
                                     MagicCommand, QStringLiteral("/") + name,
                                     alias ? QStringLiteral("= /") + command->name : arguments(command->usage), command->help, command->group,
@@ -2825,9 +2941,9 @@ private:
     QWidget* selectedPage_;
     MagicPanel* suggestionArea_;
     QPushButton *send_, *cancelSong_, *describe_, *alternate_;
-    QLabel *presence_, *notice_, *suggestionHint_, *selectedTitle_, *selectedArtist_, *magicHelp_, *onlineBadge_ = nullptr;
-    QJsonObject noticeFit_;     // how the shown notice fit (party_text::record)
-    QString noticeShown_;       // the message as shown, cut when it did not fit, without the label's line breaks
+    FitLabel *title_, *presence_, *notice_, *suggestionHint_, *selectedTitle_, *selectedArtist_, *onlineBadge_ = nullptr;
+    QWidget* magicHelp_;
+    std::array<FitLabel*, 4> keys_{};
     QTextBrowser* chat_;
     QNetworkAccessManager resultArtNetwork_{this};
     QCache<QString, QImage> resultArtCache_{24};
@@ -2881,7 +2997,7 @@ public:
         playbackButton_->setFocusPolicy(Qt::NoFocus); playbackButton_->setCursor(Qt::ArrowCursor);
         playbackButton_->installEventFilter(this);
         connect(playbackButton_, &QPushButton::clicked, this, [this] { setPlaybackPaused(); });
-        playbackStatus_ = new QLabel(cube_); playbackStatus_->setObjectName(QStringLiteral("partyPlaybackStatus"));
+        playbackStatus_ = new FitLabel(cube_); playbackStatus_->setObjectName(QStringLiteral("partyPlaybackStatus"));
         playbackStatus_->setAttribute(Qt::WA_TransparentForMouseEvents);
         playbackStatus_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
         sourceLyricsText_ = new QTextBrowser(cube_); sourceLyricsText_->setObjectName(QStringLiteral("partySourceLyricsText"));
@@ -2943,7 +3059,7 @@ public:
             connect(button, &QPushButton::clicked, action, &QAction::trigger);
         }
         configureWindowToggle(QJsonObject::fromVariantMap(window->property("partyWindowToggleConfig").toMap()));
-        window->setWindowTitle(QStringLiteral("LARICS / LYRICS · after hours"));
+        window->setWindowTitle(QStringLiteral("LARICS / LYRICS after hours"));
         // The desk lists the shared commands, so the registry exists before it.
         commands_ = party_scene::Commands::acquire(cube_);
         registerCommands();
@@ -3154,9 +3270,10 @@ public:
                 {QStringLiteral("words"), bounds(card.words.bounds)}, {QStringLiteral("pixels"), card.words.font.pixelSize()}});
         }
         {
-            // Every fitted text box as last drawn: the overlay, the desk's
-            // notice and the scene's name tags. `overflow` names text that left
-            // its box; `shortened` names text cut with "…".
+            // Every fitted text box: the overlay as last drawn, the desk's
+            // labels and popup rows, and the scene's name tags and signs.
+            // `overflow` names text that left its box; `shortened` names text
+            // cut with "…".
             QJsonObject boxes; QJsonArray overflow, shortened;
             const auto collect = [&](const QString& name, const QJsonObject& fit) {
                 boxes.insert(name, fit);
@@ -3165,7 +3282,12 @@ public:
             };
             for (const auto* pass : {&layerText_, &animatedText_})
                 for (auto i = pass->begin(); i != pass->end(); ++i) collect(i.key(), i.value());
-            if (desk_ && !desk_->noticeFit().isEmpty()) collect(QStringLiteral("notice"), desk_->noticeFit());
+            if (desk_) {
+                const auto desk = desk_->textRecords();
+                for (auto i = desk.begin(); i != desk.end(); ++i) collect(i.key(), i.value().toObject());
+            }
+            if (const auto* playback = dynamic_cast<const FitLabel*>(playbackStatus_.data()))
+                if (const auto record = playback->record(); !record.isEmpty()) collect(QStringLiteral("playback.status"), record);
             if (scene_) {
                 const auto tags = scene_->status().value(QStringLiteral("text")).toObject();
                 for (auto i = tags.begin(); i != tags.end(); ++i) collect(i.key(), i.value().toObject());
@@ -3362,10 +3484,11 @@ protected:
     // and records how it fit, under `name`, for stage status. The pen gives the
     // colour. Unless given, the minimum size is 80% of the design size.
     party_text::Fit drawFitted(QPainter& p, const QString& name, const QString& words, const QFont& font, const QRectF& box,
-                               int alignment, int maxLines = 1, double minimumPixels = -1, double gap = 0)
+                               int alignment, int maxLines = 1, double minimumPixels = -1, double gap = 0,
+                               const QList<QTextLayout::FormatRange>& formats = {})
     {
         const auto fit = party_text::fit(words, font, box, alignment, maxLines,
-                                         minimumPixels >= 0 ? minimumPixels : std::max(11.0, font.pixelSize() * .8), gap);
+                                         minimumPixels >= 0 ? minimumPixels : std::max(11.0, font.pixelSize() * .8), gap, formats);
         party_text::draw(p, fit);
         textPass_->insert(name, party_text::record(fit));
         return fit;
@@ -3396,7 +3519,7 @@ protected:
             drawFitted(p, QStringLiteral("header.title"), QStringLiteral("LARICS / LYRICS"), uiFont(u, UiMetrics::body, true),
                        QRectF(margin, 22 * u, w * .55, 28 * u), Qt::AlignLeft | Qt::AlignVCenter);
             p.setPen(QColor("#b7bfd1"));
-            drawFitted(p, QStringLiteral("header.subtitle"), QStringLiteral("after hours   ·   robots have requests too"),
+            drawFitted(p, QStringLiteral("header.subtitle"), QStringLiteral("after hours, robots have requests too"),
                        uiFont(u, UiMetrics::small), QRectF(margin, 49 * u, w * .55, 21 * u), Qt::AlignLeft | Qt::AlignVCenter);
 
             const auto now = state_.value(QStringLiteral("nowPlaying")).toObject();
@@ -3462,11 +3585,13 @@ protected:
                 drawFitted(p, QStringLiteral("request.body"), QStringLiteral("Skeniraj i pošalji pjesmu DJ-u."), uiFont(u, UiMetrics::secondary),
                            QRectF(requestHeading.x(), requestRect_.y() + 49 * u, labelWidth, 61 * u), Qt::AlignLeft | Qt::AlignTop, 2);
             }
-            p.setPen(cyan);
-            drawFitted(p, QStringLiteral("request.shortcut"), shortcutKey(GuestShortcut::Search) + (wideQr ? QStringLiteral(" · zatraži") : QString()),
-                       uiFont(u, UiMetrics::secondary, true),
+            // The key in bold cyan, then what it does in the card's text colour.
+            p.setPen(QColor("#c1d1e5"));
+            const QString searchKey = shortcutKey(GuestShortcut::Search);
+            drawFitted(p, QStringLiteral("request.shortcut"), searchKey + (wideQr ? QStringLiteral("  zatraži") : QString()),
+                       uiFont(u, UiMetrics::secondary),
                        QRectF(requestRect_.x() + (wideQr ? 16 : 8) * u, requestRect_.y() + (wideQr ? 123 : 158) * u, labelWidth, 24 * u),
-                       wideQr ? Qt::AlignLeft | Qt::AlignVCenter : Qt::AlignCenter);
+                       wideQr ? Qt::AlignLeft | Qt::AlignVCenter : Qt::AlignCenter, 1, -1, 0, keyFormats(int(searchKey.size()), cyan));
             const QString guestUrl = text(state_, "requestUrl");
             if (!guestUrl.isEmpty() && wideQr) {
                 p.setPen(QColor("#b2c5df"));
@@ -3506,17 +3631,17 @@ protected:
         p.setPen(QColor("#a3b3c9"));
         const auto mood = state_.value(QStringLiteral("mood")).toObject();
         QString moodLabel = text(mood, "label", QStringLiteral("Dobra frekvencija"));
-        QString next;
-        if (!queue.isEmpty()) {
-            const auto q = queue.first().toObject();
-            next = QStringLiteral("Slijedi  ") + text(q, "title");
-            if (!text(q, "requestedBy").isEmpty()) next += QStringLiteral("  ·  ") + text(q, "requestedBy");
-        } else next = QStringLiteral("Tvoj zahtjev može biti sljedeći.");
-        drawFitted(p, QStringLiteral("mood.next"), next, uiFont(u, UiMetrics::secondary),
+        // The strip shows only while the queue is empty; the queue cards
+        // take its place otherwise.
+        drawFitted(p, QStringLiteral("mood.next"), QStringLiteral("Tvoj zahtjev može biti sljedeći."), uiFont(u, UiMetrics::secondary),
                    QRectF(margin, h - 34 * u, w * .68, 24 * u), Qt::AlignLeft | Qt::AlignVCenter);
+        // The mood in orange, then F11, the full-screen key, in bold cyan.
         p.setPen(orange);
-        drawFitted(p, QStringLiteral("mood.label"), moodLabel + QStringLiteral("  ·  F11"), uiFont(u, UiMetrics::secondary),
-                   QRectF(w * .71, h - 34 * u, w * .29 - margin, 24 * u), Qt::AlignRight | Qt::AlignVCenter);
+        const QString moodLine = moodLabel + QStringLiteral("  F11");
+        QTextLayout::FormatRange fullScreenKey; fullScreenKey.start = int(moodLine.size()) - 3; fullScreenKey.length = 3;
+        fullScreenKey.format.setFontWeight(QFont::Bold); fullScreenKey.format.setForeground(cyan);
+        drawFitted(p, QStringLiteral("mood.label"), moodLine, uiFont(u, UiMetrics::secondary),
+                   QRectF(w * .71, h - 34 * u, w * .29 - margin, 24 * u), Qt::AlignRight | Qt::AlignVCenter, 1, -1, 0, {fullScreenKey});
     }
 private:
     QAction* createShortcut(GuestShortcut kind, std::function<void()> triggered)
@@ -3651,8 +3776,9 @@ private:
             button->setText(shortcutKey(kind) + QChar('\n') + label); button->setEnabled(action->isEnabled());
             button->setCheckable(action->isCheckable()); button->setChecked(action->isChecked());
             button->setToolTip(kind == GuestShortcut::Lyrics
-                ? (lyricsMode_ ? QStringLiteral("Zatvori stihove") : QStringLiteral("Prikaži stihove trenutne pjesme")) + QStringLiteral(" · ") + shortcutKey(kind)
-                : action->isEnabled() ? action->text() + QStringLiteral(" · ") + shortcutKey(kind) : control.reason);
+                ? QStringLiteral("%1 (%2)").arg(lyricsMode_ ? QStringLiteral("Zatvori stihove") : QStringLiteral("Prikaži stihove trenutne pjesme"),
+                                                 shortcutKey(kind))
+                : action->isEnabled() ? QStringLiteral("%1 (%2)").arg(action->text(), shortcutKey(kind)) : control.reason);
             button->setGeometry(qRound(rowX + i * (cell + gap)), qRound(27 * u), qRound(cell), qRound(43 * u));
             button->setStyleSheet(controlStyle(u, UiMetrics::small)); button->setVisible(isVisible()); button->raise();
         }
@@ -4136,7 +4262,7 @@ private:
         const QRectF title = card.adjusted(24 * u, 18 * v, -24 * u, -330 * v);
         p.save(); p.setClipRect(card); panel(p, card, QColor("#7de4ed"), .95);
         p.setPen(QColor("#7de4ed"));
-        drawFitted(p, QStringLiteral("lyrics.title"), QStringLiteral("STIHOVI · ") + frame.title, uiFont(u, UiMetrics::body, true),
+        drawFitted(p, QStringLiteral("lyrics.title"), frame.title.isEmpty() ? QStringLiteral("Stihovi") : frame.title, uiFont(u, UiMetrics::body, true),
                    QRectF(title.x(), title.y(), title.width() * .68, title.height()), Qt::AlignLeft | Qt::AlignVCenter);
         QString label;
         if (frame.available) {
@@ -4204,7 +4330,7 @@ private:
         p.save(); p.setClipRect(card); panel(p, card, QColor("#7de4ed"), .95);
         p.setPen(QColor("#7de4ed"));
         const QRectF titleRect = card.adjusted(24 * u, 18 * v, -24 * u, -330 * v);
-        drawFitted(p, QStringLiteral("lyrics.title"), (frame.manual ? QStringLiteral("PROBA STIHOVA · ") : QStringLiteral("STIHOVI · ")) + frame.title,
+        drawFitted(p, QStringLiteral("lyrics.title"), frame.title.isEmpty() ? QStringLiteral("Stihovi") : frame.title,
                    uiFont(u, UiMetrics::body, true), QRectF(titleRect.x(), titleRect.y(), titleRect.width() * .68, titleRect.height()),
                    Qt::AlignLeft | Qt::AlignVCenter);
         const auto rectangle = [](const QRectF& r) { return QJsonArray{r.x(), r.y(), r.width(), r.height()}; };
@@ -4226,6 +4352,7 @@ private:
         else if (frame.phase == QStringLiteral("finished")) stateLabel = QStringLiteral("Bravo, ekipa!");
         else if (frame.countIn > 0) stateLabel = QStringLiteral("Za %1 s").arg(static_cast<int>(std::ceil(frame.countIn / 1000)));
         else if (frame.phase == QStringLiteral("outro")) stateLabel = QStringLiteral("Završni taktovi");
+        else if (frame.manual) stateLabel = QStringLiteral("Proba stihova");
         p.setPen(QColor("#b6c5dc"));
         drawFitted(p, QStringLiteral("lyrics.state"), stateLabel, uiFont(u, UiMetrics::secondary),
                    QRectF(titleRect.x() + titleRect.width() * .70, titleRect.y(), titleRect.width() * .30, titleRect.height()),
@@ -5130,7 +5257,7 @@ private:
         const QFont titleFont = uiFont(u, UiMetrics::secondary, true), sourceFont = uiFont(u, UiMetrics::small);
         const QFontMetricsF titleMetrics(titleFont), sourceMetrics(sourceFont);
         const QString title = text(book, "title"), page = book.value(QStringLiteral("page")).toVariant().toString();
-        const QString source = QStringLiteral("30 godina LARICS-a") + (page.isEmpty() ? QString() : QStringLiteral(" · str. ") + page);
+        const QString source = QStringLiteral("30 godina LARICS-a") + (page.isEmpty() ? QString() : QStringLiteral(", str. ") + page);
         const double bandHeight = 12 * u + titleMetrics.height() + 3 * u + sourceMetrics.height() + 10 * u;
         const double bandBottom = h - 80 * u, imageBottom = bandBottom - bandHeight - 6 * u;
         const QSizeF imageSize = QSizeF(book_.size()).scaled(QSizeF(w * .75, std::max(1.0, imageBottom)), Qt::KeepAspectRatio);

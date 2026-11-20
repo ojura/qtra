@@ -1,6 +1,7 @@
 // Checks the shared text-fitting rule of include/demo/party_text.h: text shrinks
 // to its minimum size before it is cut, a cut ends on a whole word with "…",
-// a word longer than a line is cut inside, and the drawn lines stay inside the
+// a word longer than a line is cut inside, formatted parts are measured as
+// drawn and keep their characters through a cut, and the drawn lines stay inside the
 // box whenever one line at the minimum size is not taller than the box.
 #include "demo/party_text.h"
 
@@ -74,6 +75,22 @@ int main(int argc, char** argv)
     const auto broken = party_text::fit(QStringLiteral("Prvi red\nDrugi red"), font(20), QRectF(0, 0, 400, 100), flags, 3, 12);
     check(broken.lines == 2 && !broken.shortened, "line breaks are kept", QString::number(broken.lines));
     check(party_text::lines(broken) == QStringLiteral("Prvi red\nDrugi red"), "lines() returns the laid-out lines", party_text::lines(broken));
+
+    // Formats take part in the measuring: a bold key makes the text wider, and
+    // a cut keeps the spacing between groups, so the formats still cover the
+    // same characters and the ellipsis belongs to the group that was cut.
+    QTextLayout::FormatRange key; key.start = 0; key.length = 8; key.format.setFontWeight(QFont::Bold);
+    const QString hint = QStringLiteral("Ctrl+Tab  qtra ↔ Spotify");
+    const double regularWidth = party_text::fit(hint, font(24), QRectF(0, 0, 2000, 40), Qt::AlignLeft, 1, 24).bounds.width();
+    const auto bold = party_text::fit(hint, font(24), QRectF(0, 0, 2000, 40), Qt::AlignLeft, 1, 24, 0, {key});
+    check(bold.bounds.width() > regularWidth, "a bold range widens the measured text",
+          QStringLiteral("%1 %2").arg(bold.bounds.width()).arg(regularWidth));
+    const auto tight = party_text::fit(hint, font(24), QRectF(0, 0, regularWidth + 1, 40), Qt::AlignLeft, 1, 24, 0, {key});
+    check(tight.shortened && tight.fits, "a box that holds the plain text cuts the formatted one", tight.text);
+    check(hint.startsWith(tight.text.chopped(1)), "a cut keeps the spacing between groups", tight.text);
+    check(!tight.formats.isEmpty() && tight.formats.first().start + tight.formats.first().length <= tight.text.size(),
+          "formats are kept within the cut text");
+    checkInside(tight, QStringLiteral("formats"));
 
     // A box lower than one line at the minimum size cannot hold the text.
     const auto tiny = party_text::fit(QStringLiteral("Nema mjesta"), font(30), QRectF(0, 0, 300, 6), flags, 1, 20);

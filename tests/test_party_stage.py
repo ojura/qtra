@@ -130,6 +130,8 @@ class Service(BaseHTTPRequestHandler):
         if url.path == "/api/chat":
             after = int(parse_qs(url.query).get("after", [0])[0])
             self.server.chat_requests += 1
+            if getattr(self.server, "chat_error", ""):
+                return self.reply({"error": self.server.chat_error}, 503)
             data = copy.deepcopy({"messages": [m for m in self.server.messages if m["id"] > after and m["id"] not in self.server.withdrawn_ids],
                                "withdrawnMessageIds": self.server.withdrawn_ids,
                                "dj": {"status": "listening", "lastSeen": int(time.time() * 1000),
@@ -387,6 +389,7 @@ void pa_simple_free(pa_simple *stream) { free(stream); }
         self.server.search_cancel_reply_gate = None
         self.server.chat_requests = self.server.chat_finished = 0
         self.server.chat_reply_gate = None
+        self.server.chat_error = ""
         self.server.request_attempts, self.server.message_attempts = [], []
         self.server.reject_requests = self.server.reject_messages = 0
         self.server.message_reply_gate = None
@@ -2569,6 +2572,28 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual(self.editor_draft(), draft)
         self.assertTrue(next(item for item in self.run_stage()["shortcutControls"] if item["key"] == "Ctrl+L")["checked"])
 
+    def check_text_report(self, report):
+        self.assertEqual(report["overflow"], [], "text left its box")
+        for name, fit in report["boxes"].items():
+            box, bounds = fit["box"], fit["bounds"]
+            inside = (bounds[0] >= box[0] - 1 and bounds[1] >= box[1] - 1
+                      and bounds[0] + bounds[2] <= box[0] + box[2] + 1 and bounds[1] + bounds[3] <= box[1] + box[3] + 1)
+            self.assertTrue(inside, f"{name} left its box: {fit}")
+
+    def sample_text(self, required, cut, seconds):
+        # Text shows at different times, so the stage's text report is sampled
+        # until every box has been seen, and every sample is checked.
+        seen, shortened = set(), set()
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline and not (required <= seen and set(cut) <= shortened):
+            report = self.run_stage()["text"]
+            self.check_text_report(report)
+            seen |= report["boxes"].keys(); shortened |= set(report["shortened"])
+            time.sleep(.15)
+        self.assertLessEqual(required, seen, f"never drawn: {sorted(required - seen)}")
+        for name in cut:
+            self.assertIn(name, shortened, f"{name} was not cut although its text is far too long")
+
     def test_every_text_box_keeps_long_text_inside(self):
         # Every text box on the stage gets a text far too long for it. Each one
         # shrinks, wraps and is cut at a whole word with "…" by the shared
@@ -2599,27 +2624,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         subprocess.run(["xdotool", "windowsize", "--sync", windows[-1], "2560", "1600"], env=self.environment, check=True)
         self.eventually(lambda: self.run_stage()["revision"] == self.state["revision"], "the long state did not arrive")
 
-        def check(report):
-            self.assertEqual(report["overflow"], [], "text left its box")
-            for name, fit in report["boxes"].items():
-                box, bounds = fit["box"], fit["bounds"]
-                inside = (bounds[0] >= box[0] - 1 and bounds[1] >= box[1] - 1
-                          and bounds[0] + bounds[2] <= box[0] + box[2] + 1 and bounds[1] + bounds[3] <= box[1] + box[3] + 1)
-                self.assertTrue(inside, f"{name} left its box: {fit}")
-
-        def sample(required, cut, seconds):
-            # Text shows at different times, so the report is sampled until
-            # every box has been seen, and every sample is checked.
-            seen, shortened = set(), set()
-            deadline = time.monotonic() + seconds
-            while time.monotonic() < deadline and not required <= seen:
-                report = self.run_stage()["text"]
-                check(report)
-                seen |= report["boxes"].keys(); shortened |= set(report["shortened"])
-                time.sleep(.15)
-            self.assertLessEqual(required, seen, f"never drawn: {sorted(required - seen)}")
-            for name in cut:
-                self.assertIn(name, shortened, f"{name} was not cut although its text is far too long")
+        sample = self.sample_text
 
         # Commands put long text into the notice and the countdown finale. The
         # countdown command keeps 40 characters of its finale, and the chat area
@@ -2644,6 +2649,46 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.eventually(lambda: self.run_stage()["revision"] == self.state["revision"], "the second state did not arrive")
         self.magic("/robot VIV " + long_text)
         sample({"bubble", "mood.next", "mood.label"}, ("bubble", "mood.label"), 14)
+
+    def test_every_desk_text_keeps_long_text_inside(self):
+        # The desk's labels, its Magic box keys, its notice and the Magic box
+        # rows get texts far too long for them. Each stays in its box by the
+        # shared fitting rule, and the long ones are cut at a whole word.
+        long_text = " ".join(["Ovo", "je", "namjerno", "predugačak", "tekst", "za", "svaku", "kutiju", "na", "pultu"] * 12)
+        long_word = "Riječbezikakvograzmakaodpočetkadokrajakojasenemožeprelomiti" * 3
+        self.server.search_tracks["dugi naslov"] = [
+            {"uri": f"spotify:track:long{i}", "title": long_text, "artist": long_word, "durationMs": 200000} for i in range(3)]
+        self.run_stage(stateFile=str(self.state_file), fullscreen=False)
+        windows = subprocess.check_output(["xdotool", "search", "--pid", str(self.process.pid), "--name", "LARICS"],
+                                          env=self.environment, text=True).splitlines()
+        subprocess.run(["xdotool", "windowsize", "--sync", windows[-1], "2560", "1600"], env=self.environment, check=True)
+        self.eventually(lambda: self.magic_bounds()["partySuggestions"]["height"] == 340, "the desk did not take its size")
+        # A failing chat service names its error in the line above the chat.
+        self.server.chat_error = long_text
+        keys = {f"desk.keys.{i}" for i in range(1, 5)}
+        self.sample_text({"desk.title", "desk.online", "desk.presence"} | keys, ("desk.presence",), 10)
+        self.assertNotIn("·", "".join(self.client.request("object.get", {"objectName": f"partyMagicKey{i}", "property": "text"})
+                                      for i in range(1, 5)))
+        self.server.chat_error = ""
+
+        # Songs with long titles and artists fill the Magic box rows.
+        self.set_text("partyMessage", "dugi naslov")
+        self.eventually(lambda: self.run_stage()["searchCount"] == 3, "the long songs did not arrive")
+        self.sample_text({"popup.1.title", "popup.1.artist", "popup.3.title"}, ("popup.1.title", "popup.1.artist"), 10)
+        # The chosen song shows its title and artist above the composer.
+        self.client.request("object.set", {"objectName": "partyResults", "property": "currentRow", "value": 0})
+        self.eventually(lambda: self.run_stage()["suggestionState"] == "selected", "the long song was not chosen")
+        self.sample_text({"desk.song.title", "desk.song.artist"}, ("desk.song.title", "desk.song.artist"), 10)
+        self.client.request("widget.click", {"objectName": "partyCancelSong"})
+
+        # The command rows, the hint for an unknown command and the notice.
+        self.set_text("partyMessage", "/")
+        self.eventually(lambda: self.run_stage()["suggestionState"] == "commands", "the command list did not open")
+        self.sample_text({"popup.1.name", "popup.1.help"}, (), 10)
+        self.set_text("partyMessage", "/" + long_word)
+        self.sample_text({"desk.hint"}, ("desk.hint",), 10)
+        self.magic("/" + long_word)
+        self.sample_text({"notice"}, (), 10)
 
     def test_karaoke_clock_note_and_stable_lyric_area(self):
         self.run_stage(stateFile=str(self.state_file), fullscreen=False, lyricsMode=True)

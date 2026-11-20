@@ -616,12 +616,15 @@ private:
         }
         const double phase = std::fmod(t, 22.0);
         if (phase >= 1 && phase < 5) {
+            const QRectF card(w * .5 - 140 * u, h * .27 - 47 * u, 280 * u, 94 * u);
+            QFont font(QStringLiteral("DejaVu Sans")); font.setPixelSize(qRound(46 * u)); font.setBold(true);
+            const auto words = party_text::fit(static_cast<int>(t / 22) % 2 ? QStringLiteral("BIS!") : QStringLiteral("OPA!"), font,
+                                               card.adjusted(14 * u, 8 * u, -14 * u, -8 * u), Qt::AlignCenter, 1, font.pixelSize() * .8);
+            frame.text.insert(QStringLiteral("dance.stadium.card"), party_text::record(words));
             frame.add(QStringLiteral("dance.stadium.card"), party_scene::groundDepth(.51), [&](QPainter& p) {
                 p.save(); p.setOpacity(std::clamp(std::min((phase - 1) / .7, (5 - phase) / .7), 0.0, 1.0));
-                const QRectF card(w * .5 - 140 * u, h * .27 - 47 * u, 280 * u, 94 * u);
                 p.setPen(QPen(color(2), 4 * u)); p.setBrush(QColor("#0b1829")); p.drawRoundedRect(card, 14 * u, 14 * u);
-                QFont font(QStringLiteral("DejaVu Sans")); font.setPixelSize(qRound(46 * u)); font.setBold(true); p.setFont(font);
-                p.setPen(QColor("#f7fcff")); p.drawText(card, Qt::AlignCenter, static_cast<int>(t / 22) % 2 ? QStringLiteral("BIS!") : QStringLiteral("OPA!"));
+                p.setPen(QColor("#f7fcff")); party_text::draw(p, words);
                 p.restore();
             });
         }
@@ -780,6 +783,16 @@ private:
         });
         const double tw = set.width, th = set.height, x = set.x, y = set.y;
         const float depth = party_scene::groundDepth(rail / h);
+        // The destination sign: the line number on the left, then, as on a
+        // real tram, the destination and the next stop in turn.
+        const QRectF sign(x + 30 * u, y + 9 * u, tw - 60 * u, 26 * u);
+        QFont signFont(QStringLiteral("DejaVu Sans")); signFont.setPixelSize(qRound(18 * u)); signFont.setBold(true);
+        const auto route = party_text::fit(QStringLiteral("30"), signFont, QRectF(sign.left(), sign.top(), 34 * u, sign.height()),
+                                           Qt::AlignLeft | Qt::AlignVCenter, 1, signFont.pixelSize() * .8);
+        const auto stop = party_text::fit(static_cast<int>(t / 4) % 2 ? QStringLiteral("SLJEDEĆA: REFREN") : QStringLiteral("LARICS"), signFont,
+                                          sign.adjusted(46 * u, 0, -46 * u, 0), Qt::AlignCenter, 1, signFont.pixelSize() * .8);
+        frame.text.insert(QStringLiteral("dance.tram.route"), party_text::record(route));
+        frame.text.insert(QStringLiteral("dance.tram.sign"), party_text::record(stop));
         frame.add(QStringLiteral("dance.tram.wire"), depth, [&](QPainter& p) {
             p.setPen(QPen(QColor("#c5e0ea"), 3 * u));
             p.drawLine(QPointF(0, set.wire), QPointF(w, set.wire));
@@ -808,9 +821,7 @@ private:
             }
             p.setPen(Qt::NoPen); p.setBrush(QColor("#07263e"));
             p.drawRoundedRect(QRectF(x + 20 * u, y + 9 * u, tw - 40 * u, 26 * u), 5 * u, 5 * u);
-            QFont font(QStringLiteral("DejaVu Sans")); font.setPixelSize(qRound(18 * u)); font.setBold(true); p.setFont(font);
-            p.setPen(QColor("#ffe59b")); p.drawText(QRectF(x + 30 * u, y + 9 * u, tw - 60 * u, 26 * u),
-                                                 Qt::AlignCenter, QStringLiteral("30  LARICS  ·  SLJEDEĆA: REFREN"));
+            p.setPen(QColor("#ffe59b")); party_text::draw(p, route); party_text::draw(p, stop);
             p.setPen(QPen(QColor("#e1f7ff"), 3 * u)); p.drawLine(QPointF(x + 16 * u, y + 207 * u), QPointF(x + tw - 16 * u, y + 207 * u));
             p.setPen(Qt::NoPen); p.setBrush(QColor("#ffe9aa"));
             p.drawRoundedRect(QRectF(x + tw - 38 * u, y + 215 * u, 24 * u, 12 * u), 4 * u, 4 * u);

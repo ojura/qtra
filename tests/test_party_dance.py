@@ -385,12 +385,17 @@ class PartyDance(unittest.TestCase):
         # A tag must read as its robot's: it touches what that robot drew this
         # frame, a flyer's tag sits above (a carried record hangs below), and
         # no tag covers another. Several frames per act cover moving marks.
+        # Every text the scene draws (tags, the tram's sign) stays in its box.
         self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path)
         for act in ("disco", "streamers", "conga", "stadium", "kolo", "tram"):
             self.run_dance(act=act)
             self.stage.eventually(lambda: any(t["owner"] == "fleet-VIV" for t in self.stage.run_stage()["sceneDepth"]["tags"]),
                                   f"{act}: the fleet tags did not render")
+            texts = set()
             for _ in range(4):
+                report = self.stage.run_stage()["text"]
+                self.stage.check_text_report(report)
+                texts |= report["boxes"].keys()
                 scene = self.stage.run_stage()["sceneDepth"]
                 names = {a["name"] for a in scene["actors"]}
                 for tag in scene["tags"]:
@@ -408,6 +413,8 @@ class PartyDance(unittest.TestCase):
                         self.assertFalse(a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3],
                                          f"{act}: tags overlap {a} {b}")
                 time.sleep(.3)
+            if act == "tram":
+                self.assertLessEqual({"dance.tram.route", "dance.tram.sign"}, texts, "the tram's sign was not fitted")
         self.run_dance(restore=True)
 
     def test_shared_scene_budget_and_independent_generation_release(self):

@@ -391,31 +391,50 @@ takes the largest size, from its design size down to a minimum, at which it fits
 its box in at most a given number of lines. Text that does not fit even at the
 minimum size is cut at a whole word and ends with "…"; a single word longer than
 a line is cut inside the word. The same layout measures the text and draws it, so
-what is drawn is what was measured.
+what is drawn is what was measured. Parts of a text can differ in weight and
+colour, such as a key in bold cyan before what it does; they are measured as
+drawn, and a cut keeps the text before it unchanged, so each part keeps its look.
 
 The rule covers the header and current-track panel, the request card and its
 guest address, the queue cards and the mood line, the photograph's caption band,
 captions, the delivery bubble, the countdown's number and finale, both lyric
-panels (the sung line keeps its syllable colours), the desk's notice and the
-scene's name tags. Unless a box says otherwise, its text may shrink to 80% of the
-design size before it is cut. A caption may shrink to 60%, so a very long one is
-cut while it is still readable.
+panels (the sung line keeps its syllable colours), the playback check under the
+current track, the scene's name tags, and the dance's tram sign and stadium card.
+On the desk it covers the title, the DJ's online state, the line above the chat,
+the hint in the Magic box, the chosen song's title and artist, the Magic box
+keys and the notice; the desk's labels are `FitLabel`s, which keep their whole
+text in the `text` property and draw the fitted one. The Magic box rows cut each
+text at a whole word at its own size, so the rows of one list keep one size.
+Unless a box says otherwise, its text may shrink to 80% of the design size
+before it is cut. A caption may shrink to 60%, so a very long one is cut while
+it is still readable; the notice and the Magic box rows do not shrink.
 
-Stage status reports every fitted box as last drawn under `text.boxes`, by name:
-its box, the lines' extent, the size chosen, the line count, whether words were
-cut and whether it fits. `text.overflow` names any text that left its box, and
-`text.shortened` names text that was cut. The scene's tags appear there too,
-under their actor names.
+Labels say what they mean without separators: the Magic box keys sit in two
+columns, each key in the accent colour followed by what it does, and the request
+card and the mood line set their keys apart the same way.
+
+Stage status reports every fitted box under `text.boxes`, by name: its box, the
+lines' extent, the size chosen, the line count, whether words were cut and
+whether it fits. The overlay's boxes are as last drawn; the desk's (`desk.*`,
+`notice`, and `popup.<row>.<part>` for the Magic box rows, in each widget's own
+coordinates) are as they stand when status is read. `text.overflow` names any
+text that left its box, and `text.shortened` names text that was cut. The
+scene's tags and signs appear there too, under their names.
 
 ```sh
 (cd build/release && ctest -R party-text --output-on-failure)
-python3 -m unittest discover -s tests -p test_party_stage.py -k every_text_box -v
+python3 -m unittest discover -s tests -p test_party_stage.py -k every_text_box -k every_desk_text -v
 ```
 
-The first checks the rule on fixed cases and on random texts in random boxes: the
-lines stay inside every box that can hold one line at the minimum size. The second
-gives every box on a private stage a text far too long for it and checks each
-report while the timed parts (notice, finale, delivery bubble) come and go.
+The self-test checks the rule on fixed cases, on formatted parts and on random
+texts in random boxes: the lines stay inside every box that can hold one line at
+the minimum size. `every_text_box` gives every box on a private stage a text far
+too long for it and checks each report while the timed parts (notice, finale,
+delivery bubble) come and go. `every_desk_text` does the same for the desk: a
+failing chat service's long error, songs with long titles and artists in the
+Magic box rows and as the chosen song, the command rows, the hint for an unknown
+command and the notice. The dance suite's every-act test checks the scene's text
+in each act, the tram's sign included.
 
 ## Verification
 
@@ -434,6 +453,12 @@ incoming replies, recall failure/racing edits/idempotent recovery, explicit
 descriptive search and stale resolution, scoped cursor dimensions, compact footer
 bounds, and complete stage release. The idle-return test waits for the actual
 two-minute quiet interval and checks that an incoming DJ reply resets it.
+Every private host runs with glibc filling freed memory with a pattern, and with
+its per-thread cache, which skips that fill, turned off. A stage or dance
+generation whose teardown touches a destroyed object then crashes the host in
+the test that releases it, instead of corrupting the heap without a sign;
+`test_stage_release_during_a_chat_scroll_keeps_the_host_alive` releases the
+stage while a chat scroll is running.
 The keyboard checks use `xdotool`
 on the test's private X display. Set
 `PARTY_STAGE_CAPTURE` to an absolute PNG path to inspect the private window; the

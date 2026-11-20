@@ -6,9 +6,11 @@
 // at a whole word and ends with "…"; a single word longer than a line is cut
 // inside the word. The same layout measures the text and draws it, so what is
 // drawn is what was measured, and a Fit says whether it stayed inside its box.
+// Formats can set parts of the text apart, such as a key in bold and colour
+// before what it does; they take part in the measuring as well.
 //
-// Used by the stage overlay, the desk's notice and the scene's name tags. All
-// of them run on the GUI thread.
+// Used by the stage overlay, the desk's labels and Magic box rows, the scene's
+// name tags and the dance's signs. All of them run on the GUI thread.
 #include <QFont>
 #include <QFontMetricsF>
 #include <QHash>
@@ -37,6 +39,7 @@ struct Fit {
     int lines = 0;
     bool shortened = false;          // words were cut
     bool fits = true;                // the lines stay inside the box
+    QList<QTextLayout::FormatRange> formats;  // over `text`, cut to its length
 };
 
 namespace detail {
@@ -50,11 +53,26 @@ inline QTextOption option(int alignment)
 
 struct Extent { int lines = 0; double width = 0, height = 0; };
 
+// Formats limited to a text's length. A range that runs past a cut covers the
+// "…" that ends it, so the ellipsis belongs to the part that was cut.
+inline QList<QTextLayout::FormatRange> within(const QList<QTextLayout::FormatRange>& formats, qsizetype length)
+{
+    QList<QTextLayout::FormatRange> result;
+    for (auto range : formats) {
+        if (range.start >= length || range.length <= 0) continue;
+        range.length = int(std::min<qsizetype>(range.length, length - range.start));
+        result.append(range);
+    }
+    return result;
+}
+
 // Lays the text out in lines as wide as the box. Line breaks in the text stay.
-inline Extent measure(const QString& text, const QFont& font, double width, int alignment, double gap)
+inline Extent measure(const QString& text, const QFont& font, double width, int alignment, double gap,
+                      const QList<QTextLayout::FormatRange>& formats = {})
 {
     QTextLayout layout(text, font);
     layout.setTextOption(option(alignment));
+    if (!formats.isEmpty()) layout.setFormats(within(formats, text.size()));
     layout.beginLayout();
     Extent extent; double y = 0;
     for (QTextLine line = layout.createLine(); line.isValid(); line = layout.createLine()) {
@@ -79,15 +97,21 @@ inline QString ended(QString text)
 
 // Fits text into a box. `alignment` places the lines in the box (horizontal and
 // vertical flags); `maxLines` and `minimumPixels` bound the wrapping and the
-// shrinking; `gap` adds space between lines.
-inline Fit fit(const QString& source, const QFont& base, const QRectF& box, int alignment, int maxLines, double minimumPixels, double gap = 0)
+// shrinking; `gap` adds space between lines; `formats` apply to ranges of the
+// text, measured and drawn alike.
+inline Fit fit(const QString& source, const QFont& base, const QRectF& box, int alignment, int maxLines, double minimumPixels,
+               double gap = 0, const QList<QTextLayout::FormatRange>& formats = {})
 {
     // Measuring costs a few layouts, and the overlay repaints the same boxes,
     // so recent fits are kept. The key holds everything a fit depends on.
     static QHash<QString, Fit> recent;
-    const QString key = source + QChar(0) + base.toString() + QStringLiteral("|%1|%2|%3|%4|%5|%6|%7|%8|%9")
+    QString key = source + QChar(0) + base.toString() + QStringLiteral("|%1|%2|%3|%4|%5|%6|%7|%8|%9")
         .arg(base.pixelSize()).arg(box.x()).arg(box.y()).arg(box.width()).arg(box.height())
         .arg(alignment).arg(maxLines).arg(minimumPixels).arg(gap);
+    for (const auto& range : formats) {
+        key += QStringLiteral("|%1+%2:%3:%4:%5").arg(range.start).arg(range.length).arg(range.format.fontWeight())
+            .arg(range.format.fontItalic()).arg(range.format.foreground().color().rgba());
+    }
     if (const auto found = recent.constFind(key); found != recent.constEnd()) return *found;
 
     Fit result; result.box = box; result.alignment = alignment; result.gap = gap;
@@ -97,7 +121,7 @@ inline Fit fit(const QString& source, const QFont& base, const QRectF& box, int 
     const int top = std::max(1, base.pixelSize() > 0 ? base.pixelSize() : qRound(QFontMetricsF(base).height()));
     const int bottom = std::clamp(int(std::ceil(minimumPixels)), 1, top);
     const auto fitsAt = [&](int pixels, const QString& candidate) {
-        const auto extent = detail::measure(candidate, detail::sized(base, pixels), width, alignment, gap);
+        const auto extent = detail::measure(candidate, detail::sized(base, pixels), width, alignment, gap, formats);
         return extent.lines <= maxLines && extent.height <= box.height() + .5;
     };
 
@@ -114,11 +138,15 @@ inline Fit fit(const QString& source, const QFont& base, const QRectF& box, int 
     } else {
         // At the minimum size, keep the most whole words that still fit, then
         // end with "…". Words are separated by spaces; line breaks stay inside.
+        // A cut keeps the text before it as it was, spacing included, so
+        // formats still cover the same characters.
         result.font = detail::sized(base, bottom); result.shortened = true;
-        const QStringList words = text.split(QLatin1Char(' '), Qt::SkipEmptyParts);
-        const auto prefix = [&](int count) { return detail::ended(words.mid(0, count).join(QLatin1Char(' '))); };
+        QList<qsizetype> ends;      // where each word ends
+        for (qsizetype i = 0; i < text.size(); ++i)
+            if (text[i] != QLatin1Char(' ') && (i + 1 == text.size() || text[i + 1] == QLatin1Char(' '))) ends.append(i + 1);
+        const auto prefix = [&](int count) { return detail::ended(text.left(ends[count - 1])); };
         int kept = 0;
-        for (int low = 1, high = int(words.size()) - 1; low <= high;) {
+        for (int low = 1, high = int(ends.size()) - 1; low <= high;) {
             const int middle = (low + high) / 2;
             if (fitsAt(bottom, prefix(middle))) { kept = middle; low = middle + 1; } else high = middle - 1;
         }
@@ -134,7 +162,8 @@ inline Fit fit(const QString& source, const QFont& base, const QRectF& box, int 
         }
     }
 
-    const auto extent = detail::measure(result.text, result.font, width, alignment, gap);
+    result.formats = detail::within(formats, result.text.size());
+    const auto extent = detail::measure(result.text, result.font, width, alignment, gap, result.formats);
     result.lines = extent.lines;
     const double y = (alignment & Qt::AlignBottom) ? box.bottom() - extent.height
         : (alignment & Qt::AlignVCenter) ? box.center().y() - extent.height / 2 : box.top();
@@ -147,13 +176,16 @@ inline Fit fit(const QString& source, const QFont& base, const QRectF& box, int 
     return result;
 }
 
-// The fitted text laid out at its place in the box, for drawing it with
-// formats or asking where a character is. Drawing uses the painter's pen.
+// The fitted text laid out at its place in the box, for drawing it or asking
+// where a character is. Drawing uses the painter's pen where the formats set no
+// colour. `formats` replace the fit's own, for colours that change while the
+// text stays, such as sung syllables.
 inline std::unique_ptr<QTextLayout> layout(const Fit& fit, const QList<QTextLayout::FormatRange>& formats = {})
 {
     auto result = std::make_unique<QTextLayout>(fit.text, fit.font);
     result->setTextOption(detail::option(fit.alignment));
-    if (!formats.isEmpty()) result->setFormats(formats);
+    if (!formats.isEmpty()) result->setFormats(detail::within(formats, fit.text.size()));
+    else if (!fit.formats.isEmpty()) result->setFormats(fit.formats);
     result->beginLayout();
     double y = fit.bounds.top();
     for (QTextLine line = result->createLine(); line.isValid(); line = result->createLine()) {
