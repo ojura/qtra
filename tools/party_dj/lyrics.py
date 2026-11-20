@@ -169,8 +169,11 @@ class LyricsReader:
         deadline = time.monotonic() + READ_TIMEOUT
         identifier, connection, started, finished = uuid.uuid4().hex, None, False, False
         try:
-            source = Path(__file__).with_name('spotify_lyrics.js').read_text(encoding='utf-8')
-            ready, connection = self._step(source, deadline)
+            source = Path(__file__).with_name('spotify_lyrics.js').read_text(encoding='utf-8').strip().rstrip(';')
+            # The desktop client has no Harmony. The holder reads that client's own
+            # player only over Spotify's native debugging connection.
+            options = {'desktopClient': getattr(self.client, 'mode', None) == 'native'}
+            ready, connection = self._step(f'((laricsLyricsOptions) => {source})({json.dumps(options)})', deadline)
             if not isinstance(ready, dict):
                 raise LyricsReadError('The lyrics helper could not be loaded.')
             if ready.get('ready') is not True:

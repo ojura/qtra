@@ -34,7 +34,8 @@ class ConnectedFixture:
 
     def _evaluate_connected(self, expression, timeout=None):
         self.calls.append(expression)
-        if expression.startswith('(() =>'):
+        if expression.startswith('((laricsLyricsOptions) => (() =>'):
+            self.options = json.loads(expression[expression.rindex(')({') + 2:-1])
             return self.bootstrap
         if expression.startswith('window.__laricsLyrics.begin(...'):
             arguments = json.loads(expression.removeprefix('window.__laricsLyrics.begin(...')[:-1])
@@ -73,6 +74,13 @@ class LyricsReaderTests(unittest.TestCase):
         result['lines'][0]['text'] = 'Changed fixture'
         self.assertEqual(self.client.result, ready())
         self.assertEqual(self.client.session, 'existing-fixture-session')
+
+    def test_desktop_player_reads_only_over_the_native_connection(self):
+        self.reader.read(TARGET, RECORDING)
+        self.assertEqual(self.client.options, {'desktopClient': False})
+        self.client.mode = 'native'
+        self.reader.read(TARGET, RECORDING)
+        self.assertEqual(self.client.options, {'desktopClient': True})
 
     def test_missing_metadata_or_capability_never_starts_a_provider_read(self):
         for recording in ({**RECORDING, 'artUrl': ''}, {**RECORDING, 'durationMs': 0}):

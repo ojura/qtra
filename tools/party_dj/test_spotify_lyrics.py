@@ -28,11 +28,13 @@ function fixture(options={}) {
   const timers=new Map(), calls=[], unexpected=[], waits=[];
   const blocked=name=>{unexpected.push(name);throw new Error('Forbidden fixture operation: '+name);};
   const raw={track_window:{current_track:{uid:target.uid,uri:target.uri}}}, device={id:target.deviceId};
+  const state={item:{uid:target.uid,uri:target.uri}};
   const harmony={_hasFakeState:!!options.fake,getCurrentState:async()=>plain(raw),
     pause:()=>blocked('pause'),resume:()=>blocked('resume'),seek:()=>blocked('seek'),
     nextTrack:()=>blocked('next'),transfer:()=>blocked('transfer')};
-  const player={_harmony:harmony,getState:()=>blocked('generic state'),getQueue:()=>blocked('queue'),
-    addToQueue:()=>blocked('enqueue')};
+  // The desktop client has no Harmony; its holder reads the client's own player.
+  const player=options.desktop?{getState:()=>plain(state),getQueue:()=>blocked('queue'),addToQueue:()=>blocked('enqueue')}
+    :{_harmony:harmony,getState:()=>blocked('generic state'),getQueue:()=>blocked('queue'),addToQueue:()=>blocked('enqueue')};
   const devices={getActiveDevice:async()=>plain(device)};
   const builder={build:()=>{
     const request={};
@@ -63,8 +65,9 @@ function fixture(options={}) {
     Audio:()=>blocked('Audio'),speechSynthesis:{speak:()=>blocked('speech')},
     location:new Proxy({}, {get:()=>blocked('location read'),set:()=>blocked('navigation')})};
   const context=vm.createContext(sandbox);
-  const loaded=vm.runInContext(source,context,{timeout:1000});
-  const f={loaded,window,raw,device,harmony,calls,unexpected,waits,context,
+  const wrapped=options.desktop?'((laricsLyricsOptions) => '+source.trim()+')('+JSON.stringify({desktopClient:options.flag!==false})+')':source;
+  const loaded=vm.runInContext(wrapped,context,{timeout:1000});
+  const f={loaded,window,raw,state,device,harmony,calls,unexpected,waits,context,
     begin:(id='request-a',overrides={})=>window.__laricsLyrics.begin(id,{...target,...overrides},recording,clock+8000),
     poll:(id='request-a')=>plain(window.__laricsLyrics.poll(id)),
     advance:ms=>{clock+=ms;for(const [id,timer] of [...timers])if(timer.at<=clock){timers.delete(id);timer.fn();}},
@@ -128,6 +131,19 @@ async function check(name,run){await run();checks.push(name);}
   await check('missing instance does not resolve or invoke getter',async()=>{
     const f=fixture({missing:true});assert.equal(f.loaded.ready,false);assert.equal(f.calls.length,0);
   });
+  await check('desktop client reads through its own player',async()=>{
+    const f=fixture({desktop:true});assert.equal(f.loaded.ready,true);f.begin();await flush();
+    const result=f.poll();assert.equal(result.state,'done');assert.equal(result.result.timing,'line');
+    assert.equal(f.calls.length,1);
+  });
+  for(const field of ['uid','deviceId'])await check('desktop late '+field,async()=>{
+    const f=fixture({desktop:true,hold:true});f.begin();await flush();assert.equal(f.calls.length,1);
+    if(field==='deviceId')f.device.id='other-device';else f.state.item.uid='later-occurrence';
+    f.resolve();await flush();assert.equal(f.poll().state,'stale');
+  });
+  await check('desktop player needs the native connection flag',async()=>{
+    const f=fixture({desktop:true,flag:false});assert.equal(f.loaded.ready,false);assert.equal(f.calls.length,0);
+  });
   await check('synthetic local state blocks read',async()=>{
     const f=fixture({fake:true});f.begin();await flush();assert.equal(f.poll().state,'stale');assert.equal(f.calls.length,0);
   });
@@ -162,7 +178,7 @@ class SpotifyLyricsHolderTests(unittest.TestCase):
                 env={'LANG': 'C.UTF-8', 'LC_ALL': 'C.UTF-8'}, check=False)
         self.assertEqual(completed.returncode, 0, completed.stderr)
         result = json.loads(completed.stdout)
-        self.assertEqual(result, {'cases': 17, 'unexpectedOperations': 0})
+        self.assertEqual(result, {'cases': 21, 'unexpectedOperations': 0})
 
 
 if __name__ == '__main__':

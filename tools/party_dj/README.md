@@ -272,6 +272,10 @@ flag and does not emit that state.
 
 The service uses the same connected native client and RequestBuilder, with a
 bounded begin/poll read and exact UID/URI/device checks before and after it.
+The current occurrence comes from Harmony's state. The desktop client has no
+Harmony; over Spotify's own debugging connection (`mode` is `native`) the read
+takes it from that client's own PlayerAPI state instead, the same state its
+observations use.
 Service freshness and control-generation checks reject results that no longer
 belong to the current observation. Reading lyrics preserves the connection,
 navigation, transport and queue, does not renew agent presence, and leaves

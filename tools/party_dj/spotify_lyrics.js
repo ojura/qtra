@@ -47,9 +47,14 @@
   // Never resolve a registration or establish a session as a side effect.
   const builder = instance('RequestBuilder'), player = instance('PlayerAPI');
   const devices = instance('ConnectDevicesAPI'), harmony = player?._harmony;
-  if (typeof builder?.build !== 'function' || typeof harmony?.getCurrentState !== 'function'
+  // The desktop client has no Harmony; its PlayerAPI state is the client's own
+  // player. The service passes desktopClient only over Spotify's own debugging
+  // connection, so the web player still needs Harmony.
+  const options = typeof laricsLyricsOptions === 'object' && laricsLyricsOptions ? laricsLyricsOptions : {};
+  const desktop = options.desktopClient === true && !harmony && typeof player?.getState === 'function';
+  if (typeof builder?.build !== 'function' || (!desktop && typeof harmony?.getCurrentState !== 'function')
       || typeof devices?.getActiveDevice !== 'function') return {ready: false};
-  if (window.__laricsLyrics?.version === 1 && window.__laricsLyrics.isFor(registry, builder, player, devices)) {
+  if (window.__laricsLyrics?.version === 2 && window.__laricsLyrics.isFor(registry, builder, player, devices)) {
     return {ready: true};
   }
   window.__laricsLyrics?.dispose?.();
@@ -65,6 +70,11 @@
     && !job.cancelled && Date.now() < job.expires;
   const fail = state => { const error = new Error('Lyrics read unavailable.'); error.lyricsState = state; throw error; };
   async function currentTarget() {
+    if (desktop) {
+      const device = await devices.getActiveDevice();
+      const item = player.getState()?.item;
+      return {uid: item?.uid, uri: item?.uri, deviceId: device?.id};
+    }
     if (harmony._hasFakeState) fail('stale');
     const [raw, device] = await Promise.all([harmony.getCurrentState(), devices.getActiveDevice()]);
     if (harmony._hasFakeState) fail('stale');
@@ -128,7 +138,7 @@
     }
   }
   const api = {
-    version: 1,
+    version: 2,
     isFor: (r, b, p, d) => r === registry && b === builder && p === player && d === devices,
     begin(id, target, recording, expires) {
       const stamp = Date.now();
