@@ -1061,10 +1061,17 @@ public:
         chatScroll_ = new QPropertyAnimation(chat_->verticalScrollBar(), QByteArrayLiteral("value"), this);
         chatScroll_->setObjectName(QStringLiteral("partyChatScrollAnimation"));
         chatScroll_->setEasingCurve(QEasingCurve::InOutCubic);
+        connect(chatScroll_, &QAbstractAnimation::stateChanged, this, [this](QAbstractAnimation::State state, QAbstractAnimation::State) {
+            if (state != QAbstractAnimation::Stopped || chatScrollRuns_.empty() || chatScrollRuns_.back().ended >= 0) return;
+            auto& run = chatScrollRuns_.back();
+            run.ended = consoleClock_.elapsed(); run.reached = chat_->verticalScrollBar()->value();
+            run.outcome = chatScroll_->currentTime() >= chatScroll_->duration() ? QStringLiteral("finished")
+                : chatScrollStop_.isEmpty() ? QStringLiteral("stopped") : chatScrollStop_;
+        });
         connect(chat_->verticalScrollBar(), &QScrollBar::rangeChanged, this, [this](int, int) {
             // QTextBrowser can finish laying out new paragraphs after setHtml.
             // Keep following that later extent until the reader interacts.
-            if (followingBottom_) animateChatToBottom(220);
+            if (followingBottom_) animateChatToBottom(220, QStringLiteral("layout"));
         });
         suggestionArea_ = new MagicPanel(body); auto* suggestionArea = suggestionArea_;
         suggestionArea->setObjectName(QStringLiteral("partySuggestions"));
@@ -1150,7 +1157,7 @@ public:
             refreshWorkBadges(); updateDjPresence(); tickConsole();
             if (isVisible() && idleClock_.elapsed() >= 120000 && QApplication::mouseButtons() == Qt::NoButton
                 && !chat_->verticalScrollBar()->isSliderDown()) {
-                animateChatToBottom(800); idleClock_.restart();
+                animateChatToBottom(800, QStringLiteral("idle")); restartQuiet(QStringLiteral("idle return"));
             }
         });
         idleReturn_.start();
@@ -1181,7 +1188,7 @@ public:
         observeDjPresence({});
         withdrawnIds_.clear(); lastSentId_ = 0; recallBusy_ = false; alternateDraft_ = {}; cancelDescription(); ++searchVersion_;
         clearSearchResults();
-        chatScroll_->stop(); followingBottom_ = false; chat_->clear();
+        stopChatScroll(QStringLiteral("reset")); followingBottom_ = false; chat_->clear();
         if (isVisible()) fetchChat();
     }
     QJsonObject status() const
@@ -1209,6 +1216,8 @@ public:
                 {QStringLiteral("searchIntent"), searchIntent()}, {QStringLiteral("automaticSearchIntent"), automaticSearchIntent()},
                 {QStringLiteral("djPresence"), djPresence()},
                 {QStringLiteral("chatQuietMs"), idleClock_.elapsed()}, {QStringLiteral("chatIdleReturnMs"), 120000},
+                {QStringLiteral("chatQuietCause"), quietCause_}, {QStringLiteral("chatQuietRestarts"), qint64(quietRestarts_)},
+                {QStringLiteral("chatScrolls"), chatScrollStatus()},
                 {QStringLiteral("composerCursorPixels"), message_->viewport()->cursor().pixmap().width()},
                 {QStringLiteral("searchCount"), results_->count()}, {QStringLiteral("panelNotice"), noticeShown_},
                 {QStringLiteral("panelNoticeVisible"), notice_->isVisible()},
@@ -1293,7 +1302,7 @@ protected:
         if (event->type() == QEvent::KeyPress || event->type() == QEvent::Wheel || event->type() == QEvent::MouseButtonPress
             || event->type() == QEvent::MouseButtonRelease
             || (event->type() == QEvent::MouseMove && static_cast<QMouseEvent*>(event)->buttons() != Qt::NoButton)) {
-            idleClock_.restart(); chatScroll_->stop(); followingBottom_ = false;
+            restartQuiet(QStringLiteral("input")); stopChatScroll(QStringLiteral("input")); followingBottom_ = false;
         }
         if ((watched == message_ || watched == chat_) && (event->type() == QEvent::Move || event->type() == QEvent::Resize))
             updateSuggestionOverlay();
@@ -1416,13 +1425,40 @@ private:
     }
     static QString uuid() { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
     QString name() const { return name_->text().trimmed().isEmpty() ? QStringLiteral("Gost") : name_->text().trimmed(); }
-    void animateChatToBottom(int duration = 450)
+    // `reason` says what asked for the scroll: new content to follow, a later
+    // layout of that content, or the return after two quiet minutes.
+    void animateChatToBottom(int duration = 450, const QString& reason = QStringLiteral("follow"))
     {
         auto* scroll = chat_->verticalScrollBar();
-        chatScroll_->stop(); followingBottom_ = true;
+        stopChatScroll(QStringLiteral("replaced")); followingBottom_ = true;
         if (scroll->value() >= scroll->maximum()) return;
         chatScroll_->setDuration(duration); chatScroll_->setStartValue(scroll->value()); chatScroll_->setEndValue(scroll->maximum());
+        chatScrollRuns_.push_back({++chatScrollCount_, reason, scroll->value(), scroll->maximum(), duration,
+                                   idleClock_.elapsed(), quietRestarts_, consoleClock_.elapsed()});
+        while (chatScrollRuns_.size() > 16) chatScrollRuns_.pop_front();
         chatScroll_->start();
+    }
+    // Stopping a scroll records why it stopped before it reached its end.
+    void stopChatScroll(const QString& cause)
+    {
+        chatScrollStop_ = cause; chatScroll_->stop(); chatScrollStop_.clear();
+    }
+    // The quiet clock measures the time since the last conversation activity
+    // or input; the idle return waits for two quiet minutes on it.
+    void restartQuiet(const QString& cause)
+    {
+        idleClock_.restart(); quietCause_ = cause; ++quietRestarts_;
+    }
+    QJsonArray chatScrollStatus() const
+    {
+        QJsonArray result;
+        for (const auto& run : chatScrollRuns_)
+            result.append(QJsonObject{{QStringLiteral("id"), qint64(run.id)}, {QStringLiteral("reason"), run.reason},
+                {QStringLiteral("from"), run.from}, {QStringLiteral("to"), run.to}, {QStringLiteral("durationMs"), run.duration},
+                {QStringLiteral("quietMs"), run.quietMs}, {QStringLiteral("quietRestarts"), qint64(run.quietRestarts)},
+                {QStringLiteral("startedMs"), run.started}, {QStringLiteral("endedMs"), run.ended},
+                {QStringLiteral("outcome"), run.outcome}, {QStringLiteral("reached"), run.reached}});
+        return result;
     }
     void updateSuggestionOverlay()
     {
@@ -2473,7 +2509,7 @@ private:
             messageIds_.insert(id); messages_.append(message); changed = true; conversationActivity = true;
             if (consoleView_ == QStringLiteral("konzola")) ++unseenMessages_;
         }
-        if (conversationActivity) idleClock_.restart();
+        if (conversationActivity) restartQuiet(QStringLiteral("conversation"));
         if (!changed) {
             if (followBottom) animateChatToBottom();
             return;
@@ -2487,7 +2523,7 @@ private:
     {
         auto* scroll = chat_->verticalScrollBar();
         const bool atBottom = followBottom || scroll->value() >= scroll->maximum() - 8 || followingBottom_;
-        chatScroll_->stop(); followingBottom_ = false;
+        stopChatScroll(QStringLiteral("rendered")); followingBottom_ = false;
         const int oldScroll = scroll->value();
         struct Entry { qint64 at; quint64 order; QString html; };
         std::vector<Entry> entries;
@@ -2605,7 +2641,7 @@ private:
                 }
             }
         }
-        if (changed) idleClock_.restart();
+        if (changed) restartQuiet(QStringLiteral("withdrawn"));
         return changed;
     }
     void restoreAlternateDraft()
@@ -2732,7 +2768,20 @@ private:
     QNetworkAccessManager network_{this};
     QTimer searchDelay_, chatPoll_, idleReturn_, descriptionPoll_, noticeDismiss_;
     QElapsedTimer idleClock_;
+    QString quietCause_ = QStringLiteral("start"); quint64 quietRestarts_ = 0;
     QPropertyAnimation* chatScroll_;
+    // Each smooth scroll of the transcript, newest last: why it ran, from which
+    // value to which, the quiet time when it started, and how it ended
+    // ("running", "finished", or why it was stopped). Status reports them, so
+    // tests check what the animation did instead of sampling the scroll bar
+    // while it moves. Times are on consoleClock_.
+    struct ChatScrollRun {
+        quint64 id = 0; QString reason; int from = 0, to = 0, duration = 0; qint64 quietMs = 0; quint64 quietRestarts = 0;
+        qint64 started = 0, ended = -1; QString outcome = QStringLiteral("running"); int reached = -1;
+    };
+    std::deque<ChatScrollRun> chatScrollRuns_;
+    quint64 chatScrollCount_ = 0;
+    QString chatScrollStop_;
     QUrl base_;
     QPointer<party_scene::Commands> commands_;
     std::deque<ConsoleJob> jobs_;

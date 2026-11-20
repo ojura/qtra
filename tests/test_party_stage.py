@@ -1920,6 +1920,24 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
             self.client.request("object.invoke", {"objectName": "partyChat", "method": "setFocus"})
             subprocess.run(["xdotool", "key", "--clearmodifiers", combination], env=self.environment, check=True)
 
+        # The desk reports each smooth scroll of the transcript: why it ran,
+        # from which value to which, and how it ended. The checks read those
+        # facts, so a slow machine cannot make them miss an animation.
+        def scrolls(after=0):
+            return [run for run in self.run_stage()["chatScrolls"] if run["id"] > after]
+
+        def last_scroll():
+            runs = self.run_stage()["chatScrolls"]
+            return runs[-1]["id"] if runs else 0
+
+        def at_rest():
+            runs = self.run_stage()["chatScrolls"]
+            return (not runs or runs[-1]["outcome"] != "running") and scroll("value") == scroll("maximum")
+
+        def settled_at_bottom(after):
+            runs = scrolls(after)
+            return bool(runs) and runs[-1]["outcome"] == "finished" and runs[-1]["reached"] == scroll("maximum") == scroll("value")
+
         self.eventually(lambda: self.run_stage()["chatCount"] == 30 and scroll("maximum") > 0 and scroll("value") == scroll("maximum"),
                         "initial history did not smoothly reach the bottom")
         self.assertEqual(self.run_stage()["processingCount"], 1)
@@ -1936,26 +1954,47 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual(scroll("maximum"), height, "the processing badge changed transcript height")
         self.assertEqual(self.magic_bounds(), bounds)
 
-        old_bottom = scroll("value")
+        self.eventually(at_rest, "the transcript did not come to rest at the bottom")
+        old_bottom, before = scroll("value"), last_scroll()
         self.server.messages.append({"id": 31, "role": "assistant", "text": "A new reply.\n" * 5, "createdAt": stamp + 31})
-        self.eventually(lambda: old_bottom < scroll("value") < scroll("maximum"), "incoming chat jumped instead of animating")
+        self.eventually(lambda: scrolls(before), "incoming chat did not start a smooth scroll")
+        first = scrolls(before)[0]
+        self.assertEqual((first["reason"], first["from"]), ("follow", old_bottom), "incoming chat moved the transcript before animating")
+        self.assertGreater(first["to"], first["from"], "incoming chat did not scroll down")
+        self.assertGreater(first["durationMs"], 0, "incoming chat jumped instead of animating")
+        self.eventually(lambda: settled_at_bottom(before), "incoming chat did not scroll smoothly to the bottom")
         chat_key("Home")
         self.eventually(lambda: scroll("value") == 0, "user scrolling did not interrupt following")
+        settled = last_scroll()
         time.sleep(.65)
         self.assertEqual(scroll("value"), 0, "the canceled animation pulled the reader back down")
+        self.assertEqual(last_scroll(), settled, "following started again after the reader scrolled up")
+        self.assertEqual(self.run_stage()["chatQuietCause"], "input", "scrolling up did not restart the quiet timer")
+        restarts = self.run_stage()["chatQuietRestarts"]
         self.server.messages.append({"id": 32, "role": "assistant", "text": "This reply waits while you read.", "createdAt": stamp + 32})
         self.eventually(lambda: self.run_stage()["chatCount"] == 32, "the new reply did not arrive")
-        idle_started = time.monotonic()
-        self.assertEqual(self.run_stage()["chatIdleReturnMs"], 120000)
-        self.assertLess(self.run_stage()["chatQuietMs"], 3000, "the agent reply did not restart the quiet timer")
+        status = self.run_stage()
+        self.assertEqual(status["chatIdleReturnMs"], 120000)
+        self.assertEqual(status["chatQuietCause"], "conversation", "the agent reply did not restart the quiet timer")
+        self.assertGreater(status["chatQuietRestarts"], restarts, "the agent reply did not restart the quiet timer")
+        quiet = status["chatQuietRestarts"]
         self.assertEqual(scroll("value"), 0, "an incoming reply moved the reader away from older messages")
-        self.eventually(lambda: scroll("value") > 0, "idle chat did not return to the bottom", seconds=123)
-        self.assertGreaterEqual(time.monotonic() - idle_started, 119.3, "idle return started before two quiet minutes")
-        self.assertLess(scroll("value"), scroll("maximum"), "idle return jumped instead of animating")
-        self.eventually(lambda: scroll("value") == scroll("maximum"), "idle animation did not finish", seconds=3)
+        before = last_scroll()
+        self.assertEqual(scrolls(settled), [], "an incoming reply scrolled the reader")
+        # The idle return starts on the stage's own quiet clock, two minutes
+        # after the reply restarted it, and animates from the top.
+        self.eventually(lambda: any(run["reason"] == "idle" for run in scrolls(before)), "idle chat did not return to the bottom",
+                        seconds=130)
+        idle = next(run for run in scrolls(before) if run["reason"] == "idle")
+        self.assertEqual(idle["quietRestarts"], quiet, "something other than the reply restarted the quiet timer")
+        self.assertGreaterEqual(idle["quietMs"], 120000, "idle return started before two quiet minutes")
+        self.assertEqual(idle["from"], 0, "idle return did not start where the reader was")
+        self.assertGreater(idle["to"], 0)
+        self.assertGreater(idle["durationMs"], 0, "idle return jumped instead of animating")
+        self.eventually(lambda: settled_at_bottom(before), "idle animation did not finish")
         self.assertEqual(self.magic_bounds(), bounds)
 
-        old_bottom = scroll("value")
+        old_bottom, before = scroll("value"), last_scroll()
         message = "The guest sends a message.\nKeep this reply at the bottom."
         self.run_stage(composerDraft={"text": message, "cursor": len(message), "anchor": len(message)})
         self.key("Return")
@@ -1964,7 +2003,9 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         while time.monotonic() < deadline:
             self.assertGreaterEqual(scroll("value"), old_bottom, "sending a message jumped the transcript upward")
             time.sleep(.04)
-        self.eventually(lambda: scroll("value") == scroll("maximum"), "the sent message was not followed to the bottom")
+        self.eventually(lambda: settled_at_bottom(before), "the sent message was not followed to the bottom")
+        for run in scrolls(before):
+            self.assertGreaterEqual(run["from"], old_bottom, f"sending a message scrolled the transcript upward: {run}")
         self.assertEqual(self.composer_text(), "")
         chat_key("Home")
         self.eventually(lambda: scroll("value") == 0, "the reader could not revisit the history")

@@ -192,7 +192,13 @@ showing its error; the client never retries that GET automatically.
   two minutes without input or a new/edited message from either the guest or DJ,
   the conversation eases back to the latest message. Ongoing typing, scrolling,
   dragging or replies restart that quiet period; receipt and heartbeat refreshes
-  do not.
+  do not. Status lists the recent smooth scrolls under `chatScrolls`: why each
+  ran (`follow` for new content, `layout` when that content finished laying
+  out, `idle` for the return), the value it started from and the one it aimed
+  for, its duration, the quiet time when it started, and how it ended
+  (`finished`, or why it was stopped). `chatQuietCause` says what last
+  restarted the quiet period and `chatQuietRestarts` how often it has, so tests
+  check what the scroll did instead of sampling it while it moves.
 - The sidebar is 600 pixels wide. Suggestions float over the bottom of the
   conversation, directly above the composer, and disappear when there are no
   results. The transcript and composer keep the same bounds throughout loading,
