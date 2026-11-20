@@ -36,9 +36,18 @@ already knows. When a gap appears, fix it in the owner of the fact.
 
 qtra's core is the agent runtime (`src/agent`, `include/agent`) and the tools
 that work with any application, such as `tools/agentctl.py`,
-`tools/compile_snippet.py` and `tools/private_display.py`. The party is one
-application on top of it (`snippets/`, `include/demo/`, `tools/party_dj/`,
-`tools/launch_party_stage.py`).
+`tools/compile_snippet.py` and `tools/private_display.py`. Everything else is
+an application of it:
+
+- the cube demo: `src/` outside `src/agent`, the `qt_runtime_cube` executable,
+  its `cube_patch_*` modules and the other modules in `snippets/`;
+- the party, which runs inside the cube's host: `snippets/party_*.cpp`,
+  `include/demo/`, `tools/party_dj/` and `tools/launch_party_stage.py`.
+
+Core code and core tools name no application, the cube included. Where they
+still do (`src/agent/module_manager.cpp`, the defaults of `agentctl.py`,
+`compile_snippet.py` and `analyze_coverage.py`), move the name out into the
+application when you work there.
 
 - When application work runs into a gap in the core, such as a missing verb, a
   step that only one application's script performs, or a check that blocks a
