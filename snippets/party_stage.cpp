@@ -3279,7 +3279,11 @@ private:
     Bubble deliveryBubble(double w, double h, double u, double age) const
     {
         const auto pose = deliveryPose(w, h, u, age, formations_ ? formations_->current() : party_scene::Formation{});
-        const QRectF box(w * .5 - 205 * u, std::max(292 * u, pose.at.y() - 42 * pose.scale - 58 * u), 410 * u, 49 * u);
+        // Screen UI that moves does so on whole pixels: the raster engine puts
+        // text on whole pixels, so a box moving by fractions would slide under
+        // its own words.
+        const QRectF box(std::round(w * .5 - 205 * u), std::round(std::max(292 * u, pose.at.y() - 42 * pose.scale - 58 * u)),
+                         std::round(410 * u), std::round(49 * u));
         return {box, QPointF(std::clamp(pose.at.x(), box.left() + 12, box.right() - 12), box.bottom()),
                 QPointF(pose.at.x(), pose.at.y() - 28 * pose.scale)};
     }

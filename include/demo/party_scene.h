@@ -8,6 +8,7 @@
 #include <QByteArray>
 #include <QElapsedTimer>
 #include <QFontMetricsF>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QOpenGLContext>
@@ -298,6 +299,41 @@ private:
     QSize size_;
 };
 
+// Qt's glyph caches place a text run on whole device pixels, while the shapes
+// around it move by fractions of a pixel, so a title on the swaying tram or a
+// tag on a walking robot stepped against its own shapes. A run is drawn instead
+// from a cached image of its text, at its exact position with bilinear
+// filtering. The paint engine keeps that image's texture between frames.
+struct TextImage { QImage image; QPointF baseline; };   // baseline: the run's origin in image pixels
+inline const TextImage* textImage(const QString& text, const QFont& font, const QColor& color, qreal scaleX, qreal scaleY)
+{
+    static QHash<QString, TextImage> cache;
+    const QString key = font.key() + QLatin1Char('\x1f') + QString::number(color.rgba(), 16) + QLatin1Char('\x1f')
+        + QString::number(scaleX, 'g', 6) + QLatin1Char('\x1f') + QString::number(scaleY, 'g', 6) + QLatin1Char('\x1f') + text;
+    if (const auto found = cache.constFind(key); found != cache.constEnd()) return &found.value();
+    if (cache.size() >= 256) cache.clear();
+    // Measure and paint at the recording device's DPI, so point-sized fonts
+    // keep the size they were recorded with.
+    static const QPicture reference;
+    const int dotsX = qRound(reference.logicalDpiX() / .0254), dotsY = qRound(reference.logicalDpiY() / .0254);
+    QImage probe(1, 1, QImage::Format_ARGB32_Premultiplied); probe.setDotsPerMeterX(dotsX); probe.setDotsPerMeterY(dotsY);
+    const QFontMetricsF metrics(font, &probe);
+    const QRectF box = metrics.boundingRect(text)
+        | QRectF(0, -metrics.ascent(), metrics.horizontalAdvance(text), metrics.ascent() + metrics.descent());
+    const int pad = 2;
+    const QSize size(int(std::ceil(box.width() * scaleX)) + 2 * pad, int(std::ceil(box.height() * scaleY)) + 2 * pad);
+    if (box.isEmpty() || size.width() > 4096 || size.height() > 4096) return nullptr;
+    QImage image(size, QImage::Format_ARGB32_Premultiplied);
+    image.setDotsPerMeterX(dotsX); image.setDotsPerMeterY(dotsY); image.fill(Qt::transparent);
+    {
+        QPainter painter(&image);
+        painter.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing);
+        painter.translate(pad, pad); painter.scale(scaleX, scaleY); painter.translate(-box.left(), -box.top());
+        painter.setFont(font); painter.setPen(color); painter.drawText(QPointF(), text);
+    }
+    return &cache.insert(key, {image, QPointF(pad - box.left() * scaleX, pad - box.top() * scaleY)}).value();
+}
+
 // Replays into a painter whose base transform places the actor in its atlas
 // slot. The slot stays clipped: an actor's own clip intersects it, and an actor
 // that removes its clip returns to the slot.
@@ -349,8 +385,21 @@ inline void Recording::replay(QPainter& painter, const QTransform& base, const Q
         case Command::Points: painter.drawPoints(polygons[index]); break;
         case Command::Text: {
             const auto& run = texts[index];
-            if (painter.font() != run.font) painter.setFont(run.font);
-            painter.drawText(run.origin, run.text);
+            const QTransform device = painter.combinedTransform();
+            const QPen pen = painter.pen();
+            const TextImage* cached = device.type() <= QTransform::TxScale && device.m11() > 0 && device.m22() > 0
+                && pen.style() != Qt::NoPen && pen.brush().style() == Qt::SolidPattern
+                ? textImage(run.text, run.font, pen.color(), device.m11(), device.m22()) : nullptr;
+            if (cached) {
+                painter.save();
+                painter.setWorldTransform(QTransform()); painter.setRenderHint(QPainter::SmoothPixmapTransform);
+                painter.drawImage(device.map(run.origin) - cached->baseline, cached->image);
+                painter.restore();
+            } else {
+                // Rotated, sheared or patterned text keeps Qt's own text path.
+                if (painter.font() != run.font) painter.setFont(run.font);
+                painter.drawText(run.origin, run.text);
+            }
             break;
         }
         case Command::Image:

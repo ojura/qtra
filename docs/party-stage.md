@@ -535,7 +535,11 @@ so actors move at the cube's frame rate, about 60 per second. Each actor's
 QPainter commands are recorded in memory by a paint engine that also measures
 their device bounds, text included. Qt's OpenGL paint engine replays the
 recordings into a window-sized, 4x multisampled page; the page is resolved into
-one atlas texture holding up to four pages. Nothing is rasterized on the CPU or
+one atlas texture holding up to four pages. A text run is drawn from a cached
+image of its text, placed at its exact fractional position with bilinear
+filtering. Qt's glyph cache would put it on whole pixels while the shapes around
+it move by fractions, so the tram's destination sign stepped against the swaying
+tram and a robot's name against its tag. Nothing is rasterized on the CPU or
 uploaded. A shared sampling scale shrinks only when the actors would need more
 than four pages, so large viewports keep every submitted actor. At most 96
 actors are accepted per frame. A ground sprite drawn for one depth interval
