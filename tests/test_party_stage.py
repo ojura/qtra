@@ -277,7 +277,7 @@ class Service(BaseHTTPRequestHandler):
 
 @unittest.skipUnless(can_draw(), "a private display is required")
 class PartyStage(unittest.TestCase):
-    def setUp(self, audio_stub=False):
+    def setUp(self, audio_stub=False, poison_freed=True):
         for path in (BUILD / "qt_runtime_cube", BUILD / "agent_snippet_party_stage.so",
                      BUILD / "agent_snippet_orbit_sphere.so", BUILD / "agent_snippet_mobius_ring.so"):
             self.assertTrue(path.exists(), f"build the party stage first: {path}")
@@ -296,6 +296,12 @@ class PartyStage(unittest.TestCase):
         self.assertEqual(environment["QT_QPA_PLATFORM"], "xcb")
         self.assertNotIn("WAYLAND_DISPLAY", environment)
         environment["XDG_CONFIG_HOME"] = str(self.folder / "config")
+        if poison_freed:
+            # glibc fills freed memory with a pattern. Its per-thread cache
+            # skips that fill, so the cache is off. A module whose teardown
+            # reads or writes a destroyed object then crashes the host in the
+            # test that releases it, instead of corrupting the heap silently.
+            environment["GLIBC_TUNABLES"] = "glibc.malloc.tcache_count=0:glibc.malloc.perturb=165"
         if audio_stub:
             # Only this owned qtra child sees the fake Pulse symbols. The stub
             # rejects every device except its private token and never opens a
@@ -2020,6 +2026,57 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.eventually(lambda: len(self.server.posts) == 2 and scroll("value") == scroll("maximum"),
                         "an already-polled successful send did not follow the guest message")
         self.assertEqual(self.magic_bounds(), bounds)
+
+    def test_stage_release_during_a_chat_scroll_keeps_the_host_alive(self):
+        # Releasing the stage while the chat still scrolls tears the desk down
+        # with its scroll animation running. The host survives that, and the
+        # next generation takes the transcript over. The fixture poisons freed
+        # memory, so a handler that touches the destroyed desk crashes the host.
+        stamp = int(time.time() * 1000)
+        self.server.messages = [{"id": i, "role": "assistant", "name": "DJ", "status": "read",
+                                 "text": f"Message {i}.\nThe conversation keeps its place.", "createdAt": stamp + i}
+                                for i in range(1, 41)]
+        self.run_stage(stateFile=str(self.state_file), fullscreen=False)
+
+        def scroll(prop):
+            return self.client.request("object.get", {"objectName": "partyChatScroll", "property": prop})
+
+        def last_run():
+            runs = self.run_stage()["chatScrolls"]
+            return runs[-1] if runs else {"id": 0, "outcome": "none"}
+
+        def hold():
+            # A running scroll is stretched to ten minutes, so it is still
+            # running when the stage is released. A later layout of the new
+            # reply can replace it with a fresh scroll, which is stretched too.
+            for _ in range(10):
+                if last_run()["outcome"] != "running":
+                    return False
+                self.client.request("object.set", {"objectName": "partyChatScrollAnimation", "property": "duration", "value": 600000})
+                time.sleep(.1)
+            return last_run()["outcome"] == "running"
+
+        self.eventually(lambda: self.run_stage()["chatCount"] == 40 and scroll("maximum") > 0
+                        and scroll("value") == scroll("maximum") and last_run()["outcome"] != "running",
+                        "the history did not settle at the bottom")
+        held, sent = False, 40
+        for _ in range(6):
+            before = last_run()["id"]
+            sent += 1
+            self.server.messages.append({"id": sent, "role": "assistant", "text": "A new reply.\n" * 4, "createdAt": stamp + sent})
+            self.eventually(lambda: last_run()["id"] > before, "a new reply did not start a follow scroll")
+            held = hold()
+            if held:
+                break
+            self.eventually(lambda: last_run()["outcome"] != "running", "a follow scroll did not end")
+        self.assertTrue(held, "a follow scroll was never caught running")
+        self.run_stage(restore=True)
+        time.sleep(1)
+        self.assertIsNone(self.process.poll(), "releasing the stage during a chat scroll ended the host")
+        self.run_stage(stateFile=str(self.state_file), fullscreen=False)
+        self.eventually(lambda: self.run_stage()["chatCount"] == sent, "the next stage did not take the chat over")
+        time.sleep(1)
+        self.assertIsNone(self.process.poll(), "the host ended after the stage came back")
 
     def test_durable_work_updates_old_rows_without_completing_read_receipts(self):
         self.run_stage(stateFile=str(self.state_file), fullscreen=False)

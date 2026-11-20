@@ -1177,7 +1177,20 @@ public:
         });
         window->addDockWidget(Qt::RightDockWidgetArea, this); hide();
     }
-    ~RequestDesk() override { saveConsole(); cancelSearch(); cancelResultArtwork(); }
+    ~RequestDesk() override
+    {
+        saveConsole(); cancelSearch(); cancelResultArtwork();
+        // QDockWidget and QWidget tear down the dock and its children after
+        // this class's members are destroyed, and that teardown emits signals:
+        // the dock hides (visibilityChanged stops chatPoll_), the transcript's
+        // scroll range changes (a follow scroll is pushed into chatScrollRuns_),
+        // a running scroll stops, the focused name field finishes editing.
+        // Every handler captures the desk, so every connection into it is cut
+        // while its members still exist.
+        disconnect();
+        for (QObject* child : findChildren<QObject*>()) child->disconnect(this);
+        chatScroll_->stop();
+    }
     void setBase(const QString& url)
     {
         const QUrl next(url);
