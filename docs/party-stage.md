@@ -378,6 +378,39 @@ request, an eight-image cache, a 2MiB response cap, a 4096-pixel source-side lim
 and a 320-pixel decoded image. Late replies from an older URL are discarded.
 Painting performs no network or file work; a failed cover keeps a musical placeholder.
 
+## Text in boxes
+
+Every text box on the stage follows one rule, `include/demo/party_text.h`. Text
+takes the largest size, from its design size down to a minimum, at which it fits
+its box in at most a given number of lines. Text that does not fit even at the
+minimum size is cut at a whole word and ends with "…"; a single word longer than
+a line is cut inside the word. The same layout measures the text and draws it, so
+what is drawn is what was measured.
+
+The rule covers the header and current-track panel, the request card and its
+guest address, the queue cards and the mood line, the photograph's caption band,
+captions, the delivery bubble, the countdown's number and finale, both lyric
+panels (the sung line keeps its syllable colours), the desk's notice and the
+scene's name tags. Unless a box says otherwise, its text may shrink to 80% of the
+design size before it is cut. A caption may shrink to 60%, so a very long one is
+cut while it is still readable.
+
+Stage status reports every fitted box as last drawn under `text.boxes`, by name:
+its box, the lines' extent, the size chosen, the line count, whether words were
+cut and whether it fits. `text.overflow` names any text that left its box, and
+`text.shortened` names text that was cut. The scene's tags appear there too,
+under their actor names.
+
+```sh
+(cd build/release && ctest -R party-text --output-on-failure)
+python3 -m unittest discover -s tests -p test_party_stage.py -k every_text_box -v
+```
+
+The first checks the rule on fixed cases and on random texts in random boxes: the
+lines stay inside every box that can hold one line at the minimum size. The second
+gives every box on a private stage a text far too long for it and checks each
+report while the timed parts (notice, finale, delivery bubble) come and go.
+
 ## Verification
 
 ```sh

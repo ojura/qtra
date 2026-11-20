@@ -456,6 +456,14 @@ set_target_properties(agent_snippet_soliloquy_intermission PROPERTIES
     PREFIX "" OUTPUT_NAME "agent_snippet_soliloquy_intermission")
 stamp_with_host_build_id(agent_snippet_soliloquy_intermission)
 
+# The party stage's shared text-fitting rule (include/demo/party_text.h), on its own.
+add_executable(party_text_selftest tests/party_text_selftest.cpp)
+target_include_directories(party_text_selftest PRIVATE include)
+target_link_libraries(party_text_selftest PRIVATE Qt6::Gui)
+target_compile_options(party_text_selftest PRIVATE -Wall -Wextra -Wpedantic)
+add_test(NAME party-text COMMAND party_text_selftest)
+set_tests_properties(party-text PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
+
 add_library(agent_snippet_party_stage MODULE snippets/party_stage.cpp)
 target_include_directories(agent_snippet_party_stage PRIVATE include src)
 target_link_libraries(agent_snippet_party_stage PRIVATE

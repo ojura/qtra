@@ -6,6 +6,7 @@
 #include "demo/party_commands.h"
 #include "demo/party_formation.h"
 #include "demo/party_scene.h"
+#include "demo/party_text.h"
 
 #include <QAction>
 #include <QApplication>
@@ -1209,7 +1210,7 @@ public:
                 {QStringLiteral("djPresence"), djPresence()},
                 {QStringLiteral("chatQuietMs"), idleClock_.elapsed()}, {QStringLiteral("chatIdleReturnMs"), 120000},
                 {QStringLiteral("composerCursorPixels"), message_->viewport()->cursor().pixmap().width()},
-                {QStringLiteral("searchCount"), results_->count()}, {QStringLiteral("panelNotice"), notice_->text()},
+                {QStringLiteral("searchCount"), results_->count()}, {QStringLiteral("panelNotice"), noticeShown_},
                 {QStringLiteral("panelNoticeVisible"), notice_->isVisible()},
                 {QStringLiteral("panelBottomGap"), widget()->height() - send_->geometry().bottom() - 1},
                 {QStringLiteral("composerMode"), selectedTrack_.isEmpty() ? QStringLiteral("message") : QStringLiteral("dedication")},
@@ -1239,6 +1240,7 @@ public:
                 {QStringLiteral("selectedTrack"), selectedTrack_}};
     }
     void showNotice(const QString& words) { setNotice(words); }
+    QJsonObject noticeFit() const { return notice_->isVisible() ? noticeFit_ : QJsonObject{}; }
     void restoreDraft(const QJsonObject& draft)
     {
         if (draft.contains(QStringLiteral("lastSentMessageId"))) lastSentId_ = static_cast<qint64>(number(draft, "lastSentMessageId", 0));
@@ -1475,21 +1477,28 @@ private:
             return suggestionHint_->heightForWidth(width) + searchActivity_->height();
         return selectedPage_->sizeHint().height() + searchActivity_->height();
     }
-    // The notice shows its whole message. Only a message taller than the chat
-    // area is shortened, by whole words and with an ellipsis.
+    // The notice shows its whole message. A message taller than the chat area
+    // is cut by the shared fitting rule (include/demo/party_text.h), in the
+    // label's own font; the label gets the fitted lines, so it does not wrap
+    // them differently.
     void setNotice(const QString& words)
     {
         notice_->setToolTip(words);
         notice_->setText(words);
         notice_->setVisible(!words.isEmpty());
+        noticeFit_ = {}; noticeShown_ = words;
         if (words.isEmpty()) { noticeDismiss_.stop(); return; }
         updateSuggestionOverlay();
-        QString shown = words;
-        while (notice_->heightForWidth(notice_->width()) > notice_->height() && shown.size() > 1) {
-            const int cut = shown.lastIndexOf(QLatin1Char(' '), shown.size() - 2);
-            shown.truncate(cut > 0 ? cut : shown.size() - 1);
-            notice_->setText(shown + QStringLiteral("…"));
-        }
+        const QWidget* chat = notice_->parentWidget();
+        const int frame = notice_->height() - notice_->contentsRect().height();
+        const QRect content = notice_->contentsRect();
+        const double room = std::max(1, (chat ? chat->height() : notice_->height()) - 16 - frame);
+        const auto fit = party_text::fit(words, notice_->font(), QRectF(content.x(), content.y(), std::max(1, content.width() - 2), room),
+                                         Qt::AlignLeft | Qt::AlignTop, 1000, notice_->font().pixelSize());
+        notice_->setText(party_text::lines(fit));
+        updateSuggestionOverlay();
+        noticeFit_ = party_text::record(fit);
+        noticeShown_ = QString(fit.text).replace(QChar::LineSeparator, QLatin1Char('\n'));
         notice_->raise();
         // Longer messages stay up longer.
         noticeDismiss_.start(std::clamp(int(4000 + words.size() * 45), 6000, 14000));
@@ -2755,6 +2764,8 @@ private:
     MagicPanel* suggestionArea_;
     QPushButton *send_, *cancelSong_, *describe_, *alternate_;
     QLabel *presence_, *notice_, *suggestionHint_, *selectedTitle_, *selectedArtist_, *magicHelp_, *onlineBadge_ = nullptr;
+    QJsonObject noticeFit_;     // how the shown notice fit (party_text::record)
+    QString noticeShown_;       // the message as shown, cut when it did not fit, without the label's line breaks
     QTextBrowser* chat_;
     QNetworkAccessManager resultArtNetwork_{this};
     QCache<QString, QImage> resultArtCache_{24};
@@ -3076,10 +3087,29 @@ public:
             // The finale card at full size, as painted, so its fit can be checked.
             const double u = std::clamp(std::min(width() / 1280.0, height() / 800.0), .65, 2.0);
             const auto card = finaleCard(width(), height(), u);
-            const QRectF words = QFontMetricsF(card.font).boundingRect(card.text, Qt::AlignCenter | Qt::TextWordWrap, countdownFinale_);
             result.insert(QStringLiteral("countdownCard"), QJsonObject{
                 {QStringLiteral("area"), bounds(countdownRect(width(), height(), u))}, {QStringLiteral("band"), bounds(card.band)},
-                {QStringLiteral("words"), bounds(words)}, {QStringLiteral("pixels"), card.font.pixelSize()}});
+                {QStringLiteral("words"), bounds(card.words.bounds)}, {QStringLiteral("pixels"), card.words.font.pixelSize()}});
+        }
+        {
+            // Every fitted text box as last drawn: the overlay, the desk's
+            // notice and the scene's name tags. `overflow` names text that left
+            // its box; `shortened` names text cut with "…".
+            QJsonObject boxes; QJsonArray overflow, shortened;
+            const auto collect = [&](const QString& name, const QJsonObject& fit) {
+                boxes.insert(name, fit);
+                if (!fit.value(QStringLiteral("fits")).toBool(true)) overflow.append(name);
+                if (fit.value(QStringLiteral("shortened")).toBool()) shortened.append(name);
+            };
+            for (const auto* pass : {&layerText_, &animatedText_})
+                for (auto i = pass->begin(); i != pass->end(); ++i) collect(i.key(), i.value());
+            if (desk_ && !desk_->noticeFit().isEmpty()) collect(QStringLiteral("notice"), desk_->noticeFit());
+            if (scene_) {
+                const auto tags = scene_->status().value(QStringLiteral("text")).toObject();
+                for (auto i = tags.begin(); i != tags.end(); ++i) collect(i.key(), i.value().toObject());
+            }
+            result.insert(QStringLiteral("text"), QJsonObject{{QStringLiteral("boxes"), boxes},
+                {QStringLiteral("overflow"), overflow}, {QStringLiteral("shortened"), shortened}});
         }
         result.insert(QStringLiteral("delivery"), QJsonObject{{QStringLiteral("kind"), robotName(missionKind_)},
             {QStringLiteral("text"), missionText_}, {QStringLiteral("age"), seconds() - missionStart_}});
@@ -3178,6 +3208,7 @@ protected:
     // Time-driven parts of the overlay, drawn over the cached layer.
     void paintAnimated(QPainter& p, const QRect& dirty)
     {
+        animatedText_.clear(); textPass_ = &animatedText_;
         p.setRenderHint(QPainter::Antialiasing); p.setRenderHint(QPainter::TextAntialiasing);
         const double w = width(), h = height(), t = seconds();
         const double u = std::clamp(std::min(w / 1280.0, h / 800.0), .65, 2.0);
@@ -3220,8 +3251,10 @@ protected:
             p.setPen(QPen(alpha(orange, .25), radius * .07)); p.setBrush(Qt::NoBrush); p.drawEllipse(centre, radius, radius);
             p.setPen(QPen(orange, radius * .07, Qt::SolidLine, Qt::RoundCap));
             p.drawArc(QRectF(centre - QPointF(radius, radius), QSizeF(radius * 2, radius * 2)), 90 * 16, int(-360 * 16 * second));
-            QFont font = stageFont(radius * (1.05 + .18 * beat), true); p.setFont(font);
-            p.setPen(QColor(255, 244, 228)); p.drawText(area, Qt::AlignCenter, digits);
+            p.setPen(QColor(255, 244, 228));
+            drawFitted(p, QStringLiteral("countdown.number"), digits, stageFont(radius * (1.05 + .18 * beat), true),
+                       QRectF(centre - QPointF(radius * .95, radius * .95), QSizeF(radius * 1.9, radius * 1.9)), Qt::AlignCenter, 1,
+                       radius * .3);
         } else {
             const double finale = -left;                                      // 0 → 2.2 s
             const double grow = smooth(std::min(1.0, finale / .25)), fade = smooth(std::min(1.0, (2.2 - finale) / .5));
@@ -3232,34 +3265,24 @@ protected:
             const double scale = .7 + .3 * grow;
             p.translate(centre); p.scale(scale, scale); p.translate(-centre);
             p.setPen(Qt::NoPen); p.setBrush(QColor(6, 10, 22, 215)); p.drawRoundedRect(card.band, radius * .2, radius * .2);
-            p.setFont(card.font); p.setPen(orange); p.drawText(card.text, Qt::AlignCenter | Qt::TextWordWrap, countdownFinale_);
+            p.setPen(orange); party_text::draw(p, card.words);
+            textPass_->insert(QStringLiteral("countdown.finale"), party_text::record(card.words));
         }
         p.restore();
     }
-    // The finale's card and words. The words take the largest size, up to the
-    // design size, at which they fit the countdown area in at most two lines;
-    // the card grows to hold them. Painting is clipped to the countdown area,
-    // so anything outside it would be cut off.
-    struct FinaleCard { QRectF band, text; QFont font; };
+    // The finale's card and words. The words follow the shared fitting rule in
+    // the countdown area less its padding, in at most two lines, and the card
+    // grows to hold them. Painting is clipped to the countdown area.
+    struct FinaleCard { QRectF band; party_text::Fit words; };
     FinaleCard finaleCard(double w, double h, double u) const
     {
         const QRectF area = countdownRect(w, h, u);
         const double radius = area.height() * .40, pad = radius * .14;
-        const QSizeF room(area.width() - 2 * pad, area.height() - 2 * pad);
-        const auto flags = Qt::AlignCenter | Qt::TextWordWrap;
-        QFont font = stageFont(radius * .62, true);
-        QRectF block;
-        for (int pixels = font.pixelSize(); ; pixels = std::max(12, int(pixels * .94))) {
-            font.setPixelSize(pixels);
-            const QFontMetricsF metrics(font);
-            block = metrics.boundingRect(QRectF(QPointF(), room), flags, countdownFinale_);
-            const bool fits = block.width() <= room.width() && block.height() <= std::min(room.height(), 2 * metrics.lineSpacing() + 1);
-            if (fits || pixels == 12) break;
-        }
-        const QPointF centre = area.center();
-        const QRectF band(area.x(), centre.y() - std::max(radius * .55, block.height() / 2 + pad),
-                          area.width(), std::max(radius * 1.1, block.height() + 2 * pad));
-        return {band, band.adjusted(pad, pad, -pad, -pad), font};
+        const QFont font = stageFont(radius * .62, true);
+        const auto sizing = party_text::fit(countdownFinale_, font, area.adjusted(pad, pad, -pad, -pad), Qt::AlignCenter, 2, 12);
+        const double half = std::max(radius * .55, sizing.bounds.height() / 2 + pad);
+        const QRectF band(area.x(), area.center().y() - half, area.width(), 2 * half);
+        return {band, party_text::fit(countdownFinale_, font, band.adjusted(pad, pad, -pad, -pad), Qt::AlignCenter, 2, 12)};
     }
     QRectF progressBar(double u) const
     {
@@ -3273,9 +3296,22 @@ protected:
         return duration > 0 ? unit(trackProgress() / duration) : 0;
     }
     void invalidateLayer() { layerDirty_ = true; update(); }
+    // Draws text in its box by the shared fitting rule (include/demo/party_text.h)
+    // and records how it fit, under `name`, for stage status. The pen gives the
+    // colour. Unless given, the minimum size is 80% of the design size.
+    party_text::Fit drawFitted(QPainter& p, const QString& name, const QString& words, const QFont& font, const QRectF& box,
+                               int alignment, int maxLines = 1, double minimumPixels = -1, double gap = 0)
+    {
+        const auto fit = party_text::fit(words, font, box, alignment, maxLines,
+                                         minimumPixels >= 0 ? minimumPixels : std::max(11.0, font.pixelSize() * .8), gap);
+        party_text::draw(p, fit);
+        textPass_->insert(name, party_text::record(fit));
+        return fit;
+    }
     // State-driven overlay: header, now playing, request card, book photograph and queue.
     void paintLayer(QPainter& p)
     {
+        layerText_.clear(); textPass_ = &layerText_;
         p.setRenderHint(QPainter::Antialiasing); p.setRenderHint(QPainter::TextAntialiasing);
         const double w = width(), h = height();
         const double u = std::clamp(std::min(w / 1280.0, h / 800.0), .65, 2.0);
@@ -3294,12 +3330,12 @@ protected:
             p.fillRect(QRectF(0, h - 110 * u, w, 110 * u), bottom);
 
 
-            p.setFont(uiFont(u, UiMetrics::body, true)); p.setPen(orange);
-            p.drawText(QRectF(margin, 22 * u, w * .55, 28 * u), Qt::AlignLeft | Qt::AlignVCenter,
-                       QStringLiteral("LARICS / LYRICS"));
-            p.setFont(uiFont(u, UiMetrics::small)); p.setPen(QColor("#b7bfd1"));
-            p.drawText(QRectF(margin, 49 * u, w * .55, 21 * u), Qt::AlignLeft | Qt::AlignVCenter,
-                       QStringLiteral("after hours   ·   robots have requests too"));
+            p.setPen(orange);
+            drawFitted(p, QStringLiteral("header.title"), QStringLiteral("LARICS / LYRICS"), uiFont(u, UiMetrics::body, true),
+                       QRectF(margin, 22 * u, w * .55, 28 * u), Qt::AlignLeft | Qt::AlignVCenter);
+            p.setPen(QColor("#b7bfd1"));
+            drawFitted(p, QStringLiteral("header.subtitle"), QStringLiteral("after hours   ·   robots have requests too"),
+                       uiFont(u, UiMetrics::small), QRectF(margin, 49 * u, w * .55, 21 * u), Qt::AlignLeft | Qt::AlignVCenter);
 
             const auto now = state_.value(QStringLiteral("nowPlaying")).toObject();
             const QString title = text(now, "title", QStringLiteral("The lab is warming up"));
@@ -3318,15 +3354,16 @@ protected:
                 p.setPen(alpha(orange, .8)); p.setFont(stageFont(37 * u)); p.drawText(cover, Qt::AlignCenter, QStringLiteral("♪"));
             }
             const double textInset = 106 * u;
-            p.setPen(orange); p.setFont(uiFont(u, UiMetrics::body, true));
-            p.drawText(playing.adjusted(textInset, 12 * u, -19 * u, 0), Qt::AlignTop,
-                       now.value(QStringLiteral("playing")).toBool() ? QStringLiteral("Sada svira") : QStringLiteral("Na repertoaru"));
-            p.setPen(white); p.setFont(stageFont(25 * u, true));
-            p.drawText(playing.adjusted(textInset, 33 * u, -19 * u, -30 * u), Qt::AlignLeft | Qt::AlignVCenter,
-                       QFontMetrics(p.font()).elidedText(title, Qt::ElideRight, qRound(infoWidth - textInset - 19 * u)));
-            p.setPen(QColor("#b9c7db")); p.setFont(uiFont(u, UiMetrics::secondary));
-            p.drawText(playing.adjusted(textInset, 71 * u, -19 * u, 0), Qt::AlignTop,
-                       QFontMetrics(p.font()).elidedText(artist, Qt::ElideRight, qRound(infoWidth - textInset - 19 * u)));
+            p.setPen(orange);
+            drawFitted(p, QStringLiteral("playing.state"),
+                       now.value(QStringLiteral("playing")).toBool() ? QStringLiteral("Sada svira") : QStringLiteral("Na repertoaru"),
+                       uiFont(u, UiMetrics::body, true), playing.adjusted(textInset, 12 * u, -19 * u, -64 * u), Qt::AlignLeft | Qt::AlignTop);
+            p.setPen(white);
+            drawFitted(p, QStringLiteral("playing.title"), title, stageFont(25 * u, true),
+                       playing.adjusted(textInset, 33 * u, -19 * u, -30 * u), Qt::AlignLeft | Qt::AlignVCenter);
+            p.setPen(QColor("#b9c7db"));
+            drawFitted(p, QStringLiteral("playing.artist"), artist, uiFont(u, UiMetrics::secondary),
+                       playing.adjusted(textInset, 71 * u, -19 * u, -6 * u), Qt::AlignLeft | Qt::AlignTop);
             const double duration = number(now, "durationMs", 0);
             if (duration > 0 && trackClockKnown_) {
                 // The filled part is time-driven (paintAnimated).
@@ -3338,11 +3375,11 @@ protected:
             const bool wideQr = requestWidth >= 300 * u;
             const double qrSide = std::min((wideQr ? 152 : 116) * u, requestWidth - 28 * u);
             panel(p, requestRect_, cyan);
-            p.setFont(uiFont(u, UiMetrics::body, true)); p.setPen(white);
+            p.setPen(white);
             const QRectF requestHeading(requestRect_.x() + 16 * u, requestRect_.y() + 12 * u,
                                         requestWidth - (wideQr ? qrSide + 48 * u : 32 * u), 27 * u);
-            p.drawText(requestHeading, (wideQr ? Qt::AlignLeft : Qt::AlignHCenter) | Qt::AlignTop,
-                       QFontMetrics(p.font()).elidedText(QStringLiteral("Daj pjesmu."), Qt::ElideRight, qRound(requestHeading.width())));
+            drawFitted(p, QStringLiteral("request.heading"), QStringLiteral("Daj pjesmu."), uiFont(u, UiMetrics::body, true),
+                       requestHeading, (wideQr ? Qt::AlignLeft : Qt::AlignHCenter) | Qt::AlignTop);
             const QRectF qrRect(wideQr ? requestRect_.right() - qrSide - 14 * u : requestRect_.center().x() - qrSide / 2,
                                 requestRect_.y() + (wideQr ? 14 : 42) * u, qrSide, qrSide);
             qrBounds_ = qrRect;
@@ -3359,19 +3396,20 @@ protected:
             p.setFont(uiFont(u, UiMetrics::secondary, true)); p.setPen(cyan);
             const double labelWidth = wideQr ? requestHeading.width() : requestWidth - 16 * u;
             if (wideQr) {
-                p.setFont(uiFont(u, UiMetrics::secondary)); p.setPen(QColor("#c1d1e5"));
-                p.drawText(QRectF(requestHeading.x(), requestRect_.y() + 49 * u, labelWidth, 61 * u), Qt::AlignLeft | Qt::TextWordWrap,
-                           QStringLiteral("Skeniraj i pošalji pjesmu DJ-u."));
+                p.setPen(QColor("#c1d1e5"));
+                drawFitted(p, QStringLiteral("request.body"), QStringLiteral("Skeniraj i pošalji pjesmu DJ-u."), uiFont(u, UiMetrics::secondary),
+                           QRectF(requestHeading.x(), requestRect_.y() + 49 * u, labelWidth, 61 * u), Qt::AlignLeft | Qt::AlignTop, 2);
             }
-            p.setFont(uiFont(u, UiMetrics::secondary, true)); p.setPen(cyan);
-            p.drawText(QRectF(requestRect_.x() + (wideQr ? 16 : 8) * u, requestRect_.y() + (wideQr ? 123 : 158) * u, labelWidth, 24 * u),
-                       wideQr ? Qt::AlignLeft | Qt::AlignVCenter : Qt::AlignCenter,
-                       shortcutKey(GuestShortcut::Search) + (wideQr ? QStringLiteral(" · zatraži") : QString()));
+            p.setPen(cyan);
+            drawFitted(p, QStringLiteral("request.shortcut"), shortcutKey(GuestShortcut::Search) + (wideQr ? QStringLiteral(" · zatraži") : QString()),
+                       uiFont(u, UiMetrics::secondary, true),
+                       QRectF(requestRect_.x() + (wideQr ? 16 : 8) * u, requestRect_.y() + (wideQr ? 123 : 158) * u, labelWidth, 24 * u),
+                       wideQr ? Qt::AlignLeft | Qt::AlignVCenter : Qt::AlignCenter);
             const QString guestUrl = text(state_, "requestUrl");
             if (!guestUrl.isEmpty() && wideQr) {
-                p.setFont(uiFont(u, UiMetrics::small)); p.setPen(QColor("#b2c5df"));
-                p.drawText(QRectF(requestHeading.x(), requestRect_.y() + 151 * u, labelWidth, 22 * u), Qt::AlignLeft | Qt::AlignVCenter,
-                           QFontMetrics(p.font()).elidedText(guestUrl, Qt::ElideMiddle, qRound(labelWidth)));
+                p.setPen(QColor("#b2c5df"));
+                drawFitted(p, QStringLiteral("request.url"), guestUrl, uiFont(u, UiMetrics::small),
+                           QRectF(requestHeading.x(), requestRect_.y() + 151 * u, labelWidth, 22 * u), Qt::AlignLeft | Qt::AlignVCenter);
             }
 
         }
@@ -3385,23 +3423,25 @@ protected:
                 const auto track = queue[i].toObject();
                 const QRectF box(margin + i * (cell + gap), h - 70 * u, cell, 62 * u);
                 panel(p, box, orange, .92);
-                p.setFont(uiFont(u, UiMetrics::icon, true)); p.setPen(orange);
-                p.drawText(QRectF(box.x() + 8 * u, box.y(), 25 * u, box.height()), Qt::AlignVCenter, QString::number(i + 1));
-                p.setFont(uiFont(u, UiMetrics::body, true)); p.setPen(white);
-                p.drawText(QRectF(box.x() + 38 * u, box.y() + 5 * u, cell - 46 * u, 28 * u), Qt::AlignVCenter,
-                    QFontMetrics(p.font()).elidedText(text(track, "title"), Qt::ElideRight, qRound(cell - 46 * u)));
+                const QString card = QStringLiteral("queue.%1.").arg(i + 1);
+                p.setPen(orange);
+                drawFitted(p, card + QStringLiteral("number"), QString::number(i + 1), uiFont(u, UiMetrics::icon, true),
+                           QRectF(box.x() + 8 * u, box.y(), 25 * u, box.height()), Qt::AlignLeft | Qt::AlignVCenter);
+                p.setPen(white);
+                const auto title = drawFitted(p, card + QStringLiteral("title"), text(track, "title"), uiFont(u, UiMetrics::body, true),
+                                              QRectF(box.x() + 38 * u, box.y() + 5 * u, cell - 46 * u, 28 * u), Qt::AlignLeft | Qt::AlignVCenter);
                 const QString detail = text(track, "status") == QStringLiteral("pending") ? QStringLiteral("Zahtjev čeka DJ-a") : text(track, "artist");
-                p.setFont(uiFont(u, UiMetrics::secondary)); p.setPen(QColor("#c3d1e3"));
-                p.drawText(QRectF(box.x() + 38 * u, box.y() + 34 * u, cell - 46 * u, 23 * u), Qt::AlignVCenter,
-                    QFontMetrics(p.font()).elidedText(detail, Qt::ElideRight, qRound(cell - 46 * u)));
+                p.setPen(QColor("#c3d1e3"));
+                const auto detailFit = drawFitted(p, card + QStringLiteral("detail"), detail, uiFont(u, UiMetrics::secondary),
+                                                  QRectF(box.x() + 38 * u, box.y() + 34 * u, cell - 46 * u, 23 * u), Qt::AlignLeft | Qt::AlignVCenter);
                 queuePreview_.append(QJsonObject{{QStringLiteral("title"), text(track, "title")},
-                    {QStringLiteral("titleFontPixels"), uiFont(u, UiMetrics::body, true).pixelSize()},
-                    {QStringLiteral("detailFontPixels"), p.font().pixelSize()},
+                    {QStringLiteral("titleFontPixels"), title.font.pixelSize()},
+                    {QStringLiteral("detailFontPixels"), detailFit.font.pixelSize()},
                     {QStringLiteral("uid"), text(track, "uid")}, {QStringLiteral("bounds"), QJsonArray{box.x(), box.y(), box.width(), box.height()}}});
             }
             return;
         }
-        p.setFont(uiFont(u, UiMetrics::secondary)); p.setPen(QColor("#a3b3c9"));
+        p.setPen(QColor("#a3b3c9"));
         const auto mood = state_.value(QStringLiteral("mood")).toObject();
         QString moodLabel = text(mood, "label", QStringLiteral("Dobra frekvencija"));
         QString next;
@@ -3410,11 +3450,11 @@ protected:
             next = QStringLiteral("Slijedi  ") + text(q, "title");
             if (!text(q, "requestedBy").isEmpty()) next += QStringLiteral("  ·  ") + text(q, "requestedBy");
         } else next = QStringLiteral("Tvoj zahtjev može biti sljedeći.");
-        p.drawText(QRectF(margin, h - 34 * u, w * .68, 24 * u), Qt::AlignVCenter,
-                   QFontMetrics(p.font()).elidedText(next, Qt::ElideRight, qRound(w * .68)));
+        drawFitted(p, QStringLiteral("mood.next"), next, uiFont(u, UiMetrics::secondary),
+                   QRectF(margin, h - 34 * u, w * .68, 24 * u), Qt::AlignLeft | Qt::AlignVCenter);
         p.setPen(orange);
-        p.drawText(QRectF(w * .71, h - 34 * u, w * .29 - margin, 24 * u), Qt::AlignRight | Qt::AlignVCenter,
-                   moodLabel + QStringLiteral("  ·  F11"));
+        drawFitted(p, QStringLiteral("mood.label"), moodLabel + QStringLiteral("  ·  F11"), uiFont(u, UiMetrics::secondary),
+                   QRectF(w * .71, h - 34 * u, w * .29 - margin, 24 * u), Qt::AlignRight | Qt::AlignVCenter);
     }
 private:
     QAction* createShortcut(GuestShortcut kind, std::function<void()> triggered)
@@ -4021,21 +4061,6 @@ private:
         if (frame.status == QStringLiteral("waiting") || frame.status == QStringLiteral("finished")) frame.phase = frame.status;
         return frame;
     }
-    static double layOutLyrics(QTextLayout& layout, double width, double gap)
-    {
-        layout.clearLayout();
-        QTextOption option; option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere); option.setAlignment(Qt::AlignHCenter);
-        layout.setTextOption(option); layout.beginLayout();
-        double height = 0;
-        while (true) {
-            QTextLine row = layout.createLine();
-            if (!row.isValid()) break;
-            row.setLineWidth(width); row.setPosition(QPointF(0, height)); height += row.height() + gap;
-        }
-        layout.endLayout();
-        return std::max(0.0, height - gap);
-    }
-
     bool drawSourceLyrics(QPainter& p, double w, double h, double u, const QColor& accent)
     {
         const auto frame = sourceLyricsFrame();
@@ -4048,9 +4073,9 @@ private:
         const QRectF next(card.x() + 28 * u, card.y() + 308 * v, card.width() - 56 * u, 45 * v);
         const QRectF title = card.adjusted(24 * u, 18 * v, -24 * u, -330 * v);
         p.save(); p.setClipRect(card); panel(p, card, QColor("#7de4ed"), .95);
-        p.setFont(uiFont(u, UiMetrics::body, true)); p.setPen(QColor("#7de4ed"));
-        p.drawText(title, Qt::AlignLeft | Qt::AlignVCenter, QFontMetrics(p.font()).elidedText(
-            QStringLiteral("STIHOVI · ") + frame.title, Qt::ElideRight, qRound(title.width() * .68)));
+        p.setPen(QColor("#7de4ed"));
+        drawFitted(p, QStringLiteral("lyrics.title"), QStringLiteral("STIHOVI · ") + frame.title, uiFont(u, UiMetrics::body, true),
+                   QRectF(title.x(), title.y(), title.width() * .68, title.height()), Qt::AlignLeft | Qt::AlignVCenter);
         QString label;
         if (frame.available) {
             label = frame.untimed ? QStringLiteral("Bez vremenskih oznaka")
@@ -4059,16 +4084,18 @@ private:
                 : frame.countIn > 0 ? QStringLiteral("Za %1 s").arg(static_cast<int>(std::ceil(frame.countIn / 1000)))
                 : QStringLiteral("Redak po redak");
         }
-        p.setFont(uiFont(u, UiMetrics::secondary)); p.setPen(QColor("#b6c5dc"));
-        p.drawText(title, Qt::AlignRight | Qt::AlignVCenter, label);
+        p.setPen(QColor("#b6c5dc"));
+        drawFitted(p, QStringLiteral("lyrics.state"), label, uiFont(u, UiMetrics::secondary),
+                   QRectF(title.x() + title.width() * .70, title.y(), title.width() * .30, title.height()), Qt::AlignRight | Qt::AlignVCenter);
         const auto rectangle = [](const QRectF& r) { return QJsonArray{r.x(), r.y(), r.width(), r.height()}; };
         karaokeGeometry_ = {{QStringLiteral("bounds"), rectangle(card)}, {QStringLiteral("lineBounds"), rectangle(current)},
             {QStringLiteral("nextBounds"), rectangle(next)}, {QStringLiteral("note"), QJsonArray()}};
         if (!frame.available) {
-            p.setFont(stageFont(32 * u, true)); p.setPen(QColor("#d5e0ee"));
-            p.drawText(current, Qt::AlignCenter | Qt::TextWordWrap, frame.reason);
-            p.setFont(uiFont(u, UiMetrics::secondary)); p.setPen(QColor("#aebcd0"));
-            p.drawText(next, Qt::AlignCenter, QStringLiteral("%1 zatvara prikaz.").arg(shortcutKey(GuestShortcut::Lyrics)));
+            p.setPen(QColor("#d5e0ee"));
+            drawFitted(p, QStringLiteral("lyrics.reason"), frame.reason, stageFont(32 * u, true), current, Qt::AlignCenter, 3, 14);
+            p.setPen(QColor("#aebcd0"));
+            drawFitted(p, QStringLiteral("lyrics.hint"), QStringLiteral("%1 zatvara prikaz.").arg(shortcutKey(GuestShortcut::Lyrics)),
+                       uiFont(u, UiMetrics::secondary), next, Qt::AlignCenter);
         } else if (frame.untimed) {
             sourceLyricsText_->setGeometry(card.adjusted(28 * u, 78 * v, -28 * u, -42 * v).toAlignedRect());
             sourceLyricsText_->setFont(stageFont(38 * u));
@@ -4078,31 +4105,25 @@ private:
         } else {
             // The provider supplies line starts only. Highlight the complete
             // current line without creating words, syllables or end timestamps.
-            const auto drawLine = [&](const QString& words, const QRectF& bounds, double size, QColor color, bool bold) {
-                QFont font = stageFont(size * u, bold); QTextLayout layout(words, font);
-                double height = layOutLyrics(layout, bounds.width(), 6 * v);
-                while (height > bounds.height() && font.pixelSize() > uiFont(u, UiMetrics::small).pixelSize()) {
-                    font.setPixelSize(font.pixelSize() - 1); layout.setFont(font);
-                    height = layOutLyrics(layout, bounds.width(), 6 * v);
-                }
-                p.save(); p.setClipRect(bounds); p.setPen(color);
-                layout.draw(&p, QPointF(bounds.x(), bounds.y() + std::max(0.0, (bounds.height() - height) / 2)));
-                p.restore();
+            const auto drawLine = [&](const QString& name, const QString& words, const QRectF& bounds, double size, QColor color, bool bold, int lines) {
+                p.setPen(color);
+                drawFitted(p, name, words, stageFont(size * u, bold), bounds, Qt::AlignCenter, lines, uiFont(u, UiMetrics::small).pixelSize(), 6 * v);
             };
-            drawLine(text(frame.line, "text"), current, 58, accent, true);
+            drawLine(QStringLiteral("lyrics.line"), text(frame.line, "text"), current, 58, accent, true, 4);
             line(p, QPointF(card.left() + 28 * u, card.top() + 282 * v),
                  QPointF(card.right() - 28 * u, card.top() + 282 * v), QColor("#34475f"), u);
             if (!frame.next.isEmpty()) {
-                p.setFont(uiFont(u, UiMetrics::small, true)); p.setPen(QColor("#a8bad2"));
-                p.drawText(QRectF(next.x(), card.top() + 286 * v, next.width(), 19 * v), Qt::AlignCenter, QStringLiteral("SLJEDEĆE"));
-                drawLine(text(frame.next, "text"), next, 30, QColor("#aebcd0"), false);
+                p.setPen(QColor("#a8bad2"));
+                drawFitted(p, QStringLiteral("lyrics.nextLabel"), QStringLiteral("SLJEDEĆE"), uiFont(u, UiMetrics::small, true),
+                           QRectF(next.x(), card.top() + 286 * v, next.width(), 19 * v), Qt::AlignCenter);
+                drawLine(QStringLiteral("lyrics.next"), text(frame.next, "text"), next, 30, QColor("#aebcd0"), false, 2);
             }
         }
         if (!frame.provider.isEmpty()) {
             const QRectF attribution(card.x() + 28 * u, card.bottom() - 30 * v, card.width() - 56 * u, 24 * v);
-            p.setFont(uiFont(u, UiMetrics::small)); p.setPen(QColor("#b6c5dc"));
-            p.drawText(attribution, Qt::AlignCenter, QFontMetrics(p.font()).elidedText(
-                QStringLiteral("Izvor: ") + frame.provider, Qt::ElideRight, qRound(attribution.width())));
+            p.setPen(QColor("#b6c5dc"));
+            drawFitted(p, QStringLiteral("lyrics.attribution"), QStringLiteral("Izvor: ") + frame.provider, uiFont(u, UiMetrics::small),
+                       attribution, Qt::AlignCenter);
         }
         p.restore(); return true;
     }
@@ -4119,18 +4140,19 @@ private:
         const QRectF current = card.adjusted(28 * u, 92 * v, -28 * u, -124 * v);
         const QRectF next(card.x() + 28 * u, card.y() + 308 * v, card.width() - 56 * u, 62 * v);
         p.save(); p.setClipRect(card); panel(p, card, QColor("#7de4ed"), .95);
-        p.setFont(uiFont(u, UiMetrics::body, true)); p.setPen(QColor("#7de4ed"));
+        p.setPen(QColor("#7de4ed"));
         const QRectF titleRect = card.adjusted(24 * u, 18 * v, -24 * u, -330 * v);
-        p.drawText(titleRect, Qt::AlignLeft | Qt::AlignVCenter,
-                   QFontMetrics(p.font()).elidedText((frame.manual ? QStringLiteral("PROBA STIHOVA · ") : QStringLiteral("STIHOVI · ")) + frame.title,
-                                                    Qt::ElideRight, qRound(titleRect.width() * .68)));
+        drawFitted(p, QStringLiteral("lyrics.title"), (frame.manual ? QStringLiteral("PROBA STIHOVA · ") : QStringLiteral("STIHOVI · ")) + frame.title,
+                   uiFont(u, UiMetrics::body, true), QRectF(titleRect.x(), titleRect.y(), titleRect.width() * .68, titleRect.height()),
+                   Qt::AlignLeft | Qt::AlignVCenter);
         const auto rectangle = [](const QRectF& r) { return QJsonArray{r.x(), r.y(), r.width(), r.height()}; };
         if (!frame.available) {
-            p.setFont(stageFont(32 * u, true)); p.setPen(QColor("#d5e0ee"));
-            p.drawText(current, Qt::AlignCenter | Qt::TextWordWrap, frame.reason);
-            p.setFont(uiFont(u, UiMetrics::secondary)); p.setPen(QColor("#aebcd0"));
-            p.drawText(next, Qt::AlignCenter | Qt::TextWordWrap,
-                       QStringLiteral("Kad stihovi budu spremni, pojavit će se ovdje. %1 zatvara prikaz.").arg(shortcutKey(GuestShortcut::Lyrics)));
+            p.setPen(QColor("#d5e0ee"));
+            drawFitted(p, QStringLiteral("lyrics.reason"), frame.reason, stageFont(32 * u, true), current, Qt::AlignCenter, 3, 14);
+            p.setPen(QColor("#aebcd0"));
+            drawFitted(p, QStringLiteral("lyrics.hint"),
+                       QStringLiteral("Kad stihovi budu spremni, pojavit će se ovdje. %1 zatvara prikaz.").arg(shortcutKey(GuestShortcut::Lyrics)),
+                       uiFont(u, UiMetrics::secondary), next, Qt::AlignCenter, 2);
             p.restore();
             karaokeGeometry_ = {{QStringLiteral("bounds"), rectangle(card)}, {QStringLiteral("lineBounds"), rectangle(current)}};
             return;
@@ -4142,18 +4164,16 @@ private:
         else if (frame.phase == QStringLiteral("finished")) stateLabel = QStringLiteral("Bravo, ekipa!");
         else if (frame.countIn > 0) stateLabel = QStringLiteral("Za %1 s").arg(static_cast<int>(std::ceil(frame.countIn / 1000)));
         else if (frame.phase == QStringLiteral("outro")) stateLabel = QStringLiteral("Završni taktovi");
-        p.setFont(uiFont(u, UiMetrics::secondary)); p.setPen(QColor("#b6c5dc"));
-        p.drawText(titleRect, Qt::AlignRight | Qt::AlignVCenter, stateLabel);
+        p.setPen(QColor("#b6c5dc"));
+        drawFitted(p, QStringLiteral("lyrics.state"), stateLabel, uiFont(u, UiMetrics::secondary),
+                   QRectF(titleRect.x() + titleRect.width() * .70, titleRect.y(), titleRect.width() * .30, titleRect.height()),
+                   Qt::AlignRight | Qt::AlignVCenter);
 
-        const QString words = text(frame.line, "text");
-        QFont font = stageFont(58 * u, true);
-        QTextLayout layout(words, font);
-        double height = layOutLyrics(layout, current.width(), 30 * v);
-        while (height > current.height() && font.pixelSize() > std::max(16, qRound(16 * u))) {
-            font.setPixelSize(font.pixelSize() - 1); layout.setFont(font);
-            height = layOutLyrics(layout, current.width(), 30 * v);
-        }
-        const QPointF origin(current.left(), current.top() + std::max(0.0, (current.height() - height) / 2));
+        // The sung line keeps its syllable colours, so it is laid out from its
+        // fit with formats instead of drawn by drawFitted.
+        const auto fitted = party_text::fit(text(frame.line, "text"), stageFont(58 * u, true), current, Qt::AlignCenter, 4,
+                                            std::max(16, qRound(16 * u)), 30 * v);
+        const QString words = fitted.text;
         QList<QTextLayout::FormatRange> formats;
         const auto syllables = frame.line.value(QStringLiteral("syllables")).toArray();
         int offset = 0, noteOffset = 0, noteLength = 0;
@@ -4168,34 +4188,31 @@ private:
             }
             formats.append(range); offset += length;
         }
-        layout.setFormats(formats); layOutLyrics(layout, current.width(), 30 * v);
-        p.setPen(QColor("#d5e0ee")); layout.draw(&p, origin);
+        const auto layout = party_text::layout(fitted, formats);
+        p.setPen(QColor("#d5e0ee")); layout->draw(&p, QPointF());
+        textPass_->insert(QStringLiteral("lyrics.line"), party_text::record(fitted));
         QPointF note;
         if (!words.isEmpty() && noteLength > 0) {
             const double cursor = std::clamp(noteOffset + noteLength * frame.progress, 0.0, double(words.size()));
             const int left = std::min(static_cast<int>(std::floor(cursor)), static_cast<int>(words.size()) - 1);
-            const QTextLine row = layout.lineForTextPosition(left);
+            const QTextLine row = layout->lineForTextPosition(left);
             if (row.isValid()) {
                 const int right = std::min(left + 1, row.textStart() + row.textLength());
                 const double x0 = row.cursorToX(left), x1 = row.cursorToX(right);
                 const double bounce = frame.phase == QStringLiteral("syllable") ? std::sin(frame.progress * pi) * 16 * v : 0;
-                note = origin + QPointF(x0 + (x1 - x0) * (cursor - left), row.y() - 7 * v - bounce);
+                note = QPointF(x0 + (x1 - x0) * (cursor - left), row.y() - 7 * v - bounce);
                 p.setFont(stageFont(32 * u, true)); p.setPen(orange);
                 p.drawText(QRectF(note.x() - 25 * u, note.y() - 40 * v, 50 * u, 40 * v), Qt::AlignCenter, QStringLiteral("♪"));
             }
         }
         line(p, QPointF(card.left() + 28 * u, card.top() + 282 * v), QPointF(card.right() - 28 * u, card.top() + 282 * v), QColor("#34475f"), u);
         if (!frame.next.isEmpty()) {
-            p.setFont(uiFont(u, UiMetrics::small, true)); p.setPen(QColor("#a8bad2"));
-            p.drawText(QRectF(next.x(), card.top() + 286 * v, next.width(), 19 * v), Qt::AlignCenter, QStringLiteral("SLJEDEĆE"));
-            QFont nextFont = stageFont(30 * u);
-            QTextLayout nextLayout(text(frame.next, "text"), nextFont);
-            double nextHeight = layOutLyrics(nextLayout, next.width(), 4 * v);
-            while (nextHeight > next.height() && nextFont.pixelSize() > std::max(14, qRound(13 * u))) {
-                nextFont.setPixelSize(nextFont.pixelSize() - 1); nextLayout.setFont(nextFont);
-                nextHeight = layOutLyrics(nextLayout, next.width(), 4 * v);
-            }
-            p.setPen(QColor("#aebcd0")); nextLayout.draw(&p, QPointF(next.x(), next.y() + std::max(0.0, (next.height() - nextHeight) / 2)));
+            p.setPen(QColor("#a8bad2"));
+            drawFitted(p, QStringLiteral("lyrics.nextLabel"), QStringLiteral("SLJEDEĆE"), uiFont(u, UiMetrics::small, true),
+                       QRectF(next.x(), card.top() + 286 * v, next.width(), 19 * v), Qt::AlignCenter);
+            p.setPen(QColor("#aebcd0"));
+            drawFitted(p, QStringLiteral("lyrics.next"), text(frame.next, "text"), stageFont(30 * u), next, Qt::AlignCenter, 2,
+                       std::max(14, qRound(13 * u)), 4 * v);
         }
         p.restore();
         karaokeGeometry_ = {{QStringLiteral("bounds"), rectangle(card)}, {QStringLiteral("lineBounds"), rectangle(current)},
@@ -4333,14 +4350,17 @@ private:
     {
         return std::clamp(number(state_.value(QStringLiteral("scene")).toObject(), "graphicsScale", 1), .75, 2.0);
     }
+    static double captionMinimum(double u) { return std::max(12.0, 24 * u * .6); }
     QRectF captionRect(double w, double h, double u) const
     {
         if (cue_.text.isEmpty()) return {};
-        const QFontMetricsF fm(stageFont(24 * u, true));
         const double widest = std::min(w * .79, 1000 * u);
-        const QRectF bounds = fm.boundingRect(QRectF(0, 0, widest - 54 * u, h * .32), Qt::TextWordWrap | Qt::AlignCenter, cue_.text);
-        const double width = std::min(widest, std::max(360 * u, bounds.width() + 54 * u));
-        const double height = std::min(128 * u, bounds.height() + 36 * u);
+        // The card holds the caption's fitted words: at most three lines, and a
+        // caption too long for them is cut rather than shrunk below 60%.
+        const auto words = party_text::fit(cue_.text, stageFont(24 * u, true), QRectF(0, 0, widest - 54 * u, 128 * u - 36 * u),
+                                           Qt::AlignCenter, 3, captionMinimum(u));
+        const double width = std::min(widest, std::max(360 * u, words.bounds.width() + 54 * u));
+        const double height = std::min(128 * u, words.bounds.height() + 36 * u);
         return QRectF((w - width) / 2, h - 134 * u - height, width, height);
     }
     double graphicsBottom(double w, double h, double u) const
@@ -4357,14 +4377,10 @@ private:
         const double opacity = std::min(smooth(age / .6), smooth((cue_.seconds - age) / .65));
         p.save(); p.setOpacity(opacity);
         const QRectF card = captionRect(w, h, u);
-        const QRectF words = card.adjusted(27 * u, 18 * u, -27 * u, -18 * u);
-        QFont font = stageFont(24 * u, true);
-        while (font.pixelSize() > 12 && QFontMetricsF(font).boundingRect(words, Qt::AlignCenter | Qt::TextWordWrap, cue_.text).height() > words.height())
-            font.setPixelSize(font.pixelSize() - 1);
-        p.setFont(font);
         panel(p, card, orange, .93);
         p.setPen(white);
-        p.drawText(words, Qt::AlignCenter | Qt::TextWordWrap, cue_.text);
+        drawFitted(p, QStringLiteral("caption"), cue_.text, stageFont(24 * u, true), card.adjusted(27 * u, 18 * u, -27 * u, -18 * u),
+                   Qt::AlignCenter, 3, captionMinimum(u));
         p.restore();
     }
     void submitScene(party_scene::Frame& frame)
@@ -4477,15 +4493,16 @@ private:
     {
         const QString name = robotName(kind);
         const QFont font = stageFont(std::clamp(pose.scale * 10, 14.0, 32.0), true);
+        const double widest = font.pixelSize() * 12.0;
         const bool flies = robotFlies(kind);
         const auto placed = party_scene::placeTag(frame, id + QStringLiteral("-tag"), id, pose.at.x(),
-            party_scene::tagSize(font, name), flies ? party_scene::TagSide::Above : party_scene::TagSide::Below,
+            party_scene::tagSize(font, name, widest), flies ? party_scene::TagSide::Above : party_scene::TagSide::Below,
             3 * pose.scale, QRectF(0, 0, width(), h - 78 * u));
         if (placed.box.isEmpty()) return;
         const bool onFloor = !flies && placed.side == party_scene::TagSide::Below;
         const float depth = onFloor ? party_scene::groundDepth(placed.box.bottom() / h) : pose.depth;
         party_scene::addTag(frame, placed.name, depth, QPointF(placed.box.center().x(), placed.box.top()), name, font,
-                            QColor("#eaf6ff"), alpha(accent, .55));
+                            QColor("#eaf6ff"), alpha(accent, .55), widest);
     }
     // The delivery robot crosses the set: in from the left, a pause at the
     // centre, then out to the right.
@@ -4525,10 +4542,11 @@ private:
         const auto pose = deliveryPose(w, h, u, age, formations_ ? formations_->current() : party_scene::Formation{});
         // The bubble widens and wraps up to three lines for a robot message.
         const double width = (missionHoldsText_ ? 560 : 410) * u;
-        const QFontMetricsF metrics(uiFont(u, UiMetrics::secondary, true));
-        const double lines = std::clamp(std::ceil(metrics.boundingRect(QRectF(0, 0, width - 28 * u, 1e6), Qt::TextWordWrap,
-                                                                        bubbleWords(age)).height() / metrics.lineSpacing()), 1.0, 3.0);
-        const double height = 49 * u + (lines - 1) * metrics.lineSpacing();
+        const QFont font = uiFont(u, UiMetrics::secondary, true);
+        const double line = QFontMetricsF(font).lineSpacing();
+        const auto words = party_text::fit(bubbleWords(age), font, QRectF(0, 0, width - 28 * u, 39 * u + 2 * line), Qt::AlignCenter, 3,
+                                           std::max(11.0, font.pixelSize() * .8));
+        const double height = 49 * u + (words.lines - 1) * QFontMetricsF(words.font).lineSpacing();
         // Screen UI that moves does so on whole pixels: the raster engine puts
         // text on whole pixels, so a box moving by fractions would slide under
         // its own words.
@@ -4544,8 +4562,9 @@ private:
         const auto bubble = deliveryBubble(w, h, u, age);
         panel(p, bubble.box, orange, .94);
         line(p, bubble.anchor, bubble.tip, alpha(orange, .55), 1.2);
-        p.setFont(uiFont(u, UiMetrics::secondary, true)); p.setPen(QColor("#ffe4cc"));
-        p.drawText(bubble.box.adjusted(14 * u, 5 * u, -14 * u, -5 * u), Qt::AlignCenter | Qt::TextWordWrap, bubbleWords(age));
+        p.setPen(QColor("#ffe4cc"));
+        drawFitted(p, QStringLiteral("bubble"), bubbleWords(age), uiFont(u, UiMetrics::secondary, true),
+                   bubble.box.adjusted(14 * u, 5 * u, -14 * u, -5 * u), Qt::AlignCenter, 3);
     }
     // An authenticated call to the local party service as the native operator.
     // Only a loopback service with a readable admin token qualifies. The
@@ -5062,10 +5081,11 @@ private:
         panel(p, band, orange, .95);
         bookImage_ = destination; bookCaption_ = band;
         const QRectF titleRect(band.left() + 18 * u, band.top() + 12 * u, band.width() - 36 * u, titleMetrics.height());
-        p.setFont(titleFont); p.setPen(QColor("#f9e6d5"));
-        p.drawText(titleRect, Qt::AlignCenter, titleMetrics.elidedText(title, Qt::ElideRight, titleRect.width()));
-        p.setFont(sourceFont); p.setPen(QColor("#a6b6ca"));
-        p.drawText(QRectF(band.left(), titleRect.bottom() + 3 * u, band.width(), sourceMetrics.height()), Qt::AlignCenter, source);
+        p.setPen(QColor("#f9e6d5"));
+        drawFitted(p, QStringLiteral("book.title"), title, titleFont, titleRect, Qt::AlignCenter);
+        p.setPen(QColor("#a6b6ca"));
+        drawFitted(p, QStringLiteral("book.source"), source, sourceFont,
+                   QRectF(band.left() + 18 * u, titleRect.bottom() + 3 * u, band.width() - 36 * u, sourceMetrics.height()), Qt::AlignCenter);
         p.restore();
         return card;
     }
@@ -5120,6 +5140,10 @@ private:
     QAction *requestAction_ = nullptr, *fullAction_ = nullptr, *escapeAction_ = nullptr, *spotifyAction_ = nullptr, *returnAction_ = nullptr, *playbackAction_ = nullptr;
     QAction *previousAction_ = nullptr, *nextAction_ = nullptr, *lyricsAction_ = nullptr;
     QRectF requestRect_, qrBounds_, playingBounds_, bookImage_, bookCaption_;
+    // Fitted text by name, as last drawn: the overlay's state layer and its
+    // time-driven parts are painted at different times, so each keeps its own.
+    QMap<QString, QJsonObject> layerText_, animatedText_;
+    QMap<QString, QJsonObject>* textPass_ = &layerText_;
     QSet<QString> seenCues_;
     QQueue<Cue> pending_;
     Cue cue_;

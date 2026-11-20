@@ -2471,6 +2471,82 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual(self.editor_draft(), draft)
         self.assertTrue(next(item for item in self.run_stage()["shortcutControls"] if item["key"] == "Ctrl+L")["checked"])
 
+    def test_every_text_box_keeps_long_text_inside(self):
+        # Every text box on the stage gets a text far too long for it. Each one
+        # shrinks, wraps and is cut at a whole word with "…" by the shared
+        # fitting rule (include/demo/party_text.h), so its lines stay in its box.
+        long_text = " ".join(["Ovo", "je", "namjerno", "predugačak", "tekst", "za", "svaku", "kutiju", "na", "pozornici"] * 12)
+        long_word = "Riječbezikakvograzmakaodpočetkadokrajakojasenemožeprelomiti" * 3
+        photo = self.folder / "long-caption.ppm"
+        photo.write_bytes(b"P6\n16 9\n255\n" + bytes(200 for _ in range(16 * 9 * 3)))
+        now = int(time.time() * 1000)
+        self.state["nowPlaying"] = {"title": long_text, "artist": long_word, "playing": True, "durationMs": 180000,
+                                    "progressMs": 30000, "observedAt": now}
+        self.state["requestUrl"] = "http://" + long_word + ".example:8787/zahtjev"
+        self.state["queue"] = ([{"title": long_text, "artist": long_word, "uid": f"long-{i}"} for i in range(3)]
+                               + [{"title": long_word, "status": "pending", "uid": "long-pending"}])
+        self.state["caption"] = {"id": "long-caption", "text": long_text, "seconds": 60, "createdAt": now}
+        self.state["bookMoment"] = {"imagePath": str(photo), "title": long_text, "page": 307, "expiresAt": now + 600000}
+        self.state["karaoke"] = {"enabled": True, "title": long_text, "source": "manual", "status": "paused",
+                                 "durationMs": 90000, "positionMs": 1500, "sampledAt": now, "offsetMs": 0,
+                                 "lines": [{"text": long_text, "startMs": 1000, "endMs": 60000,
+                                            "syllables": [{"text": long_text, "startMs": 1000, "endMs": 60000}]},
+                                           {"text": long_text, "startMs": 61000, "endMs": 80000,
+                                            "syllables": [{"text": long_text, "startMs": 61000, "endMs": 80000}]}]}
+        self.state["revision"] += 1
+        self.write_state()
+        self.run_stage(stateFile=str(self.state_file), fullscreen=False, lyricsMode=True)
+        windows = subprocess.check_output(["xdotool", "search", "--pid", str(self.process.pid), "--name", "LARICS"],
+                                          env=self.environment, text=True).splitlines()
+        subprocess.run(["xdotool", "windowsize", "--sync", windows[-1], "2560", "1600"], env=self.environment, check=True)
+        self.eventually(lambda: self.run_stage()["revision"] == self.state["revision"], "the long state did not arrive")
+
+        def check(report):
+            self.assertEqual(report["overflow"], [], "text left its box")
+            for name, fit in report["boxes"].items():
+                box, bounds = fit["box"], fit["bounds"]
+                inside = (bounds[0] >= box[0] - 1 and bounds[1] >= box[1] - 1
+                          and bounds[0] + bounds[2] <= box[0] + box[2] + 1 and bounds[1] + bounds[3] <= box[1] + box[3] + 1)
+                self.assertTrue(inside, f"{name} left its box: {fit}")
+
+        def sample(required, cut, seconds):
+            # Text shows at different times, so the report is sampled until
+            # every box has been seen, and every sample is checked.
+            seen, shortened = set(), set()
+            deadline = time.monotonic() + seconds
+            while time.monotonic() < deadline and not required <= seen:
+                report = self.run_stage()["text"]
+                check(report)
+                seen |= report["boxes"].keys(); shortened |= set(report["shortened"])
+                time.sleep(.15)
+            self.assertLessEqual(required, seen, f"never drawn: {sorted(required - seen)}")
+            for name in cut:
+                self.assertIn(name, shortened, f"{name} was not cut although its text is far too long")
+
+        # Commands put long text into the notice and the countdown finale. The
+        # countdown command keeps 40 characters of its finale, and the chat area
+        # holds this notice, so both only have to fit.
+        self.magic("/" + long_word)
+        self.set_text("partyMessage", "/odbrojavanje 1 " + long_text)
+        self.key("Return")
+        sample({"header.title", "header.subtitle", "playing.state", "playing.title", "playing.artist", "request.heading",
+                "request.body", "request.shortcut", "request.url", "queue.1.title", "queue.1.detail", "queue.4.detail",
+                "caption", "book.title", "book.source", "countdown.finale", "notice", "lyrics.title", "lyrics.line",
+                "lyrics.next", "fleet-VIV-tag"},
+               ("playing.title", "playing.artist", "request.url", "queue.1.title", "caption", "book.title",
+                "lyrics.title", "lyrics.line"), 14)
+
+        # The delivery bubble is hidden under a photograph, and the bottom strip
+        # shows the next request and the mood only without a queue.
+        self.state["bookMoment"] = None
+        self.state["queue"] = []
+        self.state["mood"] = {"label": long_text}
+        self.state["revision"] += 1
+        self.write_state()
+        self.eventually(lambda: self.run_stage()["revision"] == self.state["revision"], "the second state did not arrive")
+        self.magic("/robot VIV " + long_text)
+        sample({"bubble", "mood.next", "mood.label"}, ("bubble", "mood.label"), 14)
+
     def test_karaoke_clock_note_and_stable_lyric_area(self):
         self.run_stage(stateFile=str(self.state_file), fullscreen=False, lyricsMode=True)
         windows = subprocess.check_output(["xdotool", "search", "--pid", str(self.process.pid), "--name", "LARICS"],

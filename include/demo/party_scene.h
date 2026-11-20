@@ -4,6 +4,7 @@
 // cube's QObject tree, not in a DSO-local static. The host retains loaded DSOs,
 // so the first owner's inline vtable remains valid across independent reloads.
 #include "cube_widget.h"
+#include "demo/party_text.h"
 
 #include <QByteArray>
 #include <QElapsedTimer>
@@ -477,17 +478,22 @@ public:
     std::vector<Sprite> sprites;
     std::vector<TagPlacement> tags;
     QString error;
+    QJsonObject text;       // fitted text items by name (party_text::record)
 private:
     QSize size_;
     detail::RecordingDevice device_;
 };
 
 // A name tag: text on its own dark rounded backing, so it stays readable over
-// any scene content.
-inline QSizeF tagSize(const QFont& font, const QString& text)
+// any scene content. Its text follows the shared fitting rule
+// (include/demo/party_text.h), in one line no wider than maxWidth; the tag is
+// as wide as its fitted text.
+inline QSizeF tagSize(const QFont& font, const QString& text, double maxWidth = 1e6)
 {
     const QFontMetricsF metrics(font);
-    return {metrics.horizontalAdvance(text) + metrics.height(), metrics.height() * 1.32};
+    const auto words = party_text::fit(text, font, QRectF(0, 0, maxWidth, metrics.height() * 1.32), Qt::AlignCenter, 1,
+                                       std::max(10.0, font.pixelSize() * .75));
+    return {words.bounds.width() + metrics.height(), metrics.height() * 1.32};
 }
 
 // Places a tag against the bounds its owner drew this frame, as the recorder
@@ -522,21 +528,25 @@ inline TagPlacement placeTag(Frame& frame, const QString& name, const QString& o
     return placement;
 }
 inline void addTag(Frame& frame, const QString& name, float depth, QPointF topCenter, const QString& text,
-                   const QFont& font, const QColor& ink, const QColor& edge)
+                   const QFont& font, const QColor& ink, const QColor& edge, double maxWidth = 1e6)
 {
+    const QSizeF size = tagSize(font, text, maxWidth);
+    const QRectF box(topCenter.x() - size.width() / 2, topCenter.y(), size.width(), size.height());
+    const auto words = party_text::fit(text, font, box.adjusted(size.height() * .35, 0, -size.height() * .35, 0), Qt::AlignCenter, 1,
+                                       std::max(10.0, font.pixelSize() * .75));
     frame.add(name, depth, [&](QPainter& p) {
-        const QSizeF size = tagSize(font, text);
-        const QRectF box(topCenter.x() - size.width() / 2, topCenter.y(), size.width(), size.height());
         p.setPen(QPen(edge, std::max(1.0, size.height() * .05))); p.setBrush(QColor(7, 12, 24, 216));
         p.drawRoundedRect(box, size.height() / 2, size.height() / 2);
-        p.setFont(font); p.setPen(ink); p.drawText(box, Qt::AlignCenter, text);
+        p.setPen(ink); party_text::draw(p, words);
     });
+    frame.text.insert(name, party_text::record(words));
 }
 
 class Scene final : public QObject {
 public:
-    // Modules built against a different Scene or Frame layout refuse the shared object.
-    static constexpr int abi = 4;
+    // Modules built against a different Scene or Frame layout refuse the shared
+    // object. 5: Frame and Scene carry fitted text records besides the tags.
+    static constexpr int abi = 5;
     using Provider = std::function<void(Frame&)>;
     static Scene* acquire(CubeWidget* cube)
     {
@@ -582,7 +592,7 @@ public:
                     {QStringLiteral("samples"), samples_}}},
                 {QStringLiteral("timingMs"), QJsonObject{{QStringLiteral("record"), recordMs_},
                     {QStringLiteral("raster"), rasterMs_}, {QStringLiteral("composite"), compositeMs_}}},
-                {QStringLiteral("error"), error_}, {QStringLiteral("actors"), actors}};
+                {QStringLiteral("error"), error_}, {QStringLiteral("actors"), actors}, {QStringLiteral("text"), text_}};
     }
     ~Scene() override
     {
@@ -900,7 +910,8 @@ void main() {
             std::stable_sort(frame.sprites.begin(), frame.sprites.end(), [](const Sprite& a, const Sprite& b) {
                 return a.depth > b.depth;
             });
-            sprites_ = std::move(frame.sprites); tags_ = std::move(frame.tags); error_ = frame.error; size_ = size; forceRecord_ = false;
+            sprites_ = std::move(frame.sprites); tags_ = std::move(frame.tags); error_ = frame.error; text_ = frame.text;
+            size_ = size; forceRecord_ = false;
             average(recordMs_, lap());
             if (!sprites_.empty() && !rasterize(size)) sprites_.clear();
             average(rasterMs_, lap());
@@ -1033,6 +1044,7 @@ void main() {
     double recordMs_ = 0, rasterMs_ = 0, compositeMs_ = 0;
     int transparentDraws_ = 0;
     QString error_; bool forceRecord_ = true;
+    QJsonObject text_;
 };
 
 } // namespace party_scene
