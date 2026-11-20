@@ -332,6 +332,7 @@ assert.equal(result.outcome, 'next'); assert.equal(result.changed, true);
 assert.equal(result.fromUid, 'occurrence-a'); assert.equal(result.toUid, 'same-recording-next');
 assert.equal(result.status.nowPlaying.uri, result.before.uri);
 assert.equal(result.device.id, 'standalone'); assert.equal(result.status.playbackState.device.id, 'standalone');
+assert.equal(result.transport, 'harmony'); assert.equal(result.status.playbackState.source, 'harmony');
 assert.deepEqual(plain(result.before), {currentUid: 'occurrence-a', uri: 'spotify:track:' + 'a'.repeat(22),
   deviceId: 'standalone', positionMs: 12000, observedAt: 1000000, clockValid: true, buffering: false});
 assert.equal(result.dispatchedAt, 1000000); assert.equal(result.status.observedAt, 1000000);
@@ -929,6 +930,8 @@ next.api.skipToNext = async () => {
 const advanced = await next.bridge.skip('next', 'occurrence-a', 'local_device');
 assert.equal(advanced.ok, true, JSON.stringify(advanced));
 assert.equal(advanced.outcome, 'next'); assert.equal(advanced.toUid, 'after'); assert.equal(advanced.device.id, 'local_device');
+// The service accepts the desktop player's own state only for this transport.
+assert.equal(advanced.transport, 'desktop'); assert.equal(advanced.status.playbackState.source, 'player-api');
 assert.deepEqual(next.calls, [{action: 'desktopNext'}]);
 const back = await fixture({hostname: 'xpui.app.spotify.com', withHarmony: false, observedDevice: local});
 back.api.skipToPrevious = async () => {

@@ -1,5 +1,5 @@
 (async () => {
-  if (window.__laricsDJ?.version === 16) return {ready: true};
+  if (window.__laricsDJ?.version === 17) return {ready: true};
   if (!/spotify\.com$/.test(location.hostname) && !location.hostname.includes('xpui')) {
     return {ready: false, error: 'Waiting for the Spotify client.'};
   }
@@ -286,7 +286,7 @@
     catch { return false; }
   };
   const bridge = {
-    version: 16,
+    version: 17,
     operations,
     async status() {
       if (browserController) ensureActualState();
@@ -713,8 +713,11 @@
                 && observed.progressMs <= Math.max(0, status.observedAt - dispatchedAt) + 1000) {
               outcome = 'restarted';
             }
+            // transport names the state the outcome was confirmed against:
+            // Harmony's, or the desktop client's own player.
             if (outcome) return {ok: true, action: 'skip', direction, changed: true, outcome,
-              fromUid: expectedCurrentUid, toUid: observed.uid, device: target, before, dispatchedAt, status};
+              fromUid: expectedCurrentUid, toUid: observed.uid, device: target, before, dispatchedAt, status,
+              transport: desktop ? 'desktop' : 'harmony'};
           }
           await new Promise(resolve => setTimeout(resolve, 250));
         }

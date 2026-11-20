@@ -96,6 +96,12 @@ actual state are the same as on the Harmony path. PlayerAPI first emits its
 cancellable UI event; a cancelled command is reported as unconfirmed. The web
 player still refuses transport without Harmony.
 
+A confirmed skip names the state it was confirmed against in `transport`:
+`harmony`, or `desktop` for the client's own player. The service accepts a
+`player-api` status for a skip only when the result names `desktop` and the
+service is connected through Spotify's own debugging endpoint (`mode` is
+`native`); every other skip must be confirmed by Harmony's state.
+
 ## Reordering the explicit queue atomically
 
 `reorderQueue(orderedQueuedUids, expectedQueuedUids, expectedCurrentUid,

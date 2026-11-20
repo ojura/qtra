@@ -953,6 +953,29 @@ class ServiceWorkflows(unittest.TestCase):
         with patch.object(self.client, 'skip', create=True, return_value=invalid_next):
             self.assertEqual(self.http('/api/admin/skip', self.skip_body('next'), authorized=True)[0], 503)
 
+    def test_guarded_skip_accepts_desktop_player_state_only_over_the_native_connection(self):
+        # The desktop client has no Harmony; its bridge confirms a skip against
+        # the desktop player's own state and names that transport.
+        desktop = self.skip_result()
+        desktop['transport'] = 'desktop'
+        desktop['status']['playbackState']['source'] = 'player-api'
+        with patch.object(self.client, 'mode', 'native'), patch.object(self.client, 'skip', create=True, return_value=desktop):
+            self.assertEqual(self.http('/api/admin/skip', self.skip_body(), authorized=True), (200, desktop))
+        unnamed = copy.deepcopy(desktop)
+        del unnamed['transport']
+        harmony_source = copy.deepcopy(desktop)
+        harmony_source['status']['playbackState']['source'] = 'harmony'
+        for mode, result in (('native-via-web-controller', desktop), ('native', unnamed), ('native', harmony_source)):
+            with self.subTest(mode=mode, transport=result.get('transport'), source=result['status']['playbackState']['source']):
+                observed = copy.deepcopy(self.party.playback)
+                with patch.object(self.client, 'mode', mode), \
+                        patch.object(self.client, 'skip', create=True, return_value=result) as transport:
+                    status, error = self.http('/api/admin/skip', self.skip_body(), authorized=True)
+                self.assertEqual(status, 503)
+                self.assertIs(error['dispatched'], True)
+                transport.assert_called_once()
+                self.assertEqual(self.party.playback, observed)
+
     def test_guarded_skip_schema_and_auth_fail_before_receipts_speech_or_transport(self):
         sent = self.message()
         interruptions = []

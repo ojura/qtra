@@ -1122,6 +1122,11 @@ class Party:
                     and math.isfinite(value))
         def position(value):
             return type(value) in (int, float) and math.isfinite(value) and value >= 0
+        # The desktop client has no Harmony controller; the bridge confirms its
+        # skip against the desktop player's own state. That state is accepted
+        # only for a desktop skip over Spotify's own debugging connection.
+        desktop = (isinstance(result, dict) and result.get('transport') == 'desktop'
+                   and getattr(self.client, 'mode', None) == 'native')
         valid = (isinstance(result, dict) and result.get('ok') is True and result.get('action') == 'skip'
                  and result.get('direction') == direction and result.get('changed') is True
                  and result.get('fromUid') == current_uid
@@ -1142,7 +1147,7 @@ class Party:
                  and result.get('toUid') == current['uid']
                  and isinstance(current.get('uri'), str) and bool(current['uri'].strip())
                  and type(current.get('paused')) is bool and playback.get('paused') is current['paused']
-                 and playback.get('source') == 'harmony'
+                 and playback.get('source') == ('player-api' if desktop else 'harmony')
                  and current.get('clockValid') is True and playback.get('clockValid') is True
                  and current.get('buffering') is False and playback.get('buffering') is False
                  and fresh(status.get('observedAt')) and fresh(current.get('observedAt'))
