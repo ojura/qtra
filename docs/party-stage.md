@@ -521,6 +521,9 @@ Run `python3 -m unittest discover -s tests -p test_party_dance.py -v` for the
 private-display lifecycle, synthetic audio-event and occurrence-cue regressions,
 plus the new kolo/tram rendering, independent clock, manual hold and reload cases.
 These tests own their display, host, HTTP fixture and synthetic beat socket.
+The photograph case reads the composited screen with ImageMagick's `import`,
+because a window grab paints the front layer itself, and checks that confetti
+cover a grey photograph without darkening it.
 `PARTY_DANCE_CAPTURE=/tmp/dance.png` writes private scene captures, including
 `dance.kolo.png` and `dance.tram.png`, for a visual check at the target size.
 
@@ -584,15 +587,26 @@ Front actors are drawn above all of that. An actor submitted with
 Qt composites after the widgets' backing store. It is a child of the window,
 kept over the cube's rectangle, and is created when the first front actor
 arrives. Confetti, both the act's
-drifting pieces and the `/konfeti` cannons, are front actors, so they fly over
-photographs, the countdown card, captions, panels and buttons. The layer lets
-every mouse event through, replays its actors with the same multisampled
-OpenGL paint engine, repaints with each frame of the cube's animation timer and
-is hidden while it has no actors. A QOpenGLWidget first shown inside another
+drifting pieces and the `/konfeti` cannons, are front actors, one per piece,
+so they fly over photographs, the countdown card, captions, panels and
+buttons. Front actors have a budget of 192 per frame, separate from the
+scene's 96. The scene rasterizes them into its atlas with the other actors,
+and the layer copies each one out of the atlas as a textured quad: Qt shares
+the OpenGL contexts of the widgets in one window, so the layer samples the
+atlas texture directly. The scene sets a fence after it writes the atlas in
+the cube's context, and the layer waits on that fence before it samples. Its
+own framebuffer is single sampled and has no
+depth or stencil buffer, so a frame of the layer costs one clear and one draw
+call. Qt blends a QOpenGLWidget's texture over the window as straight colour,
+so the layer divides the atlas's premultiplied colour by its alpha; without
+that, faint pieces would darken what they cover. The layer lets every mouse
+event through, repaints with each frame of the cube's animation timer and is
+hidden while it has no actors. A QOpenGLWidget first shown inside another
 widget's paint never joins the window's composition, so the layer's show and
 hide run from the event loop after the paint that changed its actors. Stage
 status lists front actors with `front: true` and reports the layer's
-`visible`, `frames` and `paints` under `sceneDepth.front`.
+`visible`, `frames`, `paints`, `quads` and `sharesAtlas` under
+`sceneDepth.front`.
 
 The compositor records and draws every actor for each frame the cube renders,
 so actors move at the cube's frame rate, about 60 per second. Each actor's
@@ -716,7 +730,7 @@ the countdown, so it fires whichever module owns that command. `/pauza`,
 `/dalje` and `/natrag` use the shortcuts' guarded dispatch, and their run stays
 open until Spotify confirms or refuses. The
 confetti cannons fire 120 pieces from both bottom corners with drag, gravity
-and flipping, as one front actor over the whole stage.
+and flipping, each a front actor over the whole stage.
 
 ### The popup
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
 import subprocess
 import threading
@@ -282,14 +283,18 @@ class PartyDance(unittest.TestCase):
         self.assertEqual(self.run_dance()["act"], "tram")
         self.stage.magic("/konfeti")
         self.assertEqual(self.run_dance()["bursts"], 1)
-        self.stage.eventually(lambda: any(a["name"] == "dance.confetti.burst" for a in self.stage.run_stage()["sceneDepth"]["actors"]),
+        self.stage.eventually(lambda: any(a["name"].startswith("dance.confetti.burst.") for a in self.stage.run_stage()["sceneDepth"]["actors"]),
                               "the confetti burst did not reach the scene")
-        # Confetti fly over the whole stage, photographs and cards included: both
-        # kinds are front actors on the top layer, outside scene depth.
+        # Confetti fly over the whole stage, photographs and cards included: every
+        # piece of both kinds is a front actor on the top layer, outside scene depth.
         scene = self.stage.run_stage()["sceneDepth"]
-        front = {a["name"] for a in scene["actors"] if a["front"]}
-        self.assertEqual(front, {"dance.confetti", "dance.confetti.burst"}, scene["actors"])
+        front = [a["name"] for a in scene["actors"] if a["front"]]
+        self.assertTrue(front and all(name.startswith("dance.confetti.") for name in front), scene["actors"])
+        self.assertTrue(any(name.startswith("dance.confetti.burst.") for name in front), front)
         self.assertTrue(scene["front"]["visible"], scene["front"])
+        # The layer copies the pieces out of the scene's atlas.
+        self.assertTrue(scene["front"]["sharesAtlas"], scene["front"])
+        self.assertEqual(scene["front"]["quads"], len(front), scene["front"])
         before = scene["front"]["paints"]
         self.stage.eventually(lambda: self.stage.run_stage()["sceneDepth"]["front"]["paints"] > before + 2,
                               "the front layer did not repaint with the scene")
@@ -302,7 +307,6 @@ class PartyDance(unittest.TestCase):
         self.stage.magic("/kolo")
         self.stage.eventually(lambda: self.stage.run_stage()["panelNotice"] == "Nepoznata naredba /kolo. Upiši / za popis.",
                               "a released command still ran")
-        import shutil
         copy = self.stage.folder / "party-dance-next.so"
         shutil.copyfile(fixture.BUILD / "agent_snippet_party_dance.so", copy)
         self.module = self.client.request("snippet.load", {"path": str(copy)})["moduleId"]
@@ -311,6 +315,57 @@ class PartyDance(unittest.TestCase):
         self.stage.magic("/disko")
         self.assertEqual(self.run_dance()["act"], "disco")
         self.run_dance(restore=True)
+
+    def test_confetti_cover_a_photograph_on_screen(self):
+        # Only the composited screen shows what the front layer adds: Qt blends
+        # the layer's texture over the stage's widgets when it presents the
+        # window, and a window grab paints the layers itself.
+        if not shutil.which("import"):
+            self.skipTest("ImageMagick's import reads the composited screen")
+        grey = (128, 128, 128)
+        photo = self.stage.folder / "grey.ppm"
+        photo.write_bytes(b"P6\n160 100\n255\n" + bytes(grey) * (160 * 100))
+        self.stage.state["revision"] += 1
+        self.stage.state["bookMoment"] = {"imagePath": str(photo), "title": "Konfeti preko fotografije", "page": 1,
+                                          "expiresAt": int(time.time() * 1000) + 600000}
+        self.stage.write_state()
+        self.stage.eventually(lambda: self.stage.run_stage()["bookImageBounds"][3] > 0, "the photograph did not show")
+        self.run_dance(stateFile=str(self.stage.state_file), act="disco")
+        window = subprocess.check_output(["xdotool", "search", "--pid", str(self.stage.process.pid), "--name", "LARICS"],
+                                         env=self.stage.environment, text=True).splitlines()[-1]
+
+        def screen():
+            data = subprocess.run(["import", "-window", window, "-depth", "8", "ppm:-"], env=self.stage.environment,
+                                  check=True, capture_output=True).stdout
+            magic, size, depth, pixels = data.split(b"\n", 3)
+            self.assertEqual((magic, depth), (b"P6", b"255"))
+            return int(size.split()[0]), pixels
+
+        x, y, width, height = (int(v) for v in self.stage.run_stage()["bookImageBounds"])
+        columns, pixels = screen()
+
+        def pixel(px, py):
+            index = (py * columns + px) * 3
+            return tuple(pixels[index:index + 3])
+
+        self.assertEqual(pixel(x + 3, y + 3), grey, "the photograph is not where the stage reports it")
+        # The burst sends many opaque pieces across the photograph; the act's
+        # drifting pieces are fainter.
+        self.stage.magic("/konfeti")
+        covered, darkened = 0, 0
+        for _ in range(6):
+            time.sleep(.5)
+            columns, pixels = screen()
+            inside = [pixel(px, py) for py in range(y + 4, y + height - 4, 2) for px in range(x + 4, x + width - 4, 2)]
+            confetti = [p for p in inside if p != grey]
+            covered = max(covered, len(confetti))
+            # Every confetti colour has a channel brighter than this grey, so a
+            # piece composited over it never darkens all three channels. A layer
+            # that handed Qt premultiplied colour would, because Qt multiplies
+            # the layer's colour by its alpha once more.
+            darkened = max(darkened, sum(1 for p in confetti if max(p) < 126))
+        self.assertGreater(covered, 200, "the confetti did not fly over the photograph")
+        self.assertEqual(darkened, 0, "the confetti darkened the photograph")
 
     def test_hidden_front_layer_survives_fullscreen_stage_release(self):
         # Releasing the stage restores the menu and status bars, which lays the
@@ -415,7 +470,6 @@ class PartyDance(unittest.TestCase):
         self.stage.run_stage(restore=True)
         self.assertEqual(scene_id(), shared)
         self.stage.eventually(lambda: self.run_dance()["frames"] > before + 2, "dance stopped when the first owner left")
-        import shutil
         stage_copy = self.stage.folder / "party-stage-next.so"
         shutil.copyfile(fixture.BUILD / "agent_snippet_party_stage.so", stage_copy)
         self.stage.module = self.client.request("snippet.load", {"path": str(stage_copy)})["moduleId"]

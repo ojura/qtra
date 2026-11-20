@@ -454,6 +454,9 @@ struct TagPlacement {
 class Frame {
 public:
     static constexpr int maxSprites = 96;
+    // Front actors have a budget of their own: a confetti burst submits one
+    // actor per piece, and each takes only a slot of its own size in the atlas.
+    static constexpr int maxFrontSprites = 192;
     explicit Frame(QSize size) : size_(size), device_(size) {}
     // Records the drawing immediately: callers may capture loop locals.
     void add(const QString& name, float depth, const std::function<void(QPainter&)>& draw, bool ground = false)
@@ -479,7 +482,8 @@ public:
 private:
     void record(const QString& name, float depth, const std::function<void(QPainter&)>& draw, bool ground, bool front)
     {
-        if (int(sprites.size()) >= maxSprites || !std::isfinite(depth) || depth <= .1F || depth >= 100.F) {
+        const bool full = front ? fronts_ >= maxFrontSprites : int(sprites.size()) - fronts_ >= maxSprites;
+        if (full || !std::isfinite(depth) || depth <= .1F || depth >= 100.F) {
             error = QStringLiteral("Invalid or excessive scene submission"); return;
         }
         auto drawing = std::make_shared<detail::Recording>();
@@ -490,22 +494,30 @@ private:
         const QRect bounds = drawing->bounds.toAlignedRect().adjusted(-2, -2, 2, 2).intersected(QRect(QPoint(), size_));
         if (bounds.isEmpty()) return;
         Sprite sprite{name, bounds, std::move(drawing), depth, ground};
-        sprite.front = front;
+        sprite.front = front; fronts_ += front ? 1 : 0;
         sprites.push_back(std::move(sprite));
     }
     QSize size_;
+    int fronts_ = 0;
     detail::RecordingDevice device_;
 };
 
 namespace detail {
 
+// One front actor's quad: where it goes in the layer, in logical pixels, and
+// where the scene rasterized it, in atlas texture coordinates.
+struct FrontQuad { QRectF target; QRectF source; };
+
 // The stage pane's top layer. The stage's widgets live in Qt's backing store,
 // which Qt composites above the cube's OpenGL frame, so nothing drawn inside
 // that frame can cover them. An always-on-top OpenGL widget is composited after
-// the backing store; this one replays the scene's front actors with the
-// multisampled OpenGL paint engine and lets every mouse event through. It is a
-// child of the window, kept over the cube's rectangle, not a widget nested in
-// the cube.
+// the backing store; this one copies the scene's front actors out of the
+// scene's atlas, where they were rasterized and antialiased with the other
+// actors, and lets every mouse event through. Its own framebuffer is single
+// sampled and has no depth or stencil buffer, so a frame costs one clear and
+// one draw call. It is a child of the window, kept over the cube's rectangle,
+// not a widget nested in the cube. Qt shares the OpenGL contexts of the widgets
+// in one window, which is what lets this layer sample the cube's atlas texture.
 class FrontLayer final : public QOpenGLWidget {
 public:
     explicit FrontLayer(QWidget* parent) : QOpenGLWidget(parent)
@@ -513,42 +525,136 @@ public:
         setObjectName(QStringLiteral("partySceneFront"));
         setAttribute(Qt::WA_AlwaysStackOnTop); setAttribute(Qt::WA_TransparentForMouseEvents);
         setAttribute(Qt::WA_NoSystemBackground); setAutoFillBackground(false); setFocusPolicy(Qt::NoFocus);
-        QSurfaceFormat surface = format(); surface.setSamples(4); surface.setAlphaBufferSize(8); setFormat(surface);
+        QSurfaceFormat surface = format();
+        surface.setSamples(0); surface.setDepthBufferSize(0); surface.setStencilBufferSize(0); surface.setAlphaBufferSize(8);
+        setFormat(surface);
         hide();
     }
-    // Shows the layer while it has actors; hidden, Qt does not composite it.
-    // Called while the cube paints. A QOpenGLWidget first shown inside another
-    // widget's paint never joins the window's composition, so the visibility
-    // change runs from the event loop after that paint.
-    void present(std::vector<Sprite> actors)
+    ~FrontLayer() override { releaseGl(); }
+    // Shows the layer while it has quads; hidden, Qt does not composite it.
+    // Called while the cube paints, right after the atlas was written. The
+    // atlas is written in the cube's context and read in this one, so the
+    // layer waits on the fence the scene set after writing it before sampling.
+    // The scene owns the fence and replaces it only together with this call.
+    // A QOpenGLWidget first shown inside another widget's paint never joins the
+    // window's composition, so the visibility change runs from the event loop
+    // after that paint.
+    void present(std::vector<FrontQuad> quads, GLuint atlas, QOpenGLContext* atlasContext, GLsync written)
     {
-        actors_ = std::move(actors); ++frames_;
-        if (actors_.empty() == isHidden() || visibilityQueued_) return;
+        quads_ = std::move(quads); atlas_ = atlas; atlasContext_ = atlasContext; written_ = written; ++frames_;
+        if (quads_.empty() == isHidden() || visibilityQueued_) return;
         visibilityQueued_ = true;
         QTimer::singleShot(0, this, [this] {
             visibilityQueued_ = false;
-            if (!actors_.empty() && isHidden()) { show(); raise(); update(); }
-            else if (actors_.empty() && !isHidden()) hide();
+            if (!quads_.empty() && isHidden()) { show(); raise(); update(); }
+            else if (quads_.empty() && !isHidden()) hide();
         });
     }
-    const std::vector<Sprite>& actors() const { return actors_; }
     quint64 frames() const { return frames_; }
     quint64 paints() const { return paints_; }
+    int quads() const { return int(quads_.size()); }
+    bool sharesAtlas() const { return sharesAtlas_; }
 protected:
+    void initializeGL() override
+    {
+        disconnect(contextGone_);
+        contextGone_ = connect(context(), &QOpenGLContext::aboutToBeDestroyed, this, [this] { releaseGl(); }, Qt::DirectConnection);
+    }
     void paintGL() override
     {
-        auto* functions = context()->functions();
-        functions->glClearColor(0, 0, 0, 0); functions->glClear(GL_COLOR_BUFFER_BIT);
+        auto* gl = QOpenGLVersionFunctionsFactory::get<QOpenGLFunctions_3_3_Core>(context());
+        if (!gl || !gl->initializeOpenGLFunctions()) return;
+        gl->glDisable(GL_SCISSOR_TEST); gl->glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        gl->glClearColor(0, 0, 0, 0); gl->glClear(GL_COLOR_BUFFER_BIT);
         ++paints_;
-        if (actors_.empty()) return;
-        QPainter painter(this);
-        painter.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing | QPainter::SmoothPixmapTransform);
-        for (const auto& actor : actors_) actor.drawing->replay(painter, QTransform(), actor.bounds);
+        sharesAtlas_ = atlasContext_ && QOpenGLContext::areSharing(context(), atlasContext_);
+        if (quads_.empty() || !atlas_ || !sharesAtlas_ || !ensureProgram(gl)) return;
+        if (written_) gl->glWaitSync(written_, 0, GL_TIMEOUT_IGNORED);
+        const double width = std::max(1, this->width()), height = std::max(1, this->height());
+        vertices_.clear();
+        for (const auto& quad : quads_) {
+            const float left = float(2 * quad.target.left() / width - 1), right = float(2 * quad.target.right() / width - 1);
+            const float top = float(1 - 2 * quad.target.top() / height), bottom = float(1 - 2 * quad.target.bottom() / height);
+            const float u0 = float(quad.source.left()), u1 = float(quad.source.right());
+            const float v0 = float(quad.source.top()), v1 = float(quad.source.bottom());
+            vertices_.insert(vertices_.end(), {left, top, u0, v0, left, bottom, u0, v1, right, bottom, u1, v1,
+                                               left, top, u0, v0, right, bottom, u1, v1, right, top, u1, v0});
+        }
+        gl->glDisable(GL_DEPTH_TEST); gl->glDisable(GL_CULL_FACE); gl->glDisable(GL_STENCIL_TEST);
+        // The atlas holds premultiplied colour, as Qt's paint engine writes it,
+        // but Qt blends a QOpenGLWidget's texture over the window as straight
+        // colour, multiplying it by its alpha once more; premultiplied pixels
+        // would come out darker the fainter they are. The shader divides the
+        // alpha back out, so a piece over an empty pixel keeps its own colour.
+        // Where pieces overlap the result is exact when the upper piece is
+        // opaque; a fainter upper piece comes out brighter than it should.
+        gl->glEnable(GL_BLEND); gl->glBlendEquation(GL_FUNC_ADD);
+        gl->glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        program_->bind(); program_->setUniformValue("image", 0);
+        gl->glActiveTexture(GL_TEXTURE0); gl->glBindSampler(0, 0); gl->glBindTexture(GL_TEXTURE_2D, atlas_);
+        gl->glBindVertexArray(vao_); gl->glBindBuffer(GL_ARRAY_BUFFER, vbo_);
+        gl->glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(vertices_.size() * sizeof(float)), vertices_.data(), GL_STREAM_DRAW);
+        gl->glDrawArrays(GL_TRIANGLES, 0, GLsizei(vertices_.size() / 4));
+        gl->glBindVertexArray(0); gl->glBindTexture(GL_TEXTURE_2D, 0); program_->release();
     }
 private:
-    std::vector<Sprite> actors_;
+    bool ensureProgram(QOpenGLFunctions_3_3_Core* gl)
+    {
+        if (program_) return true;
+        auto program = std::make_unique<QOpenGLShaderProgram>();
+        static constexpr auto vertex = R"glsl(
+#version 330 core
+layout(location=0) in vec2 position;
+layout(location=1) in vec2 uv;
+noperspective out vec2 texCoord;
+void main() { gl_Position = vec4(position, 0.0, 1.0); texCoord = uv; }
+)glsl";
+        static constexpr auto fragment = R"glsl(
+#version 330 core
+uniform sampler2D image;
+noperspective in vec2 texCoord;
+out vec4 color;
+void main() {
+    vec4 sampled = texture(image, texCoord);
+    if (sampled.a < 0.002) discard;
+    color = vec4(min(sampled.rgb / sampled.a, vec3(1.0)), sampled.a);
+}
+)glsl";
+        if (!program->addShaderFromSourceCode(QOpenGLShader::Vertex, vertex)
+            || !program->addShaderFromSourceCode(QOpenGLShader::Fragment, fragment) || !program->link()) return false;
+        program_ = std::move(program);
+        gl->glGenVertexArrays(1, &vao_); gl->glGenBuffers(1, &vbo_);
+        gl->glBindVertexArray(vao_); gl->glBindBuffer(GL_ARRAY_BUFFER, vbo_);
+        gl->glEnableVertexAttribArray(0); gl->glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), nullptr);
+        gl->glEnableVertexAttribArray(1);
+        gl->glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), reinterpret_cast<void*>(2 * sizeof(float)));
+        gl->glBindVertexArray(0);
+        return true;
+    }
+    // Frees this layer's own objects in its own context. The atlas belongs to
+    // the scene and is never freed here.
+    void releaseGl()
+    {
+        disconnect(contextGone_);
+        if (!program_ && !vao_ && !vbo_) return;
+        makeCurrent();
+        if (auto* gl = context() ? QOpenGLVersionFunctionsFactory::get<QOpenGLFunctions_3_3_Core>(context()) : nullptr;
+            gl && gl->initializeOpenGLFunctions()) {
+            if (vbo_) gl->glDeleteBuffers(1, &vbo_);
+            if (vao_) gl->glDeleteVertexArrays(1, &vao_);
+        }
+        vao_ = vbo_ = 0; program_.reset();
+        doneCurrent();
+    }
+    std::vector<FrontQuad> quads_;
+    std::vector<float> vertices_;
+    GLuint atlas_ = 0, vao_ = 0, vbo_ = 0;
+    GLsync written_ = nullptr;
+    QPointer<QOpenGLContext> atlasContext_;
+    std::unique_ptr<QOpenGLShaderProgram> program_;
+    QMetaObject::Connection contextGone_;
     quint64 frames_ = 0, paints_ = 0;
-    bool visibilityQueued_ = false;
+    bool visibilityQueued_ = false, sharesAtlas_ = false;
 };
 
 } // namespace detail
@@ -616,7 +722,8 @@ public:
     // Modules built against a different Scene or Frame layout refuse the shared
     // object. 5: Frame and Scene carry fitted text records besides the tags.
     // 6: a sprite can be a front actor, drawn by the scene's front layer.
-    static constexpr int abi = 6;
+    // 7: front actors are rasterized into the atlas and the front layer copies them out.
+    static constexpr int abi = 7;
     using Provider = std::function<void(Frame&)>;
     static Scene* acquire(CubeWidget* cube)
     {
@@ -647,7 +754,7 @@ public:
                 {QStringLiteral("bounds"), QJsonArray{sprite.bounds.x(), sprite.bounds.y(), sprite.bounds.width(), sprite.bounds.height()}}});
         };
         list(sprites_);
-        if (front_) list(front_->actors());
+        list(frontSprites_);
         QJsonArray tags;
         const auto rect = [](const QRectF& r) { return QJsonArray{r.x(), r.y(), r.width(), r.height()}; };
         for (const auto& tag : tags_) tags.append(QJsonObject{
@@ -666,7 +773,9 @@ public:
                     {QStringLiteral("samples"), samples_}}},
                 {QStringLiteral("front"), QJsonObject{{QStringLiteral("visible"), front_ && front_->isVisible()},
                     {QStringLiteral("frames"), qint64(front_ ? front_->frames() : 0)},
-                    {QStringLiteral("paints"), qint64(front_ ? front_->paints() : 0)}}},
+                    {QStringLiteral("paints"), qint64(front_ ? front_->paints() : 0)},
+                    {QStringLiteral("quads"), front_ ? front_->quads() : 0},
+                    {QStringLiteral("sharesAtlas"), front_ && front_->sharesAtlas()}}},
                 {QStringLiteral("timingMs"), QJsonObject{{QStringLiteral("record"), recordMs_},
                     {QStringLiteral("raster"), rasterMs_}, {QStringLiteral("composite"), compositeMs_}}},
                 {QStringLiteral("error"), error_}, {QStringLiteral("actors"), actors}, {QStringLiteral("text"), text_}};
@@ -724,14 +833,16 @@ private:
             if (atlasFramebuffer_) gl_->glDeleteFramebuffers(1, &atlasFramebuffer_);
             if (vbo_) gl_->glDeleteBuffers(1, &vbo_);
             if (vao_) gl_->glDeleteVertexArrays(1, &vao_);
+            if (atlasWritten_) gl_->glDeleteSync(atlasWritten_);
         } else {
             // Qt's paint engine and framebuffer object free GL objects in their
             // destructors. Without their context current that would call into
             // GL, so they are left behind.
             (void)device_.release(); (void)page_.release();
         }
-        atlasTexture_ = atlasFramebuffer_ = vbo_ = vao_ = 0;
+        atlasTexture_ = atlasFramebuffer_ = vbo_ = vao_ = 0; atlasWritten_ = nullptr;
         pageSize_ = QSize(); atlasPages_ = pagesUsed_ = 0;
+        if (front_) front_->present({}, 0, nullptr, nullptr);
         program_.reset(); gl_ = nullptr; owner_.clear();
     }
     void cleanupWithContext()
@@ -871,14 +982,13 @@ void main() {
     // when the actors do not fit at this scale.
     int pack(QSize page, double scale, int pages)
     {
-        std::vector<std::size_t> order(sprites_.size());
-        std::iota(order.begin(), order.end(), std::size_t(0));
-        std::stable_sort(order.begin(), order.end(), [this](std::size_t a, std::size_t b) {
-            return sprites_[a].bounds.height() > sprites_[b].bounds.height();
+        std::vector<Sprite*> order = rastered();
+        std::stable_sort(order.begin(), order.end(), [](const Sprite* a, const Sprite* b) {
+            return a->bounds.height() > b->bounds.height();
         });
         int index = 0, x = 0, y = 0, shelf = 0;
-        for (const auto item : order) {
-            auto& sprite = sprites_[item];
+        for (Sprite* item : order) {
+            auto& sprite = *item;
             const QSize slot(std::max(1, int(std::ceil(sprite.bounds.width() * scale))),
                              std::max(1, int(std::ceil(sprite.bounds.height() * scale))));
             if (slot.width() > page.width() || slot.height() > page.height()) return 0;
@@ -920,9 +1030,18 @@ void main() {
         }
         return true;
     }
-    // Replays every actor through Qt's OpenGL paint engine into a multisampled
-    // page and resolves the page into the atlas. Nothing is rasterized on the
-    // CPU and nothing is uploaded.
+    // The scene's actors and then the front actors: everything the atlas holds.
+    std::vector<Sprite*> rastered()
+    {
+        std::vector<Sprite*> all;
+        all.reserve(sprites_.size() + frontSprites_.size());
+        for (auto& sprite : sprites_) all.push_back(&sprite);
+        for (auto& sprite : frontSprites_) all.push_back(&sprite);
+        return all;
+    }
+    // Replays every actor, front actors included, through Qt's OpenGL paint
+    // engine into a multisampled page and resolves the page into the atlas.
+    // Nothing is rasterized on the CPU and nothing is uploaded.
     bool rasterize(QSize size)
     {
         const double ratio = std::max(1.0, cube_->devicePixelRatioF());
@@ -951,7 +1070,8 @@ void main() {
             {
                 QPainter painter(device_.get());
                 painter.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing | QPainter::SmoothPixmapTransform);
-                for (const auto& sprite : sprites_) {
+                for (const Sprite* item : rastered()) {
+                    const auto& sprite = *item;
                     if (sprite.page != index) continue;
                     QTransform base;
                     base.translate(sprite.slot.x(), sprite.slot.y());
@@ -1001,22 +1121,18 @@ void main() {
             std::stable_sort(frame.sprites.begin(), frame.sprites.end(), [](const Sprite& a, const Sprite& b) {
                 return a.depth > b.depth;
             });
-            // Front actors leave the scene's depth passes for the front layer.
+            // Front actors share the atlas but leave the scene's depth passes;
+            // the front layer draws them, in the order they were submitted.
             const auto split = std::stable_partition(frame.sprites.begin(), frame.sprites.end(),
                                                      [](const Sprite& sprite) { return !sprite.front; });
-            std::vector<Sprite> front(std::make_move_iterator(split), std::make_move_iterator(frame.sprites.end()));
+            frontSprites_.assign(std::make_move_iterator(split), std::make_move_iterator(frame.sprites.end()));
             frame.sprites.erase(split, frame.sprites.end());
-            // The layer is created when the first front actor arrives, not with
-            // the scene. Created while the stage builds its window, any child
-            // widget made the window's later fullscreen relayout paint the cube
-            // without a current OpenGL context.
-            if (!front_ && !front.empty()) { front_ = new detail::FrontLayer(cube_->window()); placeFront(); }
-            if (front_) front_->present(std::move(front));
             sprites_ = std::move(frame.sprites); tags_ = std::move(frame.tags); error_ = frame.error; text_ = frame.text;
             size_ = size; forceRecord_ = false;
             average(recordMs_, lap());
-            if (!sprites_.empty() && !rasterize(size)) sprites_.clear();
+            if ((!sprites_.empty() || !frontSprites_.empty()) && !rasterize(size)) { sprites_.clear(); frontSprites_.clear(); }
             average(rasterMs_, lap());
+            presentFront();
         }
         phase.restart();
         for (const auto& owner : owners_) if (owner.object) isolated(owner.geometry.background);
@@ -1129,6 +1245,33 @@ void main() {
         average(compositeMs_, lap());
         ++frames_;
     }
+    // Hands the front actors' atlas rectangles to the front layer. The layer is
+    // created when the first front actor arrives, not with the scene. Created
+    // while the stage builds its window, any child widget made the window's
+    // later fullscreen relayout paint the cube without a current OpenGL context.
+    void presentFront()
+    {
+        if (!front_ && frontSprites_.empty()) return;
+        if (!front_) { front_ = new detail::FrontLayer(cube_->window()); placeFront(); }
+        const double atlasWidth = pageSize_.width(), atlasHeight = double(pageSize_.height()) * std::max(1, atlasPages_);
+        std::vector<detail::FrontQuad> quads;
+        quads.reserve(frontSprites_.size());
+        for (const auto& sprite : frontSprites_) {
+            if (sprite.page < 0 || atlasWidth <= 0 || atlasHeight <= 0) continue;
+            quads.push_back({QRectF(sprite.bounds),
+                             QRectF(sprite.slot.x() / atlasWidth, (double(sprite.page) * pageSize_.height() + sprite.slot.y()) / atlasHeight,
+                                    sprite.slot.width() / atlasWidth, sprite.slot.height() / atlasHeight)});
+        }
+        // A fence after the atlas writes, flushed so that it is submitted,
+        // orders the layer's reads after them. The previous fence is deleted
+        // in the same step that hands the layer the new one.
+        if (gl_) {
+            if (atlasWritten_) gl_->glDeleteSync(atlasWritten_);
+            atlasWritten_ = quads.empty() ? nullptr : gl_->glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+            if (atlasWritten_) gl_->glFlush();
+        }
+        front_->present(std::move(quads), atlasTexture_, owner_, gl_ ? atlasWritten_ : nullptr);
+    }
     void repaintFront() { if (front_ && front_->isVisible()) front_->update(); }
     // The layer is the window's child, not the cube's, and covers the cube's rectangle.
     void placeFront()
@@ -1144,9 +1287,10 @@ void main() {
     std::unique_ptr<QOpenGLFramebufferObject> page_;
     std::unique_ptr<detail::PageDevice> device_;
     GLuint vao_ = 0, vbo_ = 0, atlasFramebuffer_ = 0, atlasTexture_ = 0;
+    GLsync atlasWritten_ = nullptr;
     QSize pageSize_; int atlasPages_ = 0, pagesUsed_ = 0, samples_ = 4, maxTextureSize_ = 4096;
     std::vector<Owner> owners_;
-    std::vector<Sprite> sprites_;
+    std::vector<Sprite> sprites_, frontSprites_;
     std::vector<TagPlacement> tags_;
     QMetaObject::Connection drawConnection_, contextConnection_;
     QTimer timer_; QElapsedTimer recordClock_; QSize size_;
