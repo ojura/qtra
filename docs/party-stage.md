@@ -449,7 +449,7 @@ to the shared scene compositor. It follows the free main pane's bounds; the
 permanent guest panel and captions keep their screen-space layout. The fleet
 and dancers share scene depth. The first act combines
 a faceted disco ball, a perspective neon floor, slowly sweeping lights and up to
-24 larger confetti pieces. The second act uses flowing ribbons and orbiting records.
+24 larger confetti pieces drifting over the whole stage. The second act uses flowing ribbons and orbiting records.
 The third adds six larger conga robots led by a smiling vinyl record in a party
 hat; speaker bodies, antennae, arms and legs dance along a winding floor trail.
 The fourth is a stadium wave with eight large speaker-robots and occasional
@@ -571,6 +571,22 @@ width changes, caption fades, the delivery bubble while its pointer follows the
 robot, and lyrics. The delivery bubble belongs to the scene, so it is hidden
 while a photograph is shown. Status reports `overlayPaintMs` and
 `overlayLayerPaints`.
+
+Front actors are drawn above all of that. An actor submitted with
+`Frame::front()` leaves scene depth and goes to the front layer
+(`partySceneFront`), an always-on-top QOpenGLWidget over the stage pane that
+Qt composites after the widgets' backing store. It is a child of the window,
+kept over the cube's rectangle, and is created when the first front actor
+arrives. Confetti, both the act's
+drifting pieces and the `/konfeti` cannons, are front actors, so they fly over
+photographs, the countdown card, captions, panels and buttons. The layer lets
+every mouse event through, replays its actors with the same multisampled
+OpenGL paint engine, repaints with each frame of the cube's animation timer and
+is hidden while it has no actors. A QOpenGLWidget first shown inside another
+widget's paint never joins the window's composition, so the layer's show and
+hide run from the event loop after the paint that changed its actors. Stage
+status lists front actors with `front: true` and reports the layer's
+`visible`, `frames` and `paints` under `sceneDepth.front`.
 
 The compositor records and draws every actor for each frame the cube renders,
 so actors move at the cube's frame rate, about 60 per second. Each actor's
@@ -694,7 +710,7 @@ the countdown, so it fires whichever module owns that command. `/pauza`,
 `/dalje` and `/natrag` use the shortcuts' guarded dispatch, and their run stays
 open until Spotify confirms or refuses. The
 confetti cannons fire 120 pieces from both bottom corners with drag, gravity
-and flipping, as one scene item in front of the stage.
+and flipping, as one front actor over the whole stage.
 
 ### The popup
 

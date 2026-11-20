@@ -341,13 +341,13 @@ private:
     }
     // Two confetti cannons in the bottom corners. Each piece leaves its cannon
     // at its own moment, angle and speed; air drag slows it, gravity turns it
-    // back down, and it flips as it falls. All pieces are one scene item in
-    // front of the stage, so a burst adds one actor however many pieces it has.
+    // back down, and it flips as it falls. All pieces are one front actor, drawn
+    // over the whole stage, so a burst adds one actor however many pieces it has.
     void submitBurst(party_scene::Frame& frame, double w, double h, double u, double t)
     {
         const double age = t - burstStart_, life = 4.6;
         if (age < 0 || age > life) return;
-        frame.add(QStringLiteral("dance.confetti.burst"), party_scene::groundDepth(.97), [&](QPainter& p) {
+        frame.front(QStringLiteral("dance.confetti.burst"), [&](QPainter& p) {
             p.setPen(Qt::NoPen);
             for (int i = 0; i < 120; ++i) {
                 const double r1 = fraction(i * .6180340), r2 = fraction(i * .4142136 + .3), r3 = fraction(i * .7320508 + .7);
@@ -817,20 +817,22 @@ private:
             p.setBrush(QColor("#ff9275")); p.drawRoundedRect(QRectF(x + 14 * u, y + 215 * u, 15 * u, 12 * u), 4 * u, 4 * u);
         });
     }
+    // The act's confetti drift over the whole stage, photographs and captions
+    // included, so they are one front actor rather than part of scene depth.
     void submitConfetti(party_scene::Frame& frame, double w, double h, double u, double t)
     {
-        for (int i = 0; i < 24; ++i) {
-            const double age = fraction(i * .61803398875 + t * (.025 + (i % 5) * .002));
-            const double fade = std::sin(age * pi);
-            const double x = w * fraction(i * .754877666 + .027 * std::sin(t * .3 + i));
-            const double y = h * (1.08 - age * .88);
-            frame.add(QStringLiteral("dance.confetti.%1").arg(i), party_scene::groundDepth(y / h), [&](QPainter& p) {
-                p.setPen(Qt::NoPen);
+        frame.front(QStringLiteral("dance.confetti"), [&](QPainter& p) {
+            p.setPen(Qt::NoPen);
+            for (int i = 0; i < 24; ++i) {
+                const double age = fraction(i * .61803398875 + t * (.025 + (i % 5) * .002));
+                const double fade = std::sin(age * pi);
+                const double x = w * fraction(i * .754877666 + .027 * std::sin(t * .3 + i));
+                const double y = h * (1.08 - age * .88);
                 p.save(); p.translate(x, y); p.rotate(t * (12 + i % 9) + i * 37);
                 p.setBrush(opacity(color(i), fade * (.24 + .17 * energy_ + .12 * pulse_)));
                 p.drawRoundedRect(QRectF(-4.5 * u, -12 * u, 9 * u, (18 + i % 6) * u), u, u); p.restore();
-            });
-        }
+            }
+        });
     }
     QPointer<CubeWidget> cube_;
     QPointer<party_scene::Scene> scene_;

@@ -8,16 +8,19 @@
 
 #include <QByteArray>
 #include <QElapsedTimer>
+#include <QEvent>
 #include <QFontMetricsF>
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QOpenGLContext>
 #include <QOpenGLFramebufferObject>
+#include <QOpenGLFunctions>
 #include <QOpenGLFunctions_3_3_Core>
 #include <QOpenGLPaintDevice>
 #include <QOpenGLShaderProgram>
 #include <QOpenGLVersionFunctionsFactory>
+#include <QOpenGLWidget>
 #include <QPaintEngine>
 #include <QPainter>
 #include <QPainterPath>
@@ -433,6 +436,7 @@ struct Sprite {
     std::shared_ptr<const detail::Recording> drawing;
     float depth = cubeViewDistance;
     bool ground = false;
+    bool front = false;     // drawn above every widget of the stage pane, not in scene depth
     int page = -1;          // atlas page and its device-pixel rectangle
     QRect slot;
 };
@@ -453,21 +457,14 @@ public:
     explicit Frame(QSize size) : size_(size), device_(size) {}
     // Records the drawing immediately: callers may capture loop locals.
     void add(const QString& name, float depth, const std::function<void(QPainter&)>& draw, bool ground = false)
-    {
-        if (int(sprites.size()) >= maxSprites || !std::isfinite(depth) || depth <= .1F || depth >= 100.F) {
-            error = QStringLiteral("Invalid or excessive scene submission"); return;
-        }
-        auto drawing = std::make_shared<detail::Recording>();
-        device_.engine.target = drawing.get();
-        { QPainter painter(&device_); painter.setRenderHint(QPainter::Antialiasing);
-          painter.setRenderHint(QPainter::TextAntialiasing); draw(painter); }
-        device_.engine.target = nullptr;
-        const QRect bounds = drawing->bounds.toAlignedRect().adjusted(-2, -2, 2, 2).intersected(QRect(QPoint(), size_));
-        if (bounds.isEmpty()) return;
-        sprites.push_back({name, bounds, std::move(drawing), depth, ground});
-    }
+    { record(name, depth, draw, ground, false); }
     void ground(const QString& name, const std::function<void(QPainter&)>& draw)
-    { add(name, cubeViewDistance, draw, true); }
+    { record(name, cubeViewDistance, draw, true, false); }
+    // A front actor is drawn above the whole stage pane, over the scene and over
+    // every widget on it: photographs, captions, panels and buttons. Front
+    // actors keep their submission order and take no part in scene depth.
+    void front(const QString& name, const std::function<void(QPainter&)>& draw)
+    { record(name, cubeViewDistance, draw, false, true); }
     QSize size() const { return size_; }
     // The newest actor submitted under this name, or null.
     const Sprite* sprite(const QString& name) const
@@ -480,9 +477,81 @@ public:
     QString error;
     QJsonObject text;       // fitted text items by name (party_text::record)
 private:
+    void record(const QString& name, float depth, const std::function<void(QPainter&)>& draw, bool ground, bool front)
+    {
+        if (int(sprites.size()) >= maxSprites || !std::isfinite(depth) || depth <= .1F || depth >= 100.F) {
+            error = QStringLiteral("Invalid or excessive scene submission"); return;
+        }
+        auto drawing = std::make_shared<detail::Recording>();
+        device_.engine.target = drawing.get();
+        { QPainter painter(&device_); painter.setRenderHint(QPainter::Antialiasing);
+          painter.setRenderHint(QPainter::TextAntialiasing); draw(painter); }
+        device_.engine.target = nullptr;
+        const QRect bounds = drawing->bounds.toAlignedRect().adjusted(-2, -2, 2, 2).intersected(QRect(QPoint(), size_));
+        if (bounds.isEmpty()) return;
+        Sprite sprite{name, bounds, std::move(drawing), depth, ground};
+        sprite.front = front;
+        sprites.push_back(std::move(sprite));
+    }
     QSize size_;
     detail::RecordingDevice device_;
 };
+
+namespace detail {
+
+// The stage pane's top layer. The stage's widgets live in Qt's backing store,
+// which Qt composites above the cube's OpenGL frame, so nothing drawn inside
+// that frame can cover them. An always-on-top OpenGL widget is composited after
+// the backing store; this one replays the scene's front actors with the
+// multisampled OpenGL paint engine and lets every mouse event through. It is a
+// child of the window, kept over the cube's rectangle, not a widget nested in
+// the cube.
+class FrontLayer final : public QOpenGLWidget {
+public:
+    explicit FrontLayer(QWidget* parent) : QOpenGLWidget(parent)
+    {
+        setObjectName(QStringLiteral("partySceneFront"));
+        setAttribute(Qt::WA_AlwaysStackOnTop); setAttribute(Qt::WA_TransparentForMouseEvents);
+        setAttribute(Qt::WA_NoSystemBackground); setAutoFillBackground(false); setFocusPolicy(Qt::NoFocus);
+        QSurfaceFormat surface = format(); surface.setSamples(4); surface.setAlphaBufferSize(8); setFormat(surface);
+        hide();
+    }
+    // Shows the layer while it has actors; hidden, Qt does not composite it.
+    // Called while the cube paints. A QOpenGLWidget first shown inside another
+    // widget's paint never joins the window's composition, so the visibility
+    // change runs from the event loop after that paint.
+    void present(std::vector<Sprite> actors)
+    {
+        actors_ = std::move(actors); ++frames_;
+        if (actors_.empty() == isHidden() || visibilityQueued_) return;
+        visibilityQueued_ = true;
+        QTimer::singleShot(0, this, [this] {
+            visibilityQueued_ = false;
+            if (!actors_.empty() && isHidden()) { show(); raise(); update(); }
+            else if (actors_.empty() && !isHidden()) hide();
+        });
+    }
+    const std::vector<Sprite>& actors() const { return actors_; }
+    quint64 frames() const { return frames_; }
+    quint64 paints() const { return paints_; }
+protected:
+    void paintGL() override
+    {
+        auto* functions = context()->functions();
+        functions->glClearColor(0, 0, 0, 0); functions->glClear(GL_COLOR_BUFFER_BIT);
+        ++paints_;
+        if (actors_.empty()) return;
+        QPainter painter(this);
+        painter.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing | QPainter::SmoothPixmapTransform);
+        for (const auto& actor : actors_) actor.drawing->replay(painter, QTransform(), actor.bounds);
+    }
+private:
+    std::vector<Sprite> actors_;
+    quint64 frames_ = 0, paints_ = 0;
+    bool visibilityQueued_ = false;
+};
+
+} // namespace detail
 
 // A name tag: text on its own dark rounded backing, so it stays readable over
 // any scene content. Its text follows the shared fitting rule
@@ -546,7 +615,8 @@ class Scene final : public QObject {
 public:
     // Modules built against a different Scene or Frame layout refuse the shared
     // object. 5: Frame and Scene carry fitted text records besides the tags.
-    static constexpr int abi = 5;
+    // 6: a sprite can be a front actor, drawn by the scene's front layer.
+    static constexpr int abi = 6;
     using Provider = std::function<void(Frame&)>;
     static Scene* acquire(CubeWidget* cube)
     {
@@ -570,10 +640,14 @@ public:
     QJsonObject status() const
     {
         QJsonArray actors;
-        for (const auto& sprite : sprites_) actors.append(QJsonObject{
-            {QStringLiteral("name"), sprite.name}, {QStringLiteral("depth"), sprite.depth},
-            {QStringLiteral("ground"), sprite.ground}, {QStringLiteral("bounds"), QJsonArray{
-                sprite.bounds.x(), sprite.bounds.y(), sprite.bounds.width(), sprite.bounds.height()}}});
+        const auto list = [&actors](const std::vector<Sprite>& sprites) {
+            for (const auto& sprite : sprites) actors.append(QJsonObject{
+                {QStringLiteral("name"), sprite.name}, {QStringLiteral("depth"), sprite.depth},
+                {QStringLiteral("ground"), sprite.ground}, {QStringLiteral("front"), sprite.front},
+                {QStringLiteral("bounds"), QJsonArray{sprite.bounds.x(), sprite.bounds.y(), sprite.bounds.width(), sprite.bounds.height()}}});
+        };
+        list(sprites_);
+        if (front_) list(front_->actors());
         QJsonArray tags;
         const auto rect = [](const QRectF& r) { return QJsonArray{r.x(), r.y(), r.width(), r.height()}; };
         for (const auto& tag : tags_) tags.append(QJsonObject{
@@ -590,16 +664,27 @@ public:
                 {QStringLiteral("atlas"), QJsonObject{{QStringLiteral("pages"), pagesUsed_}, {QStringLiteral("capacity"), atlasPages_},
                     {QStringLiteral("width"), pageSize_.width()}, {QStringLiteral("pageHeight"), pageSize_.height()},
                     {QStringLiteral("samples"), samples_}}},
+                {QStringLiteral("front"), QJsonObject{{QStringLiteral("visible"), front_ && front_->isVisible()},
+                    {QStringLiteral("frames"), qint64(front_ ? front_->frames() : 0)},
+                    {QStringLiteral("paints"), qint64(front_ ? front_->paints() : 0)}}},
                 {QStringLiteral("timingMs"), QJsonObject{{QStringLiteral("record"), recordMs_},
                     {QStringLiteral("raster"), rasterMs_}, {QStringLiteral("composite"), compositeMs_}}},
                 {QStringLiteral("error"), error_}, {QStringLiteral("actors"), actors}, {QStringLiteral("text"), text_}};
     }
     ~Scene() override
     {
-        disconnect(drawConnection_); disconnect(contextConnection_); timer_.stop();
+        disconnect(drawConnection_); disconnect(contextConnection_); disconnect(frontTick_); timer_.stop();
+        if (cube_) cube_->removeEventFilter(this);
+        if (front_) { front_->hide(); front_->deleteLater(); }
         for (const auto& owner : owners_) disconnect(owner.destroyed);
         owners_.clear();
         cleanupWithContext();
+    }
+protected:
+    bool eventFilter(QObject* object, QEvent* event) override
+    {
+        if (object == cube_ && (event->type() == QEvent::Resize || event->type() == QEvent::Move)) placeFront();
+        return QObject::eventFilter(object, event);
     }
 private:
     struct Owner { QPointer<QObject> object; Provider paint; GeometryPasses geometry; QMetaObject::Connection destroyed; };
@@ -621,9 +706,15 @@ private:
         // The cube's own animation timer drives frames. This timer keeps actors
         // moving only while that timer is stopped.
         timer_.setInterval(16); timer_.setTimerType(Qt::PreciseTimer);
-        connect(&timer_, &QTimer::timeout, this, [this] { if (cube_ && !cube_->m_timer.isActive()) cube_->update(); });
+        connect(&timer_, &QTimer::timeout, this, [this] {
+            if (cube_ && !cube_->m_timer.isActive()) { cube_->update(); repaintFront(); }
+        });
         timer_.start();
         drawConnection_ = connect(cube, &CubeWidget::frameRendered, this, [this](qulonglong, float) { render(); }, Qt::DirectConnection);
+        // The front layer repaints with the frame that the animation timer starts,
+        // so Qt composites both in one pass. This connection follows the cube's own.
+        cube->installEventFilter(this);
+        frontTick_ = connect(&cube->m_timer, &QTimer::timeout, this, [this] { repaintFront(); });
     }
     void cleanup()
     {
@@ -910,6 +1001,17 @@ void main() {
             std::stable_sort(frame.sprites.begin(), frame.sprites.end(), [](const Sprite& a, const Sprite& b) {
                 return a.depth > b.depth;
             });
+            // Front actors leave the scene's depth passes for the front layer.
+            const auto split = std::stable_partition(frame.sprites.begin(), frame.sprites.end(),
+                                                     [](const Sprite& sprite) { return !sprite.front; });
+            std::vector<Sprite> front(std::make_move_iterator(split), std::make_move_iterator(frame.sprites.end()));
+            frame.sprites.erase(split, frame.sprites.end());
+            // The layer is created when the first front actor arrives, not with
+            // the scene. Created while the stage builds its window, any child
+            // widget made the window's later fullscreen relayout paint the cube
+            // without a current OpenGL context.
+            if (!front_ && !front.empty()) { front_ = new detail::FrontLayer(cube_->window()); placeFront(); }
+            if (front_) front_->present(std::move(front));
             sprites_ = std::move(frame.sprites); tags_ = std::move(frame.tags); error_ = frame.error; text_ = frame.text;
             size_ = size; forceRecord_ = false;
             average(recordMs_, lap());
@@ -1027,7 +1129,15 @@ void main() {
         average(compositeMs_, lap());
         ++frames_;
     }
+    void repaintFront() { if (front_ && front_->isVisible()) front_->update(); }
+    // The layer is the window's child, not the cube's, and covers the cube's rectangle.
+    void placeFront()
+    {
+        if (front_ && cube_) front_->setGeometry(QRect(cube_->mapTo(cube_->window(), QPoint(0, 0)), cube_->size()));
+    }
     QPointer<CubeWidget> cube_;
+    QPointer<detail::FrontLayer> front_;
+    QMetaObject::Connection frontTick_;
     QPointer<QOpenGLContext> owner_;
     QOpenGLFunctions_3_3_Core* gl_ = nullptr;
     std::unique_ptr<QOpenGLShaderProgram> program_;

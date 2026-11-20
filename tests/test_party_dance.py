@@ -284,6 +284,15 @@ class PartyDance(unittest.TestCase):
         self.assertEqual(self.run_dance()["bursts"], 1)
         self.stage.eventually(lambda: any(a["name"] == "dance.confetti.burst" for a in self.stage.run_stage()["sceneDepth"]["actors"]),
                               "the confetti burst did not reach the scene")
+        # Confetti fly over the whole stage, photographs and cards included: both
+        # kinds are front actors on the top layer, outside scene depth.
+        scene = self.stage.run_stage()["sceneDepth"]
+        front = {a["name"] for a in scene["actors"] if a["front"]}
+        self.assertEqual(front, {"dance.confetti", "dance.confetti.burst"}, scene["actors"])
+        self.assertTrue(scene["front"]["visible"], scene["front"])
+        before = scene["front"]["paints"]
+        self.stage.eventually(lambda: self.stage.run_stage()["sceneDepth"]["front"]["paints"] > before + 2,
+                              "the front layer did not repaint with the scene")
         # The countdown's finale fires /konfeti through whichever module owns it.
         self.stage.magic("/odbrojavanje 1")
         self.stage.eventually(lambda: self.run_dance()["bursts"] == 2, "the countdown finale did not fire the confetti", seconds=6)
@@ -302,6 +311,20 @@ class PartyDance(unittest.TestCase):
         self.stage.magic("/disko")
         self.assertEqual(self.run_dance()["act"], "disco")
         self.run_dance(restore=True)
+
+    def test_hidden_front_layer_survives_fullscreen_stage_release(self):
+        # Releasing the stage restores the menu and status bars, which lays the
+        # fullscreen window out again and repaints the cube. That must still
+        # work after the dance's front layer has been shown and hidden.
+        self.stage.run_stage(stateFile=str(self.stage.state_file), fullscreen=True)
+        self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path, act="kolo")
+        self.stage.eventually(lambda: self.stage.run_stage()["sceneDepth"]["front"]["visible"], "the front layer did not show")
+        self.run_dance(restore=True)
+        self.stage.eventually(lambda: not self.stage.run_stage()["sceneDepth"]["front"]["visible"], "the front layer did not hide")
+        self.stage.run_stage(restore=True)
+        names = {o.get("objectName") for o in self.client.request("object.list", {})}
+        self.assertNotIn("partyStage", names)
+        self.assertEqual(self.client.request("hello", {})["pid"], self.stage.process.pid, "the host did not survive the release")
 
     def test_fleet_tags_sit_against_their_own_robots_in_every_act(self):
         # A tag must read as its robot's: it touches what that robot drew this
