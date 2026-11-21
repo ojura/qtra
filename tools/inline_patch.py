@@ -56,6 +56,11 @@ import subprocess
 import sys
 from typing import Any
 
+# Run as a script, this file is also the module inline_patch, so a module that
+# imports inline_patch gets this one, with the same classes.
+if __name__ == "__main__":
+    sys.modules.setdefault("inline_patch", sys.modules[__name__])
+
 TOOLS = pathlib.Path(__file__).resolve().parent
 ROOT = TOOLS.parent
 if str(TOOLS) not in sys.path:

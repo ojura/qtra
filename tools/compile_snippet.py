@@ -27,6 +27,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
+# Run as a script, this file is also the module compile_snippet, so a module that
+# imports compile_snippet gets this one, with the same classes.
+if __name__ == "__main__":
+    sys.modules.setdefault("compile_snippet", sys.modules[__name__])
+
 from read_build_id import BuildIdError, read_build_id
 
 

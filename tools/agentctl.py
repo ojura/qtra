@@ -19,6 +19,11 @@ from collections import deque
 from pathlib import Path
 from typing import Any, Callable, Deque, Mapping
 
+# Run as a script, this file is also the module agentctl, so a module that
+# imports agentctl gets this one, with the same classes.
+if __name__ == "__main__":
+    sys.modules.setdefault("agentctl", sys.modules[__name__])
+
 EXECUTORS = ("gui", "object", "render")
 
 JsonObject = dict[str, Any]

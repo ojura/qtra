@@ -19,6 +19,11 @@ import struct
 import sys
 from pathlib import Path
 
+# Run as a script, this file is also the module read_build_id, so a module that
+# imports read_build_id gets this one, with the same classes.
+if __name__ == "__main__":
+    sys.modules.setdefault("read_build_id", sys.modules[__name__])
+
 PT_NOTE = 4
 NT_GNU_BUILD_ID = 3
 

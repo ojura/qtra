@@ -30,6 +30,11 @@ import subprocess
 import sys
 import tempfile
 
+# Run as a script, this file is also the module pyattach, so a module that
+# imports pyattach gets this one, with the same classes.
+if __name__ == '__main__':
+    sys.modules.setdefault('pyattach', sys.modules[__name__])
+
 PAGE = 4096
 
 GDB_SCRIPT = '''

@@ -68,6 +68,11 @@ import tempfile
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
+# Run as a script, this file is also the module module_interface, so a module that
+# imports module_interface gets this one, with the same classes.
+if __name__ == "__main__":
+    sys.modules.setdefault("module_interface", sys.modules[__name__])
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import compile_snippet  # noqa: E402
 

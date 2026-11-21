@@ -173,6 +173,23 @@ class ModuleReload(unittest.TestCase):
                             {"path": "b.so", "request": {"value": "from the manifest"}},
                             {"path": "c.so", "request": {"value": {"$var": "unset"}}}]}
 
+    def test_up_plans_and_loads_on_a_host_without_an_interface_record_or_a_bridge(self) -> None:
+        # This host binary has no interface record and no bridge runs in it, so
+        # agentctl finds no record to check against; that answer must not stop
+        # up. It did while agentctl, run as a script, raised a ProtocolError
+        # class that the module reading the record did not catch
+        # (tests/test_tool_modules.py).
+        self.build_keeper("a.so", "keeper a")
+        manifest = {"host": "qt_runtime_cube", "modules": [{"path": "a.so", "request": {"value": "here"}}]}
+        first = self.up(manifest)
+        self.assertEqual([(m["action"], m["result"]["value"]) for m in first["modules"]], [("loaded", "here")])
+        status, plan = agentctl(self.environment, self.socket, "up", "--plan", str(self.folder / "manifest.json"),
+                                "--build-dir", str(self.build))
+        self.assertEqual(status, 0, plan)
+        self.assertTrue(plan["plan"])
+        self.assertIsNone(plan["hostRecord"]["from"], plan)
+        self.assertEqual([m["action"] for m in plan["modules"]], ["would reuse"])
+
     def test_up_loads_reuses_replaces_and_recovers_after_a_crash(self) -> None:
         manifest = self.keepers()
         first = self.up(manifest, "a=first")

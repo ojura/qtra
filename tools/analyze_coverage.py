@@ -59,6 +59,11 @@ import re
 import subprocess
 import sys
 
+# Run as a script, this file is also the module analyze_coverage, so a module that
+# imports analyze_coverage gets this one, with the same classes.
+if __name__ == "__main__":
+    sys.modules.setdefault("analyze_coverage", sys.modules[__name__])
+
 
 def run(command: list[str]) -> str:
     result = subprocess.run(command, capture_output=True, text=True, check=False)

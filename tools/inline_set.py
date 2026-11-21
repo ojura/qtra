@@ -56,6 +56,11 @@ import sys
 from collections import defaultdict
 from typing import Any, Iterable
 
+# Run as a script, this file is also the module inline_set, so a module that
+# imports inline_set gets this one, with the same classes.
+if __name__ == "__main__":
+    sys.modules.setdefault("inline_set", sys.modules[__name__])
+
 TOOLS = pathlib.Path(__file__).resolve().parent
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
