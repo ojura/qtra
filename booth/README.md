@@ -52,7 +52,7 @@ commands.
 | Group | Commands |
 | --- | --- |
 | Govor | `/posveta <tekst>`: a robot brings the dedication and the DJ speaks it over the song. `/reci <tekst>` (`/say`): speech. `/govor uključi\|isključi\|stanje`. `/vic`: a lab joke, spoken when speech is on |
-| Prizor | `/natpis <tekst>`, `/robot <ime> [poruka]`, `/dostava [poruka]`, `/odbrojavanje [sekunde] [završni tekst]` (confetti at zero), `/foto`, `/stihovi` |
+| Prizor | `/natpis <tekst>`, `/robot <ime> [poruka]`, `/dostava [poruka]`, `/odbrojavanje [sekunde] [završni tekst]` (confetti at zero), `/slika [iduća\|prethodna\|uključi\|isključi\|stanje]` (`/foto`), `/stihovi` |
 | Izgled | `/scena roboti\|laseri\|orbita\|tiho\|auto`, `/stil grad\|slap\|prsten`, `/motiv <rekvizit>\|auto` (for the current song), `/energija 0–100`, `/paleta narančasta\|led`, `/veličina 75–200`, `/efekt ništa\|sfera\|möbius\|mreža` |
 | Ples | `/ples <ples>\|auto\|zadrži`, the direct jumps `/disko`, `/trake`, `/konga`, `/stadion`, `/kolo`, `/tramvaj`, and `/konfeti` |
 | Reprodukcija | `/pauza`, `/dalje`, `/natrag`, with the same guards as Ctrl+P, Ctrl+N and Ctrl+B |

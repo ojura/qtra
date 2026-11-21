@@ -265,6 +265,9 @@ class Party:
         self.last_book = 0
         self.book_index = -1
         self.book_moment = None
+        # The card last put on screen, by its file name, so the next and
+        # previous card follow on from it after its moment has expired.
+        self.book_last_name = ''
         self.book_enabled = self.setting('bookEnabled', True)
         self.caption = None
         self.caption_queue = collections.deque()
@@ -362,6 +365,7 @@ class Party:
         self.book_moment = {**card, 'imagePath': str(image),
             'imageUrl': '/book/' + image.name, 'createdAt': stamp,
             'expiresAt': stamp + max(10, min(90, float(seconds))) * 1000}
+        self.book_last_name = image.name
         self.last_book = stamp
         return True
 
@@ -1478,10 +1482,22 @@ class Party:
                 if not self.book_enabled:
                     raise ValueError('Book and photo visuals are disabled. Enable bookEnabled to display them.')
                 filename = clean(body.get('filename', ''), 200)
+                step = body.get('step')
+                if step not in (None, 'next', 'previous'):
+                    raise ValueError('step must be next or previous.')
                 cards = self._book_cards()
                 named = lambda c: Path(c.get('imagePath') or c.get('path') or c.get('image') or '').name
                 if filename:
                     card = next((c for c in cards if named(c) == filename), None)
+                elif step:
+                    # The book's own order, from the card on screen, or the last
+                    # one shown; with neither, next starts at the first card and
+                    # previous at the last.
+                    listed = [c for c in cards if named(c)]
+                    names = [named(c) for c in listed]
+                    current = Path((self.book_moment or {}).get('imagePath') or '').name or self.book_last_name
+                    at = names.index(current) if current in names else (-1 if step == 'next' else 0)
+                    card = listed[(at + (1 if step == 'next' else -1)) % len(listed)] if listed else None
                 else:
                     # Without a filename, show any card other than the one on screen.
                     shown = Path((self.book_moment or {}).get('imagePath') or '').name

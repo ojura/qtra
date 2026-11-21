@@ -808,6 +808,26 @@ class PartyTests(unittest.TestCase):
             self.assertNotEqual(following, first, 'a random photo repeated the one on screen')
             first = following
 
+    def test_book_steps_through_the_cards_in_their_order(self):
+        filename = self.book_fixture()
+        directory = self.party.data / 'book'
+        for name in ('second-photo.jpg', 'third-photo.jpg'):
+            (directory / name).write_bytes(b'fixture-image')
+        (directory / 'cards.json').write_text(json.dumps([
+            {'path': filename, 'kind': 'photo', 'caption': 'Fixture photo'},
+            {'path': 'second-photo.jpg', 'kind': 'photo', 'caption': 'Second photo'},
+            {'path': 'third-photo.jpg', 'kind': 'photo', 'caption': 'Third photo'}]))
+        shown = lambda body: Path(self.party.admin('book', body)['bookMoment']['imagePath']).name
+        self.assertEqual(shown({'step': 'next'}), filename, 'next starts at the first card')
+        self.assertEqual(shown({'step': 'next'}), 'second-photo.jpg')
+        self.assertEqual(shown({'step': 'previous'}), filename)
+        self.assertEqual(shown({'step': 'previous'}), 'third-photo.jpg', 'previous wraps to the last card')
+        # After the moment has expired, the next card follows the last one shown.
+        self.party.book_moment = None
+        self.assertEqual(shown({'step': 'next'}), filename)
+        with self.assertRaises(ValueError):
+            self.party.admin('book', {'step': 'sideways'})
+
     def test_disabled_book_blocks_automatic_and_manual_display_until_reenabled(self):
         filename = self.book_fixture()
         self.party.admin('configure', {'bookEnabled': False})

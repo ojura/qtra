@@ -5377,7 +5377,7 @@ private:
         cueStart_ = t; cueToken_ = part.id;
         setProperty("captionId", cue_.id); setProperty("captionText", cue_.text);
     }
-    // A photograph from the service, whether its timer or /foto chose it, is
+    // A photograph from the service, whether its timer or /slika chose it, is
     // a cue for the stage centre. The controller shows it when the centre is
     // free and the scene is awake; until then it waits, and a newer cue
     // replaces it.
@@ -5479,7 +5479,7 @@ private:
 
         // A photograph keeps the stage centre for its time: a waiting robot
         // does not end it, the scene turning quiet does. Its cue comes from the
-        // service's own rotation as well as from /foto, so the input keeps a
+        // service's own rotation as well as from /slika, so the input keeps a
         // label of its own.
         const QString photos = u"fotografije"_s;
         des_->addInput(this, {photoCommand_.input(), u"fotografija iz knjige"_s, photos, DesInput::Latest});
@@ -5698,9 +5698,9 @@ private:
     const party_scene::DesCommand deliveryCommand_{QStringLiteral("dostava"), QStringLiteral("delivery")};
     const party_scene::DesCommand countdownCommand_{QStringLiteral("odbrojavanje"), QStringLiteral("countdown")};
     const party_scene::DesCommand sayCommand_{QStringLiteral("reci"), QStringLiteral("say")};
-    // /foto asks the service for a photograph, which comes back as a cue on
+    // /slika asks the service for a photograph, which comes back as a cue on
     // this input like the ones the service's own rotation chooses.
-    const party_scene::DesCommand photoCommand_{QStringLiteral("foto"), QStringLiteral("photo")};
+    const party_scene::DesCommand photoCommand_{QStringLiteral("slika"), QStringLiteral("photo")};
     // /robot with one input per robot.
     static party_scene::DesCommand robotCommand(int kind)
     {
@@ -5939,21 +5939,60 @@ private:
                 runs_.remove(run);
                 reply(false, QStringLiteral("Odbrojavanje nije počelo: ") + party_scene::DesCommand::refusal(offer) + QLatin1Char('.'));
             });
+        // /slika shows a photograph from the book: any other than the one on
+        // screen, or the next or previous in the book's order. It also switches
+        // the photographs on and off and tells which. The switch is the
+        // service's bookEnabled, read back from its state.
         // A photograph whose cue would only wait for what will not come by
         // itself, such as the scene's condition, is not asked of the service.
         // A busy stage centre does not block it: the photograph waits for it.
-        bound(photoCommand_, {QStringLiteral("photo"), QStringLiteral("slika")}, QString(), QStringLiteral("Fotografija iz knjige 30 godina LARICS-a"), stage, {},
+        bound(photoCommand_, {QStringLiteral("foto"), QStringLiteral("photo")}, QStringLiteral("[iduća|prethodna|uključi|isključi|stanje]"),
+            QStringLiteral("Fotografija iz knjige 30 godina LARICS-a: bilo koja, iduća ili prethodna; uključuje i isključuje fotografije"), stage,
+            {QStringLiteral("iduća"), QStringLiteral("prethodna"), QStringLiteral("uključi"), QStringLiteral("isključi"), QStringLiteral("stanje")},
             [this](const CommandCall& call, CommandReply reply) {
+                const QString choice = choose(call.arguments, {{{QString()}, QStringLiteral("show")},
+                    {{QStringLiteral("iduća"), QStringLiteral("sljedeća"), QStringLiteral("next")}, QStringLiteral("next")},
+                    {{QStringLiteral("prethodna"), QStringLiteral("prošla"), QStringLiteral("previous")}, QStringLiteral("previous")},
+                    {{QStringLiteral("uključi"), QStringLiteral("on"), QStringLiteral("da")}, QStringLiteral("on")},
+                    {{QStringLiteral("isključi"), QStringLiteral("off"), QStringLiteral("ne")}, QStringLiteral("off")},
+                    {{QStringLiteral("stanje"), QStringLiteral("status")}, QStringLiteral("status")}});
+                if (choice.isEmpty()) {
+                    reply(false, QStringLiteral("Odaberi: /slika, /slika iduća, /slika prethodna, /slika uključi, /slika isključi ili /slika stanje."));
+                    return;
+                }
+                const bool enabled = state_.value(QStringLiteral("bookEnabled")).toBool(true);
+                if (choice == QStringLiteral("status")) {
+                    const auto moment = state_.value(QStringLiteral("bookMoment")).toObject();
+                    reply(true, !enabled ? QStringLiteral("Fotografije su isključene.")
+                        : moment.isEmpty() ? QStringLiteral("Fotografije su uključene; nijedna nije na ekranu.")
+                        : QStringLiteral("Fotografije su uključene; na ekranu je ")
+                              + text(moment, "title", text(moment, "caption", QStringLiteral("fotografija iz knjige"))) + QLatin1Char('.'));
+                    return;
+                }
+                if (choice == QStringLiteral("on") || choice == QStringLiteral("off")) {
+                    adminPost(QStringLiteral("configure"), {{QStringLiteral("bookEnabled"), choice == QStringLiteral("on")}},
+                        [reply](QJsonObject data, QString error) {
+                            if (!error.isEmpty()) { reply(false, QStringLiteral("Fotografije nisu promijenjene: ") + error); return; }
+                            reply(true, data.value(QStringLiteral("bookEnabled")).toBool() ? QStringLiteral("Fotografije su uključene.")
+                                                                                             : QStringLiteral("Fotografije su isključene."));
+                        });
+                    return;
+                }
+                if (!enabled) { reply(false, QStringLiteral("Fotografije su isključene; uključi ih s /slika uključi.")); return; }
                 const auto lack = des_ ? des_->lack(photoCommand_.input()) : qtra::DesOffer{};
                 if (!des_ || party_scene::DesCommand::blocks(lack)) {
                     party_scene::DesCommand::missing(call, lack);
                     reply(false, QStringLiteral("Fotografija nije prikazana: ") + party_scene::DesCommand::refusal(lack) + QLatin1Char('.')); return;
                 }
-                adminPost(QStringLiteral("book"), {}, [reply](QJsonObject data, QString error) {
+                QJsonObject body;
+                if (choice != QStringLiteral("show")) body.insert(QStringLiteral("step"), choice);
+                adminPost(QStringLiteral("book"), body, [reply](QJsonObject data, QString error) {
                     const auto book = data.value(QStringLiteral("bookMoment")).toObject();
                     reply(error.isEmpty(), error.isEmpty() ? QStringLiteral("Fotografija: ") + text(book, "title", text(book, "caption", QStringLiteral("iz knjige")))
                                                            : QStringLiteral("Fotografija nije prikazana: ") + error);
                 });
+            }, [this] {
+                return state_.value(QStringLiteral("bookEnabled")).toBool(true) ? QStringLiteral("uključene") : QStringLiteral("isključene");
             });
         add(QStringLiteral("stihovi"), {QStringLiteral("lyrics")}, QString(), QStringLiteral("Uključuje ili isključuje stihove (Ctrl+L)"), stage, {},
             [this](const CommandCall&, CommandReply reply) {

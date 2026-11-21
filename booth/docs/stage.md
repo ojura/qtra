@@ -1005,8 +1005,12 @@ or after that reply.
 
 Service commands post to `/api/admin/<action>` with the local admin token and
 the `qtra-native` operator label; a remote service or a missing token refuses
-them before anything is sent. `/foto` without a filename shows a random
-photograph other than the one on screen. `/robot` and `/posveta` start a
+them before anything is sent. `/slika` (`/foto`) shows a random
+photograph other than the one on screen; `/slika iduća` and `/slika prethodna` step
+through the book's cards in their order, from the card on screen or the last one
+shown (the service's `book` action with `step` `next` or `previous`); `/slika
+uključi` and `/slika isključi` set `bookEnabled`, and `/slika stanje` reports it
+and the card on screen. `/robot` and `/posveta` start a
 delivery that keeps its words for the whole bubble, which widens and wraps up to
 three lines. `/odbrojavanje` draws a large number with a sweeping ring in the
 time-driven overlay and, at zero, its finale word; each second is a console
