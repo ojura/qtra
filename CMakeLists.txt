@@ -393,6 +393,14 @@ set_target_properties(agent_snippet_des PROPERTIES
     PREFIX "" OUTPUT_NAME "agent_snippet_des")
 stamp_with_host_build_id(agent_snippet_des)
 
+# Captures a top-level window of the application to a file or as PNG bytes.
+add_library(agent_snippet_window_capture MODULE src/agent/modules/window_capture.cpp)
+target_include_directories(agent_snippet_window_capture PRIVATE include)
+target_link_libraries(agent_snippet_window_capture PRIVATE Qt6::Widgets Qt6::OpenGLWidgets)
+set_target_properties(agent_snippet_window_capture PROPERTIES
+    PREFIX "" OUTPUT_NAME "agent_snippet_window_capture")
+stamp_with_host_build_id(agent_snippet_window_capture)
+
 add_library(agent_snippet_orbit_sphere MODULE snippets/orbit_sphere.cpp)
 target_include_directories(agent_snippet_orbit_sphere PRIVATE include src)
 target_link_libraries(agent_snippet_orbit_sphere PRIVATE
