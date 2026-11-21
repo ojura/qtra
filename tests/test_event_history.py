@@ -1,0 +1,96 @@
+"""The host keeps every event it publishes for the life of the process, and
+event.history answers any range of them by sequence number.
+
+A module built here publishes a burst of events, more than one answer holds by
+default, in a private host built from this tree.
+"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_patch_any_function as fixture  # noqa: E402
+from test_patch_any_function import BUILD, ROOT, Host  # noqa: E402
+
+EMITTER = r"""#include "agent/agent_abi.h"
+#include <QByteArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <string>
+namespace {
+void run(const RuntimeAgentHost* host)
+{
+    const QJsonObject request = QJsonDocument::fromJson(QByteArray(host->request_json(host->invocation_context))).object();
+    const int count = request.value("count").toInt();
+    for (int index = 0; index < count; ++index) {
+        const std::string data = "{\"index\":" + std::to_string(index) + "}";
+        host->emit_event_json(host->agent_context, "test.burst", data.c_str());
+    }
+    host->complete_json(host->invocation_context, "{}");
+}
+const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnippet), "event burst", &run, nullptr,
+                                     "gui"};
+}
+extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet_init() { return &descriptor; }
+"""
+
+BURST = 3000
+
+
+def setUpModule() -> None:
+    fixture.setUpModule()
+
+
+def tearDownModule() -> None:
+    fixture.tearDownModule()
+
+
+@unittest.skipUnless(fixture.CAN_DRAW, "no display can be had on this machine")
+class EventHistory(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        folder = Path(directory.name)
+        (folder / "emitter.cpp").write_text(EMITTER)
+        self.emitter = folder / "emitter.so"
+        built = subprocess.run([sys.executable, str(ROOT / "tools" / "agentctl.py"), "--compact", "compile",
+                                "--compile-db", str(BUILD / "compile_commands.json"), "--context",
+                                "snippets/inspect_cube.cpp", str(folder / "emitter.cpp"), "--output",
+                                str(self.emitter)], capture_output=True, text=True, timeout=240)
+        self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+        self.host = Host(folder)
+        self.addCleanup(self.host.close)
+
+    def test_every_event_since_the_start_is_kept_and_read_in_pages(self) -> None:
+        module = self.host.ok("snippet.load", path=str(self.emitter))["moduleId"]
+        self.host.run(module, {"count": BURST})
+        everything = self.host.ok("event.history", afterSequence="0", limit=10 * BURST)
+        # The first event the host published is still there, and sequence
+        # numbers rise; a gap is a number that went to agent.connected, which
+        # only the connecting client receives.
+        sequences = [int(e["sequence"]) for e in everything]
+        self.assertEqual(sequences[0], 1)
+        self.assertEqual(sequences, sorted(set(sequences)))
+        burst = [e for e in everything if e["event"] == "test.burst"]
+        self.assertEqual([e["data"]["index"] for e in burst], list(range(BURST)))
+
+        # Without a limit an answer holds 256; afterSequence reads on from any
+        # event, the first of all included.
+        page = self.host.ok("event.history", prefixes=["test.burst"])
+        self.assertEqual(len(page), 256)
+        self.assertEqual(page[0]["data"]["index"], 0)
+        later = self.host.ok("event.history", afterSequence=page[-1]["sequence"], prefixes=["test.burst"],
+                             limit=5)
+        self.assertEqual([e["data"]["index"] for e in later], [256, 257, 258, 259, 260])
+        last = int(everything[-1]["sequence"])
+        self.assertEqual(self.host.ok("event.history", afterSequence=str(last)), [])
+        self.assertEqual(self.host.ok("event.history", afterSequence=str(last + 1000)), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

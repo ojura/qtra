@@ -70,9 +70,14 @@ without a selector shows the root.
 - `event.subscribe {all, prefixes}`
 - `event.history {afterSequence?, limit?, prefixes?}`
 
-The server retains the most recent 1,024 published events. `event.history`
-supports reconnect/replay after a known sequence number; live subscription is
-still preferable for high-rate observation.
+The server keeps every event it has published since it started, so
+`event.history` answers what happened after any sequence number. Sequence
+numbers start at 1 and rise; the number of `agent.connected`, which only the
+connecting client receives, is not in the history. One answer holds `limit` events, 256
+when the request names none; a client reads on from the last one it got. The
+history grows with the events published, by a few hundred bytes for each, and
+is freed when the process ends; live subscription is still preferable for
+high-rate observation.
 
 The CLI convenience form is:
 

@@ -43,7 +43,9 @@ namespace {
 
 constexpr qsizetype maximumRequestBytes = 1024 * 1024;
 constexpr qsizetype maximumUnsafeTransferBytes = 64 * 1024;
-constexpr qsizetype maximumEventHistory = 1024;
+// How many events one event.history answer holds when the request names no
+// limit; a client reads the rest with afterSequence.
+constexpr int defaultHistoryPage = 256;
 constexpr double maximumExactJsonInteger = 9'007'199'254'740'991.0;
 
 QString pointerString(const void* pointer)
@@ -484,10 +486,9 @@ void RuntimeAgent::publishEvent(const QString& name, const QJsonObject& data)
         {QStringLiteral("data"), data},
     };
 
+    // Every event is kept for the life of the process, so event.history can
+    // answer what happened since any sequence number.
     m_eventHistory.enqueue(message);
-    while (m_eventHistory.size() > maximumEventHistory) {
-        m_eventHistory.dequeue();
-    }
 
     for (auto iterator = m_clients.begin(); iterator != m_clients.end(); ++iterator) {
         if (clientWantsEvent(iterator.value(), name)) {
@@ -1019,10 +1020,7 @@ void RuntimeAgent::handleEventHistory(QLocalSocket* socket,
         return;
     }
 
-    const int limit = qBound(
-        1,
-        parameters.value(QStringLiteral("limit")).toInt(256),
-        static_cast<int>(maximumEventHistory));
+    const int limit = std::max(1, parameters.value(QStringLiteral("limit")).toInt(defaultHistoryPage));
     QStringList prefixes;
     QString prefixError;
     if (!parseEventPrefixes(
@@ -1031,15 +1029,17 @@ void RuntimeAgent::handleEventHistory(QLocalSocket* socket,
         return;
     }
 
+    // Sequence numbers rise through the history, with gaps where a number went
+    // to an event that is not kept (agent.connected, sent only to the client
+    // that connected), so the first event after afterSequence is found by
+    // bisection.
     QJsonArray events;
-    for (const QJsonObject& event : std::as_const(m_eventHistory)) {
-        bool ok = false;
-        const quint64 sequence = event.value(QStringLiteral("sequence"))
-                                     .toString().toULongLong(&ok);
-        if (!ok || sequence <= afterSequence) {
-            continue;
-        }
-
+    const auto first = std::partition_point(
+        m_eventHistory.cbegin(), m_eventHistory.cend(), [afterSequence](const QJsonObject& event) {
+            return event.value(QStringLiteral("sequence")).toString().toULongLong() <= afterSequence;
+        });
+    for (auto at = first; at != m_eventHistory.cend(); ++at) {
+        const QJsonObject& event = *at;
         const QString eventName = event.value(QStringLiteral("event")).toString();
         bool matches = prefixes.isEmpty();
         for (const QString& prefix : prefixes) {
