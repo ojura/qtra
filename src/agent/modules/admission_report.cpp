@@ -1,0 +1,220 @@
+// How each module was let in, in module.list, for a host whose module record
+// does not hold it.
+//
+// A host built before the module check writes a module's module.list entry in
+// ModuleRegistry::describe without admittedBy, interfaceHeadersCompared and
+// acceptedHeaders. The check the patch-service module installs there
+// (patch_bind_bridge.cpp) writes each module's verdict into the host's stash
+// (src/agent/module_admission.h). This module binds a replacement of describe
+// through patch_bind: it calls the original and adds the three fields from the
+// stash entry for the entry's handle. It reads nothing of the host's module
+// record, only the JSON the original returns; an entry without a handle or
+// without a stash entry is returned as the host wrote it. Where the host's own
+// entries already report admission, it installs nothing.
+//
+// describe is called on the agent's thread (module.list, the patch status),
+// where this module's install runs too, so a call never reaches the
+// replacement between the replacement being selected and its original being
+// filled in, which a host built before the general patch_bind does only after
+// selecting.
+//
+// Requests:
+//   {} installs, binding with flags 0, so the host's coverage rule decides;
+//   {"acceptIncompleteCoverage": true} binds a target whose coverage the build
+//   did not record, which is the operator's decision. The flag is handed over
+//   to the next generation.
+//   {"action": "status"} reports.
+// release takes the binding out again; the gateway at describe stays, selecting
+// the original, until the patch service's release with removeGateways puts the
+// function's own bytes back.
+
+#include "agent/agent_abi.h"
+#include "agent/module_admission.h"
+#include "agent/module_handover.h"
+
+#include <QByteArray>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QString>
+
+#include <algorithm>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+
+#include <dlfcn.h>
+
+namespace {
+
+constexpr const char* descriptorName = "admission report";
+// Defined below; run answers describe from it.
+extern const RuntimeAgentSnippet descriptor;
+
+constexpr const char* describeSymbol =
+    "_ZN13runtime_agent14ModuleRegistry8describeERKNS0_12LoadedModuleE";
+constexpr const char* registrySymbol = "_ZN13runtime_agent14ModuleRegistry8instanceEv";
+constexpr const char* listSymbol = "_ZNK13runtime_agent14ModuleRegistry4listEv";
+
+// ModuleRegistry::describe(const LoadedModule&), static: the entry is returned
+// through the hidden pointer, as for any function returning a QJsonObject.
+using Describe = QJsonObject (*)(const void* module);
+using Registry = void* (*)();
+using List = QJsonArray (*)(const void* registry);
+
+RuntimeAgentPatchBinding binding{};
+bool installed = false;
+bool acceptIncomplete = false;
+std::atomic<long long> withVerdict{0};
+std::atomic<long long> withoutVerdict{0};
+// A copy of the host struct from the install, for the stash reads the
+// replacement makes outside an invocation (agent_abi.h allows that copy).
+RuntimeAgentHost stashHost{};
+
+// The verdict the stash holds for a handle, or false.
+bool verdictFor(const QString& handle, runtime_agent::ModuleAdmission& admission)
+{
+    if (handle.isEmpty()) {
+        return false;
+    }
+    const QByteArray key = runtime_agent::module_admission::stashKey(
+                               QString::fromLatin1(runtime_agent::module_admission::checkModuleName), handle)
+                               .toUtf8();
+    const std::int64_t size = stashHost.stash_get(stashHost.agent_context, key.constData(), nullptr, 0);
+    if (size <= 0) {
+        return false;
+    }
+    QByteArray bytes(static_cast<qsizetype>(size), Qt::Uninitialized);
+    stashHost.stash_get(stashHost.agent_context, key.constData(), bytes.data(), size);
+    return runtime_agent::module_admission::fromEntry(bytes, admission);
+}
+
+QJsonObject reported(const void* module)
+{
+    QJsonObject entry = reinterpret_cast<Describe>(binding.original)(module);
+    runtime_agent::ModuleAdmission admission;
+    if (!runtime_agent::module_admission::reported(entry)
+        && verdictFor(entry.value(QStringLiteral("handle")).toString(), admission)) {
+        runtime_agent::module_admission::insert(entry, admission);
+        withVerdict.fetch_add(1, std::memory_order_relaxed);
+    } else {
+        withoutVerdict.fetch_add(1, std::memory_order_relaxed);
+    }
+    return entry;
+}
+
+// Whether the host's own entries report admission, from its list as the host
+// writes it.
+bool hostReportsItself()
+{
+    auto registry = reinterpret_cast<Registry>(::dlsym(RTLD_DEFAULT, registrySymbol));
+    auto list = reinterpret_cast<List>(::dlsym(RTLD_DEFAULT, listSymbol));
+    if (registry == nullptr || list == nullptr) {
+        return false;
+    }
+    const QJsonArray modules = list(registry());
+    return std::any_of(modules.begin(), modules.end(), [](const QJsonValue& module) {
+        return runtime_agent::module_admission::reported(module.toObject());
+    });
+}
+
+QJsonObject status()
+{
+    return {{QStringLiteral("installed"), installed},
+            {QStringLiteral("bindingId"), QString::number(binding.id)},
+            {QStringLiteral("acceptIncompleteCoverage"), acceptIncomplete},
+            {QStringLiteral("entriesWithVerdict"), withVerdict.load()},
+            {QStringLiteral("entriesWithoutVerdict"), withoutVerdict.load()}};
+}
+
+void handOver(const RuntimeAgentHost* host)
+{
+    const QByteArray bytes = QJsonDocument(QJsonObject{{QStringLiteral("acceptIncompleteCoverage"),
+                                                        acceptIncomplete}})
+                                 .toJson(QJsonDocument::Compact);
+    host->stash_put(host->agent_context, module_handover::key(descriptorName, "handover").constData(),
+                    bytes.constData(), bytes.size(), 1);
+}
+
+void run(const RuntimeAgentHost* host)
+{
+    QJsonObject request = module_handover::request(host);
+    if (module_handover::answerDescribe(host, request, descriptor, installed)) {
+        return;
+    }
+    if (request.value(QStringLiteral("action")).toString() == QStringLiteral("status")) {
+        module_handover::complete(host, status());
+        return;
+    }
+    if (installed) {
+        module_handover::complete(host, status());
+        return;
+    }
+    if (hostReportsItself()) {
+        QJsonObject result = status();
+        result.insert(QStringLiteral("note"), QStringLiteral("this host reports admission in module.list "
+                                                              "itself, so nothing was installed"));
+        module_handover::complete(host, result);
+        return;
+    }
+    request = module_handover::withHandover(module_handover::handed(host, descriptorName), request);
+    void* target = ::dlsym(RTLD_DEFAULT, describeSymbol);
+    if (target == nullptr) {
+        host->fail(host->invocation_context, "this host has no ModuleRegistry::describe with the parameters "
+                                             "this module was written for");
+        return;
+    }
+    stashHost = RuntimeAgentHost{};
+    std::memcpy(&stashHost, host, std::min<std::size_t>(host->struct_size, sizeof stashHost));
+    stashHost.invocation_context = nullptr;
+    acceptIncomplete = request.value(QStringLiteral("acceptIncompleteCoverage")).toBool(false);
+    const std::int32_t code =
+        host->patch_bind(host->agent_context, target, reinterpret_cast<void*>(&reported),
+                         acceptIncomplete ? RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE : 0U, &binding);
+    if (code != RUNTIME_AGENT_PATCH_OK) {
+        host->fail(host->invocation_context,
+                   QStringLiteral("patch_bind refused ModuleRegistry::describe with code %1; the host's "
+                                  "patch.bindRefused event says why. When the build recorded no coverage "
+                                  "for describe, run this module with {\"acceptIncompleteCoverage\": true} "
+                                  "once you have checked that nothing else calls a copy of it")
+                       .arg(code)
+                       .toUtf8()
+                       .constData());
+        return;
+    }
+    installed = true;
+    handOver(host);
+    module_handover::markInstalled(host, descriptorName);
+    module_handover::complete(host, status());
+}
+
+void release(const RuntimeAgentHost* host)
+{
+    if (installed) {
+        const std::int32_t code = host->patch_unbind(host->agent_context, binding.id);
+        if (code != RUNTIME_AGENT_PATCH_OK) {
+            host->fail(host->invocation_context,
+                       QStringLiteral("patch_unbind refused binding %1 with code %2")
+                           .arg(binding.id)
+                           .arg(code)
+                           .toUtf8()
+                           .constData());
+            return;
+        }
+        installed = false;
+        handOver(host);
+        module_handover::markReleased(host, descriptorName);
+    }
+    module_handover::complete(host, status());
+}
+
+const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnippet), descriptorName,
+                                     &run, &release, "gui"};
+
+} // namespace
+
+extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet_init()
+{
+    return &descriptor;
+}

@@ -349,5 +349,24 @@ class LocalFunctions(unittest.TestCase):
         self.assertEqual(resolved["address"], checked["entry"], resolved)
 
 
+
+@unittest.skipUnless(CAN_DRAW, "no display can be had on this machine")
+class AdmissionReportOnThisHost(unittest.TestCase):
+    """A host with the module check reports admission in module.list itself,
+    so the admission-report module installs nothing there."""
+
+    def test_the_report_installs_nothing_where_the_host_reports_itself(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        host = Host(Path(directory.name))
+        self.addCleanup(host.close)
+        report = host.ok("snippet.load", path=str(BUILD / "agent_snippet_admission_report.so"))
+        self.assertEqual(report["admittedBy"], "interface", report)
+        answered = host.run(report["moduleId"], {"acceptIncompleteCoverage": True})
+        self.assertFalse(answered["installed"], answered)
+        self.assertIn("itself", answered["note"])
+        self.assertEqual(host.entry("_ZN13runtime_agent14ModuleRegistry8describeERKNS0_12LoadedModuleE"), {})
+
+
 if __name__ == "__main__":
     unittest.main()

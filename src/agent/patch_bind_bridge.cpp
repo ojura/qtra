@@ -137,7 +137,7 @@
 
 namespace {
 
-constexpr const char* bridgeName = "general patch_bind bridge";
+constexpr const char* bridgeName = runtime_agent::module_admission::checkModuleName;
 constexpr const char* bindSymbol =
     "_ZN13ModuleManager15bindReplacementEPvS0_ybRN13runtime_agent12PatchBindingER7QString";
 constexpr const char* releaseSymbol = "_ZN13ModuleManager14releaseBindingEmyR7QString";

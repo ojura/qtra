@@ -1903,8 +1903,13 @@ src/agent/runtime_agent.*       JSON socket, one command table, and dispatch; na
 src/agent/object_registry.*     QObject IDs and reflection
 src/agent/module_registry.*     dlopen, snippet descriptors, module identities
 src/agent/patch_service.*       patch_bind for any host function, and sets of them
+src/agent/elf_object.*          ELF sections and symbols; a function by address or name,
+                                from the dynamic symbol table or a .symtab
+src/agent/elf_note.h            the GNU build-id note, parsed once
+src/agent/module_admission.h    how a module was let in, the one definition of its fields
 src/agent/spin_drain.*          writing an entry while other threads may call it
-src/agent/patch_bind_bridge.cpp the general patch_bind for a host built before it
+src/agent/patch_bind_bridge.cpp the patch service and module check for a host built before them
+src/agent/modules/admission_report.cpp  module.list's admission fields for such a host
 src/cube_patches.*              the cube's patch commands for its step function
 src/agent/build_id.*            the running executable's GNU build id
 src/agent/entry_hotpatch.*      writing mapped text, and encoding the gateway

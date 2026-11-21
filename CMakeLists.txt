@@ -456,6 +456,15 @@ set_target_properties(agent_snippet_executor_check PROPERTIES
     PREFIX "" OUTPUT_NAME "agent_snippet_executor_check")
 agent_module(agent_snippet_executor_check)
 
+# The admission fields of module.list for a host whose module record does not
+# hold them, from the stash entries the patch-service module's check writes.
+add_library(agent_snippet_admission_report MODULE src/agent/modules/admission_report.cpp)
+target_include_directories(agent_snippet_admission_report PRIVATE include src)
+target_link_libraries(agent_snippet_admission_report PRIVATE Qt6::Core)
+set_target_properties(agent_snippet_admission_report PROPERTIES
+    PREFIX "" OUTPUT_NAME "agent_snippet_admission_report")
+agent_module(agent_snippet_admission_report)
+
 add_library(agent_snippet_orbit_sphere MODULE snippets/orbit_sphere.cpp)
 target_include_directories(agent_snippet_orbit_sphere PRIVATE include src)
 target_link_libraries(agent_snippet_orbit_sphere PRIVATE

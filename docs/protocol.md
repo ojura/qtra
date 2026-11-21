@@ -154,7 +154,11 @@ writes it, as a JSON object of the same three fields (`src/agent/module_admissio
 is their one definition). A module that host's own check let in has
 `admittedBy` `stamp` when its build id was compared with the host's, or
 `unchecked` when it reported none, with no headers compared. The entries are in
-memory only, since a handle names a module of this process.
+memory only, since a handle names a module of this process. The admission
+report (`src/agent/modules/admission_report.cpp`), an ordinary module, binds
+`ModuleRegistry::describe` through `patch_bind` and adds the three fields to
+`module.list` from those entries; it installs nothing on a host that reports
+admission itself.
 
 `module.list` reports `declaresRelease`, `hadSuccessfulRun`, `hadAttemptedRun`,
 and the recorded `lastExecutor`/`lastTarget` for each snippet module. A module

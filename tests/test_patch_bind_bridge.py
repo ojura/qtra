@@ -19,7 +19,9 @@ writes each module's admission into the host's stash (src/agent/module_admission
 which the admission tests check: a module recorded by its interface, one
 accepted by named headers, one passed to the host's own stamp check, the
 modules loaded before the bridge, and module.list left as the old host writes
-it. The check action gives the planner's answer without writing.
+it. The admission report (src/agent/modules/admission_report.cpp) then adds
+the fields to module.list through patch_bind. The check action gives the
+planner's answer without writing.
 
 The succession tests install the bridge on top of earlier ones and a later one
 on top of it: RUNTIME_AGENT_PREDECESSOR_BRIDGE names a bridge of the generation
@@ -60,6 +62,7 @@ PREDECESSOR = os.environ.get("RUNTIME_AGENT_PREDECESSOR_BRIDGE")
 # range of binding ids, built with the unmodified host's record.
 CHECKING_PREDECESSOR = os.environ.get("RUNTIME_AGENT_CHECKING_PREDECESSOR_BRIDGE")
 BRIDGE = BUILD / "agent_patch_bind_bridge.so"
+REPORT = BUILD / "agent_snippet_admission_report.so"
 WOBBLE = BUILD / "cube_patch_wobble.so"
 DESCRIBE = "_ZN13runtime_agent14ModuleRegistry8describeERKNS0_12LoadedModuleE"
 POINTER_STRING = "_ZN12_GLOBAL__N_113pointerStringEPKv"
@@ -273,6 +276,56 @@ class BridgeIntoAnOlderHost(unittest.TestCase):
         self.assertEqual(self.admission(listed[by_interface]["handle"])[0], "interface")
         with self.assertRaises(ProtocolError):
             self.host.ok("stash.get", key=module_interface.BRIDGE_RECORD_KEY)
+
+    def test_the_admission_report_puts_the_verdicts_into_module_list(self) -> None:
+        bridge, installed = self.install(BRIDGE)
+        if not installed.get("moduleCheck"):
+            self.skipTest(f"the bridge was built without this host's record: {installed}")
+        by_interface = self.host.ok("snippet.load", path=str(self.recorded("by-interface.so")))["moduleId"]
+        report = self.host.ok("snippet.load", path=str(self.copy(REPORT, "admission-report.so")))["moduleId"]
+        before = self.listed()
+        stored = self.admissions()
+        self.assertTrue(all(stored.values()), stored)
+        self.assertFalse(any("admittedBy" in entry for entry in before.values()), before)
+
+        # Build 1b010c0c recorded no coverage, so the bind needs the operator's
+        # acceptance, which the module asks for by name.
+        started = self.host.ok("snippet.run", moduleId=report, executor="gui", request={})
+        refused = self.host.client.wait_for_operation(started["operationId"], timeout=20)["data"]
+        self.assertEqual(refused["outcome"], "failed", refused)
+        self.assertIn("acceptIncompleteCoverage", json.dumps(refused))
+        answered = self.host.run(report, {"acceptIncompleteCoverage": True})
+        self.assertTrue(answered["installed"], answered)
+        describe = next(e for e in self.host.run(bridge, {"action": "status"})["entries"]
+                        if e["symbol"] == DESCRIBE)
+        self.assertEqual((describe["state"], describe["installedUnder"]["provider"]),
+                         ("replacement", "spin-and-drain"), describe)
+
+        # Every entry as the host writes it, and the three fields from the
+        # stash; the report module itself was admitted by its record.
+        listed = self.listed()
+        for module, entry in listed.items():
+            self.assertEqual([entry.get(key) for key in ADMISSION], self.admission(entry["handle"]), module)
+            if module in before and module not in (report, bridge):
+                self.assertEqual({k: v for k, v in entry.items() if k not in ADMISSION}, before[module])
+        self.assertEqual(listed[report]["admittedBy"], "interface")
+        self.assertEqual(listed[by_interface]["admittedBy"], "interface")
+        self.assertEqual(listed[self.tracer]["admittedBy"], "stamp")
+        counted = self.host.run(report, {"action": "status"})
+        self.assertGreaterEqual(counted["entriesWithVerdict"], len(listed), counted)
+
+        # agentctl's admission answer now comes from module.list.
+        import agentctl
+        answer = agentctl.admission_of(self.host.client, by_interface)
+        self.assertEqual((answer["by"], answer["from"]), ("interface", "module.list"), answer)
+
+        # Released, module.list is as the host writes it again, and the patch
+        # service puts describe's own bytes back.
+        self.release(report)
+        self.assertFalse(any("admittedBy" in entry for entry in self.listed().values()))
+        self.host.run(bridge, {"action": "release", "entry": DESCRIBE, "removeGateways": True})
+        self.assertFalse(any(e["symbol"] == DESCRIBE
+                             for e in self.host.run(bridge, {"action": "status"})["entries"]))
 
     def test_the_check_action_plans_without_writing(self) -> None:
         bridge, installed = self.install(BRIDGE)

@@ -39,6 +39,10 @@ struct ModuleAdmission {
 
 namespace module_admission {
 
+// The descriptor name of the patch-service module, whose check writes the
+// stash entries of an older host (patch_bind_bridge.cpp uses it as its name).
+inline constexpr const char* checkModuleName = "general patch_bind bridge";
+
 inline const QString admittedBy = QStringLiteral("admittedBy");
 inline const QString headersCompared = QStringLiteral("interfaceHeadersCompared");
 inline const QString acceptedHeaders = QStringLiteral("acceptedHeaders");
