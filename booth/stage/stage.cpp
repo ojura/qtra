@@ -150,9 +150,23 @@ QString controlStyle(double scale, int pixels = UiMetrics::body)
     return QStringLiteral("QPushButton { font:600 %1px 'DejaVu Sans'; color:#ddfff4; background:#1b4a44; border:1px solid #6bc6ab; border-radius:%2px; padding:%3px; } QPushButton:disabled { color:#aab5c5; background:#263141; border-color:#536174; } QPushButton:hover:enabled { background:#276258; } QPushButton:checked { color:#fff1d9; background:#654a29; border-color:#ffd089; }")
         .arg(uiFont(scale, pixels).pixelSize()).arg(std::max(3, qRound(6 * scale))).arg(std::max(1, qRound(2 * scale)));
 }
+// The card of the song playing, in layout units (layoutUnit, or the smaller
+// unit of an act's place for it): where it stands at the pane's top left, how
+// wide it is at most, and where its cover, words and progress line go.
+struct SongCard {
+    static constexpr double top = 89, height = 105, widthUnits = 690, widthShare = .53;
+    static constexpr double coverInset = 10, coverTop = 11, coverSide = 82, coverRadius = 7, noteSize = 37;
+    static constexpr double textInset = 106, textRight = 19, stateTop = 12, stateBottom = 64, titleTop = 33, titleBottom = 30,
+                            titleSize = 25, artistTop = 71, artistBottom = 6;
+    static constexpr double barInset = 17, barBottom = 5, barHeight = 3, barRadius = 1.5;
+    static constexpr double coverEdgeAlpha = .35, noteAlpha = .8, barAlpha = .14;
+    // How wide the card is on a pane `w` wide.
+    static double width(double w, double u) { return std::min(w * widthShare, widthUnits * u); }
+};
+
 double requestCardWidth(double width, double scale)
 {
-    const double infoWidth = std::min(width * .53, 690 * scale);
+    const double infoWidth = SongCard::width(width, scale);
     return std::min(400 * scale, std::max(120 * scale, width - infoWidth - 102 * scale));
 }
 QString coverUrl(const QJsonObject& track)
@@ -1367,7 +1381,7 @@ public:
     // The content area's natural height; the panel follows it up to the room it has.
     void setContentHeight(int content)
     {
-        const double target = std::clamp(double(content + 2 * inset), 56.0, std::max(56.0, double(height() - below - 1)));
+        const double target = std::clamp(double(content + 2 * inset), smallest, std::max(smallest, double(height() - below - 1)));
         if (std::abs(target - target_) < .5 && surface_ > 0) return;
         target_ = target;
         if (!isVisible()) { grow_.stop(); apply(target); return; }
@@ -1383,7 +1397,7 @@ public:
         const double from = fade ? fade->opacity() : (isVisible() ? 1.0 : 0.0);
         if (!fade) { fade = new QGraphicsOpacityEffect(this); fade->setOpacity(from); setGraphicsEffect(fade); }
         if (shown && !isVisible()) {
-            apply(std::max(56.0, target_ * .6)); setVisible(true);
+            apply(std::max(smallest, target_ * unfoldsFrom)); setVisible(true);
             grow_.stop(); grow_.setStartValue(surface_); grow_.setEndValue(target_); grow_.start();
         }
         hiding_ = !shown;
@@ -1402,7 +1416,7 @@ protected:
     void resizeEvent(QResizeEvent* event) override
     {
         QWidget::resizeEvent(event);
-        target_ = std::min(target_, std::max(56.0, double(height() - below - 1)));
+        target_ = std::min(target_, std::max(smallest, double(height() - below - 1)));
         apply(std::min(surface_ > 0 ? surface_ : target_, target_));
     }
     void paintEvent(QPaintEvent*) override
@@ -1436,6 +1450,8 @@ private:
     QVariantAnimation grow_;
     double surface_ = 0, target_ = 120;
     bool hiding_ = false;   // fading out after setShown(false); hidden when the fade ends
+    // The panel's smallest height, and the share of its height it unfolds from.
+    static constexpr double smallest = 56, unfoldsFrom = .6;
 };
 
 // Colours of the desk console's rows, from the desk's one palette. The console
@@ -3740,7 +3756,7 @@ public:
             {QStringLiteral("seconds"), countdownSeconds_}, {QStringLiteral("finale"), countdownFinale_}});
         {
             // The finale card at full size, as painted, so its fit can be checked.
-            const double u = std::clamp(std::min(width() / 1280.0, height() / 800.0), .65, 2.0);
+            const double u = layoutUnit(width(), height());
             const auto card = finaleCard(width(), height(), u);
             result.insert(QStringLiteral("countdownCard"), QJsonObject{
                 {QStringLiteral("area"), bounds(countdownRect(width(), height(), u))}, {QStringLiteral("band"), bounds(card.band)},
@@ -3940,7 +3956,7 @@ protected:
         const QRectF bar = progressBar();
         if (!bar.isEmpty() && dirty.intersects(bar.toAlignedRect())) {
             p.setPen(Qt::NoPen); p.setBrush(orange);
-            p.drawRoundedRect(QRectF(bar.topLeft(), QSizeF(bar.width() * progressFraction(), bar.height())), 1.5, 1.5);
+            p.drawRoundedRect(QRectF(bar.topLeft(), QSizeF(bar.width() * progressFraction(), bar.height())), SongCard::barRadius, SongCard::barRadius);
         }
         for (const auto& delivery : deliveries_) if (telling(delivery, t)) drawDeliveryBubble(p, w, h, u, orange, delivery, t);
         drawKaraoke(p, w, h, u, orange);
@@ -3951,8 +3967,12 @@ protected:
     {
         return countdownToken_ || finaleToken_;
     }
-    // How long the finale word stays after the count reaches zero.
-    static constexpr double finaleSeconds = 2.2;
+    // How long the finale word stays after the count reaches zero, and how
+    // fast it pops in at zero.
+    static constexpr double finaleSeconds = 2.2, finalePopSeconds = .25;
+    // How long past a fade a timed region is still repainted, so the fade's
+    // last step is drawn.
+    static constexpr double fadeRepaintSlack = .1;
     QRectF countdownRect(double w, double h, double u) const
     {
         const double side = std::min({560 * u, w * .8, h * .7});
@@ -3985,7 +4005,7 @@ protected:
                        radius * .3);
         } else {
             const double finale = -left;                                      // 0 → finaleSeconds
-            const double grow = smooth(std::min(1.0, finale / .25)), fade = Fade::ease((finaleSeconds - finale) / Fade::seconds);
+            const double grow = smooth(std::min(1.0, finale / finalePopSeconds)), fade = Fade::ease((finaleSeconds - finale) / Fade::seconds);
             const auto card = finaleCard(w, h, u);
             p.setOpacity(fade);
             // The entrance scales the finished card, so the words keep the
@@ -4018,8 +4038,13 @@ protected:
     {
         const auto now = state_.value(QStringLiteral("nowPlaying")).toObject();
         if (playingBounds_.isEmpty() || number(now, "durationMs", 0) <= 0 || !trackClockKnown_) return {};
-        const double u = playingUnit_;
-        return QRectF(playingBounds_.x() + 17 * u, playingBounds_.bottom() - 5 * u, playingBounds_.width() - 34 * u, 3 * u);
+        return progressLine(playingBounds_, playingUnit_);
+    }
+    // Where a song card's progress line runs, for a card at `card` in its unit `u`.
+    static QRectF progressLine(const QRectF& card, double u)
+    {
+        return QRectF(card.x() + SongCard::barInset * u, card.bottom() - SongCard::barBottom * u,
+                      card.width() - 2 * SongCard::barInset * u, SongCard::barHeight * u);
     }
     // How far an act covers `box` (Formation::covers): 0 where it does not,
     // and where it does, how far the cover has faded in (covered_).
@@ -4116,8 +4141,8 @@ protected:
             const auto now = state_.value(QStringLiteral("nowPlaying")).toObject();
             const QString title = text(now, "title", QStringLiteral("The lab is warming up"));
             const QString artist = text(now, "artist", QStringLiteral("Odaberi pjesmu. Roboti čekaju."));
-            const double infoWidth = std::min(w * .53, 690 * u);
-            const QRectF usual(margin, 89 * u, infoWidth, 105 * u);
+            const double infoWidth = SongCard::width(w, u);
+            const QRectF usual(margin, SongCard::top * u, infoWidth, SongCard::height * u);
             // While an act keeps a place for the card (Formation::songCard),
             // the card is drawn there, as wide as the place and at the scale
             // its height allows; while an act only covers the usual place,
@@ -4125,40 +4150,41 @@ protected:
             // fades out of its usual place and into the act's; as it fades
             // out, back. `cu` is a card's own layout unit.
             const auto drawCard = [&](const QRectF& playing, double cu, double shown) {
+                using C = SongCard;
                 p.save(); p.setOpacity(shown);
                 panel(p, playing, orange);
-                const QRectF cover(playing.x() + 10 * cu, playing.y() + 11 * cu, 82 * cu, 82 * cu);
-                p.setPen(QPen(alpha(orange, .35), 1)); p.setBrush(QColor("#142135")); p.drawRoundedRect(cover, 7 * cu, 7 * cu);
+                const QRectF cover(playing.x() + C::coverInset * cu, playing.y() + C::coverTop * cu, C::coverSide * cu, C::coverSide * cu);
+                p.setPen(QPen(alpha(orange, C::coverEdgeAlpha), 1)); p.setBrush(QColor("#142135"));
+                p.drawRoundedRect(cover, C::coverRadius * cu, C::coverRadius * cu);
                 if (!artwork_.isNull()) {
                     const QSizeF fitted = QSizeF(artwork_.size()).scaled(cover.size(), Qt::KeepAspectRatio);
                     const QRectF image(cover.center() - QPointF(fitted.width() / 2, fitted.height() / 2), fitted);
                     p.setRenderHint(QPainter::SmoothPixmapTransform); p.drawImage(image, artwork_);
                 } else {
-                    p.setPen(alpha(orange, .8)); p.setFont(stageFont(37 * cu)); p.drawText(cover, Qt::AlignCenter, QStringLiteral("♪"));
+                    p.setPen(alpha(orange, C::noteAlpha)); p.setFont(stageFont(C::noteSize * cu)); p.drawText(cover, Qt::AlignCenter, QStringLiteral("♪"));
                 }
-                const double textInset = 106 * cu;
+                const double inset = C::textInset * cu, right = C::textRight * cu;
                 p.setPen(orange);
                 drawFitted(p, QStringLiteral("playing.state"),
                            now.value(QStringLiteral("playing")).toBool() ? QStringLiteral("Sada svira") : QStringLiteral("Na repertoaru"),
-                           uiFont(cu, UiMetrics::body, true), playing.adjusted(textInset, 12 * cu, -19 * cu, -64 * cu), Qt::AlignLeft | Qt::AlignTop);
+                           uiFont(cu, UiMetrics::body, true), playing.adjusted(inset, C::stateTop * cu, -right, -C::stateBottom * cu), Qt::AlignLeft | Qt::AlignTop);
                 p.setPen(white);
-                drawFitted(p, QStringLiteral("playing.title"), title, stageFont(25 * cu, true),
-                           playing.adjusted(textInset, 33 * cu, -19 * cu, -30 * cu), Qt::AlignLeft | Qt::AlignVCenter);
+                drawFitted(p, QStringLiteral("playing.title"), title, stageFont(C::titleSize * cu, true),
+                           playing.adjusted(inset, C::titleTop * cu, -right, -C::titleBottom * cu), Qt::AlignLeft | Qt::AlignVCenter);
                 p.setPen(QColor("#b9c7db"));
                 drawFitted(p, QStringLiteral("playing.artist"), artist, uiFont(cu, UiMetrics::secondary),
-                           playing.adjusted(textInset, 71 * cu, -19 * cu, -6 * cu), Qt::AlignLeft | Qt::AlignTop);
-                const double duration = number(now, "durationMs", 0);
-                if (duration > 0 && trackClockKnown_) {
+                           playing.adjusted(inset, C::artistTop * cu, -right, -C::artistBottom * cu), Qt::AlignLeft | Qt::AlignTop);
+                if (number(now, "durationMs", 0) > 0 && trackClockKnown_) {
                     // The filled part is time-driven (paintAnimated).
-                    p.setPen(Qt::NoPen); p.setBrush(alpha(orange, .14));
-                    p.drawRoundedRect(QRectF(playing.x() + 17 * cu, playing.bottom() - 5 * cu, playing.width() - 34 * cu, 3 * cu), 1.5, 1.5);
+                    p.setPen(Qt::NoPen); p.setBrush(alpha(orange, C::barAlpha));
+                    p.drawRoundedRect(progressLine(playing, cu), C::barRadius, C::barRadius);
                 }
                 p.restore();
             };
             const double usualShown = 1 - coverOver(usual), placeShown = songCard_.isEmpty() ? 0 : covered_.value();
-            const double placeUnit = songCard_.isEmpty() ? u : std::min(u, songCard_.height() / 105.0);
+            const double placeUnit = songCard_.isEmpty() ? u : std::min(u, songCard_.height() / SongCard::height);
             const QRectF place = songCard_.isEmpty() ? QRectF()
-                : QRectF(QPointF(songCard_.left(), songCard_.center().y() - 52.5 * placeUnit), QSizeF(songCard_.width(), 105 * placeUnit));
+                : QRectF(QPointF(songCard_.left(), songCard_.center().y() - SongCard::height * placeUnit / 2), QSizeF(songCard_.width(), SongCard::height * placeUnit));
             if (usualShown > 0) drawCard(usual, u, usualShown);
             if (placeShown > 0) drawCard(place, placeUnit, placeShown);
             // The card counts where it shows more: its status, its progress
@@ -4373,8 +4399,8 @@ private:
     void updatePlaybackControl()
     {
         if (!playbackButton_ || !cube_) return;
-        const double u = std::clamp(std::min(width() / 1280.0, height() / 800.0), .65, 2.0);
-        const double infoWidth = std::min(width() * .53, 690 * u);
+        const double u = layoutUnit(width(), height());
+        const double infoWidth = SongCard::width(width(), u);
         playbackButton_->setGeometry(qRound(34 * u + infoWidth - 190 * u), qRound(27 * u), qRound(190 * u), qRound(43 * u));
         playbackStatus_->setGeometry(qRound(34 * u + infoWidth - 240 * u), qRound(70 * u), qRound(240 * u), qRound(19 * u));
         reportSpotify();
@@ -5176,7 +5202,8 @@ private:
         // Captions fade in and out; between the fades they hold still.
         if (!cue_.text.isEmpty()) {
             const double age = t - cueStart_;
-            if (age < party_scene::Fade::seconds + .1 || cue_.seconds - age < party_scene::Fade::seconds + .1) add(captionRect(w, h, u));
+            const double fading = party_scene::Fade::seconds + fadeRepaintSlack;
+            if (age < fading || cue_.seconds - age < fading) add(captionRect(w, h, u));
         }
         // The delivery bubble's pointer follows its moving robot.
         for (const auto& delivery : deliveries_) {
