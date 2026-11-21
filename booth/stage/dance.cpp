@@ -316,12 +316,9 @@ private:
     void registerDes()
     {
         if (!des_) return;
-        // A request through the agent's endpoint is refused while the cube's
-        // own context is current: the act's callbacks must not run inside its paint.
-        des_->guard(this, [cube = QPointer<CubeWidget>(cube_)] {
-            return cube && scene_toggle::ownContextIsCurrent(cube)
-                ? QStringLiteral("the dance's callbacks would run inside the cube's paint (the render executor)") : QString();
-        });
+        // Nothing is evaluated inside a widget's drawing: the act's callbacks
+        // must not run inside the cube's paint.
+        des_->guard(this, party_scene::drawingGuard(QStringLiteral("the dance's"), cube_));
         using namespace Qt::StringLiterals;
         using qtra::DesInput;
         using qtra::DesToken;
@@ -1373,7 +1370,7 @@ void release(const RuntimeAgentHost* host)
     // The render executor runs on the GUI thread as well, inside the cube's
     // paintGL with the cube's own context current; a widget deleted there goes
     // in the middle of Qt's repaint.
-    if (auto* cube = static_cast<CubeWidget*>(host->find_qobject(host->agent_context, "cubeView")); cube && scene_toggle::ownContextIsCurrent(cube)) {
+    if (qtra::drawingWidget()) {
         host->fail(host->invocation_context, "Use the GUI executor (executor=gui) to release party dance; under the render executor it would "
                                              "delete its widget in the middle of the cube's paint"); return;
     }
@@ -1396,7 +1393,7 @@ void run(const RuntimeAgentHost* host)
     // The render executor runs on the GUI thread as well, inside the cube's
     // paintGL with the cube's own context current. A widget built and shown
     // there goes in the middle of Qt's repaint.
-    if (scene_toggle::ownContextIsCurrent(cube)) {
+    if (qtra::drawingWidget()) {
         host->fail(host->invocation_context, "Use the GUI executor (executor=gui) to run party dance; under the render executor it would build "
                                              "and show its widget in the middle of the cube's paint"); return;
     }

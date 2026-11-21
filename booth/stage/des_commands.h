@@ -17,9 +17,28 @@
 //   - a run whose event is refused writes a Missing line for each element it
 //     lacked, and its reply says why, from the controller's answer.
 #include "agent/discrete_events.h"
+#include "agent/painting.h"
 #include "commands.h"
 
+#include <QPointer>
+#include <QWidget>
+
 namespace party_scene {
+
+// The guard the stage and the dance register with the controller, and the
+// check their run and release make: inside a widget's drawing
+// (qtra::drawingWidget()), such as the cube's paint that the render executor
+// runs in, their callbacks would build or delete widgets in the middle of Qt's
+// repaint. `whose` starts the reason, as in "the stage's".
+inline std::function<QString()> drawingGuard(const QString& whose, QPointer<QWidget> cube)
+{
+    return [whose, cube] {
+        const QWidget* drawing = qtra::drawingWidget();
+        if (!drawing) return QString();
+        return drawing == cube.data() ? QStringLiteral("%1 callbacks would run inside the cube's paint (the render executor)").arg(whose)
+                                      : QStringLiteral("%1 callbacks would run inside the drawing of %2").arg(whose, drawing->objectName());
+    };
+}
 
 class DesCommand {
 public:

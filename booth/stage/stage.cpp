@@ -5571,12 +5571,8 @@ private:
         if (!des_) return;
         using namespace Qt::StringLiterals;
         // The stage's callbacks build and delete widgets, which must not
-        // happen inside the cube's paint: a request through the agent's
-        // endpoint is refused while the cube's own context is current.
-        des_->guard(this, [cube = QPointer<CubeWidget>(cube_)] {
-            return cube && scene_toggle::ownContextIsCurrent(cube)
-                ? QStringLiteral("the stage's callbacks would run inside the cube's paint (the render executor)") : QString();
-        });
+        // happen inside a widget's drawing, such as the cube's paint.
+        des_->guard(this, party_scene::drawingGuard(QStringLiteral("the stage's"), cube_));
         using qtra::DesInput;
         using qtra::DesToken;
 
@@ -6681,7 +6677,7 @@ void release(const RuntimeAgentHost* host)
     // The render executor runs on the GUI thread as well, inside the cube's
     // paintGL with the cube's own context current; widgets deleted there go in
     // the middle of Qt's repaint.
-    if (auto* cube = static_cast<CubeWidget*>(host->find_qobject(host->agent_context, "cubeView")); cube && scene_toggle::ownContextIsCurrent(cube)) {
+    if (qtra::drawingWidget()) {
         host->fail(host->invocation_context, "Party stage release requires the GUI executor (executor=gui); under the render executor it would delete "
                                              "its widgets in the middle of the cube's paint."); return;
     }
@@ -6708,7 +6704,7 @@ void run(const RuntimeAgentHost* host)
     // there go in the middle of Qt's repaint, and the heap is corrupted a
     // moment later.
     auto* cube = static_cast<CubeWidget*>(host->find_qobject(host->agent_context, "cubeView"));
-    if (cube && scene_toggle::ownContextIsCurrent(cube)) {
+    if (qtra::drawingWidget()) {
         host->fail(host->invocation_context, "Party stage requires the GUI executor (executor=gui); under the render executor it would build "
                                              "and show its widgets in the middle of the cube's paint."); return;
     }
