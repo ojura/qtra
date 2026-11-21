@@ -449,7 +449,7 @@ int main(int argc, char** argv)
         {
             auto* const inside = reinterpret_cast<std::uint8_t*>(&fixtureAddsOne) + 1;
             if (runtime_agent::planPrologueRelocation(inside, plan, why)
-                || why.find("rather than at its entry") == std::string::npos) {
+                || why.find("bytes past its entry") == std::string::npos) {
                 std::cerr << "an address inside a function was planned as though it were the "
                              "entry: " << why << '\n';
                 return 106;
