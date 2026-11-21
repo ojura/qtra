@@ -827,6 +827,12 @@ and host.
 
 ### Replacing modules in a running host
 
+A change goes into the live host from master as it is at that moment. Other
+changes can land between the review of a change and its fast-forward, so the
+deployment starts by carrying the change onto that master and rerunning the
+tests of every file both the change and the newer commits touch; the modules
+are built from the result.
+
 Rebuild the modules, then run the launcher, or `agentctl reload` for the
 modules you mean:
 
