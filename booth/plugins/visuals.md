@@ -47,17 +47,8 @@ Replace `q123` with the observed occurrence. Supply `--url` and `--data` for the
 chosen session. The last command clears the cue. Clearing restores automatic
 selection; it does not advance the song or act.
 
-| Theme | Existing large prop |
-|---|---|
-| `record` | Vinyl record |
-| `speaker` | Two-cone speaker |
-| `headphones` | Headband and ear cups |
-| `microphone` | Hand microphone |
-| `bottles` | Bottle with a large label |
-| `cocktail` | Stemmed glass, straw and lime |
-| `compass` | Compass rose and needle |
-| `dandelion` | Stem, leaves and seed head |
-| `embers` | Warm flame silhouette |
+The props, their Croatian names for `/motiv` and what each looks like are listed
+in `booth/plugins/song-themes.json`.
 
 A cue applies only to its exact current occurrence. A mismatched UID, an absent
 cue or an unsupported theme leaves automatic selection in charge. The existing
@@ -100,12 +91,13 @@ the same test command then runs without creating previews.
 ## Reuse and extend
 
 Start with a runtime cue for an existing prop. For a new silhouette, add it to
-the theme table `propThemes()` in `booth/stage/dance.cpp`, marked held or worn.
-Draw a held prop in `drawHeld`, rising from its grip at (0, 0); its carrier
-places the grip from the prop's measured drawing. A worn prop is drawn from the
-carrier's head box, as `headphonesAround` does. Then extend the service
-validator and CLI documentation together, and inspect the prop's private render;
-the dance test already draws every theme in the table on every carrier.
+`booth/plugins/song-themes.json` with its Croatian name, held or worn, and any
+title words that pick it; the service, `/motiv` and the dance all read that
+file. Draw a held prop in `drawHeld` in `booth/stage/dance.cpp`, rising from its
+grip at (0, 0); its carrier places the grip from the prop's measured drawing. A
+worn prop is drawn from the carrier's head box, as `headphonesAround` does.
+Rebuild the stage and dance modules, and inspect the prop's private render; the
+dance test already draws every prop in the file on every carrier.
 
 For a new act, preserve the event connection and release path. Extend the
 bounded drawing function and shared `danceActs()` list. The existing cycle is

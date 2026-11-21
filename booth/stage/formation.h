@@ -46,21 +46,26 @@ struct Mark {
     bool carrying = false;   // the performer shows its prop at this mark
 };
 
-// A part of the set that no visiting performer, its prop or its speech
-// bubble may cover. An act publishes a region from shortly before it shows
-// its text, with `shown` false until then, so performers can move away in
-// time instead of jumping.
+// A part of the set that something must keep clear of, by kind:
+// - "text": the act's text. No visiting performer, its prop or its speech
+//   bubble covers it. An act publishes it from shortly before the text shows,
+//   with `shown` false until then, so performers move away in time.
+// - "performer": one of the act's own performers, its head and body.
+// - "scenery": a piece of the set, such as the disco ball.
+// The act's props keep clear of every kind; visiting performers keep clear
+// of text.
 struct KeepClear {
-    QString name;            // the text's name, as in the scene's text report
+    QString name;            // the text's or actor's name, as in the scene's reports
     QRectF box;
     bool shown = true;
+    QString kind = QStringLiteral("text");
 };
 
 struct Formation {
     std::vector<Mark> walkers, flyers;   // performers take marks in order
     double laneY = -1;                   // floor line for performers crossing the set; negative keeps the cast's own path
     double laneAltitude = 0;             // height above laneY for crossing flyers
-    std::vector<KeepClear> keepClear;    // the act's text, which performers keep clear of
+    std::vector<KeepClear> keepClear;    // what performers and props keep clear of
 };
 
 // The shortest move that takes `box` at least `gap` pixels clear of every
@@ -112,7 +117,8 @@ class Formations final : public QObject {
 public:
     // The layout number (party_registry.h).
     // 2: Formation holds the act's keep-clear regions.
-    enum : int { abi = 2 + PARTY_REGISTRY_ABI_SHIFT };
+    // 3: each keep-clear region has a kind.
+    enum : int { abi = 3 + PARTY_REGISTRY_ABI_SHIFT };
     using Provider = std::function<Formation()>;
     // The host's registry of this module's layout, created when there is none.
     static Formations* acquire(QObject* host)

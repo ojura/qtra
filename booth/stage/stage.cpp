@@ -5,6 +5,7 @@
 #include "cube_widget.h"
 #include "commands.h"
 #include "formation.h"
+#include "themes.h"
 #include "demo/party_scene.h"
 #include "demo/party_text.h"
 #include "agent/module_handover.h"
@@ -4646,7 +4647,10 @@ private:
 
         });
         const auto formation = formations_ ? formations_->current() : party_scene::Formation{};
-        keepClear_ = formation.keepClear;
+        // Visiting performers keep clear of the act's text; its performers and
+        // scenery are there for the act's own props.
+        keepClear_.clear();
+        for (const auto& region : formation.keepClear) if (region.kind == QStringLiteral("text")) keepClear_.push_back(region);
         marksActive_ = formations_ && formations_->active();
         marks_ = formation;
         const QRectF stageArea(0, 0, w, h);
@@ -5189,19 +5193,19 @@ private:
                 return named(sceneValue("audioStyle").toString(), {{QStringLiteral("city"), QStringLiteral("grad")},
                     {QStringLiteral("waterfall"), QStringLiteral("slap")}, {QStringLiteral("ring"), QStringLiteral("prsten")}});
             });
-        const QList<QPair<QStringList, QString>> motifs{
-            {{QStringLiteral("ploča"), QStringLiteral("record")}, QStringLiteral("record")}, {{QStringLiteral("zvučnik"), QStringLiteral("speaker")}, QStringLiteral("speaker")},
-            {{QStringLiteral("slušalice"), QStringLiteral("headphones")}, QStringLiteral("headphones")}, {{QStringLiteral("mikrofon"), QStringLiteral("microphone")}, QStringLiteral("microphone")},
-            {{QStringLiteral("boce"), QStringLiteral("bottles")}, QStringLiteral("bottles")}, {{QStringLiteral("koktel"), QStringLiteral("cocktail")}, QStringLiteral("cocktail")},
-            {{QStringLiteral("kompas"), QStringLiteral("compass")}, QStringLiteral("compass")}, {{QStringLiteral("maslačak"), QStringLiteral("dandelion")}, QStringLiteral("dandelion")},
-            {{QStringLiteral("žar"), QStringLiteral("embers")}, QStringLiteral("embers")}, {{QStringLiteral("auto")}, QStringLiteral("auto")}};
+        // The song props and their Croatian names come from booth/plugins/song-themes.json.
+        QList<QPair<QStringList, QString>> motifs;
+        for (const auto& theme : booth::songThemes()) motifs.append({{theme.name, theme.id}, theme.id});
+        motifs.append({{QStringLiteral("auto")}, QStringLiteral("auto")});
         QStringList motifChoices; for (const auto& [names, value] : motifs) motifChoices << names.first();
+        const QString motifList = QStringList(motifChoices.mid(0, motifChoices.size() - 1)).join(QStringLiteral(", "))
+                                  + QStringLiteral(" ili ") + motifChoices.last();
         add(QStringLiteral("motiv"), {QStringLiteral("theme"), QStringLiteral("rekvizit")}, QStringLiteral("<rekvizit>|auto"),
             QStringLiteral("Što plesači drže uz ovu pjesmu"), look, motifChoices,
-            [this, motifs](const CommandCall& call, CommandReply reply) {
+            [this, motifs, motifList](const CommandCall& call, CommandReply reply) {
                 const QString theme = choose(call.arguments, motifs);
                 const QString uid = text(state_.value(QStringLiteral("nowPlaying")).toObject(), "uid");
-                if (theme.isEmpty()) { reply(false, QStringLiteral("Odaberi rekvizit: ploča, zvučnik, slušalice, mikrofon, boce, koktel, kompas, maslačak, žar ili auto.")); return; }
+                if (theme.isEmpty()) { reply(false, QStringLiteral("Odaberi rekvizit: ") + motifList + QStringLiteral(".")); return; }
                 if (uid.isEmpty()) {
                     call.say(QStringLiteral("pjesma koja svira"), party_scene::Output::Missing);
                     reply(false, QStringLiteral("Motiv se veže uz pjesmu koja svira, a nijedna ne svira.")); return;

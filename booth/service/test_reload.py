@@ -40,6 +40,8 @@ class PrivateService:
         shutil.copytree(HERE, self.code, ignore=shutil.ignore_patterns('__pycache__', 'test_*.py'))
         (root / 'tools').mkdir()
         shutil.copy(HERE.parents[1] / 'tools' / 'pyhandover.py', root / 'tools')
+        # The service reads the song props from the booth's plugins, beside its own folder.
+        shutil.copytree(HERE.parent / 'plugins', root / 'booth' / 'plugins')
         self.data = root / 'data'
         self.port = free_port()
         self.log = (root / 'server.log').open('w+')

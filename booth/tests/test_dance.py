@@ -385,9 +385,11 @@ class PartyDance(unittest.TestCase):
     def test_every_carrier_holds_or_wears_every_prop_theme(self):
         # A held prop stands beside its carrier, clear of the head and the body
         # the carrier drew; a worn prop sits on the carrier's head box, a cup on
-        # each side and the band above. Every theme the dance lists, on every
-        # act, over several frames. The toasting performers hold a cocktail
-        # whatever the song's theme.
+        # each side and the band above. Every prop also keeps clear of what the
+        # act publishes with its marks (its other performers, its scenery and
+        # its text) and of the other props. Every theme the dance lists, on
+        # every act, over several frames. The toasting performers hold a
+        # cocktail whatever the song's theme.
         carriers = {
             "disco": {"dance.fan.0", "dance.fan.1"},
             "streamers": {"dance.fan.0", "dance.fan.1"},
@@ -416,20 +418,31 @@ class PartyDance(unittest.TestCase):
                                       and all(prop["theme"] in (theme, "cocktail") for prop in self.run_dance()["props"]),
                                       f"{act} {theme}: the carriers did not report {sorted(expected)}")
                 for _ in range(3):
-                    for prop in self.run_dance()["props"]:
-                        label = f"{act} {theme}: {prop['carrier']} {prop['carry']} {prop['theme']}"
+                    status = self.run_dance()
+                    for prop in status["props"]:
+                        label = f"{act} {theme}: {prop['carrier']} {prop['carry']} {prop['theme']} {prop['pose']} {prop['side']}"
                         self.assertEqual(prop["carry"], carry[prop["theme"]], label)
                         box, head, body = prop["box"], prop["head"], prop["body"]
-                        if prop["carry"] == "held":
-                            self.assertTrue(prop["clear"], label)
-                            self.assertFalse(overlap(box, head), f"{label}: {box} covers the head {head}")
-                            self.assertFalse(overlap(box, body), f"{label}: {box} covers the body {body}")
-                        else:
+                        if prop["carry"] == "worn":
+                            # Worn on the head, it goes where the head goes, so what
+                            # crosses it crosses the head; it is judged by its fit.
                             self.assertTrue(prop["fits"], label)
                             self.assertLess(box[0], head[0], f"{label}: no cup over the head's left side")
                             self.assertGreater(box[0] + box[2], head[0] + head[2], f"{label}: no cup over the head's right side")
                             self.assertLess(box[1], head[1], f"{label}: the band is not above the head")
                             self.assertLess(box[2], 2 * head[2], f"{label}: wider than the head it is worn on")
+                            continue
+                        self.assertTrue(prop["clear"], label)
+                        self.assertEqual(prop["collisions"], [], label)
+                        self.assertFalse(overlap(box, head), f"{label}: {box} covers the head {head}")
+                        self.assertFalse(overlap(box, body), f"{label}: {box} covers the body {body}")
+                        for region in status["keepClear"]:
+                            if region["name"] != prop["carrier"]:
+                                self.assertFalse(overlap(box, region["box"]),
+                                                 f"{label}: {box} covers the {region['kind']} {region['name']} {region['box']}")
+                        for other in status["props"]:
+                            if other["carrier"] != prop["carrier"] and other["carry"] == "held":
+                                self.assertFalse(overlap(box, other["box"]), f"{label}: {box} covers the prop of {other['carrier']}")
                     time.sleep(.15)
         self.stage.state["scene"].pop("songVisual")
         self.stage.write_state()
@@ -497,11 +510,10 @@ class PartyDance(unittest.TestCase):
                 request["clockSeconds"] = clock
             self.run_dance(**request)
             self.stage.magic(f"/robot {kind} Dostava za ekipu")
-            start, shown_samples = time.monotonic(), 0
+            start, passed = time.monotonic(), set()
             while time.monotonic() - start < 17.5:
                 status = self.stage.run_stage()
                 regions = [r for r in status["keepClear"]["regions"] if r["shown"]]
-                shown_samples += bool(regions)
                 performers = {a["name"]: a["bounds"] for a in status["sceneDepth"]["actors"]
                               if a["name"].startswith("fleet-") and a["name"] != "fleet-ambience"}
                 if "bubble" in status["delivery"]:
@@ -509,6 +521,9 @@ class PartyDance(unittest.TestCase):
                 texts = status["text"]["boxes"]
                 for region in regions:
                     label = f"{act} with {kind} at {status['delivery']['age']:.1f} s: {region['name']}"
+                    delivery = performers.get("fleet-delivery")
+                    if delivery and delivery[0] < region["box"][0] + region["box"][2] and region["box"][0] < delivery[0] + delivery[2]:
+                        passed.add(region["name"])
                     if region["name"] in texts:
                         self.assertTrue(inside(texts[region["name"]]["box"], region["box"]), f"{label} does not enclose its text")
                     for name, bounds in performers.items():
@@ -518,7 +533,9 @@ class PartyDance(unittest.TestCase):
                         moved.setdefault(act, set()).add(key)
                 time.sleep(.08)
             if act in ("tram", "stadium"):
-                self.assertGreater(shown_samples, 15, f"{act}: its text was not shown during the delivery")
+                # The stage reported the text as shown in a frame where the
+                # delivery crossed its columns, so the delivery passed the text.
+                self.assertTrue(passed, f"{act}: the delivery never passed its text while the stage reported it shown")
         # The text was in the way somewhere, so the check above saw performers
         # that moved, not only ones that were clear anyway.
         self.assertIn("fleet-delivery", moved.get("tram", set()), moved)

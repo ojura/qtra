@@ -52,8 +52,10 @@ MESSAGE_SOURCES = ('native', 'web', 'api', 'test')
 MATCH_BASES = ('title', 'literal_lyrics', 'semantic')
 COMMAND_ACTIONS = ('next', 'pause', 'resume', 'move', 'reorder', 'playback', 'skip')
 WORK_STATES = ('active', 'waiting', 'blocked', 'completed', 'cancelled')
-SONG_THEMES = ('record', 'speaker', 'headphones', 'microphone', 'bottles',
-               'cocktail', 'compass', 'dandelion', 'embers')
+# The song props have one list, ../plugins/song-themes.json, which the stage
+# modules embed when they are built.
+SONG_THEMES = tuple(theme['id'] for theme in json.loads(
+    (Path(__file__).resolve().parent.parent / 'plugins/song-themes.json').read_text(encoding='utf-8'))['themes'])
 
 
 def now_ms():

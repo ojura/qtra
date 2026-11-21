@@ -1,0 +1,14 @@
+{
+  "about": "The song props: the one list of them. The dance draws them and picks one from a song's title, the stage's /motiv names them in Croatian, and the service accepts them in a song cue. id is the name in states, cues and status; name is the Croatian word /motiv takes; carry is held (in a hand, rising from a grip at its base) or worn (on the head); a title containing every word of one titleWords group picks the theme, the first matching theme in this order winning; unmatched songs take the rotation themes in turn.",
+  "themes": [
+    {"id": "record", "name": "ploča", "carry": "held", "rotation": true, "description": "Vinyl record"},
+    {"id": "speaker", "name": "zvučnik", "carry": "held", "rotation": true, "description": "Two-cone speaker"},
+    {"id": "headphones", "name": "slušalice", "carry": "worn", "rotation": true, "description": "Headband and ear cups"},
+    {"id": "microphone", "name": "mikrofon", "carry": "held", "rotation": true, "description": "Hand microphone"},
+    {"id": "cocktail", "name": "koktel", "carry": "held", "titleWords": [["koktel"]], "description": "Stemmed glass, straw and lime"},
+    {"id": "bottles", "name": "boce", "carry": "held", "titleWords": [["piti"], ["pivo"], ["vino"]], "description": "Bottle with a large label"},
+    {"id": "compass", "name": "kompas", "carry": "held", "titleWords": [["gdje", "bio"]], "description": "Compass rose and needle"},
+    {"id": "dandelion", "name": "maslačak", "carry": "held", "titleWords": [["masla"]], "description": "Stem, leaves and seed head"},
+    {"id": "embers", "name": "žar", "carry": "held", "titleWords": [["pepel"]], "description": "Warm flame silhouette"}
+  ]
+}

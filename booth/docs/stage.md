@@ -507,33 +507,46 @@ and the destination display **SLJEDEĆA: REFREN**. Both are procedural drawings 
 the same bounded scene; they require no image downloads or extra audio source.
 
 Actual `nowPlaying` occurrence, URI, title and artist select the song artwork.
-Robots hold large bottles for titles mentioning drinking, cocktail glasses for
-Koktel ljubavi, compasses for Gdje sam bio, dandelions for Maslačak, and flames
-for titles mentioning ashes. Unmatched songs alternate large records, speakers,
-headphones and microphones. Prop colors change with each new song; progress
+The props are listed once, in `booth/plugins/song-themes.json`: each with its
+id, the Croatian name `/motiv` takes, whether it is held or worn, and the title
+words that pick it. A title holding every word of one group picks that prop, the
+first in the file's order winning; unmatched songs take the props marked
+`rotation` in turn. The stage modules embed the file when they are built and the
+party service reads it, so a new or renamed prop is a change to that file and a
+rebuild of the two modules. Prop colors change with each new song; progress
 updates, searches and queue edits leave the currently playing song's art alone.
 The song key and revision survive a module reload. Native status exposes
 `theme`, `automaticTheme`, `themeSource`, `songKey` and `songRevision` for the DJ
 to coordinate captions. `themeSource` is `automatic` or `cue`.
 
-Each theme is either held or worn, and the dance's one theme table
-(`propThemes()` in `booth/stage/dance.cpp`) says which; status lists it as
-`propThemes`. A held prop is drawn upward from a grip at its base. Its carrier
-puts the grip out on the hand's side just far enough that the prop, measured
-from its own drawing that frame, clears the head and the body the carrier drew,
-and draws it smaller when the arm cannot reach that far at full size. A worn
-prop, the headphones, is drawn around the carrier's head box: a cup over each
-side of the head and the band above it. The carriers are the disco and
-streamers fans, the stadium's two back-row fans in the middle and conga robots
-0 and 3; the tram's passengers carry nothing. The fans and robots that toast
-hold a cocktail whatever the song's theme. Status reports every placement of
-the last frame under `props`: the carrier, theme, `carry`, scale, grip and the
-prop, head and body boxes in pixels, with `clear` for a held prop and `fits`
-for a worn one. The dance test draws every theme on every act and checks both.
+Status lists the props as `propThemes`, each held or worn. A worn prop, the
+headphones, is drawn around the carrier's head box: a cup over each side of the
+head and the band above it. A held prop is drawn upward from a grip at its base,
+and its extent is measured from its own drawing each frame. It keeps clear of
+its carrier's head and body, of everything the act publishes as a keep-clear
+region (its other performers, its scenery and its text, see below) and of the
+props placed before it. Each frame the dance decides who stands where (its
+cast), the regions, and then every prop's place, before it draws anything; the
+drawing, the regions and the placement read the same cast. A held prop is tried
+beside the body on the carrying hand's side, then on the other side, then raised
+above the head on either side, at each of the scales from 1.35 down to 0.45; the
+first free place wins. The side and pose it had last frame are tried first, so a
+prop changes hands only when its place is taken. Where nothing is free, the
+place with the least overlap wins and its collisions are named. The carriers are
+the disco and streamers fans, the stadium's two front-row fans in the middle and
+conga robots 0 and 3; the tram's passengers carry nothing. The fans and robots
+that toast hold a cocktail whatever the song's theme. Status reports every
+placement of the last frame under `props`: the carrier, theme, `carry`, side,
+pose, scale, grip, the prop, head and body boxes in pixels and the regions it
+collides with, with `clear` for a held prop and `fits` for a worn one, and the
+regions under `keepClear`. A worn prop goes where its carrier's head goes, so
+it is judged by its fit, and whatever crosses it is still named. The dance test
+draws every theme on every act and checks each held prop against its carrier,
+every region and every other prop, and each worn prop's fit.
 
 An optional `scene.songVisual` selects an existing prop without rebuilding:
 `{"trackUid":"the-current-occurrence-uid","theme":"compass"}`, naming one of
-the themes in `propThemes`. The UID must match the actual current
+the props' ids. The UID must match the actual current
 occurrence; a prepared cue for another queued occurrence waits without changing
 the current art. Clear with `null` or omit the field to restore automatic art.
 Unknown themes also fall back to automatic art in the renderer. Cue changes leave
@@ -730,11 +743,16 @@ marks get an engine that is never deleted, would remove it too.
 | tram | wait on the platform in front of the tram | patrols above the roof, in front of the wire | the platform |
 
 An act's text is never covered by a visiting performer, its record, its name
-tag or its speech bubble. With its marks, an act publishes its text areas as
-keep-clear regions (`Formation::keepClear`), from the same boxes its drawing
-uses: the tram's destination sign for the whole act, and the stadium's card
-from 0.6 seconds before it fades in until it is gone, marked as not yet shown
-for those first 0.6 seconds. An act that adds text publishes it the same way.
+tag or its speech bubble. With its marks, an act publishes keep-clear regions
+(`Formation::keepClear`), from the same boxes its drawing uses, each with a
+kind. Its text areas are kind `text`: the tram's destination sign for the whole
+act, and the stadium's card from 0.6 seconds before it fades in until it is
+gone, marked as not yet shown for those first 0.6 seconds. Its performers' heads
+and bodies are kind `performer`, and its scenery, the disco ball and the
+streamers' orbiting records, kind `scenery`. The act's own props keep clear of
+every kind; the stage's visiting performers keep clear of the text, and the
+stage reads only those. An act that adds text or scenery publishes it the same
+way.
 
 The act does not know how large the cast draws its performers, so the stage
 places them. Every frame it measures what each robot draws, carried record
@@ -758,7 +776,7 @@ performer's move, under `keepClear.regions` and `keepClear.shifts`;
 `delivery.bubble` is the speech bubble's box while it shows. `marks` reports the
 marks the last scene frame read: whether an act provides them, the registry
 layout, the walkers' and flyers' marks and the lane. Formation holds
-the regions, so the marks registry has layout 2 (`Formations::abi`). A dance and
+the regions with their kinds, so the marks registry has layout 3 (`Formations::abi`). A dance and
 a stage of different layouts do not see each other's marks (see
 [Registry layouts](#registry-layouts)), so they are reloaded together.
 

@@ -7,7 +7,18 @@
 # and the cube's modules, where the launchers, the tests and a running host's
 # module list name them.
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
-set(BOOTH_STAGE_INCLUDES ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/stage)
+set(BOOTH_STAGE_INCLUDES ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/stage
+    ${CMAKE_CURRENT_BINARY_DIR}/generated)
+
+# The song props have one list, plugins/song-themes.json. The party service
+# reads the file; the stage modules embed it (stage/themes.h), and a change to
+# it reconfigures the build so that they are rebuilt with it.
+set(BOOTH_SONG_THEMES ${CMAKE_CURRENT_SOURCE_DIR}/plugins/song-themes.json)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${BOOTH_SONG_THEMES})
+file(READ ${BOOTH_SONG_THEMES} BOOTH_SONG_THEMES_JSON)
+file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/generated/song_themes_json.h
+     CONTENT "#pragma once\n// Generated from booth/plugins/song-themes.json; edit that file.\nnamespace booth { inline constexpr char songThemesJson[] = R\"json(@BOOTH_SONG_THEMES_JSON@)json\"; }\n"
+     @ONLY)
 
 add_library(agent_snippet_party_stage MODULE stage/stage.cpp)
 target_include_directories(agent_snippet_party_stage PRIVATE ${BOOTH_STAGE_INCLUDES})
