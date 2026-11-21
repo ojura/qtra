@@ -48,7 +48,11 @@ are encoded as decimal strings.
 
 ### QObject and widgets
 
-Object selectors use either `{objectName:"..."}` or `{id:"..."}`.
+Object selectors use either `{objectName:"..."}` or `{id:"..."}`. Objects are
+looked up by name, and listed by `object.list`, under the application's root
+object and under every other child of the application object, except the
+agent's own subtree (the agent, its server and its sockets). `object.tree`
+without a selector shows the root.
 
 - `object.tree {selector?, maxDepth?}`
 - `object.list`

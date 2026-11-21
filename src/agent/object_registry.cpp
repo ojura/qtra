@@ -73,15 +73,36 @@ QObject* ObjectRegistry::byId(const quint64 id) const
     return iterator == m_idToObject.constEnd() ? nullptr : iterator.value().data();
 }
 
+QList<QObject*> ObjectRegistry::roots() const
+{
+    QList<QObject*> result;
+    if (m_root != nullptr) {
+        result.append(m_root.data());
+    }
+    if (QCoreApplication* application = QCoreApplication::instance(); application != nullptr) {
+        for (QObject* child : application->children()) {
+            if (child != parent() && child != this && !result.contains(child)) {
+                result.append(child);
+            }
+        }
+    }
+    return result;
+}
+
 QObject* ObjectRegistry::byObjectName(const QString& name) const
 {
-    if (name.isEmpty() || m_root == nullptr) {
+    if (name.isEmpty()) {
         return nullptr;
     }
-    if (m_root->objectName() == name) {
-        return m_root;
+    for (QObject* root : roots()) {
+        if (root->objectName() == name) {
+            return root;
+        }
+        if (QObject* found = root->findChild<QObject*>(name, Qt::FindChildrenRecursively)) {
+            return found;
+        }
     }
-    return m_root->findChild<QObject*>(name, Qt::FindChildrenRecursively);
+    return nullptr;
 }
 
 QJsonObject ObjectRegistry::summary(QObject* object)
@@ -180,11 +201,14 @@ QJsonObject ObjectRegistry::tree(QObject* root, const int maxDepth)
 
 QJsonArray ObjectRegistry::flatList(QObject* root)
 {
-    if (root == nullptr) {
-        root = m_root;
-    }
     QJsonArray output;
-    collectFlat(root, output);
+    if (root != nullptr) {
+        collectFlat(root, output);
+        return output;
+    }
+    for (QObject* each : roots()) {
+        collectFlat(each, output);
+    }
     return output;
 }
 
