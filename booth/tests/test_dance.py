@@ -122,7 +122,9 @@ class PartyDance(unittest.TestCase):
     def test_every_word_of_every_command_is_listed_and_completed(self):
         """The command list for "/", /moduli and /pomoć list every word of
         every registered command, the act jumps included, and completion
-        offers exactly the words that start with what was typed."""
+        offers exactly the words that start with what was typed. /pomoć
+        gives each command one row, so each word appears once; a run that
+        writes more lines than the console keeps says how many it left out."""
         import unicodedata
 
         def fold(word):
@@ -137,9 +139,28 @@ class PartyDance(unittest.TestCase):
         self.assertEqual(sorted(listed), sorted(words), "the list for / is not every word")
         for line in ("/moduli", "/pomoć"):
             self.stage.magic(line)
-            text = [o["text"] for o in self.stage.console_job(line, "ok")["output"]]
-            shown = {token.strip(",") for row in text for token in row.split()}
+            job = self.stage.console_job(line, "ok")
+            self.assertEqual(job["omitted"], 0, f"{line} wrote more lines than the console keeps")
+            text = [o["text"] for o in job["output"]]
+            shown = [token.strip(",") for row in text for token in row.split()]
             self.assertEqual([w for w in words if w not in shown], [], f"{line} leaves words out")
+        # /pomoć: a group heading, then one row per command that starts with
+        # its first word, so every word is shown exactly once.
+        listed_commands = [c for c in self.stage.run_stage()["magicCommands"]["commands"] if c["words"]]
+        rows = [o["text"] for o in self.stage.console_job("/pomoć", "ok")["output"] if o["kind"] == "info"]
+        self.assertEqual([row.split()[0] for row in rows], ["/" + c["words"][0] for c in listed_commands])
+        shown = [word for row in rows
+                 for word in [row.split()[0]] + (row.split("  = ")[1].split(", ") if "  = " in row else [])]
+        self.assertEqual(sorted(shown), sorted(words), "/pomoć shows a word twice or leaves one out")
+        # A run that writes more than the console keeps says how many lines
+        # it left out: enough declared commands make /pomoć that long.
+        self.stage.run_stage(commands=[{"name": f"proba{i}", "steps": [{"caption": "Proba"}]} for i in range(90)])
+        self.stage.magic("/pomoć")
+        job = self.stage.console_job("/pomoć", "ok")
+        commands = [c for c in self.stage.run_stage()["magicCommands"]["commands"] if c["words"]]
+        written = len(commands) + len({c["group"] for c in commands})
+        self.assertEqual((len(job["output"]), job["omitted"]), (80, written - 80), job["notice"])
+        self.stage.run_stage(commands=[])
         for prefix in sorted({fold(w)[:2] for w in words}):
             offered = [s.strip() for s in self.stage.magic(prefix, enter=False)["commands"]["suggestions"]]
             self.assertEqual(sorted(offered), sorted(w for w in words if fold(w).startswith(prefix)), prefix)

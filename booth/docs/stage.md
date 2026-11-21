@@ -1109,7 +1109,9 @@ countdown, a declared command's steps or the DJ agent through the stage's run
 request. A run shows its line (click it to put it back in the Magic box), its
 number, time and sender, its output lines (`→` progress, `⚠` warning, `✗` error,
 `⊗` a missing resource, and plain information) and its outcome with the time it
-took. A run started by
+took. A run keeps its last 80 output lines (`consoleOutputLimit`); when it
+wrote more, its first row says how many earlier lines were left out, and the
+stage's status reports that count as the run's `omitted`. A run started by
 another run is indented under it. Runs still working show how long they have
 been working, and after a minute that they have not answered yet. Any `/name`
 of a live command in the console is a link that puts it into the Magic box.
@@ -1133,7 +1135,7 @@ restarts. The console's own commands:
 
 | Command | Effect |
 | --- | --- |
-| `/pomoć [naredba]` | lists every command in the console, grouped, or everything about one: names, usage, choices, group and module |
+| `/pomoć [naredba]` | lists every command in the console once, grouped, with its usage, help and the other words it answers to on the same row; or everything about one: names, usage, choices, group and module |
 | `/povijest [broj]` | the last typed commands |
 | `/ponovi [#posao]` | runs the last command, or a numbered run, again, nested under itself |
 | `/prikaz sve\|razgovor\|konzola` | shows everything, only the conversation or only the console; the line above the transcript names a partial view and counts the messages it hides |

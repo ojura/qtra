@@ -2026,17 +2026,28 @@ private:
                     QTimer::singleShot(0, this, [this] { setComposerText(QStringLiteral("/"), 1, 1); composerChanged(); message_->setFocus(); });
                     return;
                 }
-                // Every word, as the list for "/" shows it: a name with its
-                // arguments and help, an alias with the command it runs.
-                QString group; QSet<const party_scene::Command*> commands; int names = 0;
-                for (const auto& [name, command, alias] : commands_->words()) {
-                    if (command->group != group) { group = command->group; call.say(group.isEmpty() ? QStringLiteral("Ostalo") : group, party_scene::Output::Progress); }
-                    call.say(alias ? QStringLiteral("/%1  = /%2").arg(name, command->name)
-                                   : QStringLiteral("/%1 %2  %3").arg(name, command->usage, command->help).simplified());
-                    commands.insert(command); ++names;
+                // Every command once, from the registry's list of every word
+                // (Commands::words, which gives a command's words together):
+                // its first word with its arguments and help, then the other
+                // words it answers to on the same row.
+                const auto words = commands_->words();
+                QString group; int commands = 0;
+                for (std::size_t i = 0; i < words.size();) {
+                    const auto* command = words[i].command;
+                    QStringList others;
+                    std::size_t next = i + 1;
+                    for (; next < words.size() && words[next].command == command; ++next) others << QStringLiteral("/") + words[next].word;
+                    if (command->group != group || !commands) {
+                        group = command->group;
+                        call.say(group.isEmpty() ? QStringLiteral("Ostalo") : group, party_scene::Output::Progress);
+                    }
+                    QString row = QStringLiteral("/%1 %2 %3").arg(words[i].word, command->usage, command->help).simplified();
+                    if (!others.isEmpty()) row += QStringLiteral("  = ") + others.join(QStringLiteral(", "));
+                    call.say(row);
+                    ++commands; i = next;
                 }
                 reply(true, QStringLiteral("%1 naredbi, %2 imena. Klik na naredbu stavlja je u Magic box; Tab dovršava, ↑ vraća prošle.")
-                                .arg(commands.size()).arg(names));
+                                .arg(commands).arg(words.size()));
             }});
         registerConsoleCommands();
     }
@@ -2165,6 +2176,9 @@ private:
         QString line, sender, notice;
         JobState state = JobRunning;
         std::vector<ConsoleLine> output;
+        // A run keeps its last consoleOutputLimit lines; this many earlier ones
+        // were left out, and its row says so.
+        int omitted = 0;
     };
     struct ConsoleNote { qint64 at = 0; QString text; };
     static constexpr int consoleJobLimit = 240, consoleOutputLimit = 80;
@@ -2194,7 +2208,7 @@ private:
         };
         console.output = [this](quint64 id, party_scene::Output kind, const QString& line) {
             auto* job = consoleJob(id); if (!job) return;
-            if (int(job->output.size()) >= consoleOutputLimit) job->output.erase(job->output.begin());
+            if (int(job->output.size()) >= consoleOutputLimit) { job->output.erase(job->output.begin()); ++job->omitted; }
             job->output.push_back({QDateTime::currentMSecsSinceEpoch(), kind, line.left(600), ++consoleSeq_});
             consoleChanged();
         };
@@ -2314,6 +2328,9 @@ private:
         for (const auto& line : job.output) items.push_back({line.seq, &line, nullptr});
         for (const auto& child : jobs_) if (child.parent == job.id) items.push_back({child.seq, nullptr, &child});
         std::stable_sort(items.begin(), items.end(), [](const Item& a, const Item& b) { return a.seq < b.seq; });
+        if (job.omitted)
+            html += consoleRow(depth, QStringLiteral("⋯"), ConsoleStyle::warning,
+                               QStringLiteral("izostavljeno ranijih redaka: %1 (konzola čuva zadnjih %2)").arg(job.omitted).arg(consoleOutputLimit));
         for (const auto& item : items) {
             if (item.child) { html += jobHtml(*item.child); continue; }
             const auto& line = *item.line;
@@ -2407,7 +2424,7 @@ private:
             jobs.append(QJsonObject{{QStringLiteral("id"), qint64(job.id)}, {QStringLiteral("parent"), qint64(job.parent)}, {QStringLiteral("depth"), job.depth},
                 {QStringLiteral("seq"), qint64(job.seq)}, {QStringLiteral("started"), job.started}, {QStringLiteral("finished"), job.finished}, {QStringLiteral("line"), job.line},
                 {QStringLiteral("sender"), job.sender}, {QStringLiteral("notice"), job.notice}, {QStringLiteral("state"), int(job.state)},
-                {QStringLiteral("output"), output}});
+                {QStringLiteral("output"), output}, {QStringLiteral("omitted"), job.omitted}});
         }
         for (const auto& note : notes_) notes.append(QJsonObject{{QStringLiteral("at"), note.at}, {QStringLiteral("text"), note.text}});
         return QJsonObject{{QStringLiteral("next"), qint64(nextJob_)}, {QStringLiteral("seq"), qint64(consoleSeq_)},
@@ -2425,6 +2442,7 @@ private:
             job.depth = int(number(object, "depth", 0)); job.started = qint64(number(object, "started", 0));
             job.finished = qint64(number(object, "finished", 0)); job.line = text(object, "line"); job.sender = text(object, "sender");
             job.notice = text(object, "notice"); job.state = JobState(std::clamp(int(number(object, "state", 0)), 0, 3));
+            job.omitted = std::max(0, int(number(object, "omitted", 0)));
             // Their callbacks belonged to the previous generation.
             if (job.state == JobRunning) job.state = JobInterrupted;
             for (const auto& line : object.value(QStringLiteral("output")).toArray()) {
@@ -2448,7 +2466,7 @@ private:
             for (const auto& line : job->output) output.append(QJsonObject{{QStringLiteral("kind"), kinds[int(line.kind)]}, {QStringLiteral("text"), line.text}});
             jobs.append(QJsonObject{{QStringLiteral("id"), qint64(job->id)}, {QStringLiteral("parent"), qint64(job->parent)}, {QStringLiteral("depth"), job->depth},
                 {QStringLiteral("line"), job->line}, {QStringLiteral("sender"), job->sender}, {QStringLiteral("state"), states[job->state]},
-                {QStringLiteral("notice"), job->notice}, {QStringLiteral("output"), output}});
+                {QStringLiteral("notice"), job->notice}, {QStringLiteral("output"), output}, {QStringLiteral("omitted"), job->omitted}});
         }
         for (const auto& note : notes_) notes.append(note.text);
         return {{QStringLiteral("view"), consoleView_}, {QStringLiteral("attached"), commands_ && commands_->hasConsole()},
