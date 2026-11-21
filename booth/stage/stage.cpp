@@ -45,6 +45,7 @@
 #include <QKeySequence>
 #include <QLabel>
 #include <QLineEdit>
+#include <QAbstractItemView>
 #include <QListWidget>
 #include <QMap>
 #include <QMainWindow>
@@ -75,9 +76,9 @@
 #include <QTextBrowser>
 #include <QTextCursor>
 #include <QTextLayout>
+#include <QTextDocumentFragment>
 #include <QTimer>
 #include <QThread>
-#include <QToolTip>
 #include <QUrl>
 #include <QUrlQuery>
 #include <QUuid>
@@ -144,10 +145,9 @@ QString shortcutKey(GuestShortcut kind)
 {
     return QKeySequence(QString::fromUtf8(shortcutSpec(kind).key)).toString(QKeySequence::NativeText);
 }
-QString tooltipStyle(int pixels);
 QString controlStyle(double scale, int pixels = UiMetrics::body)
 {
-    return tooltipStyle(uiFont(scale, UiMetrics::secondary).pixelSize()) + QStringLiteral("QPushButton { font:600 %1px 'DejaVu Sans'; color:#ddfff4; background:#1b4a44; border:1px solid #6bc6ab; border-radius:%2px; padding:%3px; } QPushButton:disabled { color:#aab5c5; background:#263141; border-color:#536174; } QPushButton:hover:enabled { background:#276258; } QPushButton:checked { color:#fff1d9; background:#654a29; border-color:#ffd089; }")
+    return QStringLiteral("QPushButton { font:600 %1px 'DejaVu Sans'; color:#ddfff4; background:#1b4a44; border:1px solid #6bc6ab; border-radius:%2px; padding:%3px; } QPushButton:disabled { color:#aab5c5; background:#263141; border-color:#536174; } QPushButton:hover:enabled { background:#276258; } QPushButton:checked { color:#fff1d9; background:#654a29; border-color:#ffd089; }")
         .arg(uiFont(scale, pixels).pixelSize()).arg(std::max(3, qRound(6 * scale))).arg(std::max(1, qRound(2 * scale)));
 }
 double requestCardWidth(double width, double scale)
@@ -232,8 +232,10 @@ QCursor djCursor(Qt::CursorShape shape = Qt::ArrowCursor)
     p.setPen(QPen(QColor("#07111e"), 3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin)); p.setBrush(QColor("#f1fbff")); p.drawPath(arrow);
     p.end(); return QCursor(image, 7, 4);
 }
-// One cursor owner for the DJ window, including children created later and Qt's
-// transient tooltip surfaces. It changes no application-wide or desktop cursor.
+// One cursor owner for the DJ window, including children created later and the
+// pop-up surfaces it owns. It changes no application-wide or desktop cursor.
+// The window's tooltips are its own children (StageToolTip), so they need no
+// surface of their own here.
 class DjCursorScope final : public QObject {
 public:
     explicit DjCursorScope(QWidget* root, QObject* parent) : QObject(parent), root_(root)
@@ -257,22 +259,12 @@ protected:
             restoreSubtree(widget); schedule(); return false;
         }
         if (event->type() == QEvent::ParentChange) prune();
-        if (event->type() == QEvent::ToolTip) {
-            if (belongs(widget)) tooltipSource_ = widget;
-            else { tooltipSource_.clear(); tooltips_.clear(); prune(); }
-        }
-        const bool tooltip = widget->windowType() == Qt::ToolTip;
-        if (tooltip && event->type() == QEvent::Hide) {
-            tooltips_.remove(widget); prune(); schedule(); return false;
-        }
-        if (tooltip && event->type() == QEvent::Show && tooltipSource_ && belongs(tooltipSource_))
-            claimTooltip(widget);
         if (!belongs(widget)) return false;
         if (event->type() == QEvent::CursorChange) manage(widget, true);
         switch (event->type()) {
         case QEvent::CursorChange: case QEvent::Enter: case QEvent::Leave:
         case QEvent::MouseMove: case QEvent::MouseButtonPress: case QEvent::MouseButtonRelease:
-        case QEvent::EnabledChange: case QEvent::StyleChange: case QEvent::ToolTip:
+        case QEvent::EnabledChange: case QEvent::StyleChange:
         case QEvent::Show: case QEvent::Hide: case QEvent::WinIdChange:
         case QEvent::ParentChange:
             schedule(); break;
@@ -304,21 +296,7 @@ private:
             if (main && surface == main) return true;
         return false;
     }
-    bool belongs(QWidget* widget) const
-    {
-        if (!widget) return false;
-        if (widget->window()->windowType() == Qt::ToolTip) {
-            const auto source = tooltips_.value(widget->window());
-            return source && attached(source);
-        }
-        return attached(widget);
-    }
-    void claimTooltip(QWidget* tooltip)
-    {
-        const bool first = !tooltips_.contains(tooltip);
-        tooltips_.insert(tooltip, tooltipSource_);
-        if (first) connect(tooltip, &QObject::destroyed, this, [this, tooltip] { tooltips_.remove(tooltip); });
-    }
+    bool belongs(QWidget* widget) const { return widget && attached(widget); }
     // QTextBrowser chooses its viewport's cursor by comparing the current
     // cursor's shape with PointingHandCursor. This scope's bitmaps never match,
     // so the browser saves the enlarged hand as its cursor away from links and
@@ -401,7 +379,7 @@ private:
         } else large = djCursor(current.shape());
         if (existing == widgets_.end()) {
             widgets_.insert(widget, {widget, current, large, widget->testAttribute(Qt::WA_SetCursor)});
-            connect(widget, &QObject::destroyed, this, [this, widget] { widgets_.remove(widget); tooltips_.remove(widget); });
+            connect(widget, &QObject::destroyed, this, [this, widget] { widgets_.remove(widget); });
         } else {
             existing->cursor = current; existing->applied = large;
             existing->explicitCursor = widget->testAttribute(Qt::WA_SetCursor);
@@ -426,18 +404,11 @@ private:
                 it = surfaces_.erase(it);
             } else ++it;
         }
-        for (auto it = tooltips_.begin(); it != tooltips_.end();) {
-            if (!it.value() || it.value() == root || root->isAncestorOf(it.value())) it = tooltips_.erase(it);
-            else ++it;
-        }
         changing_ = false; prune();
     }
     void prune()
     {
         changing_ = true;
-        for (auto it = tooltips_.begin(); it != tooltips_.end();) {
-            if (!it.value() || !attached(it.value())) it = tooltips_.erase(it); else ++it;
-        }
         for (auto it = widgets_.begin(); it != widgets_.end();) {
             if (!it->widget || !belongs(it->widget)) { restore(*it); it = widgets_.erase(it); } else ++it;
         }
@@ -459,11 +430,7 @@ private:
     {
         if (!root_) return;
         prune(); rememberSurface(root_);
-        for (auto* top : QApplication::topLevelWidgets()) {
-            if (top->windowType() == Qt::ToolTip && top->isVisible() && tooltipSource_ && attached(tooltipSource_))
-                claimTooltip(top);
-            if (belongs(top)) rememberSurface(top);
-        }
+        for (auto* top : QApplication::topLevelWidgets()) if (belongs(top)) rememberSurface(top);
         manage(root_);
         for (auto* child : root_->findChildren<QWidget*>()) manage(child);
         for (auto* top : QApplication::topLevelWidgets()) if (belongs(top)) {
@@ -473,7 +440,7 @@ private:
         const QPoint position = QCursor::pos();
         QWidget* hovered = QApplication::widgetAt(position);
         for (auto* top : QApplication::topLevelWidgets())
-            if (belongs(top) && top->isVisible() && (top->windowType() == Qt::ToolTip || top->windowType() == Qt::Popup)
+            if (belongs(top) && top->isVisible() && top->windowType() == Qt::Popup
                 && top->rect().contains(top->mapFromGlobal(position)))
                 hovered = top->childAt(top->mapFromGlobal(position)) ? top->childAt(top->mapFromGlobal(position)) : top;
         if (!belongs(hovered)) return;
@@ -491,10 +458,9 @@ private:
             changing_ = false;
         }
     }
-    QPointer<QWidget> root_, tooltipSource_;
+    QPointer<QWidget> root_;
     QHash<QWidget*, WidgetCursor> widgets_;
     QHash<QWindow*, SurfaceCursor> surfaces_;
-    QHash<QWidget*, QPointer<QWidget>> tooltips_;
     bool changing_ = false, queued_ = false;
 };
 
@@ -679,15 +645,11 @@ struct DeskPalette {
     QColor consoleText{216, 227, 242}, ok{142, 216, 189}, error{255, 154, 138}, warning{242, 196, 118};
 };
 const DeskPalette& deskPalette() { static const DeskPalette palette; return palette; }
-// Every tooltip the booth's widgets show, as a style sheet rule. A tooltip
-// takes it from the style sheet of the widget it explains or that widget's
-// ancestors, and without it Qt draws its small default on a yellow ground.
-// The cube's widgets are not the booth's, so each booth style sheet that can
-// show a tooltip includes this rule: the desk's, controlStyle and the lyrics.
+// The stage window's tooltip (StageToolTip), in the desk's colours and size.
 QString tooltipStyle(int pixels)
 {
     const auto& palette = deskPalette();
-    return QStringLiteral("QToolTip { font:%1px 'DejaVu Sans'; color:%2; background:%3; border:1px solid rgba(%4,%5,%6,110);"
+    return QStringLiteral("QLabel#partyToolTip { font:%1px 'DejaVu Sans'; color:%2; background:%3; border:1px solid rgba(%4,%5,%6,110);"
                           " border-radius:8px; padding:10px 14px; }")
         .arg(pixels).arg(palette.text.name(), palette.surface.name())
         .arg(palette.accent.red()).arg(palette.accent.green()).arg(palette.accent.blue());
@@ -825,6 +787,154 @@ inline void cutConnectionsInto(QObject* self)
     self->disconnect();
     for (QObject* child : self->findChildren<QObject*>()) child->disconnect(self);
 }
+
+// The stage window's one tooltip. Qt shows a tooltip as a window of its own,
+// and a Wayland compositor may place that window anywhere, even in a corner of
+// the screen far from the widget it explains. This tooltip is a child of the
+// stage window instead: it opens next to the pointer and stays inside the
+// window. Every tooltip of a widget in the window comes here. The filter takes
+// each tooltip request (QEvent::ToolTip) for a widget in the window: a widget's
+// toolTip, an item view's row by its ToolTipRole, or what a source registered
+// for the widget says at the pointer, as the chat does for its work marks. Qt
+// does not open its own tooltip window for any of them; one that opens anyway,
+// from a widget that calls QToolTip itself, is closed and counted in status
+// (qtWindows).
+class StageToolTip final : public QObject {
+public:
+    // What a widget's tooltip says at a point, and while the pointer stays
+    // where it keeps saying it; by default, while it stays on the widget.
+    struct Tip { QString text; std::function<bool(QPoint)> keeps; };
+    using Source = std::function<Tip(QPoint)>;
+    StageToolTip(QWidget* window, QObject* parent) : QObject(parent), window_(window)
+    {
+        setObjectName(QStringLiteral("partyToolTips"));
+        label_ = new FitLabel(window, 16, 1);
+        label_->setObjectName(QStringLiteral("partyToolTip"));
+        label_->setStyleSheet(tooltipStyle(UiMetrics::secondary));
+        label_->setAttribute(Qt::WA_TransparentForMouseEvents);
+        label_->hide();
+        expire_.setSingleShot(true);
+        connect(&expire_, &QTimer::timeout, this, &StageToolTip::hide);
+        qApp->installEventFilter(this);
+    }
+    ~StageToolTip() override { qApp->removeEventFilter(this); delete label_.data(); }
+    // A widget whose tooltip depends on where the pointer is on it.
+    void setSource(QWidget* widget, Source source)
+    {
+        sources_.insert(widget, std::move(source));
+        connect(widget, &QObject::destroyed, this, [this, widget] { sources_.remove(widget); });
+    }
+    void show(QWidget* owner, QPoint global, Tip tip)
+    {
+        if (!label_ || !window_) return;
+        owner_ = owner; keeps_ = tip.keeps ? std::move(tip.keeps) : [owner](QPoint at) { return owner->rect().contains(at); };
+        label_->setText(tip.text); label_->ensurePolished();
+        // As wide as its widest line, up to a reading measure and the window.
+        const QRect area = window_->rect().adjusted(margin, margin, -margin, -margin);
+        const QFontMetricsF metrics(label_->font());
+        double widest = 0;
+        for (const auto& line : tip.text.split(QLatin1Char('\n'))) widest = std::max(widest, metrics.horizontalAdvance(line));
+        label_->resize(100, 100);
+        const int frameX = label_->width() - label_->contentsRect().width();
+        const int width = std::min({int(std::ceil(widest)) + frameX + 2, int(34 * metrics.height()), area.width()});
+        const int height = std::min(label_->heightForWidth(width), area.height());
+        // Below the pointer's drawn cursor, or above the pointer when that runs
+        // out of the window; never outside it.
+        const QPoint at = window_->mapFromGlobal(global);
+        const QCursor cursor = owner->cursor();
+        const int below = cursor.shape() == Qt::BitmapCursor
+            ? int(cursor.pixmap().height() / cursor.pixmap().devicePixelRatio()) - cursor.hotSpot().y() : 20;
+        int y = at.y() + below + 4;
+        if (y + height > area.bottom() + 1) y = at.y() - height - 8;
+        const int x = std::clamp(at.x() - width / 6, area.left(), std::max(area.left(), area.right() + 1 - width));
+        y = std::clamp(y, area.top(), std::max(area.top(), area.bottom() + 1 - height));
+        label_->setGeometry(x, y, width, height); label_->raise(); label_->show();
+        ++shown_;
+        // Qt keeps a tooltip up for ten seconds, and longer for long text.
+        expire_.start(10000 + 40 * std::max(0, int(tip.text.size()) - 100));
+    }
+    void hide()
+    {
+        expire_.stop(); owner_.clear(); keeps_ = {};
+        if (label_) label_->hide();
+    }
+    QJsonObject status() const
+    {
+        const bool shown = label_ && label_->isVisible();
+        QJsonObject result{{QStringLiteral("shown"), shown}, {QStringLiteral("shows"), shown_}, {QStringLiteral("qtWindows"), qtWindows_}};
+        if (!shown) return result;
+        const QRect box = label_->geometry();
+        result.insert(QStringLiteral("text"), label_->text());
+        result.insert(QStringLiteral("box"), QJsonArray{box.x(), box.y(), box.width(), box.height()});
+        result.insert(QStringLiteral("window"), QJsonArray{window_->width(), window_->height()});
+        result.insert(QStringLiteral("owner"), owner_ ? owner_->objectName() : QString());
+        result.insert(QStringLiteral("fit"), label_->record());
+        return result;
+    }
+protected:
+    bool eventFilter(QObject* object, QEvent* event) override
+    {
+        auto* widget = qobject_cast<QWidget*>(object);
+        if (!widget || !window_ || widget == label_) return false;
+        const bool open = label_ && label_->isVisible();
+        switch (event->type()) {
+        case QEvent::ToolTip: {
+            if (widget->window() != window_) { asking_.clear(); return false; }
+            asking_ = widget;
+            auto* help = static_cast<QHelpEvent*>(event);
+            Tip tip = tipAt(widget, help->pos());
+            // Nothing here: Qt passes the request on to the widget's parent.
+            if (tip.text.isEmpty()) { if (owner_ == widget) hide(); return false; }
+            show(widget, help->globalPos(), std::move(tip));
+            return true;
+        }
+        case QEvent::Show:
+            // Qt's own tooltip window, opened by a widget of this window that
+            // calls QToolTip itself.
+            if (widget->windowType() == Qt::ToolTip && asking_ && asking_->window() == window_) { ++qtWindows_; widget->hide(); }
+            return false;
+        case QEvent::MouseMove:
+            if (open && owner_ && !keeps_(owner_->mapFromGlobal(static_cast<QMouseEvent*>(event)->globalPosition().toPoint()))) hide();
+            return false;
+        case QEvent::Leave:
+            if (open && widget == owner_) hide();
+            return false;
+        case QEvent::Hide:
+            if (open && (widget == owner_ || widget == window_)) hide();
+            return false;
+        case QEvent::WindowDeactivate:
+            if (open && widget == window_) hide();
+            return false;
+        case QEvent::MouseButtonPress: case QEvent::MouseButtonDblClick: case QEvent::Wheel: case QEvent::KeyPress:
+            if (open) hide();
+            return false;
+        default:
+            return false;
+        }
+    }
+private:
+    static constexpr int margin = 8;
+    Tip tipAt(QWidget* widget, QPoint at) const
+    {
+        if (const auto source = sources_.constFind(widget); source != sources_.constEnd()) return source.value()(at);
+        if (auto* view = qobject_cast<QAbstractItemView*>(widget->parentWidget()); view && view->viewport() == widget) {
+            const QPersistentModelIndex index = view->indexAt(at);
+            return {plain(index.data(Qt::ToolTipRole).toString()), [view, index](QPoint p) { return view->indexAt(p) == index; }};
+        }
+        return {plain(widget->toolTip()), {}};
+    }
+    // The tooltip is plain text, fitted like every text box of the booth.
+    static QString plain(const QString& text)
+    {
+        return Qt::mightBeRichText(text) ? QTextDocumentFragment::fromHtml(text).toPlainText() : text;
+    }
+    QPointer<QWidget> window_, owner_, asking_;
+    QPointer<FitLabel> label_;
+    QHash<QWidget*, Source> sources_;
+    std::function<bool(QPoint)> keeps_;
+    QTimer expire_;
+    qint64 shown_ = 0, qtWindows_ = 0;
+};
 
 // A key and what it does, set apart by weight and colour instead of a
 // separator: "Ctrl+Tab" in the accent, then the action in the label's colour.
@@ -1379,8 +1489,7 @@ public:
             "QPushButton#partyDescribeButton,QPushButton#partyDraftButton { background:#234250; color:#ddf8ff; font-size:%2px; }"
             "QPushButton:disabled { background:#364258; color:#9ba9be; }"
             "QPushButton#partyDescribeButton:disabled,QPushButton#partyDraftButton:disabled { background:#263545; color:#91a0b5; }"
-            "QPushButton:hover { background:#ffad72; }").arg(UiMetrics::body).arg(UiMetrics::secondary)
-            + tooltipStyle(UiMetrics::secondary));
+            "QPushButton:hover { background:#ffad72; }").arg(UiMetrics::body).arg(UiMetrics::secondary));
         auto* titleBar = new QWidget(this); titleBar->setObjectName(QStringLiteral("partyDeskTitleBar"));
         titleBar->setStyleSheet(QStringLiteral("QWidget#partyDeskTitleBar { background:#202a3c; }"));
         auto* titleLayout = new QHBoxLayout(titleBar); titleLayout->setContentsMargins(21, 13, 21, 13);
@@ -1688,6 +1797,17 @@ public:
         if (intent == QStringLiteral("music")) { searchDelay_.stop(); search(); }
         return {{QStringLiteral("applied"), true}, {QStringLiteral("effectiveIntent"), searchIntent()}};
     }
+    // The chat's work marks say what the DJ's work is at, in the stage
+    // window's tooltip, while the pointer rests on the mark.
+    void useToolTip(StageToolTip* tips)
+    {
+        tips->setSource(chat_->viewport(), [this](QPoint at) -> StageToolTip::Tip {
+            const QString anchor = chat_->anchorAt(at);
+            if (!anchor.startsWith(QStringLiteral("work:"))) return {};
+            return {workTooltip(messageWork_.value(anchor.mid(5)).toObject()),
+                    [this, anchor](QPoint p) { return chat_->anchorAt(p) == anchor; }};
+        });
+    }
     void focusSearch()
     {
         if (selectedTrack_.isEmpty() && message_->toPlainText().trimmed().size() >= 2) {
@@ -1699,15 +1819,6 @@ public:
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override
     {
-        if (watched == chat_->viewport() && event->type() == QEvent::ToolTip) {
-            auto* help = static_cast<QHelpEvent*>(event);
-            const QString anchor = chat_->anchorAt(help->pos());
-            if (anchor.startsWith(QStringLiteral("work:"))) {
-                const QString id = anchor.mid(5);
-                QToolTip::showText(help->globalPos(), workTooltip(messageWork_.value(id).toObject()), chat_->viewport());
-                return true;
-            }
-        }
         if (event->type() == QEvent::KeyPress || event->type() == QEvent::Wheel || event->type() == QEvent::MouseButtonPress
             || event->type() == QEvent::MouseButtonRelease
             || (event->type() == QEvent::MouseMove && static_cast<QMouseEvent*>(event)->buttons() != Qt::NoButton)) {
@@ -3155,6 +3266,8 @@ private:
             || state == QStringLiteral("completed") || state == QStringLiteral("cancelled") || state == QStringLiteral("unconfirmed")) return state;
         return QStringLiteral("unconfirmed");
     }
+    // What a work mark's tooltip says: the work's state, then its summary,
+    // outcome and evidence, one to a line.
     static QString workTooltip(const QJsonObject& work)
     {
         const QString state = effectiveWork(work);
@@ -3171,7 +3284,7 @@ private:
             else if (value.isObject()) detail = QString::fromUtf8(QJsonDocument(value.toObject()).toJson(QJsonDocument::Compact));
             if (!detail.isEmpty()) words += QChar('\n') + detail.left(800);
         }
-        return QStringLiteral("<qt>") + words.toHtmlEscaped().replace(QChar('\n'), QStringLiteral("<br>")) + QStringLiteral("</qt>");
+        return words;
     }
     bool mergeWork(const QJsonArray& incoming, const QJsonObject& updates)
     {
@@ -3331,7 +3444,7 @@ public:
             "QTextBrowser { color:#f7f2ea; background:transparent; border:0; padding:0; }"
             "QScrollBar:vertical { background:#13243a; width:9px; border:0; }"
             "QScrollBar::handle:vertical { background:#9bb5d1; border-radius:4px; min-height:30px; }"
-            "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical { height:0; }") + tooltipStyle(UiMetrics::secondary));
+            "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical { height:0; }"));
         sourceLyricsText_->verticalScrollBar()->setObjectName(QStringLiteral("partySourceLyricsScroll"));
         for (QWidget* widget : {static_cast<QWidget*>(sourceLyricsText_.data()), sourceLyricsText_->viewport(),
                                static_cast<QWidget*>(sourceLyricsText_->verticalScrollBar())}) {
@@ -3396,6 +3509,7 @@ public:
         commandsReload_.setSingleShot(true); commandsReload_.setInterval(150);
         connect(&commandsReload_, &QTimer::timeout, this, [this] { loadCommandsFile(); });
         setStateFile(stateFile);
+        toolTip_ = new StageToolTip(window, this);
         showRequests(true);
         cursorScope_ = new DjCursorScope(window, this);
         scene_ = party_scene::Scene::acquire(cube_);
@@ -3411,6 +3525,7 @@ public:
         if (des_) des_->removeOwner(this);
         if (scene_) scene_->removeOwner(this);
         delete cursorScope_;
+        delete toolTip_; toolTip_ = nullptr;
         clearSourceLyrics();
         delete sourceLyricsText_.data();
         for (auto* manager : {&artworkNetwork_, &controlNetwork_})
@@ -3527,6 +3642,7 @@ public:
                 {QStringLiteral("fileError"), fileError_}, {QStringLiteral("paintCount"), QString::number(paints_)}, {QStringLiteral("overlayPaintMs"), paintMs_}, {QStringLiteral("overlayLayerPaints"), qint64(layerPaints_)},
                 {QStringLiteral("requestUrl"), requestUrl()},
                 {QStringLiteral("djCursorPixels"), cube_->window()->cursor().pixmap().width()},
+                {QStringLiteral("tooltip"), toolTip_ ? toolTip_->status() : QJsonObject{}},
                 {QStringLiteral("windowToggleConfigured"), spotifyAction_->isEnabled()},
                 {QStringLiteral("windowToggleBusy"), !toggleProcess_.isNull()}, {QStringLiteral("windowToggleError"), windowToggleError_},
                 {QStringLiteral("trackTitle"), text(state_.value(QStringLiteral("nowPlaying")).toObject(), "title")},
@@ -3735,6 +3851,7 @@ public:
             auto* window = qobject_cast<QMainWindow*>(cube_->window());
             if (!window) { QDesktopServices::openUrl(QUrl(requestUrl())); return; }
             desk_ = new RequestDesk(window, requestUrl(), commands_, resumeConsole_);
+            if (toolTip_) desk_->useToolTip(toolTip_);
             resumeConsole_ = {};
         }
         desk_->show();
@@ -6865,6 +6982,7 @@ private:
     double trackClockPosition_ = 0, trackClockStamp_ = 0, trackClockDuration_ = 0;
     bool trackClockKnown_ = false, trackClockPlaying_ = false, trackClockTrusted_ = false;
     DjCursorScope* cursorScope_ = nullptr;
+    StageToolTip* toolTip_ = nullptr;   // the window's one tooltip, for every widget in it
     QString originalTitle_, stateFile_, fileError_, qrPath_, bookPath_, lastTrack_, lastRequest_, effectError_;
     QHash<QString, bool> effectBefore_;
     QJsonObject state_, karaokeGeometry_, windowToggle_;

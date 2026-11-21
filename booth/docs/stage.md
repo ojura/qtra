@@ -235,12 +235,28 @@ showing its error; the client never retries that GET automatically.
   for six seconds over the transcript, without reserving an empty footer or
   moving the composer, button or results.
 - One cursor scope covers the DJ window, descendants created later and its owned
-  Qt tooltip/pop-up surfaces. It retains arrow, text, link and resize meanings at
+  pop-up surfaces. It retains arrow, text, link and resize meanings at
   48 pixels and repairs the actual native surface after hover or enabled-state
   transitions, including when the pointer stays still. Release restores the
   original widget/native cursors; other windows and the desktop keep their own
   cursors. Private Xvfb cases inspect displayed XFixes size, alpha and hotspots
-  through tooltips, outside-window movement, disabled playback and release.
+  over a tooltip, outside-window movement, disabled playback and release.
+- The stage window shows its tooltips inside itself (`StageToolTip`). Qt shows a
+  tooltip as a window of its own, and on a Wayland session the compositor may
+  put that window in a corner of the screen, far from the widget it explains.
+  The stage's tooltip is one label in the window, in the desk's colours and
+  size (`tooltipStyle`), fitted by `party_text::fit`, opened below the pointer's
+  cursor (above it at the window's bottom) and kept inside the window. Every
+  tooltip request of a widget in the window comes to it: a widget's `toolTip`,
+  an item view's row by its tooltip role, and the chat's work marks, whose
+  text depends on the mark under the pointer. It closes when the pointer
+  leaves what it explains, on a click, a key or the wheel, and after ten
+  seconds (longer for long text). Qt opens no tooltip window for the stage;
+  one that a widget opens itself is closed and counted. The stage's status
+  reports it as `tooltip`: `shown`, `text`, `box` and `window` in the window's
+  coordinates, the `owner` widget, how the text fits (`fit`), the number of
+  times it opened (`shows`) and the Qt tooltip windows it closed
+  (`qtWindows`).
 - **F11** toggles qtra fullscreen. In native Spotify, plain **F11** toggles only its
   focused window; Caps/Num Lock variants work too. Modified F11 and other apps
   retain their own behavior. This does not switch to qtra or affect playback.

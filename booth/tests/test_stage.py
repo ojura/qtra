@@ -1709,8 +1709,10 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual([j["id"] for j in console()["jobs"]], before)
 
     def test_cursor_scope_covers_tooltips_dynamic_roles_and_release(self):
-        # All pointer input stays on the fixture-owned Xvfb/PID, including a real
-        # Qt tooltip surface; observe the native bitmap rather than a QCursor cache.
+        # All pointer input stays on the fixture-owned Xvfb/PID; observe the
+        # native bitmap rather than a QCursor cache. A widget's tooltip opens
+        # inside the stage window (StageToolTip), next to the pointer, and Qt
+        # opens no tooltip window of its own.
         windows = subprocess.check_output(["xdotool", "search", "--onlyvisible", "--pid", str(self.process.pid)],
                                           env=self.environment, text=True).splitlines()
         self.assertTrue(windows)
@@ -1741,6 +1743,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
                 item = by_id[item["parentId"]]
             subprocess.run(["xdotool", "mousemove", "--sync", "--window", window, str(x), str(y)],
                            env=self.environment, check=True)
+            return x, y
 
         def large():
             image = self.cursor_image()
@@ -1750,29 +1753,37 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         move_widget("partyMessage")
         self.eventually(lambda: large() and self.cursor_image()["hotspot"] == [24, 24],
                         "the editor's actual text cursor was not applied after the hover event")
-        self.client.request("object.set", {"objectName": "partyDjOnlineBadge", "property": "toolTip",
-                                          "value": "Private tooltip cursor fixture"})
-        before = set(subprocess.check_output(["xdotool", "search", "--onlyvisible", "--pid", str(self.process.pid)],
-                                            env=self.environment, text=True).splitlines())
-        move_widget("partyDjOnlineBadge")
-
-        def tooltip_window():
-            visible = set(subprocess.check_output(["xdotool", "search", "--onlyvisible", "--pid", str(self.process.pid)],
-                                                  env=self.environment, text=True).splitlines())
-            return next(iter(visible - before), None)
-
-        self.eventually(lambda: bool(tooltip_window()), "a real Qt tooltip never appeared")
-        tooltip = tooltip_window()
+        visible = lambda: set(subprocess.check_output(["xdotool", "search", "--onlyvisible", "--pid", str(self.process.pid)],
+                                                      env=self.environment, text=True).splitlines())
+        before = visible()
+        shows = self.run_stage()["tooltip"]["shows"]
+        px, py = move_widget("partyDjOnlineBadge")
+        self.eventually(lambda: self.run_stage()["tooltip"]["shown"], "the stage window's tooltip never opened")
+        tip = self.run_stage()["tooltip"]
+        # The badge's tooltip as the stage keeps it current.
+        expected = self.client.request("object.get", {"objectName": "partyDjOnlineBadge", "property": "toolTip"})
+        self.assertEqual((tip["text"], tip["owner"], tip["shows"], tip["qtWindows"]),
+                         (expected, "partyDjOnlineBadge", shows + 1, 0), tip)
+        x, y, w, h = tip["box"]
+        width, height = tip["window"]
+        self.assertTrue(0 <= x and 0 <= y and x + w <= width and y + h <= height, f"the tooltip left the window: {tip}")
+        # Next to the pointer: below its drawn cursor, or above it at the window's bottom.
+        self.assertTrue(x <= px <= x + w or abs(x - px) < 80, tip)
+        self.assertTrue(py < y < py + 80 or py - h - 40 < y < py, f"the tooltip is not next to the pointer at {px},{py}: {tip}")
+        self.assertTrue(tip["fit"]["fits"], tip)
+        self.assertEqual(visible() - before, set(), "Qt opened a tooltip window")
         self.eventually(large, "tooltip hover reverted the native cursor")
-        geometry = dict(line.split("=", 1) for line in subprocess.check_output(
-            ["xdotool", "getwindowgeometry", "--shell", tooltip], env=self.environment, text=True).splitlines() if "=" in line)
-        subprocess.run(["xdotool", "mousemove", "--sync",
-                        str(int(geometry["X"]) + int(geometry["WIDTH"]) // 2),
-                        str(int(geometry["Y"]) + int(geometry["HEIGHT"]) // 2)], env=self.environment, check=True)
-        self.eventually(large, "the tooltip's own native surface used a small cursor")
-        # Leaving the owned window must leave the private desktop's cursor alone.
+        # The tooltip takes no pointer input, so over it the pointer keeps the
+        # cursor of what lies below.
+        subprocess.run(["xdotool", "mousemove", "--sync", "--window", window, str(x + w // 2), str(y + h // 2)],
+                       env=self.environment, check=True)
+        self.eventually(large, "the pointer over the tooltip used a small cursor")
+        # Leaving the owned window closes the tooltip and leaves the private
+        # desktop's cursor alone.
         subprocess.run(["xdotool", "mousemove", "--sync", "2500", "1550"], env=self.environment, check=True)
         self.eventually(lambda: self.cursor_image()["width"] != 48, "the DJ cursor escaped its window")
+        self.eventually(lambda: not self.run_stage()["tooltip"]["shown"], "the tooltip stayed open after the pointer left")
+        self.assertEqual(self.run_stage()["tooltip"]["qtWindows"], 0)
         move_widget("partyMessage")
         self.eventually(lambda: large() and self.cursor_image()["hotspot"] == [24, 24],
                         "returning to the editor lost the actual text cursor")
