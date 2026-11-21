@@ -800,6 +800,14 @@ if(BUILD_TESTING)
     target_compile_definitions(discrete_events_selftest PRIVATE QTRA_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     add_test(NAME discrete-events COMMAND discrete_events_selftest)
 
+    # The index of shared objects stays right whatever a teardown disconnects
+    # (include/agent/shared_object.h).
+    add_executable(shared_object_selftest tests/shared_object_selftest.cpp)
+    target_include_directories(shared_object_selftest PRIVATE include)
+    target_link_libraries(shared_object_selftest PRIVATE Qt6::Core ${CMAKE_DL_LIBS})
+    target_compile_options(shared_object_selftest PRIVATE -Wall -Wextra -Wpedantic)
+    add_test(NAME shared-object-index COMMAND shared_object_selftest)
+
     # Binding replacements for functions other threads are calling, through the
     # service a module's patch_bind reaches. Exports its symbols, because the
     # relocation backend finds a function's extent in the dynamic symbol table.

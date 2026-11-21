@@ -128,7 +128,11 @@ such claims before sending them, and challenge them in reports you relay.
   (`include/agent/module_handover.h`); tools read both from the host.
 - **Teardown:** a QObject's children are deleted after its own members. An
   object whose children's signals reach its members must cut those connections
-  first in its destructor.
+  first in its destructor, and only those whose receiver is the object
+  (`QObject::disconnect(self, nullptr, self, nullptr)`, `child->disconnect(self)`):
+  a wildcard `disconnect()` also cuts other objects' connections to its
+  `destroyed()` signal, by which registries and the index of shared objects
+  learn that it is gone.
 - **Module symbols:** every snippet module exports only the agent's entry points
   (`include/agent/agent_module.map`), so function-local statics in the headers
   it includes are private to each module generation. State that must outlive a

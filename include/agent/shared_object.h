@@ -49,7 +49,8 @@
 //     qtraShared <identity> <object name>
 // deleted as that object is destroyed, and under each entry a child per join,
 //     qtraJoiner <path of the joining module's file>
-// deleted as its keeper is destroyed. Readers start from the index, so the
+// deleted as its keeper is destroyed, whatever the keeper's or the object's own
+// teardown disconnects (detail::endWith). Readers start from the index, so the
 // cost is the number of shared objects and joins: the host's module.list
 // reports each module's shares and whether an object is split (one name, two
 // identities, each with joiners), and agentctl reads the index with
@@ -62,8 +63,10 @@
 #include <QCoreApplication>
 #include <QList>
 #include <QStringList>
+#include <QThread>
 #include <QtGlobal>
 #include <QObject>
+#include <QPointer>
 #include <QString>
 #include <QVariant>
 
@@ -189,6 +192,38 @@ struct JoinRecordOf {
 
 } // namespace detail
 
+namespace detail {
+
+// The name of the guard endWith gives an object.
+inline constexpr const char* joinGuardName = "qtraJoinGuard";
+
+// Deletes `ended`, an entry or a join of the index, the moment `owner`, its
+// shared object or its keeper, is destroyed, not at the next pass of the event
+// loop, so a reader never sees one whose object is gone. Two things end it,
+// and the first to run wins, since the other's connection goes with `ended`:
+// owner's destroyed() signal, and the destruction of a guard, a plain child
+// QObject of owner, which owner's destruction deletes with its other children.
+// A disconnect() on owner, such as a wildcard one in a destructor, cuts the
+// connection to its destroyed() signal and leaves the guard, so the index
+// stays right whatever the module's teardown disconnects. The guard is made
+// only in owner's thread, where a child may be created, and goes with `ended`
+// when that is deleted first, as a join is with its entry. Each side deletes
+// the other through a QPointer, which is null while its object is being
+// destroyed, so neither is deleted twice whichever destruction comes first.
+// The connections run this module's code, which stays mapped: the host never
+// unloads a module it adopted.
+inline void endWith(QObject* owner, QObject* ended)
+{
+    QObject::connect(owner, &QObject::destroyed, ended, [ended] { delete ended; });
+    if (owner->thread() != QThread::currentThread()) return;
+    auto* guard = new QObject(owner);
+    guard->setObjectName(QString::fromLatin1(joinGuardName));
+    QObject::connect(guard, &QObject::destroyed, ended, [ended = QPointer<QObject>(ended)] { delete ended.data(); });
+    QObject::connect(ended, &QObject::destroyed, guard, [guard = QPointer<QObject>(guard)] { delete guard.data(); });
+}
+
+} // namespace detail
+
 // The file this module was loaded from, as the host's module.list names it.
 template <typename Class>
 QString joiningModulePath()
@@ -254,19 +289,15 @@ Class* join(QObject* host, QObject* keeper, Create&& create)
         mine->setObjectName(name);
         mine->setProperty(sharedIdentityProperty, identity);
     }
-    // The entry and its joins go the moment their object or keeper is destroyed,
-    // not at the next pass of the event loop, so a reader never sees one whose
-    // object is gone. The connections run this module's code, which stays
-    // mapped: the host never unloads a module it adopted.
     if (index != nullptr && entry == nullptr) {
         entry = new QObject(index);
         entry->setObjectName(entryName);
-        QObject::connect(mine, &QObject::destroyed, entry, [entry] { delete entry; });
+        detail::endWith(mine, entry);
     }
     if (entry != nullptr && keeper != nullptr) {
         auto* joiner = new QObject(entry);
         joiner->setObjectName(QString::fromLatin1(joinerPrefix) + joiningModulePath<Class>());
-        QObject::connect(keeper, &QObject::destroyed, joiner, [joiner] { delete joiner; });
+        detail::endWith(keeper, joiner);
     }
     return mine;
 }
