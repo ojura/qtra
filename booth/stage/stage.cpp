@@ -317,6 +317,32 @@ private:
         tooltips_.insert(tooltip, tooltipSource_);
         if (first) connect(tooltip, &QObject::destroyed, this, [this, tooltip] { tooltips_.remove(tooltip); });
     }
+    // QTextBrowser chooses its viewport's cursor by comparing the current
+    // cursor's shape with PointingHandCursor. This scope's bitmaps never match,
+    // so the browser saves the enlarged hand as its cursor away from links and
+    // the hand stays everywhere once a link was hovered. For a browser viewport
+    // the scope therefore takes the role from what is under the pointer: the
+    // hand over a link the browser lists as clickable in its
+    // partyClickableLinkSchemes property (every link when it lists none), the
+    // text cursor over text it lets the mouse select, the arrow otherwise.
+    static QTextBrowser* browserOf(QWidget* widget)
+    {
+        auto* browser = widget ? qobject_cast<QTextBrowser*>(widget->parentWidget()) : nullptr;
+        return browser && browser->viewport() == widget ? browser : nullptr;
+    }
+    static Qt::CursorShape browserRole(QTextBrowser* browser)
+    {
+        QWidget* viewport = browser->viewport();
+        const QPoint at = viewport->mapFromGlobal(QCursor::pos());
+        if (viewport->rect().contains(at)) {
+            const QString anchor = browser->anchorAt(at);
+            if (!anchor.isEmpty()) {
+                const QVariant clickable = browser->property("partyClickableLinkSchemes");
+                if (!clickable.isValid() || clickable.toStringList().contains(QUrl(anchor).scheme())) return Qt::PointingHandCursor;
+            }
+        }
+        return browser->textInteractionFlags() & Qt::TextSelectableByMouse ? Qt::IBeamCursor : Qt::ArrowCursor;
+    }
     QCursor unscopedCursor(QWidget* widget) const
     {
         for (auto* current = widget; current; current = current->parentWidget()) {
@@ -342,9 +368,14 @@ private:
     {
         if (!widget || !belongs(widget)) return;
         rememberSurface(widget);
-        const QCursor current = widget->cursor();
+        QTextBrowser* browser = browserOf(widget);
+        const QCursor current = browser ? QCursor(browserRole(browser)) : widget->cursor();
         const auto existing = widgets_.find(widget);
         if (existing != widgets_.end() && sameBitmap(current, existing->applied)) return;
+        // A browser viewport keeps its cursor while its role is unchanged and it
+        // still shows the bitmap this scope applied for that role.
+        if (browser && existing != widgets_.end() && existing->cursor.shape() == current.shape()
+            && sameBitmap(widget->cursor(), existing->applied)) return;
         // An inherited bitmap belongs to its ancestor. Do not make it explicit
         // or accidentally save our own cursor as this child's previous value.
         if (!widget->testAttribute(Qt::WA_SetCursor)) {
@@ -1182,7 +1213,13 @@ public:
         presence_->setFixedHeight(73); presence_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         chat_ = new QTextBrowser(body); chat_->setObjectName(QStringLiteral("partyChat"));
         chat_->setOpenLinks(false);
+        // The transcript's links that act when clicked, read by the cursor scope
+        // too, so the hand shows over these and nowhere else. A work mark only
+        // explains itself in a tooltip.
+        static const QStringList clickableLinks{QStringLiteral("recall"), QStringLiteral("job"), QStringLiteral("insert")};
+        chat_->setProperty("partyClickableLinkSchemes", clickableLinks);
         connect(chat_, &QTextBrowser::anchorClicked, this, [this](const QUrl& url) {
+            if (!clickableLinks.contains(url.scheme())) return;
             if (url.scheme() == QStringLiteral("recall") && url.path().toLongLong() == lastSentId_) recallMessage();
             // A console job's line, or a command named in the console, goes
             // back into the Magic box for editing.
