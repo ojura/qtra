@@ -31,6 +31,7 @@
 #include <QRegion>
 #include <QPointer>
 #include <QTimer>
+#include <QVariant>
 #include <QVector2D>
 #include <QVector4D>
 

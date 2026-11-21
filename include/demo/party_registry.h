@@ -47,6 +47,7 @@
 // build a module of a second layout from the same source.
 #include <QObject>
 #include <QString>
+#include <QVariant>
 
 #ifndef PARTY_REGISTRY_ABI_SHIFT
 #define PARTY_REGISTRY_ABI_SHIFT 0

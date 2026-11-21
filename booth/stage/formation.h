@@ -32,6 +32,7 @@
 #include <QPointer>
 #include <QRectF>
 #include <QString>
+#include <QVariant>
 
 #include <algorithm>
 #include <cmath>

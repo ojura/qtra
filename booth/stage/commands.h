@@ -20,6 +20,7 @@
 #include <QPointer>
 #include <QRegularExpression>
 #include <QStringList>
+#include <QVariant>
 
 #include <algorithm>
 #include <functional>

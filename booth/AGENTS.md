@@ -52,6 +52,9 @@ act:
 - **Shared registries:** the scene, command and formation registries are named
   children of the host cube, one object per layout version
   (`include/demo/party_registry.h`). A layout change raises its layout number.
+- **Shared headers:** each header in `booth/stage` and `include/demo` includes
+  the Qt headers for the types it uses, so it compiles as the first include of
+  any module. `booth/tests/test_headers.py` compiles each one alone.
 
 ## Tests
 
