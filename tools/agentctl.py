@@ -817,7 +817,10 @@ def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[
     Every new object is loaded first, then every outgoing generation is
     handed over, in reverse order of `sources`, and the new generations then
     run in order, so a change that spans modules is never half installed
-    beside the old generations. Each
+    beside the old generations. The order is part of what a caller can rely
+    on: a module that others depend on goes first in `sources`, so its
+    outgoing generation is released after theirs, while they still hold what
+    it gives them, and its new generation runs before theirs. Each
     module takes its state from what its predecessor handed over through the
     stash. `fallback_requests` holds the request a new generation gets when its
     predecessor handed nothing over, as a generation with no predecessor does.
@@ -1418,7 +1421,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     reload_cmd.add_argument("paths", nargs="+", metavar="path",
                             help="the rebuilt shared objects, or sources to build first; every outgoing generation "
-                                 "is handed over first, in reverse order, then the new ones run in order")
+                                 "is handed over first, in reverse order, then the new ones run in order. Callers "
+                                 "rely on that order: list a module others depend on first, and its outgoing "
+                                 "generation is released last and its new one runs first")
     build_options(reload_cmd)
     # No default, so that leaving it out can mean something. Left out, both the
     # handover and the new generation's run use the executor the agent

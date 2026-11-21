@@ -25,6 +25,7 @@ from agentctl import (
     main,
     persist_stash,
     release_snippet,
+    reload_modules,
     run_generation,
     substitute,
 )
@@ -744,6 +745,60 @@ class RunGenerationTests(unittest.TestCase):
                 # It says where the host ran the question, which named none.
                 self.assertIn("the host ran it under gui", str(refused.exception))
                 self.assertEqual(client.runs, [("12", None, {"describe": True})])
+
+
+class ReloadOrderTests(unittest.TestCase):
+    """reload_modules loads every new object first, then hands the outgoing
+    generations over in reverse order of its sources, and runs the new ones in
+    the order given. A caller relies on it: a module that others depend on,
+    listed first, is released after them and comes up before them, as
+    `reload <stage> <dance>` releases the old dance before the old stage."""
+
+    class Host:
+        """Lists two installed generations, stage 4 and dance 5, that declare
+        gui, loads each new object as the next id, and records the order of
+        every load, release and run."""
+
+        def __init__(self) -> None:
+            self.modules = [{"id": i, "kind": "snippet", "name": n, "path": f"/old/{n}.so", "declaredExecutor": "gui",
+                             "hadSuccessfulRun": True, "lastExecutor": "gui"} for i, n in (("4", "stage"), ("5", "dance"))]
+            self.sent: list[tuple[str, str]] = []
+
+        def subscribe(self, prefixes: list[str], on_event: Any = None) -> None:
+            pass
+
+        def request(self, command: str, params: dict | None = None, on_event: Any = None) -> Any:
+            params = params or {}
+            if command == "module.list":
+                return self.modules
+            if command == "snippet.load":
+                name = Path(params["path"]).stem.rsplit("-", 1)[0]
+                module = {"id": str(4 + len(self.modules)), "kind": "snippet", "name": name, "path": params["path"],
+                          "declaredExecutor": "gui"}
+                self.modules.append(module)
+                self.sent.append(("load", module["id"]))
+                return {"moduleId": module["id"], "name": name}
+            if command == "stash.get":
+                raise ProtocolError("no stash entry under that key", "stash_key_not_found")
+            if command in ("snippet.release", "snippet.run"):
+                self.sent.append((command.split(".")[1], str(params["moduleId"])))
+                return {"operationId": str(len(self.sent)), "executor": params.get("executor", "gui")}
+            raise AssertionError(command)
+
+        def wait_for_operation(self, operation_id: str, timeout: float = 0, on_event: Any = None) -> dict:
+            return {"data": {"operationId": operation_id, "outcome": "completed", "result": {}}}
+
+    def test_outgoing_generations_go_in_reverse_order_and_new_ones_run_in_order(self) -> None:
+        host = self.Host()
+        with tempfile.TemporaryDirectory() as directory:
+            sources = [Path(directory) / f"{name}.so" for name in ("stage", "dance")]
+            for source in sources:
+                source.write_bytes(b"\x7fELF")
+            code, results = reload_modules(host, sources, replace=["4", "5"], timeout=1.0)
+        self.assertEqual(code, 0, results)
+        self.assertEqual(host.sent, [("load", "6"), ("load", "7"), ("release", "5"), ("release", "4"),
+                                     ("run", "6"), ("run", "7")])
+        self.assertEqual([r["supersedes"] for r in results], ["4", "5"])
 
 
 class ManifestTests(unittest.TestCase):
