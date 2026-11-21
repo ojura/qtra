@@ -482,7 +482,7 @@ public:
     // reference anywhere gets one process-wide symbol, which the loader shares
     // between modules even though each is opened on its own, and a module that
     // carries a newer engine would then read the installed engine's number.
-    enum : int { version = 2 };
+    enum : int { version = 3 };
     enum : qint64 { never = std::numeric_limits<qint64>::min() / 4 };
 
     // Installs this engine on the port. An engine already there hands over its
@@ -527,7 +527,8 @@ public:
                 return QJsonObject{{QStringLiteral("done"), m.complete(keyOf(a), tokenOf(a), a.value(QStringLiteral("outcome")).toObject())}}; }},
             {"ask", [](DesMachine& m, A a, H) { return m.ask(a.value(QStringLiteral("what")).toString(), keyOf(a)); }},
             {"revision", [](DesMachine& m, A, H) {
-                return QJsonObject{{QStringLiteral("structure"), qint64(m.structure_)}, {QStringLiteral("state"), qint64(m.state_)}}; }},
+                return QJsonObject{{QStringLiteral("structure"), qint64(m.structure_)}, {QStringLiteral("state"), qint64(m.state_)},
+                                   {QStringLiteral("attrs"), qint64(m.attrsRevision_)}}; }},
             {"level", [](DesMachine& m, A a, H) { m.setLevel(keyOf(a), a.value(QStringLiteral("on")).toBool()); return QJsonObject(); }},
             {"service", [](DesMachine& m, A a, H) {
                 m.setUp(keyOf(a), a.value(QStringLiteral("up")).toBool(), a.value(QStringLiteral("reason")).toString()); return QJsonObject(); }},
@@ -612,7 +613,9 @@ public:
         const QJsonObject attrs = a.value(QStringLiteral("attrs")).toObject();
         if (attrs == attrs_.value(key)) return {};
         if (attrs.isEmpty()) attrs_.remove(key); else attrs_.insert(key, attrs);
-        ++structure_; ++state_;
+        // Attributes are not structure: they change only their own revision,
+        // and nothing is recomputed for them.
+        ++attrsRevision_;
         return {};
     }
     QJsonObject ruleVerb(const QJsonObject& a, const DesHooks& hooks)
@@ -1305,7 +1308,7 @@ private:
         }
         for (int a = 0; a < waits_.rows; ++a) for (int b = 0; b < waits_.columns; ++b)
             if (waits_.at(a, b)) waitArcs.append(QJsonArray{resources_[std::size_t(a)].key, resources_[std::size_t(b)].key});
-        return {{QStringLiteral("engine"), version}, {QStringLiteral("structure"), qint64(structure_)},
+        return {{QStringLiteral("engine"), version}, {QStringLiteral("structure"), qint64(structure_)}, {QStringLiteral("attrs"), qint64(attrsRevision_)},
                 {QStringLiteral("jobs"), jobs}, {QStringLiteral("resources"), resources}, {QStringLiteral("inputs"), inputs},
                 {QStringLiteral("outputs"), outputs}, {QStringLiteral("rules"), rules},
                 {QStringLiteral("matrices"), QJsonObject{{QStringLiteral("Fv"), fv_.json()}, {QStringLiteral("Fr"), fr_.json()},
@@ -1441,7 +1444,8 @@ private:
                     {QStringLiteral("sequence"), qint64(sequence_)}, {QStringLiteral("structure"), qint64(structure_)}, {QStringLiteral("state"), qint64(state_)},
                     {QStringLiteral("steps"), qint64(steps_)}, {QStringLiteral("returned"), qint64(returned_)}, {QStringLiteral("stray"), qint64(stray_)},
                     {QStringLiteral("depthLimited"), qint64(depthLimited_)}, {QStringLiteral("changes"), qint64(changes_)},
-                    {QStringLiteral("deferred"), qint64(deferred_)}}}, {QStringLiteral("guardReason"), lastGuard_}};
+                    {QStringLiteral("deferred"), qint64(deferred_)}, {QStringLiteral("attrs"), qint64(attrsRevision_)}}},
+                {QStringLiteral("guardReason"), lastGuard_}};
     }
     // Takes an older engine's state over. An element whose owner has gone in
     // the meantime is not taken, and its parts' resources return to idle.
@@ -1458,6 +1462,7 @@ private:
         returned_ = number(counters.value(QStringLiteral("returned"))); stray_ = number(counters.value(QStringLiteral("stray")));
         depthLimited_ = number(counters.value(QStringLiteral("depthLimited"))); changes_ = number(counters.value(QStringLiteral("changes")));
         deferred_ = number(counters.value(QStringLiteral("deferred"))); lastGuard_ = state.value(QStringLiteral("guardReason")).toString();
+        attrsRevision_ = number(counters.value(QStringLiteral("attrs")));
         for (const auto& value : state.value(QStringLiteral("asks")).toArray())
             asks_.push_back({value.toObject().value(QStringLiteral("job")).toString(), Part::from(value.toObject().value(QStringLiteral("part")).toObject())});
         for (const auto& value : state.value(QStringLiteral("events")).toArray()) events_.push_back(DesEvent::from(value.toObject()));
@@ -2170,6 +2175,7 @@ private:
     QElapsedTimer clock_;
     qint64 origin_ = 0, lastFiredAt_ = never;
     quint64 tokens_ = 0, turns_ = 0, sequence_ = 0, structure_ = 0, state_ = 0, steps_ = 0, returned_ = 0, stray_ = 0, depthLimited_ = 0;
+    quint64 attrsRevision_ = 0;   // raised by each change of an element's attributes, apart from the structure
     std::vector<quint64> refused_;        // the events the last evaluation refused
     int defer_ = 0, depth_ = 0;
     bool dirty_ = true, pending_ = false, retired_ = false, fileApplied_ = true;
@@ -2449,10 +2455,16 @@ public:
         des_ = des;
         if (!des) return false;
         const QJsonObject revision = des->call(QStringLiteral("revision"));
-        const quint64 structure = quint64(revision.value(QStringLiteral("structure")).toDouble()), state = quint64(revision.value(QStringLiteral("state")).toDouble());
-        if (loaded_ && structure == structure_ && state == state_) return false;
-        if (!loaded_ || structure != structure_) readModel(des->call(QStringLiteral("model")));
-        readMarking(des->call(QStringLiteral("marking"), {{QStringLiteral("since"), qint64(events_.empty() ? 0 : events_.back().sequence)}}));
+        const quint64 structure = number(revision.value(QStringLiteral("structure"))), state = number(revision.value(QStringLiteral("state"))),
+                      attrs = number(revision.value(QStringLiteral("attrs")));
+        if (loaded_ && structure == structure_ && state == state_ && attrs == attrsRevision_) return false;
+        // A change of attributes alone updates the elements' attrs in place;
+        // the structure revision stays as it is.
+        const bool reread = !loaded_ || structure != structure_;
+        if (reread) readModel(des->call(QStringLiteral("model")));
+        else if (attrs != attrsRevision_) readAttrs(des->call(QStringLiteral("model")));
+        if (reread || state != state_)
+            readMarking(des->call(QStringLiteral("marking"), {{QStringLiteral("since"), qint64(events_.empty() ? 0 : events_.back().sequence)}}));
         loaded_ = true;
         return true;
     }
@@ -2482,6 +2494,7 @@ public:
     const std::vector<DesProblem>& problems() const { return problems_; }
     quint64 structure() const { return structure_; }
     quint64 state() const { return state_; }
+    quint64 attrsRevision() const { return attrsRevision_; }
     quint64 steps() const { return steps_; }
     qint64 lastFiredAt() const { return lastFiredAt_; }
     // The engine's clock now, from its reading at the last refresh.
@@ -2549,6 +2562,19 @@ private:
         fv_ = matrix("Fv"); fr_ = matrix("Fr"); fu_ = matrix("Fu"); fd_ = matrix("FD"); sv_ = matrix("Sv"); sr_ = matrix("Sr"); sy_ = matrix("Sy"); su_ = matrix("Su");
         problems_ = DesProblem::list(model.value(QStringLiteral("problems")));
         structure_ = number(model.value(QStringLiteral("structure")));
+        attrsRevision_ = number(model.value(QStringLiteral("attrs")));
+    }
+    // The elements' attributes from a model of the same structure: the
+    // elements are in the order readModel() read them.
+    void readAttrs(const QJsonObject& model)
+    {
+        const auto take = [&](const char* kind, auto& elements) {
+            const QJsonArray all = model.value(QLatin1String(kind)).toArray();
+            for (std::size_t i = 0; i < elements.size() && qsizetype(i) < all.size(); ++i)
+                elements[i].attrs = all.at(qsizetype(i)).toObject().value(QStringLiteral("attrs")).toObject();
+        };
+        take("jobs", jobs_); take("resources", resources_); take("inputs", inputs_); take("outputs", outputs_);
+        attrsRevision_ = number(model.value(QStringLiteral("attrs")));
     }
     void readMarking(const QJsonObject& state)
     {
@@ -2608,7 +2634,7 @@ private:
     std::vector<DesProblem> problems_;
     QElapsedTimer since_;
     qint64 engineNow_ = 0, lastFiredAt_ = never;
-    quint64 structure_ = 0, state_ = 0, steps_ = 0;
+    quint64 structure_ = 0, state_ = 0, steps_ = 0, attrsRevision_ = 0;
     bool loaded_ = false;
 };
 

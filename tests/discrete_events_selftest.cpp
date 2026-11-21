@@ -548,7 +548,7 @@ void statusView()
     QJsonObject all = s.status();
     check(!all.contains(q("marking")), "status has no separate marking object");
     bool fields = true;
-    for (const char* field : {"engine", "structure", "matrices", "waits", "circularWaits", "problems", "overlays", "ruleFile", "state", "now", "steps",
+    for (const char* field : {"engine", "structure", "attrs", "matrices", "waits", "circularWaits", "problems", "overlays", "ruleFile", "state", "now", "steps",
                               "tokens", "vectors", "events", "depthLimited", "returnedResources", "strayReleases", "refusedRules"})
         fields = fields && all.contains(q(field));
     check(fields, "status has the engine's counters, vectors and event log beside the matrices");
@@ -1073,10 +1073,18 @@ void attributes()
 {
     Rig s; Module m, other;
     s.des->addResource(&m.owner, {q("robot"), q("robot"), {}, 1, {{q("footprint"), 0.1}}});
-    const quint64 before = s.see().structure();
+    const quint64 before = s.see().structure(), mirrored = s.seen.attrsRevision();
+    const QJsonObject was = s.des->call(q("revision"));
     s.des->setAttrs(&m.owner, q("robot"), {{q("footprint"), 0.2}});
-    check(s.see().resources()[0].attrs.value(q("footprint")).toDouble() == 0.2 && s.seen.structure() != before,
-          "the owner's new attributes are in the model, and the mirror reads them");
+    const QJsonObject is = s.des->call(q("revision"));
+    check(is.value(q("structure")) == was.value(q("structure")) && is.value(q("state")) == was.value(q("state"))
+          && is.value(q("attrs")).toInteger() == was.value(q("attrs")).toInteger() + 1,
+          "a change of attributes raises their own revision and leaves the structure and state revisions alone");
+    check(s.see().resources()[0].attrs.value(q("footprint")).toDouble() == 0.2 && s.seen.structure() == before && s.seen.attrsRevision() != mirrored,
+          "the mirror reads the new attributes in place, and its structure revision stays");
+    check(s.des->status().value(q("attrs")).toInteger() == is.value(q("attrs")).toInteger(), "the model carries the attributes' revision");
+    s.des->setAttrs(&m.owner, q("robot"), {{q("footprint"), 0.2}});
+    check(s.des->call(q("revision")).value(q("attrs")) == is.value(q("attrs")), "the same attributes again change nothing");
     qtra::DesHooks hooks; hooks.owner = &other.owner;
     check(s.des->call(q("attrs"), {{q("key"), q("robot")}, {q("attrs"), QJsonObject{{q("footprint"), 0.3}}}}, &hooks).contains(q("error"))
           && s.see().resources()[0].attrs.value(q("footprint")).toDouble() == 0.2, "another module cannot change them");

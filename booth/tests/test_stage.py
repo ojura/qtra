@@ -1316,7 +1316,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.run_stage(stateFile=str(self.state_file))
         endpoint = self.load_endpoint()
         status = endpoint()
-        self.assertEqual((status["engine"], status["clients"]), (2, []))
+        self.assertEqual((status["engine"], status["clients"]), (self.des_model()["engine"], []))
         self.assertTrue({"post", "complete", "declare", "rules", "overlay", "listen", "status"} <= set(status["verbs"]))
         self.assertFalse({"policy", "retire"} & set(status["verbs"]))
         self.assertIn("error", endpoint(verb="policy", arguments={"place": "delivery"}))
