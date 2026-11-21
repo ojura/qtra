@@ -822,8 +822,10 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
     that preset and the Qt qt_location finds, reported under "configured". The
     reported revision is the source's checkout's commit, and
     the module is linked with that checkout's version script. Under `host` the
-    stamp is the running host's build id, so a tree without a host binary is
-    enough.
+    stamp is the build id of the host `host` names, as the running host reports
+    it or as the named executable holds it, so a tree without a host binary is
+    enough; a host whose build id cannot be had is refused rather than stamped
+    with another binary's.
 
     A module target of several units is built from all of them
     (companion_entries). When one of them is the mocs_compilation.cpp CMake's
@@ -907,11 +909,18 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
     if host is not None:
         host_record, found, overlay = host_overlay(entry, host)
     if stamp:
-        if host is not None and host_binary is None and found.get("buildId"):
-            # The running host's build id, from the host itself, so a tree
-            # that was configured and never built, without a host binary, is
-            # enough.
-            built_for = found["buildId"]
+        if host is not None and host_binary is None:
+            # The build id of the host the module is built for: the running
+            # host's, or the named executable's (module_interface.host_record),
+            # so a tree that was configured and never built, without a host
+            # binary, is enough. The link record's host is another binary and
+            # is not read for it.
+            built_for = found.get("buildId")
+            if not built_for:
+                raise BuildOracleError(f"the host {host} ({found.get('from')}) gives no build id, so nothing "
+                                       "says which build to stamp the module for: name the executable whose "
+                                       "build id it is with --host-binary, or pass --no-build-id for an "
+                                       "unstamped module")
             tokens.append(f'-DRUNTIME_AGENT_TARGET_BUILD_ID="{built_for}"')
         else:
             binary = find_host_binary(host_binary, record)

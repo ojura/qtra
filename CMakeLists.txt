@@ -869,7 +869,7 @@ if(BUILD_TESTING)
     set(RUNTIME_AGENT_BRIDGE_HOST_REVISION "" CACHE STRING
         "git revision that host was built from, when its source tree has moved on since; empty reads the tree as it is")
     set(RUNTIME_AGENT_BRIDGE_HOST_RECORD_OF "" CACHE STRING
-        "a running host (PID or socket) whose record, as its check uses it, the bridge takes in place of the build directory's")
+        "a running host (PID or socket), or an executable holding a record, whose record, as its check uses it, the bridge takes in place of the build directory's")
     set(BRIDGE_HOST_RECORD "${CMAKE_BINARY_DIR}/generated/bridge_host_record.h")
     if(RUNTIME_AGENT_BRIDGE_HOST_RECORD_OF)
         add_custom_command(OUTPUT ${BRIDGE_HOST_RECORD}

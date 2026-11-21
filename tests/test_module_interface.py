@@ -47,6 +47,7 @@ from test_patch_any_function import BUILD, ROOT, Host  # noqa: E402
 
 sys.path.insert(0, str(ROOT / "tools"))
 import module_interface  # noqa: E402
+from read_build_id import read_build_id  # noqa: E402
 from agentctl import ProtocolError  # noqa: E402
 
 CONTEXT = "agent_snippet_inspect.dir/snippets/inspect_cube.cpp.o"
@@ -352,12 +353,13 @@ class ModuleCheck(unittest.TestCase):
 
 
 def oracle(compile_db: Path, context: str, source: Path, output: Path, *options: str,
-           check: bool = True) -> subprocess.CompletedProcess:
+           check: bool = True, stamp: bool = False) -> subprocess.CompletedProcess:
     """agentctl compile in the context of another translation unit. The test
-    hosts decide by interface records, so the module carries no build-id stamp."""
+    hosts decide by interface records, so the module carries no build-id stamp
+    unless `stamp` asks for one."""
     done = subprocess.run([sys.executable, str(ROOT / "tools" / "agentctl.py"), "--compact", "compile", str(source),
                            "--compile-db", str(compile_db), "--context", context, "--output", str(output),
-                           "--no-build-id", *options],
+                           *([] if stamp else ["--no-build-id"]), *options],
                           capture_output=True, text=True, timeout=240)
     if check and done.returncode != 0:
         raise AssertionError(done.stdout + done.stderr)
@@ -468,6 +470,37 @@ class LaterTree(unittest.TestCase):
         self.assertTrue(marker.exists())
         self.assertEqual(module_interface.read(against)["headers"]["source:src/cube_widget.h"]["digest"],
                          self.host_record["headers"]["source:src/cube_widget.h"]["digest"])
+
+    def test_an_executable_named_by_host_gives_the_stamp(self) -> None:
+        """--host <executable> takes the build id from that file's note, as
+        --host <pid> takes it from the running host, and never from the host
+        binary the link record names. The executable here is a small program
+        with a build id of its own and the host's record embedded, so the two
+        build ids differ."""
+        source, marker = self.probe("stamped")
+        program = self.folder / "other-build.c"
+        program.write_text("int main(void) { return 0; }\n")
+        build_id = "0123456789abcdef0123456789abcdef01234567"
+        executable = self.folder / "other-build"
+        subprocess.run(["cc", str(program), "-o", str(executable), f"-Wl,--build-id=0x{build_id}"], check=True)
+        module_interface.embed(executable, self.host_record)
+        output = self.folder / "stamped.so"
+        built = json.loads(oracle(self.database, CONTEXT, source, output, f'--extra=-DMARKER="{marker}"',
+                                  f"--host={executable}", stamp=True).stdout)
+        self.assertEqual(built["buildId"], build_id, built)
+        self.assertNotEqual(build_id, read_build_id(BUILD / "qt_runtime_cube"))
+        self.assertIn(build_id.encode(), output.read_bytes())
+
+        # An executable without a build-id note gives nothing to stamp with,
+        # and the module is not stamped with another binary's instead.
+        bare = self.folder / "no-build-id"
+        subprocess.run(["cc", str(program), "-o", str(bare), "-Wl,--build-id=none"], check=True)
+        module_interface.embed(bare, self.host_record)
+        refused = oracle(self.database, CONTEXT, source, self.folder / "unstamped.so",
+                         f'--extra=-DMARKER="{marker}"', f"--host={bare}", stamp=True, check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("gives no build id", refused.stdout + refused.stderr)
+        self.assertIn("--no-build-id", refused.stdout + refused.stderr)
 
     def test_a_module_that_needs_the_newer_header_does_not_compile_against_the_host(self) -> None:
         self.later_widget()

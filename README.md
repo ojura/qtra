@@ -1156,8 +1156,11 @@ checkout's. Such a tree needs no build: the oracle builds a module target's
 autogen step itself when it compiles the target's generated unit, and nothing
 else. `--host <pid>` builds the module against a running host's interface,
 whose record and build id come from the host, so a worktree's configured tree
-makes a module that fits the live host. The reported revision is the commit of
-the source's checkout.
+makes a module that fits the live host. `--host <executable>` does the same for
+a host binary that is not running: the record is the one embedded in it and the
+stamp its build-id note, and a binary without a note is refused instead of
+stamped with the build tree's host. The reported revision is the commit of the
+source's checkout.
 
 A source that no module target builds takes another compilation's flags with
 `--context` and names its output; a source outside any checkout, as below,

@@ -1275,7 +1275,8 @@ def build_parser() -> argparse.ArgumentParser:
     build_options(compile_cmd)
     compile_cmd.add_argument("--output", help="defaults to the output of the module target that builds SOURCE")
     compile_cmd.add_argument("--host-binary", help="the executable whose build id stamps the module; defaults to "
-                                                   "the host the link record names")
+                                                   "the host --host names, and without --host to the host the "
+                                                   "link record names")
     compile_cmd.add_argument("--no-build-id", action="store_true",
                              help="do not stamp the module with the host's build id, which a host built before "
                                   "interface records then loads unchecked")

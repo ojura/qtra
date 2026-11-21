@@ -456,12 +456,19 @@ def host_record(host: str | Path | None = None, client: Any = None) -> tuple[dic
     has one only when the patch_bind bridge has installed the check in it, and
     the bridge keeps the record in the host's stash under BRIDGE_RECORD_KEY.
     `client` is a connected agentctl client of that host, when the caller has
-    one."""
+    one. Where it was found includes the host's build id: the one a running
+    host reports, or the one the executable's build-id note holds (None when
+    it has none)."""
     text = str(host) if host is not None else ""
     pid: int | None = int(text) if text.isdigit() else None
     path = Path(text)
     if client is None and pid is None and path.is_file():
-        return read(path), {"from": str(path.resolve())}
+        from read_build_id import BuildIdError, read_build_id  # noqa: PLC0415
+        try:
+            build_id: str | None = read_build_id(path)
+        except BuildIdError:
+            build_id = None
+        return read(path), {"from": str(path.resolve()), "buildId": build_id}
     from agentctl import AgentClient, ProtocolError  # noqa: PLC0415
     own_client = None
     if client is None:
@@ -650,10 +657,10 @@ def main() -> int:
     bridge.add_argument("--revision", help="the git revision the host was built from (see target)")
     bridge.add_argument("--build-id-of", type=Path, help="the host binary whose build id the header names")
     bridge.add_argument("--record-of",
-                        help="a running host's PID or socket: the header takes the record its check "
-                             "uses (host_record) and its build id, in place of --build-dir and "
-                             "--build-id-of. For a successor bridge, whose host's build directory may "
-                             "have been configured again since the host was built")
+                        help="a running host's PID or socket, or an executable that holds a record: the "
+                             "header takes the record its check uses (host_record) and its build id, in "
+                             "place of --build-dir and --build-id-of. For a successor bridge, whose host's "
+                             "build directory may have been configured again since the host was built")
     show = sub.add_parser("show", help="print the record of a binary, or of a running host given "
                                        "by its PID or socket")
     show.add_argument("binary")
