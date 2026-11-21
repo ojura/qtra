@@ -5,6 +5,7 @@
 #include "agent/declared_executor.h"
 #include "agent/errno_text.h"
 #include "agent/patch_service.h"
+#include "agent/trap_gateway.h"
 
 #include <QAbstractButton>
 #include <QAction>
@@ -1868,6 +1869,18 @@ QJsonObject RuntimeAgent::coreHello()
                  ? QJsonValue() : m_eventHistory.last().value(QStringLiteral("sequence"))},
             {QStringLiteral("bytes"), m_eventHistoryBytes},
         }},
+        // The trap gateways as a whole (trap_gateway.h): the sites the handler
+        // knows, the traps taken at all of them, and whether SIGTRAP still
+        // reaches the gateways' handler, read now.
+        {QStringLiteral("trapGateways"), [] {
+             const runtime_agent::TrapGatewayTotals totals = runtime_agent::trapGatewayTotals();
+             return QJsonObject{
+                 {QStringLiteral("sites"), static_cast<qint64>(totals.sites)},
+                 {QStringLiteral("trapsTaken"), static_cast<qint64>(totals.trapsTaken)},
+                 {QStringLiteral("handlerInstalled"), totals.handlerInstalled},
+                 {QStringLiteral("sigtrapAction"), QString::fromStdString(totals.sigtrapAction)},
+             };
+         }()},
     };
 }
 

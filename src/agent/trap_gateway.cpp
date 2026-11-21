@@ -5,7 +5,6 @@
 #include "agent/prologue_relocation.h"
 #include "agent/spin_drain.h"
 
-#include <array>
 #include <cerrno>
 #include <csignal>
 #include <cstring>
@@ -26,22 +25,83 @@ namespace {
 constexpr std::uint8_t int3 = 0xCCU;
 constexpr std::uint8_t endbr64[] = {0xF3U, 0x0FU, 0x1EU, 0xFAU};
 
-// The gateways the handler knows. Read in the handler without a lock: a slot's
-// entry is published last, after its selection, with release order, and never
-// changes or goes away, because a thread may trap at an entry an instant
-// before its byte is put back and still has to find where to resume.
-struct Site {
+// One gateway the handler knows: where it traps, the word that selects where a
+// trapped thread resumes, the copy of the original, and the traps taken there.
+struct KnownSite {
     std::atomic<std::uintptr_t> entry{0};
     std::atomic<std::atomic<void*>*> selection{nullptr};
     std::atomic<void*> copy{nullptr};
+    std::atomic<std::uint64_t> taken{0};
     std::uint8_t savedByte = 0;
     std::size_t length = 0;
 };
-constexpr std::size_t maximumSites = 1024;
-std::array<Site, maximumSites> sites;
-std::atomic<std::size_t> siteCount{0};
-std::atomic<std::uint64_t> taken{0};
+
+// The sites, in blocks of a fixed size linked in the order they were made,
+// the first block static so the first sites need no allocation. As many as
+// memory allows.
+//
+// The handler reads them without a lock, as a signal handler has to: it can
+// interrupt the patching thread while that thread holds `installing`. Reading
+// them at any moment is safe. A site, and the block holding it, are filled in
+// and linked before knownSiteCount covers them, and the count is stored with
+// release order and loaded first in the handler with acquire order, so the
+// handler sees every site below the count and every block link it follows to
+// reach one. Blocks are never freed or moved, and a site's entry, word and
+// copy never change once it is counted, because a thread may trap at an entry
+// an instant before its byte is put back and still has to find where to
+// resume. The handler does only lock-free atomic loads and one fetch_add,
+// which are safe in a signal handler.
+constexpr std::size_t sitesPerBlock = 64;
+struct KnownSiteBlock {
+    KnownSite sites[sitesPerBlock];
+    std::atomic<KnownSiteBlock*> next{nullptr};
+};
+static_assert(std::atomic<std::uintptr_t>::is_always_lock_free
+                  && std::atomic<std::uint64_t>::is_always_lock_free
+                  && std::atomic<std::size_t>::is_always_lock_free
+                  && std::atomic<void*>::is_always_lock_free
+                  && std::atomic<KnownSiteBlock*>::is_always_lock_free,
+              "the handler reads these without a lock");
+KnownSiteBlock firstKnownSites;
+std::atomic<std::size_t> knownSiteCount{0};
 std::mutex installing;
+
+// The site that traps at this address, or null. Safe in the handler.
+KnownSite* knownSite(const std::uintptr_t at) noexcept
+{
+    const std::size_t count = knownSiteCount.load(std::memory_order_acquire);
+    KnownSiteBlock* block = &firstKnownSites;
+    for (std::size_t index = 0; index < count; ++index) {
+        if (index != 0 && index % sitesPerBlock == 0) {
+            block = block->next.load(std::memory_order_acquire);
+        }
+        KnownSite& site = block->sites[index % sitesPerBlock];
+        if (site.entry.load(std::memory_order_acquire) == at) {
+            return &site;
+        }
+    }
+    return nullptr;
+}
+
+// The place of the next site, linking a new block when the last is full.
+// Under `installing`; the site is counted by the caller once it is filled in.
+KnownSite* nextKnownSite()
+{
+    const std::size_t index = knownSiteCount.load(std::memory_order_relaxed);
+    KnownSiteBlock* block = &firstKnownSites;
+    for (std::size_t first = sitesPerBlock; first <= index; first += sitesPerBlock) {
+        KnownSiteBlock* next = block->next.load(std::memory_order_relaxed);
+        if (next == nullptr) {
+            next = new (std::nothrow) KnownSiteBlock;
+            if (next == nullptr) {
+                return nullptr;
+            }
+            block->next.store(next, std::memory_order_release);
+        }
+        block = next;
+    }
+    return &block->sites[index % sitesPerBlock];
+}
 
 struct sigaction previous {};
 bool handlerInstalled = false;
@@ -56,15 +116,11 @@ void onTrap(const int signal, siginfo_t* const info, void* const raw)
     auto* const context = static_cast<ucontext_t*>(raw);
     // INT3 reports the address after itself.
     const auto at = static_cast<std::uintptr_t>(context->uc_mcontext.gregs[REG_RIP]) - 1U;
-    const std::size_t count = siteCount.load(std::memory_order_acquire);
-    for (std::size_t index = 0; index < count; ++index) {
-        if (sites[index].entry.load(std::memory_order_acquire) != at) {
-            continue;
-        }
-        std::atomic<void*>* const selection = sites[index].selection.load(std::memory_order_acquire);
+    if (KnownSite* const site = knownSite(at)) {
+        std::atomic<void*>* const selection = site->selection.load(std::memory_order_acquire);
         context->uc_mcontext.gregs[REG_RIP] =
             static_cast<greg_t>(reinterpret_cast<std::uintptr_t>(selection->load(std::memory_order_acquire)));
-        taken.fetch_add(1, std::memory_order_relaxed);
+        site->taken.fetch_add(1, std::memory_order_relaxed);
         return;
     }
     // Not ours: whoever handled SIGTRAP before, or what it would do by default.
@@ -387,21 +443,19 @@ bool installTrapGateway(void* const entry, const TrapEvidence& evidence, TrapGat
     record.indirectJumpsAccepted = sweep.indirectJumps;
     // A gateway put here before and removed keeps its copy and its word, and
     // the handler finds this entry by them, so a new install takes them again.
-    for (std::size_t index = 0; index < siteCount.load(); ++index) {
-        if (sites[index].entry.load() != reinterpret_cast<std::uintptr_t>(at)) {
-            continue;
-        }
+    if (KnownSite* const used = knownSite(reinterpret_cast<std::uintptr_t>(at))) {
         gateway.entry = at;
-        gateway.original = sites[index].copy.load();
-        gateway.selection = sites[index].selection.load();
-        gateway.savedByte = sites[index].savedByte;
-        gateway.firstInstructionBytes = sites[index].length;
+        gateway.original = used->copy.load();
+        gateway.selection = used->selection.load();
+        gateway.savedByte = used->savedByte;
+        gateway.firstInstructionBytes = used->length;
         gateway.selection->store(gateway.original, std::memory_order_release);
         records[reinterpret_cast<std::uintptr_t>(at)] = record;
         return storeByte(at, int3, error);
     }
-    if (siteCount.load() >= maximumSites) {
-        error = "every trap gateway slot of this process is in use";
+    KnownSite* const site = nextKnownSite();
+    if (site == nullptr) {
+        error = "no memory for another block of trap gateway sites";
         return false;
     }
     if (!ensureHandler(error)) {
@@ -438,13 +492,12 @@ bool installTrapGateway(void* const entry, const TrapEvidence& evidence, TrapGat
         new (static_cast<std::uint8_t*>(mapping) + page) std::atomic<void*>(copy);
 
     // Known to the handler before any thread can trap there.
-    const std::size_t index = siteCount.load();
-    sites[index].copy.store(copy, std::memory_order_relaxed);
-    sites[index].savedByte = *at;
-    sites[index].length = decoded.length;
-    sites[index].selection.store(selection, std::memory_order_release);
-    sites[index].entry.store(reinterpret_cast<std::uintptr_t>(at), std::memory_order_release);
-    siteCount.store(index + 1, std::memory_order_release);
+    site->copy.store(copy, std::memory_order_relaxed);
+    site->savedByte = *at;
+    site->length = decoded.length;
+    site->selection.store(selection, std::memory_order_release);
+    site->entry.store(reinterpret_cast<std::uintptr_t>(at), std::memory_order_release);
+    knownSiteCount.store(knownSiteCount.load(std::memory_order_relaxed) + 1, std::memory_order_release);
 
     gateway.entry = at;
     gateway.original = copy;
@@ -469,9 +522,66 @@ bool removeTrapGateway(const TrapGateway& gateway, std::string& error)
     return storeByte(static_cast<std::uint8_t*>(gateway.entry), gateway.savedByte, error);
 }
 
-std::uint64_t trapsTaken() noexcept
+std::uint64_t trapsTakenAt(const TrapGateway& gateway) noexcept
 {
-    return taken.load(std::memory_order_relaxed);
+    const KnownSite* const site = knownSite(reinterpret_cast<std::uintptr_t>(gateway.entry));
+    return site != nullptr ? site->taken.load(std::memory_order_relaxed) : 0;
+}
+
+std::string sigtrapAction()
+{
+    struct sigaction now {};
+    if (::sigaction(SIGTRAP, nullptr, &now) != 0) {
+        return std::string("unreadable: ") + std::strerror(errno);
+    }
+    if ((now.sa_flags & SA_SIGINFO) != 0) {
+        return now.sa_sigaction == &onTrap ? "gateways" : "other";
+    }
+    if (now.sa_handler == SIG_DFL) {
+        return "default";
+    }
+    if (now.sa_handler == SIG_IGN) {
+        return "ignore";
+    }
+    return "other";
+}
+
+std::string trapOutcomeUnder(const std::string& action)
+{
+    if (action == "gateways") {
+        return {};
+    }
+    if (action == "other") {
+        return "another SIGTRAP handler receives the trap; unless it moves the thread to the "
+               "replacement or the copy of the original, the thread resumes after the INT3, "
+               "inside the first instruction";
+    }
+    if (action == "default" || action == "ignore") {
+        // force_sig_info_to_task (kernel/signal.c) resets an ignored
+        // synchronous signal to its default action.
+        return "the kernel ends the process with a core dump, SIGTRAP's default action, which "
+               "it applies to an ignored trap too";
+    }
+    return "not known, because SIGTRAP's action could not be read";
+}
+
+TrapGatewayTotals trapGatewayTotals()
+{
+    TrapGatewayTotals totals;
+    {
+        const std::lock_guard<std::mutex> held(installing);
+        totals.handlerInstalled = handlerInstalled;
+    }
+    totals.sites = knownSiteCount.load(std::memory_order_acquire);
+    const KnownSiteBlock* block = &firstKnownSites;
+    for (std::size_t index = 0; index < totals.sites; ++index) {
+        if (index != 0 && index % sitesPerBlock == 0) {
+            block = block->next.load(std::memory_order_acquire);
+        }
+        totals.trapsTaken += block->sites[index % sitesPerBlock].taken.load(std::memory_order_relaxed);
+    }
+    totals.sigtrapAction = sigtrapAction();
+    return totals;
 }
 
 } // namespace runtime_agent

@@ -31,7 +31,13 @@
 // gateway's word selects, the replacement or the copy of the original, with
 // every register as the call left it, so the replacement is entered as the
 // function would have been. Any other SIGTRAP goes to the handler that was
-// installed before, or to the default action.
+// installed before, or to the default action. The handler is installed at the
+// first install and never removed. Code that installs its own SIGTRAP handler
+// later takes every gateway's trap, and a thread that handler lets go on
+// resumes after the INT3, inside the first instruction. sigtrapAction() reads
+// whether the gateways' handler is still the process's action, and the
+// listing and the host's hello report it, so a displaced handler is seen
+// before a trap is taken.
 //
 // A thread that blocks SIGTRAP never reaches that handler. The INT3 raises a
 // synchronous SIGTRAP, which the kernel sends with force_sig (x86's
@@ -146,7 +152,30 @@ struct TrapSiteRecord {
 // What the latest install at the gateway's site established (gateway.entry).
 [[nodiscard]] TrapSiteRecord trapSiteRecord(const TrapGateway& gateway);
 
-// How many traps the handler has turned into a resume, in the whole process.
-[[nodiscard]] std::uint64_t trapsTaken() noexcept;
+// How many traps the handler has turned into a resume at the gateway's site
+// (gateway.entry), since the first install there.
+[[nodiscard]] std::uint64_t trapsTakenAt(const TrapGateway& gateway) noexcept;
+
+// SIGTRAP's action now, as sigaction reads it: "gateways" when it is the
+// handler the gateways installed, "other" when another handler has replaced
+// it, which then takes every gateway's trap, "default" or "ignore" when it was
+// never installed or something reset it, or "unreadable: " and why.
+[[nodiscard]] std::string sigtrapAction();
+
+// What a call arriving at a gateway does under that action, when the action
+// is not the gateways' handler; empty when it is.
+[[nodiscard]] std::string trapOutcomeUnder(const std::string& action);
+
+// The process's trap gateways as a whole, for the host's hello.
+struct TrapGatewayTotals {
+    // The sites the handler knows, installed now or before.
+    std::size_t sites = 0;
+    // The traps taken at all of them: the sum of each site's count.
+    std::uint64_t trapsTaken = 0;
+    // Whether the gateways installed their handler, at the first install.
+    bool handlerInstalled = false;
+    std::string sigtrapAction;
+};
+[[nodiscard]] TrapGatewayTotals trapGatewayTotals();
 
 } // namespace runtime_agent

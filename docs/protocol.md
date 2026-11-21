@@ -319,12 +319,21 @@ not follow them.
   wrong the process ends. The bind is refused while a tracer is attached:
   gdb's default for SIGTRAP is to stop and not pass it on, and the thread
   would then resume inside the first instruction. `patch.entries` lists it
-  with `"kind": "trap"`, the count of traps taken and `installedOn`: the
-  basis the INT3 was written on, the threads that blocked SIGTRAP then, and
-  `indirectJumpsAccepted`, the number of indirect jumps in the body the
-  module accepted (0 for a body without one). A
-  release with `removeGateways` puts the byte back; until then the byte
-  traps, into the original once no binding is live.
+  with `"kind": "trap"`; `trapsTaken`, the traps taken at this site since its
+  first install; `sigtrapAction`, SIGTRAP's action read with `sigaction` at
+  the request: `gateways` while it is the handler the gateways installed at
+  the first trap bind, `other` once code installed its own handler over it,
+  `default` or `ignore`; when it is not `gateways`, `callOutcome`, what a call
+  arriving there does now (another handler receives the trap, or the kernel
+  ends the process, which it also does for an ignored trap); and
+  `installedOn`: the basis the INT3 was written on, the threads that blocked
+  SIGTRAP then, and `indirectJumpsAccepted`, the number of indirect jumps in
+  the body the module accepted (0 for a body without one). `hello` reports
+  the process's gateways once, as `trapGateways`: `sites`, the sites the
+  handler knows, installed now or before, without a fixed limit;
+  `trapsTaken`, the sum of every site's count; `handlerInstalled`; and
+  `sigtrapAction`. A release with `removeGateways` puts the byte back; until
+  then the byte traps, into the original once no binding is live.
 - **A slot of the global offset table:** `patch_bind_slot` (agent_abi.h)
   redirects the calls one loaded object, named by the end of its path, makes
   to a symbol through its slot: one aligned store, no code written, so the

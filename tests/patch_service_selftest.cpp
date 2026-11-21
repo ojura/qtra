@@ -19,6 +19,7 @@
 #include "agent/elf_object.h"
 #include "agent/function_json.h"
 #include "agent/patch_service.h"
+#include "agent/trap_gateway.h"
 
 #include <QCoreApplication>
 #include <QJsonArray>
@@ -159,6 +160,34 @@ local_twin:
     nop
     ret
     .size local_twin, .-local_twin
+
+    # trap_many_count functions that answer their argument, each opening with
+    # a one-byte push, and the table of their addresses: more trap gateway
+    # sites than one block of the site table holds, and more than the 1024 the
+    # table once had room for.
+    .set trap_many_count, 1100
+    .macro trap_many_function
+    .type trap_many_\@, @function
+    .p2align 4
+trap_many_\@:
+    pushq %rbx
+    popq %rbx
+    movq %rdi, %rax
+    ret
+    .size trap_many_\@, .-trap_many_\@
+    .pushsection .data.rel.ro.trap_many, "aw"
+    .quad trap_many_\@
+    .popsection
+    .endm
+
+    .pushsection .data.rel.ro.trap_many, "aw"
+    .p2align 3
+    .globl trap_many_table
+trap_many_table:
+    .popsection
+    .rept trap_many_count
+    trap_many_function
+    .endr
 )");
 
 extern "C" long drained_target(long x);   // 3x + 1
@@ -170,6 +199,8 @@ extern "C" long branch_first(long x);     // x + 9, or -1 for a negative x; a sh
 extern "C" long twin_in_second(long x);   // its namesake's x + 200, called from the other file
 extern "C" long trap_loop_head(long x);   // a loop whose head is its first instruction
 extern "C" long trap_indirect(long x);    // x + 3, through an indirect jump in its body
+constexpr std::size_t trapManyCount = 1100;
+extern "C" long (*const trap_many_table[trapManyCount])(long);  // each answers x
 
 namespace {
 
@@ -209,6 +240,30 @@ std::atomic<Function> indirectOriginal{nullptr};
 long indirectReplacement(const long x)
 {
     return indirectOriginal.load(std::memory_order_acquire)(x) + shift;
+}
+
+std::atomic<Function> manyOriginal[2]{};
+long manyReplacement0(const long x)
+{
+    return manyOriginal[0].load(std::memory_order_acquire)(x) + shift;
+}
+long manyReplacement1(const long x)
+{
+    return manyOriginal[1].load(std::memory_order_acquire)(x) + shift;
+}
+
+void otherTrapHandler(int, siginfo_t*, void*) {}
+
+// The trap listing's entry for a binding, or {}.
+QJsonObject trapListing(runtime_agent::PatchService& service, const std::uint64_t id)
+{
+    for (const QJsonValue& item : service.entries()) {
+        if (item.toObject().value(QStringLiteral("kind")) == QStringLiteral("trap")
+            && item.toObject().value(QStringLiteral("selectedBinding")).toString() == QString::number(id)) {
+            return item.toObject();
+        }
+    }
+    return {};
 }
 
 // QtCore's malloc slot, redirected through PatchService::bindSlot.
@@ -547,7 +602,7 @@ int main(int argc, char** argv)
                              "supplies the bind, with nothing written: %1")
                   .arg(error));
         error.clear();
-        const std::uint64_t trapsBefore = runtime_agent::trapsTaken();
+        const std::uint64_t trapsBefore = runtime_agent::trapGatewayTotals().trapsTaken;
         code = service.bindTrap(
             target, reinterpret_cast<void*>(&oneByteReplacement), 17,
             RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE | RUNTIME_AGENT_PATCH_ENTERED_ONLY_ON_BINDING_THREAD,
@@ -558,7 +613,7 @@ int main(int argc, char** argv)
               QStringLiteral("bound by one INT3 over its one-byte first instruction, on the "
                              "statement that only this thread enters it: %1")
                   .arg(error));
-        check(one_byte_first(2) == 7 + shift && runtime_agent::trapsTaken() > trapsBefore,
+        check(one_byte_first(2) == 7 + shift && runtime_agent::trapGatewayTotals().trapsTaken > trapsBefore,
               QStringLiteral("a call traps, runs the replacement, and the replacement reaches the "
                              "original through the moved push"));
         bool listed = false;
@@ -649,6 +704,114 @@ int main(int argc, char** argv)
         check(service.release({bound.id}, true, released, error) == RUNTIME_AGENT_PATCH_OK
                   && std::memcmp(before, target, sizeof before) == 0 && trap_indirect(2) == 5,
               QStringLiteral("released with its byte put back: %1").arg(error));
+    }
+
+    std::printf("each trap site counts its own traps, and the listing reports SIGTRAP's action\n");
+    {
+        const std::uint32_t flags =
+            RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE | RUNTIME_AGENT_PATCH_ENTERED_ONLY_ON_BINDING_THREAD;
+        const runtime_agent::TrapGatewayTotals before = runtime_agent::trapGatewayTotals();
+        runtime_agent::PatchBinding bound[2];
+        QString error;
+        const std::int32_t first = service.bindTrap(
+            reinterpret_cast<void*>(trap_many_table[0]), reinterpret_cast<void*>(&manyReplacement0), 17,
+            flags, bound[0], error, [](const runtime_agent::PatchBinding& prepared) {
+                manyOriginal[0].store(reinterpret_cast<Function>(prepared.original));
+            });
+        const std::int32_t second = service.bindTrap(
+            reinterpret_cast<void*>(trap_many_table[1]), reinterpret_cast<void*>(&manyReplacement1), 17,
+            flags, bound[1], error, [](const runtime_agent::PatchBinding& prepared) {
+                manyOriginal[1].store(reinterpret_cast<Function>(prepared.original));
+            });
+        check(first == RUNTIME_AGENT_PATCH_OK && second == RUNTIME_AGENT_PATCH_OK,
+              QStringLiteral("two functions bound by trap gateways: %1").arg(error));
+        const bool answered = trap_many_table[0](1) == 1 + shift && trap_many_table[0](2) == 2 + shift
+            && trap_many_table[0](3) == 3 + shift && trap_many_table[1](4) == 4 + shift;
+        const QJsonObject thrice = trapListing(service, bound[0].id);
+        const QJsonObject once = trapListing(service, bound[1].id);
+        const runtime_agent::TrapGatewayTotals after = runtime_agent::trapGatewayTotals();
+        check(answered && thrice.value(QStringLiteral("trapsTaken")).toInteger() == 3
+                  && once.value(QStringLiteral("trapsTaken")).toInteger() == 1
+                  && after.trapsTaken == before.trapsTaken + 4 && after.sites == before.sites + 2,
+              QStringLiteral("three calls of one and one of the other are listed as 3 and 1 traps, "
+                             "and the process total, the sum of the sites, rose by 4 (%1 and %2, "
+                             "total %3 from %4)")
+                  .arg(thrice.value(QStringLiteral("trapsTaken")).toInteger())
+                  .arg(once.value(QStringLiteral("trapsTaken")).toInteger())
+                  .arg(after.trapsTaken)
+                  .arg(before.trapsTaken));
+        check(runtime_agent::sigtrapAction() == "gateways" && after.handlerInstalled
+                  && thrice.value(QStringLiteral("sigtrapAction")).toString() == QStringLiteral("gateways")
+                  && !thrice.contains(QStringLiteral("callOutcome")),
+              QStringLiteral("SIGTRAP's action is the gateways' handler, and the entry says so"));
+
+        // Another handler takes SIGTRAP over; nothing trapped is called
+        // until the gateways' handler is back.
+        struct sigaction other {};
+        other.sa_sigaction = &otherTrapHandler;
+        other.sa_flags = SA_SIGINFO;
+        sigemptyset(&other.sa_mask);
+        struct sigaction kept {};
+        const bool displaced = ::sigaction(SIGTRAP, &other, &kept) == 0;
+        const QJsonObject seen = trapListing(service, bound[0].id);
+        const runtime_agent::TrapGatewayTotals displacedTotals = runtime_agent::trapGatewayTotals();
+        const bool restored = ::sigaction(SIGTRAP, &kept, nullptr) == 0;
+        check(displaced && restored && seen.value(QStringLiteral("sigtrapAction")).toString() == QStringLiteral("other")
+                  && seen.value(QStringLiteral("callOutcome")).toString().contains(QStringLiteral("another SIGTRAP handler"))
+                  && displacedTotals.sigtrapAction == "other",
+              QStringLiteral("a handler installed over the gateways' is reported, with what a call "
+                             "does then: %1")
+                  .arg(seen.value(QStringLiteral("callOutcome")).toString()));
+        check(runtime_agent::sigtrapAction() == "gateways",
+              QStringLiteral("and the gateways' handler is the action again once it is put back"));
+
+        std::vector<std::uint64_t> released;
+        error.clear();
+        check(service.release({bound[0].id, bound[1].id}, true, released, error) == RUNTIME_AGENT_PATCH_OK
+                  && trap_many_table[0](5) == 5 && trap_many_table[1](6) == 6,
+              QStringLiteral("both released with their bytes back: %1").arg(error));
+    }
+
+    std::printf("trap gateway sites are not limited to a fixed number\n");
+    {
+        const std::uint32_t flags =
+            RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE | RUNTIME_AGENT_PATCH_ENTERED_ONLY_ON_BINDING_THREAD;
+        const std::size_t sitesBefore = runtime_agent::trapGatewayTotals().sites;
+        std::size_t done = 0;
+        QString error;
+        for (std::size_t index = 0; index < trapManyCount; ++index) {
+            auto* const target = reinterpret_cast<void*>(trap_many_table[index]);
+            unsigned char before[4];
+            std::memcpy(before, target, sizeof before);
+            runtime_agent::PatchBinding bound;
+            error.clear();
+            if (service.bindTrap(target, reinterpret_cast<void*>(&manyReplacement0), 17, flags, bound,
+                                 error, [](const runtime_agent::PatchBinding& prepared) {
+                                     manyOriginal[0].store(reinterpret_cast<Function>(prepared.original));
+                                 })
+                != RUNTIME_AGENT_PATCH_OK) {
+                break;
+            }
+            const long x = static_cast<long>(index);
+            const bool trapped = trap_many_table[index](x) == x + shift;
+            std::vector<std::uint64_t> released;
+            const bool put = service.release({bound.id}, true, released, error) == RUNTIME_AGENT_PATCH_OK;
+            if (!trapped || !put || std::memcmp(before, target, sizeof before) != 0
+                || trap_many_table[index](x) != x) {
+                break;
+            }
+            ++done;
+        }
+        // The first two were sites already, from the case above.
+        const std::size_t sitesAfter = runtime_agent::trapGatewayTotals().sites;
+        check(done == trapManyCount && sitesAfter == sitesBefore + trapManyCount - 2,
+              QStringLiteral("each of %1 functions was bound, trapped into its replacement and "
+                             "released with its byte back, with %2 sites known in all; it stopped "
+                             "at %3: %4")
+                  .arg(trapManyCount)
+                  .arg(sitesAfter)
+                  .arg(done)
+                  .arg(error));
     }
 
     std::printf("a slot of the global offset table is redirected by one store and released\n");

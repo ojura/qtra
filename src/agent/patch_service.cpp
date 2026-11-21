@@ -716,6 +716,8 @@ std::int32_t PatchService::releaseTrap(const std::uint64_t id,
 QJsonArray PatchService::trapEntries()
 {
     QJsonArray result;
+    const std::string handlerNow = sigtrapAction();
+    const std::string trapOutcome = trapOutcomeUnder(handlerNow);
     for (auto it = m_traps.constBegin(); it != m_traps.constEnd(); ++it) {
         const TrapEntry& entry = **it;
         if (!entry.installed) {
@@ -737,7 +739,13 @@ QJsonArray PatchService::trapEntries()
         item.insert(QStringLiteral("selectedBinding"),
                     selected != nullptr ? QString::number(selected->id) : QString());
         item.insert(QStringLiteral("bindings"), bindings);
-        item.insert(QStringLiteral("trapsTaken"), static_cast<qint64>(trapsTaken()));
+        // This site's traps, and whether they still reach the gateways'
+        // handler (trap_gateway.h).
+        item.insert(QStringLiteral("trapsTaken"), static_cast<qint64>(trapsTakenAt(entry.gateway)));
+        item.insert(QStringLiteral("sigtrapAction"), QString::fromStdString(handlerNow));
+        if (!trapOutcome.empty()) {
+            item.insert(QStringLiteral("callOutcome"), QString::fromStdString(trapOutcome));
+        }
         // What writing the INT3 rested on (trap_gateway.h): the evidence about
         // the threads that enter the function, and who blocked SIGTRAP then.
         const TrapSiteRecord record = trapSiteRecord(entry.gateway);
