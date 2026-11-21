@@ -10,7 +10,8 @@
 //   - the command's blocked hook names what its input lacks when the run would
 //     do nothing now: the event would be refused, or what it lacks will not
 //     come by itself (a condition that does not hold, a resource out of
-//     service);
+//     service). Arguments that do not post to the input, such as /slika's
+//     switch, are never blocked by it;
 //   - a run whose event waits writes "čeka: …" on its console, with " ili "
 //     between alternatives when any one of several rules would take it;
 //   - a run whose event is refused writes a Missing line for each element it
@@ -44,10 +45,16 @@ public:
     // input: the event would be refused, or what it lacks will not come by
     // itself.
     static bool blocks(const qtra::DesOffer& offer) { return !offer.accepted || offer.down; }
-    // The blocked hook for the command registry.
-    std::function<QString()> blockedHook(qtra::Des* des) const
+    // The blocked hook for the command registry. `free` lists the arguments
+    // whose run does not post to the input, in any of their spellings; the
+    // input does not block them. Every other argument, and the command alone,
+    // is blocked while the input is.
+    std::function<QString(const QString&)> blockedHook(qtra::Des* des, const QStringList& free = {}) const
     {
-        return [des = QPointer<qtra::Des>(des), input = input_] {
+        QStringList folded;
+        for (const auto& word : free) folded << foldCommand(word);
+        return [des = QPointer<qtra::Des>(des), input = input_, folded](const QString& argument) {
+            if (folded.contains(foldCommand(argument.simplified().section(QLatin1Char(' '), 0, 0)))) return QString();
             if (!des) return QStringLiteral("upravljač");
             const qtra::DesOffer offer = des->lack(input);
             return blocks(offer) ? joined(offer) : QString();

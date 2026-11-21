@@ -884,6 +884,11 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertFalse(shown(), "a photograph showed in the quiet scene")
         self.assertEqual(self.run_stage()["deliveries"], [], "the new song's delivery set off in the quiet scene")
         self.assertEqual(des()["waiting"], {"news": 1, "photo": 1})
+        # Only showing a photograph is blocked: the menu marks iduća and
+        # prethodna, and leaves the switch and the status, which only ask the
+        # service, clear.
+        listed = self.magic("/slika ", enter=False)["commands"]
+        self.assertEqual(listed["blocked"], {"/slika iduća": "živa scena", "/slika prethodna": "živa scena"}, listed)
         # /foto names the missing condition and does not ask the service.
         before = len(self.server.admin_actions)
         self.magic("/foto")
@@ -1612,7 +1617,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         # The agent can declare commands through the run request too.
         result = self.run_stage(commands=[{"name": "agent", "steps": [{"caption": "Od agenta"}]}])
         self.assertNotIn("commandsError", result)
-        self.assertIn({"name": "agent", "names": ["agent"], "group": "Agent", "owner": "partyCommandsAgent"},
+        self.assertIn({"name": "agent", "names": ["agent"], "words": ["agent"], "group": "Agent", "owner": "partyCommandsAgent"},
                       result["magicCommands"]["commands"])
         self.assertIn("admin smije", self.run_stage(commands=[{"name": "x", "steps": [{"admin": "skip"}]}])["commandsError"])
 

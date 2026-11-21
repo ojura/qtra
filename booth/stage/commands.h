@@ -77,7 +77,12 @@ struct Command {
     // Discrete-event view for the Magic box: what the command would change from
     // the current state, and why it cannot happen in this state.
     std::function<QString()> now;       // current value, or the transition it causes ("svira → stoji")
-    std::function<QString()> blocked;   // the missing resource while the command cannot take effect
+    // The missing resource while the command cannot take effect with this
+    // argument: one of its choices, what was typed after its name, or empty
+    // for the command alone. A choice that does not need the resource, such
+    // as /slika uključi while only showing a photograph is blocked, is empty.
+    std::function<QString(const QString& argument)> blocked;
+    QString blockedWith(const QString& argument = {}) const { return blocked ? blocked(argument) : QString(); }
 };
 
 // Splits "/name arguments" into its word and arguments. Returns false when the
@@ -97,7 +102,7 @@ inline bool parseCommand(const QString& text, CommandCall& call)
 class Commands final : public QObject {
 public:
     // The layout number (party_registry.h).
-    enum : int { abi = 3 + PARTY_REGISTRY_ABI_SHIFT };
+    enum : int { abi = 4 + PARTY_REGISTRY_ABI_SHIFT };
     // A declared command may run commands, which may run commands; a loop ends here.
     static constexpr int maxDepth = 6;
     // The host's registry of this module's layout, created when there is none.

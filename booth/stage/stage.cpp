@@ -1862,12 +1862,18 @@ private:
     QJsonObject commandStatus() const
     {
         QJsonArray rows, names, words;
-        for (int i = 0; i < results_->count() && suggestionState_ == QStringLiteral("commands"); ++i)
-            rows.append(results_->item(i)->data(commandRole).toString());
+        QJsonObject blocked;   // each listed row marked with ⊗, and the resource it names
+        for (int i = 0; i < results_->count() && suggestionState_ == QStringLiteral("commands"); ++i) {
+            const auto* item = results_->item(i);
+            rows.append(item->data(commandRole).toString());
+            if (const QString missing = item->data(MagicBlockedRole).toString(); !missing.isEmpty())
+                blocked.insert(item->data(commandRole).toString(), missing);
+        }
         if (commands_) for (const auto* command : commands_->list()) names.append(command->name);
         if (commands_) for (const auto& word : commands_->words()) words.append(word.word);
         return {{QStringLiteral("mode"), commandMode()}, {QStringLiteral("busy"), commandBusy_}, {QStringLiteral("runs"), commandRuns_},
-                {QStringLiteral("suggestions"), rows}, {QStringLiteral("names"), names}, {QStringLiteral("words"), words},
+                {QStringLiteral("suggestions"), rows}, {QStringLiteral("blocked"), blocked}, {QStringLiteral("names"), names},
+                {QStringLiteral("words"), words},
                 {QStringLiteral("last"), lastCommand_}};
     }
     // Lists the commands that match the typed name, or the first argument's
@@ -1901,12 +1907,12 @@ private:
                     rows.push_back({QStringLiteral("/%1 %2").arg(call.word, choice), QStringLiteral("/%1 %2").arg(call.word, choice), chosen->help,
                                     MagicChoice, choice, QStringLiteral("/") + call.word, chosen->help, chosen->group, int(typed.size()),
                                     !current.isEmpty() && party_scene::foldCommand(choice) == current ? QStringLiteral("sada ↺") : QString(),
-                                    value(chosen->blocked)});
+                                    chosen->blockedWith(choice)});
             if (rows.empty())
                 rows.push_back({QStringLiteral("/%1 %2").arg(call.word, chosen->usage).simplified() + QStringLiteral(": ") + chosen->help,
                                 message_->toPlainText().trimmed(), chosen->help, MagicCommand, QStringLiteral("/") + call.word,
                                 arguments(chosen->usage), chosen->help, chosen->group, int(call.word.size()) + 1,
-                                value(chosen->now), value(chosen->blocked)});
+                                value(chosen->now), chosen->blockedWith(call.arguments)});
         } else if (naming) {
             // A row for every word that starts with what was typed: "/" lists
             // every name and alias, and /ko offers /kolo as well as /konga.
@@ -1918,7 +1924,7 @@ private:
                                 QStringLiteral("/") + name + (argument && !alias ? QStringLiteral(" ") : QString()), command->help,
                                 MagicCommand, QStringLiteral("/") + name,
                                 alias ? QStringLiteral("= /") + command->name : arguments(command->usage), command->help, command->group,
-                                int(typed.size()) + 1, value(command->now), value(command->blocked)});
+                                int(typed.size()) + 1, value(command->now), command->blockedWith()});
             }
         }
         {
@@ -2125,7 +2131,7 @@ private:
         if (!command->choices.isEmpty()) call.say(QStringLiteral("izbori: ") + command->choices.join(QStringLiteral(", ")));
         // The same state the popup shows: the current value or transition, or
         // the resource the command lacks right now.
-        const QString missing = command->blocked ? command->blocked() : QString();
+        const QString missing = command->blockedWith();
         if (!missing.isEmpty()) call.say(missing, party_scene::Output::Missing);
         else if (command->now && !command->now().isEmpty()) call.say(QStringLiteral("sada: ") + command->now());
         call.say(QStringLiteral("skupina %1, modul %2").arg(command->group, ownerLabel(commands_->ownerOf(command))));
@@ -5958,16 +5964,17 @@ private:
         using party_scene::CommandCall; using party_scene::CommandReply;
         const auto add = [this](QString name, QStringList aliases, QString usage, QString help, QString group, QStringList choices,
                                 std::function<void(const CommandCall&, CommandReply)> run, std::function<QString()> now = {},
-                                std::function<QString()> blocked = {}) {
+                                std::function<QString(const QString&)> blocked = {}) {
             commands_->add(this, {std::move(name), std::move(aliases), std::move(usage), std::move(help), std::move(group), std::move(choices),
                                   std::move(run), std::move(now), std::move(blocked)});
         };
         // A command bound to an input: its name and its blocked hook come from
-        // the binding.
+        // the binding. `free` lists the arguments that do not post to the input.
         const auto bound = [this](const party_scene::DesCommand& command, QStringList aliases, QString usage, QString help, QString group,
-                                  QStringList choices, std::function<void(const CommandCall&, CommandReply)> run, std::function<QString()> now = {}) {
+                                  QStringList choices, std::function<void(const CommandCall&, CommandReply)> run, std::function<QString()> now = {},
+                                  const QStringList& free = {}) {
             commands_->add(this, {command.name(), std::move(aliases), std::move(usage), std::move(help), std::move(group), std::move(choices),
-                                  std::move(run), std::move(now), command.blockedHook(des_)});
+                                  std::move(run), std::move(now), command.blockedHook(des_, free)});
         };
         // Live values for the Magic box, in the same words the choices use.
         const auto sceneValue = [this](const char* key) { return state_.value(QStringLiteral("scene")).toObject().value(QLatin1String(key)); };
@@ -6077,16 +6084,22 @@ private:
         // A photograph whose cue would only wait for what will not come by
         // itself, such as the scene's condition, is not asked of the service.
         // A busy stage centre does not block it: the photograph waits for it.
+        // The switch and the status are the service's and never post to the
+        // photo input, so a blocked input does not mark them.
+        const QList<QPair<QStringList, QString>> photoChoices{{{QString()}, QStringLiteral("show")},
+            {{QStringLiteral("iduća"), QStringLiteral("sljedeća"), QStringLiteral("next")}, QStringLiteral("next")},
+            {{QStringLiteral("prethodna"), QStringLiteral("prošla"), QStringLiteral("previous")}, QStringLiteral("previous")},
+            {{QStringLiteral("uključi"), QStringLiteral("on"), QStringLiteral("da")}, QStringLiteral("on")},
+            {{QStringLiteral("isključi"), QStringLiteral("off"), QStringLiteral("ne")}, QStringLiteral("off")},
+            {{QStringLiteral("stanje"), QStringLiteral("status")}, QStringLiteral("status")}};
+        const QStringList photoShows{QStringLiteral("show"), QStringLiteral("next"), QStringLiteral("previous")};
+        QStringList photoFree;
+        for (const auto& [words, choice] : photoChoices) if (!photoShows.contains(choice)) photoFree << words;
         bound(photoCommand_, {QStringLiteral("foto"), QStringLiteral("photo")}, QStringLiteral("[iduća|prethodna|uključi|isključi|stanje]"),
             QStringLiteral("Fotografija iz knjige 30 godina LARICS-a: bilo koja, iduća ili prethodna; uključuje i isključuje fotografije"), stage,
             {QStringLiteral("iduća"), QStringLiteral("prethodna"), QStringLiteral("uključi"), QStringLiteral("isključi"), QStringLiteral("stanje")},
-            [this](const CommandCall& call, CommandReply reply) {
-                const QString choice = choose(call.arguments, {{{QString()}, QStringLiteral("show")},
-                    {{QStringLiteral("iduća"), QStringLiteral("sljedeća"), QStringLiteral("next")}, QStringLiteral("next")},
-                    {{QStringLiteral("prethodna"), QStringLiteral("prošla"), QStringLiteral("previous")}, QStringLiteral("previous")},
-                    {{QStringLiteral("uključi"), QStringLiteral("on"), QStringLiteral("da")}, QStringLiteral("on")},
-                    {{QStringLiteral("isključi"), QStringLiteral("off"), QStringLiteral("ne")}, QStringLiteral("off")},
-                    {{QStringLiteral("stanje"), QStringLiteral("status")}, QStringLiteral("status")}});
+            [this, photoChoices](const CommandCall& call, CommandReply reply) {
+                const QString choice = choose(call.arguments, photoChoices);
                 if (choice.isEmpty()) {
                     reply(false, QStringLiteral("Odaberi: /slika, /slika iduća, /slika prethodna, /slika uključi, /slika isključi ili /slika stanje."));
                     return;
@@ -6124,7 +6137,7 @@ private:
                 });
             }, [this] {
                 return state_.value(QStringLiteral("bookEnabled")).toBool(true) ? QStringLiteral("uključene") : QStringLiteral("isključene");
-            });
+            }, photoFree);
         add(QStringLiteral("stihovi"), {QStringLiteral("lyrics")}, QString(), QStringLiteral("Uključuje ili isključuje stihove (Ctrl+L)"), stage, {},
             [this](const CommandCall&, CommandReply reply) {
                 setLyricsMode(!lyricsMode_); reply(true, lyricsMode_ ? QStringLiteral("Stihovi su otvoreni.") : QStringLiteral("Stihovi su zatvoreni."));
@@ -6208,7 +6221,8 @@ private:
                 if (text(cue, "trackUid") != text(state_.value(QStringLiteral("nowPlaying")).toObject(), "uid")) return QStringLiteral("auto");
                 for (const auto& [names, value] : motifs) if (value == text(cue, "theme")) return names.first();
                 return QStringLiteral("auto");
-            }, [this] {
+            }, [this](const QString&) {
+                // Every choice, auto too, binds to the song playing.
                 return text(state_.value(QStringLiteral("nowPlaying")).toObject(), "uid").isEmpty() ? QStringLiteral("pjesma koja svira") : QString();
             });
         add(QStringLiteral("energija"), {QStringLiteral("energy")}, QStringLiteral("0–100"), QStringLiteral("Koliko je pozornica živa"), look,
@@ -6279,7 +6293,7 @@ private:
         // Spotify cannot take it now. The blocked hook reads Spotify's state
         // as the controller has it; the stage reports it first.
         const auto playbackBlocked = [this](const party_scene::DesCommand& command) {
-            return [this, hook = command.blockedHook(des_)] { reportSpotify(); return hook(); };
+            return [this, hook = command.blockedHook(des_)](const QString& argument) { reportSpotify(); return hook(argument); };
         };
         add(pause.command.name(), {QStringLiteral("pause"), QStringLiteral("play"), QStringLiteral("pusti")}, QString(),
             QStringLiteral("Pauza ili nastavak (Ctrl+P)"), playback, {}, playbackCommand(pause, QStringLiteral("Šaljem Spotifyju…")),

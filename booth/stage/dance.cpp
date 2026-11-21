@@ -464,6 +464,10 @@ private:
         QStringList aliases{QStringLiteral("dance")}, choices, jumps;
         for (const auto& [croatian, act] : names) { aliases << croatian; choices << croatian; jumps << QStringLiteral("/") + croatian; }
         choices << QStringLiteral("auto") << QStringLiteral("zadrži");
+        // Resuming the rotation and holding the act only set the dance's own
+        // timer and never post to its input, so a blocked input does not mark
+        // them.
+        const QStringList free{QStringLiteral("auto"), QStringLiteral("zadrži"), QStringLiteral("hold")};
         // The help names every act's own command, from the same table.
         const QString last = jumps.takeLast();
         commands_->add(this, {danceCommand_.name(), aliases, QStringLiteral("<ples>|auto|zadrži"),
@@ -499,7 +503,7 @@ private:
                 QString shown = currentAct();
                 for (const auto& [croatian, act] : names) if (act == shown) shown = croatian;
                 return act_ == QStringLiteral("auto") ? shown : QStringLiteral("samo ") + shown;
-            }, danceCommand_.blockedHook(des_)});
+            }, danceCommand_.blockedHook(des_, free)});
         commands_->add(this, {confettiCommand_.name(), {QStringLiteral("confetti"), QStringLiteral("bum")}, QString(),
             QStringLiteral("Topovi konfeta iz oba donja kuta"), QStringLiteral("Ples"), {},
             [this](const party_scene::CommandCall& call, party_scene::CommandReply reply) {

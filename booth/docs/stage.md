@@ -1058,11 +1058,17 @@ transition it causes: `/pauza` svira → stoji, `/stihovi` zatvoreni → otvoren
 after a name lists its choices, and the choice that is already the state
 carries a self-loop, sada ↺. A command that cannot take effect in the current
 state is dimmed and names the resource it lacks, ⊗ Spotify or ⊗ pjesma koja
-svira, as the console does. The row that Tab completes, the first one or the one
-the arrows picked, shows the key. A song row says upravo svira for the song
+svira, as the console does. Each choice row asks for itself, so only the choices
+that need the missing resource are marked: while the scene keeps photographs
+away, `/slika` iduća and prethodna show ⊗ živa scena, and uključi, isključi and
+stanje, which only ask the service, stay clear. The row that Tab completes, the
+first one or the one the arrows picked, shows the key. A song row says upravo svira for the song
 playing and već u redu for one in the queue, and how a description matched it.
 A command supplies its state through two optional callbacks, `now` and
-`blocked`.
+`blocked`; `blocked` receives the choice, or what was typed after the name, and
+an empty argument for the command alone. A command bound to a controller input
+lists the arguments that do not post to it (`DesCommand::blockedHook`). The
+stage's status lists the marked rows in `commands.blocked`.
 
 ### Declared commands
 
