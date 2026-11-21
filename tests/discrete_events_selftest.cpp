@@ -931,12 +931,11 @@ void smallerHooks()
 
 // The verbs that docs/discrete-events.md lists in the table under "## Verbs",
 // by the first backticked word of each row, against what the version verb
-// returns. The docs are written in another worktree; without the file the
-// check passes and says so.
+// returns. The document is part of the checkout, so a missing one fails.
 void documentedVerbs()
 {
     QFile file(q(verbsDocument));
-    if (!file.open(QIODevice::ReadOnly)) { check(true, q("%1 is not in this checkout; the verbs are not compared with it").arg(q(verbsDocument)).toStdString()); return; }
+    if (!file.open(QIODevice::ReadOnly)) { check(false, q("%1 can be read").arg(q(verbsDocument)).toStdString()); return; }
     QStringList documented;
     bool inVerbs = false;
     static const QRegularExpression word(q("`([A-Za-z]+)`"));
