@@ -198,7 +198,8 @@ not follow them.
   it. The host stamps the entry with the writer's module id, so `stash.get`
   answers which generation is current, and every other generation of that name
   is superseded. For modules that write no entry, tools take the newest
-  generation of that name and say so.
+  generation of that name that has run, and say so; one that never ran
+  installed nothing.
 - **State.** A release writes `<descriptor name>/handover`: a JSON object in the
   fields of the module's run request, holding everything a new generation needs
   to come up as this one is. A generation coming up takes those fields as

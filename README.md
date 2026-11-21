@@ -1216,7 +1216,9 @@ The generation being replaced is the current one, which the host reports: an
 installed generation writes the stash entry `<descriptor name>/installed`, the
 host stamps it with the writer's module id (`stash.get`), and its release drops
 it. A module built before that rule writes no entry; then the newest generation
-of that name stands in, and the output's `outgoingFrom` says so.
+of that name that has run stands in, and the output's `outgoingFrom` says so. A
+generation that never ran installed nothing, so a copy loaded and left unrun
+never stands in.
 
 A module hands its state to its next generation through the same stash
 (`include/agent/module_handover.h`, [protocol](docs/protocol.md#module-handover)):
@@ -1228,7 +1230,10 @@ again takes it back.
 
 Several paths in one call replace several modules for a change no single
 reload can carry: every outgoing generation is handed over first, in reverse
-order of the paths, and the new generations then run in order.
+order of the paths, and the new generations then run in order. Every new object
+is loaded before anything is handed over, so an object the host refuses (built
+for another host, or missing a symbol) leaves every outgoing generation
+installed, and the output's `note` names the object.
 
 `handover.outcome` is one of:
 

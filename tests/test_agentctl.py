@@ -554,14 +554,19 @@ def ignores_describe(ran_under: str, request: dict) -> dict:
 
 
 class CurrentGenerationTests(unittest.TestCase):
-    def test_the_writer_of_the_installed_entry_is_current_and_the_newest_stands_in_without_one(self) -> None:
-        modules = [{"id": i, "name": n, "kind": "snippet"} for i, n in (("3", "m"), ("7", "m"), ("9", "other"))]
+    def test_the_writer_of_the_installed_entry_is_current_and_the_newest_that_ran_stands_in_without_one(self) -> None:
+        modules = [{"id": i, "name": n, "kind": "snippet", "hadSuccessfulRun": True}
+                   for i, n in (("3", "m"), ("7", "m"), ("9", "other"))]
+        modules.append({"id": "11", "name": "m", "kind": "snippet", "hadSuccessfulRun": False, "hadAttemptedRun": False})
         client = ScriptedClient(modules, stash={"m/installed": "3"})
         self.assertEqual(current_generation(client, "m"), (modules[0], "installed entry"))
+        # 11 is newer, and was loaded and never run, so it installed nothing.
         current, found = current_generation(ScriptedClient(modules), "m")
         self.assertEqual(current, modules[1])
         self.assertIn("newest", found)
         self.assertEqual(current_generation(ScriptedClient(modules), "absent"), (None, "none loaded"))
+        unrun = [m for m in modules if m["id"] == "11"]
+        self.assertEqual(current_generation(ScriptedClient(unrun), "m"), (None, "none of that name has run"))
 
 
 class RunGenerationTests(unittest.TestCase):

@@ -3,7 +3,9 @@ their state.
 
 The modules here are small "keepers" built in the test from one source: each
 holds one value, hands it over through the host's stash
-(include/agent/module_handover.h) and declares its executor. `agentctl up` starts a host of
+(include/agent/module_handover.h) and declares its executor. Built with
+KEEPER_NO_CONVENTIONS, a keeper does none of that, as a module built before the
+conventions does. `agentctl up` starts a host of
 the test's own on a private display, with freed memory poisoned so that a
 release that touches a destroyed object crashes the host in the test that
 releases it.
@@ -36,12 +38,18 @@ KEEPER = r"""#include "agent/agent_abi.h"
 namespace {
 QString value; bool installed = false, cameUp = false;
 QJsonObject handover() { return {{"value", value}, {"installed", installed}}; }
+#ifdef KEEPER_NO_CONVENTIONS
+#define KEEPER_NO_DESCRIBE
+constexpr bool conventions = false;
+#else
+constexpr bool conventions = true;
+#endif
 void release(const RuntimeAgentHost* host)
 {
     if (!installed) { host->complete_json(host->invocation_context, "{\"removed\":false}"); return; }
-    module_handover::handOver(host, KEEPER_NAME, handover());
+    if (conventions) module_handover::handOver(host, KEEPER_NAME, handover());
     installed = false; cameUp = false;
-    module_handover::markReleased(host, KEEPER_NAME);
+    if (conventions) module_handover::markReleased(host, KEEPER_NAME);
     host->complete_json(host->invocation_context, "{\"removed\":true}");
 }
 void run(const RuntimeAgentHost* host)
@@ -53,11 +61,11 @@ void run(const RuntimeAgentHost* host)
     if (request.value("handover").toBool()) { module_handover::complete(host, handover()); return; }
     if (request.value("fail").toBool()) { host->fail(host->invocation_context, "asked to fail"); return; }
     const bool comingUp = !cameUp;
-    if (comingUp) request = module_handover::withHandover(module_handover::handed(host, KEEPER_NAME), request);
+    if (conventions && comingUp) request = module_handover::withHandover(module_handover::handed(host, KEEPER_NAME), request);
     if (request.contains("value")) value = request.value("value").toString();
     installed = true;
-    if (comingUp) module_handover::taken(host, KEEPER_NAME);
-    module_handover::markInstalled(host, KEEPER_NAME);
+    if (conventions && comingUp) module_handover::taken(host, KEEPER_NAME);
+    if (conventions) module_handover::markInstalled(host, KEEPER_NAME);
     cameUp = true;
     module_handover::complete(host, {{"value", value}});
 }
@@ -264,6 +272,49 @@ class ModuleReload(unittest.TestCase):
         self.assertEqual(code, 1, lone)
         self.assertIn("--executor", lone["note"])
         self.assertTrue(report["started"])
+
+    def test_a_module_without_the_conventions_stays_installed_until_its_successor_loads(self) -> None:
+        # Generations built before the conventions answer no describe, write
+        # no installed entry and hand nothing over, as the live host's did.
+        self.build_keeper("plain.so", "plain keeper", "render", "-DKEEPER_NO_CONVENTIONS")
+        manifest = {"host": "qt_runtime_cube", "modules": [{"path": "plain.so", "request": {"value": "from the manifest"}}]}
+        self.up({"host": "qt_runtime_cube", "modules": []})
+        client = self.client()
+        copies = self.build / "runtime-snippets"
+        copies.mkdir(exist_ok=True)
+
+        def load_copy(suffix: str) -> str:
+            copy = copies / f"plain-{suffix}.so"
+            shutil.copy2(self.build / "plain.so", copy)
+            return str(client.request("snippet.load", {"path": str(copy)})["moduleId"])
+
+        installed = load_copy("000000000001")
+        self.run_module(client, installed, "render", value="live")
+        # A newer copy, loaded and never run, as a reload that stopped leaves one.
+        unrun = load_copy("000000000002")
+        self.assertGreater(int(unrun), int(installed))
+
+        # The successor is an object the host refuses to load.
+        built = (self.build / "plain.so").read_bytes()
+        (self.build / "plain.so").write_bytes(b"not a shared object")
+        entry = self.up(manifest, code=1)["modules"][0]
+        self.assertEqual((entry["action"], entry["current"], entry["installed"]), ("replaced", installed, False))
+        self.assertIn("has run", entry["currentFrom"])
+        self.assertIn("did not load", entry["note"])
+        self.assertNotIn("handover", entry)
+        self.assertEqual(self.run_module(client, installed, "render", handover=True), {"value": "live", "installed": True})
+
+        # Built again, it replaces the installed generation under the executor
+        # recorded for it, with the manifest's request, since nothing was
+        # handed over.
+        (self.build / "plain.so").write_bytes(built + b"\0")
+        entry = self.up(manifest)["modules"][0]
+        self.assertEqual((entry["action"], entry["current"], entry["installed"]), ("replaced", installed, True))
+        self.assertEqual((entry["executor"]["executor"], entry["executor"]["source"]), ("render", "recorded"))
+        self.assertEqual((entry["handover"]["moduleId"], entry["handover"]["outcome"]), (installed, "released"))
+        self.assertEqual(self.run_module(client, installed, "render", handover=True), {"value": "live", "installed": False})
+        self.assertEqual(self.run_module(client, entry["id"], "render", handover=True),
+                         {"value": "from the manifest", "installed": True})
 
 
 if __name__ == "__main__":

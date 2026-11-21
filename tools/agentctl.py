@@ -456,7 +456,10 @@ def current_generation(client: "AgentClient", name: str,
     entry with the writer's module id, so the writer is the current generation
     and every other generation of that name is superseded. A module built
     before that rule writes no entry; then the newest generation of that name
-    stands in for it, and the second value says so.
+    that has run stands in for it, and the second value says so. A generation
+    that never ran installed nothing, as the host says when asked to release
+    one, so a copy loaded and left unrun, such as one a reload loaded before it
+    stopped, never stands in.
     """
     modules = loaded_snippet_modules(client) if modules is None else modules
     entry = stash_entry(client, f"{name}/installed")
@@ -467,8 +470,11 @@ def current_generation(client: "AgentClient", name: str,
     candidates = [m for m in modules if m.get("name") == name and str(m.get("id", "")).isdigit()]
     if not candidates:
         return None, "none loaded"
-    return (max(candidates, key=lambda m: int(m["id"])),
-            "newest of that name: no generation has written an installed entry")
+    ran = [m for m in candidates if m.get("hadSuccessfulRun") or m.get("hadAttemptedRun")]
+    if not ran:
+        return None, "none of that name has run"
+    return (max(ran, key=lambda m: int(m["id"])),
+            "newest of that name that has run: no generation has written an installed entry")
 
 
 def describe_generation(client: "AgentClient", module_id: str, executor: str, target: JsonObject | None,
@@ -534,9 +540,10 @@ def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[
     """Replaces the installed generation of each module with a fresh copy of
     its rebuilt object, and returns an exit code and one result per module.
 
-    Every outgoing generation is handed over first, in reverse order of
-    `sources`, and the new generations then run in order, so a change that
-    spans modules is never half installed beside the old generations. Each
+    Every new object is loaded first, then every outgoing generation is
+    handed over, in reverse order of `sources`, and the new generations then
+    run in order, so a change that spans modules is never half installed
+    beside the old generations. Each
     module takes its state from what its predecessor handed over through the
     stash. `fallback_requests` holds the request a new generation gets when its
     predecessor handed nothing over, as a generation with no predecessor does.
@@ -558,18 +565,27 @@ def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[
         entry["result"].update(copiedTo=str(fresh), loaded=entry["loaded"])
 
     if replace:
-        # With explicit ids the outgoing generations are known before anything
-        # is loaded, so a failed handover leaves no new module resident.
         modules = loaded_snippet_modules(client)
         for entry, module_id in zip(entries, replace):
             entry["outgoing"] = next((m for m in modules if str(m.get("id")) == str(module_id)), None)
             if entry["outgoing"] is None:
                 raise ValueError(f"no loaded snippet module with id {module_id}")
-    else:
-        # The new objects are loaded first: their descriptor names identify
-        # the generations they replace.
-        for entry in entries:
+    # Every new object is loaded before any outgoing generation is handed
+    # over, so an object the host refuses, built for another host or missing a
+    # symbol, leaves every outgoing generation installed. Without explicit ids
+    # the new objects' descriptor names also identify the generations they
+    # replace. A new generation that is loaded and never run installed nothing,
+    # and current_generation passes over it.
+    for entry in entries:
+        try:
             load(entry)
+        except ProtocolError as exc:
+            for each in entries:
+                each["result"]["installed"] = False
+                each["result"]["note"] = (f"{entry['source'].name} did not load ({exc}), so no generation was "
+                                          "handed over or run")
+            return 1, [each["result"] for each in entries]
+        if not replace:
             others = [m for m in loaded_snippet_modules(client)
                       if str(m.get("id")) != str(entry["loaded"]["moduleId"])]
             entry["outgoing"], entry["result"]["outgoingFrom"] = current_generation(
@@ -593,8 +609,6 @@ def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[
 
     code = 0
     for entry, fallback in zip(entries, fallback_requests):
-        if "loaded" not in entry:
-            load(entry)
         run_request = request if request is not None else {}
         name = entry["loaded"].get("name", "")
         if fallback is not None and stash_entry(client, f"{name}/handover") is None:

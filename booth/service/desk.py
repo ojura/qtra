@@ -206,10 +206,11 @@ def native_stage(data, request):
                 raise DeskError('The native stage process changed; inspect its launcher record.')
             # The host says which generation is installed: the writer of the
             # stage's installed entry, or, for generations that write none, the
-            # newest. A generation that has not run has no stage to address.
-            current, _ = current_generation(client, STAGE)
+            # newest that has run. A generation that has not run has no stage
+            # to address.
+            current, found = current_generation(client, STAGE)
             if current is None:
-                raise DeskError('The native stage module is not loaded.')
+                raise DeskError(f'The native stage is not running: {found}.')
             executor = recorded_executor(current)
             if executor is None:
                 raise DeskError('The current native stage generation has not run; start the stage before composer control.')

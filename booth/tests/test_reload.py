@@ -69,9 +69,12 @@ class PartyReload(unittest.TestCase):
 
     def test_the_manifest_brings_the_five_modules_up(self) -> None:
         modules = self.up()
+        # The fixture ran the orbit and Möbius modules from their build
+        # outputs, and loaded the stage without running it: a generation that
+        # never ran installed nothing, so up loads a stage of its own.
         self.assertEqual({path: modules[path]["action"] for path in FILES},
                          {"agent_snippet_audio_pulse.so": "loaded", "agent_snippet_orbit_sphere.so": "replaced",
-                          "agent_snippet_mobius_ring.so": "replaced", "agent_snippet_party_stage.so": "replaced",
+                          "agent_snippet_mobius_ring.so": "replaced", "agent_snippet_party_stage.so": "loaded",
                           "agent_snippet_party_dance.so": "loaded"})
         executors = self.executors()
         for path in FILES:
