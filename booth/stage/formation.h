@@ -8,7 +8,9 @@
 // Acts also publish the parts of their set that performers keep clear of: the
 // act's own text, such as the tram's destination sign or the stadium's card.
 // The cast knows how large its performers are drawn, so it moves each one out
-// of those regions (party_scene::clearOffset).
+// of those regions: they repel it through a potential field
+// (party_scene::clearPush), and text that is shown already moves it off at
+// once (party_scene::clearOffset).
 //
 // Coordinates are the host cube's logical pixels, shared by every full-size
 // layer above it. Like the scene compositor, the registry is a named child of
@@ -107,6 +109,46 @@ inline QPointF clearOffset(const QRectF& box, const std::vector<QRectF>& regions
         if (cost < bestCost) { bestCost = cost; best = offset; }
     }
     return best;
+}
+
+// The push that moves `box` out of every region by a potential field, as an
+// offset: how far it still has to go along the field to be clear. Each region,
+// grown by `gap` and reaching `approach` pixels further sideways, repels the box
+// along the gradient of a smooth distance between the two rectangles: the
+// 8-norm of their centre offset over their summed half sizes, which is below 1
+// where they overlap and reaches `clearAt` just outside. The push therefore
+// turns and shrinks continuously as the box or the region moves, so a
+// performer drifts around a moving region instead of flipping between exits
+// the way the shortest move does (clearOffset). Its sideways part counts
+// `sideways` of the full push, so a walker mostly walks forward or back and a
+// flyer mostly climbs or sinks. `side` decides only when the box sits exactly
+// on a region's centre, where the field has no direction: it moves along
+// `side`'s vertical sense, or up when that is zero.
+inline QPointF clearPush(const QRectF& box, const std::vector<QRectF>& regions, double gap, double approach,
+                         QPointF side = {}, double sideways = .4)
+{
+    constexpr double p = 8, clearAt = 1.1;   // 2^(1/8) < 1.1: at clearAt the rectangles no longer touch
+    QPointF push;
+    const QPointF centre = box.center();
+    for (const auto& region : regions) {
+        if (region.isEmpty()) continue;
+        const QRectF reach = region.adjusted(-gap - approach, -gap, gap + approach, gap);
+        const double ex = (box.width() + reach.width()) / 2, ey = (box.height() + reach.height()) / 2;
+        if (ex <= 0 || ey <= 0) continue;
+        const QPointF d = centre - reach.center();
+        const double ux = d.x() / ex, uy = d.y() / ey;
+        const double r = std::pow(std::pow(std::abs(ux), p) + std::pow(std::abs(uy), p), 1 / p);
+        if (r >= clearAt) continue;
+        QPointF gradient;   // of r, per pixel
+        if (r > 1e-9)
+            gradient = QPointF(std::pow(std::abs(ux) / r, p - 1) * (ux < 0 ? -1 : 1) / ex,
+                               std::pow(std::abs(uy) / r, p - 1) * (uy < 0 ? -1 : 1) / ey);
+        else
+            gradient = QPointF(0, (side.y() > 0 ? 1 : -1) / ey);
+        const double length2 = gradient.x() * gradient.x() + gradient.y() * gradient.y();
+        push += gradient * ((clearAt - r) / length2);
+    }
+    return {push.x() * sideways, push.y()};
 }
 
 // Whether `box` keeps `gap` pixels from every region.

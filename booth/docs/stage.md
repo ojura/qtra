@@ -772,13 +772,19 @@ way.
 
 The act does not know how large the cast draws its performers, so the stage
 places them. Every frame it measures what each robot draws, carried record
-included, and moves the robot vertically out of every region with 6 pixels to
-spare (`party_scene::clearOffset`): a walker walks forward or back along the
-floor, a flyer climbs or sinks over the same floor point. A robot keeps the side
-it chose, and its move eases toward its target, so it leaves an announced region
-before the text shows. A shown region is never covered: when the easing has not
-got far enough, or text appears already shown, as when the act changes, the
-robot moves at once. For the delivery robot the regions count as if they were
+included, and the regions repel it through a potential field
+(`party_scene::clearPush`), with 6 pixels to spare. The push follows the
+gradient of a smooth distance between the robot's box and each region, so it
+turns and shrinks continuously as the robot and the region move: a robot
+drifts around a region that moves, such as a dancer's raised prop, instead of
+flipping between the exit above and the exit below. Its sideways part counts
+0.4 of the push, so a walker mostly walks forward or back along the floor and a
+flyer mostly climbs or sinks over the same floor point. A weak spring draws the
+robot back toward its mark, and the drift follows the stage's motion rule, so it
+leaves an announced region before the text shows. A shown region is never
+covered: when the drift has not got far enough, or text appears already shown,
+as when the act changes, the robot moves off it at once by the shortest move
+(`party_scene::clearOffset`). For the delivery robot the regions count as if they were
 240u wider on each side, so its lane rises or sinks well before it reaches the
 text, and its speech bubble moves with it. When the act's text leaves the lane
 less height than the robot, its bubble and its record need, the robot is drawn

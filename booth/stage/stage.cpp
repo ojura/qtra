@@ -5253,13 +5253,13 @@ private:
         return pose;
     }
     // The act's keep-clear regions: every published one, or only those shown
-    // now. `approach` widens them sideways, so a performer moving across starts
-    // its move before it reaches the text.
-    std::vector<QRectF> keepClearBoxes(bool shownOnly, double approach = 0) const
+    // now. A performer moving across starts its move before it reaches one,
+    // because the field reaches `approach` pixels further sideways (clearShift).
+    std::vector<QRectF> keepClearBoxes(bool shownOnly) const
     {
         std::vector<QRectF> boxes;
         for (const auto& region : keepClear_)
-            if (!shownOnly || region.shown) boxes.push_back(region.box.adjusted(-approach, 0, approach, 0));
+            if (!shownOnly || region.shown) boxes.push_back(region.box);
         return boxes;
     }
     static bool isText(const party_scene::KeepClear& region) { return region.kind == QStringLiteral("text"); }
@@ -5273,27 +5273,30 @@ private:
     }
     // How far a performer moves out of the act's keep-clear regions this frame.
     // `cover(shift)` is what it covers when moved by `shift`: its measured
-    // drawing, and for the delivery robot its speech bubble. The move follows
-    // the shortest clear one (party_scene::clearOffset) by party_motion's rule
-    // and keeps the side it chose. Text that is shown is never covered: when
-    // the move has not got far enough, or text appears shown already, as when
-    // the act changes, the performer moves off it at once.
+    // drawing, and for the delivery robot its speech bubble. The regions repel
+    // it through a potential field (party_scene::clearPush) and a weak spring
+    // (keepClearSpring) draws it back toward its mark, so it drifts around a
+    // region that moves, such as a dancer's raised prop, instead of flipping
+    // between exits; the drift follows party_motion's rule and stays on the
+    // stage. Text that is shown is never covered: when the drift has not got
+    // far enough, or text appears shown already, as when the act changes, the
+    // performer moves off it at once (party_scene::clearOffset).
     QPointF clearShift(const QString& key, const std::function<QRectF(QPointF)>& cover, double approach, const QRectF& limit,
                        double now, QPointF prefer = {}) const
     {
         constexpr double gap = keepClearGap, kept = keepClearKept;
         auto& state = clearings_[key];
-        const auto announced = keepClearBoxes(false, approach), text = shownTextBoxes();
-        QPointF target;
-        for (int pass = 0; pass < 4; ++pass) {
-            // A bubble held below the header moves less than its robot, so the
-            // move is checked again from where it ends.
-            const QPointF more = party_scene::clearOffset(cover(target), announced, gap, limit, prefer.isNull() ? state.offset : prefer);
-            if (more.isNull()) break;
-            target += more;
-        }
+        const auto announced = keepClearBoxes(false), text = shownTextBoxes();
+        const QPointF from = state.motion.placed() ? state.offset : QPointF();
+        QPointF target = from + party_scene::clearPush(cover(from), announced, gap, approach, prefer.isNull() ? from : prefer)
+            - from * keepClearSpring;
+        const QRectF drawn = cover(target);
+        target += QPointF(std::max(limit.left() - drawn.left(), std::min(0.0, limit.right() - drawn.right())),
+                          std::max(limit.top() - drawn.top(), std::min(0.0, limit.bottom() - drawn.bottom())));
         state.offset = party_motion::follow(state.motion, target, now, width());
-        if (!party_scene::keepsClear(cover(state.offset), text, kept)) state.offset = party_motion::place(state.motion, target, now);
+        if (!party_scene::keepsClear(cover(state.offset), text, kept))
+            state.offset = party_motion::place(
+                state.motion, state.offset + party_scene::clearOffset(cover(state.offset), text, gap, limit, state.offset), now);
         return state.offset;
     }
     // The speech bubble and its pointer to the delivery robot, in screen space.
@@ -6499,7 +6502,10 @@ private:
     std::vector<party_scene::KeepClear> keepClear_;
     // Performers keep this many pixels from the act's text when they move out
     // of it, and are moved at once when they come closer than keepClearKept.
-    static constexpr double keepClearGap = 6, keepClearKept = 4;
+    // keepClearSpring is the share of a performer's offset that draws it back
+    // toward its mark each frame against the regions' field; it is weak beside
+    // the field, so a performer held off a region rests just outside it.
+    static constexpr double keepClearGap = 6, keepClearKept = 4, keepClearSpring = .05;
     // The delivery robot is never drawn smaller than this scale.
     static constexpr double smallestDelivery = .65;
     party_scene::Formation marks_;
