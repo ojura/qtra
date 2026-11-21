@@ -1730,6 +1730,8 @@ tools/compile_snippet.py        compile-database build oracle
 tools/read_build_id.py          reads the GNU build id modules are stamped with
 tools/jit_snippet.py            compile + load + execute pipeline
 tools/jit_patch.py              compile + load + hot-activate pipeline
+tools/pyattach.py               runs a Python file inside a live Python process with no agent
+tools/pyhandover.py             reloads a Python HTTP service in place, state carried over
 tools/smoke_test.py             end-to-end GUI test
 scripts/validate.sh             O3/LTO/CET and build-oracle validation
 ```
