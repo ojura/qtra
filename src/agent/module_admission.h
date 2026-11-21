@@ -30,6 +30,7 @@
 #include "agent/agent_abi.h"
 
 #include <QByteArray>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -119,28 +120,32 @@ inline bool fromEntry(const QByteArray& bytes, ModuleAdmission& admission, QStri
 // What reading a handle's entry found.
 enum class EntryRead { absent, notAVerdict, read };
 
-// Who wrote the stash entry under a key, as the host stamps it: the writer's
-// module id and descriptor name, from stash_list (hosts from 7141818 on list
-// both). False when the key is not listed. The name is what the host compares to decide who may
-// overwrite an entry, so an entry whose writer's name is not checkModuleName
-// is one the check cannot write.
-inline bool entryWriter(const RuntimeAgentHost& host, const QString& key, QString& moduleId, QString& moduleName)
+// Who wrote each stash entry, as the host stamps it: the writer's module id
+// and descriptor name by key, from one stash_list (hosts from 7141818 on list
+// both). The name is what the host compares to decide who may overwrite an
+// entry, so an admission entry whose writer's name is not checkModuleName is
+// one the check cannot write.
+struct EntryWriter {
+    QString moduleId;
+    QString moduleName;
+};
+
+inline QHash<QString, EntryWriter> entryWriters(const RuntimeAgentHost& host)
 {
+    QHash<QString, EntryWriter> writers;
     const std::int64_t size = host.stash_list(host.agent_context, nullptr, 0);
     if (size <= 0) {
-        return false;
+        return writers;
     }
     QByteArray listing(static_cast<qsizetype>(size), Qt::Uninitialized);
     host.stash_list(host.agent_context, listing.data(), size);
     for (const QJsonValue& value : QJsonDocument::fromJson(listing).array()) {
         const QJsonObject entry = value.toObject();
-        if (entry.value(QStringLiteral("key")).toString() == key) {
-            moduleId = entry.value(QStringLiteral("moduleId")).toString();
-            moduleName = entry.value(QStringLiteral("moduleName")).toString();
-            return true;
-        }
+        writers.insert(entry.value(QStringLiteral("key")).toString(),
+                       {entry.value(QStringLiteral("moduleId")).toString(),
+                        entry.value(QStringLiteral("moduleName")).toString()});
     }
-    return false;
+    return writers;
 }
 
 // The entry the stash holds for a handle under the patch-service module's

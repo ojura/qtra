@@ -183,7 +183,10 @@ lists under `withoutVerdict` every loaded module `module.list` shows without
 the fields, by `id`, `handle` and `path`, with the `reason` (no entry, an entry
 that holds no verdict, one written without a path, one decided for another
 file, or the report not installed), and names the entry's writer when another
-module than the patch-service module wrote it, read at the request. The check's
+module than the patch-service module wrote it; under `verdictsWrittenByAnother`
+it lists the modules whose fields come from an entry another module wrote for
+the module's own path (`id`, `handle`, `path`, `writerId`, `writerName`), read
+at the request with one `stash_list`. The check's
 status lists under `stashRefused` each handle whose entry the stash refused to
 take, with the `moduleId`, the `path` and the stash's `code` (-2 when another
 module wrote the entry under that key: the host lets only the writer's

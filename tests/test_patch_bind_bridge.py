@@ -361,6 +361,7 @@ class BridgeIntoAnOlderHost(unittest.TestCase):
         self.assertTrue(self.host.run(report, {"acceptIncompleteCoverage": True})["installed"])
         status = self.host.run(report, {"action": "status"})
         self.assertEqual(status["withoutVerdict"], [], status)
+        self.assertEqual(status["verdictsWrittenByAnother"], [], status)
         # status reads module.list itself, and does not count what it read.
         again = self.host.run(report, {"action": "status"})
         self.assertEqual((again["entriesWithVerdict"], again["entriesWithoutVerdict"]),
@@ -399,6 +400,20 @@ class BridgeIntoAnOlderHost(unittest.TestCase):
         without = {m["id"]: m for m in self.host.run(report, {"action": "status"})["withoutVerdict"]}
         self.assertEqual(set(without), {by_interface}, without)
         self.assertIn("written without the file it was decided for", without[by_interface]["reason"])
+
+        # An entry another module wrote for the module's own file is used, and
+        # status lists the module with that writer.
+        self.host.ok("stash.drop", key=key)
+        own_file = {**elsewhere, "path": entry["path"]}
+        written = self.host.run(self.tracer, {"action": "stashPut", "key": key,
+                                              "base64": base64.b64encode(json.dumps(own_file).encode()).decode()})
+        self.assertEqual(written["code"], 0, written)
+        self.assertEqual(self.listed()[by_interface]["admittedBy"], "interface")
+        status = self.host.run(report, {"action": "status"})
+        self.assertEqual(status["withoutVerdict"], [], status)
+        self.assertEqual(status["verdictsWrittenByAnother"],
+                         [{"id": by_interface, "handle": entry["handle"], "path": entry["path"],
+                           "writerId": self.tracer, "writerName": "patch tracer"}], status)
 
         # Without an entry, the module is listed with that reason.
         self.host.ok("stash.drop", key=key)

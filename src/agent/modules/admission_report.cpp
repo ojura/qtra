@@ -29,7 +29,9 @@
 //   module.list lists without the fields, by id, handle and path, with the
 //   reason (no entry, an entry that holds no verdict, one written without a
 //   path, one decided for another file, or the report not installed) and the
-//   entry's writer when another module than the check wrote it, read at the
+//   entry's writer when another module than the check wrote it, and with
+//   verdictsWrittenByAnother: the modules whose fields come from an entry
+//   another module wrote (id, handle, path, writerId, writerName), read at the
 //   request from describe's output and the stash. The counts of entries
 //   answered with and without a verdict leave out the entries status reads
 //   itself.
@@ -142,63 +144,72 @@ bool hostReportsItself()
     });
 }
 
-// The loaded modules module.list lists without the fields, with the reason
-// for each, read now through host from describe's output and the stash.
-QJsonArray modulesWithoutVerdict(const RuntimeAgentHost& host)
+// What status reads of the loaded modules, now, through host, from describe's
+// output and the stash, with one stash_list for the writers of every entry:
+// the modules module.list lists without the fields, with the reason for each
+// (withoutVerdict), and the modules whose fields come from an entry another
+// module than the check wrote (verdictsWrittenByAnother): such an entry is
+// for the module's own path, so describe's replacement uses it, and only the
+// stash's record of its writer shows it.
+QJsonObject verdictListing(const RuntimeAgentHost& host)
 {
+    QJsonArray without;
+    QJsonArray byAnother;
     auto registry = reinterpret_cast<Registry>(::dlsym(RTLD_DEFAULT, registrySymbol));
     auto list = reinterpret_cast<List>(::dlsym(RTLD_DEFAULT, listSymbol));
-    if (registry == nullptr || list == nullptr) {
-        return {};
+    if (registry != nullptr && list != nullptr) {
+        counting = false;
+        const QJsonArray modules = list(registry());
+        counting = true;
+        const auto writers = runtime_agent::module_admission::entryWriters(host);
+        const QString check = QString::fromLatin1(runtime_agent::module_admission::checkModuleName);
+        for (const QJsonValue& value : modules) {
+            const QJsonObject entry = value.toObject();
+            const QString handle = entry.value(QStringLiteral("handle")).toString();
+            const auto writer = handle.isEmpty()
+                ? writers.constEnd()
+                : writers.constFind(runtime_agent::module_admission::stashKey(check, handle));
+            const bool anotherWrote = writer != writers.constEnd() && writer->moduleName != check;
+            const QJsonObject module{{QStringLiteral("id"), entry.value(QStringLiteral("id"))},
+                                     {QStringLiteral("handle"), entry.value(QStringLiteral("handle"))},
+                                     {QStringLiteral("path"), entry.value(QStringLiteral("path"))}};
+            if (runtime_agent::module_admission::reported(entry)) {
+                if (anotherWrote) {
+                    QJsonObject listed = module;
+                    listed.insert(QStringLiteral("writerId"), writer->moduleId);
+                    listed.insert(QStringLiteral("writerName"), writer->moduleName);
+                    byAnother.append(listed);
+                }
+                continue;
+            }
+            runtime_agent::ModuleAdmission admission;
+            QString reason = verdictFor(host, entry, admission);
+            if (reason.isEmpty()) {
+                reason = QStringLiteral("this module's admission entry applies, and the report is not installed, "
+                                        "so module.list does not show it");
+            }
+            if (anotherWrote) {
+                reason += QStringLiteral(". The entry under that handle was written by module %1 (%2), not by the "
+                                         "patch-service module, so its check cannot replace it")
+                              .arg(writer->moduleId, writer->moduleName);
+            }
+            QJsonObject listed = module;
+            listed.insert(QStringLiteral("reason"), reason);
+            without.append(listed);
+        }
     }
-    counting = false;
-    const QJsonArray modules = list(registry());
-    counting = true;
-    QJsonArray without;
-    for (const QJsonValue& value : modules) {
-        const QJsonObject entry = value.toObject();
-        if (runtime_agent::module_admission::reported(entry)) {
-            continue;
-        }
-        runtime_agent::ModuleAdmission admission;
-        QString reason = verdictFor(host, entry, admission);
-        if (reason.isEmpty()) {
-            reason = QStringLiteral("this module's admission entry applies, and the report is not installed, so "
-                                    "module.list does not show it");
-        }
-        // Who wrote the entry under the handle, when it was not the check: the
-        // stash stamps each entry with its writer (entryWriter), and an entry
-        // another module wrote is one the check can neither overwrite nor drop.
-        const QString handle = entry.value(QStringLiteral("handle")).toString();
-        QString writerId;
-        QString writerName;
-        if (!handle.isEmpty()
-            && runtime_agent::module_admission::entryWriter(
-                host,
-                runtime_agent::module_admission::stashKey(
-                    QString::fromLatin1(runtime_agent::module_admission::checkModuleName), handle),
-                writerId, writerName)
-            && writerName != QLatin1String(runtime_agent::module_admission::checkModuleName)) {
-            reason += QStringLiteral(". The entry under that handle was written by module %1 (%2), not by the "
-                                     "patch-service module, so its check cannot replace it")
-                          .arg(writerId, writerName);
-        }
-        without.append(QJsonObject{{QStringLiteral("id"), entry.value(QStringLiteral("id"))},
-                                   {QStringLiteral("handle"), entry.value(QStringLiteral("handle"))},
-                                   {QStringLiteral("path"), entry.value(QStringLiteral("path"))},
-                                   {QStringLiteral("reason"), reason}});
-    }
-    return without;
+    return {{QStringLiteral("withoutVerdict"), without}, {QStringLiteral("verdictsWrittenByAnother"), byAnother}};
 }
 
 QJsonObject status(const RuntimeAgentHost& host)
 {
-    return {{QStringLiteral("installed"), installed},
-            {QStringLiteral("bindingId"), QString::number(binding.id)},
-            {QStringLiteral("acceptIncompleteCoverage"), acceptIncomplete},
-            {QStringLiteral("entriesWithVerdict"), withVerdict.load()},
-            {QStringLiteral("entriesWithoutVerdict"), withoutVerdict.load()},
-            {QStringLiteral("withoutVerdict"), modulesWithoutVerdict(host)}};
+    QJsonObject result = verdictListing(host);
+    result.insert(QStringLiteral("installed"), installed);
+    result.insert(QStringLiteral("bindingId"), QString::number(binding.id));
+    result.insert(QStringLiteral("acceptIncompleteCoverage"), acceptIncomplete);
+    result.insert(QStringLiteral("entriesWithVerdict"), withVerdict.load());
+    result.insert(QStringLiteral("entriesWithoutVerdict"), withoutVerdict.load());
+    return result;
 }
 
 void handOver(const RuntimeAgentHost* host)
