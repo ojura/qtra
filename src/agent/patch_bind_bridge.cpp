@@ -511,16 +511,21 @@ EarlierBridge bridgeHolding(void* function, const RuntimeAgentHost* host)
 
 // The first id of the range a generation hands out ids from, by its status:
 // what it reports, or, from one built before it reported it, the range its
-// live bindings are in. 0 when neither says.
+// live bindings are in. Every id a generation hands out is in its one range,
+// so any live id says which: an entry lists its bindings ("bindings") and
+// names the one it selects ("selectedBinding"), and a generation built before
+// entries listed their bindings reports only the second. 0 when none says.
 std::uint64_t rangeOf(const QJsonObject& status)
 {
     if (status.contains(QStringLiteral("firstBindingId"))) {
         return status.value(QStringLiteral("firstBindingId")).toString().toULongLong();
     }
     std::uint64_t highest = 0;
-    for (const QJsonValue& entry : status.value(QStringLiteral("entries")).toArray()) {
-        for (const QJsonValue& binding :
-             entry.toObject().value(QStringLiteral("bindings")).toArray()) {
+    for (const QJsonValue& value : status.value(QStringLiteral("entries")).toArray()) {
+        const QJsonObject entry = value.toObject();
+        highest = std::max<std::uint64_t>(
+            highest, entry.value(QStringLiteral("selectedBinding")).toString().toULongLong());
+        for (const QJsonValue& binding : entry.value(QStringLiteral("bindings")).toArray()) {
             highest = std::max<std::uint64_t>(
                 highest,
                 binding.toObject().value(QStringLiteral("id")).toString().toULongLong());
