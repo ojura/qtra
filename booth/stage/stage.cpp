@@ -854,15 +854,40 @@ public:
         connect(model(), &QAbstractItemModel::rowsInserted, this, later);
         connect(model(), &QAbstractItemModel::rowsRemoved, this, later);
         connect(model(), &QAbstractItemModel::modelReset, this, later);
-        // New rows are painted afresh, and their fits replace the old ones.
-        connect(model(), &QAbstractItemModel::rowsRemoved, this, [this] { text_.clear(); });
-        connect(model(), &QAbstractItemModel::modelReset, this, [this] { text_.clear(); });
+        // New rows are painted afresh, and their fits replace the old ones. A
+        // row that had opened is gone with them, and the rest starts again.
+        const auto replaced = [this] { text_.clear(); expanded_ = -1; restRow_ = -1; hover_ = -1; rest_.stop(); };
+        connect(model(), &QAbstractItemModel::rowsRemoved, this, replaced);
+        connect(model(), &QAbstractItemModel::modelReset, this, replaced);
         connect(verticalScrollBar(), &QScrollBar::valueChanged, viewport(), qOverload<>(&QWidget::update));
+        rest_.setSingleShot(true); rest_.setInterval(restMs);
+        connect(&rest_, &QTimer::timeout, this, [this] { setExpanded(restRow_); });
     }
     // ~QListWidget clears the model, whose signals reach the handlers above.
     ~MagicList() override { cutConnectionsInto(this); }
+    // How long the keyboard selection or the pointer rests on a row before the
+    // row opens to its whole description.
+    static constexpr int restMs = 650;
+    // Called after a row opens or closes, so the panel can follow the rows'
+    // new height.
+    std::function<void()> layoutChanged;
     void setCompletion(bool completion) { completion_ = completion; retarget(false); }
     int targetRow() const { return currentRow() >= 0 ? currentRow() : completion_ && count() > 0 ? 0 : -1; }
+    // The row drawn open with its whole description, or -1. A list of one
+    // command or choice keeps it open; otherwise it is the row the selection
+    // or the pointer rested on. Song rows do not open.
+    int expandedRow() const
+    {
+        const auto opens = [this](int row) { return row >= 0 && row < count() && item(row)->data(MagicKindRole).toInt() != MagicSong; };
+        if (count() == 1) return opens(0) ? 0 : -1;
+        return opens(expanded_) ? expanded_ : -1;
+    }
+    // Why that row is open: "single", "selection" or "pointer".
+    QString expandedBy() const
+    {
+        if (expandedRow() < 0) return {};
+        return count() == 1 ? QStringLiteral("single") : expandedBy_;
+    }
     // Between 0 and 1 while the highlight arrives at its row; 1 otherwise.
     double arrival(int row) const { return row == targetRow() && pop_.state() == QAbstractAnimation::Running ? pop_.currentValue().toDouble() : 1; }
     // How the painted rows' texts fit, as "popup.<row>.<part>" in the list's
@@ -898,6 +923,21 @@ protected:
         scroll_->stop(); scroll_->setStartValue(bar->value()); scroll_->setEndValue(target); scroll_->start();
     }
     void resizeEvent(QResizeEvent* event) override { QListWidget::resizeEvent(event); retarget(false); }
+    // The pointer resting on a row opens it, as the keyboard selection does.
+    void mouseMoveEvent(QMouseEvent* event) override
+    {
+        QListWidget::mouseMoveEvent(event);
+        const int row = indexAt(event->position().toPoint()).row();
+        if (row == hover_) return;
+        hover_ = row;
+        if (row >= 0) rest(row, QStringLiteral("pointer"));
+    }
+    bool viewportEvent(QEvent* event) override
+    {
+        // Leaving the list hands the rest back to the keyboard selection.
+        if (event->type() == QEvent::Leave && hover_ >= 0) { hover_ = -1; rest(targetRow(), QStringLiteral("selection")); }
+        return QListWidget::viewportEvent(event);
+    }
     void paintEvent(QPaintEvent* event) override
     {
         if (shown_ && !highlight_.isEmpty()) {
@@ -921,33 +961,67 @@ private:
         executeDelayedItemsLayout();
         const int row = targetRow();
         if (row < 0 || !item(row)) { shown_ = false; target_ = -1; slide_.stop(); viewport()->update(); return; }
+        placeHighlight(row, animate);
+        const bool moved = row != target_;
+        if (moved && isVisible()) { pop_.stop(); pop_.start(); }
+        target_ = row; viewport()->update();
+        // A new selection, or new rows under it, starts its rest.
+        if (moved || restRow_ < 0) rest(row, QStringLiteral("selection"));
+    }
+    void placeHighlight(int row, bool animate)
+    {
         QRectF to = visualItemRect(item(row)); to.translate(0, verticalOffset()); to.adjust(4, 2, -4, -2);
         if (!shown_ || !animate || !isVisible()) { slide_.stop(); highlight_ = to; shown_ = true; }
         else if (slide_.state() != QAbstractAnimation::Running || slide_.endValue().toRectF() != to) {
             slide_.stop(); slide_.setStartValue(highlight_); slide_.setEndValue(to); slide_.start();
         }
-        if (row != target_ && isVisible()) { pop_.stop(); pop_.start(); }
-        target_ = row; viewport()->update();
+    }
+    // Counts a rest on `row`; an open row that is not it closes at once.
+    void rest(int row, const QString& by)
+    {
+        if (row == restRow_) return;
+        restRow_ = row; restBy_ = by; rest_.stop();
+        if (expanded_ >= 0 && expanded_ != row) setExpanded(-1);
+        if (row >= 0 && row < count() && item(row)->data(MagicKindRole).toInt() != MagicSong) rest_.start();
+    }
+    void setExpanded(int row)
+    {
+        if (row == expanded_) return;
+        expanded_ = row; expandedBy_ = row >= 0 ? restBy_ : QString();
+        // The delegate's row heights follow expandedRow(); lay the rows out
+        // again, move the highlight with its row and keep the open row in view.
+        doItemsLayout();
+        if (target_ >= 0 && item(target_)) placeHighlight(target_, true);
+        if (const int open = expandedRow(); open >= 0) scrollTo(indexFromItem(item(open)));
+        viewport()->update();
+        if (layoutChanged) layoutChanged();
     }
     QVariantAnimation slide_, pop_;
     QPropertyAnimation* scroll_ = nullptr;
+    QTimer rest_;
     mutable QMap<QString, QJsonObject> text_;
     QRectF highlight_;
+    QString restBy_, expandedBy_;
     bool shown_ = false, completion_ = false;
-    int target_ = -1;
+    int target_ = -1, hover_ = -1, restRow_ = -1, expanded_ = -1;
 };
 
 // One painter for every row of the Magic box popup.
 class MagicDelegate final : public QStyledItemDelegate {
 public:
     using QStyledItemDelegate::QStyledItemDelegate;
-    QSize sizeHint(const QStyleOptionViewItem&, const QModelIndex& index) const override
+    // A closed row's height; an open row grows by the lines its help takes.
+    static int closedHeight(int kind) { return kind == MagicSong ? 88 : kind == MagicChoice ? 58 : 76; }
+    QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override
     {
-        switch (index.data(MagicKindRole).toInt()) {
-        case MagicSong: return {0, 88};
-        case MagicChoice: return {0, 58};
-        default: return {0, 76};
-        }
+        const int kind = index.data(MagicKindRole).toInt();
+        const auto* list = dynamic_cast<const MagicList*>(option.widget);
+        const QString detail = index.data(MagicDetailRole).toString();
+        if (!list || list->expandedRow() != index.row() || detail.isEmpty()) return {0, closedHeight(kind)};
+        const QRectF row = QRectF(0, 0, list->viewport()->width(), closedHeight(kind)).adjusted(4, 2, -4, -2);
+        const auto help = openHelp(detail, helpBox(row, kind));
+        // The row's margins, the help's top inside it, its lines and a gap below.
+        return {0, std::max(closedHeight(kind), int(std::ceil(4 + helpTop(kind) + help.bounds.height() + 10)))};
     }
     void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override
     {
@@ -985,7 +1059,9 @@ public:
         } else {
             // The highlighted row's icon turns warm and gives one small hop.
             const double hop = std::sin(std::clamp(arrival, 0.0, 1.0) * 3.14159265) * (1 - arrival) * 1.4;
-            paintGroupIcon(p, index.data(MagicGroupRole).toString(), QPointF(left + 15, row.center().y() - hop * 6),
+            // Centred on the closed row, so an open row keeps it beside its name.
+            const double iconY = row.top() + (closedHeight(kind) - 4) / 2.0;
+            paintGroupIcon(p, index.data(MagicGroupRole).toString(), QPointF(left + 15, iconY - hop * 6),
                            kind == MagicChoice ? 24 : 28, target ? palette.warm : palette.muted);
             left += 46;
         }
@@ -1038,15 +1114,18 @@ public:
         const QFont nameFont = font(kind == MagicChoice ? 24 : 26, true), nowFont = font(21), keyFont = font(19, true);
         const QFontMetricsF nameMetrics(nameFont), nowMetrics(nowFont);
         const double keyWidth = key.isEmpty() ? 0 : QFontMetricsF(keyFont).horizontalAdvance(key) + 1;
+        // An open row grows below its first line; the first line stays where a
+        // closed row has it.
+        const bool open = list && list->expandedRow() == index.row() && !detail.isEmpty();
         const double lineTop = kind == MagicChoice ? row.top() : row.top() + 8;
-        const double lineHeight = kind == MagicChoice ? row.height() : 34;
+        const double lineHeight = kind == MagicChoice ? closedHeight(kind) - 4 : 34;
         const auto drawKey = [&](double top, double height) {
             p.setPen(palette.accent);
             line(QStringLiteral("key"), key, keyFont, QRectF(right - keyWidth, top, keyWidth, height), Qt::AlignRight);
         };
         // A choice row is one line: the key, then the self-loop on the current state.
         double nameRight = right;
-        if (kind == MagicChoice && !key.isEmpty()) { drawKey(row.top(), row.height()); nameRight -= keyWidth + 14; }
+        if (kind == MagicChoice && !key.isEmpty()) { drawKey(lineTop, lineHeight); nameRight -= keyWidth + 14; }
         // The value takes what the name leaves, so a transition such as
         // "zatvoreni → otvoreni" stays whole beside a short name.
         const double nameWidth = std::min(nameMetrics.horizontalAdvance(name), (nameRight - left) * .55);
@@ -1071,15 +1150,41 @@ public:
                 line(QStringLiteral("usage"), usage, usageFont, QRectF(from, lineTop, nameRight - from, lineHeight), Qt::AlignLeft);
         }
         // A command row's second line: its help, and the key if Tab completes it.
-        if (kind == MagicCommand) {
-            double detailRight = right;
-            if (!key.isEmpty()) { drawKey(row.top() + 42, 28); detailRight -= keyWidth + 14; }
-            if (!detail.isEmpty()) {
-                p.setPen(palette.muted);
-                line(QStringLiteral("help"), detail, font(21), QRectF(left, row.top() + 42, detailRight - left, 28), Qt::AlignLeft);
-            }
+        // An open row shows the whole help over as many lines as it takes; an
+        // open choice row shows its command's help below the choice.
+        if (kind == MagicCommand && !key.isEmpty()) drawKey(row.top() + helpTop(kind), 28);
+        if (open) {
+            p.setPen(palette.muted);
+            const auto help = openHelp(detail, helpBox(row, kind));
+            party_text::draw(p, help);
+            if (list) list->noteText(index.row(), QStringLiteral("help"), help);
+        } else if (kind == MagicCommand && !detail.isEmpty()) {
+            const double detailRight = right - (key.isEmpty() ? 0 : keyWidth + 14);
+            p.setPen(palette.muted);
+            line(QStringLiteral("help"), detail, font(21), QRectF(left, row.top() + helpTop(kind), detailRight - left, 28), Qt::AlignLeft);
         }
         p.restore();
+    }
+private:
+    // Where the help starts below a row's top: the second line of a command
+    // row, or under the name of an open choice row.
+    static double helpTop(int kind) { return kind == MagicChoice ? 46 : 42; }
+    // The help's box in a row: from the text column to the right edge, less
+    // the Tab key on a command row's second line. An open row keeps the key's
+    // room whether or not it is the target, so its height does not depend on
+    // where the selection is.
+    static QRectF helpBox(const QRectF& row, int kind)
+    {
+        const double left = row.left() + 14 + 46, right = row.right() - 14;
+        const double key = kind == MagicCommand ? QFontMetricsF(stageFont(19, true)).horizontalAdvance(QStringLiteral("Tab ⇥")) + 1 + 14 : 0;
+        return {left, row.top() + helpTop(kind), std::max(1.0, right - key - left), 1e6};
+    }
+    // The whole help, at the size of a closed row's help, over up to eight
+    // lines; the shared fitting rule wraps it, preferring sentence ends.
+    static party_text::Fit openHelp(const QString& detail, const QRectF& box)
+    {
+        const QFont f = stageFont(21);
+        return party_text::fit(detail, f, box, Qt::AlignLeft | Qt::AlignTop, 8, f.pixelSize());
     }
 };
 
@@ -1298,6 +1403,8 @@ public:
         results_->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
         results_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel); results_->verticalScrollBar()->setSingleStep(23);
         results_->setMouseTracking(true);
+        // A row that opens changes the rows' height, which the panel follows.
+        results_->layoutChanged = [this] { updateSuggestionOverlay(); };
         suggestions_->addWidget(results_);
         suggestionHint_ = new FitLabel(suggestions_, 6); suggestionHint_->setObjectName(QStringLiteral("partySuggestionHint"));
         suggestionHint_->setAlignment(Qt::AlignCenter); suggestionHint_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
@@ -1390,6 +1497,8 @@ public:
     }
     ~RequestDesk() override
     {
+        // The popup's list outlives this body; its layout callback reaches the desk.
+        results_->layoutChanged = nullptr;
         if (commands_) commands_->clearConsole(this);
         cancelSearch(); cancelResultArtwork();
         // The base classes' teardown would otherwise reach the desk's handlers:
@@ -1886,9 +1995,15 @@ private:
         }
         if (commands_) for (const auto* command : commands_->list()) names.append(command->name);
         if (commands_) for (const auto& word : commands_->words()) words.append(word.word);
+        // The row drawn open with its whole help, and why: one row left, or the
+        // selection or the pointer rested on it.
+        QJsonObject expanded;
+        if (const int open = results_->expandedRow(); open >= 0 && suggestionState_ == QStringLiteral("commands"))
+            expanded = {{QStringLiteral("row"), results_->item(open)->data(commandRole).toString()},
+                        {QStringLiteral("by"), results_->expandedBy()}};
         return {{QStringLiteral("mode"), commandMode()}, {QStringLiteral("busy"), commandBusy_}, {QStringLiteral("runs"), commandRuns_},
                 {QStringLiteral("suggestions"), rows}, {QStringLiteral("blocked"), blocked}, {QStringLiteral("names"), names},
-                {QStringLiteral("words"), words},
+                {QStringLiteral("words"), words}, {QStringLiteral("expanded"), expanded},
                 {QStringLiteral("last"), lastCommand_}};
     }
     // Lists the commands that match the typed name, or the first argument's
@@ -1900,9 +2015,11 @@ private:
         // A space after the name, as Tab leaves it, already asks for the choices.
         const QString typedText = message_->toPlainText();
         const bool naming = !typedText.mid(typedText.indexOf(QLatin1Char('/')) + 1).contains(QRegularExpression(QStringLiteral("\\s")));
-        // Each row keeps its plain label for status and tooltips; the popup's
-        // delegate paints the name, arguments and help from the item roles.
-        struct Row { QString label, completion, tip; int kind; QString name, usage, detail, group; int matched; QString now = {}, blocked = {}; };
+        // Each row keeps its plain label for status; the popup's delegate paints
+        // the name, arguments and help from the item roles. The help is not a
+        // tooltip: a row the selection or the pointer rests on opens to show
+        // all of it inside the popup (MagicList::expandedRow).
+        struct Row { QString label, completion; int kind; QString name, usage, detail, group; int matched; QString now = {}, blocked = {}; };
         const auto value = [](const std::function<QString()>& read) { return read ? read() : QString(); };
         std::vector<Row> rows;
         // "<tekst>" reads as "tekst", and "a|b|c" as "a, b ili c".
@@ -1919,13 +2036,13 @@ private:
             const QString current = party_scene::foldCommand(value(chosen->now));
             for (const auto& choice : chosen->choices)
                 if (party_scene::foldCommand(choice).startsWith(typed))
-                    rows.push_back({QStringLiteral("/%1 %2").arg(call.word, choice), QStringLiteral("/%1 %2").arg(call.word, choice), chosen->help,
+                    rows.push_back({QStringLiteral("/%1 %2").arg(call.word, choice), QStringLiteral("/%1 %2").arg(call.word, choice),
                                     MagicChoice, choice, QStringLiteral("/") + call.word, chosen->help, chosen->group, int(typed.size()),
                                     !current.isEmpty() && party_scene::foldCommand(choice) == current ? QStringLiteral("sada ↺") : QString(),
                                     chosen->blockedWith(choice)});
             if (rows.empty())
                 rows.push_back({QStringLiteral("/%1 %2").arg(call.word, chosen->usage).simplified() + QStringLiteral(": ") + chosen->help,
-                                message_->toPlainText().trimmed(), chosen->help, MagicCommand, QStringLiteral("/") + call.word,
+                                message_->toPlainText().trimmed(), MagicCommand, QStringLiteral("/") + call.word,
                                 arguments(chosen->usage), chosen->help, chosen->group, int(call.word.size()) + 1,
                                 value(chosen->now), chosen->blockedWith(call.arguments)});
         } else if (naming) {
@@ -1936,7 +2053,7 @@ private:
                 if (!party_scene::foldCommand(name).startsWith(typed)) continue;
                 const bool argument = !command->usage.isEmpty() || !command->choices.isEmpty();
                 rows.push_back({QStringLiteral("/%1 %2").arg(name, alias ? QString() : command->usage).simplified() + QStringLiteral(": ") + command->help,
-                                QStringLiteral("/") + name + (argument && !alias ? QStringLiteral(" ") : QString()), command->help,
+                                QStringLiteral("/") + name + (argument && !alias ? QStringLiteral(" ") : QString()),
                                 MagicCommand, QStringLiteral("/") + name,
                                 alias ? QStringLiteral("= /") + command->name : arguments(command->usage), command->help, command->group,
                                 int(typed.size()) + 1, value(command->now), command->blockedWith()});
@@ -1946,7 +2063,7 @@ private:
             const QSignalBlocker block(results_); results_->clear();
             for (const auto& row : rows) {
                 auto* item = new QListWidgetItem(row.label, results_);
-                item->setData(commandRole, row.completion); item->setToolTip(row.tip);
+                item->setData(commandRole, row.completion);
                 item->setData(MagicKindRole, row.kind); item->setData(MagicNameRole, row.name); item->setData(MagicUsageRole, row.usage);
                 item->setData(MagicDetailRole, row.detail); item->setData(MagicGroupRole, row.group); item->setData(MagicMatchRole, row.matched);
                 item->setData(MagicNowRole, row.now); item->setData(MagicBlockedRole, row.blocked);

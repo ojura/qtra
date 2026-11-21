@@ -1071,7 +1071,14 @@ svira, as the console does. Each choice row asks for itself, so only the choices
 that need the missing resource are marked: while the scene keeps photographs
 away, `/slika` iduća and prethodna show ⊗ živa scena, and uključi, isključi and
 stanje, which only ask the service, stay clear. The row that Tab completes, the
-first one or the one the arrows picked, shows the key. A song row says upravo svira for the song
+first one or the one the arrows picked, shows the key. A command or choice row
+that the selection or the pointer rests on for 650 ms opens to its whole help,
+wrapped over as many lines as it takes by `party_text::fit`; an open choice
+row shows its command's help below the choice. The row closes when the
+selection or the pointer moves to another row, and a list of one row keeps it
+open. The panel grows with the open row, and the stage's status names it in
+`commands.expanded` with `by` (`single`, `selection` or `pointer`). The rows
+have no tooltips; the open row is where a command's help is read in full. A song row says upravo svira for the song
 playing and već u redu for one in the queue, and how a description matched it.
 A command supplies its state through two optional callbacks, `now` and
 `blocked`; `blocked` receives the choice, or what was typed after the name, and
