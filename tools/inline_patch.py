@@ -723,7 +723,24 @@ class Extractor:
 INSTRUCTION = re.compile(r"^\s*([0-9a-f]+):\t(\S+)[ \t]*([^#\t]*?)[ \t]*"
                          r"(?:#\s*[0-9a-f]+ <([^>]+)>)?"
                          r"(?:\t[0-9a-f]+: (R_X86_64_\w+)\t(\S+))?\s*$")
-BRANCH_TARGET = re.compile(r"^[0-9a-f]+ <([^>]+)>$")
+BRANCH_TARGET = re.compile(r"^([0-9a-f]+) <([^>]+)>$")
+# Padding the assembler puts between blocks to align them. How much it takes
+# depends on where the function starts, which differs between an object's
+# section and the linked host, so padding is left out of a comparison.
+PADDING = {"nop", "nopw", "nopl", "data16", "cs"}
+
+
+def _code_lines(text: str) -> list[re.Match[str]]:
+    """objdump's instruction lines, without the padding between blocks."""
+    lines = []
+    for line in text.splitlines():
+        match = INSTRUCTION.match(line)
+        if not match:
+            continue
+        if match.group(2) in PADDING or (match.group(2) == "xchg" and match.group(3).strip() == "%ax,%ax"):
+            continue
+        lines.append(match)
+    return lines
 # With -ffunction-sections and -fdata-sections a relocation against a local
 # names the section, and the section is named after the symbol.
 SECTION_PREFIXES = (".text.unlikely.", ".text.hot.", ".text.startup.", ".text.",
@@ -756,6 +773,31 @@ def _relocated(image: HostImage, symbol: str) -> str | None:
 
 
 Instruction = tuple[str, str, tuple[str, "int | None"], str]
+address_comment = re.compile(r"#\s*([0-9a-f]+) <_GLOBAL_OFFSET_TABLE_")
+_GOT_TARGETS: dict[str, dict[int, set[str]]] = {}
+
+
+def got_targets(image: HostImage) -> dict[int, set[str]]:
+    """What each word of the executable's dynamic relocations holds once
+    relocated, by the word's address: the names of the function or object at a
+    relative relocation's addend, or the symbol an absolute or GOT relocation
+    names."""
+    key = str(image.binary)
+    if key in _GOT_TARGETS:
+        return _GOT_TARGETS[key]
+    targets: dict[int, set[str]] = {}
+    by_address: dict[int, set[str]] = {}
+    for symbol in image.symbols:
+        by_address.setdefault(symbol.address, set()).add(symbol.name)
+    for line in subprocess.run(["readelf", "-rW", str(image.binary)], capture_output=True, text=True,
+                               check=False).stdout.splitlines():
+        parts = line.split()
+        if len(parts) >= 4 and parts[2] == "R_X86_64_RELATIVE":
+            targets[int(parts[0], 16)] = by_address.get(int(parts[3], 16), set())
+        elif len(parts) >= 5 and parts[2] in ("R_X86_64_GLOB_DAT", "R_X86_64_64"):
+            targets[int(parts[0], 16)] = {parts[4].split("@")[0]}
+    _GOT_TARGETS[key] = targets
+    return targets
 
 
 def _instructions(image: HostImage, text: str) -> list[Instruction]:
@@ -763,39 +805,59 @@ def _instructions(image: HostImage, text: str) -> list[Instruction]:
     relocation), with the addresses taken out, so code linked at two
     addresses compares equal."""
     result: list[Instruction] = []
-    for line in text.splitlines():
-        match = INSTRUCTION.match(line)
-        if not match:
-            continue
+    lines = _code_lines(text)
+    # A branch to an instruction of the same listing is compared by which
+    # instruction it reaches, since padding moves the bytes between them.
+    index_at = {int(match.group(1), 16): index for index, match in enumerate(lines)}
+    for match in lines:
+        line = match.group(0)
         _, mnemonic, operands, comment, reloc, reloc_symbol = match.groups()
         operands = operands.strip()
         reference: tuple[str, int | None] = ("", None)
         branch = BRANCH_TARGET.match(operands)
         if branch:
             operands = ""
-            reference = _named(branch.group(1))
+            target = int(branch.group(1), 16)
+            reference = (("this listing", index_at[target]) if target in index_at and not reloc
+                         else _named(branch.group(2)))
         elif comment:
-            reference = (_named(comment)[0], None)
+            named = _named(comment)[0]
+            if named == "_GLOBAL_OFFSET_TABLE_" and address_comment.search(line):
+                # A word of the executable's own table, which names no symbol:
+                # what it holds is the relocation's (got_targets).
+                named = "GOT@" + address_comment.search(line).group(1)
+            reference = (named, None)
         operands = re.sub(r"-?0x[0-9a-f]+\(%rip\)", "X(%rip)", operands)
         if reloc:
             name = _relocated(image, reloc_symbol)
             reference = (name or "*", None)
         if mnemonic in ("mov", "lea") and "X(%rip)" in operands and (
-                mnemonic == "lea" or (reloc or "").endswith("GOTPCRELX")):
-            # The linker turns a load of an address from the GOT into lea.
+                mnemonic == "lea" or ((reloc or "").endswith("GOTPCRELX")
+                                      and any(s.kind != "NOTYPE" for s in image.lookup(reference[0])))):
+            # The linker turns a load of an address from the GOT into lea
+            # where the executable defines the symbol; one a library defines
+            # stays a load from the GOT, in the host as in the object.
             mnemonic = "address of"
         result.append((mnemonic, operands, reference, reloc or ""))
     return result
 
 
+def text_section(name: str) -> str:
+    """The section -ffunction-sections puts a function's code in: a cold part
+    (name.cold) in .text.unlikely.<name>."""
+    return f".text.unlikely.{name[:-5]}" if name.endswith(".cold") else f".text.{name}"
+
+
 def reproduction_difference(image: HostImage, member: HostSymbol,
-                            unit_object: pathlib.Path) -> str | None:
+                            unit_object: pathlib.Path, section: str | None = None) -> str | None:
     """How the code unit_object has for member differs from the host's copy of
     it, or None when every instruction is the same and refers to the same
     name. unit_object was compiled with the build's own context from the
     unchanged unit, so a difference means the source or the context is not
-    what the host was built from."""
-    section = f".text.{member.name}"
+    what the host was built from. section is where the object has the code,
+    by default the one -ffunction-sections names after the function; an alias
+    (a destructor's D1 of its D2) is in its target's."""
+    section = section or text_section(member.name)
     built = subprocess.run(["objdump", "-d", "-r", "-w", "--no-show-raw-insn", "-j", section,
                             str(unit_object)], capture_output=True, text=True, check=False)
     host = subprocess.run(["objdump", "-d", "-w", "--no-show-raw-insn",
@@ -804,6 +866,12 @@ def reproduction_difference(image: HostImage, member: HostSymbol,
                            str(image.binary)], capture_output=True, text=True, check=False)
     ours = _instructions(image, built.stdout)
     theirs = _instructions(image, host.stdout)
+    # Where each of the host's instructions points, by the address objdump
+    # prints before the name: the name it picks for an address is the nearest
+    # symbol it knows, which for a local object (a lambda's typeinfo) can be
+    # another's, while the address is the host's own.
+    pointed = [int(m.group(1), 16) if m else None
+               for m in (re.search(r"#\s*([0-9a-f]+) <", line.group(0)) for line in _code_lines(host.stdout))]
     if not ours:
         return f"the rebuilt object has no {section}"
     if any(item[3] in ("R_X86_64_TLSGD", "R_X86_64_TLSLD") for item in ours):
@@ -820,6 +888,13 @@ def reproduction_difference(image: HostImage, member: HostSymbol,
             # The linker turns a load of a thread-local's offset into the offset.
             continue
         names_agree = b[2][0] == "*" or a[2][0] == b[2][0] or same_place(a[2][0], b[2][0])
+        if not names_agree and index < len(pointed) and pointed[index] is not None and b[2][0] != "*":
+            names_agree = pointed[index] in {s.address for s in image.lookup(b[2][0])}
+        if not names_agree and a[2][0].startswith("GOT@") and "GOTPCREL" in b[3]:
+            # The host reads the word of its table that the object's GOT
+            # relocation asked for: the same when the word holds that name.
+            held = got_targets(image).get(int(a[2][0][4:], 16), set())
+            names_agree = b[2][0] in held or any(same_place(name, b[2][0]) for name in held)
         offsets_agree = a[2][1] is None or b[2][1] is None or a[2][1] == b[2][1]
         if a[0] != b[0] or a[1] != b[1] or not names_agree or not offsets_agree:
             def show(item: Instruction) -> str:
