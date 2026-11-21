@@ -3208,6 +3208,8 @@ public:
         // would start, and whether Spotify plays.
         reportTransport();
         reportKaraoke();
+        // graphicsScale is in the scene's state.
+        measureFootprints();
         const auto caption = state.value(QStringLiteral("caption")).toObject();
         const QString id = text(caption, "id");
         const QString words = text(caption, "text");
@@ -3407,6 +3409,7 @@ public:
             result.insert(QStringLiteral("delivery"), last);
             result.insert(QStringLiteral("deliveries"), lane);
             result.insert(QStringLiteral("des"), desStatus());
+            result.insert(QStringLiteral("footprints"), footprintStatus());
             // The act's keep-clear regions as the last scene frame used them,
             // and how far each performer moved out of them.
             QJsonArray regions;
@@ -3493,6 +3496,7 @@ public:
     }
 protected:
     void showEvent(QShowEvent* e) override { frame_.start(); QWidget::showEvent(e); updatePlaybackControl(); }
+    void resizeEvent(QResizeEvent* e) override { QWidget::resizeEvent(e); measureFootprints(); }
     void hideEvent(QHideEvent* e) override {
         frame_.stop(); if (playbackButton_) playbackButton_->hide(); if (playbackStatus_) playbackStatus_->hide();
         for (const auto& button : shortcutButtons_) if (button) button->hide();
@@ -4817,7 +4821,6 @@ private:
                 const QRectF drawn = frame.measure([&](QPainter& p) {
                     robot(p, kind, raw.at, raw.scale, t + kind, t * 18, raw.facing, pulse, raw.carrying);
                 });
-                publishFootprint(kind, drawn.width(), w);
                 const auto pose = moved(raw, clearShift(id, [&](QPointF shift) { return drawn.translated(shift); },
                                                         std::max(drawn.width() * .5, 120 * u), stageArea, t), h);
                 if (pose.flying) frame.ground(id + QStringLiteral("-shadow"), [&](QPainter& p) {
@@ -4846,7 +4849,6 @@ private:
             const QRectF drawn = frame.measure([&](QPainter& p) {
                 robot(p, delivery.kind, raw.at, raw.scale, t, raw.at.x(), 1, pulse, raw.carrying);
             });
-            publishFootprint(delivery.kind, drawn.width(), w);
             const auto pose = moved(raw, clearShift(id, [&](QPointF shift) {
                 const QRectF robotBox = drawn.translated(shift);
                 return talking ? robotBox.united(bubbleAt(w, h, u, delivery, t, moved(raw, shift, h)).box) : robotBox;
@@ -4897,7 +4899,7 @@ private:
     FleetPose fleetPose(int kind, double w, double h, double u, double t, const party_scene::Formation& formation) const
     {
         FleetPose pose;
-        pose.scale = (kind == 0 ? 1.05 : 1.15) * u * graphicsScale();
+        pose.scale = fleetScale(kind, u);
         const bool flies = robotFlies(kind);
         const auto& marks = flies ? formation.flyers : formation.walkers;
         const std::size_t slot = flies ? 0 : std::size_t(kind - 1);
@@ -5116,7 +5118,7 @@ private:
         FleetPose pose;
         const bool flies = robotFlies(delivery.kind);
         const double top = contentTop(u), bottom = graphicsBottom(w, h, u);
-        pose.scale = std::min({(delivery.kind == 3 ? 3.3 : 1.45) * u * graphicsScale(),
+        pose.scale = std::min({deliveryScale(delivery.kind, u),
                                std::max(smallestDelivery, (bottom - top - 36) / (flies ? 112 : 90)), delivery.fit.scale});
         const double offscreen = 78 * pose.scale, place = lanePlace(delivery, t);
         const double x = place <= 1 ? -offscreen + place * (w * centreX + offscreen) : w * centreX + (place - 1) * (w * (1 - centreX) + offscreen);
@@ -5538,6 +5540,8 @@ private:
             des_->addJob(this, {deliveryJob("tell", kind), name + u" javlja"_s, fleet, [this](const DesToken& part) { deliveryTells(part); }, {}});
             des_->addJob(this, {deliveryJob("leave", kind), name + u" odlazi"_s, fleet, [this](const DesToken& part) { deliveryLeaves(part); }, {}});
         }
+        footprintKey_ = {};
+        measureFootprints();
         // Which robot takes a delivery that names none: the one the part
         // prefers when it is free, otherwise the next free one in turn.
         const auto carrier = [this](const DesToken& part, const std::vector<qtra::DesChoice>& choices) { return chooseCarrier(part, choices); };
@@ -5657,16 +5661,42 @@ private:
         if (footprints_[std::size_t(kind)] > 0) about.insert(QStringLiteral("footprint"), footprints_[std::size_t(kind)]);
         return about;
     }
-    // A robot's footprint follows the window and graphicsScale: each frame
-    // measures it as drawn, and the robot's attributes change when it moved
-    // by more than the drawing's own movement.
-    void publishFootprint(int kind, double drawnWidth, double w)
+    // A robot's scale on its mark, and on the delivery lane before the lane
+    // and the bubble cap it.
+    double fleetScale(int kind, double u) const { return (kind == 0 ? 1.05 : 1.15) * u * graphicsScale(); }
+    double deliveryScale(int kind, double u) const { return (kind == 3 ? 3.3 : 1.45) * u * graphicsScale(); }
+    // A robot's footprint is its size on the floor: the fraction of the pane's
+    // width it takes as drawn at rest, on its mark at its mark's scale (MORUS,
+    // which has no mark, at its delivery scale), facing the same way, carrying
+    // nothing, at one fixed moment of its animation. Its walk, hops, turns and
+    // deliveries do not change it; the pane's size and graphicsScale do. It is
+    // measured when one of those changed, never from a frame, and
+    // footprints.publications in the status counts each change it published.
+    void measureFootprints()
     {
-        if (!des_ || w <= 0) return;
-        const double footprint = std::round(drawnWidth / w * 1000) / 1000;
-        if (std::abs(footprint - footprints_[std::size_t(kind)]) < .004) return;
-        footprints_[std::size_t(kind)] = footprint;
-        des_->setAttrs(this, robotResource(kind), robotAttrs(kind));
+        const double w = width(), h = height();
+        if (!des_ || w <= 0 || h <= 0) return;
+        const std::array<double, 3> key{w, h, graphicsScale()};
+        if (key == footprintKey_) return;
+        footprintKey_ = key;
+        const double u = layoutUnit(w, h);
+        for (int kind = 0; kind < fleetSize; ++kind) {
+            const double scale = kind < 3 ? fleetScale(kind, u) : deliveryScale(kind, u);
+            const QRectF drawn = party_scene::measureDrawing(size(), [&](QPainter& p) {
+                robot(p, kind, QPointF(w / 2, h / 2), scale, 0, 0, 1, 0, false);
+            });
+            const double footprint = std::round(drawn.width() / w * 1000) / 1000;
+            if (footprint == footprints_[std::size_t(kind)]) continue;
+            footprints_[std::size_t(kind)] = footprint;
+            des_->setAttrs(this, robotResource(kind), robotAttrs(kind));
+            ++footprintPublications_;
+        }
+    }
+    QJsonObject footprintStatus() const
+    {
+        QJsonObject values;
+        for (int kind = 0; kind < fleetSize; ++kind) values.insert(robotName(kind), footprints_[std::size_t(kind)]);
+        return {{QStringLiteral("values"), values}, {QStringLiteral("publications"), qint64(footprintPublications_)}};
     }
     // The scene's condition, the voice and Spotify as the controller sees
     // them, from the service's state.
@@ -6442,6 +6472,8 @@ private:
     std::vector<Delivery> deliveries_;
     std::array<double, fleetSize> awaySince_{-1, -1, -1, -1}, backSince_{-100, -100, -100, -100};
     std::array<double, fleetSize> footprints_{};   // as published in each robot's attributes
+    std::array<double, 3> footprintKey_{};         // the pane's width and height and graphicsScale they were measured for
+    quint64 footprintPublications_ = 0;
     int lastCarrier_ = 2, lastDeliveryKind_ = -1;   // MORUS, the cargo drone, takes the first delivery
     QString lastDeliveryText_;
     double lastDeliveryStart_ = -100, lastAnnounced_ = -100;

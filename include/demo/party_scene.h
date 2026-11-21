@@ -311,6 +311,17 @@ private:
     QSize size_;
 };
 
+// What `draw` covers on `device`, in device coordinates, text included.
+inline QRectF measureOn(RecordingDevice& device, const std::function<void(QPainter&)>& draw)
+{
+    Recording drawing;
+    device.engine.target = &drawing;
+    { QPainter painter(&device); painter.setRenderHint(QPainter::Antialiasing);
+      painter.setRenderHint(QPainter::TextAntialiasing); draw(painter); }
+    device.engine.target = nullptr;
+    return drawing.bounds;
+}
+
 // Qt's glyph caches place a text run on whole device pixels, while the shapes
 // around it move by fractions of a pixel, so a title on the swaying tram or a
 // tag on a walking robot stepped against its own shapes. A run is drawn instead
@@ -441,6 +452,14 @@ private:
 
 } // namespace detail
 
+// What `draw` covers on a pane of `size`, measured as a frame's measure() and
+// add() measure it, outside any frame.
+inline QRectF measureDrawing(QSize size, const std::function<void(QPainter&)>& draw)
+{
+    detail::RecordingDevice device(size);
+    return detail::measureOn(device, draw);
+}
+
 struct Sprite {
     QString name;
     QRect bounds;           // logical window pixels
@@ -482,15 +501,7 @@ public:
     QSize size() const { return size_; }
     // What `draw` would cover, measured as add() records it, without adding an
     // actor. A cast measures a performer this way before it places it.
-    QRectF measure(const std::function<void(QPainter&)>& draw)
-    {
-        detail::Recording drawing;
-        device_.engine.target = &drawing;
-        { QPainter painter(&device_); painter.setRenderHint(QPainter::Antialiasing);
-          painter.setRenderHint(QPainter::TextAntialiasing); draw(painter); }
-        device_.engine.target = nullptr;
-        return drawing.bounds;
-    }
+    QRectF measure(const std::function<void(QPainter&)>& draw) { return detail::measureOn(device_, draw); }
     // The newest actor submitted under this name, or null.
     const Sprite* sprite(const QString& name) const
     {

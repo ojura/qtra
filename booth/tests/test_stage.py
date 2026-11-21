@@ -1402,6 +1402,28 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assert_des_consistent("after the engine was installed")
         self.release_endpoint(endpoint)
 
+    def test_footprints_follow_the_pane_and_the_size_setting_and_not_the_motion(self):
+        self.run_stage(stateFile=str(self.state_file))
+        self.eventually(lambda: all(v > 0 for v in self.run_stage()["footprints"]["values"].values()), "the footprints were not measured")
+        first, model = self.run_stage()["footprints"], self.des_model()
+        # A delivery, the fleet's walk and turns and the record it carries
+        # leave the footprints, the attributes and the structure alone.
+        self.magic("/robot VIV Pozdrav iz C-11!")
+        self.eventually(lambda: any(d["kind"] == "VIV" for d in self.run_stage()["deliveries"]), "the delivery did not start")
+        self.eventually(lambda: not any(d["kind"] == "VIV" for d in self.run_stage()["deliveries"]), "the delivery did not end", seconds=40)
+        after = self.des_model()
+        self.assertEqual(self.run_stage()["footprints"], first)
+        self.assertEqual((after["attrs"], after["structure"]), (model["attrs"], model["structure"]))
+        # The size setting changes them, once.
+        self.state["scene"]["graphicsScale"] = 1.5
+        self.state["revision"] += 1
+        self.write_state()
+        self.eventually(lambda: self.run_stage()["footprints"]["values"]["VIV"] > first["values"]["VIV"], "graphicsScale did not change the footprint")
+        bigger = self.run_stage()["footprints"]
+        self.assertEqual(bigger["publications"], first["publications"] + len(first["values"]))
+        self.assertGreater(self.des_model()["attrs"], model["attrs"])
+        self.assertEqual(self.des_model()["structure"], after["structure"])
+
     def test_stage_refuses_and_the_controller_defers_the_render_executor(self):
         endpoint = self.client.request("snippet.load", {"path": str(ENDPOINT)})["moduleId"]
 
