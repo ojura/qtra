@@ -33,18 +33,13 @@ Disconnected or invalid observations stop the operation. Ordinary observations
 do not create a controller tab. Explicit connection setup and recovery are
 documented in [Spotify transport](docs/spotify-transport.md).
 
-For a new session, start or reuse the service and native show:
+For a new session, start or reuse the service and native show as in
+[Start the party](README.md#start-the-party), which also covers the guest URL,
+the QR code and how the laptop's box sends songs, dedications and messages.
 
-```sh
-python3 booth/service/launch.py start --fullscreen
-```
-
-Use the returned guest URL or the stage's QR code on the same reachable network.
-The laptop's request box searches concise song and artist queries directly. Selecting a result retains
-the song while the same box accepts an optional dedication; Send submits it.
+The laptop's request box searches concise song and artist queries directly.
 The separate **Traži po opisu** action asks the live DJ to interpret a description.
-Exact searches have no reasoning step. Escape or the small × recalls the latest
-own message only before the DJ has accepted it, preserving another draft.
+Exact searches have no reasoning step.
 **Ctrl+K** focuses the Magic box and explicitly searches its current text;
 **Ctrl+P** requests the opposite of the freshly observed playback state.
 Matching header controls beside the playback indicator show those shortcuts and
@@ -69,14 +64,10 @@ the observation deadline hold timed highlighting at the last trusted position.
 See [the native lyrics reference](docs/stage.md#karaoke) for source,
 clock and rehearsal behavior, and [DECISIONS.md](DECISIONS.md) for the live outcome.
 
-The laptop's Magic box also takes slash commands: `/` lists them. They cover
-speech and dedications (`/posveta`, `/reci`, `/govor`), the stage (`/robot`,
-`/odbrojavanje`, `/natpis`, `/foto`), its looks (`/scena`, `/stil`, `/motiv`,
-`/efekt`), the dance (`/kolo`, `/tramvaj`, `/konfeti`) and playback. Show macros
-live in [magic-commands.json](plugins/magic-commands.json) and change as soon as
-the file is saved; see [Magic box commands](README.md#magic-box-commands).
-The transcript doubles as their console, with each run and its outcome between
-the messages; the DJ agent's runs appear there under its own name.
+The laptop's Magic box also takes slash commands. [Magic box
+commands](README.md#magic-box-commands) lists them, the show macros in
+[magic-commands.json](plugins/magic-commands.json) and the console the
+transcript keeps for them; the DJ agent's runs appear there under its own name.
 
 ## Keep the next two or three songs intentional
 
