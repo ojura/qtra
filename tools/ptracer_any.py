@@ -1,0 +1,36 @@
+#!/usr/bin/env python3
+"""Run a program that any process of the same user may trace.
+
+    python3 tools/ptracer_any.py /path/to/program [arguments...]
+
+Under Yama's ptrace_scope 1, gdb can attach only to its own descendants. This
+sets PR_SET_PTRACER to PR_SET_PTRACER_ANY and then executes the program in
+the same process, so the setting holds for it and gdb, for example through
+tools/gdb_sample.py, can attach from anywhere. The program's PID, arguments
+and environment are its own; nothing else changes.
+
+A host that is already running without this setting can be traced only by
+root.
+"""
+from __future__ import annotations
+
+import ctypes
+import os
+import sys
+
+PR_SET_PTRACER = 0x59616D61
+PR_SET_PTRACER_ANY = ctypes.c_ulong(-1)
+
+
+def main(argv: list[str]) -> int:
+    if not argv:
+        sys.exit('usage: ptracer_any.py PROGRAM [ARGUMENTS...]')
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0) != 0:
+        sys.exit(f'prctl failed: {os.strerror(ctypes.get_errno())}')
+    os.execv(argv[0], argv)
+    return 0  # not reached
+
+
+if __name__ == '__main__':
+    raise SystemExit(main(sys.argv[1:]))
