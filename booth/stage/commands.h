@@ -76,6 +76,54 @@ struct Completion {
     QString help;
 };
 
+// A whole number in a range, such as a share in percent, as a command's
+// argument. A range has no list of choices to offer, so the Magic box gets a
+// step either way from the value now and the range's two ends, and the
+// argument is the number itself or a step from the value now: "+", "-", "+7",
+// "-7". The ranges start at 0 or above, so a leading minus is a step.
+struct NumberRange {
+    int smallest, largest, step;
+    // The value an argument asks for; a step stops at the range's end. Empty
+    // when the argument is not a number or a step, or the number lies outside
+    // the range.
+    std::optional<int> value(QString argument, int now) const
+    {
+        argument.remove(QLatin1Char('%'));
+        argument.replace(QChar(0x2212), QLatin1Char('-'));   // the typographic minus
+        argument = argument.simplified();
+        const bool up = argument.startsWith(QLatin1Char('+')), down = argument.startsWith(QLatin1Char('-'));
+        bool ok = true;
+        if (up || down) {
+            const QString amount = argument.mid(1).trimmed();
+            const qint64 by = amount.isEmpty() ? step : amount.toInt(&ok);
+            if (!ok || by < 0) return std::nullopt;
+            return int(std::clamp<qint64>(now + (up ? by : -by), smallest, largest));
+        }
+        const int number = argument.toInt(&ok);
+        if (!ok || number < smallest || number > largest) return std::nullopt;
+        return number;
+    }
+    // What each offer does, as the start of its help: "Veći roboti" gives
+    // "Veći roboti: 30 %".
+    struct Words { QString larger, smaller, largest, smallest; };
+    // What the Magic box offers from the value now: a step up and a step down,
+    // each with the value it gives, then the range's two ends. `shown` writes a
+    // value as the command's `now` does. An offer that would leave the value as
+    // it is, is left out.
+    QList<Completion> completions(int now, const std::function<QString(int)>& shown, const Words& words) const
+    {
+        QList<Completion> offers;
+        const auto offer = [&](const QString& text, const QString& what, int value) {
+            if (value != now) offers.push_back({text, QStringLiteral("%1: %2").arg(what, shown(value))});
+        };
+        offer(QStringLiteral("+%1").arg(step), words.larger, std::min(now + step, largest));
+        offer(QStringLiteral("-%1").arg(step), words.smaller, std::max(now - step, smallest));
+        offer(QString::number(largest), words.largest, largest);
+        offer(QString::number(smallest), words.smallest, smallest);
+        return offers;
+    }
+};
+
 struct Command {
     QString name;          // canonical name without the slash
     QStringList aliases;

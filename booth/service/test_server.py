@@ -928,6 +928,18 @@ class PartyTests(unittest.TestCase):
         self.assertEqual(self.party.scene['audioStyle'], 'ring')
         self.assertEqual(self.party.scene['effect'], 6)
 
+    def test_the_robots_size_is_kept_as_asked_and_a_number_that_is_no_size_leaves_the_scene_intact(self):
+        # The stage owns the size's range, so the service does not bound it.
+        for asked in (.4, 1, 3.2, 4):
+            self.party.admin('scene', {'graphicsScale': asked})
+            self.assertEqual(self.party.scene['graphicsScale'], asked)
+        before = self.party.scene.copy()
+        for invalid in (0, -1, float('nan'), float('inf')):
+            with self.subTest(value=invalid):
+                with self.assertRaisesRegex(ValueError, 'graphicsScale'):
+                    self.party.admin('scene', {'graphicsScale': invalid, 'palette': 'ice'})
+                self.assertEqual(self.party.scene, before)
+
     def test_karaoke_sheet_persists_and_follows_the_selected_spotify_occurrence(self):
         self.client.current = {**track(TRACK_A), 'uid': 'karaoke-occurrence',
                                'playing': True, 'progressMs': 1500, 'observedAt': self.stamp}

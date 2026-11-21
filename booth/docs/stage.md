@@ -315,7 +315,7 @@ error in its runtime status. It reads at most 1 MiB.
 | `revision` | State version, echoed in stage status |
 | `nowPlaying` | `title`, `artist`, `uid`, `uri` or `id`, `playing`, `paused`, `buffering`, `clockValid`, `progressMs`, `durationMs`, `observedAt` in epoch milliseconds |
 | `queue` | Tracks with `title`, `artist`, `uri` or `id`, `requestedBy` |
-| `scene` | `mode`, `energy` from 0 to 1, `palette`, `effect` from 0 to 7, `graphicsScale` from 0.75 to 2 |
+| `scene` | `mode`, `energy` from 0 to 1, `palette`, `effect` from 0 to 7, `graphicsScale` from 0.4 to 4 |
 | `caption` | `id`, `text`, `seconds`, `createdAt` in epoch milliseconds |
 | `bookMoment` | `imagePath`, `title`, printed `page`, optional `expiresAt` in epoch milliseconds |
 | `bookEnabled` | Service photo switch; false clears the cue and suppresses scheduled and manual photos |
@@ -341,8 +341,11 @@ direction allows occasional curated photographs again; the runtime switch and
 current audience request govern that choice rather than a fixed taste in code.
 
 `scene.graphicsScale` defaults to 1. It scales the robot fleet and delivered
-records immediately; 1.5 makes them fifty percent larger. The stage reports the
-applied value as `graphicsScale` in runtime status. Photographs fit within 75% of
+records immediately; 1.5 makes them fifty percent larger. The stage owns its
+range (`GraphicsScale` in `stage.cpp`), applies it to the value it reads, and
+reports the applied value as `graphicsScale` in runtime status. `/veličina`
+sets it in percent of the range's largest value, so `/veličina 100` is a scale
+of 4 and the default scale of 1 reads as 25 %. Photographs fit within 75% of
 the free main pane's width, after excluding the right panel. They stay centered
 and preserve their aspect ratio. The photo's title and book page sit on their
 own dark band between the photo and the queue strip, so their contrast does not

@@ -1442,12 +1442,17 @@ class Party:
                 style = body.get('audioStyle', self.scene['audioStyle'])
                 if style not in AUDIO_STYLES:
                     raise ValueError('Choose ring, city or waterfall for audioStyle.')
+                # The stage owns the range of the robots' size and applies it to
+                # what it reads; the service keeps the number asked for.
+                scale = float(body['graphicsScale']) if 'graphicsScale' in body else None
+                if scale is not None and not (math.isfinite(scale) and scale > 0):
+                    raise ValueError('graphicsScale is a number above 0.')
                 self.scene.update({'mode': mode, 'energy': max(0, min(1, float(body.get('energy', self.scene['energy'])))),
                     'palette': clean(body.get('palette', self.scene['palette']), 30)})
                 if 'effect' in body:
                     self.scene['effect'] = int(body['effect'])
-                if 'graphicsScale' in body:
-                    self.scene['graphicsScale'] = max(.75, min(2, float(body['graphicsScale'])))
+                if scale is not None:
+                    self.scene['graphicsScale'] = scale
                 if 'songVisual' in body:
                     self.scene['songVisual'] = body['songVisual']
                 if style != self.scene['audioStyle']:

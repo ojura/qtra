@@ -6009,8 +6009,9 @@ private:
         const double margin = StageLayout::margin * u;
         return QRectF(margin, contentTop(u), w - 2 * margin, std::min(L::tallest * u, graphicsBottom(w, h, u) - L::aboveRobots * u));
     }
-    // The robots' size on the stage, as a share of their drawn size.
-    struct GraphicsScale { static constexpr double smallest = .75, largest = 2.0; };
+    // The robots' size on the stage, as a multiple of their drawn size: 1
+    // without a setting. /veličina sets it as a share of the largest.
+    struct GraphicsScale { static constexpr double smallest = .4, largest = 4.0; };
     double graphicsScale() const
     {
         return std::clamp(number(state_.value(QStringLiteral("scene")).toObject(), "graphicsScale", 1), GraphicsScale::smallest, GraphicsScale::largest);
@@ -7727,19 +7728,28 @@ private:
                 // Every choice, auto too, binds to the song playing.
                 return text(state_.value(QStringLiteral("nowPlaying")).toObject(), "uid").isEmpty() ? QStringLiteral("pjesma koja svira") : QString();
             });
-        // The scene's energy and the robots' size are shares the commands set
-        // in percent.
+        // The scene's energy and the robots' size are numbers in a range, which
+        // the commands take in percent: the number itself, or a step from the
+        // value now (party_scene::NumberRange).
         constexpr int percent = 100;
-        add(QStringLiteral("energija"), {QStringLiteral("energy")}, QStringLiteral("0–%1").arg(percent), QStringLiteral("Koliko je pozornica živa"), look,
-            {QStringLiteral("100"), QStringLiteral("70"), QStringLiteral("30")},
-            [this](const CommandCall& call, CommandReply reply) {
-                bool ok = false; const int value = call.arguments.toInt(&ok);
-                if (!ok || value < 0 || value > percent) { reply(false, QStringLiteral("Energija je broj od 0 do %1.").arg(percent)); return; }
-                scene({{QStringLiteral("energy"), value / double(percent)}}, QStringLiteral("Energija: %1").arg(value), reply);
+        const party_scene::NumberRange energies{0, percent, 10};
+        const auto energyNow = [this] {
+            return qRound(unit(number(state_.value(QStringLiteral("scene")).toObject(), "energy", booth::sceneDefaults().energy)) * percent);
+        };
+        commands_->add(this, {QStringLiteral("energija"), {QStringLiteral("energy")}, QStringLiteral("%1–%2").arg(energies.smallest).arg(energies.largest),
+            QStringLiteral("Koliko je pozornica živa"), look, {},
+            [this, energies, energyNow](const CommandCall& call, CommandReply reply) {
+                const auto value = energies.value(call.arguments, energyNow());
+                if (!value) { reply(false, QStringLiteral("Energija je broj od %1 do %2.").arg(energies.smallest).arg(energies.largest)); return; }
+                scene({{QStringLiteral("energy"), *value / double(percent)}}, QStringLiteral("Energija: %1").arg(*value), reply);
             }, [sceneValue] {
                 const auto energy = sceneValue("energy");
                 return energy.isDouble() ? QString::number(qRound(energy.toDouble() * percent)) : QString();
-            });
+            }, {},
+            [energies, energyNow](const QString&) {
+                return energies.completions(energyNow(), [](int value) { return QString::number(value); },
+                    {QStringLiteral("Življe"), QStringLiteral("Mirnije"), QStringLiteral("Najživlje"), QStringLiteral("Najmirnije")});
+            }});
         add(QStringLiteral("paleta"), {QStringLiteral("palette")}, QStringLiteral("narančasta|led"), QStringLiteral("Boje pozornice"), look,
             {QStringLiteral("narančasta"), QStringLiteral("led")},
             [this](const CommandCall& call, CommandReply reply) {
@@ -7748,17 +7758,24 @@ private:
                 if (palette.isEmpty()) { reply(false, QStringLiteral("Odaberi: narančasta ili led.")); return; }
                 scene({{QStringLiteral("palette"), palette}}, QStringLiteral("Paleta: ") + call.arguments.simplified(), reply);
             }, [this] { return palette() == QStringLiteral("ice") ? QStringLiteral("led") : QStringLiteral("narančasta"); });
-        const int smallestSize = qRound(GraphicsScale::smallest * percent), largestSize = qRound(GraphicsScale::largest * percent);
-        add(QStringLiteral("veličina"), {QStringLiteral("velicina"), QStringLiteral("size")}, QStringLiteral("%1–%2").arg(smallestSize).arg(largestSize),
-            QStringLiteral("Veličina robota u postocima"), look,
-            {QStringLiteral("100"), QStringLiteral("150"), QStringLiteral("200")},
-            [this, smallestSize, largestSize](const CommandCall& call, CommandReply reply) {
-                bool ok = false; const int value = QString(call.arguments).remove(QLatin1Char('%')).trimmed().toInt(&ok);
-                if (!ok || value < smallestSize || value > largestSize) {
-                    reply(false, QStringLiteral("Veličina je postotak od %1 do %2.").arg(smallestSize).arg(largestSize)); return;
-                }
-                scene({{QStringLiteral("graphicsScale"), value / double(percent)}}, QStringLiteral("Roboti su na %1 %.").arg(value), reply);
-            }, [this] { return QStringLiteral("%1 %").arg(qRound(graphicsScale() * percent)); });
+        // The robots' size in percent is their share of the largest size the
+        // stage draws them at (GraphicsScale), so 100 is the largest, and the
+        // size they have without a setting is that share of a scale of 1.
+        const party_scene::NumberRange sizes{qRound(GraphicsScale::smallest / GraphicsScale::largest * percent), percent, 5};
+        const auto sizeNow = [this] { return qRound(graphicsScale() / GraphicsScale::largest * percent); };
+        const auto asPercent = [](int value) { return QStringLiteral("%1 %").arg(value); };
+        commands_->add(this, {QStringLiteral("veličina"), {QStringLiteral("velicina"), QStringLiteral("size")},
+            QStringLiteral("%1–%2").arg(sizes.smallest).arg(sizes.largest), QStringLiteral("Veličina robota, u postocima najveće"), look, {},
+            [this, sizes, sizeNow](const CommandCall& call, CommandReply reply) {
+                const auto value = sizes.value(call.arguments, sizeNow());
+                if (!value) { reply(false, QStringLiteral("Veličina je postotak od %1 do %2.").arg(sizes.smallest).arg(sizes.largest)); return; }
+                scene({{QStringLiteral("graphicsScale"), *value / double(percent) * GraphicsScale::largest}},
+                      QStringLiteral("Roboti su na %1 %.").arg(*value), reply);
+            }, [sizeNow, asPercent] { return asPercent(sizeNow()); }, {},
+            [sizes, sizeNow, asPercent](const QString&) {
+                return sizes.completions(sizeNow(), asPercent,
+                    {QStringLiteral("Veći roboti"), QStringLiteral("Manji roboti"), QStringLiteral("Najveći"), QStringLiteral("Najmanji")});
+            }});
         // The effects' words, from sceneEffects(), and the word for none.
         const QString noEffect = QStringLiteral("ništa");
         QStringList effectWords{noEffect};

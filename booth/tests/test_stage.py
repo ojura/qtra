@@ -1746,6 +1746,34 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual(status["panelNotice"], "Energija je broj od 0 do 100.")
         self.assertEqual(len(self.server.admin_actions), before, "a rejected command reached the service")
 
+        # A number in a range is the number itself or a step from the value now.
+        # The box offers a step each way and the range's two ends, each with
+        # the value it gives, and no list of sample values. The fixture's
+        # scene has an energy of .7 and no size, so the robots are at a scale
+        # of 1, which is 25 % of the largest.
+        sizes = self.magic("/veličina ", enter=False)["commands"]
+        self.assertEqual(sizes["suggestions"], ["/veličina +5", "/veličina -5", "/veličina 100", "/veličina 10"])
+        self.assertEqual(sizes["details"], {"/veličina +5": "Veći roboti: 30 %", "/veličina -5": "Manji roboti: 20 %",
+                                            "/veličina 100": "Najveći: 100 %", "/veličina 10": "Najmanji: 10 %"})
+        self.assertEqual(self.magic("/veličina +", enter=False)["commands"]["suggestions"], ["/veličina +5"])
+        self.assertEqual(self.magic("/energija ", enter=False)["commands"]["suggestions"],
+                         ["/energija +10", "/energija -10", "/energija 100", "/energija 0"])
+        scenes = lambda: [{key: round(value, 6) for key, value in a["body"].items()}
+                          for a in self.server.admin_actions if a["action"] == "scene"]
+        sent = len(scenes())
+        # The fixture's service does not change the state file, so every step
+        # starts from 25 % and from an energy of 70.
+        for line in ("/veličina 100", "/veličina 50 %", "/veličina +", "/veličina \u22127", "/veličina -100", "/veličina +1000",
+                     "/energija -", "/energija +100"):
+            self.magic(line)
+        self.assertEqual(scenes()[sent:], [{"graphicsScale": 4}, {"graphicsScale": 2}, {"graphicsScale": 1.2}, {"graphicsScale": .72},
+                                           {"graphicsScale": .4}, {"graphicsScale": 4}, {"energy": .6}, {"energy": 1}])
+        self.assertEqual(self.console_job("/veličina 100", "ok")["notice"], "Roboti su na 100 %.")
+        before = len(self.server.admin_actions)
+        for refused in ("/veličina 101", "/veličina 9", "/veličina veliki", "/veličina +x"):
+            self.assertEqual(self.magic(refused)["panelNotice"], "Veličina je postotak od 10 do 100.", refused)
+        self.assertEqual(len(self.server.admin_actions), before, "a refused size reached the service")
+
         status = self.magic("/robot VIV Pozdrav iz C-11!")
         self.assertEqual(status["delivery"], {**status["delivery"], "kind": "VIV", "text": "Pozdrav iz C-11!"})
         self.assertEqual(self.console_job("/robot VIV Pozdrav iz C-11!", "ok")["notice"], "VIV je krenuo.")
