@@ -98,6 +98,11 @@
 namespace {
 using party_text::rectJson;
 constexpr double pi = 3.14159265358979323846;
+// Time units: the stage's clocks count milliseconds or nanoseconds.
+constexpr int msPerSecond = 1000;
+constexpr double nsPerMs = 1e6;
+// Seconds since the clock's last lap, starting it on the first; restarts it.
+double lapSeconds(QElapsedTimer& clock) { return clock.isValid() ? clock.restart() / double(msPerSecond) : (clock.start(), 0.0); }
 double unit(double x) { return std::clamp(x, 0.0, 1.0); }
 // QPainter's arcs measure angles in sixteenths of a degree.
 constexpr int arcUnits = 16;
@@ -314,16 +319,28 @@ QImage decodeCover(QByteArray& bytes, int side, QString& error)
     QImage image = reader.read(); if (image.isNull()) error = reader.errorString();
     return image;
 }
+// The DJ window's cursors, drawn on an image `side` pixels square: a dark
+// outline under a light stroke or fill. Each shape's path is its outline in
+// that image; a cursor points at the image's centre, except the hand and the
+// arrow, which point with their tips.
+struct CursorDrawing {
+    static constexpr int side = 48, centre = side / 2;
+    static constexpr double outline = 7, stroke = 3, filledOutline = 3, hands = 4;
+    static constexpr QPoint handTip{18, 5}, arrowTip{7, 4};
+    static QColor dark() { return QColor("#07111e"); }
+    static QColor light() { return QColor("#f1fbff"); }
+};
 QCursor djCursor(Qt::CursorShape shape = Qt::ArrowCursor)
 {
-    QPixmap image(48, 48); image.fill(Qt::transparent);
+    using C = CursorDrawing;
+    QPixmap image(C::side, C::side); image.fill(Qt::transparent);
     QPainter p(&image); p.setRenderHint(QPainter::Antialiasing);
     if (shape == Qt::IBeamCursor) {
         QPainterPath beam; beam.moveTo(24, 5); beam.lineTo(24, 43);
         beam.moveTo(16, 5); beam.lineTo(32, 5); beam.moveTo(16, 43); beam.lineTo(32, 43);
-        p.setPen(QPen(QColor("#07111e"), 7, Qt::SolidLine, Qt::RoundCap)); p.drawPath(beam);
-        p.setPen(QPen(QColor("#f1fbff"), 3, Qt::SolidLine, Qt::RoundCap)); p.drawPath(beam);
-        p.end(); return QCursor(image, 24, 24);
+        p.setPen(QPen(C::dark(), C::outline, Qt::SolidLine, Qt::RoundCap)); p.drawPath(beam);
+        p.setPen(QPen(C::light(), C::stroke, Qt::SolidLine, Qt::RoundCap)); p.drawPath(beam);
+        p.end(); return QCursor(image, C::centre, C::centre);
     }
 
     if (shape == Qt::PointingHandCursor || shape == Qt::OpenHandCursor || shape == Qt::ClosedHandCursor) {
@@ -333,13 +350,13 @@ QCursor djCursor(Qt::CursorShape shape = Qt::ArrowCursor)
         hand.cubicTo(33, 17, 37, 20, 37, 24); hand.cubicTo(42, 21, 44, 25, 42, 33);
         hand.lineTo(38, 44); hand.lineTo(20, 44); hand.lineTo(7, 29);
         hand.cubicTo(4, 24, 8, 21, 12, 25); hand.closeSubpath();
-        p.setPen(QPen(QColor("#07111e"), 3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-        p.setBrush(QColor("#f1fbff")); p.drawPath(hand); p.end(); return QCursor(image, 18, 5);
+        p.setPen(QPen(C::dark(), C::filledOutline, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(C::light()); p.drawPath(hand); p.end(); return QCursor(image, C::handTip.x(), C::handTip.y());
     }
     if (shape == Qt::SizeHorCursor || shape == Qt::SplitHCursor || shape == Qt::SizeVerCursor || shape == Qt::SplitVCursor
         || shape == Qt::SizeFDiagCursor || shape == Qt::SizeBDiagCursor || shape == Qt::SizeAllCursor
         || shape == Qt::CrossCursor) {
-        p.translate(24, 24);
+        p.translate(C::centre, C::centre);
         if (shape == Qt::SizeVerCursor || shape == Qt::SplitVCursor) p.rotate(90);
         if (shape == Qt::SizeFDiagCursor) p.rotate(45);
         if (shape == Qt::SizeBDiagCursor) p.rotate(-45);
@@ -353,22 +370,23 @@ QCursor djCursor(Qt::CursorShape shape = Qt::ArrowCursor)
         };
         axis(false, shape != Qt::CrossCursor);
         if (shape == Qt::SizeAllCursor || shape == Qt::CrossCursor) axis(true, shape != Qt::CrossCursor);
-        p.setPen(QPen(QColor("#07111e"), 7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin)); p.drawPath(arrows);
-        p.setPen(QPen(QColor("#f1fbff"), 3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin)); p.drawPath(arrows);
-        p.end(); return QCursor(image, 24, 24);
+        p.setPen(QPen(C::dark(), C::outline, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin)); p.drawPath(arrows);
+        p.setPen(QPen(C::light(), C::stroke, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin)); p.drawPath(arrows);
+        p.end(); return QCursor(image, C::centre, C::centre);
     }
     if (shape == Qt::ForbiddenCursor || shape == Qt::WaitCursor || shape == Qt::BusyCursor) {
-        p.setPen(QPen(QColor("#07111e"), 7)); p.setBrush(Qt::NoBrush); p.drawEllipse(QRectF(7, 7, 34, 34));
-        p.setPen(QPen(QColor("#f1fbff"), 3)); p.drawEllipse(QRectF(7, 7, 34, 34));
-        p.setPen(QPen(QColor("#f1fbff"), 4, Qt::SolidLine, Qt::RoundCap));
+        const QRectF ring(7, 7, 34, 34);
+        p.setPen(QPen(C::dark(), C::outline)); p.setBrush(Qt::NoBrush); p.drawEllipse(ring);
+        p.setPen(QPen(C::light(), C::stroke)); p.drawEllipse(ring);
+        p.setPen(QPen(C::light(), C::hands, Qt::SolidLine, Qt::RoundCap));
         if (shape == Qt::ForbiddenCursor) p.drawLine(QPointF(12, 12), QPointF(36, 36));
         else { p.drawLine(QPointF(24, 24), QPointF(24, 12)); p.drawLine(QPointF(24, 24), QPointF(33, 28)); }
-        p.end(); return QCursor(image, 24, 24);
+        p.end(); return QCursor(image, C::centre, C::centre);
     }
     QPainterPath arrow; arrow.moveTo(7, 4); arrow.lineTo(7, 36); arrow.lineTo(16, 28);
     arrow.lineTo(23, 44); arrow.lineTo(30, 40); arrow.lineTo(23, 25); arrow.lineTo(37, 25); arrow.closeSubpath();
-    p.setPen(QPen(QColor("#07111e"), 3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin)); p.setBrush(QColor("#f1fbff")); p.drawPath(arrow);
-    p.end(); return QCursor(image, 7, 4);
+    p.setPen(QPen(C::dark(), C::filledOutline, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin)); p.setBrush(C::light()); p.drawPath(arrow);
+    p.end(); return QCursor(image, C::arrowTip.x(), C::arrowTip.y());
 }
 // One cursor owner for the DJ window, including children created later and the
 // pop-up surfaces it owns. It changes no application-wide or desktop cursor.
@@ -602,33 +620,53 @@ private:
     bool changing_ = false, queued_ = false;
 };
 
-void panel(QPainter& p, const QRectF& r, const QColor& stroke, double opacity = 0.84)
+// A card on the stage: its edge at 30% of the stroke colour, its fill dark at
+// `opacity`, its corners rounded.
+struct Panel {
+    static constexpr double edge = .30, corner = 16, opacity = .84;
+    static QColor fill(double opacity) { return QColor(11, 15, 29, qRound(255 * opacity)); }
+};
+void panel(QPainter& p, const QRectF& r, const QColor& stroke, double opacity = Panel::opacity)
 {
-    p.setPen(QPen(alpha(stroke, 0.30), 1));
-    p.setBrush(QColor(11, 15, 29, qRound(255 * opacity)));
-    p.drawRoundedRect(r, 16, 16);
+    p.setPen(QPen(alpha(stroke, Panel::edge), 1));
+    p.setBrush(Panel::fill(opacity));
+    p.drawRoundedRect(r, Panel::corner, Panel::corner);
 }
 void line(QPainter& p, QPointF a, QPointF b, QColor c, double width = 2)
 {
     p.setPen(QPen(c, width, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
     p.drawLine(a, b);
 }
+// A record: a dark disc with `grooves` rings from grooveFrom of its radius,
+// grooveStep apart, its label in the given colour, the spindle hole and a
+// shine; all but the hole in shares of the radius.
+struct Record {
+    static constexpr int grooves = 3;
+    static constexpr double grooveFrom = .43, grooveStep = .13, grooveWidth = .8, label = .32, hole = 2.2, shineWidth = 2;
+    static constexpr QPointF shineFrom{.4, -.3}, shineTo{.74, -.48};
+    static QColor edge() { return QColor("#46536c"); }
+    static QColor vinyl() { return QColor("#101522"); }
+    static QColor groove() { return QColor(96, 114, 141, 90); }
+    static QColor holeInk() { return QColor("#141a2a"); }
+    static QColor shine() { return QColor(220, 237, 255, 110); }
+};
 void disc(QPainter& p, QPointF at, double radius, QColor colour, double turn)
 {
+    using R = Record;
     p.save();
     p.translate(at); p.rotate(turn);
-    p.setPen(QPen(QColor("#46536c"), 1));
-    p.setBrush(QColor("#101522")); p.drawEllipse(QPointF(), radius, radius);
+    p.setPen(QPen(R::edge(), 1));
+    p.setBrush(R::vinyl()); p.drawEllipse(QPointF(), radius, radius);
     p.setBrush(Qt::NoBrush);
-    for (int i = 1; i <= 3; ++i) {
-        p.setPen(QPen(QColor(96, 114, 141, 90), 0.8));
-        p.drawEllipse(QPointF(), radius * (0.43 + i * 0.13), radius * (0.43 + i * 0.13));
+    for (int i = 1; i <= R::grooves; ++i) {
+        p.setPen(QPen(R::groove(), R::grooveWidth));
+        p.drawEllipse(QPointF(), radius * (R::grooveFrom + i * R::grooveStep), radius * (R::grooveFrom + i * R::grooveStep));
     }
     p.setPen(Qt::NoPen); p.setBrush(colour);
-    p.drawEllipse(QPointF(), radius * 0.32, radius * 0.32);
-    p.setBrush(QColor("#141a2a")); p.drawEllipse(QPointF(), 2.2, 2.2);
-    line(p, QPointF(radius * .4, -radius * .3), QPointF(radius * .74, -radius * .48),
-         QColor(220, 237, 255, 110), 2);
+    p.drawEllipse(QPointF(), radius * R::label, radius * R::label);
+    p.setBrush(R::holeInk()); p.drawEllipse(QPointF(), R::hole, R::hole);
+    line(p, QPointF(radius * R::shineFrom.x(), radius * R::shineFrom.y()), QPointF(radius * R::shineTo.x(), radius * R::shineTo.y()),
+         R::shine(), R::shineWidth);
     p.restore();
 }
 
@@ -666,14 +704,32 @@ const QStringList& commandJokes()
     return jokes;
 }
 
-// The fleet: robots 0 to fleetSize - 1, each with its name, its way of moving
-// and its colour.
-constexpr int fleetSize = 4;
-QString robotName(int kind)
-{
-    return kind == 0 ? QStringLiteral("EagleRed") : kind == 1 ? QStringLiteral("VIV")
-        : kind == 2 ? QStringLiteral("Navines") : QStringLiteral("MORUS");
-}
+// The fleet: robots 0 to fleetSize - 1. Each has its name; its own colour,
+// which is its body here and its track and dock wherever the controller's
+// model is drawn; whether it flies; its mark in an act's formation, as an
+// index into the flyers' or the walkers' marks, or -1 for none (MORUS only
+// delivers); whether it carries on a fork; its scale on its mark and on the
+// delivery lane; the half span of its rotor arms if it flies; and how far
+// its resting row without marks lies from FleetRest::row.
+struct FleetRobot {
+    const char* name;
+    const char* tint;
+    bool flies;
+    int mark;
+    bool forklift;
+    double markScale, deliveryScale, rotorSpan, restShift;
+};
+constexpr std::array<FleetRobot, 4> fleetRobots{{
+    {"EagleRed", "#d9534f", true, 0, false, 1.05, 1.45, 31, -.07},
+    {"VIV", "#f17c75", false, 0, false, 1.15, 1.45, 0, .03},
+    {"Navines", "#729bef", false, 1, true, 1.15, 1.45, 0, .03},
+    {"MORUS", "#ffbd70", true, -1, false, 1.15, 3.3, 43, .03},
+}};
+constexpr int fleetSize = int(fleetRobots.size());
+// A robot's facts by its kind; a kind outside the fleet reads as the last
+// robot, so the status names MORUS before the first delivery.
+const FleetRobot& fleetRobot(int kind) { return fleetRobots[std::size_t(kind >= 0 && kind < fleetSize ? kind : fleetSize - 1)]; }
+QString robotName(int kind) { return QString::fromLatin1(fleetRobot(kind).name); }
 QStringList fleetNames()
 {
     QStringList names;
@@ -684,85 +740,134 @@ QStringList fleetNames()
 // its delivery's jobs "arrive", "tell" and "leave".
 QString robotResource(int kind) { return QStringLiteral("robot.") + robotName(kind); }
 QString deliveryJob(const char* step, int kind) { return QLatin1String(step) + QLatin1Char('.') + robotName(kind); }
-bool robotFlies(int kind) { return kind == 0 || kind == 3; }
-// A robot's own colour: its body here, and its track and dock wherever the
-// controller's model is drawn.
-QColor robotTint(int kind)
-{
-    return kind == 0 ? QColor("#d9534f") : kind == 1 ? QColor("#f17c75") : kind == 2 ? QColor("#729bef") : QColor("#ffbd70");
-}
+bool robotFlies(int kind) { return fleetRobot(kind).flies; }
+bool robotHasMark(int kind) { return fleetRobot(kind).mark >= 0; }
+QColor robotTint(int kind) { return QColor(fleetRobot(kind).tint); }
+
+// A robot's drawing, in its own units: x to the right, y down from its
+// body's reference point. A flyer bobs and tilts, its four rotors spin at
+// the ends of its arms, and a record it carries hangs on two ropes and
+// swings. A walker rolls on three wheels, bobs with the beat and waves a
+// two-link arm; the forklift carries a record on its fork, the others on
+// their roof. Every robot blinks.
+struct RobotDrawing {
+    static QColor ink() { return QColor("#0a1728"); }
+    static QColor steel() { return QColor("#647b95"); }
+    static QColor light() { return QColor("#e6f4ff"); }
+    static QColor motor() { return QColor("#33485f"); }
+    static QColor cab() { return QColor("#9babb6"); }
+    static QColor eye() { return QColor("#9af6ff"); }
+    static QColor record() { return QColor("#ff843b"); }
+    static constexpr double outline = 1.3, boxCorner = 4;
+    // A flyer's bob and tilt; its arms, motors and rotors.
+    static constexpr double bobSpeed = 2.4, bob = 2.5, tiltSpeed = .9, tilt = 3, tiltPerFacing = 3;
+    static constexpr double armDepth = 11, armWidth = 6, armCore = 3, armCoreLift = 1, motorWidth = 5, motorHeight = 3;
+    static constexpr double rotorRing = .7, rotorRingWidth = 2, rotor = 12, rotorFlicker = 3, rotorSpin = 42, rotorHeight = 2.2, rotorLift = 3;
+    static constexpr QRectF flyerBody{-14, -15, 28, 29}, flyerVisor{-10, -10, 20, 12};
+    static constexpr double flyerBodyCorner = 9, legWidth = 2;
+    static constexpr QPointF legHip{8, 9}, legKnee{15, 24}, legFoot{23, 24};
+    // A record a flyer carries: its ropes, its swing and where it hangs.
+    static constexpr double swingSpeed = 2.1, swing = 7, ropeX = 7, ropeTop = 14, ropeBottom = 43, ropeWidth = 1.3;
+    static constexpr double hangingRecord = 15, carriedRecord = 16, recordSpin = 30;
+    static constexpr QPointF hanging{0, 54}, onFork{47, -12}, onRoof{0, -39};
+    // A walker's beat bob, wheels, base, cab and window.
+    static constexpr double beatBob = 2.0, wheelY = 15, wheelRadius = 8, wheelSpacing = 20, spoke = 5, rollPerTurn = 7, wheelEdge = 1.5;
+    static constexpr QRectF walkerBase{-28, -7, 55, 22}, walkerCab{-18, -23, 36, 19}, walkerWindow{-11, -18, 23, 11};
+    static constexpr double baseCorner = 5, windowCorner = 3;
+    // The forklift's mast and fork; another walker's antenna.
+    static constexpr double mastLeft = 24, mastRight = 32, mastTop = -35, mastBottom = 18, forkY = 4, forkFrom = 27, forkTo = 51, mastWidth = 3;
+    static constexpr double antennaX = -21, antennaFrom = -22, antennaTo = -36, antennaWidth = 2, antennaTipWidth = 4, antennaTipHeight = 2;
+    // The waving arm: its joints, the elbow's sway and the hand's lift on the beat.
+    static constexpr QPointF shoulder{-22, -4}, elbow{-37, -7}, hand{-39, -26};
+    static constexpr double elbowSway = 3, elbowSpeed = 3, handLift = 15, upperArm = 3, forearm = 2;
+    // The eyes: their place, how far they look with the facing, and the blink.
+    static constexpr double eyeX = 4, eyeLook = 1.1, flyerEyeY = -5, walkerEyeY = -13, eyeWidth = 2;
+    static constexpr double blinkPeriod = 5.7, blinkPhase = 1.3, blinkLength = .13, closedEye = .6, openEye = 2.4;
+    // How far the body's reference point stands above the floor: the bottom
+    // of a walker's wheels.
+    static constexpr double groundClearance = wheelY + wheelRadius;
+    // Where a robot carries a record, at rest.
+    static QPointF cargo(int kind)
+    {
+        const FleetRobot& robot = fleetRobot(kind);
+        return robot.flies ? hanging : robot.forklift ? onFork : onRoof;
+    }
+};
 
 // Vehicle coordinates are independent of the view. The name tag is a separate
 // scene item (see fleetTag), so it keeps its readable screen size and depth.
 void robot(QPainter& p, int kind, QPointF at, double scale, double time,
            double travelled, double direction, double pulse, bool carrying)
 {
-    const bool air = kind == 0 || kind == 3;
-    const QColor ink("#0a1728"), steel("#647b95"), light("#e6f4ff");
+    using D = RobotDrawing;
+    const FleetRobot& facts = fleetRobot(kind);
+    const bool air = facts.flies;
+    const QColor ink = D::ink(), steel = D::steel(), light = D::light();
     const QColor colour = robotTint(kind);
     p.save(); p.translate(at); p.scale(scale, scale);
-    const double bob = air ? std::sin(time * 2.4 + kind) * 2.5 : -pulse * 2.0;
+    const double bob = air ? std::sin(time * D::bobSpeed + kind) * D::bob : -pulse * D::beatBob;
     p.translate(0, bob);
-    if (air) p.rotate(std::sin(time * .9 + kind) * 3.0 + direction * 3.0);
-    const auto box = [&](QRectF r, QColor fill, double radius = 4) {
-        p.setPen(QPen(ink, 1.3)); p.setBrush(fill); p.drawRoundedRect(r, radius, radius);
+    if (air) p.rotate(std::sin(time * D::tiltSpeed + kind) * D::tilt + direction * D::tiltPerFacing);
+    const auto box = [&](QRectF r, QColor fill, double radius = D::boxCorner) {
+        p.setPen(QPen(ink, D::outline)); p.setBrush(fill); p.drawRoundedRect(r, radius, radius);
     };
+    const auto mirrored = [](QPointF point, double sign) { return QPointF(sign * point.x(), point.y()); };
     if (air) {
-        const double span = kind == 3 ? 43.0 : 31.0;
+        const double span = facts.rotorSpan;
         for (double sign : {-1.0, 1.0}) {
             for (double depth : {-1.0, 1.0}) {
-                const QPointF motor(sign * span, depth * 11);
-                line(p, QPointF(), motor, ink, 6);
-                line(p, QPointF(0, -1), motor - QPointF(0, 1), steel, 3);
-                p.setPen(QPen(light, 1)); p.setBrush(QColor("#33485f"));
-                p.drawEllipse(motor, 5, 3);
-                p.setPen(QPen(alpha(colour, .7), 2));
-                const double rotor = 12 + 3 * std::sin(time * 42 + sign + depth);
-                p.drawEllipse(motor - QPointF(0, 3), rotor, 2.2);
-                line(p, motor - QPointF(rotor, 3), motor + QPointF(rotor, -3), light, 1);
+                const QPointF motor(sign * span, depth * D::armDepth);
+                line(p, QPointF(), motor, ink, D::armWidth);
+                line(p, QPointF(0, -D::armCoreLift), motor - QPointF(0, D::armCoreLift), steel, D::armCore);
+                p.setPen(QPen(light, 1)); p.setBrush(D::motor());
+                p.drawEllipse(motor, D::motorWidth, D::motorHeight);
+                p.setPen(QPen(alpha(colour, D::rotorRing), D::rotorRingWidth));
+                const double rotor = D::rotor + D::rotorFlicker * std::sin(time * D::rotorSpin + sign + depth);
+                p.drawEllipse(motor - QPointF(0, D::rotorLift), rotor, D::rotorHeight);
+                line(p, motor - QPointF(rotor, D::rotorLift), motor + QPointF(rotor, -D::rotorLift), light, 1);
             }
         }
-        box(QRectF(-14, -15, 28, 29), colour, 9);
-        box(QRectF(-10, -10, 20, 12), ink);
+        box(D::flyerBody, colour, D::flyerBodyCorner);
+        box(D::flyerVisor, ink);
         for (double sign : {-1.0, 1.0}) {
-            line(p, QPointF(sign * 8, 9), QPointF(sign * 15, 24), steel, 2);
-            line(p, QPointF(sign * 15, 24), QPointF(sign * 23, 24), steel, 2);
+            line(p, mirrored(D::legHip, sign), mirrored(D::legKnee, sign), steel, D::legWidth);
+            line(p, mirrored(D::legKnee, sign), mirrored(D::legFoot, sign), steel, D::legWidth);
         }
         if (carrying) {
-            const double swing = std::sin(time * 2.1) * 7.0;
-            line(p, QPointF(-7, 14), QPointF(swing, 43), light, 1.3);
-            line(p, QPointF(7, 14), QPointF(swing, 43), light, 1.3);
-            disc(p, QPointF(swing, 54), 15, QColor("#ff843b"), time * 30);
+            const double swing = std::sin(time * D::swingSpeed) * D::swing;
+            line(p, QPointF(-D::ropeX, D::ropeTop), QPointF(swing, D::ropeBottom), light, D::ropeWidth);
+            line(p, QPointF(D::ropeX, D::ropeTop), QPointF(swing, D::ropeBottom), light, D::ropeWidth);
+            disc(p, D::cargo(kind) + QPointF(swing, 0), D::hangingRecord, D::record(), time * D::recordSpin);
         }
     } else {
-        for (double x : {-20.0, 0.0, 20.0}) {
-            p.setPen(QPen(steel, 1.5)); p.setBrush(ink); p.drawEllipse(QPointF(x, 15), 8, 8);
-            const double a = travelled / 7;
-            line(p, QPointF(x, 15), QPointF(x + std::cos(a) * 5, 15 + std::sin(a) * 5), light, 1);
+        for (double x : {-D::wheelSpacing, 0.0, D::wheelSpacing}) {
+            p.setPen(QPen(steel, D::wheelEdge)); p.setBrush(ink); p.drawEllipse(QPointF(x, D::wheelY), D::wheelRadius, D::wheelRadius);
+            const double a = travelled / D::rollPerTurn;
+            line(p, QPointF(x, D::wheelY), QPointF(x + std::cos(a) * D::spoke, D::wheelY + std::sin(a) * D::spoke), light, 1);
         }
-        box(QRectF(-28, -7, 55, 22), colour, 5);
-        box(QRectF(-18, -23, 36, 19), QColor("#9babb6"), 4);
-        box(QRectF(-11, -18, 23, 11), ink, 3);
-        if (kind == 2) {
-            for (double x : {24.0, 32.0}) line(p, QPointF(x, -35), QPointF(x, 18), light, 3);
-            line(p, QPointF(24, -35), QPointF(32, -35), light, 3);
-            line(p, QPointF(27, 4), QPointF(51, 4), light, 3);
-            if (carrying) disc(p, QPointF(47, -12), 16, QColor("#ff843b"), time * 30);
+        box(D::walkerBase, colour, D::baseCorner);
+        box(D::walkerCab, D::cab(), D::boxCorner);
+        box(D::walkerWindow, ink, D::windowCorner);
+        if (facts.forklift) {
+            for (double x : {D::mastLeft, D::mastRight}) line(p, QPointF(x, D::mastTop), QPointF(x, D::mastBottom), light, D::mastWidth);
+            line(p, QPointF(D::mastLeft, D::mastTop), QPointF(D::mastRight, D::mastTop), light, D::mastWidth);
+            line(p, QPointF(D::forkFrom, D::forkY), QPointF(D::forkTo, D::forkY), light, D::mastWidth);
         } else {
-            line(p, QPointF(-21, -22), QPointF(-21, -36), steel, 2);
-            p.setPen(Qt::NoPen); p.setBrush(light); p.drawEllipse(QPointF(-21, -36), 4, 2);
-            if (carrying) disc(p, QPointF(0, -39), 16, QColor("#ff843b"), time * 30);
+            line(p, QPointF(D::antennaX, D::antennaFrom), QPointF(D::antennaX, D::antennaTo), steel, D::antennaWidth);
+            p.setPen(Qt::NoPen); p.setBrush(light); p.drawEllipse(QPointF(D::antennaX, D::antennaTo), D::antennaTipWidth, D::antennaTipHeight);
         }
+        if (carrying) disc(p, D::cargo(kind), D::carriedRecord, D::record(), time * D::recordSpin);
         // A two-link waving arm. Its endpoint follows the beat without moving
         // the body or its cargo, the same separation used by the book's fleet.
-        const QPointF shoulder(-22, -4), hand(-39, -26 - pulse * 15);
-        const QPointF elbow(-37 + std::sin(time * 3) * 3, -7);
-        line(p, shoulder, elbow, steel, 3); line(p, elbow, hand, light, 2);
+        const QPointF hand = D::hand - QPointF(0, pulse * D::handLift);
+        const QPointF elbow = D::elbow + QPointF(std::sin(time * D::elbowSpeed) * D::elbowSway, 0);
+        line(p, D::shoulder, elbow, steel, D::upperArm); line(p, elbow, hand, light, D::forearm);
     }
-    const double blink = std::fmod(time + kind * 1.3, 5.7) < .13 ? .6 : 2.4;
-    p.setPen(Qt::NoPen); p.setBrush(QColor("#9af6ff"));
-    p.drawEllipse(QPointF(-4 + direction * 1.1, air ? -5 : -13), 2, blink);
-    p.drawEllipse(QPointF(4 + direction * 1.1, air ? -5 : -13), 2, blink);
+    const double blink = std::fmod(time + kind * D::blinkPhase, D::blinkPeriod) < D::blinkLength ? D::closedEye : D::openEye;
+    const double eyeY = air ? D::flyerEyeY : D::walkerEyeY;
+    p.setPen(Qt::NoPen); p.setBrush(D::eye());
+    p.drawEllipse(QPointF(-D::eyeX + direction * D::eyeLook, eyeY), D::eyeWidth, blink);
+    p.drawEllipse(QPointF(D::eyeX + direction * D::eyeLook, eyeY), D::eyeWidth, blink);
     p.restore();
 }
 
@@ -802,6 +907,8 @@ struct StageInk {
     static QColor countdownDigits() { return QColor(255, 244, 228); }
     static QColor bookTitle() { return QColor("#f9e6d5"); }
     static QColor bookSource() { return QColor("#a6b6ca"); }
+    static QColor tag() { return QColor("#eaf6ff"); }                  // a robot's name tag
+    static QColor bubble() { return QColor("#ffe4cc"); }               // a delivery robot's words
     // The lyrics card: its state and attribution, a reason it shows nothing,
     // the hint and the next line, the label over the next line, the rule
     // above it, the line's base colour and its syllables not sung yet.
@@ -840,16 +947,19 @@ enum MagicRole {
 enum MagicKind { MagicSong = 1, MagicCommand, MagicChoice };
 
 // Line icons for the command groups, in the stage's rounded line-art style.
+// Each icon is drawn on a `grid` units square around its centre, with
+// strokes `stroke` units wide; its paths are its outline in that grid.
+struct GroupIcon { static constexpr double grid = 24, stroke = 1.9; };
 void paintGroupIcon(QPainter& p, const QString& group, const QPointF& centre, double size, const QColor& ink)
 {
-    p.save(); p.translate(centre); p.scale(size / 24, size / 24);
-    p.setPen(QPen(ink, 1.9, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin)); p.setBrush(Qt::NoBrush);
+    p.save(); p.translate(centre); p.scale(size / GroupIcon::grid, size / GroupIcon::grid);
+    p.setPen(QPen(ink, GroupIcon::stroke, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin)); p.setBrush(Qt::NoBrush);
     const auto dot = [&](QPointF at, double radius) { p.save(); p.setPen(Qt::NoPen); p.setBrush(ink); p.drawEllipse(at, radius, radius); p.restore(); };
     if (group == QStringLiteral("Govor")) {
         QPainterPath bubble; bubble.addRoundedRect(QRectF(-10, -8, 14, 11), 4, 4);
         bubble.moveTo(-6, 3); bubble.lineTo(-8, 8); bubble.lineTo(-2, 3);
         p.drawPath(bubble);
-        p.drawArc(QRectF(2, -6, 6, 7), -60 * 16, 120 * 16); p.drawArc(QRectF(3, -9, 9, 13), -55 * 16, 110 * 16);
+        p.drawArc(QRectF(2, -6, 6, 7), -60 * arcUnits, 120 * arcUnits); p.drawArc(QRectF(3, -9, 9, 13), -55 * arcUnits, 110 * arcUnits);
     } else if (group == QStringLiteral("Izgled")) {
         QPainterPath palette; palette.moveTo(0, -9);
         palette.cubicTo(7, -9, 10, -4, 10, 0); palette.cubicTo(10, 4, 6, 4, 4.5, 4);
@@ -1642,7 +1752,7 @@ public:
         }
         hiding_ = !shown;
         auto* opacity = new QPropertyAnimation(fade, QByteArrayLiteral("opacity"), fade);
-        opacity->setDuration(int(party_scene::Fade::responseSeconds * 1000 * std::abs((shown ? 1.0 : 0.0) - from)));
+        opacity->setDuration(int(party_scene::Fade::responseSeconds * msPerSecond * std::abs((shown ? 1.0 : 0.0) - from)));
         opacity->setStartValue(from); opacity->setEndValue(shown ? 1.0 : 0.0); opacity->setEasingCurve(QEasingCurve::InOutQuad);
         connect(opacity, &QPropertyAnimation::finished, this, [this, fade, shown] {
             if (graphicsEffect() != fade) return;
@@ -3858,7 +3968,7 @@ public:
                 const double shown = std::max({number(caption, "seconds", 7), words.size() / 17.0 + 1.8, 4.5});
                 des_->post(QStringLiteral("cue"), {{QStringLiteral("id"), id}, {QStringLiteral("text"), words},
                                                    {QStringLiteral("seconds"), shown}, {QStringLiteral("createdAt"), double(created)}});
-                lastExternalCue_ = clock_.elapsed() / 1000.0;
+                lastExternalCue_ = seconds();
             }
         }
         const QJsonObject now = state.value(QStringLiteral("nowPlaying")).toObject();
@@ -4183,7 +4293,7 @@ protected:
         const QRect dirty = event->rect();
         p.drawImage(QRectF(dirty), layer_, QRectF(QPointF(dirty.topLeft()) * ratio, QSizeF(dirty.size()) * ratio));
         paintAnimated(p, dirty);
-        paintMs_ = paintMs_ * .9 + paintClock.nsecsElapsed() / 1000000.0 * .1;
+        paintMs_ = paintMs_ * (1 - paintTimingWeight) + paintClock.nsecsElapsed() / nsPerMs * paintTimingWeight;
     }
     // Time-driven parts of the overlay, drawn over the cached layer.
     void paintAnimated(QPainter& p, const QRect& dirty)
@@ -4937,7 +5047,7 @@ private:
             if (timing == QStringLiteral("none")) { if (!start.isNull()) return false; }
             else {
                 if (!start.isDouble() || !std::isfinite(start.toDouble()) || start.toDouble() < 0
-                    || start.toDouble() < previous || start.toDouble() > 24.0 * 60 * 60 * 1000) return false;
+                    || start.toDouble() < previous || start.toDouble() > 24.0 * 60 * 60 * msPerSecond) return false;
                 previous = start.toDouble();
             }
         }
@@ -5383,7 +5493,7 @@ private:
         karaokeGeometry_ = {{QStringLiteral("bounds"), rectJson(at.card)}, {QStringLiteral("lineBounds"), rectJson(at.line)},
                             {QStringLiteral("note"), QJsonArray{note.x(), note.y()}}};
     }
-    double seconds() const { return clock_.elapsed() / 1000.0; }
+    double seconds() const { return clock_.elapsed() / double(msPerSecond); }
     QString palette() const { return text(state_.value(QStringLiteral("scene")).toObject(), "palette"); }
     QColor warm() const { return StageInk::warm(palette()); }
     QString sceneMode() const
@@ -5467,7 +5577,7 @@ private:
         const QRegion animated = animatedRegion(t);
         // The photograph fades in and out at the scene's pace
         // (party_scene::Fade); the layer is drawn again while it moves.
-        const double bookElapsed = bookClock_.isValid() ? bookClock_.restart() / 1000.0 : (bookClock_.start(), 0.0);
+        const double bookElapsed = lapSeconds(bookClock_);
         if (bookShown_.advance(bookVisible(), bookElapsed)) invalidateLayer();
         else if (!(animated + animated_).isEmpty()) update(animated + animated_);
         animated_ = animated;
@@ -5563,34 +5673,38 @@ private:
         const double u = layoutUnit(w, h);
         const QColor orange = warm(), cyan = StageInk::cool();
         const QString mode = sceneMode();
-        const double energy = unit(number(state_.value(QStringLiteral("scene")).toObject(), "energy", .55));
+        using A = Ambience;
+        const double energy = unit(number(state_.value(QStringLiteral("scene")).toObject(), "energy", A::energy));
         // The host's audio snippet owns scale and tint. The fleet reads those
         // outputs instead of opening a second audio stream.
-        const double pulse = unit((cube_->m_tint.y() - .5) * 2.2), reaction = .20 + energy * .8;
+        const double pulse = unit((cube_->m_tint.y() - A::tintRest) * A::tintGain), reaction = A::calm + energy * (1 - A::calm);
         // Ambient marks live on one far plane. Bodies are separate submissions,
         // so foreground dancers and the existing 3-D depth can cross the fleet.
         // The ambience and the fleet are fade groups of the scene
         // (party_scene::Fade): a change of scene mode fades them in and out.
         if (mode != QStringLiteral("quiet")) {
             const auto ambience = frame.group(QStringLiteral("stage.ambience.") + mode);
-            frame.add(QStringLiteral("fleet-ambience"), 35.F, [&](QPainter& p) {
+            frame.add(QStringLiteral("fleet-ambience"), A::depth, [&](QPainter& p) {
                 if (mode == QStringLiteral("laser")) {
                     p.save(); p.setCompositionMode(QPainter::CompositionMode_Plus);
-                    for (int i = 0; i < 12; ++i) {
-                        const double a = t * .11 + i * pi / 6;
-                        const QPointF start(w * (i % 2 ? .92 : .08), h * .78);
-                        const QPointF end(w * .5 + std::sin(a) * w * .62, h * (.19 + .18 * std::cos(a * 1.3)));
-                        line(p, start, end, alpha(i % 2 ? cyan : orange, (.05 + pulse * .10) * reaction), 2 * u);
+                    for (int i = 0; i < A::lasers; ++i) {
+                        const double a = t * A::laserSpeed + i * 2 * pi / A::lasers;
+                        const QPointF start(w * (i % 2 ? 1 - A::laserFoot : A::laserFoot), h * A::laserRow);
+                        const QPointF end(w / 2 + std::sin(a) * w * A::laserReach, h * (A::laserTop + A::laserDip * std::cos(a * A::laserDipSpeed)));
+                        line(p, start, end, alpha(i % 2 ? cyan : orange, (A::laserInk + pulse * A::laserPulse) * reaction), A::laserWidth * u);
                     }
                     p.restore();
                 } else if (mode != QStringLiteral("quiet")) {
+                    // Sparks on a sunflower spiral (golden-angle steps), each
+                    // ring drifting at its own speed.
                     p.save(); p.setCompositionMode(QPainter::CompositionMode_Plus);
-                    for (int i = 0; i < 38; ++i) {
-                        const double a = i * 2.399963 + t * (.04 + (i % 4) * .009);
-                        const double r = .20 + .26 * ((i * 17) % 37) / 37.0;
-                        const QPointF v(w * .5 + std::cos(a) * w * r, h * .49 + std::sin(a) * h * r * .7);
-                        p.setPen(Qt::NoPen); p.setBrush(alpha(i % 3 ? cyan : orange, .18 + pulse * .22));
-                        p.drawEllipse(v, (1.0 + i % 3 + pulse) * u, (1.0 + i % 3 + pulse) * u);
+                    for (int i = 0; i < A::sparks; ++i) {
+                        const double a = i * A::goldenAngle + t * (A::drift + (i % A::driftRings) * A::driftStep);
+                        const double r = A::innermost + A::spread * ((i * A::scatter) % A::scatterRing) / double(A::scatterRing);
+                        const QPointF v(w / 2 + std::cos(a) * w * r, h * A::sparkRow + std::sin(a) * h * r * A::sparkAspect);
+                        p.setPen(Qt::NoPen); p.setBrush(alpha(i % A::sparkSizes ? cyan : orange, A::sparkInk + pulse * A::sparkPulse));
+                        const double size = (1.0 + i % A::sparkSizes + pulse) * u;
+                        p.drawEllipse(v, size, size);
                     }
                     p.restore();
                 }
@@ -5617,7 +5731,7 @@ private:
         if (covering && (formation.covers != covers_ || formation.songCard != songCard_)) {
             covers_ = formation.covers; songCard_ = formation.songCard; layerDirty_ = true;
         }
-        const double coverElapsed = coverClock_.isValid() ? coverClock_.restart() / 1000.0 : (coverClock_.start(), 0.0);
+        const double coverElapsed = lapSeconds(coverClock_);
         if (covered_.advance(covering, coverElapsed)) layerDirty_ = true;
         if (!covering && covered_.hidden() && (!covers_.empty() || !songCard_.isEmpty())) {
             covers_.clear(); songCard_ = QRectF(); layerDirty_ = true;
@@ -5625,8 +5739,10 @@ private:
         if (layerDirty_) { update(); QMetaObject::invokeMethod(this, [this] { applyControlCover(); }, Qt::QueuedConnection); }
         const QRectF stageArea(0, 0, w, h);
         if (mode == QStringLiteral("robots")) {
+            using S = FleetScene;
             const auto fleet = frame.group(QStringLiteral("stage.fleet"));
-            for (int kind = 0; kind < 3; ++kind) {
+            for (int kind = 0; kind < fleetSize; ++kind) {
+                if (!robotHasMark(kind)) continue;
                 // A robot that is out on a delivery has left its mark.
                 const double present = fleetPresence(kind, t);
                 if (present <= 0) continue;
@@ -5635,20 +5751,20 @@ private:
                 // act's text (clearShift).
                 const auto raw = fleetPose(kind, w, h, u, t, formation);
                 const QRectF drawn = frame.measure([&](QPainter& p) {
-                    robot(p, kind, raw.at, raw.scale, t + kind, t * 18, raw.facing, pulse, raw.carrying);
+                    robot(p, kind, raw.at, raw.scale, t + kind, t * S::rollSpeed, raw.facing, pulse, raw.carrying);
                 });
                 const auto pose = moved(raw, clearShift(id, [&](QPointF shift) { return drawn.translated(shift); },
-                                                        std::max(drawn.width() * .5, 120 * u), stageArea, raw.flying, t), h);
+                                                        std::max(drawn.width() * S::approachShare, S::approach * u), stageArea, raw.flying, t), h);
                 if (pose.flying) frame.ground(id + QStringLiteral("-shadow"), [&](QPainter& p) {
                     // A flyer's shadow marks the floor point that sets its depth.
-                    p.setPen(Qt::NoPen); p.setBrush(QColor(0, 0, 0, int(72 * present)));
-                    p.drawEllipse(pose.floor, 30 * pose.scale, 6 * pose.scale);
+                    p.setPen(Qt::NoPen); p.setBrush(QColor(0, 0, 0, int(S::shadowAlpha * present)));
+                    p.drawEllipse(pose.floor, S::shadowWidth * pose.scale, S::shadowHeight * pose.scale);
                 });
                 frame.add(id, pose.depth, [&](QPainter& p) {
                     p.setOpacity(present);
-                    robot(p, kind, pose.at, pose.scale, t + kind, t * 18, pose.facing, pulse, pose.carrying);
+                    robot(p, kind, pose.at, pose.scale, t + kind, t * S::rollSpeed, pose.facing, pulse, pose.carrying);
                 });
-                if (present > .5) fleetTag(frame, id, kind, pose, h, u, orange);
+                if (present > S::tagFrom) fleetTag(frame, id, kind, pose, h, u, orange);
             }
         }
         for (auto& delivery : deliveries_) {
@@ -5661,29 +5777,29 @@ private:
             const QString id = QStringLiteral("fleet-delivery-") + robotName(delivery.kind);
             fitDelivery(frame, w, h, u, delivery, formation, t);
             const auto raw = deliveryPose(w, h, u, delivery, t, formation);
-            const bool talking = telling(delivery, t, 1.0);
+            using S = FleetScene;
+            const bool talking = telling(delivery, t, S::bubbleLead);
             const QRectF drawn = frame.measure([&](QPainter& p) {
                 robot(p, delivery.kind, raw.at, raw.scale, t, raw.at.x(), 1, pulse, raw.carrying);
             });
             const auto pose = moved(raw, clearShift(id, [&](QPointF shift) {
                 const QRectF robotBox = drawn.translated(shift);
                 return talking ? robotBox.united(bubbleAt(w, h, u, delivery, t, moved(raw, shift, h)).box) : robotBox;
-            }, 240 * u, stageArea, raw.flying, t), h);
+            }, S::deliveryApproach * u, stageArea, raw.flying, t), h);
             frame.add(id, pose.depth, [&](QPainter& p) {
                 robot(p, delivery.kind, pose.at, pose.scale, t, pose.at.x(), 1, pulse, pose.carrying);
             });
             const double handed = t - handoverAt(delivery);
-            if (handed >= 0 && handed < 5.5) {
+            if (handed >= 0 && handed < S::recordFlight) {
                 // The delivered record flies from the robot to the deck. When
                 // the deck lies on the act's text, the record lands next to it,
                 // on the side it comes from, so its flight does not cross it.
                 // On the way it steps out of the act's text like a performer
                 // that flies (clearShift).
-                const double fade = std::min(1.0, (5.5 - handed) / 2), delivered = smooth(handed / 1.3);
-                const double radius = 28 * u * graphicsScale(), turn = t * 36;
-                const QPointF pickup(pose.at.x() + (delivery.kind == 2 ? 47 * pose.scale : 0),
-                                     pose.at.y() + (robotFlies(delivery.kind) ? 54 : delivery.kind == 2 ? -12 : -39) * pose.scale);
-                const QPointF deck(w * centreX, h * .57);
+                const double fade = std::min(1.0, (S::recordFlight - handed) / S::recordFade), delivered = smooth(handed / S::recordLands);
+                const double radius = S::record * u * graphicsScale(), turn = t * S::recordSpin;
+                const QPointF pickup = pose.at + RobotDrawing::cargo(delivery.kind) * pose.scale;
+                const QPointF deck(w * centreX, h * S::deckRow);
                 const QRectF record = frame.measure([&](QPainter& p) { disc(p, deck, radius, orange, turn); });
                 const QPointF landing = deck + clearShift(id + QStringLiteral("-record"),
                     [&](QPointF shift) { return record.translated(shift); }, 0, stageArea, true, t, QPointF(0, pickup.y() - deck.y()));
@@ -5704,6 +5820,55 @@ private:
         for (auto it = clearings_.begin(); it != clearings_.end();)
             it = it->second.motion.time == t ? std::next(it) : clearings_.erase(it);
     }
+    // The ambience behind the fleet, on one far plane at `depth`: the scene's
+    // energy (energy when unset) and the audio pulse, read from the cube's
+    // tint around tintRest with tintGain, light it; at no energy it is at
+    // `calm`. In the laser mode, `lasers` beams rise from the floor's sides
+    // (laserFoot from each edge, at laserRow) and sweep across; otherwise
+    // `sparks` sparks of sparkSizes sizes circle the centre.
+    struct Ambience {
+        static constexpr float depth = 35.F;
+        static constexpr double energy = .55, tintRest = .5, tintGain = 2.2, calm = .20;
+        static constexpr int lasers = 12;
+        static constexpr double laserSpeed = .11, laserFoot = .08, laserRow = .78, laserReach = .62, laserTop = .19, laserDip = .18, laserDipSpeed = 1.3;
+        static constexpr double laserInk = .05, laserPulse = .10, laserWidth = 2;
+        static constexpr int sparks = 38, driftRings = 4, scatter = 17, scatterRing = 37, sparkSizes = 3;
+        static constexpr double goldenAngle = 2.399963, drift = .04, driftStep = .009, innermost = .20, spread = .26;
+        static constexpr double sparkRow = .49, sparkAspect = .7, sparkInk = .18, sparkPulse = .22;
+    };
+    // How the scene shows the fleet. A robot on its mark rolls its wheels
+    // rollSpeed units a second and moves out of the act's text from
+    // `approach` layout units away, or approachShare of its width; a flyer's
+    // shadow is shadowWidth x shadowHeight robot units at shadowAlpha; a tag
+    // shows while the robot is more than tagFrom present. A delivery robot
+    // moves out together with its bubble from bubbleLead seconds before the
+    // bubble shows, from deliveryApproach away. The record it hands over
+    // flies to the deck (at deckRow of the height) in recordLands seconds,
+    // spinning recordSpin degrees a second, is `record` layout units in
+    // radius at the graphics scale, and fades over the last recordFade of
+    // recordFlight seconds.
+    struct FleetScene {
+        static constexpr double rollSpeed = 18, approach = 120, approachShare = .5, shadowWidth = 30, shadowHeight = 6, tagFrom = .5;
+        static constexpr int shadowAlpha = 72;
+        static constexpr double bubbleLead = 1.0, deliveryApproach = 240;
+        static constexpr double recordFlight = 5.5, recordFade = 2, recordLands = 1.3, record = 28, recordSpin = 36, deckRow = .57;
+    };
+    // Where the robots rest without marks: spread from `left` of the width,
+    // `spacing` apart, swaying `sway` layout units at swaySpeed, on `row` of
+    // the height (shifted per robot by FleetRobot::restShift), and at least
+    // `below` robot units and floorSlack pixels above the robots' lowest
+    // place (graphicsBottom).
+    struct FleetRest {
+        static constexpr double left = .20, spacing = .30, swaySpeed = .5, sway = 24, row = .68, below = 42, floorSlack = 36;
+    };
+    // A robot's name tag: its text grows with the robot, pixelsPerScale per
+    // unit of scale between smallest and largest pixels and up to widestChars
+    // characters wide; it keeps `gap` robot units from the robot, at most
+    // largestGap layout units, stays `bottom` layout units above the pane's
+    // bottom, and its edge is the accent at `edge`.
+    struct FleetTag {
+        static constexpr double pixelsPerScale = 10, smallest = 14, largest = 32, widestChars = 12, gap = 3, largestGap = 5.5, bottom = 78, edge = .55;
+    };
     // Where a fleet robot stands this frame. An act's marks take precedence;
     // without them the fleet keeps its original spread across the stage.
     struct FleetPose {
@@ -5716,18 +5881,20 @@ private:
     {
         FleetPose pose;
         pose.scale = fleetScale(kind, u);
+        using F = FleetRest;
         const bool flies = robotFlies(kind);
         const auto& marks = flies ? formation.flyers : formation.walkers;
-        const std::size_t slot = flies ? 0 : std::size_t(kind - 1);
+        const std::size_t slot = std::size_t(fleetRobot(kind).mark);
+        const double standing = RobotDrawing::groundClearance * pose.scale;
         if (slot < marks.size()) {
             const auto& mark = marks[slot];
             pose.floor = mark.ground; pose.facing = mark.facing; pose.carrying = mark.carrying;
             pose.flying = flies && mark.altitude > 0;
-            pose.at = mark.ground - QPointF(0, flies ? mark.altitude : 23 * pose.scale);
+            pose.at = mark.ground - QPointF(0, flies ? mark.altitude : standing);
         } else {
-            const double x = w * (.20 + kind * .30) + std::sin(t * .5 + kind) * 24 * u;
-            const double y = std::min(h * (.68 + (kind == 0 ? -.07 : .03)), graphicsBottom(w, h, u) - 42 * pose.scale - 36);
-            pose.at = QPointF(x, y); pose.floor = QPointF(x, y + 23 * pose.scale); pose.facing = std::cos(t + kind);
+            const double x = w * (F::left + kind * F::spacing) + std::sin(t * F::swaySpeed + kind) * F::sway * u;
+            const double y = std::min(h * (F::row + fleetRobot(kind).restShift), graphicsBottom(w, h, u) - F::below * pose.scale - F::floorSlack);
+            pose.at = QPointF(x, y); pose.floor = QPointF(x, y + standing); pose.facing = std::cos(t + kind);
         }
         pose.depth = party_scene::groundDepth(pose.floor.y() / h);
         return pose;
@@ -5739,20 +5906,21 @@ private:
     // depth; one below a walker takes the floor's depth at its own bottom.
     void fleetTag(party_scene::Frame& frame, const QString& id, int kind, const FleetPose& pose, double h, double u, QColor accent) const
     {
+        using T = FleetTag;
         const QString name = robotName(kind);
-        const QFont font = stageFont(std::clamp(pose.scale * 10, 14.0, 32.0), true);
-        const double widest = font.pixelSize() * 12.0;
+        const QFont font = stageFont(std::clamp(pose.scale * T::pixelsPerScale, T::smallest, T::largest), true);
+        const double widest = font.pixelSize() * T::widestChars;
         const bool flies = robotFlies(kind);
         // The gap grows with the robot, up to a bound in screen units, so the
         // tag of a large robot such as MORUS still sits against it.
         const auto placed = party_scene::placeTag(frame, id + QStringLiteral("-tag"), id, pose.at.x(),
             party_scene::tagSize(font, name, widest), flies ? party_scene::TagSide::Above : party_scene::TagSide::Below,
-            std::min(3 * pose.scale, 5.5 * u), QRectF(0, 0, width(), h - 78 * u), keepClearBoxes(false));
+            std::min(T::gap * pose.scale, T::largestGap * u), QRectF(0, 0, width(), h - T::bottom * u), keepClearBoxes(false));
         if (placed.box.isEmpty()) return;
         const bool onFloor = !flies && placed.side == party_scene::TagSide::Below;
         const float depth = onFloor ? party_scene::groundDepth(placed.box.bottom() / h) : pose.depth;
         party_scene::addTag(frame, placed.name, depth, QPointF(placed.box.center().x(), placed.box.top()), name, font,
-                            QColor("#eaf6ff"), alpha(accent, .55), widest);
+                            StageInk::tag(), alpha(accent, T::edge), widest);
     }
     // A delivery on stage. Its three jobs are the controller's: the robot
     // arrives, tells its message at the stage centre and leaves. Its place on
@@ -5770,21 +5938,51 @@ private:
         QString words;
         bool holdsText = false;       // a message keeps its words; a record delivery turns to the chorus call
         double from = 0, to = 0, moveStart = 0, moveSeconds = 1;   // its current move along the lane
-        double phaseStart = 0, handover = 1e12;
+        double phaseStart = 0, handover = std::numeric_limits<double>::infinity();   // when it hands its record over
     };
     static constexpr double tellSeconds = 6.5, handoverAfter = 3.0;
+    // How deliveries move on the lane. A move takes secondsPerLength per lane
+    // unit, at least shortestMove; robots waiting line up queueSpacing apart
+    // left of the centre, no nearer the edge than nearestPlace, and move up
+    // at queueSpeed. A robot given the centre moves there at tellSpeed and
+    // starts telling tellLead seconds before it arrives, unless it is within
+    // atCentre of it; a robot leaving takes leaveSeconds to the right edge.
+    struct DeliveryLane {
+        static constexpr double offLeft = 0, centre = 1, offRight = 2;
+        static constexpr double shortestMove = .9, smallestMove = .05, queueSpacing = .30, nearestPlace = .08, queueSpeed = 4.5;
+        static constexpr double tellSpeed = 4.0, tellLead = .5, atCentre = .02, leaveSeconds = 5.5, sameTarget = 1e-6;
+        // Its size and place: how tall a flyer and a walker are in robot
+        // units, the pixels it keeps free, how far off stage it starts, a
+        // flyer's hop in layout units, the rows it flies or drives on without
+        // the act's lane, and how far it keeps from the header and the bottom.
+        static constexpr double flyerHeight = 112, walkerHeight = 90, slack = 36, offstage = 78, hop = 32;
+        static constexpr double flyerRow = .40, walkerRow = .69, flyerFloor = .68, belowHeader = 32, flyerBelow = 80, walkerBelow = 42;
+        // fitDelivery's bisection steps.
+        static constexpr int fitSteps = 24;
+    };
+    // A delivery robot's speech bubble: as wide as a message or a record's
+    // call, holding at most `lines` lines padded by padX and padY, at least
+    // `height` high for one line; its top lies `rise` robot units above the
+    // robot plus riseUnits; its pointer ends tipRise robot units above the
+    // robot and stays pointerInset pixels inside the bubble's ends.
+    struct DeliveryBubble {
+        static constexpr int lines = 3;
+        static constexpr double messageWidth = 560, callWidth = 410, padX = 14, padY = 5, textSpare = 28, textHeight = 39, height = 49;
+        static constexpr double smallestPixels = 11, smallestShare = .8, rise = 42, riseUnits = 58, tipRise = 28, pointerInset = 12;
+        static constexpr double opacity = .94, pointer = .55, pointerWidth = 1.2;
+    };
     // Where the stage centre is, as a fraction of the pane's width: the
     // robots tell their messages there, and the centre resource says so.
     static constexpr double centreX = .5;
     double lanePlace(const Delivery& delivery, double t) const
     {
-        return delivery.from + (delivery.to - delivery.from) * smooth((t - delivery.moveStart) / std::max(.05, delivery.moveSeconds));
+        return delivery.from + (delivery.to - delivery.from) * smooth((t - delivery.moveStart) / std::max(DeliveryLane::smallestMove, delivery.moveSeconds));
     }
     void moveDelivery(Delivery& delivery, double to, double t, double secondsPerLength)
     {
         const double here = lanePlace(delivery, t);
         delivery.from = here; delivery.to = to; delivery.moveStart = t;
-        delivery.moveSeconds = std::max(.9, std::abs(to - here) * secondsPerLength);
+        delivery.moveSeconds = std::max(DeliveryLane::shortestMove, std::abs(to - here) * secondsPerLength);
     }
     // The robot holds its record until it has spoken for a moment.
     double handoverAt(const Delivery& delivery) const
@@ -5811,9 +6009,10 @@ private:
         for (auto& delivery : deliveries_) {
             if (delivery.phase > 1) continue;
             const int slot = free ? rank - 1 : rank;
-            const double target = slot < 0 ? 1.0 : std::max(.08, 1.0 - .30 * (slot + 1));
+            using L = DeliveryLane;
+            const double target = slot < 0 ? L::centre : std::max(L::nearestPlace, L::centre - L::queueSpacing * (slot + 1));
             // A robot still arriving heads for its new place; one that waits moves up.
-            if (std::abs(target - delivery.to) > 1e-6) moveDelivery(delivery, target, t, 4.5);
+            if (std::abs(target - delivery.to) > L::sameTarget) moveDelivery(delivery, target, t, L::queueSpeed);
             ++rank;
         }
     }
@@ -5872,9 +6071,10 @@ private:
         auto* found = delivery(part.id);
         if (!found) return;
         const double t = seconds();
-        const double distance = std::abs(1.0 - lanePlace(*found, t));
-        moveDelivery(*found, 1.0, t, 4.0);
-        found->phase = 2; found->phaseStart = distance > .02 ? t + found->moveSeconds - .5 : t;
+        using L = DeliveryLane;
+        const double distance = std::abs(L::centre - lanePlace(*found, t));
+        moveDelivery(*found, L::centre, t, L::tellSpeed);
+        found->phase = 2; found->phaseStart = distance > L::atCentre ? t + found->moveSeconds - L::tellLead : t;
         placeDeliveries(t);
     }
     // v_s: the message is told and the centre released; the robot leaves.
@@ -5884,7 +6084,7 @@ private:
         if (!found) return;
         const double t = seconds();
         found->phase = 3; found->phaseStart = t;
-        found->from = lanePlace(*found, t); found->to = 2.0; found->moveStart = t; found->moveSeconds = 5.5;
+        found->from = lanePlace(*found, t); found->to = DeliveryLane::offRight; found->moveStart = t; found->moveSeconds = DeliveryLane::leaveSeconds;
         placeDeliveries(t);
     }
     // The dispatching rule for deliveries that name no robot: the robot the
@@ -5932,22 +6132,25 @@ private:
     }
     FleetPose deliveryPose(double w, double h, double u, const Delivery& delivery, double t, const party_scene::Formation& formation) const
     {
+        using L = DeliveryLane;
         FleetPose pose;
         const bool flies = robotFlies(delivery.kind);
         const double top = contentTop(u), bottom = graphicsBottom(w, h, u);
         pose.scale = std::min({deliveryScale(delivery.kind, u),
-                               std::max(smallestDelivery, (bottom - top - 36) / (flies ? 112 : 90)), delivery.fit.scale});
-        const double offscreen = 78 * pose.scale, place = lanePlace(delivery, t);
-        const double x = place <= 1 ? -offscreen + place * (w * centreX + offscreen) : w * centreX + (place - 1) * (w * (1 - centreX) + offscreen);
-        const double hop = flies ? std::sin(std::clamp(place, 0.0, 1.0) * pi) * 32 * u : 0;
+                               std::max(smallestDelivery, (bottom - top - L::slack) / (flies ? L::flyerHeight : L::walkerHeight)), delivery.fit.scale});
+        const double offscreen = L::offstage * pose.scale, place = lanePlace(delivery, t);
+        const double x = place <= L::centre ? -offscreen + place * (w * centreX + offscreen)
+                                            : w * centreX + (place - L::centre) * (w * (1 - centreX) + offscreen);
+        const double hop = flies ? std::sin(std::clamp(place, L::offLeft, L::centre) * pi) * L::hop * u : 0;
+        const double standing = RobotDrawing::groundClearance * pose.scale;
         pose.facing = 1; pose.carrying = t < handoverAt(delivery); pose.flying = flies;
         if (formation.laneY >= 0) {
             pose.floor = QPointF(x, formation.laneY);
-            pose.at = QPointF(x, formation.laneY - (flies ? formation.laneAltitude + hop : 23 * pose.scale));
+            pose.at = QPointF(x, formation.laneY - (flies ? formation.laneAltitude + hop : standing));
         } else {
-            const double minY = top + 32 * pose.scale, maxY = std::max(minY, bottom - (flies ? 80 : 42) * pose.scale - 36);
-            pose.at = QPointF(x, std::clamp(h * (flies ? .40 : .69) - hop, minY, maxY));
-            pose.floor = QPointF(x, flies ? h * .68 : pose.at.y() + 23 * pose.scale);
+            const double minY = top + L::belowHeader * pose.scale, maxY = std::max(minY, bottom - (flies ? L::flyerBelow : L::walkerBelow) * pose.scale - L::slack);
+            pose.at = QPointF(x, std::clamp(h * (flies ? L::flyerRow : L::walkerRow) - hop, minY, maxY));
+            pose.floor = QPointF(x, flies ? h * L::flyerFloor : pose.at.y() + standing);
         }
         pose.depth = party_scene::groundDepth(pose.floor.y() / h);
         return pose;
@@ -6000,7 +6203,7 @@ private:
             if (coverBottom - coverTop > room) {
                 // The largest scale whose bubble, body and record fit the room.
                 double fits = smallestDelivery, fails = natural.scale;
-                for (int step = 0; step < 24; ++step) {
+                for (int step = 0; step < DeliveryLane::fitSteps; ++step) {
                     const double middle = (fits + fails) / 2;
                     (extent(middle) <= room ? fits : fails) = middle;
                 }
@@ -6102,24 +6305,26 @@ private:
     // before the bubble is held below the header (contentTop).
     double bubbleRise(const FleetPose& pose, double height, double u) const
     {
-        return 42 * pose.scale + 58 * u + (height - 49 * u);
+        using B = DeliveryBubble;
+        return B::rise * pose.scale + B::riseUnits * u + (height - B::height * u);
     }
     Bubble bubbleAt(double w, double h, double u, const Delivery& delivery, double t, const FleetPose& pose) const
     {
         // The bubble widens and wraps up to three lines for a robot message.
-        const double width = (delivery.holdsText ? 560 : 410) * u;
+        using B = DeliveryBubble;
+        const double width = (delivery.holdsText ? B::messageWidth : B::callWidth) * u;
         const QFont font = uiFont(u, UiMetrics::secondary, true);
         const double line = QFontMetricsF(font).lineSpacing();
-        const auto words = party_text::fit(bubbleWords(delivery, t), font, QRectF(0, 0, width - 28 * u, 39 * u + 2 * line), Qt::AlignCenter, 3,
-                                           std::max(11.0, font.pixelSize() * .8));
-        const double height = 49 * u + (words.lines - 1) * QFontMetricsF(words.font).lineSpacing();
+        const auto words = party_text::fit(bubbleWords(delivery, t), font, QRectF(0, 0, width - B::textSpare * u, B::textHeight * u + (B::lines - 1) * line),
+                                           Qt::AlignCenter, B::lines, std::max(B::smallestPixels, font.pixelSize() * B::smallestShare));
+        const double height = B::height * u + (words.lines - 1) * QFontMetricsF(words.font).lineSpacing();
         // Screen UI that moves does so on whole pixels: the raster engine puts
         // text on whole pixels, so a box moving by fractions would slide under
         // its own words.
         const QRectF box(std::round(w * centreX - width / 2), std::round(std::max(contentTop(u), pose.at.y() - bubbleRise(pose, height, u))),
                          std::round(width), std::round(height));
-        return {box, QPointF(std::clamp(pose.at.x(), box.left() + 12, box.right() - 12), box.bottom()),
-                QPointF(pose.at.x(), pose.at.y() - 28 * pose.scale)};
+        return {box, QPointF(std::clamp(pose.at.x(), box.left() + B::pointerInset, box.right() - B::pointerInset), box.bottom()),
+                QPointF(pose.at.x(), pose.at.y() - B::tipRise * pose.scale)};
     }
     // The bubble is open while its robot holds the stage centre, which it
     // shares with the photographs; the two are never on screen together.
@@ -6131,11 +6336,12 @@ private:
         const double told = t - delivery.phaseStart;
         const auto bubble = deliveryBubble(w, h, u, delivery, t);
         p.save(); p.setOpacity(std::min(Fade::ease(told / Fade::seconds), Fade::ease((tellSeconds - told) / Fade::seconds)));
-        panel(p, bubble.box, orange, .94);
-        line(p, bubble.anchor, bubble.tip, alpha(orange, .55), 1.2);
-        p.setPen(QColor("#ffe4cc"));
+        using B = DeliveryBubble;
+        panel(p, bubble.box, orange, B::opacity);
+        line(p, bubble.anchor, bubble.tip, alpha(orange, B::pointer), B::pointerWidth);
+        p.setPen(StageInk::bubble());
         drawFitted(p, QStringLiteral("bubble"), bubbleWords(delivery, t), uiFont(u, UiMetrics::secondary, true),
-                   bubble.box.adjusted(14 * u, 5 * u, -14 * u, -5 * u), Qt::AlignCenter, 3);
+                   bubble.box.adjusted(B::padX * u, B::padY * u, -B::padX * u, -B::padY * u), Qt::AlignCenter, B::lines);
         p.restore();
     }
     // An authenticated call to the local party service as the native operator.
@@ -6221,10 +6427,10 @@ private:
         countdownStart_ = seconds(); countdownSeconds_ = secondsLeft; countdownFinale_ = text(part.data, "finale");
         countdownToken_ = part.id; countdownCall_ = run.call;
         for (int left = secondsLeft - 1; left >= 1; --left)
-            QTimer::singleShot((secondsLeft - left) * 1000, this, [this, call = run.call, left, token = part.id] {
+            QTimer::singleShot((secondsLeft - left) * msPerSecond, this, [this, call = run.call, left, token = part.id] {
                 if (token == countdownToken_) call.say(QString::number(left), party_scene::Output::Progress);
             });
-        QTimer::singleShot(secondsLeft * 1000, this, [this, token = part.id] {
+        QTimer::singleShot(secondsLeft * msPerSecond, this, [this, token = part.id] {
             if (token != countdownToken_ || !des_) return;
             countdownToken_ = 0;
             qtra::Des::Together together(des_);
@@ -6247,7 +6453,7 @@ private:
     {
         finaleToken_ = part.id;
         countdownCall_.say(countdownFinale_, party_scene::Output::Progress);
-        QTimer::singleShot(int(finaleSeconds * 1000), this, [this, token = part.id] {
+        QTimer::singleShot(int(finaleSeconds * msPerSecond), this, [this, token = part.id] {
             if (token != finaleToken_) return;
             finaleToken_ = 0;
             if (des_) des_->complete(QStringLiteral("finale"), token);
@@ -6484,14 +6690,14 @@ private:
     QJsonObject robotAttrs(int kind) const
     {
         QJsonObject about{{QStringLiteral("tint"), robotTint(kind).name()}};
-        if (kind < 3) about.insert(QStringLiteral("mark"), robotFlies(kind) ? QStringLiteral("flyer") : QStringLiteral("walker"));
+        if (robotHasMark(kind)) about.insert(QStringLiteral("mark"), robotFlies(kind) ? QStringLiteral("flyer") : QStringLiteral("walker"));
         if (footprints_[std::size_t(kind)] > 0) about.insert(QStringLiteral("footprint"), footprints_[std::size_t(kind)]);
         return about;
     }
     // A robot's scale on its mark, and on the delivery lane before the lane
     // and the bubble cap it.
-    double fleetScale(int kind, double u) const { return (kind == 0 ? 1.05 : 1.15) * u * graphicsScale(); }
-    double deliveryScale(int kind, double u) const { return (kind == 3 ? 3.3 : 1.45) * u * graphicsScale(); }
+    double fleetScale(int kind, double u) const { return fleetRobot(kind).markScale * u * graphicsScale(); }
+    double deliveryScale(int kind, double u) const { return fleetRobot(kind).deliveryScale * u * graphicsScale(); }
     // A robot's footprint is its size on the floor: the fraction of the pane's
     // width it takes as drawn at rest, on its mark at its mark's scale (MORUS,
     // which has no mark, at its delivery scale), facing the same way, carrying
@@ -6500,6 +6706,8 @@ private:
     // measured when one of those changed while the stage is shown, never from
     // a frame, and
     // footprints.publications in the status counts each change it published.
+    // Footprints are published to three decimals.
+    static constexpr double footprintPrecision = 1000;
     void measureFootprints()
     {
         const double w = width(), h = height();
@@ -6511,11 +6719,11 @@ private:
         footprintKey_ = key;
         const double u = layoutUnit(w, h);
         for (int kind = 0; kind < fleetSize; ++kind) {
-            const double scale = kind < 3 ? fleetScale(kind, u) : deliveryScale(kind, u);
+            const double scale = robotHasMark(kind) ? fleetScale(kind, u) : deliveryScale(kind, u);
             const QRectF drawn = party_scene::measureDrawing(size(), [&](QPainter& p) {
                 robot(p, kind, QPointF(w / 2, h / 2), scale, 0, 0, 1, 0, false);
             });
-            const double footprint = std::round(drawn.width() / w * 1000) / 1000;
+            const double footprint = std::round(drawn.width() / w * footprintPrecision) / footprintPrecision;
             if (footprint == footprints_[std::size_t(kind)]) continue;
             footprints_[std::size_t(kind)] = footprint;
             des_->setAttrs(this, robotResource(kind), robotAttrs(kind));
@@ -7223,7 +7431,7 @@ private:
             const double delay = number(step, "delay", 0);
             if (delay <= 0) { begin(); continue; }
             call.say(QStringLiteral("korak %1/%2 počinje za %3 s").arg(index).arg(steps.size()).arg(delay));
-            QTimer::singleShot(int(delay * 1000), this, begin);
+            QTimer::singleShot(int(delay * msPerSecond), this, begin);
         }
     }
     // The commands file is watched: saving it replaces its commands at once.
@@ -7414,7 +7622,8 @@ private:
     double nextEffectCheck_ = 0;
     std::size_t aside_ = 0;
     quint64 paints_ = 0;
-    double paintMs_ = 0;
+    double paintMs_ = 0;               // the overlay's paint time, averaged with paintTimingWeight per paint
+    static constexpr double paintTimingWeight = .1;
     QRegion animated_;
     QImage layer_;
     party_scene::Fade::Level bookShown_;   // how far the photograph has faded in
