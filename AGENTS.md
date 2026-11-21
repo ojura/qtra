@@ -142,6 +142,12 @@ such claims before sending them, and challenge them in reports you relay.
 - **Worktrees:** do multi-commit work in a worktree of your own, rebase onto
   `master`, and land by `git merge --ff-only` from the main checkout. Never
   commit through the shared index; never push unless the user asks.
+- **Landing commands stop on failure:** run them without pipes, each step
+  checked before the next, so a refused fast-forward stops the chain instead of
+  letting a later step remove the worktree that holds the only copy.
+- **One live step at a time:** a step that changes the running host or the
+  party service waits for the lead's go, which the lead gives only while no
+  other live step is in progress.
 - **Landing order is readiness:** each change lands when its own tests pass, and
   later ones rebase onto it. Never make one agent wait for another's landing.
 - **Waits:** never wait more than about 270 s in one go, whether in a
