@@ -1090,6 +1090,105 @@ void attributes()
           && s.see().resources()[0].attrs.value(q("footprint")).toDouble() == 0.2, "another module cannot change them");
 }
 
+// A takeover keeps every field of every element and of every part. The export
+// writes each element through the engine's field tables, so the check runs over
+// whatever fields the tables have. The case gives every field a value other
+// than a fresh registration's (for a part, other than empty), so a field the
+// takeover dropped would show.
+void takeoverKeepsEveryField()
+{
+    const auto empty = [](const QJsonValue& v) {
+        return v.isNull() || v.isUndefined() || (v.isBool() && !v.toBool()) || (v.isDouble() && v.toDouble() == 0) || (v.isString() && v.toString().isEmpty())
+            || (v.isArray() && v.toArray().isEmpty()) || (v.isObject() && v.toObject().isEmpty());
+    };
+    Rig fresh; Module blank;
+    blank.job(fresh.des, q("j")); blank.resource(fresh.des, q("r")); blank.input(fresh.des, q("i")); blank.output(fresh.des, q("o"));
+    blank.rules(fresh.des, "use: i ⊗ r → j\ndone: j → r, o");
+    const QJsonObject defaults = fresh.des->call(q("export"));
+
+    Rig s; Module m;
+    QHash<QString, quint64> token;
+    const auto job = [&](const QString& key, bool endsEarly, bool givesWay) {
+        qtra::DesJob declaration{key, key, q("test"), [&token, key](const DesToken& t) { token[key] = t.id; }, {}, givesWay, {{q("tint"), q("#123456")}}};
+        if (endsEarly) declaration.finish = [](const DesToken&) {};   // asked to finish, it stays in progress
+        s.des->addJob(&m.owner, declaration);
+    };
+    job(q("show"), true, true); job(q("hold"), false, false); job(q("twice"), false, true);
+    s.des->addResource(&m.owner, {q("band"), q("band"), q("test"), 4, {{q("x"), 0.5}}});
+    s.des->addResource(&m.owner, {q("spare"), q("spare"), q("test"), 1, {}});
+    s.des->addInput(&m.owner, {q("cue"), q("cue"), q("test"), DesInput::Queue, {{q("lane"), 1}}});
+    s.des->addInput(&m.owner, {q("awake"), q("awake"), q("test"), DesInput::Condition, {}});
+    s.des->addInput(&m.owner, {q("now"), q("now"), q("test"), DesInput::Now, {}});
+    s.des->addInput(&m.owner, {q("wait"), q("wait"), q("test"), DesInput::Queue, {}});
+    s.des->addInput(&m.owner, {q("cue2"), q("cue2"), q("test"), DesInput::Latest, {}});
+    s.des->addOutput(&m.owner, {q("shown"), q("shown"), q("test"), {}, {{q("side"), q("left")}}});
+    check(m.rules(s.des, "begin: cue ⊗ awake ⊗ band → show\nend: show → band, shown\nquick: now ⊗ spare → hold\n"
+                         "park: wait ⊗ spare → hold\nfree: hold → spare\ngo: cue2 ⊗ band → twice\nafter: twice ⊗ spare → band").isEmpty(),
+          "the takeover case's rules register");
+    spin(3);
+    s.des->setLevel(q("awake"), true);
+    s.des->post(q("cue"), {{q("text"), q("first")}});
+    s.des->complete(q("show"), token[q("show")]);
+    s.des->post(q("cue"), {{q("text"), q("second")}});
+    s.des->setUp(q("spare"), false, q("out for the test"));
+    s.des->post(q("now"));
+    s.des->post(q("wait"), {{q("text"), q("waits")}});
+    s.des->post(q("cue2"), {{q("text"), q("done, not taken")}});
+    s.des->complete(q("twice"), token[q("twice")]);
+    s.des->setLevel(q("awake"), false);
+    s.des->setLevel(q("awake"), true);
+    const QJsonObject before = s.des->call(q("export"));
+
+    // Every field has a value a dropped field would not keep.
+    QStringList unset;
+    for (const char* kind : {"jobs", "resources", "inputs", "outputs"}) {
+        const QJsonObject blankElement = defaults.value(QLatin1String(kind)).toArray().at(0).toObject();
+        const QJsonArray elements = before.value(QLatin1String(kind)).toArray();
+        for (auto field = blankElement.begin(); field != blankElement.end(); ++field) {
+            if (field.key() == q("key") || field.key() == q("label") || field.key() == q("group")) continue;
+            bool differs = false;
+            for (const auto& element : elements) differs = differs || element.toObject().value(field.key()) != field.value();
+            if (!differs) unset << q(kind) + q(".") + field.key();
+        }
+    }
+    QJsonArray parts;
+    for (const auto& job : before.value(q("jobs")).toArray())
+        for (const char* place : {"active", "done"}) for (const auto& part : job.toObject().value(QLatin1String(place)).toArray()) parts.append(part);
+    for (const auto& input : before.value(q("inputs")).toArray()) for (const auto& part : input.toObject().value(q("waiting")).toArray()) parts.append(part);
+    const QJsonObject firstPart = parts.isEmpty() ? QJsonObject() : parts.at(0).toObject();
+    for (auto field = firstPart.begin(); field != firstPart.end(); ++field) {
+        bool set = false;
+        for (const auto& part : parts) set = set || !empty(part.toObject().value(field.key()));
+        if (!set) unset << q("part.") + field.key();
+    }
+    const QJsonObject blankRule = defaults.value(q("ruleStats")).toArray().at(0).toObject();
+    for (auto field = blankRule.begin(); field != blankRule.end(); ++field) {
+        if (field.key() == q("key")) continue;
+        bool differs = false;
+        for (const auto& rule : before.value(q("ruleStats")).toArray()) differs = differs || rule.toObject().value(field.key()) != field.value();
+        if (!differs) unset << q("rule.") + field.key();
+    }
+    check(unset.isEmpty() && !parts.isEmpty(), "the case gives every field a value of its own (unset: " + unset.join(q(", ")).toStdString() + ")");
+
+    qtra::DesMachine::install(s.des);
+    const QJsonObject after = s.des->call(q("export"));
+    QStringList lost;
+    for (const char* kind : {"jobs", "resources", "inputs", "outputs", "ruleStats"}) {
+        const QJsonArray was = before.value(QLatin1String(kind)).toArray(), is = after.value(QLatin1String(kind)).toArray();
+        if (was.size() != is.size()) { lost << q(kind); continue; }
+        for (qsizetype i = 0; i < was.size(); ++i) {
+            const QJsonObject a = was.at(i).toObject(), b = is.at(i).toObject();
+            for (auto field = a.begin(); field != a.end(); ++field)
+                if (b.value(field.key()) != field.value()) lost << q(kind) + q(".") + a.value(q("key")).toString() + q(".") + field.key();
+        }
+    }
+    check(lost.isEmpty(), "a takeover keeps every field of every element and part (changed: " + lost.join(q(", ")).toStdString() + ")");
+    const auto& seen = s.see();
+    check(seen.inputs()[1].on && !seen.jobs()[0].active.empty() && seen.jobs()[0].active[0].holds == QStringList{q("band")}
+          && seen.resources()[0].attrs.value(q("x")).toDouble() == 0.5 && !seen.jobs()[1].givesWay,
+          "the mirror reads the same fields through the same tables");
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -1124,6 +1223,7 @@ int main(int argc, char** argv)
     problemCodes();
     guards();
     attributes();
+    takeoverKeepsEveryField();
     std::vector<unsigned> seeds{1u, 2u, 3u, 2026u, 12345u};
     if (const QByteArray extra = qgetenv("PARTY_DES_SEED"); !extra.isEmpty()) seeds.push_back(extra.toUInt());
     for (const unsigned seed : seeds) randomEventsKeepTheMarking(seed);
