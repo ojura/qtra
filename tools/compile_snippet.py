@@ -294,19 +294,49 @@ def build_id_definition(host_binary: Path | None) -> str | None:
         raise BuildOracleError(str(exc)) from exc
 
 
-def record_interface(entry: CompileEntry, command: Sequence[str], source: Path, output: Path) -> dict:
+def record_interface(entry: CompileEntry, command: Sequence[str], source: Path, output: Path,
+                     overlay: Path | None = None) -> dict:
     """Writes the module's interface record into `output`, the file the
     compile made. The record (tools/module_interface.py) is what a host decides
-    by whether the module may load. Returns the record."""
+    by whether the module may load. Headers read from `overlay`, a host's
+    headers placed as in the source tree, are recorded as the source tree's.
+    Returns the record."""
     import module_interface
+    build_dir = find_build_dir(entry)
+    places = module_interface.trees(build_dir)
+    if overlay is not None:
+        places = [("source", overlay), *places]
     try:
-        interface = module_interface.record_for(
-            [(list(command), entry.directory, source)],
-            module_interface.trees(find_build_dir(entry)))
+        interface = module_interface.record_for([(list(command), entry.directory, source)], places, build_dir)
+        if entry.file != source:
+            interface["context"] = module_interface.place_name(entry.file, places)
         module_interface.embed(output, interface)
     except (RuntimeError, OSError, subprocess.CalledProcessError) as exc:
         raise BuildOracleError(f"recording the module's interface failed: {exc}") from exc
     return interface
+
+
+def host_overlay(entry: CompileEntry, host: str) -> tuple[dict, dict, Path]:
+    """The record of the host named by `host` (a running host's PID or socket,
+    or an executable), where it was found, and the directory its project
+    headers are placed in, below the build directory."""
+    import module_interface
+    try:
+        record, found = module_interface.host_record(host)
+    except (RuntimeError, OSError, ValueError) as exc:
+        raise BuildOracleError(f"reading the host's interface record failed: {exc}") from exc
+    if record is None:
+        raise BuildOracleError(
+            f"host {host} has no interface record: it was built before records existed and the "
+            "patch_bind bridge has not installed the module check in it, so it checks build ids; "
+            "build for it without --host, stamped with its build id")
+    build_dir = find_build_dir(entry)
+    source_tree = dict(module_interface.trees(build_dir))["source"]
+    try:
+        directory = module_interface.overlay(record, source_tree, build_dir / "host-interface")
+    except (RuntimeError, subprocess.CalledProcessError) as exc:
+        raise BuildOracleError(f"placing the host's headers failed: {exc}") from exc
+    return record, found, directory
 
 
 def find_build_dir(entry: CompileEntry) -> Path:
@@ -329,8 +359,8 @@ def command_record(entry: CompileEntry, command: Sequence[str], output: Path) ->
 
 def compile_module(source: Path, compile_db: Path, *, context: str | None = None, output: Path | None = None,
                    optimization: str | None = None, extra: Iterable[str] = (), host_binary: Path | None = None,
-                   stamp: bool = True, interface: bool = True, respect_access_control: bool = False,
-                   dry_run: bool = False) -> dict[str, Any]:
+                   stamp: bool = True, interface: bool = True, host: str | None = None,
+                   respect_access_control: bool = False, dry_run: bool = False) -> dict[str, Any]:
     """Builds `source` with the flags of `context` (by default the source's own
     compilation) and returns the command record.
 
@@ -341,6 +371,14 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
     Every module gets the interface record a host decides by (record_interface)
     unless `interface` is false; the build-id stamp is for a host built before
     records existed.
+
+    With `host` (a running host's PID or socket, or an executable) the module
+    is built against that host's interface: the host's project headers,
+    fetched from git by the blob ids of its record, are placed below the build
+    directory, and each search directory's counterpart there comes right before
+    it, so the module reads exactly the headers the host was built from. The
+    module's record is then checked against the host's, and a source that needs
+    a header newer than the host's fails to compile.
     """
     compile_db = compile_db.resolve()
     source = source.resolve()
@@ -371,8 +409,16 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
     command = derive_shared_object_command(entry, source, staging, optimization=optimization,
                                            disable_access_control=not respect_access_control,
                                            extra=tokens, link=link_arguments(record))
+    host_record = overlay = None
+    if host is not None:
+        import module_interface
+        host_record, found, overlay = host_overlay(entry, host)
+        source_tree = dict(module_interface.trees(find_build_dir(entry)))["source"]
+        command = module_interface.search_path_with(command, overlay, source_tree, entry.directory)
     result = command_record(entry, command, output)
     result.update(target=(record or {}).get("target"), buildId=built_for)
+    if overlay is not None:
+        result["hostInterface"] = {**found, "overlay": str(overlay)}
     if dry_run:
         return result
     completed = subprocess.run(command, cwd=entry.directory, check=False)
@@ -380,8 +426,18 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
         raise BuildOracleError(f"compiler exited with status {completed.returncode}")
     if not staging.is_file():
         raise BuildOracleError(f"compiler succeeded but did not create {staging}")
-    if interface:
-        result["interfaceHeaders"] = len(record_interface(entry, command, source, staging)["headers"])
+    if interface or host_record is not None:
+        written = record_interface(entry, command, source, staging, overlay)
+        result["interfaceHeaders"] = len(written["headers"])
+        if host_record is not None:
+            import module_interface
+            verdict = module_interface.admits(written, host_record)
+            if not verdict["admitted"]:
+                # A header read from the working tree instead of the overlay,
+                # by a relative path from a file outside it, still differs.
+                staging.unlink()
+                raise BuildOracleError(f"built {source} against the host's interface, and the host would "
+                                       f"refuse it: {verdict['reason']}")
     os.replace(staging, output)
     return result
 

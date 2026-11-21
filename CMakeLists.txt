@@ -814,21 +814,30 @@ if(BUILD_TESTING)
     # host when RUNTIME_AGENT_UNMODIFIED_HOST names one.
     set(RUNTIME_AGENT_BRIDGE_HOST_BUILD_DIR "" CACHE PATH
         "build directory of the host the bridge is meant for; empty builds it without a module check")
+    set(RUNTIME_AGENT_BRIDGE_HOST_REVISION "" CACHE STRING
+        "git revision that host was built from, when its source tree has moved on since; empty reads the tree as it is")
     set(BRIDGE_HOST_RECORD "${CMAKE_BINARY_DIR}/generated/bridge_host_record.h")
     if(RUNTIME_AGENT_BRIDGE_HOST_BUILD_DIR)
+        set(bridge_revision)
+        if(RUNTIME_AGENT_BRIDGE_HOST_REVISION)
+            set(bridge_revision --revision ${RUNTIME_AGENT_BRIDGE_HOST_REVISION})
+        endif()
         add_custom_command(OUTPUT ${BRIDGE_HOST_RECORD}
-            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/module_interface.py target
-                    --build-dir ${RUNTIME_AGENT_BRIDGE_HOST_BUILD_DIR} --target qt_runtime_cube
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/module_interface.py bridge-header
                     --header ${BRIDGE_HOST_RECORD}
+                    --build-dir ${RUNTIME_AGENT_BRIDGE_HOST_BUILD_DIR} --target qt_runtime_cube
+                    ${bridge_revision}
                     --build-id-of ${RUNTIME_AGENT_BRIDGE_HOST_BUILD_DIR}/qt_runtime_cube
             DEPENDS ${CMAKE_SOURCE_DIR}/tools/module_interface.py
                     ${RUNTIME_AGENT_BRIDGE_HOST_BUILD_DIR}/qt_runtime_cube
             COMMENT "Recording the interface of the host the bridge is meant for"
             VERBATIM)
     else()
-        file(WRITE ${BRIDGE_HOST_RECORD}
-             "#pragma once\nstatic const char hostInterfaceRecord[] = \"{}\";\n"
-             "#define RUNTIME_AGENT_BRIDGE_HOST_BUILD_ID \"\"\n")
+        add_custom_command(OUTPUT ${BRIDGE_HOST_RECORD}
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/module_interface.py bridge-header
+                    --header ${BRIDGE_HOST_RECORD}
+            DEPENDS ${CMAKE_SOURCE_DIR}/tools/module_interface.py
+            VERBATIM)
     endif()
     add_library(agent_patch_bind_bridge MODULE
         ${BRIDGE_HOST_RECORD}

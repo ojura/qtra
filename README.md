@@ -133,8 +133,9 @@ What the tooling takes for granted:
   compiled into the binary, and an executable moved away from its build tree
   finds no manifest and refuses every activation.
 - A module reads application types at offsets fixed when it was compiled, so it
-  carries the build id of the executable it was compiled against and is refused
-  against a different one.
+  records the host headers it was compiled against and is refused by a host
+  built from other declarations (see "Refusing a module built against a
+  different host interface").
 
 What it does not do:
 
@@ -157,9 +158,9 @@ What it does not do:
 - Recover an optimized-away variable. The agent can read DWARF and assembly
   where possible, or hot-install a rebuilt probe that materializes the value on
   the next execution.
-- Say whether a module is correct. A matching build id says the offsets it holds
-  describe the types this process has. What it does through them is its own
-  business.
+- Say whether a module is correct. An agreeing interface record says the
+  offsets it holds describe the types this process has. What it does through
+  them is its own business.
 
 ## Cleanup and troubleshooting
 
@@ -213,7 +214,7 @@ admission-order checks, thread accounting, what a second adapter finds after the
 first one is gone, a redirect through the GOT of a function the loader already
 resolved, what an entry holds when its page cannot be made executable again,
 what destroying the agent does to module code still running, what a module
-carrying a build id means to a host reporting none, the kangaroo planet's
+with an interface record meets in a host without one, the kangaroo planet's
 physics, the tesseract's maths, and the Python tests, which
 cover
 compilation-command transformation, retained-event replay, quiet event streams,
@@ -1310,6 +1311,14 @@ rest are left as they are. The file a generation was loaded from is the record
 of its bytes: a fresh copy keeps them, while the build output's own path holds
 whatever was built last, so a generation loaded from it counts as changed, once.
 
+Before it loads anything, `up` asks `tools/module_interface.py` whether the host
+would admit each module file it is about to load or replace, from the module's
+interface record and the host's (see the next section but one). When one would
+be refused, `up` loads nothing, leaves every installed generation as it is, and
+reports each module's verdict. A host whose record the records cannot settle
+against, because it has none or the module has none, decides for itself at
+load.
+
 `{"$var": NAME}` in a request takes the value of `--var NAME=VALUE` (JSON, or
 else a string), or the object's `"default"`; a field whose variable is not set
 and has no default is left out. `socket` and `buildDir` are always set. After a
@@ -1340,26 +1349,41 @@ compiled. The offset describes the declarations the module saw. Load it into a
 process built from declarations where that member moved, and it reads and
 writes whatever now lives at that offset.
 
-So every binary records the host interface it was compiled against:
-`tools/module_interface.py` writes, after each link, every header the
-compiler read with a digest of its declarations (comments and whitespace do
-not count), and a digest of the options that decide type layout, into a
-section the loader never maps. CMake does this for the host and for every
-module target, and `agentctl.py compile` (the build oracle,
-`tools/compile_snippet.py`) does it for what it builds. Before loading a module the host
-reads the module's record from its file and compares it with its own, read
-from `/proc/self/exe`:
+So every binary records the host interface it was compiled against.
+`tools/module_interface.py` is the only code that makes the record; CMake calls
+it after each link of the host and of every module target, and the build
+oracle (`agentctl.py compile`, `tools/compile_snippet.py`) calls it for every
+module it builds. For every header the compiler read, the record holds its place in
+the source tree (`source:include/agent/patch_manager.h`), or its absolute path
+outside it; how the source spelled it when a `-I` or `-iquote` directory found
+it (`include:agent/patch_manager.h`); a digest of its declarations, in which
+comments and whitespace do not count; and, for a header in the source tree, its
+git blob id, so the text can be fetched again from the repository. It also holds
+a digest of the options that decide type layout, and the translation units and
+build directory, for the refusal's advice. The record is a section the loader
+never maps. Before loading a module the host reads the module's record from its
+file and compares it with its own, read from `/proc/self/exe`:
 
 | the module's record | what happens |
 |---|---|
 | every header both read has the same declarations, and the layout options agree | it loads, `admittedBy: interface` |
-| a header both read differs, or the layout options do | it is refused before `dlopen`, so none of its code runs, and the error names the headers |
+| a header both read differs | it is refused before `dlopen`, so none of its code runs; the error names the headers and the two ways in below |
+| the same, with `snippet.load` naming every differing header in `acceptHeaders` | it loads, `admittedBy: accepted`, and `acceptedHeaders` lists them |
+| the layout options or the digest method differ | it is refused, whatever `acceptHeaders` says |
 | absent | it is refused, unless `snippet.load` says `acceptUnchecked`; then it loads, `admittedBy: unchecked` |
+
+Both sides read a header when they name the same file by its place or by a
+spelling in common. A changed copy placed earlier on a module's search path is
+compared with the host's by its spelling, and a host header a module reaches by
+a relative path outside its search directories is compared by its place.
+`include/agent/agent_abi.h` is left out (`"compared": false` in the record),
+because its structures are versioned by `struct_size`.
 
 The record does not depend on the host binary, so building a module does not
 build the host, and a module built after the host was relinked with no header
 changed, after a reconfigure for instance, loads into the host that is still
-running. `module.list` reports `admittedBy` for every module.
+running. `hello` reports the running `buildId`, which is information: no check
+uses it.
 
 A module built by `agentctl.py compile` also carries the build id of the host
 binary its target's link record names, or of `--host-binary`, because a host
@@ -1368,12 +1392,75 @@ out. CMake's module targets carry no stamp, so building one does not build the
 host. A host with a record reports a module's stamp as `targetBuildId` and
 decides by the record.
 
-A module whose declarations differ from the running host's is rebuilt from the
-headers the host was built from. Using changed declarations in a running host
-means replacing the objects of those types together with the code that uses
-them.
+#### When a host header has changed since the host was built
 
-`hello` reports the running `buildId`, which is information: no check uses it.
+The comparison refuses more than is incompatible: a non-virtual method added to
+a host header moves nothing, and every module that reads that header is still
+refused by a host built before the change. Two ways let such a module into the
+running host, and the refusal states both, with the command for the first.
+
+Build it against the host's interface. The build oracle takes the host as a
+running host's PID or socket, or as an executable, reads the host's record
+(from `/proc/<pid>/exe`, or from the stash of a host whose check the
+`patch_bind` bridge installed), fetches the host's project headers from git by
+their blob ids into a directory below the build directory, and puts that
+directory's counterpart of each search directory right before it:
+
+```bash
+python3 tools/agentctl.py compile booth/stage/stage.cpp --host /run/user/1000/agent.sock
+```
+
+The module is then compiled against exactly the headers the host was compiled
+against, its record agrees, and the oracle checks that it does before it
+returns. A module whose own source needs something a newer header added fails
+to compile, which is the true answer: that module needs the objects of the
+changed types replaced together with the code that uses them. The oracle keeps
+every option of the context's compile, its optimization level included, unless
+`--optimization` names another, and writes the module to its target's output as
+an ordinary `agentctl.py compile` does. It builds one translation unit; a module
+of several needs each built this way, which the oracle does not do yet.
+
+Or accept the difference. Where an operator judges the difference in a named
+header harmless and the oracle does not suit, `snippet.load` takes the headers
+whose difference is accepted (`agentctl.py reload --accept-header HEADER`, once
+per header, with the names the refusal printed). The host admits the module only
+if every difference is on the list; a difference in the layout options is never
+accepted. A host built before records existed takes the list through the
+bridge's `accept` action for that file, which `agentctl` runs for it.
+
+A header committed anywhere stays fetchable by its blob id. Recording writes
+every source-tree header into the object database, so one that was only in the
+working tree when the host was built can be fetched until `git gc` prunes
+unreachable objects (`gc.pruneExpire`, two weeks by default); committing it
+keeps it. A generated header in the build tree has no blob id, and the module
+reads its own build's copy, which the comparison then decides on. A system or Qt
+header is recorded by its digest alone. When a package update changes one that
+the running host read, every module built afterwards that reads it is refused
+by that host: build such a module with the previous package's headers placed
+first (an overlay of the old files, as the oracle builds for project headers,
+from the package's previous version), or accept the header where the change is
+known to leave the types the module uses as they were.
+
+#### What the digest does not see
+
+The digest is of each header's text, so it answers whether the declarations a
+module compiled against are the host's only as far as that text decides them.
+Three things change what a header declares without changing its text: a macro
+defined before the include (by the source or a command-line `-D` outside the
+layout options), such as one that selects a member or an `#if` branch, which
+gives the same text another layout; a different header found under the same
+name through another search directory, which the record names by place and so
+compares; and a type completed differently through a forward declaration and
+another header. Only the first escapes the check. Comparing the types' layouts
+themselves would close it: the record would hold, for every class a module
+reads through `-fno-access-control`, its size, alignment and member offsets,
+taken from the DWARF of each translation unit (the build already writes it,
+split into `.dwo` files), and the host would compare those of the types both
+use. That costs a DWARF reader in `tools/module_interface.py` (pyelftools, or
+`llvm-dwarfdump --debug-info` output), a record a few hundred kilobytes larger
+for the host, and a comparison in `src/agent/module_interface.cpp` keyed by
+type name; the text digest would stay, for inline functions and constants,
+whose changes a layout comparison does not see.
 
 ### Declaring how a module lets go
 
@@ -1392,8 +1479,8 @@ const RuntimeAgentSnippet descriptor{
 `RUNTIME_AGENT_ABI` is 1 and stays 1. It would earn its keep by refusing a
 module built against a header this host no longer has, and nothing is in that
 position: every module here is compiled by the same cmake run as the host, from
-the same file. What catches a stale module is the build id, which the linker
-changes on every link without anyone deciding to.
+the same file. What catches a stale module is its interface record, compared
+with the host's at load.
 
 The loader accepts only an exact match, so a module that somehow carries another
 number fails to load rather than reading fields the host never wrote. Rebuild the

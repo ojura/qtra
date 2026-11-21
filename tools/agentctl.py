@@ -322,7 +322,7 @@ def compile_source(args: argparse.Namespace, source: Path, output: Path | None =
     return compile_module(source, database, context=args.context, output=output, optimization=args.optimization,
                           extra=args.extra, host_binary=getattr(args, "host_binary", None),
                           stamp=not getattr(args, "no_build_id", False),
-                          interface=not getattr(args, "no_record", False),
+                          interface=not getattr(args, "no_record", False), host=getattr(args, "host", None),
                           respect_access_control=getattr(args, "respect_access_control", False),
                           dry_run=getattr(args, "dry_run", False))
 
@@ -344,6 +344,29 @@ def module_from(args: argparse.Namespace, path: str) -> tuple[Path, bool]:
     built = compile_source(args, candidate, output)
     print(f"agentctl: compiled {candidate} to {built['output']}", file=sys.stderr)
     return Path(built["output"]), True
+
+
+def load_module(client: "AgentClient", path: Path, accept: list[str] | None = None, *,
+                timeout: float = 10.0, on_event: EventHandler | None = None) -> JsonObject:
+    """snippet.load of `path`, accepting the difference of the headers in
+    `accept` (tools/module_interface.py). A host built before records existed
+    takes that list through the patch_bind bridge that installed the check in
+    it, which is run for that file first."""
+    params: JsonObject = {"path": str(path)}
+    if accept:
+        import module_interface
+        _record, found = module_interface.host_record(client=client)
+        if found.get("from") == "stash":
+            ran = run_snippet(client, found["bridge"], "gui",
+                              {"action": "accept", "path": str(path), "headers": list(accept)}, None, timeout,
+                              on_event)
+            data = (ran.get("finished") or {}).get("data") or {}
+            if data.get("outcome") != "completed":
+                raise ProtocolError(f"the patch_bind bridge (module {found['bridge']}) did not take the accepted "
+                                    f"headers for {path}: {data.get('error') or data}", "accept_refused")
+        else:
+            params["acceptHeaders"] = list(accept)
+    return client.request("snippet.load", params, on_event=on_event)
 
 
 def loaded_snippet_modules(client: "AgentClient") -> list[JsonObject]:
@@ -576,7 +599,7 @@ def run_generation(client: "AgentClient", module_id: str, outgoing: JsonObject |
 def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[str] | None = None,
                    executor: str | None = None, target: JsonObject | None = None, request: Any = None,
                    fallback_requests: list[Any] | None = None, handover_request: str | None = None,
-                   force: bool = False, timeout: float = 10.0,
+                   force: bool = False, timeout: float = 10.0, accept: list[str] | None = None,
                    on_event: EventHandler | None = None) -> tuple[int, list[JsonObject]]:
     """Replaces the installed generation of each module with a fresh copy of
     its rebuilt object, and returns an exit code and one result per module.
@@ -602,7 +625,7 @@ def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[
     def load(entry: JsonObject) -> None:
         fresh = fresh_object_path(entry["source"])
         shutil.copy2(entry["source"], fresh)
-        entry["loaded"] = client.request("snippet.load", {"path": str(fresh)}, on_event=on_event)
+        entry["loaded"] = load_module(client, fresh, accept, timeout=timeout, on_event=on_event)
         entry["result"].update(copiedTo=str(fresh), loaded=entry["loaded"])
 
     if replace:
@@ -727,9 +750,11 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
     build output's own path holds whatever was built last, so a generation
     loaded from it counts as changed.
     """
+    import module_interface
     modules = loaded_snippet_modules(client)
     report: JsonObject = {"modules": []}
     plans = []
+    host_record, host_found = module_interface.host_record(client=client)
     for spec in manifest.get("modules", []):
         source = (build / spec["path"]).resolve()
         if not source.is_file():
@@ -751,8 +776,29 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
                 action = "reuse" if file_digest(Path(current["path"])) == file_digest(source) else "replace"
             except OSError:
                 action = "replace"
-        plans.append({"spec": spec, "source": source, "request": request, "current": current,
-                      "found": found, "action": action})
+        plan = {"spec": spec, "source": source, "request": request, "current": current,
+                "found": found, "action": action}
+        if action != "reuse":
+            plan["admission"] = module_interface.admits(module_interface.read(source), host_record)
+        plans.append(plan)
+
+    # Every module the host would refuse is reported before anything is
+    # loaded, so a refusal leaves every installed generation as it was. A
+    # verdict the records do not settle is left to the host's own check.
+    refused = [plan for plan in plans if (plan.get("admission") or {}).get("admitted") is False]
+    if refused:
+        report["hostRecord"] = host_found
+        for plan in plans:
+            entry = {"path": plan["spec"]["path"], "action": "none"}
+            if plan.get("admission"):
+                entry["admission"] = plan["admission"]
+            if plan["current"] is not None:
+                entry["current"] = str(plan["current"]["id"])
+            report["modules"].append(entry)
+        report["note"] = (f"the host would refuse {', '.join(p['spec']['path'] for p in refused)}, so nothing was "
+                          "loaded; build them against the host's interface (tools/compile_snippet.py --host) "
+                          "or from the headers it was built from")
+        return 1, report
 
     code = 0
     replacing = [plan for plan in plans if plan["action"] == "replace"]
@@ -780,6 +826,8 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
     for plan in plans:
         entry: JsonObject = {"path": plan["spec"]["path"],
                              "action": {"load": "loaded", "replace": "replaced", "reuse": "reused"}[plan["action"]]}
+        if plan.get("admission"):
+            entry["admission"] = {key: plan["admission"][key] for key in ("admitted", "by", "compared", "reason")}
         if plan["current"] is not None:
             entry["current"] = str(plan["current"]["id"])
             entry["currentFrom"] = plan["found"]
@@ -1034,6 +1082,11 @@ def build_parser() -> argparse.ArgumentParser:
     compile_cmd.add_argument("--no-build-id", action="store_true",
                              help="do not stamp the module with the host's build id, which a host built before "
                                   "interface records then loads unchecked")
+    compile_cmd.add_argument("--host",
+                             help="build against the interface of this host, a running host's PID or socket or "
+                                  "an executable: the project headers it was built from, fetched from git by the "
+                                  "blob ids of its interface record, come first on the search path, and the "
+                                  "module's record is checked against the host's")
     compile_cmd.add_argument("--no-record", action="store_true",
                              help="do not write the interface record; a host that checks records then loads the "
                                   "module only when asked to take it unchecked")
@@ -1118,6 +1171,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="run the new generation even if the outgoing one failed to release",
     )
+    for command in (snippet, reload_cmd):
+        command.add_argument(
+            "--accept-header", action="append", default=[], metavar="HEADER",
+            help="accept a difference in this host header, as the host's refusal names it, where it is "
+                 "judged harmless (snippet.load acceptHeaders); layout options are never accepted")
     up = subparsers.add_parser(
         "up",
         help="attach to the host on --socket, or start one, and bring a manifest's modules up in it",
@@ -1283,9 +1341,8 @@ def main(argv: list[str] | None = None) -> int:
                         f"Use 'agentctl.py reload' to load it as a new generation.",
                         file=sys.stderr,
                     )
-                loaded = client.request(
-                    "snippet.load", {"path": resolved}, on_event=show_event
-                )
+                loaded = load_module(client, Path(resolved), args.accept_header, timeout=args.timeout,
+                                     on_event=show_event)
                 params: JsonObject = {
                     "moduleId": loaded["moduleId"],
                     "executor": args.executor,
@@ -1340,7 +1397,7 @@ def main(argv: list[str] | None = None) -> int:
                     client, [module_from(args, path)[0] for path in args.paths], replace=args.replace or None,
                     executor=args.executor, target=target, request=parse_json(args.request, args.request_file),
                     handover_request=args.handover_request, force=args.force, timeout=args.timeout,
-                    on_event=show_event)
+                    accept=args.accept_header, on_event=show_event)
                 print_json(results[0] if len(results) == 1 else
                            {"reloads": results, "installed": all(r.get("installed") for r in results)},
                            args.compact)

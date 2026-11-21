@@ -5,6 +5,7 @@
 #include <QDebug>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
 
 #include <atomic>
 
@@ -24,19 +25,6 @@ QString dynamicLoaderError(const QString& prefix)
 QString pointerString(const void* pointer)
 {
     return QStringLiteral("0x%1").arg(reinterpret_cast<quintptr>(pointer), 0, 16);
-}
-
-QString refusalFor(const QString& reason)
-{
-    return QStringLiteral(
-               "this module was compiled against a host interface that differs from the one "
-               "this process was built from: %1. A module reads the host's types at offsets "
-               "fixed when it was compiled, so it would read this process's objects at the "
-               "wrong places. Rebuild it from the headers this process was built from, and it "
-               "loads into this process as it runs, whatever else has been rebuilt since; "
-               "using changed declarations needs the objects of those types in this process "
-               "replaced together with the code that uses them")
-        .arg(reason);
 }
 
 } // namespace
@@ -66,7 +54,7 @@ void* ModuleRegistry::open(const QString& path,
                            QString& buildId,
                            bool& stamped,
                            QString& error,
-                           const bool acceptUnchecked,
+                           const Acceptance& accept,
                            Admission* admission)
 {
     buildId.clear();
@@ -85,7 +73,8 @@ void* ModuleRegistry::open(const QString& path,
             buildId = existing->targetBuildId;
             stamped = existing->stamped;
             if (admission != nullptr) {
-                *admission = Admission{existing->admittedBy, existing->interfaceCompared};
+                *admission = Admission{existing->admittedBy, existing->interfaceCompared,
+                                       existing->acceptedHeaders};
             }
             return loaded;
         }
@@ -98,13 +87,15 @@ void* ModuleRegistry::open(const QString& path,
     const InterfaceRecord& own = hostInterface();
     Admission decided;
     if (record.present && own.present) {
-        const InterfaceVerdict verdict = compareInterfaces(record, own);
+        const InterfaceVerdict verdict = compareInterfaces(record, own, accept.headers);
         if (!verdict.agrees) {
-            error = refusalFor(verdict.reason);
+            error = interfaceRefusal(record, verdict, absolutePath);
             return nullptr;
         }
-        decided = Admission{QStringLiteral("interface"), verdict.compared};
-    } else if (!acceptUnchecked) {
+        decided = Admission{verdict.accepted.isEmpty() ? QStringLiteral("interface")
+                                                       : QStringLiteral("accepted"),
+                            verdict.compared, verdict.accepted};
+    } else if (!accept.unchecked) {
         error = record.present
             ? QStringLiteral(
                   "this process contains no record of the interface it was built from (%1), "
@@ -119,7 +110,7 @@ void* ModuleRegistry::open(const QString& path,
                   .arg(record.absence);
         return nullptr;
     } else {
-        decided = Admission{QStringLiteral("unchecked"), 0};
+        decided = Admission{QStringLiteral("unchecked"), 0, {}};
     }
 
     ::dlerror();
@@ -135,7 +126,7 @@ void* ModuleRegistry::open(const QString& path,
         report != nullptr && report() != nullptr) {
         buildId = QString::fromLatin1(report());
     }
-    stamped = decided.by == QLatin1String("interface");
+    stamped = decided.by != QLatin1String("unchecked");
     if (!stamped) {
         qWarning().noquote() << "runtime-agent: loaded" << absolutePath
                              << "without comparing its interface with this process, as asked";
@@ -164,12 +155,12 @@ ModuleRegistry::LoadedModule* ModuleRegistry::adopt(std::unique_ptr<LoadedModule
 
 ModuleRegistry::LoadedModule* ModuleRegistry::loadSnippet(const QString& path,
                                                            QString& error,
-                                                           const bool acceptUnchecked)
+                                                           const Acceptance& accept)
 {
     QString buildId;
     bool stamped = false;
     Admission admission;
-    void* handle = open(path, buildId, stamped, error, acceptUnchecked, &admission);
+    void* handle = open(path, buildId, stamped, error, accept, &admission);
     if (handle == nullptr) {
         return nullptr;
     }
@@ -217,6 +208,7 @@ ModuleRegistry::LoadedModule* ModuleRegistry::loadSnippet(const QString& path,
     module->stamped = stamped;
     module->admittedBy = admission.by;
     module->interfaceCompared = admission.compared;
+    module->acceptedHeaders = admission.accepted;
     return adopt(std::move(module));
 }
 
@@ -240,11 +232,12 @@ QJsonObject ModuleRegistry::describe(const LoadedModule& module)
         {QStringLiteral("path"), module.path},
         {QStringLiteral("kind"), module.kind},
         {QStringLiteral("handle"), pointerString(module.handle)},
-        // A stamped module's interface agrees with the running executable's;
-        // admittedBy says how it was let in.
+        // A stamped module's interface agrees with the running executable's,
+        // except for any acceptedHeaders; admittedBy says how it was let in.
         {QStringLiteral("stamped"), module.stamped},
         {QStringLiteral("admittedBy"), module.admittedBy},
         {QStringLiteral("interfaceHeadersCompared"), module.interfaceCompared},
+        {QStringLiteral("acceptedHeaders"), QJsonArray::fromStringList(module.acceptedHeaders)},
         {QStringLiteral("declaresRelease"), module.declaresRelease()},
         {QStringLiteral("hadSuccessfulRun"), module.hadSuccessfulRun},
         {QStringLiteral("hadAttemptedRun"), module.hadAttemptedRun},

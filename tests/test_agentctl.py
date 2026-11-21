@@ -19,6 +19,7 @@ sys.path.insert(0, str(TOOLS_DIR))
 from agentctl import (
     AgentClient,
     ProtocolError,
+    bring_up,
     current_generation,
     hand_over,
     main,
@@ -628,6 +629,58 @@ class ManifestTests(unittest.TestCase):
                    "list": [{"$var": "missing"}, 1]}
         self.assertEqual(substitute(request, {"stateFile": "/s.json", "socket": "/a.sock"}),
                          {"stateFile": "/s.json", "panel": False, "nested": {"socket": "/a.sock"}, "list": [1]})
+
+
+class UpAdmissionTests(unittest.TestCase):
+    """agentctl up asks tools/module_interface.py whether the host would admit
+    each module file, and loads nothing when one would be refused. The host
+    here is one built before records existed, whose record the patch_bind
+    bridge keeps in its stash."""
+
+    HOST = {"headers": {"source:src/w.h": {"digest": "a", "as": ["include:w.h"]}}, "layout": "L"}
+
+    class Host:
+        def __init__(self, record: dict) -> None:
+            self.record, self.loads = record, []
+
+        def request(self, command: str, params: dict | None = None, on_event: Any = None) -> Any:
+            if command == "hello":
+                return {"pid": os.getpid(), "uid": os.getuid(), "buildId": "b"}
+            if command == "stash.get":
+                import base64
+                return {"key": params["key"], "moduleId": "16",
+                        "base64": base64.b64encode(json.dumps(self.record).encode()).decode()}
+            if command == "module.list":
+                return []
+            if command == "snippet.load":
+                self.loads.append(params)
+                raise ProtocolError("refused", "load_failed")
+            raise AssertionError(command)
+
+    def module(self, folder: Path, name: str, digest: str) -> None:
+        import module_interface
+        import shutil
+        shutil.copyfile("/bin/true", folder / name)
+        module_interface.embed(folder / name, {**self.HOST, "headers": {"source:src/w.h": {"digest": digest}},
+                                               "digest": module_interface.DIGEST_METHOD})
+
+    def test_a_module_the_host_would_refuse_stops_the_bring_up_before_anything_loads(self) -> None:
+        import module_interface
+        host = self.Host({**self.HOST, "digest": module_interface.DIGEST_METHOD})
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            self.module(folder, "agrees.so", "a")
+            self.module(folder, "differs.so", "b")
+            manifest = {"modules": [{"path": "agrees.so"}, {"path": "differs.so"}]}
+            code, report = bring_up(host, manifest, folder, {})
+        self.assertEqual(code, 1)
+        self.assertEqual(host.loads, [])
+        self.assertEqual(report["hostRecord"]["from"], "stash")
+        verdicts = {m["path"]: m["admission"] for m in report["modules"]}
+        self.assertTrue(verdicts["agrees.so"]["admitted"])
+        self.assertFalse(verdicts["differs.so"]["admitted"])
+        self.assertIn("source:src/w.h", verdicts["differs.so"]["reason"])
+        self.assertIn("differs.so", report["note"])
 
 
 if __name__ == "__main__":

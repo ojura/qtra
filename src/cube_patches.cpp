@@ -50,7 +50,7 @@ CubePatches::LoadedModule* CubePatches::loadEntryPatch(const QString& path, QStr
     QString buildId;
     bool stamped = false;
     runtime_agent::ModuleRegistry::Admission admission;
-    void* handle = m_registry.open(path, buildId, stamped, error, false, &admission);
+    void* handle = m_registry.open(path, buildId, stamped, error, {}, &admission);
     if (handle == nullptr) {
         return nullptr;
     }
@@ -96,6 +96,7 @@ CubePatches::LoadedModule* CubePatches::loadEntryPatch(const QString& path, QStr
     module->stamped = stamped;
     module->admittedBy = admission.by;
     module->interfaceCompared = admission.compared;
+    module->acceptedHeaders = admission.accepted;
     return m_registry.adopt(std::move(module));
 }
 

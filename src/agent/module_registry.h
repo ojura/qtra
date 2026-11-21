@@ -20,11 +20,28 @@
 #include <QJsonObject>
 #include <QPointer>
 #include <QString>
+#include <QStringList>
 
 #include <memory>
 #include <unordered_map>
 
 namespace runtime_agent {
+
+// What a load accepts beyond a record that agrees: a module without a record
+// (unchecked), and a difference in the named headers, which an operator has
+// judged harmless. A difference in the layout options is never accepted.
+struct ModuleAcceptance {
+    bool unchecked = false;
+    QStringList headers;
+};
+
+// How a module was let in: "interface", "accepted" or "unchecked", the number of
+// headers compared, and the headers whose difference was accepted.
+struct ModuleAdmission {
+    QString by;
+    int compared = 0;
+    QStringList accepted;
+};
 
 class ModuleRegistry final {
 public:
@@ -88,17 +105,18 @@ public:
         QPointer<QObject> lastAttemptedTarget;
         bool hadAttemptedRun = false;
 
-        // The host build this module reports having been compiled against, and
-        // whether that value was actually compared with this process. A module
-        // reporting a different non-empty build never gets this far. Stamped is
-        // false when either side reports no build id, because no agreement was
-        // established in that case.
+        // The host build this module reports having been compiled against,
+        // which is information only, and whether its interface record agreed
+        // with this process's, with or without accepted headers.
         QString targetBuildId;
         bool stamped = false;
         // How the module was let in: "interface" when its record agreed with
-        // this process's, "unchecked" when the load accepted it without one.
+        // this process's, "accepted" when it agreed except for headers the load
+        // accepted (acceptedHeaders), "unchecked" when the load took it without
+        // a record.
         QString admittedBy;
         int interfaceCompared = 0;
+        QStringList acceptedHeaders;
 
         // Whether the module carries a release entry point. The loader refuses
         // any descriptor whose layout does not match this host exactly, so the
@@ -129,32 +147,27 @@ public:
     ~ModuleRegistry() = default;
 
     // Loads a module carrying the generic host ABI's descriptor.
+    using Acceptance = ModuleAcceptance;
+    using Admission = ModuleAdmission;
+
     [[nodiscard]] LoadedModule* loadSnippet(const QString& path,
                                             QString& error,
-                                            bool acceptUnchecked = false);
+                                            const Acceptance& accept = {});
 
-    // Opens a module and checks it was built against the running host, leaving
-    // what its descriptor means to the caller. buildId is what the module
-    // reported; stamped is true only when that value was compared with a
-    // non-empty host id and matched.
+    // Opens a module after checking, from its file, that it was compiled
+    // against the interface this process was built from (module_interface.h),
+    // leaving what its descriptor means to the caller. buildId is what the
+    // module reported; stamped is true when its interface was admitted.
     //
     // On success the handle belongs to the caller until it either adopts a
     // module holding it or gives it back through closeUnadopted. A caller that
     // resolves no usable descriptor must do the latter, because a handle
     // nothing refers to is the one case where closing is right.
-    struct Admission {
-        QString by;
-        int compared = 0;
-    };
-
-    // Opens a module after checking, from its file, that it was compiled
-    // against the interface this process was built from (module_interface.h).
-    // A module without a record is refused unless acceptUnchecked.
     [[nodiscard]] void* open(const QString& path,
                              QString& buildId,
                              bool& stamped,
                              QString& error,
-                             bool acceptUnchecked = false,
+                             const Acceptance& accept = {},
                              Admission* admission = nullptr);
     static void closeUnadopted(void* handle);
 

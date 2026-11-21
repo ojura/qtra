@@ -60,7 +60,7 @@ int main(int argc, char** argv)
     {
         auto first = std::make_unique<CubePatches>(nullptr);
         QString error;
-        runtime_agent::ModuleRegistry::LoadedModule* module = registry.loadSnippet(modulePath, error, true);
+        runtime_agent::ModuleRegistry::LoadedModule* module = registry.loadSnippet(modulePath, error, {true, {}});
         check(module != nullptr, qPrintable(QStringLiteral("loaded %1: %2")
                                                 .arg(modulePath, error)));
         if (module == nullptr) {
@@ -125,7 +125,7 @@ int main(int argc, char** argv)
         // registry identities in front of one instance: one set of globals, one
         // descriptor, and a release runnable once per id against shared state.
         QString error;
-        runtime_agent::ModuleRegistry::LoadedModule* again = registry.loadSnippet(modulePath, error, true);
+        runtime_agent::ModuleRegistry::LoadedModule* again = registry.loadSnippet(modulePath, error, {true, {}});
         check(again != nullptr, "loading the same file again succeeds");
         if (again != nullptr) {
             check(again->id == loadedId,
@@ -150,7 +150,7 @@ int main(int argc, char** argv)
 
         auto owner = std::make_unique<CubePatches>(nullptr);
         QString error;
-        runtime_agent::ModuleRegistry::LoadedModule* binder = registry.loadSnippet(modulePath, error, true);
+        runtime_agent::ModuleRegistry::LoadedModule* binder = registry.loadSnippet(modulePath, error, {true, {}});
         check(binder != nullptr, "loaded a module to own the binding");
         if (binder == nullptr) {
             return 1;

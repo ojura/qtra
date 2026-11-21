@@ -23,7 +23,14 @@
 //                    host was built from, which this module contains
 //                    (RUNTIME_AGENT_BRIDGE_HOST_RECORD); a module without one
 //                    goes to the host's own check, whose refusal is reworded to
-//                    name the live path.
+//                    name the live path. The host's snippet.load takes no list
+//                    of accepted headers, so the operator names them first with
+//                    the accept action, for one module file.
+//
+// While the check is installed the host's record is also in the host's stash,
+// under the key tools/module_interface.py names (BRIDGE_RECORD_KEY), where
+// tools read it to build a module against
+// this host's interface and to say before a load whether it would be admitted.
 //
 // Succession. When bindReplacement or releaseBinding already begins with a
 // relocated gateway, because an earlier bridge is installed, this bridge takes
@@ -43,6 +50,11 @@
 // Requests:
 //   {} or {"action": "install"}            installs what is not installed
 //   {"action": "status"}
+//   {"action": "accept", "path": file, "headers": [...]}
+//                                          the operator accepts the difference
+//                                          of these headers for the next load
+//                                          of that file; a difference in the
+//                                          layout options is never accepted
 //   {"action": "release", "bindingIds": [...]} or {"entry": symbol},
 //       optionally "removeGateways": true  the operator's release, for
 //                                          bindings made through this bridge
@@ -59,6 +71,7 @@
 #include <QDebug>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -66,6 +79,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstddef>
 #include <cstring>
 #include <dlfcn.h>
 
@@ -108,20 +122,31 @@ std::uint64_t checkBinding = 0;
 int admittedByInterface = 0;
 int refusedByInterface = 0;
 int passedToHost = 0;
+// Headers the operator accepted, per module file, until that file's next load.
+QHash<QString, QStringList> acceptances;
+// The last loads this bridge decided, newest last.
+QJsonArray admissions;
+constexpr qsizetype keptAdmissions = 64;
 
 const runtime_agent::InterfaceRecord& builtHostRecord()
 {
-    static const runtime_agent::InterfaceRecord record = [] {
-        runtime_agent::InterfaceRecord parsed;
-        const QJsonObject object =
-            QJsonDocument::fromJson(QByteArray(hostInterfaceRecord)).object();
-        parsed.headers = object.value(QStringLiteral("headers")).toObject();
-        parsed.layout = object.value(QStringLiteral("layout")).toString();
-        parsed.digestMethod = object.value(QStringLiteral("digest")).toString();
-        parsed.present = !parsed.headers.isEmpty();
-        return parsed;
-    }();
+    static const runtime_agent::InterfaceRecord record =
+        runtime_agent::parseInterfaceRecord(QByteArray(hostInterfaceRecord));
     return record;
+}
+
+void noteAdmission(const QString& path, const QString& by, const runtime_agent::InterfaceVerdict& verdict)
+{
+    admissions.append(QJsonObject{
+        {QStringLiteral("path"), path},
+        {QStringLiteral("admittedBy"), by},
+        {QStringLiteral("interfaceHeadersCompared"), verdict.compared},
+        {QStringLiteral("acceptedHeaders"), QJsonArray::fromStringList(verdict.accepted)},
+        {QStringLiteral("differing"), QJsonArray::fromStringList(verdict.differing)},
+    });
+    while (admissions.size() > keptAdmissions) {
+        admissions.removeFirst();
+    }
 }
 
 bool hostManages(void* target)
@@ -197,15 +222,18 @@ void* checkedOpen(void* self, const QString& path, QString& buildId, bool& stamp
         }
         return handle;
     }
+    const QStringList accept = acceptances.take(absolutePath);
     const runtime_agent::InterfaceVerdict verdict =
-        runtime_agent::compareInterfaces(record, builtHostRecord());
+        runtime_agent::compareInterfaces(record, builtHostRecord(), accept);
     if (!verdict.agrees) {
         ++refusedByInterface;
-        error = QStringLiteral(
-                    "this module was compiled against a host interface that differs from the "
-                    "one this process was built from: %1. Rebuild it from the headers this "
-                    "process was built from, and it loads into this process as it runs")
-                    .arg(verdict.reason);
+        noteAdmission(absolutePath, QStringLiteral("refused"), verdict);
+        error = runtime_agent::interfaceRefusal(record, verdict, absolutePath)
+                    .replace(QStringLiteral("load it with acceptHeaders naming"),
+                             QStringLiteral("run this bridge with {\"action\": \"accept\", "
+                                            "\"path\": <the file>, \"headers\": [...]} naming"))
+                    .replace(QStringLiteral(" (agentctl.py reload --accept-header for each)"),
+                             QStringLiteral(" before loading it"));
         return nullptr;
     }
     ::dlerror();
@@ -221,6 +249,9 @@ void* checkedOpen(void* self, const QString& path, QString& buildId, bool& stamp
     buildId = report != nullptr && report() != nullptr ? QString::fromLatin1(report()) : QString();
     stamped = true;
     ++admittedByInterface;
+    noteAdmission(absolutePath,
+                  verdict.accepted.isEmpty() ? QStringLiteral("interface") : QStringLiteral("accepted"),
+                  verdict);
     return handle;
 }
 
@@ -257,6 +288,15 @@ QJsonObject status()
         {QStringLiteral("admittedByInterface"), admittedByInterface},
         {QStringLiteral("refusedByInterface"), refusedByInterface},
         {QStringLiteral("passedToHostCheck"), passedToHost},
+        {QStringLiteral("admissions"), admissions},
+        {QStringLiteral("pendingAcceptances"), [] {
+             QJsonObject pending;
+             for (auto it = acceptances.begin(); it != acceptances.end(); ++it) {
+                 pending.insert(it.key(), QJsonArray::fromStringList(it.value()));
+             }
+             return pending;
+         }()},
+        {QStringLiteral("recordHeaders"), builtHostRecord().headers.size()},
         {QStringLiteral("firstBindingId"),
          QString::number(static_cast<unsigned long long>(RUNTIME_AGENT_FIRST_BINDING_ID))},
         {QStringLiteral("entries"), runtime_agent::PatchService::instance().entries()},
@@ -358,6 +398,20 @@ bool installCheck(QString& error)
     return true;
 }
 
+// Puts the host's record where tools read it, or takes it out again.
+void publishRecord(const RuntimeAgentHost* host, const bool present)
+{
+    if (host == nullptr || host->struct_size < offsetof(RuntimeAgentHost, stash_drop) + sizeof(void*)) {
+        return;
+    }
+    if (present) {
+        const QByteArray text(hostInterfaceRecord);
+        (void)host->stash_put(host->agent_context, hostInterfaceRecordKey, text.constData(), text.size(), 1);
+    } else {
+        (void)host->stash_drop(host->agent_context, hostInterfaceRecordKey);
+    }
+}
+
 void operatorRelease(const RuntimeAgentHost* host, const QJsonObject& request)
 {
     runtime_agent::PatchService& service = runtime_agent::PatchService::instance();
@@ -413,12 +467,31 @@ void run(const RuntimeAgentHost* host)
         operatorRelease(host, request);
         return;
     }
+    if (action == QStringLiteral("accept")) {
+        const QString path = QFileInfo(request.value(QStringLiteral("path")).toString())
+                                 .absoluteFilePath();
+        QStringList headers;
+        for (const QJsonValue& header : request.value(QStringLiteral("headers")).toArray()) {
+            headers.append(header.toString());
+        }
+        if (headers.isEmpty() || !QFileInfo(path).isFile()) {
+            fail(host, QStringLiteral("accept names a module file and the headers whose "
+                                      "difference its next load accepts"));
+            return;
+        }
+        acceptances.insert(path, headers);
+        finish(host, status());
+        return;
+    }
     QString error;
     if (!installRedirects(error)) {
         fail(host, error);
         return;
     }
     const bool checked = installCheck(error);
+    if (checked) {
+        publishRecord(host, true);
+    }
     QJsonObject result = status();
     if (!checked) {
         result.insert(QStringLiteral("moduleCheckRefused"), error);
@@ -461,6 +534,9 @@ void release(const RuntimeAgentHost* host)
                                               __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
             *taken = TakenOver{};
         }
+    }
+    if (checkBinding != 0) {
+        publishRecord(host, false);
     }
     ownRedirects.clear();
     checkBinding = 0;

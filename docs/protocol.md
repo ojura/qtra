@@ -77,7 +77,7 @@ python3 tools/agentctl.py history --after 200 --limit 128 --prefix operation.
 ### Native modules and snippets
 
 - `module.list`
-- `snippet.load {path, acceptUnchecked?}`
+- `snippet.load {path, acceptUnchecked?, acceptHeaders?}`
 - `snippet.run {moduleId, executor, target?, request}`
 - `snippet.release {moduleId, executor?, target?, request?}`
 
@@ -122,14 +122,24 @@ Errors worth handling separately:
 A module is let in when the record of the host interface it was compiled
 against agrees with the host's own record: every header both were compiled with
 has the same declarations, and the options that decide type layout are equal.
-The records are written into both binaries by `tools/module_interface.py`,
-which CMake's module targets and the build oracle (`agentctl.py compile`) call, and the host
+Both were compiled with a header when they name the same file by its place in
+the source tree or by how a source spelled it. The records are written into
+both binaries by `tools/module_interface.py`, whose docstring describes them and
+which CMake's module targets and the build oracle (`agentctl.py compile`) call,
+and the host
 reads a module's from its file before loading it, so a refused module runs no
-code. A module without a record is refused unless `snippet.load` is given
-`acceptUnchecked: true`. `module.list` reports `admittedBy` (`interface` or
-`unchecked`) and `interfaceHeadersCompared` for every module; `stamped` is true
-for one admitted by its interface, and `targetBuildId`, where a module reports
-one, is information only. `hello` reports the running `buildId`.
+code. The refusal names the differing headers and the two ways in: building the
+module against this host's interface (`agentctl.py compile <source> --host
+<pid>`, with the command spelled out), or loading it with `acceptHeaders`, the headers whose
+difference an operator accepts; the host then admits it only if every
+difference is on the list, and never when the layout options differ. A module
+without a record is refused unless `snippet.load` is given
+`acceptUnchecked: true`. `module.list` and `snippet.load` report `admittedBy`
+(`interface`, `accepted` or `unchecked`), `interfaceHeadersCompared` and
+`acceptedHeaders` for every module; `stamped` is true for one admitted by its
+interface, with or without accepted headers, and `targetBuildId`, where a
+module reports one, is information only. `hello` reports the running
+`buildId`.
 
 `module.list` reports `declaresRelease`, `hadSuccessfulRun`, `hadAttemptedRun`,
 and the recorded `lastExecutor`/`lastTarget` for each snippet module. A module

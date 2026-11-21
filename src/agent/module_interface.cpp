@@ -1,6 +1,9 @@
 #include "agent/module_interface.h"
 
+#include <QCoreApplication>
 #include <QFile>
+#include <QHash>
+#include <QJsonArray>
 #include <QJsonDocument>
 
 #include <cstring>
@@ -11,11 +14,37 @@ namespace {
 
 constexpr const char* sectionName = ".qtra_interface";
 
-// Its structures are versioned by their struct_size fields, which the host and
-// the module check, so its text deciding a load would refuse what those allow.
-const QString notCompared = QStringLiteral("include:agent/agent_abi.h");
+QStringList spellings(const QJsonObject& entry)
+{
+    QStringList out;
+    for (const QJsonValue& value : entry.value(QStringLiteral("as")).toArray()) {
+        out.append(value.toString());
+    }
+    return out;
+}
+
+bool compared(const QJsonObject& entry)
+{
+    return entry.value(QStringLiteral("compared")).toBool(true);
+}
 
 } // namespace
+
+InterfaceRecord parseInterfaceRecord(const QByteArray& json)
+{
+    InterfaceRecord record;
+    const QJsonObject object = QJsonDocument::fromJson(json).object();
+    record.headers = object.value(QStringLiteral("headers")).toObject();
+    record.layout = object.value(QStringLiteral("layout")).toString();
+    record.digestMethod = object.value(QStringLiteral("digest")).toString();
+    for (const QJsonValue& value : object.value(QStringLiteral("sources")).toArray()) {
+        record.sources.append(value.toString());
+    }
+    record.buildDir = object.value(QStringLiteral("buildDir")).toString();
+    record.context = object.value(QStringLiteral("context")).toString();
+    record.present = !record.headers.isEmpty() && !record.layout.isEmpty();
+    return record;
+}
 
 InterfaceRecord readInterfaceRecord(const QString& path)
 {
@@ -68,11 +97,7 @@ InterfaceRecord readInterfaceRecord(const QString& path)
         while (bytes.endsWith('\0')) {
             bytes.chop(1);
         }
-        const QJsonObject object = QJsonDocument::fromJson(bytes).object();
-        record.headers = object.value(QStringLiteral("headers")).toObject();
-        record.layout = object.value(QStringLiteral("layout")).toString();
-        record.digestMethod = object.value(QStringLiteral("digest")).toString();
-        record.present = !record.headers.isEmpty() && !record.layout.isEmpty();
+        record = parseInterfaceRecord(bytes);
         if (!record.present) {
             record.absence = QStringLiteral("the interface record in %1 is unreadable").arg(path);
         }
@@ -88,10 +113,13 @@ const InterfaceRecord& hostInterface()
     return own;
 }
 
-InterfaceVerdict compareInterfaces(const InterfaceRecord& module, const InterfaceRecord& host)
+InterfaceVerdict compareInterfaces(const InterfaceRecord& module,
+                                   const InterfaceRecord& host,
+                                   const QStringList& accept)
 {
     InterfaceVerdict verdict;
     if (module.digestMethod != host.digestMethod) {
+        verdict.layoutDiffers = true;
         verdict.reason = QStringLiteral("the two records were made by different versions of "
                                         "tools/module_interface.py (\"%1\" and \"%2\"), so their "
                                         "digests do not compare; record the module with the "
@@ -100,22 +128,56 @@ InterfaceVerdict compareInterfaces(const InterfaceRecord& module, const Interfac
         return verdict;
     }
     if (module.layout != host.layout) {
+        verdict.layoutDiffers = true;
         verdict.reason = QStringLiteral("the compiler or the options that decide type layout "
                                         "differ (module %1, this process %2)")
                              .arg(module.layout, host.layout);
         return verdict;
     }
+    // The host's names for each spelling, so a file is found by either name.
+    QHash<QString, QStringList> bySpelling;
+    for (auto it = host.headers.begin(); it != host.headers.end(); ++it) {
+        for (const QString& spelled : spellings(it.value().toObject())) {
+            bySpelling[spelled].append(it.key());
+        }
+    }
     for (auto it = module.headers.begin(); it != module.headers.end(); ++it) {
-        if (it.key() == notCompared) {
+        const QJsonObject entry = it.value().toObject();
+        if (!compared(entry)) {
             continue;
         }
-        const auto own = host.headers.constFind(it.key());
-        if (own == host.headers.constEnd()) {
-            continue;
+        QStringList matches;
+        if (host.headers.contains(it.key())) {
+            matches.append(it.key());
         }
-        ++verdict.compared;
-        if (own.value() != it.value()) {
-            verdict.differing.append(it.key());
+        for (const QString& spelled : spellings(entry)) {
+            for (const QString& name : bySpelling.value(spelled)) {
+                if (!matches.contains(name)) {
+                    matches.append(name);
+                }
+            }
+        }
+        bool counted = false;
+        for (const QString& name : matches) {
+            const QJsonObject own = host.headers.value(name).toObject();
+            if (!compared(own)) {
+                continue;
+            }
+            if (!counted) {
+                ++verdict.compared;
+                counted = true;
+            }
+            if (own.value(QStringLiteral("digest")) == entry.value(QStringLiteral("digest"))) {
+                continue;
+            }
+            const QString shown = name == it.key()
+                ? name
+                : QStringLiteral("%1 (read by the module as %2)").arg(name, it.key());
+            if (accept.contains(name) || accept.contains(it.key())) {
+                verdict.accepted.append(shown);
+            } else {
+                verdict.differing.append(shown);
+            }
         }
     }
     if (!verdict.differing.isEmpty()) {
@@ -128,7 +190,63 @@ InterfaceVerdict compareInterfaces(const InterfaceRecord& module, const Interfac
     verdict.agrees = true;
     verdict.reason = QStringLiteral("the %1 headers both were compiled with agree")
                          .arg(verdict.compared);
+    if (!verdict.accepted.isEmpty()) {
+        verdict.reason += QStringLiteral(", except %1, whose difference the load accepts")
+                              .arg(verdict.accepted.join(QStringLiteral(", ")));
+    }
     return verdict;
+}
+
+QString interfaceRefusal(const InterfaceRecord& module,
+                         const InterfaceVerdict& verdict,
+                         const QString& modulePath)
+{
+    const QString preamble = QStringLiteral(
+        "this module was compiled against a host interface that differs from the one this "
+        "process was built from: %1. A module reads the host's types at offsets fixed when it "
+        "was compiled, so it would read this process's objects at the wrong places.")
+                                 .arg(verdict.reason);
+    if (verdict.layoutDiffers) {
+        return preamble + QStringLiteral(
+            " A load does not accept a difference in the layout options. Rebuild the module with "
+            "the compiler and options this process was built with: agentctl.py compile takes "
+            "them from a translation unit of the build this process came from.");
+    }
+    // The module's own translation unit, in the tree it was built in.
+    QString source = QStringLiteral("<source>");
+    for (const QString& name : module.sources) {
+        if (name.startsWith(QStringLiteral("source:"))) {
+            source = name.mid(7);
+            break;
+        }
+        if (name.startsWith(QLatin1Char('/'))) {
+            source = name;
+        }
+    }
+    QString command = QStringLiteral("python3 tools/agentctl.py compile %1 --host %2")
+                          .arg(source, QString::number(QCoreApplication::applicationPid()));
+    if (!module.buildDir.isEmpty()) {
+        command += QStringLiteral(" --build-dir %1").arg(module.buildDir);
+    }
+    // A module built in another translation unit's context goes to a file of
+    // its own; a target's own source goes to the target's output.
+    if (!module.context.isEmpty()) {
+        const QString context = module.context.startsWith(QStringLiteral("source:"))
+            ? module.context.mid(7)
+            : module.context;
+        command += QStringLiteral(" --context %1 --output %2").arg(context, modulePath);
+    }
+    QStringList names;
+    for (const QString& shown : verdict.differing) {
+        names.append(shown.section(QLatin1Char(' '), 0, 0));
+    }
+    return preamble + QStringLiteral(
+        " Two ways let it into this process as it runs. Build it against this process's "
+        "interface, which puts the headers this process was built from first on the search "
+        "path (a module whose own source needs a newer header then fails to compile): in the "
+        "checkout it was built in, %1. Or, where the difference is judged harmless, load it with "
+        "acceptHeaders naming %2 (agentctl.py reload --accept-header for each).")
+        .arg(command, names.join(QStringLiteral(", ")));
 }
 
 } // namespace runtime_agent

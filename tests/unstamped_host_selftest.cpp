@@ -51,7 +51,7 @@ int main(int argc, char** argv)
     QString error;
     runtime_agent::ModuleRegistry::LoadedModule* module =
         runtime_agent::ModuleRegistry::instance().loadSnippet(
-            QString::fromLocal8Bit(argv[1]), error, true);
+            QString::fromLocal8Bit(argv[1]), error, {true, {}});
     check(module != nullptr,
           module != nullptr ? "with it, the module loads" : qPrintable(error));
     if (module == nullptr) {

@@ -669,7 +669,7 @@ void RuntimeAgent::registerCoreCommands()
     add("patch.entries", {}, &RuntimeAgent::handlePatchEntries);
     add("patch.release", {"bindingIds", "entry", "removeGateways"},
         &RuntimeAgent::handlePatchRelease);
-    add("snippet.load", {"path", "acceptUnchecked"}, &RuntimeAgent::handleSnippetLoad);
+    add("snippet.load", {"path", "acceptUnchecked", "acceptHeaders"}, &RuntimeAgent::handleSnippetLoad);
     add("snippet.run", {"moduleId", "executor", "target", "request"}, &RuntimeAgent::handleSnippetRun);
     add("snippet.release", {"moduleId", "executor", "target", "request"}, &RuntimeAgent::handleSnippetRelease);
     add("stash.list", {}, &RuntimeAgent::handleStashList);
@@ -1135,9 +1135,13 @@ void RuntimeAgent::handleSnippetLoad(QLocalSocket* socket,
                                  const QJsonObject& parameters)
 {
     QString error;
+    runtime_agent::ModuleRegistry::Acceptance accept;
+    accept.unchecked = parameters.value(QStringLiteral("acceptUnchecked")).toBool(false);
+    for (const QJsonValue& header : parameters.value(QStringLiteral("acceptHeaders")).toArray()) {
+        accept.headers.append(header.toString());
+    }
     RuntimeAgent::LoadedModule* module = m_modules.loadSnippet(
-        parameters.value(QStringLiteral("path")).toString(), error,
-        parameters.value(QStringLiteral("acceptUnchecked")).toBool(false));
+        parameters.value(QStringLiteral("path")).toString(), error, accept);
     if (module == nullptr) {
         sendError(socket, requestId, QStringLiteral("load_failed"), error);
         return;
@@ -1149,6 +1153,7 @@ void RuntimeAgent::handleSnippetLoad(QLocalSocket* socket,
         {QStringLiteral("stamped"), module->stamped},
         {QStringLiteral("admittedBy"), module->admittedBy},
         {QStringLiteral("interfaceHeadersCompared"), module->interfaceCompared},
+        {QStringLiteral("acceptedHeaders"), QJsonArray::fromStringList(module->acceptedHeaders)},
     };
     if (!module->targetBuildId.isEmpty()) {
         result.insert(QStringLiteral("targetBuildId"), module->targetBuildId);
