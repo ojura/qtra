@@ -816,7 +816,25 @@ def got_targets(image: HostImage) -> dict[int, set[str]]:
     return targets
 
 
+@dataclasses.dataclass
+class Listing:
+    """One function's instructions as _parse reads them: each instruction;
+    where each points, where objdump prints an address (linked code); for a
+    reference to a constant the compiler made, which no name tells apart (a
+    string, a number, a jump table), the label or section the relocation names
+    and the offset into it; and which instruction is at each address."""
+    instructions: list[Instruction]
+    pointed: list[int | None]
+    constants: list[tuple[str, int] | None]
+    index_at: dict[int, int]
+
+
 def _parse(image: HostImage, text: str) -> tuple[list[Instruction], list[int | None]]:
+    listing = _listing(image, text)
+    return listing.instructions, listing.pointed
+
+
+def _listing(image: HostImage, text: str) -> Listing:
     """objdump's instructions as (mnemonic, operands, what they refer to and
     at which offset into it, the relocation), with the addresses taken out, so
     code linked at two addresses compares equal; and beside each the address
@@ -828,6 +846,7 @@ def _parse(image: HostImage, text: str) -> tuple[list[Instruction], list[int | N
     obj+8 and the host's to the address of obj+8 have the same offset."""
     result: list[Instruction] = []
     pointed: list[int | None] = []
+    constants: list[tuple[str, int] | None] = []
     lines = _code_lines(text)
     # A branch to an instruction of the same listing is compared by which
     # instruction it reaches, since padding moves the bytes between them.
@@ -863,8 +882,15 @@ def _parse(image: HostImage, text: str) -> tuple[list[Instruction], list[int | N
                 # The listing's last instruction, whose end objdump does not
                 # print: with no immediate after it, the 32-bit field ends it.
                 addend += 4
+            if name is not None and re.fullmatch(r"CSWTCH\.\d+", name):
+                # A lookup table the compiler made from a switch: numbered per
+                # unit, so compared by its bytes like any constant it made.
+                name = None
             reference = (name or "*", addend if name else None)
+            constant = None if name else (re.split(r"[+-]0x", reloc_symbol)[0], addend)
             points = None
+        else:
+            constant = None
         if mnemonic in ("mov", "lea") and "X(%rip)" in operands and (
                 mnemonic == "lea" or ((reloc or "").endswith("GOTPCRELX")
                                       and any(s.kind != "NOTYPE" for s in image.lookup(reference[0])))):
@@ -874,7 +900,121 @@ def _parse(image: HostImage, text: str) -> tuple[list[Instruction], list[int | N
             mnemonic = "address of"
         result.append((mnemonic, operands, reference, reloc or ""))
         pointed.append(points)
-    return result, pointed
+        constants.append(constant if reloc else None)
+    return Listing(result, pointed, constants, index_at)
+
+
+# ---------------------------------------------------------------------------
+# The constants a function refers to: strings, numbers, jump tables.
+
+@dataclasses.dataclass
+class ObjectFile:
+    """What an object file holds for the constants its code refers to."""
+    data: bytes
+    sections: list
+    flags: dict[int, str]
+    labels: dict[str, tuple[int, int]]
+    relocations: dict[int, dict[int, tuple[str, str, int]]]
+
+
+_OBJECTS: dict[str, ObjectFile] = {}
+_HOST_FILES: dict[str, bytes] = {}
+
+
+def object_file(path: pathlib.Path) -> ObjectFile:
+    """An object file's sections, their flags, its labels (local ones such as
+    .LC5 included) and its relocations by section and offset, read once."""
+    key = str(path)
+    if key in _OBJECTS:
+        return _OBJECTS[key]
+    import elf_file  # noqa: PLC0415
+    data = elf_file.read(path)
+    sections = elf_file.sections(data)
+    flags: dict[int, str] = {}
+    for line in subprocess.run(["readelf", "-SW", str(path)], capture_output=True, text=True,
+                               check=True).stdout.splitlines():
+        found = re.match(r"\s*\[\s*(\d+)\]\s+(\S+)\s+(\S+)\s+[0-9a-f]+\s+[0-9a-f]+\s+[0-9a-f]+\s+[0-9a-f]+"
+                         r"\s+([A-Za-z]*)\s+\d+", line)
+        if found:
+            flags[int(found.group(1))] = found.group(4)
+    labels = {section.name: (section.index, 0) for section in sections if section.name}
+    for symbol in elf_file.symbols(data):
+        labels.setdefault(symbol.name, (symbol.section, symbol.value))
+    by_name = {section.name: section.index for section in sections}
+    relocations: dict[int, dict[int, tuple[str, str, int]]] = {}
+    current = None
+    for line in subprocess.run(["readelf", "-rW", str(path)], capture_output=True, text=True,
+                               check=True).stdout.splitlines():
+        header = re.match(r"Relocation section '\.rela(\S+)'", line)
+        if header:
+            current = by_name.get(header.group(1))
+            continue
+        parts = line.split()
+        if current is None or len(parts) < 5 or not re.fullmatch(r"[0-9a-f]+", parts[0]):
+            continue
+        sign = -1 if "-" in parts[-2:] else 1
+        addend = sign * int(parts[-1], 16) if parts[-2] in ("+", "-") else 0
+        relocations.setdefault(current, {})[int(parts[0], 16)] = (parts[2], parts[4], addend)
+    _OBJECTS[key] = ObjectFile(data, sections, flags, labels, relocations)
+    return _OBJECTS[key]
+
+
+def object_constant(obj: ObjectFile, label: str, offset: int) -> tuple[str, Any] | None:
+    """What a reference to label+offset reaches in an object: ("table",
+    [(section, offset) each entry reaches]) for a jump table, whose entries
+    are relocations relative to the table against code; ("string", bytes up to
+    and with its NUL) in a section of strings; else ("bytes", the bytes: a
+    merged constant's entry, or the rest of its section). None when the label
+    is not the object's."""
+    if label not in obj.labels:
+        return None
+    index, value = obj.labels[label]
+    section = obj.sections[index]
+    at = value + offset
+    relocated = obj.relocations.get(index, {})
+    if relocated.get(at, ("",))[0] == "R_X86_64_PC32" and relocated[at][1].startswith(".text"):
+        entries = []
+        position = at
+        while relocated.get(position, ("",))[0] == "R_X86_64_PC32" and relocated[position][1].startswith(".text"):
+            _kind, target, addend = relocated[position]
+            # An entry holds target - table, so the relocation's addend is the
+            # target's offset plus the entry's distance from the table's start.
+            entries.append((target, addend - (position - at)))
+            position += 4
+        return ("table", entries)
+    if section.type == 8:   # no bytes in the file: zero-filled
+        return ("bytes", b"")
+    start = section.offset + at
+    end = section.offset + section.size
+    flags = obj.flags.get(index, "")
+    if "S" in flags:
+        stop = obj.data.index(b"\0", start, end) + 1 if b"\0" in obj.data[start:end] else end
+        return ("string", obj.data[start:stop])
+    if "M" in flags and section.entry_size:
+        return ("bytes", obj.data[start:start + section.entry_size])
+    return ("bytes", obj.data[start:end])
+
+
+def host_bytes(image: HostImage, address: int, length: int) -> bytes | None:
+    """length bytes the executable's file holds at a link-time address, or
+    None where no section of the file holds them."""
+    import elf_file  # noqa: PLC0415
+    key = str(image.binary)
+    if key not in _HOST_FILES:
+        _HOST_FILES[key] = elf_file.read(image.binary)
+    data = _HOST_FILES[key]
+    for section in elf_file.sections(data):
+        if section.type != 8 and section.address and section.address <= address < section.address + section.size:
+            start = section.offset + address - section.address
+            return data[start:start + length]
+    return None
+
+
+def host_string(image: HostImage, address: int) -> bytes | None:
+    found = host_bytes(image, address, 4096)
+    if found is None or b"\0" not in found:
+        return found
+    return found[:found.index(b"\0") + 1]
 
 
 def _instructions(image: HostImage, text: str) -> list[Instruction]:
@@ -889,7 +1029,8 @@ def text_section(name: str) -> str:
     return f".text.unlikely.{name[:-5]}" if name.endswith(".cold") else f".text.{name}"
 
 
-def compare_code(image: HostImage, host_text: str, object_text: str, what: str) -> str | None:
+def compare_code(image: HostImage, host_text: str, object_text: str, what: str,
+                 object_path: pathlib.Path | None = None) -> str | None:
     """How an object's code (objdump -d -r of its section) differs from the
     host's (objdump -d of the linked range), or None when every instruction
     is the same and refers to the same place.
@@ -900,9 +1041,17 @@ def compare_code(image: HostImage, host_text: str, object_text: str, what: str) 
     not have it (a library's symbol, reached through the GOT), the names and
     offsets are compared. A host instruction that reads a word of its own GOT
     is the same as the object's GOT relocation when the word holds that
-    symbol. A branch inside the function reaches the same instruction."""
-    ours, _ = _parse(image, object_text)
-    theirs, pointed = _parse(image, host_text)
+    symbol. A branch inside the function reaches the same instruction.
+
+    A constant the compiler made, which no name tells apart, is compared by
+    what it is, read from the object (object_path) and from the executable's
+    file: a string or a number by its bytes, wherever each build put it; a
+    jump table by which instruction each entry reaches, as a local branch is.
+    Without object_path such a reference is not compared."""
+    mine = _listing(image, object_text)
+    host = _listing(image, host_text)
+    ours, theirs, pointed = mine.instructions, host.instructions, host.pointed
+    obj = object_file(object_path) if object_path is not None else None
     if not ours:
         return f"the rebuilt object has no {what}"
     if any(item[3] in ("R_X86_64_TLSGD", "R_X86_64_TLSLD") for item in ours):
@@ -914,10 +1063,39 @@ def compare_code(image: HostImage, host_text: str, object_text: str, what: str) 
         # a destructor's variants.
         return bool({s.address for s in image.lookup(a)} & {s.address for s in image.lookup(b)})
 
+    def same_constant(index: int) -> bool:
+        if obj is None:
+            return True
+        constant = mine.constants[index] if index < len(mine.constants) else None
+        at = pointed[index]
+        if constant is None or at is None:
+            return False
+        found = object_constant(obj, *constant)
+        if found is None:
+            return False
+        kind, value = found
+        if kind == "string":
+            return host_string(image, at) == value
+        if kind == "bytes":
+            return host_bytes(image, at, len(value)) == value if value else True
+        for number, (section, offset) in enumerate(value):
+            raw = host_bytes(image, at + 4 * number, 4)
+            if raw is None:
+                return False
+            target = at + int.from_bytes(raw, "little", signed=True)
+            if section == what:
+                if mine.index_at.get(offset) is None or host.index_at.get(target) != mine.index_at.get(offset):
+                    return False
+            else:
+                name = _relocated(image, section)
+                if name is None or target not in {s.address + offset for s in image.lookup(name)}:
+                    return False
+        return True
+
     def agree(index: int, a: Instruction, b: Instruction) -> bool:
         (name_a, offset_a), (name_b, offset_b) = a[2], b[2]
         if name_b == "*":
-            return True    # a constant the compiler merged, which no name tells apart
+            return same_constant(index)
         if name_a == "this listing" or name_b == "this listing":
             return a[2] == b[2]
         if name_a.startswith("GOT@"):
@@ -947,6 +1125,37 @@ def compare_code(image: HostImage, host_text: str, object_text: str, what: str) 
     return None
 
 
+def compare_objects(image: HostImage, base_text: str, tree_text: str, base_object: pathlib.Path,
+                    tree_object: pathlib.Path, base_section: str, tree_section: str) -> str | None:
+    """How one function compiled in two objects differs (the delivery's base
+    and tree), or None: every instruction the same with the same references
+    and offsets, and every constant the compiler made the same by what it is,
+    a string or a number by its bytes and a jump table by which instruction
+    each entry reaches."""
+    base, tree = _listing(image, base_text), _listing(image, tree_text)
+    if base.instructions != tree.instructions:
+        for index, (a, b) in enumerate(zip(base.instructions, tree.instructions)):
+            if a != b:
+                return f"instruction {index} is {a} in the base and {b} in the tree"
+        return f"the base has {len(base.instructions)} instructions and the tree {len(tree.instructions)}"
+    base_file, tree_file = object_file(base_object), object_file(tree_object)
+    for index, (a, b) in enumerate(zip(base.constants, tree.constants)):
+        if a is None and b is None:
+            continue
+        left = object_constant(base_file, *a) if a else None
+        right = object_constant(tree_file, *b) if b else None
+        if left is None or right is None or left[0] != right[0]:
+            return f"instruction {index} refers to {a} in the base and {b} in the tree"
+        if left[0] == "table":
+            reach_a = [base.index_at.get(o) if s == base_section else (s, o) for s, o in left[1]]
+            reach_b = [tree.index_at.get(o) if s == tree_section else (s, o) for s, o in right[1]]
+            if reach_a != reach_b:
+                return f"the jump table at instruction {index} reaches other instructions in the tree"
+        elif left[1] != right[1]:
+            return f"the constant at instruction {index} is {left[1]!r} in the base and {right[1]!r} in the tree"
+    return None
+
+
 def reproduction_difference(image: HostImage, member: HostSymbol,
                             unit_object: pathlib.Path, section: str | None = None) -> str | None:
     """How the code unit_object has for member differs from the host's copy of
@@ -963,7 +1172,7 @@ def reproduction_difference(image: HostImage, member: HostSymbol,
                            f"--start-address={member.address:#x}",
                            f"--stop-address={member.address + member.size:#x}",
                            str(image.binary)], capture_output=True, text=True, check=False)
-    return compare_code(image, host.stdout, built.stdout, section)
+    return compare_code(image, host.stdout, built.stdout, section, unit_object)
 
 
 # ---------------------------------------------------------------------------

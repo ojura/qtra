@@ -179,6 +179,96 @@ class StillDiffering(unittest.TestCase):
             got={0x403008: {"g"}}))
 
 
+CONSTANTS = r"""
+void a(); void b(); void c(); void d(); void e(); void f();
+const char* greeting(int x) { return x ? "hello there" : "goodbye"; }
+double scaled(double y) { return y * 3.25; }
+void dispatch(int x)
+{
+    switch (x) {
+    case 0: a(); break;
+    case 1: b(); break;
+    case 2: c(); break;
+    case 3: d(); break;
+    case 4: e(); break;
+    case 5: f(); break;
+    default: break;
+    }
+}
+"""
+
+FUNCTIONS = {"greeting": "_Z8greetingi", "scaled": "_Z6scaledd", "dispatch": "_Z8dispatchi"}
+
+
+class Constants(unittest.TestCase):
+    """Strings, numbers and jump tables, compiled here: an object against a
+    library linked from another object, and two objects against each other."""
+
+    def setUp(self) -> None:
+        scratch = tempfile.TemporaryDirectory(prefix="qtra-constants-")
+        self.addCleanup(scratch.cleanup)
+        self.directory = Path(scratch.name)
+
+    def build(self, name: str, text: str) -> Path:
+        source = self.directory / f"{name}.cpp"
+        source.write_text(text)
+        obj = self.directory / f"{name}.o"
+        subprocess.run(["c++", "-O2", "-fPIC", "-ffunction-sections", "-fdata-sections", "-c", str(source),
+                        "-o", str(obj)], check=True)
+        return obj
+
+    def host(self, obj: Path) -> HostImage:
+        # Linked with a block of data ahead of the constants, so each lies at
+        # another address than its offset in the object.
+        padding = self.directory / "padding.cpp"
+        padding.write_text('extern "C" const char ahead[4096] = {1};\n')
+        library = self.directory / f"{obj.stem}.so"
+        subprocess.run(["c++", "-shared", "-fPIC", str(padding), str(obj), "-o", str(library)], check=True)
+        return HostImage(library)
+
+    def differs(self, image: HostImage, function: str, obj: Path) -> str | None:
+        symbol = next(s for s in image.lookup(function) if s.kind == "FUNC")
+        return inline_patch.reproduction_difference(image, symbol, obj)
+
+    def between(self, base: Path, tree: Path, function: str) -> str | None:
+        section = f".text.{function}"
+        text = [subprocess.run(["objdump", "-d", "-r", "-w", "--no-show-raw-insn", "-j", section, str(o)],
+                               capture_output=True, text=True, check=True).stdout for o in (base, tree)]
+        image = HostImage.__new__(HostImage)
+        image.by_name = {}
+        return inline_patch.compare_objects(image, text[0], text[1], base, tree, section, section)
+
+    def test_the_same_constants_at_other_addresses_are_accepted(self) -> None:
+        obj = self.build("base", CONSTANTS)
+        image = self.host(obj)
+        for function in FUNCTIONS.values():
+            self.assertIsNone(self.differs(image, function, obj), function)
+        again = self.build("again", "int unrelated = 3;\n" + CONSTANTS)
+        for function in FUNCTIONS.values():
+            self.assertIsNone(self.between(obj, again, function), function)
+
+    def test_a_changed_string_is_reported(self) -> None:
+        # Guards requirement 1: before it a merged constant was compared by nothing.
+        obj = self.build("base", CONSTANTS)
+        changed = self.build("tree", CONSTANTS.replace("hello there", "hello where"))
+        self.assertIsNotNone(self.differs(self.host(obj), FUNCTIONS["greeting"], changed))
+        self.assertIsNotNone(self.between(obj, changed, FUNCTIONS["greeting"]))
+
+    def test_a_changed_number_is_reported(self) -> None:
+        obj = self.build("base", CONSTANTS)
+        changed = self.build("tree", CONSTANTS.replace("3.25", "3.5"))
+        self.assertIsNotNone(self.differs(self.host(obj), FUNCTIONS["scaled"], changed))
+        self.assertIsNotNone(self.between(obj, changed, FUNCTIONS["scaled"]))
+
+    def test_a_jump_table_whose_entries_reach_other_instructions_is_reported(self) -> None:
+        obj = self.build("base", CONSTANTS)
+        swapped = CONSTANTS.replace("case 0: a(); break;\n    case 1: b(); break;",
+                                    "case 0: b(); break;\n    case 1: a(); break;")
+        changed = self.build("tree", swapped)
+        self.assertIsNotNone(self.differs(self.host(obj), FUNCTIONS["dispatch"], changed))
+        self.assertIsNotNone(self.between(obj, changed, FUNCTIONS["dispatch"]))
+
+
 @unittest.skipUnless((BUILD / "qt_runtime_cube").exists(), "this build tree has no host")
 class BuildReproducesItsHost(unittest.TestCase):
     """Every function of the units that the build's own host has reproduces."""
