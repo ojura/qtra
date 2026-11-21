@@ -352,8 +352,9 @@ not follow them.
   data word of that object the loader relocated to hold the function's address
   (`callKind` "a word holding the function's address"): the global offset table
   entry of a function the object defines, or a table or vtable slot initialized
-  with it, found by a relative relocation (also packed, `DT_RELR`) whose result
-  is the address, or an absolute one naming it. That redirects a function whose
+  with it, found by a relative relocation whose result is the address (also
+  packed, `DT_RELR`, whose link-time content is read from the object's file),
+  or an absolute one naming it. That redirects a function whose
   entry cannot be written and that is reached through a stored address, such as
   a host callback, whose address the host copies from its own table into every
   invocation's struct. `&0x<address>` gives a local function by its address.

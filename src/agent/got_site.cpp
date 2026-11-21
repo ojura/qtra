@@ -1,5 +1,6 @@
 #include "agent/got_site.h"
 
+#include "agent/elf_object.h"
 #include "agent/errno_text.h"
 #include "agent/page_span.h"
 #include "agent/patch_site.h"
@@ -320,31 +321,43 @@ void visitWords(const dl_phdr_info& object, const DynamicTables& tables, Search&
     // A packed list: an even entry is the offset of a word to relocate, and the
     // next word is where a bitmap entry starts; an odd entry is a bitmap of the
     // 63 words that follow, bit n set for the word n - 1 after the position.
-    // The addend is the word's own content, so a relocated word that equals
-    // target is one. A packed word a binding holds now holds its replacement
-    // and is not found this way; reading the word's link-time content from the
-    // object's file would find it.
+    // Such a relocation has no addend of its own: the loader adds the load
+    // bias to what the file holds in the word. So the word's link-time content
+    // is read from the file, which a binding's store into the word leaves as
+    // it was, and a word a binding holds now is found like one it does not.
     const std::size_t packedEntries = tables.packed != nullptr
         ? tables.packedBytes / sizeof(ElfW(Relr))
         : 0;
+    std::vector<std::uintptr_t> packed;
     ElfW(Addr) position = 0;
-    for (std::size_t i = 0; i < packedEntries && search.failure.empty(); ++i) {
+    for (std::size_t i = 0; i < packedEntries; ++i) {
         const ElfW(Relr) entry = tables.packed[i];
         if ((entry & 1U) == 0) {
-            if (*reinterpret_cast<std::uintptr_t*>(object.dlpi_addr + entry) == target) {
-                considerWord(object, entry, target, search);
-            }
+            packed.push_back(object.dlpi_addr + entry);
             position = entry + sizeof(ElfW(Addr));
             continue;
         }
-        for (unsigned bit = 1; bit < 64 && search.failure.empty(); ++bit) {
-            const ElfW(Addr) offset = position + (bit - 1) * sizeof(ElfW(Addr));
-            if (((entry >> bit) & 1U) != 0
-                && *reinterpret_cast<std::uintptr_t*>(object.dlpi_addr + offset) == target) {
-                considerWord(object, offset, target, search);
+        for (unsigned bit = 1; bit < 64; ++bit) {
+            if (((entry >> bit) & 1U) != 0) {
+                packed.push_back(object.dlpi_addr + position + (bit - 1) * sizeof(ElfW(Addr)));
             }
         }
         position += 63 * sizeof(ElfW(Addr));
+    }
+    if (packed.empty() || !search.failure.empty()) {
+        return;
+    }
+    std::vector<std::uint64_t> linked;
+    std::string why;
+    if (!fileWordsAt(reinterpret_cast<const void*>(object.dlpi_addr), packed, linked, why)) {
+        search.failure = "the object's relative relocations are packed (DT_RELR), and the words' "
+                         "link-time content could not be read from its file: " + why;
+        return;
+    }
+    for (std::size_t i = 0; i < packed.size() && search.failure.empty(); ++i) {
+        if (object.dlpi_addr + linked[i] == target) {
+            considerWord(object, packed[i] - object.dlpi_addr, target, search);
+        }
     }
 }
 

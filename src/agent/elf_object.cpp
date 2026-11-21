@@ -516,6 +516,96 @@ std::string objectName(const LoadedObject& object)
     return object.mainProgram ? "the main program (" + object.path + ")" : object.path;
 }
 
+bool fileWordsAt(const void* object, const std::vector<std::uintptr_t>& addresses,
+                 std::vector<std::uint64_t>& words, std::string& error)
+{
+    words.clear();
+    ImageSearch search;
+    search.address = reinterpret_cast<std::uintptr_t>(object);
+    ::dl_iterate_phdr(&visitImage, &search);
+    if (!search.found) {
+        error = "the address " + hexNumber(search.address) + " is in no object the loader mapped";
+        return false;
+    }
+    // Where each address is in the file: the loadable segment holding it,
+    // within the part the file holds (a segment's tail past p_filesz is zeroed
+    // memory with no bytes in the file).
+    struct Segment {
+        std::uintptr_t from = 0;
+        std::uintptr_t fileEnd = 0;
+        std::uint64_t offset = 0;
+    };
+    struct Segments {
+        std::uintptr_t bias = 0;
+        std::vector<Segment> loads;
+    } segments;
+    segments.bias = search.bias;
+    ::dl_iterate_phdr(
+        [](dl_phdr_info* info, std::size_t, void* data) {
+            auto* wanted = static_cast<Segments*>(data);
+            if (info->dlpi_addr != wanted->bias) {
+                return 0;
+            }
+            for (int index = 0; index < info->dlpi_phnum; ++index) {
+                const ElfW(Phdr)& header = info->dlpi_phdr[index];
+                if (header.p_type == PT_LOAD) {
+                    const std::uintptr_t from = info->dlpi_addr + header.p_vaddr;
+                    wanted->loads.push_back(Segment{from, from + header.p_filesz, header.p_offset});
+                }
+            }
+            return 1;
+        },
+        &segments);
+    ImageSearch first;
+    ::dl_iterate_phdr(
+        [](dl_phdr_info* info, std::size_t, void* data) {
+            static_cast<ImageSearch*>(data)->bias = info->dlpi_addr;
+            return 1;
+        },
+        &first);
+    const bool mainProgram = search.bias == first.bias && search.name.empty();
+    const Mapping mapping = mappingAt(search.address);
+    if (!mapping.found) {
+        error = "no line of /proc/self/maps contains " + hexNumber(search.address);
+        return false;
+    }
+    std::string openedBy;
+    const int descriptor = openMappedFile(mapping, mainProgram, openedBy, error);
+    if (descriptor < 0) {
+        return false;
+    }
+    // The file has to be the one loaded, as for its symbols: a file rewritten
+    // in place since it was mapped has another build id.
+    const ElfFile file = ElfFile::fromDescriptor(descriptor, mapping.path);
+    if (!file.valid() || search.buildId.empty() || file.buildId() != search.buildId) {
+        error = !file.valid() ? file.error()
+                              : mapping.path + " is not the file the loaded image was mapped from "
+                                               "(its build id differs, or the image has none)";
+        ::close(descriptor);
+        return false;
+    }
+    for (const std::uintptr_t address : addresses) {
+        const auto held = std::find_if(segments.loads.begin(), segments.loads.end(),
+                                       [address](const Segment& segment) {
+                                           return address >= segment.from
+                                               && address + sizeof(std::uint64_t) <= segment.fileEnd;
+                                       });
+        std::uint64_t word = 0;
+        if (held == segments.loads.end()
+            || ::pread(descriptor, &word, sizeof word,
+                       static_cast<off_t>(held->offset + (address - held->from)))
+                != static_cast<ssize_t>(sizeof word)) {
+            error = "the file holds no bytes for " + hexNumber(address);
+            ::close(descriptor);
+            words.clear();
+            return false;
+        }
+        words.push_back(word);
+    }
+    ::close(descriptor);
+    return true;
+}
+
 std::shared_ptr<const LoadedObject> loadedObjectAt(const void* address, std::string& error)
 {
     ImageSearch search;

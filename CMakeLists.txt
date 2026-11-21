@@ -733,14 +733,20 @@ if(BUILD_TESTING)
 
     # Links Qt so the redirect can be pointed at Qt's own calls, which is the
     # case the unprepared backends exist for. No display and no window.
+    # A library whose relative relocations are packed (DT_RELR), for the words
+    # that hold a function's address there.
+    add_library(relr_words SHARED tests/relr_words.cpp)
+    target_link_options(relr_words PRIVATE -Wl,-z,pack-relative-relocs)
+
     add_executable(got_reach_selftest
         tests/got_reach_selftest.cpp
         src/agent/got_site.cpp
         src/agent/got_registry.cpp
+        src/agent/elf_object.cpp
     )
     target_include_directories(got_reach_selftest PRIVATE include src tests)
     target_link_libraries(got_reach_selftest PRIVATE
-        Qt6::Core no_plt_caller second_no_plt_caller)
+        Qt6::Core no_plt_caller second_no_plt_caller relr_words)
     # Built so its own functions carry the marker an indirect branch may land
     # on, because a slot's destination is always reached by one. The test needs
     # replacements that satisfy the default rule and one that deliberately does

@@ -114,6 +114,16 @@ struct LoadedObject {
 [[nodiscard]] std::shared_ptr<const LoadedObject> loadedObjectAt(const void* address,
                                                                 std::string& error);
 
+// The 8-byte words the file of the loaded object holding `object` has at each
+// of `addresses` (addresses in this process, inside that object), as the
+// linker wrote them, before the loader relocated anything: what a relative
+// relocation packed without an addend (DT_RELR) adds the load bias to. The
+// file is the one the object was mapped from, opened and checked as for its
+// symbols. False with error set when the file cannot be read or an address is
+// not in a part of a loadable segment the file holds.
+[[nodiscard]] bool fileWordsAt(const void* object, const std::vector<std::uintptr_t>& addresses,
+                               std::vector<std::uint64_t>& words, std::string& error);
+
 // A function found by address or by name.
 struct FunctionSymbol {
     const void* entry = nullptr;

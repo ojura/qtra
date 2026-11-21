@@ -20,6 +20,9 @@
 
 #include "no_plt_caller.h"
 
+extern "C" void* relrWordsTarget();
+extern "C" int relrWordsCall(int index, int x);
+
 #include <QByteArray>
 
 #include <sys/mman.h>
@@ -97,6 +100,21 @@ __attribute__((noinline)) int otherWordTarget(const int x)
 }
 
 int (*volatile wordTable[2])(int) = {&wordTarget, &wordTarget};
+
+// What a replacement on a packed word chains to, by the binding it was given.
+using WordFunction = int (*)(int);
+WordFunction packedOriginal = nullptr;
+WordFunction stackedOriginal = nullptr;
+
+extern "C" int packedReplacement(const int x)
+{
+    return packedOriginal(x) + 1000;
+}
+
+extern "C" int stackedPackedReplacement(const int x)
+{
+    return stackedOriginal(x) + 10000;
+}
 
 int wordReplacementCalls = 0;
 
@@ -611,6 +629,59 @@ int main()
         check(!runtime_agent::resolveGotSlots(main, "&_Z10wordTargeti", again, wordError)
                   && wordError.find("&0x<address>") != std::string::npos,
               "a function without a dynamic symbol is asked for by its address");
+    }
+
+    std::printf("the words holding a function's address in an object whose relocations are packed\n");
+    {
+        // librelr_words.so, linked with -z pack-relative-relocs, keeps its two
+        // words in DT_RELR, with no addend in the relocation: the file holds it.
+        const runtime_agent::CallerQuery packed = runtime_agent::CallerQuery::byName("librelr_words.so");
+        char spelled[64];
+        std::snprintf(spelled, sizeof spelled, "&0x%lx",
+                      static_cast<unsigned long>(reinterpret_cast<std::uintptr_t>(relrWordsTarget())));
+        std::vector<runtime_agent::GotSite> words;
+        std::string why;
+        const bool found = runtime_agent::resolveGotSlots(packed, spelled, words, why);
+        check(found && words.size() == 2, found ? "both packed words are found" : why.c_str());
+        if (words.size() == 2) {
+            char named[96];
+            std::snprintf(named, sizeof named, "%s@0x%lx", spelled,
+                          static_cast<unsigned long>(reinterpret_cast<std::uintptr_t>(words[0].slot)
+                                                     - reinterpret_cast<std::uintptr_t>(words[0].caller.base)));
+            runtime_agent::GotSite site;
+            runtime_agent::GotBinding first;
+            const int index = reinterpret_cast<std::uintptr_t>(words[0].slot)
+                    < reinterpret_cast<std::uintptr_t>(words[1].slot)
+                ? 0
+                : 1;
+            const bool bound = runtime_agent::resolveGotSlot(packed, named, site, why)
+                && registry.bind(site, reinterpret_cast<void*>(&packedReplacement), 24,
+                                 runtime_agent::LandingPadRule::Required, first, why,
+                                 [](const runtime_agent::GotBinding& prepared) {
+                                     packedOriginal = reinterpret_cast<WordFunction>(prepared.original);
+                                 });
+            check(bound && relrWordsCall(index, 1) == 1008,
+                  bound ? "a packed word is redirected" : why.c_str());
+
+            // The word now holds the replacement, and is found again by what
+            // the file holds there, so a second binding stacks on it.
+            runtime_agent::GotSite again;
+            runtime_agent::GotBinding second;
+            const bool stacked = runtime_agent::resolveGotSlot(packed, named, again, why)
+                && registry.bind(again, reinterpret_cast<void*>(&stackedPackedReplacement), 25,
+                                 runtime_agent::LandingPadRule::Required, second, why,
+                                 [](const runtime_agent::GotBinding& prepared) {
+                                     stackedOriginal = reinterpret_cast<WordFunction>(prepared.original);
+                                 });
+            check(stacked && again.slot == site.slot && relrWordsCall(index, 1) == 10008,
+                  stacked ? "a packed word a binding holds is found and a second binding stacks on it"
+                          : why.c_str());
+            check(registry.unbind(first.id, 24, why) && relrWordsCall(index, 1) == 10008,
+                  "the lower one released out of order, the upper one still reaches the original");
+            check(registry.unbind(second.id, 25, why) && relrWordsCall(index, 1) == 8
+                      && relrWordsCall(1 - index, 1) == 8,
+                  "both released, the words hold the function's address again");
+        }
     }
 
     std::printf("%s\n", failures == 0 ? "the redirect reached unrebuilt library code and is "

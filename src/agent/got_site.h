@@ -183,8 +183,9 @@ struct CallerQuery {
 //
 // "&name" asks instead for every data word of the object that the loader
 // relocated to hold the function's address (CallKind::AddressWord): a relative
-// relocation, in the table or packed (DT_RELR), whose result is the address,
-// and an absolute or GOT relocation naming it. That reaches a function through
+// relocation whose result is the address, in the table or packed (DT_RELR,
+// whose link-time content is read from the object's file, so a word a binding
+// holds is found too), and an absolute or GOT relocation naming it. That reaches a function through
 // the address its callers read, which is the way to redirect one whose entry
 // cannot be written and that is reached only through stored addresses, such as
 // a host callback whose address the host copies into every module's struct.
