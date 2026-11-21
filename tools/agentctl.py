@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -633,6 +634,25 @@ def stash_entry(client: "AgentClient", key: str) -> JsonObject | None:
         raise
 
 
+def handed_over(client: "AgentClient", name: str) -> JsonObject | None:
+    """What a new generation of the module whose descriptor is `name` reads
+    as its predecessor's state: the stash entry "<name>/handover" that
+    include/agent/module_handover.h writes and reads. Returns its key, the id
+    of the module that wrote it, its size and its record (the JSON object, or
+    the text when it is not JSON), or None when there is no entry."""
+    key = f"{name}/handover"
+    entry = stash_entry(client, key)
+    if entry is None:
+        return None
+    raw = base64.b64decode(entry.get("base64") or "")
+    handed: JsonObject = {"key": key, "writer": str(entry.get("moduleId", "")), "size": len(raw)}
+    try:
+        handed["record"] = json.loads(raw)
+    except ValueError:
+        handed["text"] = raw.decode("utf-8", "replace")
+    return handed
+
+
 def current_generation(client: "AgentClient", name: str,
                        modules: list[JsonObject] | None = None) -> tuple[JsonObject | None, str]:
     """The installed generation of the snippet whose descriptor is `name`, and
@@ -740,6 +760,8 @@ def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[
     module takes its state from what its predecessor handed over through the
     stash. `fallback_requests` holds the request a new generation gets when its
     predecessor handed nothing over, as a generation with no predecessor does.
+    Each result's `handedOver` is that entry as read just before the new
+    generation ran (handed_over), or None when there was none.
     """
     sources = [Path(source).resolve() for source in sources]
     for source in sources:
@@ -805,7 +827,10 @@ def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[
     for entry, fallback in zip(entries, fallback_requests):
         run_request = request if request is not None else {}
         name = entry["loaded"].get("name", "")
-        if fallback is not None and stash_entry(client, f"{name}/handover") is None:
+        # Read once, just before the new generation runs: the report shows
+        # what it came up from, and the fallback applies when it is absent.
+        entry["result"]["handedOver"] = handed = handed_over(client, name)
+        if fallback is not None and handed is None:
             run_request = {**fallback, **(run_request or {})}
             entry["result"]["request"] = "the predecessor handed nothing over, so the fallback request applies"
         try:
@@ -963,13 +988,16 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
         fresh = fresh_object_path(plan["source"])
         shutil.copy2(plan["source"], fresh)
         loaded = client.request("snippet.load", {"path": str(fresh)}, on_event=on_event)
+        # A host that up started restores the persisted stash first, so a
+        # module loaded after a crash may come up from a handover too.
+        handed = handed_over(client, loaded.get("name", ""))
         try:
             ran = run_generation(client, str(loaded["moduleId"]), None, None, None, plan["request"], timeout, on_event)
         except ValueError as exc:
             ran = {"note": str(exc)}
         outcome = ((ran.get("finished") or {}).get("data") or {}).get("outcome")
         plan["result"] = {"loaded": loaded, "copiedTo": str(fresh), **ran, "installed": outcome == "completed",
-                          "admission": admission_of(client, str(loaded["moduleId"]))}
+                          "admission": admission_of(client, str(loaded["moduleId"])), "handedOver": handed}
         if outcome != "completed":
             code = 1
     for plan in plans:
@@ -985,7 +1013,7 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
         if plan["action"] != "reuse":
             entry["id"] = str((result.get("loaded") or {}).get("moduleId", ""))
             entry["installed"] = result.get("installed", False)
-            for key in ("executor", "handover", "request", "note", "admission"):
+            for key in ("executor", "handover", "handedOver", "request", "note", "admission"):
                 if key in result:
                     entry[key] = result[key]
             data = (result.get("finished") or {}).get("data") or {}

@@ -1259,7 +1259,11 @@ its release writes `<descriptor name>/handover`, and a generation coming up
 takes those fields as defaults under its run request's own. So a reload needs
 no `--request` to bring a module up as its predecessor was, and the state
 survives a new generation that fails to run: running the previous generation
-again takes it back.
+again takes it back. The output's `handedOver` is that entry as `reload` read
+it just before the new generation ran: its key, the id of the module that
+wrote it, its size and its record, or `null` when there was none. `up` reports
+the same for every module it replaces or loads, so the state a module came up
+from can be read after the fact.
 
 Several paths in one call replace several modules for a change no single
 reload can carry: every outgoing generation is handed over first, in reverse

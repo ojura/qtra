@@ -234,6 +234,31 @@ class ModuleReload(unittest.TestCase):
         released = {r["handover"]["moduleId"]: int(r["handover"]["started"]["operationId"]) for r in report["reloads"]}
         self.assertLess(released[ids["c.so"]], released[ids["a.so"]])
 
+    def test_reload_and_up_report_the_handover_each_new_generation_reads(self) -> None:
+        # Each result's handedOver is the stash entry module_handover.h writes,
+        # read just before the new generation ran: none for a first load, and
+        # the outgoing generation's record for a replacement.
+        manifest = self.keepers()
+        first = self.up(manifest, "a=one")
+        self.assertEqual([m["handedOver"] for m in first["modules"]], [None, None, None])
+        ids = {m["path"]: m["id"] for m in first["modules"]}
+        client = self.client()
+        self.run_module(client, ids["c.so"], value="three")
+        code, report = agentctl(self.environment, self.socket, "reload", str(self.build / "a.so"), str(self.build / "c.so"))
+        self.assertEqual(code, 0, report)
+        for result, path, key, value in zip(report["reloads"], ("a.so", "c.so"), ("keeper a/handover", "keeper c/handover"),
+                                            ("one", "three")):
+            with self.subTest(path=path):
+                handed = result["handedOver"]
+                self.assertEqual((handed["key"], handed["writer"], handed["record"]["value"]), (key, ids[path], value))
+                self.assertEqual(handed["size"], len(json.dumps(handed["record"], separators=(",", ":"))))
+                self.assertEqual(result["finished"]["data"]["result"]["value"], value)
+        self.change("b.so")
+        replaced = next(m for m in self.up(manifest)["modules"] if m["path"] == "b.so")
+        self.assertEqual(replaced["action"], "replaced")
+        self.assertEqual((replaced["handedOver"]["writer"], replaced["handedOver"]["record"]["value"]),
+                         (ids["b.so"], "from the manifest"))
+
     def test_a_new_generation_that_fails_leaves_the_state_for_the_previous_one(self) -> None:
         ids = {m["path"]: m["id"] for m in self.up(self.keepers(), "a=kept")["modules"]}
         code, report = agentctl(self.environment, self.socket, "reload", str(self.build / "a.so"), "--request", '{"fail": true}')
