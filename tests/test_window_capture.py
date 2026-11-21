@@ -2,7 +2,8 @@
 
 It captures the host's window to a file and as bytes, answers describe and
 keeps its installed record in the stash, names the windows it can capture
-when asked for one that is not there, and refuses to run inside a paint.
+when asked for one that is not there, refuses to run inside a paint, and
+leaves the window's OpenGL widget's context current no longer than its capture.
 """
 
 from __future__ import annotations
@@ -27,6 +28,8 @@ from compile_snippet import preset_tree  # noqa: E402
 BUILD = Path(os.environ.get("RUNTIME_AGENT_TEST_BUILD_DIR", preset_tree(ROOT)))
 BINARY = BUILD / "qt_runtime_cube"
 MODULE = BUILD / "agent_snippet_window_capture.so"
+# Reads which OpenGL context is current (tests/drawing_probe_module.cpp).
+PROBE = BUILD / "test_drawing_probe.so"
 
 
 def png_size(data: bytes) -> tuple[int, int]:
@@ -138,6 +141,31 @@ class WindowCapture(unittest.TestCase):
         self.assertIn("is drawing", str(refused))
         self.assertFalse(self.installed())
         self.assertEqual(self.run_module({"bytes": True})["outcome"], "completed")
+
+    def test_a_capture_does_not_leave_the_opengl_widgets_context_current(self) -> None:
+        # QWidget::grab() draws the window's OpenGL widget through its
+        # grabFramebuffer(), which returns with that widget's context current;
+        # the capture puts back the context current before, here the probe's
+        # own widget's. A paint of the window between the capture and the
+        # reading makes the window's own context current, not the widget's, so
+        # what the test can assert either way is that the widget's is not.
+        probe = self.client.request("snippet.load", {"path": str(PROBE)})["moduleId"]
+
+        def read(request: dict) -> dict:
+            operation = self.client.request("snippet.run", {"moduleId": probe, "executor": "gui", "request": request})
+            data = self.client.wait_for_operation(operation["operationId"], timeout=20)["data"]
+            self.assertEqual(data["outcome"], "completed", data)
+            return data["result"]
+
+        earlier = read({"action": "forceFrame"})["after"]["current"]
+        self.assertIsNotNone(earlier)
+        captured = self.run_module({"bytes": True})
+        self.assertEqual(captured["outcome"], "completed", captured)
+        after = read({})
+        widgets = [w for w in after["openglWidgets"] if w["name"] != "drawingProbeWidget"]
+        self.assertTrue(widgets, "the window has an OpenGL widget for the capture to draw")
+        for widget in widgets:
+            self.assertFalse(widget["contextCurrent"], after)
 
 
 if __name__ == "__main__":

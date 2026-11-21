@@ -9,7 +9,12 @@ a context left current outside a drawing and refuses inside one.
 
 The assertion after the forced frame is the one a rule reading the current
 context and the bound framebuffer fails: there it named the widget for every
-later call on the GUI thread."""
+later call on the GUI thread.
+
+qtra::CurrentContextScope (include/agent/current_context.h), made around a
+forced draw, puts back the context that was current before, releases the one
+current then when none was, and made inside paintGL() leaves the widget's
+context current."""
 
 from __future__ import annotations
 
@@ -129,6 +134,39 @@ class DrawingWidget(unittest.TestCase):
         refused = self.finished({"action": "releaseCurrentContext"}, executor="render")
         self.assertEqual(refused["outcome"], "failed", refused)
         self.assertIn("is drawing, and nothing was changed", str(refused))
+
+    def test_the_scope_puts_back_the_context_current_before(self) -> None:
+        # Drawing the host's own widget outside its paint, with no scope, leaves
+        # that widget's context current: a known context, other than the probe's.
+        application = host_widgets(self.ran({}))[0]["name"]
+        left = self.ran({"action": "forceFrame", "widget": application})["after"]
+        self.assertTrue(widget(left, application)["contextCurrent"], left)
+        earlier = left["current"]
+
+        frame = self.ran({"action": "forceFrame", "keepContext": True})
+        self.assertEqual(frame["inside"]["drawingWidget"], PROBE_WIDGET, frame["inside"])
+        after = frame["after"]["current"]
+        self.assertIsNotNone(after, frame)
+        self.assertEqual((after["context"], after["surface"]), (earlier["context"], earlier["surface"]), frame)
+        self.assertFalse(widget(frame["after"], PROBE_WIDGET)["contextCurrent"], frame["after"])
+
+    def test_with_no_context_current_before_the_scope_leaves_none(self) -> None:
+        self.ran({"action": "releaseCurrentContext"})
+        self.assertIsNone(self.ran({})["current"])
+        frame = self.ran({"action": "forceFrame", "keepContext": True})
+        self.assertEqual(frame["inside"]["drawingWidget"], PROBE_WIDGET, frame["inside"])
+        self.assertIsNone(frame["after"]["current"], frame["after"])
+
+    def test_a_scope_made_inside_paint_gl_leaves_the_widgets_context_current(self) -> None:
+        # A forced draw inside a paint, as in a nested event loop that a
+        # callback runs inside paintGL(): grabFramebuffer() skips the render,
+        # and the scope must not take the context away from the paint.
+        frame = self.ran({"action": "forceFrame", "nested": True})
+        nested = frame["insideAfterNested"]
+        own = widget(nested, PROBE_WIDGET)
+        self.assertTrue(own["contextCurrent"], nested)
+        self.assertEqual(nested["drawingWidget"], PROBE_WIDGET, nested)
+        self.assertEqual(nested["current"]["context"], frame["inside"]["current"]["context"], frame)
 
     def test_reads_under_either_executor_and_refuses_an_unknown_action(self) -> None:
         listed = next(m for m in self.host.ok("module.list") if str(m["id"]) == self.module)

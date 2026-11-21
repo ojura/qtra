@@ -1380,6 +1380,16 @@ unserved when it fires is drained through `grabFramebuffer()`, which renders
 whatever the compositor is doing. A visible window never reaches it. This lives
 in the widget, so every caller gets it.
 
+`grabFramebuffer()` returns with the widget's context current and its
+framebuffer bound. The watchdog and the `cube.capture` command each draw inside
+a `qtra::CurrentContextScope` (`include/agent/current_context.h`), which makes
+the context that was current before current again afterwards, or releases the
+widget's when none was, so code that runs on the GUI thread after a forced
+frame finds the state it left. Work queued for `render` that runs in such a
+frame still runs inside `paintGL()`, where `qtra::drawingWidget()`
+(`include/agent/painting.h`) names the widget by Qt's own mark of its
+painting.
+
 ### Refusing a module built against a different host interface
 
 A module compiled with `-fno-access-control` reads application members

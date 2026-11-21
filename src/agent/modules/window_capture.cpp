@@ -17,11 +17,19 @@
 // (qtra::drawingWidget, painting.h). Run it under the executor that runs on
 // the GUI thread, executor=gui. Anything else is refused, with the reason.
 //
+// QWidget::grab() draws each OpenGL widget in the window through the widget's
+// grabFramebuffer() (in Qt 6.9.3, QWidgetPrivate::drawWidget asks a widget that
+// renders to a texture for its framebuffer's image and paints that), which
+// runs the widget's paintGL() outside any paint event and returns with the
+// widget's context current. The capture puts back the context that was current
+// before (qtra::CurrentContextScope, current_context.h).
+//
 // The module follows the agent's module conventions (module_handover.h): it
 // answers {"describe": true} with its name, executor and whether it is
 // installed, records its installed generation in the host's stash, and drops
 // that record on release. It keeps no other state.
 #include "agent/agent_abi.h"
+#include "agent/current_context.h"
 #include "agent/module_handover.h"
 #include "agent/painting.h"
 
@@ -115,7 +123,10 @@ void run(const RuntimeAgentHost* host)
     QImage image;
     QSize size;
     if (target.widget) {
-        image = target.widget->grab().toImage();
+        {
+            const qtra::CurrentContextScope keepCurrent;
+            image = target.widget->grab().toImage();
+        }
         size = target.widget->size();
     } else {
         QScreen* screen = target.window->screen();

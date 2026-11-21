@@ -42,7 +42,14 @@
 //   {"action": "forceFrame"}   draws an OpenGL widget of this module's own,
 //     made hidden on first use, through grabFramebuffer() outside any paint, as
 //     an application's forced frame does. Its paintGL() takes a reading, and
-//     the answer is the readings "before", "inside" and "after".
+//     the answer is the readings "before", "inside" and "after". With
+//     "keepContext": true the draw runs inside a qtra::CurrentContextScope
+//     (include/agent/current_context.h). With "nested": true its paintGL() also
+//     draws the widget again through grabFramebuffer() inside such a scope, as
+//     a forced frame in a nested event loop inside a paint does, and takes the
+//     reading "insideAfterNested" after the scope has ended. With "widget":
+//     <name> it draws the application's OpenGL widget of that name instead,
+//     which runs that widget's own paintGL(), and answers "before" and "after".
 //   {"action": "painter"}   opens a QPainter on that widget outside paintGL()
 //     and answers the readings "open" and "ended".
 //   The release deletes that widget.
@@ -55,6 +62,7 @@
 
 #include "agent/address_text.h"
 #include "agent/agent_abi.h"
+#include "agent/current_context.h"
 #include "agent/discrete_events.h"
 #include "agent/module_handover.h"
 #include "agent/painting.h"
@@ -207,13 +215,42 @@ QJsonObject showWindows(bool shown)
     return {{QStringLiteral("windows"), windows}, {QStringLiteral("shown"), shown}};
 }
 
-QJsonObject forceFrame()
+QOpenGLWidget* applicationWidget(const QString& wanted)
 {
-    ProbeWidget* widget = ownWidget();
+    for (QWidget* widget : QApplication::allWidgets()) {
+        auto* gl = qobject_cast<QOpenGLWidget*>(widget);
+        if (gl && gl != probeWidget.data() && widgetName(gl).toString() == wanted) return gl;
+    }
+    return nullptr;
+}
+
+QJsonObject forceFrame(const QJsonObject& request, QByteArray& error)
+{
+    const QString wanted = request.value(QStringLiteral("widget")).toString();
+    QOpenGLWidget* target = wanted.isEmpty() ? ownWidget() : applicationWidget(wanted);
+    if (!target) { error = "no OpenGL widget named \"" + wanted.toUtf8() + '"'; return {}; }
+    const bool keep = request.value(QStringLiteral("keepContext")).toBool();
     QJsonObject answer{{QStringLiteral("before"), reading()}};
-    widget->inside = [&answer] { answer.insert(QStringLiteral("inside"), reading()); };
-    const QImage image = widget->grabFramebuffer();
-    widget->inside = nullptr;
+    if (target == probeWidget.data()) {
+        const bool nested = request.value(QStringLiteral("nested")).toBool();
+        probeWidget->inside = [&answer, nested] {
+            answer.insert(QStringLiteral("inside"), reading());
+            if (!nested) return;
+            {
+                const qtra::CurrentContextScope keepCurrent;
+                (void)probeWidget->grabFramebuffer();
+            }
+            answer.insert(QStringLiteral("insideAfterNested"), reading());
+        };
+    }
+    QImage image;
+    if (keep) {
+        const qtra::CurrentContextScope keepCurrent;
+        image = target->grabFramebuffer();
+    } else {
+        image = target->grabFramebuffer();
+    }
+    if (probeWidget) probeWidget->inside = nullptr;
     answer.insert(QStringLiteral("after"), reading());
     answer.insert(QStringLiteral("drawn"), !image.isNull());
     return answer;
@@ -250,8 +287,12 @@ void run(const RuntimeAgentHost* host)
     }
     if (action == QStringLiteral("window") || action == QStringLiteral("forceFrame") || action == QStringLiteral("painter")) {
         if (!why.isEmpty()) { host->fail(host->invocation_context, why.constData()); return; }
-        module_handover::complete(host, action == QStringLiteral("window") ? showWindows(request.value(QStringLiteral("shown")).toBool(true))
-                                        : action == QStringLiteral("forceFrame") ? forceFrame() : painter());
+        QByteArray error;
+        const QJsonObject answer = action == QStringLiteral("window") ? showWindows(request.value(QStringLiteral("shown")).toBool(true))
+                                 : action == QStringLiteral("forceFrame")  ? forceFrame(request, error)
+                                                                          : painter();
+        if (!error.isEmpty()) { host->fail(host->invocation_context, error.constData()); return; }
+        module_handover::complete(host, answer);
         return;
     }
     host->fail(host->invocation_context,

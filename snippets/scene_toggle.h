@@ -26,8 +26,13 @@
 
 namespace scene_toggle {
 
-// Whether GL work can be done here and now, meaning the widget's own context is
-// current. That holds inside its paintGL callbacks and generally nowhere else.
+// Whether GL work for the widget can be done here and now: its own context is
+// current on this thread. It is current inside its paintGL(), and also after
+// code has made it current outside a paint and left it so, as
+// grabFramebuffer() does unless the caller puts the earlier context back
+// (qtra::CurrentContextScope, include/agent/current_context.h). It does not
+// tell whether a paint is in progress; qtra::drawingWidget()
+// (include/agent/painting.h) answers that.
 //
 // "Some context is current" is not the same question and is not safe to act on:
 // opening a menu can leave an unrelated context current on the GUI thread, and

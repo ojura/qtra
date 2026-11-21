@@ -1,5 +1,7 @@
 #include "cube_widget.h"
 
+#include "agent/current_context.h"
+
 #include <QFileInfo>
 #include <QImage>
 #include <QMetaObject>
@@ -216,6 +218,11 @@ void CubeWidget::enqueueRenderCallback(std::function<void()> callback)
 // grabFramebuffer() renders through an FBO whatever the compositor is doing, so
 // one forced frame drains the whole queue. It only runs when a repaint has
 // failed to arrive on its own, so a visible window never reaches this.
+//
+// grabFramebuffer() returns with this widget's context current and its
+// framebuffer bound. The scope puts back the context that was current before,
+// or releases this one when none was, so code that runs on the GUI thread
+// afterwards finds what it left (include/agent/current_context.h).
 void CubeWidget::drainRenderQueueIfStalled()
 {
     bool pending = false;
@@ -226,6 +233,7 @@ void CubeWidget::drainRenderQueueIfStalled()
     if (!pending || !isValid()) {
         return;
     }
+    const qtra::CurrentContextScope keepCurrent;
     (void)grabFramebuffer();
 }
 
@@ -238,7 +246,13 @@ bool CubeWidget::captureFramebuffer(const QString& path, QString* error)
         return false;
     }
 
-    const QImage image = grabFramebuffer();
+    QImage image;
+    {
+        // As in drainRenderQueueIfStalled: the capture draws a frame outside a
+        // paint, and the context current before is put back afterwards.
+        const qtra::CurrentContextScope keepCurrent;
+        image = grabFramebuffer();
+    }
     if (image.isNull()) {
         if (error != nullptr) {
             *error = QStringLiteral("grabFramebuffer returned a null image");
