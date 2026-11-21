@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 from urllib.error import HTTPError, URLError
 
 import desk
+from state_dir import admin_token_file
 
 
 NOW = 1_000_000
@@ -64,7 +65,7 @@ class DeskTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.data = Path(self.temp.name)
         self.cursor = self.data / 'cursor.json'
-        (self.data / 'admin-token').write_text('fixture-only-token')
+        admin_token_file(self.data).write_text('fixture-only-token')
         clock = patch.object(desk, 'now_ms', return_value=NOW)
         clock.start()
         self.addCleanup(clock.stop)

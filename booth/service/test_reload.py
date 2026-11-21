@@ -21,6 +21,7 @@ import urllib.request
 from unittest.mock import patch
 
 import deps
+from state_dir import admin_token_file
 import server
 from spotify_native import SpotifyClient
 from test_server import FakeSpotify
@@ -55,7 +56,7 @@ class PrivateService:
             if self.process.poll() is not None or time.monotonic() > deadline:
                 raise AssertionError('The private service did not start:\n' + self.output())
             time.sleep(.05)
-        self.token = (self.data / 'admin-token').read_text().strip()
+        self.token = admin_token_file(self.data).read_text().strip()
         (self.data / 'server.pid').write_text(str(self.process.pid))
 
     def output(self):

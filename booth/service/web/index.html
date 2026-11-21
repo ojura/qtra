@@ -60,7 +60,7 @@
               <label class="sr-only" for="search">Pronađi pjesmu ili izvođača na Spotifyju</label>
               <div class="search-box">
                 <svg viewBox="0 0 24 24" width="23" height="23" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg>
-                <input id="search" name="q" type="search" placeholder="Pjesma ili izvođač" autocomplete="off" enterkeyhint="search" maxlength="160">
+                <input id="search" name="q" type="search" placeholder="Pjesma ili izvođač" autocomplete="off" enterkeyhint="search">
                 <button class="search-button" type="submit">Traži</button>
               </div>
             </form>
@@ -73,8 +73,8 @@
             <details class="request-details">
               <summary>Dodaj ime ili posvetu <span>po želji</span></summary>
               <div class="details-fields">
-                <div><label for="request-name">Tvoje ime</label><input id="request-name" autocomplete="nickname" maxlength="60" placeholder="Osoba s izvrsnim ukusom"></div>
-                <div><label for="dedication">Posveta</label><input id="dedication" maxlength="240" placeholder="Ova je za…"></div>
+                <div><label for="request-name">Tvoje ime</label><input id="request-name" autocomplete="nickname" placeholder="Osoba s izvrsnim ukusom"></div>
+                <div><label for="dedication">Posveta</label><input id="dedication" placeholder="Ova je za…"></div>
               </div>
             </details>
             <div class="results-heading"><p id="search-status" role="status" aria-live="polite">Pretraži Spotify pa dodirni Zatraži.</p><span id="search-spinner" class="spinner" hidden aria-hidden="true"></span></div>
@@ -93,7 +93,7 @@
             </div>
             <button type="button" class="chat-new" id="chat-new" hidden>Nove poruke ↓</button>
             <form id="message-form" class="chat-form">
-              <label class="chat-name-label" for="chat-name">Tvoje ime <span>po želji</span><input id="chat-name" autocomplete="nickname" maxlength="60" placeholder="Gost"></label>
+              <label class="chat-name-label" for="chat-name">Tvoje ime <span>po želji</span><input id="chat-name" autocomplete="nickname" placeholder="Gost"></label>
               <label class="sr-only" for="message">Poruka DJ-u</label>
               <textarea id="message" rows="2" maxlength="600" placeholder="Više plesa? Posveta? Važno mišljenje o ovoj pjesmi?"></textarea>
               <div class="message-bottom"><p id="message-status" role="status">Enter šalje. Shift + Enter dodaje novi red.</p><button class="send-button" type="submit">Pošalji <span aria-hidden="true">↗</span></button></div>

@@ -1999,14 +1999,15 @@ struct DeskPace {
     static constexpr int noticeBase = 4000, noticePerChar = 45, noticeShortest = 6000, noticeLongest = 14000;
     static constexpr int requestTimeoutMs = 12000, cancelTimeoutMs = 3000;
 };
-// What the request desk accepts and keeps: a name of at most longestSender
-// characters; a message or a search of shortestMessage to longestMessage
-// characters, and a dedication of at most longestDedication; up to
-// mostResults songs, downloading resultDownloads covers at a time and
-// keeping cachedResultCovers of them. A description search sends at most
-// longestQuery characters and shows at most longestRationale of its
-// reasoning, mostSources sources named in at most longestSourceLabel, and a
-// failure's detail of at most longestDetail. The console keeps a command
+// What the request desk shows and keeps. What it sends is bounded by the
+// service, which publishes its bounds in its state (limits.guestInput, from
+// booth/service/limits.py) and enforces them; the desk reads them there
+// (RequestDesk::setGuestInput). A match's reasoning and its sources are the
+// service's too: it refuses a match whose words or sources exceed its bounds,
+// so the desk shows them as they come. The desk shows up to mostResults
+// songs, downloading resultDownloads covers at a time and keeping
+// cachedResultCovers of them, names at most mostSources of a match's sources,
+// and shows a failure's detail of at most longestDetail. The console keeps a command
 // line of at most longestLine characters, output lines of at most
 // longestOutput, mostNotes notes, mostHistory commands, the last keptJobs
 // runs in its handover and statusHistory of the history in status; its
@@ -2014,8 +2015,8 @@ struct DeskPace {
 // A draft with conversationSpaces spaces or more reads as a message to the
 // DJ, not a song search.
 struct DeskLimits {
-    static constexpr int shortestMessage = 3, longestMessage = 1500, longestDedication = 240, mostResults = 20, resultDownloads = 2, cachedResultCovers = 24;
-    static constexpr int longestQuery = 160, longestRationale = 1200, mostSources = 4, longestSourceLabel = 160, longestDetail = 800;
+    static constexpr int mostResults = 20, resultDownloads = 2, cachedResultCovers = 24;
+    static constexpr int mostSources = 4, longestDetail = 800;
     static constexpr int longestLine = 400, longestOutput = 600, mostNotes = 120, mostHistory = 200, keptJobs = 40, statusHistory = 20, shownHistory = 15;
     static constexpr int conversationSpaces = 8;
 };
@@ -2087,7 +2088,7 @@ public:
         using L = DeskLayout;
         auto* layout = new QVBoxLayout(body); layout->setContentsMargins(L::bodyX, L::bodyTop, L::bodyX, L::bodyBottom); layout->setSpacing(L::spacing);
         name_ = new QLineEdit(body); name_->setObjectName(QStringLiteral("partyName"));
-        name_->setPlaceholderText(QStringLiteral("Tvoje ime (po želji)")); name_->setMaxLength(longestSender);
+        name_->setPlaceholderText(QStringLiteral("Tvoje ime (po želji)"));
         QSettings settings(QStringLiteral("qtra"), QStringLiteral("party"));
         guestId_ = settings.value(QStringLiteral("guestId")).toString();
         if (guestId_.isEmpty()) { guestId_ = uuid(); settings.setValue(QStringLiteral("guestId"), guestId_); }
@@ -2280,6 +2281,32 @@ public:
         stopChatScroll(QStringLiteral("reset")); followingBottom_ = false; chat_->clear();
         if (isVisible()) fetchChat();
     }
+    // What the service takes from a guest, as its state publishes it
+    // (limits.guestInput, stated in booth/service/limits.py). The stage passes
+    // it here from every state it reads. Until a state has brought it, every
+    // bound reads as missing and the desk sends nothing that it bounds.
+    void setGuestInput(const QJsonObject& bounds)
+    {
+        if (bounds == guestInput_) return;
+        guestInput_ = bounds;
+        const int longestName = guestBound("name", "longest");
+        // QLineEdit's own default, which bounds nothing a guest types.
+        constexpr int lineEditDefault = 32767;
+        name_->setMaxLength(longestName > 0 ? longestName : lineEditDefault);
+        updateComposerMode();
+    }
+    // A bound of one field, or -1 when the service has not published it.
+    int guestBound(const char* field, const char* bound) const
+    {
+        const auto value = guestInput_.value(QLatin1String(field)).toObject().value(QLatin1String(bound));
+        return value.isDouble() && value.toDouble() >= 0 && value.toDouble() == std::floor(value.toDouble()) ? value.toInt() : -1;
+    }
+    bool describable(const QString& words) const
+    {
+        const int shortest = guestBound("description", "shortest"), longest = guestBound("description", "longest");
+        return shortest >= 0 && longest >= 0 && words.size() >= shortest && words.size() <= longest;
+    }
+    static QString boundsMissing() { return QStringLiteral("Servis još nije javio koliko teksta prima; pokušaj kad stigne njegovo stanje."); }
     QJsonObject status() const
     {
         int thumbnails = 0;
@@ -2294,7 +2321,7 @@ public:
             {QStringLiteral("partyMessage"), rect(message_)}, {QStringLiteral("partyMagicHelp"), rect(magicHelp_)},
             {QStringLiteral("partySendButton"), rect(send_)}};
         return {{QStringLiteral("panelVisible"), isVisible()}, {QStringLiteral("chatCount"), messages_.size()},
-                {QStringLiteral("panelBounds"), bounds},
+                {QStringLiteral("panelBounds"), bounds}, {QStringLiteral("guestInput"), guestInput_},
                 {QStringLiteral("selectedCancelFits"), selectedPage_->rect().contains(cancelSong_->geometry())},
                 {QStringLiteral("processingCount"), activeWorkCount()}, {QStringLiteral("workStates"), workStates()},
                 {QStringLiteral("lastSentMessageId"), lastSentId_}, {QStringLiteral("recallBusy"), recallBusy_},
@@ -2684,7 +2711,7 @@ private:
         cancelSong_->setEnabled(!busy);
         describe_->setEnabled(!busy && !song && !command && !descriptionBusy_
             && !(descriptionActive_ && descriptionStatus_ == QStringLiteral("pending"))
-            && message_->toPlainText().trimmed().size() >= DeskLimits::shortestMessage && message_->toPlainText().trimmed().size() <= DeskLimits::longestMessage);
+            && describable(message_->toPlainText().trimmed()));
         alternate_->setEnabled(!busy && !alternateDraft_.isEmpty());
         alternate_->setText(alternateLabel_);
         if (song) {
@@ -3473,8 +3500,10 @@ private:
     void search()
     {
         if (!selectedTrack_.isEmpty() || searchIntent() == QStringLiteral("chat")) return;
-        const QString query = message_->toPlainText().simplified().left(DeskLimits::longestQuery);
-        if (query.size() < 2) return;
+        const int shortest = guestBound("query", "shortest"), longest = guestBound("query", "longest");
+        if (shortest < 0 || longest < 0) return;
+        const QString query = message_->toPlainText().simplified().left(longest);
+        if (query.size() < shortest) return;
         cancelSearch();
         const quint64 version = searchVersion_; const QString id = uuid();
         activeSearchId_ = id; activeSearchBase_ = base_;
@@ -3522,7 +3551,7 @@ private:
         if (basis.isEmpty()) return {};
         const auto match = matchDetails(track);
         QString words = basis;
-        if (const QString rationale = text(match, "rationale").left(DeskLimits::longestRationale).trimmed(); !rationale.isEmpty())
+        if (const QString rationale = text(match, "rationale").trimmed(); !rationale.isEmpty())
             words += QStringLiteral(": ") + rationale;
         const auto confidence = match.value(QStringLiteral("confidence"));
         constexpr int percent = 100;
@@ -3533,7 +3562,7 @@ private:
             const auto source = value.toObject(); const QUrl url(text(source, "url"), QUrl::StrictMode);
             if (!url.isValid() || url.host().isEmpty() || !url.userInfo().isEmpty()
                 || (url.scheme() != QStringLiteral("https") && url.scheme() != QStringLiteral("http"))) continue;
-            words += QStringLiteral("\n%1 %2").arg(text(source, "label", url.host()).left(DeskLimits::longestSourceLabel), url.toDisplayString(QUrl::FullyEncoded));
+            words += QStringLiteral("\n%1 %2").arg(text(source, "label", url.host()), url.toDisplayString(QUrl::FullyEncoded));
             if (++shown == DeskLimits::mostSources) break;
         }
         return words;
@@ -3664,7 +3693,7 @@ private:
     void beginDescription(bool restoring = false)
     {
         const QString words = message_->toPlainText().trimmed();
-        if (words.size() < DeskLimits::shortestMessage || words.size() > DeskLimits::longestMessage || !selectedTrack_.isEmpty() || requestBusy_ || messageBusy_ || recallBusy_ || descriptionBusy_) return;
+        if (!describable(words) || !selectedTrack_.isEmpty() || requestBusy_ || messageBusy_ || recallBusy_ || descriptionBusy_) return;
         searchOverride_ = QStringLiteral("music");
         if (!restoring && !(descriptionStatus_ == QStringLiteral("error") && descriptionText_ == words)) descriptionRequestId_ = uuid();
         if (descriptionRequestId_.isEmpty()) descriptionRequestId_ = uuid();
@@ -3697,8 +3726,10 @@ private:
         if (requestBusy_ || selectedTrack_.isEmpty()) return;
         const QString uri = text(selectedTrack_, "uri"); if (uri.isEmpty()) return;
         const QString words = message_->toPlainText().trimmed();
-        if (words.size() > DeskLimits::longestDedication) {
-            setNotice(QStringLiteral("Posveta može imati do %1 znakova.").arg(DeskLimits::longestDedication)); return;
+        const int longestDedication = guestBound("dedication", "longest");
+        if (longestDedication < 0) { setNotice(boundsMissing()); return; }
+        if (words.size() > longestDedication) {
+            setNotice(QStringLiteral("Posveta može imati do %1 znakova.").arg(longestDedication)); return;
         }
         const QString signature = uri + QChar('\n') + name() + QChar('\n') + words;
         if (signature != lastRequestSignature_) { requestId_ = uuid(); lastRequestSignature_ = signature; }
@@ -3844,7 +3875,9 @@ private:
     {
         QString words = message_->toPlainText().trimmed(); if (messageBusy_ || words.isEmpty()) return;
         if (words.startsWith(QStringLiteral("//"))) words.remove(0, 1);
-        if (words.size() > DeskLimits::longestMessage) { setNotice(QStringLiteral("Poruka može imati do %1 znakova.").arg(DeskLimits::longestMessage)); return; }
+        const int longestMessage = guestBound("message", "longest");
+        if (longestMessage < 0) { setNotice(boundsMissing()); return; }
+        if (words.size() > longestMessage) { setNotice(QStringLiteral("Poruka može imati do %1 znakova.").arg(longestMessage)); return; }
         if (words != lastMessage_) { messageId_ = uuid(); lastMessage_ = words; }
         const QJsonObject data{{QStringLiteral("guestId"), guestId_}, {QStringLiteral("name"), name()},
                               {QStringLiteral("text"), words}, {QStringLiteral("requestId"), messageId_},
@@ -4037,6 +4070,7 @@ private:
     QUrl activeSearchBase_;
     QString activeSearchId_;
     QPointer<QNetworkReply> activeSearchReply_;
+    QJsonObject guestInput_;
     QLineEdit* name_;
     QPlainTextEdit* message_;
     MagicList* results_;
@@ -4237,11 +4271,22 @@ public:
         if (error.error != QJsonParseError::NoError || !document.isObject()) {
             fileError_ = QStringLiteral("State JSON: ") + error.errorString(); return;
         }
-        bytes_ = data; fileError_.clear(); applyState(document.object());
+        bytes_ = data; fileError_.clear();
+        // The admin token's file is named by the state file the service wrote
+        // on this disk, not by its network answer: the stage sends that
+        // file's contents to the service, so where it reads them comes only
+        // from the local file (booth/service/state_dir.py states the name).
+        adminTokenFile_ = text(document.object(), "adminTokenFile");
+        applyState(document.object());
+    }
+    static QJsonObject guestInputOf(const QJsonObject& state)
+    {
+        return state.value(QStringLiteral("limits")).toObject().value(QStringLiteral("guestInput")).toObject();
     }
     void applyState(const QJsonObject& state)
     {
         state_ = state;
+        if (desk_) desk_->setGuestInput(guestInputOf(state_));
         // The scene's state is a condition the rules read: while the scene is
         // quiet the stage shows nothing unprompted. It is set before this
         // state's events are posted, and dropping it asks the photograph and
@@ -4554,6 +4599,7 @@ public:
             auto* window = qobject_cast<QMainWindow*>(cube_->window());
             if (!window) { QDesktopServices::openUrl(QUrl(requestUrl())); return; }
             desk_ = new RequestDesk(window, requestUrl(), commands_, resumeConsole_);
+            desk_->setGuestInput(guestInputOf(state_));
             if (toolTip_) desk_->useToolTip(toolTip_);
             resumeConsole_ = {};
         }
@@ -5353,60 +5399,11 @@ private:
         sourceLyricsAttempted_ = false; sourceLyricsOverflow_ = false;
         if (sourceLyricsText_) { sourceLyricsText_->clear(); sourceLyricsText_->hide(); }
     }
-    // What the stage accepts of a lyrics payload: at most mostLines lines of
-    // at most longestLine characters and mostCharacters in all, without
-    // control characters but line breaks and tabs; a provider's name and
-    // attribution at most longestName characters; a source address at most
-    // Cover::longestUrl long; line starts within a day.
-    struct LyricsPayload {
-        static constexpr int mostLines = 1000, longestName = 200, longestLine = 2000, mostCharacters = 100000, firstPrintable = 32;
-        static constexpr double longestStartMs = 24.0 * 60 * 60 * msPerSecond;
-    };
-    static bool validSourceLyrics(const QJsonObject& payload)
-    {
-        using L = LyricsPayload;
-        const QString availability = text(payload, "availability"), timing = text(payload, "timing");
-        if (availability != QStringLiteral("ready") && availability != QStringLiteral("unavailable")
-            && availability != QStringLiteral("instrumental")) return false;
-        if (timing != QStringLiteral("line") && timing != QStringLiteral("none")) return false;
-        if (!payload.value(QStringLiteral("lines")).isArray()) return false;
-        const auto lines = payload.value(QStringLiteral("lines")).toArray();
-        if (lines.size() > L::mostLines || (availability == QStringLiteral("ready") ? lines.isEmpty() : !lines.isEmpty())) return false;
-        const auto providerValue = payload.value(QStringLiteral("provider"));
-        if (!providerValue.isNull() && !providerValue.isObject()) return false;
-        if (availability == QStringLiteral("ready") && !providerValue.isObject()) return false;
-        if (availability != QStringLiteral("ready") && timing != QStringLiteral("none")) return false;
-        if (providerValue.isObject()) {
-            const auto provider = providerValue.toObject();
-            for (const char* key : {"name", "attribution"})
-                if (!provider.value(QLatin1String(key)).isString() || text(provider, key).trimmed().isEmpty() || text(provider, key).toUcs4().size() > L::longestName) return false;
-            const auto url = provider.value(QStringLiteral("sourceUrl"));
-            if (!url.isNull()) {
-                const QUrl parsed(url.toString(), QUrl::StrictMode);
-                if (!url.isString() || url.toString().size() > Cover::longestUrl || !parsed.isValid() || parsed.host().isEmpty()
-                    || parsed.scheme() != QStringLiteral("https") || !parsed.userInfo().isEmpty()) return false;
-                for (const auto c : url.toString()) if (c.isSpace() || c.unicode() < L::firstPrintable) return false;
-            }
-        }
-        qsizetype characters = 0; double previous = -1; bool hasWords = false;
-        for (const auto value : lines) {
-            if (!value.isObject()) return false;
-            const auto line = value.toObject(); const auto words = line.value(QStringLiteral("text"));
-            if (!words.isString() || words.toString().toUcs4().size() > L::longestLine) return false;
-            characters += words.toString().toUcs4().size();
-            for (const auto c : words.toString()) if (c.unicode() < L::firstPrintable && c != QChar('\n') && c != QChar('\t')) return false;
-            if (characters > L::mostCharacters) return false;
-            hasWords |= !words.toString().trimmed().isEmpty();
-            const auto start = line.value(QStringLiteral("startMs"));
-            if (timing == QStringLiteral("none")) { if (!start.isNull()) return false; }
-            else {
-                if (!start.isDouble() || !std::isfinite(start.toDouble()) || start.toDouble() < 0
-                    || start.toDouble() < previous || start.toDouble() > L::longestStartMs) return false;
-                previous = start.toDouble();
-            }
-        }
-        return availability != QStringLiteral("ready") || hasWords;
-    }
+    // A lyrics payload comes from the service's /api/admin/lyrics, which
+    // checks every answer against its rules before serving it
+    // (booth/service/lyrics.py, validate_result). The stage takes one that
+    // answers its own request (its requestId and target) within
+    // sourceLyricsByteLimit bytes, and keeps no second copy of those rules.
     void updateSourceLyrics()
     {
         const QJsonObject target = sourceLyricsTarget();
@@ -5462,7 +5459,7 @@ private:
             if (!sourceLyricsOverflow_ && sourceLyricsBytes_.size() <= sourceLyricsByteLimit
                 && reply->error() == QNetworkReply::NoError && code == 200 && document.isObject()
                 && text(payload, "requestId") == requestId
-                && payload.value(QStringLiteral("target")).toObject() == target && validSourceLyrics(payload)) {
+                && payload.value(QStringLiteral("target")).toObject() == target) {
                 sourceLyricsPayload_ = payload; sourceLyricsState_ = text(payload, "availability");
                 sourceLyricsError_.clear();
                 if (text(payload, "timing") == QStringLiteral("none")) {
@@ -6710,7 +6707,7 @@ private:
         static constexpr qsizetype longestToken = 4096;
         static constexpr int controlMs = 12000, reportMs = 8000, lyricsMs = 15000;
     };
-    QString adminTokenFile() const { return QFileInfo(stateFile_).dir().filePath(QStringLiteral("admin-token")); }
+    QString adminTokenFile() const { return adminTokenFile_; }
     bool serviceIsLocal() const
     {
         const QUrl base(requestUrl());
@@ -7987,7 +7984,7 @@ private:
     bool trackClockKnown_ = false, trackClockPlaying_ = false, trackClockTrusted_ = false;
     DjCursorScope* cursorScope_ = nullptr;
     StageToolTip* toolTip_ = nullptr;   // the window's one tooltip, for every widget in it
-    QString originalTitle_, stateFile_, fileError_, qrPath_, bookPath_, lastTrack_, lastRequest_, effectError_;
+    QString originalTitle_, stateFile_, adminTokenFile_, fileError_, qrPath_, bookPath_, lastTrack_, lastRequest_, effectError_;
     QHash<QString, bool> effectBefore_;
     QJsonObject state_, karaokeGeometry_, windowToggle_;
     // The console the previous generation kept, until the desk takes it.

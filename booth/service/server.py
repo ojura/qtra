@@ -29,7 +29,8 @@ from spotify_native import SpotifyClient, SpotifyError, SpotifySearchCancelled
 from speech import DedicationAudio
 from karaoke import Karaoke
 from lyrics import LyricsReader, LyricsReadError, validate_result
-from state_dir import DEFAULT_DATA
+from state_dir import DEFAULT_DATA, admin_token_file
+from limits import GUEST_INPUT
 
 ROOT = Path(__file__).resolve().parent
 MOODS = {'chill': ('Lagano', .22), 'groove': ('Groove', .48),
@@ -234,7 +235,7 @@ class Party:
         if 'origin' not in request_columns:
             self.db.execute('ALTER TABLE requests ADD COLUMN origin TEXT')
         self.db.commit()
-        token_file = self.data / 'admin-token'
+        token_file = admin_token_file(self.data)
         if not token_file.exists():
             token_file.write_text(secrets.token_urlsafe(32), encoding='ascii')
             token_file.chmod(0o600)
@@ -682,6 +683,8 @@ class Party:
                 'queue': queue, 'scene': self.scene.copy(), 'caption': self.caption,
                 'mood': self._mood(), 'guestCount': sum(now_ms() - t < 90000 for t in self.guests.values()),
                 'requestUrl': self.request_url, 'qrPath': str(self.data / 'request-qr.png'),
+                'adminTokenFile': str(admin_token_file(self.data)),
+                'limits': {'guestInput': copy.deepcopy(GUEST_INPUT)},
                 'spotify': spotify, 'playbackState': self.playback.get('playbackState'), 'dj': self._dj(),
                 'withdrawnMessageIds': self._withdrawn_ids(),
                 'bookEnabled': self.book_enabled, 'bookMoment': self.book_moment,
@@ -865,15 +868,16 @@ class Party:
     def search(self, query, *, search_id=None):
         if search_id is not None:
             search_identifier(search_id)
-        query = clean(query, 180)
+        bounds = GUEST_INPUT['query']
+        query = clean(query, bounds['longest'])
         key = query.casefold()
         with self.lock:
             request = self._begin_search(search_id) if search_id is not None else None
             if search_id is not None and request is None:
                 return {'tracks': [], 'cancelled': True, 'searchId': search_id}
             cached = self.search_cache.get(key)
-            if len(query) < 2 or (cached and time.monotonic() - cached[0] < 45):
-                tracks = [] if len(query) < 2 else cached[1]
+            if len(query) < bounds['shortest'] or (cached and time.monotonic() - cached[0] < 45):
+                tracks = [] if len(query) < bounds['shortest'] else cached[1]
                 return self._finish_search(search_id, request, tracks) if request is not None else {'tracks': tracks}
         # The transport only receives an Event, never a callback into Party.
         # Its own search gate and short poll evaluations release the client lock.
@@ -931,8 +935,8 @@ class Party:
         uri = clean(body.get('uri', ''), 100)
         if len(rid) < 8 or not TRACK.fullmatch(uri):
             raise ValueError('Choose a song from the search results.')
-        name = clean(body.get('requestedBy', ''), 60) or 'Gost'
-        dedication = clean(body.get('dedication', ''), 280)
+        name = clean(body.get('requestedBy', ''), GUEST_INPUT['name']['longest']) or 'Gost'
+        dedication = clean(body.get('dedication', ''), GUEST_INPUT['dedication']['longest'])
         with self.lock:
             row = self.db.execute('SELECT * FROM requests WHERE id=?', (rid,)).fetchone()
             if row:
@@ -974,13 +978,14 @@ class Party:
 
     def message(self, body, role='user', *, context=None):
         origin = self._origin(body, context)
-        text = clean(body.get('text', ''), 1501)
-        if len(text) > 1500:
-            raise ValueError('A message can contain at most 1500 characters.')
+        longest = GUEST_INPUT['message']['longest']
+        text = clean(body.get('text', ''), longest + 1)
+        if len(text) > longest:
+            raise ValueError(f'A message can contain at most {longest} characters.')
         if not text:
             raise ValueError('Write a message first.')
         rid = clean(body.get('requestId', '') or secrets.token_hex(16), 100)
-        name = 'DJ' if role == 'assistant' else clean(body.get('name', ''), 60) or 'Gost'
+        name = 'DJ' if role == 'assistant' else clean(body.get('name', ''), GUEST_INPUT['name']['longest']) or 'Gost'
         if origin['source'] == 'test':
             role, name, text = 'test', 'TEST / ' + name, '[TEST] ' + text
         with self.lock:
@@ -1032,9 +1037,10 @@ class Party:
     def describe_search(self, body):
         identifier = clean(body.get('requestId', ''), 100)
         guest = clean(body.get('guestId', ''), 100)
-        text = clean(body.get('text', ''), 1501)
-        if len(identifier) < 8 or len(guest) < 8 or not 3 <= len(text) <= 1500:
-            raise ValueError('Describe the song in 3 to 1500 characters.')
+        bounds = GUEST_INPUT['description']
+        text = clean(body.get('text', ''), bounds['longest'] + 1)
+        if len(identifier) < 8 or len(guest) < 8 or not bounds['shortest'] <= len(text) <= bounds['longest']:
+            raise ValueError(f"Describe the song in {bounds['shortest']} to {bounds['longest']} characters.")
         with self.lock:
             row = self.db.execute('SELECT * FROM search_descriptions WHERE id=?', (identifier,)).fetchone()
             if row:

@@ -410,8 +410,10 @@ shape during service upgrades. A work record contains `state`, `effectiveState`,
 `summary`, `outcome`, `evidence`, `updatedAt` and `activeUntil`; the UI keeps the
 latest record and derives an expired active lease as `unconfirmed` locally too.
 
-Playback authentication is read only on an explicit click from `admin-token`
-beside the configured state file, and sent only to the loopback API with
+Playback authentication is read only on an explicit click from the file the
+configured state file names as `adminTokenFile` (the stage takes that path only
+from the state file on disk, never from the service's network answer), and sent
+only to the loopback API with
 `X-DJ-Operator:qtra-native`. It never appears in status or artwork requests.
 After either success or uncertainty the client reads canonical published state;
 raw command observations cannot replace request/dedication metadata. HTTP refreshes

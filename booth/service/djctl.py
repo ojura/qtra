@@ -8,7 +8,7 @@ import urllib.error
 import urllib.request
 import urllib.parse
 
-from state_dir import DEFAULT_DATA
+from state_dir import DEFAULT_DATA, admin_token_file
 
 
 def main():
@@ -30,7 +30,7 @@ def main():
     elif args.action == 'search':
         endpoint, data = '/api/search?' + urllib.parse.urlencode({'q':args.text}), None
     else:
-        headers['Authorization'] = 'Bearer ' + (args.data/'admin-token').read_text().strip()
+        headers['Authorization'] = 'Bearer ' + admin_token_file(args.data).read_text().strip()
         headers['X-DJ-Operator'] = args.operator
         if args.action == 'events':
             endpoint = '/api/admin/events?' + urllib.parse.urlencode({'after':args.after,'wait':args.wait})

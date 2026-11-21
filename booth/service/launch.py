@@ -15,7 +15,7 @@ import urllib.error
 import urllib.request
 
 import deps
-from state_dir import DEFAULT_DATA
+from state_dir import DEFAULT_DATA, admin_token_file
 from stage_host import MANIFEST
 
 ROOT = Path(__file__).resolve().parent
@@ -88,7 +88,7 @@ def reload_server(data, port):
         raise RuntimeError('The recorded service is not running.')
     request = urllib.request.Request(f'http://127.0.0.1:{port}/api/admin/reload', data=json.dumps({}).encode(),
         headers={'Content-Type': 'application/json',
-                 'Authorization': 'Bearer ' + (data / 'admin-token').read_text().strip()})
+                 'Authorization': 'Bearer ' + admin_token_file(data).read_text().strip()})
     try:
         with urllib.request.urlopen(request, timeout=150) as response:
             accepted = json.load(response)
@@ -237,7 +237,7 @@ def main():
         if args.request_url:
             request = urllib.request.Request(f'http://127.0.0.1:{args.port}/api/admin/configure',
                 data=json.dumps({'requestUrl': args.request_url}).encode(),
-                headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (data / 'admin-token').read_text().strip()})
+                headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + admin_token_file(data).read_text().strip()})
             with urllib.request.urlopen(request, timeout=10) as response:
                 json.load(response)
         result = {'pid': pid, 'reused': reused, 'service': health(args.port), 'stateFile': str(data / 'state.json')}

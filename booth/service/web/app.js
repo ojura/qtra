@@ -371,6 +371,18 @@
     elements['book-source'].hidden = !sourceUrl;
     if (sourceUrl) elements['book-source'].href = sourceUrl;
   }
+  // How long a field may be is the service's: it publishes what it takes from
+  // a guest in its state (limits.guestInput, from booth/service/limits.py),
+  // and each field's length follows that.
+  const boundedFields = [['search', 'query'], ['dedication', 'dedication'],
+    ['request-name', 'name'], ['chat-name', 'name']];
+  function applyGuestInput(bounds) {
+    for (const [id, field] of boundedFields) {
+      const longest = bounds?.[field]?.longest;
+      const element = elements[id];
+      if (element && Number.isInteger(longest) && longest > 0) element.maxLength = longest;
+    }
+  }
   let statePending = false;
   async function pollState() {
     clearTimeout(stateTimer);
@@ -379,6 +391,7 @@
     try {
       const state = await api('/api/state?guestId=' + encodeURIComponent(guestId));
       latestState = state;
+      applyGuestInput(state.limits?.guestInput);
       receivedAt = Date.now();
       elements.connection.dataset.state = state.spotify?.connected ? 'online' : 'connecting';
       elements['connection-text'].textContent = state.spotify?.connected ? 'Tu si s ekipom' : 'Veza s DJ pultom';

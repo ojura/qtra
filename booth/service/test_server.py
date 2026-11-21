@@ -730,6 +730,35 @@ class PartyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.party.message({'requestId': 'one-message-id', 'text': 'Hello DJ'}, role='assistant')
 
+    def test_the_state_publishes_the_bounds_the_service_enforces(self):
+        """The stage's desk and the guest page read what the service takes
+        from a guest from its state; these are the bounds it enforces."""
+        bounds = server.GUEST_INPUT
+        published = self.party.snapshot()
+        self.assertEqual(published['limits'], {'guestInput': bounds})
+        self.assertEqual(json.loads((self.party.data / 'state.json').read_text())['limits']['guestInput'], bounds)
+        longest = bounds['message']['longest']
+        self.party.message({'requestId': 'longest-message', 'text': 'x' * longest})
+        with self.assertRaisesRegex(ValueError, f'at most {longest} characters'):
+            self.party.message({'requestId': 'too-long-message', 'text': 'x' * (longest + 1)})
+        name = self.party.message({'requestId': 'long-name', 'text': 'Hi',
+                                   'name': 'n' * (bounds['name']['longest'] + 5)})['message']['name']
+        self.assertEqual(len(name), bounds['name']['longest'])
+        description = bounds['description']
+        for text in ('x' * (description['shortest'] - 1), 'x' * (description['longest'] + 1)):
+            with self.assertRaisesRegex(ValueError, f"{description['shortest']} to {description['longest']} characters"):
+                self.party.describe_search({'requestId': 'describe-1', 'guestId': 'guest-123', 'text': text})
+        self.party.request({'requestId': 'dedicated', 'uri': TRACK_A, 'requestedBy': 'Test guest',
+                            'dedication': 'd' * (bounds['dedication']['longest'] + 5)})
+        self.assertEqual(len(self.row('dedicated')['dedication']), bounds['dedication']['longest'])
+
+    def test_the_state_names_the_admin_token_file(self):
+        """The stage reads the admin token from the file the service's state
+        file names; it is the one the service wrote."""
+        named = Path(self.party.snapshot()['adminTokenFile'])
+        self.assertEqual(named, server.admin_token_file(self.party.data))
+        self.assertEqual(named.read_text().strip(), self.party.admin_token)
+
     def test_visual_act_rotates_after_10_minutes_without_restoring_legacy_geometry(self):
         self.assertEqual(server.AUDIO_ACT_MS, 600000)
         self.party.admin('scene', {'audioStyle': 'city', 'mode': 'auto', 'effect': 7})

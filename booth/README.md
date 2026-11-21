@@ -452,7 +452,7 @@ Runtime data lives in `~/.local/state/larics-dj/`:
 | `state.json` | Atomically replaced state for the native stage |
 | `party.sqlite3` | Requests, chat, events and settings |
 | `speech-history.json`, `speech/` | Spoken occurrence history and prepared voice files |
-| `admin-token` | Local DJ control token |
+| `admin-token` | Local DJ control token; `booth/service/state_dir.py` names it, and `state.json` gives its path as `adminTokenFile` |
 | `request-qr.png` | Generated guest URL QR |
 | `server.pid`, `server.log` | Request service process and diagnostics |
 | `qtra.pid`, `qtra-host.json`, `qtra.log` | The native host the stage runs in, its socket and its output |
@@ -482,8 +482,12 @@ loopback and the user's runtime directory respectively.
 
 If Spotify control disconnects, the service clears the observed current track
 and external queue until a fresh observation arrives. It preserves guest requests
-for reconciliation. Guest chat accepts the native composer's full 1500 characters
-and rejects longer messages without silently truncating them.
+for reconciliation. Guest chat rejects a message longer than the service's bound
+without silently truncating it. The service states what it takes from a guest
+once, in `booth/service/limits.py` (message, description, name, dedication and
+search lengths), enforces it, and publishes it in its state as
+`limits.guestInput`; the native desk and the guest page take their bounds from
+there and keep none of their own.
 
 ## Verification and source context
 

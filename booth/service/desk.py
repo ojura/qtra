@@ -17,7 +17,7 @@ import urllib.request
 import unicodedata
 import uuid
 
-from state_dir import DEFAULT_DATA
+from state_dir import DEFAULT_DATA, admin_token_file
 
 
 REPO = Path(__file__).resolve().parents[2]
@@ -51,7 +51,7 @@ class ServiceClient:
     def call(self, path, body=None, timeout=30):
         headers = {'Content-Type': 'application/json'}
         if path.startswith('/api/admin/'):
-            headers['Authorization'] = 'Bearer ' + (self.data / 'admin-token').read_text().strip()
+            headers['Authorization'] = 'Bearer ' + admin_token_file(self.data).read_text().strip()
             headers['X-DJ-Operator'] = self.operator
         request = urllib.request.Request(self.url + path,
             data=json.dumps(body, ensure_ascii=False).encode() if body is not None else None,

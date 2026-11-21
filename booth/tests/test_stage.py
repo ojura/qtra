@@ -29,6 +29,10 @@ from agentctl import AgentClient
 from private_display import OwnDisplay, can_draw, child_environment
 
 from compile_snippet import preset_tree  # noqa: E402
+# What the service publishes in its state, from the service's own modules.
+sys.path.insert(0, str(ROOT / "booth" / "service"))
+from limits import GUEST_INPUT  # noqa: E402
+from state_dir import admin_token_file  # noqa: E402
 BUILD = Path(os.environ.get("RUNTIME_AGENT_TEST_BUILD_DIR", preset_tree(ROOT)))
 # The controller's endpoint module.
 ENDPOINT = BUILD / "agent_snippet_des.so"
@@ -460,6 +464,8 @@ void pa_simple_free(pa_simple *stream) { free(stream); }
         self.addCleanup(self.stop_server)
         self.module = self.client.request("snippet.load", {"path": str(BUILD / "agent_snippet_party_stage.so")})["moduleId"]
         self.state = {"revision": 1, "autoJokes": False,
+                      "adminTokenFile": str(admin_token_file(self.folder)),
+                      "limits": {"guestInput": copy.deepcopy(GUEST_INPUT)},
                       "requestLocalUrl": f"http://127.0.0.1:{self.server.server_port}",
                       "nowPlaying": {"title": "Atomic Song", "artist": "LARICS house band", "playing": True,
                                      "durationMs": 180000, "progressMs": 30000, "observedAt": int(time.time() * 1000)},
@@ -831,7 +837,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
             self.assertLess(luminance(x, middle), 60, "the caption band does not back its text")
 
     def test_controller_shares_the_centre_and_follows_the_scene(self):
-        (self.folder / "admin-token").write_text("private-fixture-token")
+        admin_token_file(self.folder).write_text("private-fixture-token")
         self.run_stage(stateFile=str(self.state_file))
         des = lambda: self.run_stage()["des"]
         model = self.des_model()
@@ -938,7 +944,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual(after["returnedResources"], 0)
 
     def test_deliveries_queue_for_the_centre_and_follow_the_dispatcher(self):
-        (self.folder / "admin-token").write_text("private-fixture-token")
+        admin_token_file(self.folder).write_text("private-fixture-token")
         self.run_stage(stateFile=str(self.state_file))
         # The fleet in the order the stage declares its robots; the dispatcher
         # takes them in turn in that order.
@@ -1067,7 +1073,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.release_endpoint(endpoint)
 
     def test_transport_and_the_voice_take_one_request_at_a_time(self):
-        (self.folder / "admin-token").write_text("private-fixture-token")
+        admin_token_file(self.folder).write_text("private-fixture-token")
         self.state["spotify"] = {"connected": False}
         self.state["playbackState"] = {"paused": False, "buffering": False, "device": {"id": "fixture-device"}}
         self.state["nowPlaying"].update(uid="fixture-current", uri="spotify:track:current", paused=False, playing=True, clockValid=True)
@@ -1150,7 +1156,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual((fired["say.begin"], fired["say.end"]), (1, 1))
 
     def test_external_karaoke_holds_transport_and_the_stage_reports_its_panel(self):
-        (self.folder / "admin-token").write_text("private-fixture-token")
+        admin_token_file(self.folder).write_text("private-fixture-token")
         rasputin = "spotify:track:" + "r" * 22
         stamp = int(time.time() * 1000)
         self.state["spotify"] = {"connected": True, "observedAt": stamp}
@@ -1223,7 +1229,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual(fired["next.begin"] + fired["previous.begin"], len(self.server.skip_requests), fired)
 
     def test_rules_change_through_the_request_and_the_file(self):
-        (self.folder / "admin-token").write_text("private-fixture-token")
+        admin_token_file(self.folder).write_text("private-fixture-token")
         rules_file = self.folder / "des-rules.json"
         self.state["scene"]["mode"] = "quiet"
         self.write_state()
@@ -1320,7 +1326,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual(self.client.wait_for_operation(started["operationId"], timeout=10)["data"]["outcome"], "completed")
 
     def test_endpoint_serves_a_client_and_installs_its_engine(self):
-        (self.folder / "admin-token").write_text("private-fixture-token")
+        admin_token_file(self.folder).write_text("private-fixture-token")
         self.run_stage(stateFile=str(self.state_file))
         endpoint = self.load_endpoint()
         status = endpoint()
@@ -1491,7 +1497,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         key=value sets one through the same function as the command that
         changes it. Completion offers the keys, then the typed key's values,
         and /pomoć completes the name of the command it describes."""
-        (self.folder / "admin-token").write_text("private-fixture-token")
+        admin_token_file(self.folder).write_text("private-fixture-token")
         self.run_stage(stateFile=str(self.state_file))
 
         def settings():
@@ -1551,7 +1557,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertIn("/pomoć postavi", self.magic("/pomoć pos", enter=False)["commands"]["suggestions"])
 
     def test_magic_box_commands_list_complete_and_run(self):
-        (self.folder / "admin-token").write_text("private-fixture-token")
+        admin_token_file(self.folder).write_text("private-fixture-token")
         self.state["nowPlaying"]["uid"] = "fixture-occurrence"
         self.write_state()
         self.run_stage(stateFile=str(self.state_file))
@@ -1742,7 +1748,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertFalse(expanded().get("opening"), "the rows were still moving")
 
     def test_console_multiplexes_runs_with_the_conversation(self):
-        (self.folder / "admin-token").write_text("private-fixture-token")
+        admin_token_file(self.folder).write_text("private-fixture-token")
         declared = self.folder / "magic-commands.json"
         declared.write_text(json.dumps({"commands": [
             {"name": "proba", "steps": [{"run": "/ispiši prvi {args}"}, {"caption": "Drugi", "seconds": 3}]},
@@ -1999,7 +2005,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
                         "release did not restore the original native cursor")
 
     def test_playback_feedback_cursor_and_shortcuts_preserve_editor_intent(self):
-        (self.folder / "admin-token").write_text("private-fixture-token")
+        admin_token_file(self.folder).write_text("private-fixture-token")
         stamp = int(time.time() * 1000)
         self.state["spotify"] = {"connected": True, "observedAt": stamp}
         self.state["playbackState"] = {"paused": False, "buffering": False, "device": {"id": "fixture-device"}}
@@ -2061,7 +2067,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertGreater(self.cursor_image()["opaque"], 100, "the cursor disappeared over unavailable playback")
 
     def test_header_shortcuts_share_bindings_and_navigation_preserves_editor(self):
-        (self.folder / "admin-token").write_text("private-fixture-token")
+        admin_token_file(self.folder).write_text("private-fixture-token")
         stamp = int(time.time() * 1000)
         self.state["spotify"] = {"connected": True, "observedAt": stamp}
         self.state["playbackState"] = {"paused": False, "buffering": False, "device": {"id": "fixture-device"}}
@@ -2128,7 +2134,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual(self.editor_draft(), draft); self.assertEqual(self.magic_bounds(), bounds)
 
     def test_navigation_uncertainty_does_not_retry_or_claim_an_unproved_restart(self):
-        (self.folder / "admin-token").write_text("private-fixture-token")
+        admin_token_file(self.folder).write_text("private-fixture-token")
         stamp = int(time.time() * 1000)
         self.state["spotify"] = {"connected": True, "observedAt": stamp}
         self.state["playbackState"] = {"paused": False, "buffering": False, "device": {"id": "fixture-device"}}
@@ -2987,7 +2993,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
     def test_artwork_cache_stale_reply_and_four_upcoming_cards(self):
         base = f"http://127.0.0.1:{self.server.server_port}"
         stamp = int(time.time() * 1000)
-        (self.folder / "admin-token").write_text("private-fixture-token")
+        admin_token_file(self.folder).write_text("private-fixture-token")
         self.state["spotify"] = {"connected": True, "observedAt": stamp}
         self.state["playbackState"] = {"paused": True, "buffering": False, "device": {"id": "fixture-device"}}
         self.state["nowPlaying"].update(uid="fixture-current", paused=True, playing=False, clockValid=True, artUrl=base + "/cover/slow.png")
@@ -3040,7 +3046,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
             self.capture_window(str(Path(capture).with_name("native-artwork-queue.png")))
 
     def test_playback_is_explicit_attributed_and_uses_monotonic_canonical_state(self):
-        (self.folder / "admin-token").write_text("private-fixture-token")
+        admin_token_file(self.folder).write_text("private-fixture-token")
         stamp = int(time.time() * 1000)
         self.state["spotify"] = {"connected": True, "observedAt": stamp}
         self.state["playbackState"] = {"paused": True, "buffering": False, "device": {"id": "fixture-device"}}
@@ -3139,7 +3145,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         time.sleep(.2); self.assertEqual(self.run_stage()["trackProgressMs"], 0)
 
     def configure_source_lyrics(self, uid="source-1", uri="spotify:track:0000000000000000000001"):
-        (self.folder / "admin-token").write_text("private-fixture-token")
+        admin_token_file(self.folder).write_text("private-fixture-token")
         stamp = int(time.time() * 1000)
         self.state["spotify"] = {"connected": True, "observedAt": stamp}
         self.state["playbackState"] = {"paused": True, "buffering": False, "clockValid": True,
@@ -3300,6 +3306,30 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertIsNone(self.process.poll())
         self.assertFalse(self.server.playback_requests or self.server.skip_requests or self.server.requests or self.server.message_attempts)
 
+    def test_the_desk_bounds_what_it_sends_by_what_the_service_publishes(self):
+        """The service states what it takes from a guest and publishes it in
+        its state (limits.guestInput); the desk keeps no bounds of its own."""
+        self.run_stage(stateFile=str(self.state_file))
+        self.run_stage(panel=True)
+        self.eventually(lambda: self.run_stage()["guestInput"] == GUEST_INPUT, "the desk did not take the published bounds")
+        self.assertEqual(self.client.request("object.get", {"objectName": "partyName", "property": "maxLength"}),
+                         GUEST_INPUT["name"]["longest"])
+        # A smaller published bound reaches the desk with the next state.
+        self.state["limits"] = {"guestInput": {**copy.deepcopy(GUEST_INPUT), "message": {"longest": 12}}}
+        self.state["revision"] += 1; self.write_state()
+        self.eventually(lambda: self.run_stage()["guestInput"]["message"] == {"longest": 12}, "the new bound did not reach the desk")
+        sent = len(self.server.messages)
+        self.set_text("partyMessage", "Pozdrav, DJ! Kako si?"); self.key("Return")
+        self.eventually(lambda: "do 12 znakova" in self.run_stage()["panelNotice"], "a message over the published bound was not refused")
+        self.assertEqual(len(self.server.messages), sent)
+        # Without published bounds the desk sends nothing that they bound.
+        del self.state["limits"]
+        self.state["revision"] += 1; self.write_state()
+        self.eventually(lambda: self.run_stage()["guestInput"] == {}, "the desk kept bounds the state no longer has")
+        self.set_text("partyMessage", "Pozdrav, DJ!"); self.key("Return")
+        self.eventually(lambda: "nije javio" in self.run_stage()["panelNotice"], "the desk sent without the service's bounds")
+        self.assertEqual(len(self.server.messages), sent)
+
     def test_source_lyrics_unavailable_errors_and_response_bounds(self):
         self.configure_source_lyrics()
         self.run_stage(stateFile=str(self.state_file), lyricsMode=True)
@@ -3311,12 +3341,13 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.eventually(lambda: self.run_stage()["sourceLyrics"]["state"] == "instrumental", "explicit instrumental result was lost")
         self.assertIn("instrumental", self.run_stage()["sourceLyrics"]["reason"])
         self.assertEqual(self.run_stage()["sourceLyrics"]["provider"], "Instrumentalna proba")
+        # The stage takes an answer to its own request, within its byte limit.
+        # The rules a payload's contents follow are the service's, which
+        # checks every answer before serving it (booth/service/lyrics.py,
+        # validate_result, tested in booth/service/test_lyrics.py).
         mutations = {
             "wrong-id": lambda payload: payload.update(requestId="other-generation"),
             "wrong-target": lambda payload: payload["target"].update(uid="another-occurrence"),
-            "invented-timing": lambda payload: payload.update(timing="syllable"),
-            "backward-lines": lambda payload: payload["lines"][1].update(startMs=0),
-            "too-many-lines": lambda payload: payload.update(lines=[{"text": "Privatno.", "startMs": 0}] * 1001),
             "oversized": lambda payload: payload["lines"][0].update(text="x" * (2 * 1024 * 1024 + 1)),
         }
         for uid, mutate in mutations.items():
