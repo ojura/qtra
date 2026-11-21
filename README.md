@@ -1434,6 +1434,13 @@ changed, after a reconfigure for instance, loads into the host that is still
 running. `hello` reports the running `buildId`, which is information: no check
 uses it.
 
+The record also says where its binary came from, and nothing compares it: the
+git blob id of each translation unit in the source tree (`sourceBlobs`, written
+into the object database like the headers'), and `revision`, the checkout's
+HEAD when the binary was recorded with the recorded files whose content was not
+that commit's. A host reports its own as `builtFrom` in `hello`, so a tool that
+needs a unit as the running host was compiled from it takes it by its blob.
+
 A module built by `agentctl.py compile` also carries the build id of the host
 binary its target's link record names, or of `--host-binary`, because a host
 built before interface records decides by that stamp; `--no-build-id` leaves it

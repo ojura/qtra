@@ -53,6 +53,17 @@ struct InterfaceRecord {
 // This process's own record, read once.
 [[nodiscard]] const InterfaceRecord& hostInterface();
 
+// What a binary's record says it was built from (the record's "revision"):
+// {"commit": the source tree's HEAD, "differsFromCommit": the recorded files
+// whose content was not HEAD's}, or an empty object when the file or its record
+// has none. The comparison does not read it, so it is kept out of
+// InterfaceRecord. The record also holds each translation unit's blob id
+// ("sourceBlobs"), which tools read from the file.
+[[nodiscard]] QJsonObject builtFromRecord(const QString& path);
+
+// This process's, read once; the host's hello reports it as builtFrom.
+[[nodiscard]] const QJsonObject& hostBuiltFrom();
+
 struct InterfaceVerdict {
     bool agrees = false;
     int compared = 0;

@@ -4,6 +4,7 @@
 #include "agent/build_id.h"
 #include "agent/declared_executor.h"
 #include "agent/errno_text.h"
+#include "agent/module_interface.h"
 #include "agent/patch_service.h"
 #include "agent/trap_gateway.h"
 
@@ -1845,6 +1846,12 @@ QJsonObject RuntimeAgent::coreHello()
         // The build a module has to have been compiled against for the loader
         // to accept it, readable without loading anything.
         {QStringLiteral("buildId"), runtime_agent::hostBuildId()},
+        // The commit the binary was built from, and the files it compiled that
+        // were not that commit's, from its own interface record
+        // (tools/module_interface.py, "revision"); null for a binary recorded
+        // outside a git checkout.
+        {QStringLiteral("builtFrom"), runtime_agent::hostBuiltFrom().isEmpty()
+             ? QJsonValue() : QJsonValue(runtime_agent::hostBuiltFrom())},
         // Where this process reads what its build decided about replacing each
         // function, and beside it the build's inline graph: the one place
         // tools learn it from.

@@ -133,6 +133,65 @@ class Comparison(unittest.TestCase):
         self.assertIn("layout", verdict["reason"])
 
 
+class BuiltFrom(unittest.TestCase):
+    """What a record says its binary was built from: each translation unit's
+    blob, the checkout's HEAD, and the files that were not HEAD's, in a scratch
+    repository compiled by hand."""
+
+    def setUp(self) -> None:
+        scratch = tempfile.TemporaryDirectory(prefix="qtra-built-from-")
+        self.addCleanup(scratch.cleanup)
+        self.tree = Path(scratch.name)
+        (self.tree / "include").mkdir()
+        (self.tree / "include" / "shape.h").write_text("struct Shape { int side; };\n")
+        (self.tree / "unit.cpp").write_text('#include "shape.h"\nint area(Shape s) { return s.side * s.side; }\n')
+        (self.tree / "other.cpp").write_text('#include "shape.h"\nint side(Shape s) { return s.side; }\n')
+        git = ["git", "-C", str(self.tree), "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(git[:3] + ["init", "-q"], check=True)
+        subprocess.run(git + ["add", "."], check=True)
+        subprocess.run(git + ["commit", "-q", "-m", "scratch"], check=True)
+        self.head = subprocess.run(git[:3] + ["rev-parse", "HEAD"], capture_output=True, text=True,
+                                   check=True).stdout.strip()
+
+    def record(self) -> dict:
+        arguments = ["c++", "-I", str(self.tree / "include"), "-c"]
+        compilations = [(arguments + [str(self.tree / name)], self.tree, self.tree / name)
+                        for name in ("unit.cpp", "other.cpp")]
+        return module_interface.record_for(compilations, [("source", self.tree)])
+
+    def blob_at_head(self, path: str) -> str:
+        return subprocess.run(["git", "-C", str(self.tree), "rev-parse", f"HEAD:{path}"],
+                              capture_output=True, text=True, check=True).stdout.strip()
+
+    def test_a_binary_built_from_a_commit_as_committed(self) -> None:
+        recorded = self.record()
+        self.assertEqual(recorded["revision"], {"commit": self.head, "differsFromCommit": []})
+        self.assertEqual(recorded["sourceBlobs"], {"source:unit.cpp": self.blob_at_head("unit.cpp"),
+                                                   "source:other.cpp": self.blob_at_head("other.cpp")})
+
+    def test_a_changed_unit_and_header_are_named_and_the_text_is_kept_by_blob(self) -> None:
+        changed = 'int area(Shape s) { return s.side * s.side + 0; }\n'
+        (self.tree / "unit.cpp").write_text('#include "shape.h"\n' + changed)
+        (self.tree / "include" / "shape.h").write_text("struct Shape { int side; int unused; };\n")
+        recorded = self.record()
+        self.assertEqual(recorded["revision"]["commit"], self.head)
+        self.assertEqual(recorded["revision"]["differsFromCommit"],
+                         ["source:include/shape.h", "source:unit.cpp"])
+        # The blob was written into the object database, so the text the binary
+        # was compiled from can be read back after the file changes again.
+        (self.tree / "unit.cpp").write_text("int gone;\n")
+        kept = subprocess.run(["git", "-C", str(self.tree), "cat-file", "blob",
+                               recorded["sourceBlobs"]["source:unit.cpp"]],
+                              capture_output=True, text=True, check=True).stdout
+        self.assertIn(changed, kept)
+
+    def test_outside_a_checkout_there_is_no_revision(self) -> None:
+        shutil.rmtree(self.tree / ".git")
+        recorded = self.record()
+        self.assertNotIn("revision", recorded)
+        self.assertNotIn("sourceBlobs", recorded)
+
+
 class Digest(unittest.TestCase):
     def test_comments_and_spacing_leave_it_equal(self) -> None:
         base = "class A {\n    int x; // the x\n    /* the y */ int y;\n};\n"
@@ -179,6 +238,14 @@ class ModuleCheck(unittest.TestCase):
 
     def mapped(self, path: Path) -> bool:
         return str(path) in Path(f"/proc/{self.host.process.pid}/maps").read_text()
+
+    def test_hello_reports_what_the_host_was_built_from(self) -> None:
+        """hello's builtFrom is the revision in the host's own record, read from
+        its file, and the record holds the blob of every unit it compiled from
+        the source tree."""
+        embedded = module_interface.read(BUILD / "qt_runtime_cube")
+        self.assertEqual(self.host.ok("hello")["builtFrom"], embedded["revision"])
+        self.assertIn("source:src/agent/runtime_agent.cpp", embedded["sourceBlobs"])
 
     def test_a_cmake_module_is_admitted_by_its_interface(self) -> None:
         loaded = self.host.ok("snippet.load", path=str(BUILD / "agent_snippet_protocol_probe.so"))
@@ -232,10 +299,14 @@ class ModuleCheck(unittest.TestCase):
     def test_the_record_does_not_depend_on_the_linked_host(self) -> None:
         """The host's record recomputed from the compile database alone equals
         the one in its binary, so a relink that changes no header or option
-        leaves it, and every module's, as it was."""
+        leaves it, and every module's, as it was. The commit it names is the
+        checkout's HEAD when it was recorded, which a later commit moves."""
         embedded = module_interface.read(BUILD / "qt_runtime_cube")
         recomputed = module_interface.record_target(BUILD, "qt_runtime_cube", None)
-        self.assertEqual(embedded, recomputed)
+        self.assertEqual({k: v for k, v in embedded.items() if k != "revision"},
+                         {k: v for k, v in recomputed.items() if k != "revision"})
+        self.assertEqual(embedded["revision"]["differsFromCommit"],
+                         recomputed["revision"]["differsFromCommit"])
 
     def test_building_a_module_does_not_build_the_host(self) -> None:
         inputs = subprocess.run(["ninja", "-C", str(BUILD), "-t", "inputs",

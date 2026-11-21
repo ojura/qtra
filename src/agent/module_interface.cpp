@@ -46,22 +46,32 @@ InterfaceRecord parseInterfaceRecord(const QByteArray& json)
     return record;
 }
 
-InterfaceRecord readInterfaceRecord(const QString& path)
+// The record's JSON text in an ELF file, or false with why not.
+bool recordText(const QString& path, QByteArray& bytes, QString& absence)
 {
-    InterfaceRecord record;
     const ElfFile file = ElfFile::fromPath(QFile::encodeName(path).toStdString());
     if (!file.valid()) {
-        record.absence = QString::fromStdString(file.error());
-        return record;
+        absence = QString::fromStdString(file.error());
+        return false;
     }
     std::string text;
     if (!file.section(sectionName, text)) {
-        record.absence = QStringLiteral("%1 contains no interface record").arg(path);
-        return record;
+        absence = QStringLiteral("%1 contains no interface record").arg(path);
+        return false;
     }
-    QByteArray bytes = QByteArray::fromStdString(text);
+    bytes = QByteArray::fromStdString(text);
     while (bytes.endsWith('\0')) {
         bytes.chop(1);
+    }
+    return true;
+}
+
+InterfaceRecord readInterfaceRecord(const QString& path)
+{
+    InterfaceRecord record;
+    QByteArray bytes;
+    if (!recordText(path, bytes, record.absence)) {
+        return record;
     }
     record = parseInterfaceRecord(bytes);
     if (!record.present) {
@@ -73,6 +83,22 @@ InterfaceRecord readInterfaceRecord(const QString& path)
 const InterfaceRecord& hostInterface()
 {
     static const InterfaceRecord own = readInterfaceRecord(QStringLiteral("/proc/self/exe"));
+    return own;
+}
+
+QJsonObject builtFromRecord(const QString& path)
+{
+    QByteArray bytes;
+    QString absence;
+    if (!recordText(path, bytes, absence)) {
+        return {};
+    }
+    return QJsonDocument::fromJson(bytes).object().value(QStringLiteral("revision")).toObject();
+}
+
+const QJsonObject& hostBuiltFrom()
+{
+    static const QJsonObject own = builtFromRecord(QStringLiteral("/proc/self/exe"));
     return own;
 }
 

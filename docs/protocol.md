@@ -161,6 +161,13 @@ without a record is refused unless `snippet.load` is given
 interface, with or without accepted headers, and `targetBuildId`, where a
 module reports one, is information only. `hello` reports the running
 `buildId`. The three fields have one definition, `src/agent/module_admission.h`.
+`hello` also reports `builtFrom`, read from the host's own record: `commit`, the
+source tree's HEAD when the host was recorded, and `differsFromCommit`, the
+recorded files in the source tree whose content was not that commit's (empty
+when the host was built from the commit as committed); null for a host recorded
+outside a git checkout. The record also holds each translation unit's blob id
+(`sourceBlobs`), so a tool takes a unit's exact text as the host was compiled
+from it by that id, also when it was never committed.
 
 `module.list` reports `declaresRelease`, `hadSuccessfulRun`, `hadAttemptedRun`,
 and the recorded `lastExecutor`/`lastTarget` for each snippet module. A module

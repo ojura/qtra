@@ -9,7 +9,8 @@ in the same form, by this file and nothing else:
 
     {"headers": {path: {"digest": d, "blob": b, "as": [spelled, ...],
                         "compared": false}},
-     "layout": digest, "digest": method, "sources": [path, ...], "buildDir": dir}
+     "layout": digest, "digest": method, "sources": [path, ...], "buildDir": dir,
+     "sourceBlobs": {path: b}, "revision": {"commit": c, "differsFromCommit": [path, ...]}}
 
   headers  every header the compiler read, keyed by where it is: its path in
            the source tree ("source:include/agent/patch_manager.h") or the
@@ -32,9 +33,20 @@ in the same form, by this file and nothing else:
   sources  the translation units, named like headers, and buildDir the build
            directory they were compiled in: what a refusal needs to say how to
            rebuild the module.
+  sourceBlobs  the git blob id of each translation unit in the source tree, written
+           into the object database as the headers' are, so the exact text a
+           binary was compiled from can be fetched again, also when it was never
+           committed.
+  revision the source tree's HEAD when the binary was recorded (commit), and
+           the recorded files in the source tree whose content is not HEAD's
+           (differsFromCommit): empty when the binary was built from that
+           commit's files as committed. A host reports it in hello as builtFrom.
+           A tool that needs a function's code as the host has it takes the
+           unit by its blob; the commit is for reading the history around it.
 
 Two records agree when every header both read has the same digest, and the
-layouts agree. Both read a header when they name the same file by either name:
+layouts agree. sourceBlobs and revision describe where a binary came from and
+are not compared. Both read a header when they name the same file by either name:
 the same path, or a spelling in common, so a file one side reached through a
 search directory and the other by a relative path is still compared. A header
 only one side read decides nothing about the other's types.
@@ -47,9 +59,10 @@ src/agent/module_interface.cpp; admits() here is the same rule for tools that
 decide before asking the host, and tests/test_module_interface.py checks the
 two give the same answers.
 
-The record depends on header contents and compile options only. It does not
-depend on the host binary, so building a module does not need the host linked,
-and relinking the host without changing a header leaves every record equal.
+What is compared depends on header contents and compile options only. It does
+not depend on the host binary, so building a module does not need the host
+linked, and relinking the host without changing a header leaves every record's
+comparison as it was.
 """
 
 from __future__ import annotations
@@ -218,6 +231,28 @@ def blob_ids(repository: Path, files: Sequence[Path]) -> list[str | None]:
     return ids if len(ids) == len(files) else [None] * len(files)
 
 
+def built_from(repository: Path, blobs: dict[str, str]) -> dict | None:
+    """The repository's HEAD, and which of the named source-tree files
+    ("source:<path>" with their blob ids) differ from HEAD's: added, changed,
+    or absent there. None when the tree is not a git repository."""
+    head = subprocess.run(["git", "-C", str(repository), "rev-parse", "--verify", "HEAD"],
+                          capture_output=True, text=True)
+    if head.returncode != 0:
+        return None
+    paths = {name: name.removeprefix("source:") for name in blobs}
+    at_head: dict[str, str] = {}
+    if paths:
+        listed = subprocess.run(["git", "-C", str(repository), "ls-tree", "-r", "-z", "HEAD", "--",
+                                 *sorted(set(paths.values()))], capture_output=True, text=True)
+        for item in listed.stdout.split("\0"):
+            meta, _, path = item.partition("\t")
+            parts = meta.split()
+            if len(parts) == 3 and parts[1] == "blob":
+                at_head[path] = parts[2]
+    differs = sorted(name for name, blob in blobs.items() if at_head.get(paths[name]) != blob)
+    return {"commit": head.stdout.strip(), "differsFromCommit": differs}
+
+
 def record_for(compilations: Sequence[tuple[Sequence[str], Path, Path]], places: Places,
                build_dir: Path | None = None) -> dict:
     """The record for one binary from the compilations that make it up.
@@ -251,10 +286,16 @@ def record_for(compilations: Sequence[tuple[Sequence[str], Path, Path]], places:
                            "decide type layout")
     repository = next((tree for label, tree in reversed(places) if label == "source"), None)
     project = sorted(name for name in headers if name.startswith("source:"))
+    units = {place_name(source, places): Path(source).resolve() for _a, _d, source in compilations}
+    project_units = sorted(name for name in units if name.startswith("source:"))
+    source_blobs: dict[str, str] = {}
     if repository is not None:
         for name, blob in zip(project, blob_ids(repository, [files[n] for n in project])):
             if blob is not None:
                 headers[name]["blob"] = blob
+        for name, blob in zip(project_units, blob_ids(repository, [units[n] for n in project_units])):
+            if blob is not None:
+                source_blobs[name] = blob
     for name, entry in headers.items():
         if "as" in entry:
             entry["as"].sort()
@@ -262,10 +303,17 @@ def record_for(compilations: Sequence[tuple[Sequence[str], Path, Path]], places:
             entry["compared"] = False
     record: dict[str, Any] = {
         "headers": headers, "layout": layouts.pop(), "digest": DIGEST_METHOD,
-        "sources": sorted({place_name(source, places) for _a, _d, source in compilations}),
+        "sources": sorted(units),
     }
     if build_dir is not None:
         record["buildDir"] = str(build_dir.resolve())
+    if source_blobs:
+        record["sourceBlobs"] = source_blobs
+    if repository is not None:
+        revision = built_from(repository, {**{n: headers[n]["blob"] for n in project if "blob" in headers[n]},
+                                           **source_blobs})
+        if revision is not None:
+            record["revision"] = revision
     return record
 
 
