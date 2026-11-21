@@ -1035,15 +1035,19 @@ class PartyDance(unittest.TestCase):
                         if overlaps(prop["box"], panel["box"]):
                             self.assertIn(panel["name"], prop["collisions"],
                                           f"{act}: {prop['carrier']}'s prop crosses {panel['name']} without saying so")
-                            self.assertNotEqual(act, "conga", f"conga: {prop['carrier']}'s prop crosses {panel['name']}")
+                            # A prop on its way to another hand may pass a panel; one in its place does not.
+                            if not prop["moving"]:
+                                self.assertNotEqual(act, "conga", f"conga: {prop['carrier']}'s prop crosses {panel['name']}")
             self.assertIn("stage.playing", panels_seen, f"{act}: the stage's panels did not reach the dance")
         self.run_dance(restore=True)
 
     def test_a_held_prop_eases_to_its_other_hand(self):
         # When moving scenery takes a held prop's place, the prop changes
-        # hand or height. It moves there over a third of a second from where
-        # it was drawn: a change seen between two samples closer than that
-        # must find the prop still on its way.
+        # hand, height or size. It moves there from where it was drawn by the
+        # booth's motion rule (booth/stage/motion.h), which the dance reports:
+        # a change seen between two samples less than 0.3 s apart must find
+        # the prop still on its way, and no prop moves faster than the rule's
+        # top speed or resizes faster than its scale rate.
         self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path)
         changes = 0
         for act in ("disco", "streamers", "conga", "kolo", "tram", "stadium"):
@@ -1051,21 +1055,27 @@ class PartyDance(unittest.TestCase):
             previous, start = {}, time.monotonic()
             while time.monotonic() - start < 12:
                 sampled = time.monotonic()
-                props = {p["carrier"]: p for p in self.run_dance()["props"] if p["carry"] == "held"}
+                status = self.run_dance()
+                rule = status["motion"]
+                props = {p["carrier"]: p for p in status["props"] if p["carry"] == "held"}
                 for carrier, prop in props.items():
+                    self.assertLessEqual(prop["speed"], rule["topSpeed"] * 1.001, f"{act}: {carrier}'s prop moves too fast")
+                    self.assertLessEqual(prop["resizing"], rule["scaleRate"] * 1.001, f"{act}: {carrier}'s prop resizes too fast")
                     before = previous.get(carrier)
                     if before and (before[1]["side"], before[1]["pose"]) != (prop["side"], prop["pose"]):
                         changes += 1
                         if sampled - before[0] < .3:
-                            self.assertLess(prop["moveProgress"], 1, f"{act}: {carrier}'s prop jumped to its {prop['side']} hand")
+                            self.assertTrue(prop["moving"], f"{act}: {carrier}'s prop jumped to its {prop['side']} hand")
                     previous[carrier] = (sampled, prop)
         self.assertGreater(changes, 0, "no held prop changed hand or height in any act, so nothing was checked")
         self.run_dance(restore=True)
 
     def test_performers_keep_clear_of_the_acts_text(self):
-        # An act's text (the tram's sign, the stadium's card) and the props its
-        # performers carry are never covered by a visiting performer, its
-        # record, its name tag or its bubble. A
+        # An act's text (the tram's sign, the stadium's card) is never covered
+        # by a visiting performer, its record, its name tag or its bubble, and
+        # the props its performers carry are not covered by one that has
+        # stopped: one on its way out of a prop's path moves by the booth's
+        # motion rule and may still cross it. A
         # delivery crosses every act while the stage is sampled frame by frame;
         # in the stadium the act's clock is set so the card shows while the
         # delivery passes it. Every sample checks every fleet and delivery actor
@@ -1099,14 +1109,24 @@ class PartyDance(unittest.TestCase):
                 if "bubble" in status["delivery"]:
                     performers["bubble"] = status["delivery"]["bubble"]
                 texts = status["text"]["boxes"]
+                moving = status["motion"]["moving"]
+                for speed in moving.values():
+                    self.assertLessEqual(speed, status["motion"]["topSpeed"] * 1.001, f"{act}: a performer moves too fast {moving}")
+                # A robot's bubble and name tag move with the robot; a record
+                # moves to its landing and, on the way, out of what it crosses.
+                owner = lambda name: (f"fleet-delivery-{kind}" if name == "bubble"
+                                      else name.removesuffix("-tag").removesuffix("-shadow"))
+                on_its_way = lambda name: owner(name) in moving or owner(name) + "-flight" in moving
                 for region in regions:
                     label = f"{act} with {kind} at {status['delivery']['age']:.1f} s: {region['name']}"
-                    delivery = performers.get("fleet-delivery")
+                    delivery = performers.get(f"fleet-delivery-{kind}")
                     if delivery and delivery[0] < region["box"][0] + region["box"][2] and region["box"][0] < delivery[0] + delivery[2]:
                         passed.add(region["name"])
                     if region["name"] in texts:
                         self.assertTrue(inside(texts[region["name"]]["box"], region["box"]), f"{label} does not enclose its text")
                     for name, bounds in performers.items():
+                        if region.get("kind") == "prop" and on_its_way(name):
+                            continue
                         self.assertFalse(overlaps(bounds, region["box"]), f"{label} is covered by {name} {bounds}")
                 for key, (dx, dy) in status["keepClear"]["shifts"].items():
                     if regions and abs(dx) + abs(dy) > 1:
@@ -1119,9 +1139,10 @@ class PartyDance(unittest.TestCase):
         # The text was in the way somewhere, so the check above saw performers
         # that moved, not only ones that were clear anyway.
         # Each robot on the delivery lane is an actor of its own,
-        # fleet-delivery-<robot>, and its record fleet-delivery-<robot>-record.
-        robots = lambda act: {k for k in moved.get(act, set()) if k.startswith("fleet-delivery-") and not k.endswith("-record")}
-        records = lambda act: {k for k in moved.get(act, set()) if k.startswith("fleet-delivery-") and k.endswith("-record")}
+        # fleet-delivery-<robot>, and its record fleet-delivery-<robot>-record,
+        # which moves to its landing and, in flight, by -record-flight.
+        robots = lambda act: {k for k in moved.get(act, set()) if k.startswith("fleet-delivery-") and "-record" not in k}
+        records = lambda act: {k for k in moved.get(act, set()) if k.startswith("fleet-delivery-") and "-record" in k}
         self.assertTrue(robots("tram"), moved)
         self.assertTrue(records("tram"), moved)
         self.assertTrue(robots("stadium"), moved)

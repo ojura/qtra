@@ -7,6 +7,7 @@
 #include "commands.h"
 #include "des_commands.h"
 #include "formation.h"
+#include "motion.h"
 #include "themes.h"
 #include "demo/party_scene.h"
 #include "demo/party_text.h"
@@ -3417,6 +3418,19 @@ public:
             for (const auto& [key, clearing] : clearings_)
                 shifts.insert(key, QJsonArray{clearing.offset.x(), clearing.offset.y()});
             result.insert(QStringLiteral("keepClear"), QJsonObject{{QStringLiteral("regions"), regions}, {QStringLiteral("shifts"), shifts}});
+            // The motion rule and what moves by it now: each move out of the
+            // way in pixels per second, each delivery's size in its fraction
+            // per second.
+            QJsonObject motion = party_motion::report(width()), moving, resizing;
+            const double now = seconds();
+            for (const auto& [key, clearing] : clearings_)
+                if (now - clearing.motion.time < .5 && party_motion::pixelsPerSecond(clearing.motion) > 0)
+                    moving.insert(key, party_motion::pixelsPerSecond(clearing.motion));
+            for (const auto& delivery : deliveries_)
+                if (delivery.fit.size.rate() > 0)
+                    resizing.insert(QStringLiteral("fleet-delivery-") + robotName(delivery.kind), delivery.fit.size.rate());
+            motion.insert(QStringLiteral("moving"), moving); motion.insert(QStringLiteral("resizing"), resizing);
+            result.insert(QStringLiteral("motion"), motion);
             // The marks the last scene frame read, and whether an act of this
             // stage's registry layout provides them.
             QJsonArray walkers, flyers;
@@ -4845,6 +4859,8 @@ private:
                 // The delivered record flies from the robot to the deck. When
                 // the deck lies on the act's text, the record lands next to it,
                 // on the side it comes from, so its flight does not cross it.
+                // On the way it steps out of the act's props and text like a
+                // performer (clearShift).
                 const double fade = std::min(1.0, (5.5 - handed) / 2), delivered = smooth(handed / 1.3);
                 const double radius = 28 * u * graphicsScale(), turn = t * 36;
                 const QPointF pickup(pose.at.x() + (delivery.kind == 2 ? 47 * pose.scale : 0),
@@ -4854,15 +4870,21 @@ private:
                 const QPointF landing = deck + clearShift(id + QStringLiteral("-record"),
                     [&](QPointF shift) { return record.translated(shift); }, 0, stageArea, t, QPointF(0, pickup.y() - deck.y()));
                 QPointF at = pickup * (1 - delivered) + landing * delivered;
-                const auto shown = keepClearBoxes(true);
-                if (!party_scene::keepsClear(record.translated(at - deck), shown, keepClearKept))
-                    at += party_scene::clearOffset(record.translated(at - deck), shown, keepClearGap, stageArea, QPointF(0, pickup.y() - at.y()));
+                const QPointF flying = at - deck;
+                at += clearShift(id + QStringLiteral("-record-flight"), [&](QPointF shift) { return record.translated(flying + shift); },
+                                 0, stageArea, t, QPointF(0, pickup.y() - at.y()));
                 frame.add(id + QStringLiteral("-record"), pose.depth, [&](QPainter& p) {
                     p.save(); p.setOpacity(fade); disc(p, at, radius, orange, turn); p.restore();
                 });
             }
             fleetTag(frame, id, delivery.kind, pose, h, u, orange);
         }
+        // A performer absent from this frame, such as a robot out on a
+        // delivery or a record that has landed, starts where its move would
+        // put it when it comes back, instead of moving there from where it
+        // was last drawn.
+        for (auto it = clearings_.begin(); it != clearings_.end();)
+            it = it->second.motion.time == t ? std::next(it) : clearings_.erase(it);
     }
     // Where a fleet robot stands this frame. An act's marks take precedence;
     // without them the fleet keeps its original spread across the stage.
@@ -4919,7 +4941,10 @@ private:
     // the lane is a number: 0 is off stage on the left, 1 the centre and 2 off
     // stage on the right.
     // A delivery robot's largest scale on the act's lane (fitDelivery).
-    struct DeliveryFit { double scale = std::numeric_limits<double>::infinity(), at = -1; QStringList regions; };
+    // `size` follows the target scale by party_motion's rule; `texts` are the
+    // act's text regions of the last frame, so text that appears shown already
+    // is noticed.
+    struct DeliveryFit { double scale = std::numeric_limits<double>::infinity(); party_motion::Scale size; QStringList texts; };
     struct Delivery {
         quint64 token = 0;
         DeliveryFit fit;
@@ -5111,8 +5136,9 @@ private:
     // The delivery robot is as large as the room the act's text leaves on its
     // lane: its bubble, its body and its carried record fit in the stretch of
     // the frame's height, below the header, that the text leaves free where the
-    // robot is. A robot that fits keeps its size. The size eases toward its
-    // target, and changes at once when text appears already shown.
+    // robot is. A robot that fits keeps its size. The size follows its target
+    // by party_motion's rule, and changes at once when text appears shown
+    // already.
     void fitDelivery(party_scene::Frame& frame, double w, double h, double u, Delivery& delivery,
                      const party_scene::Formation& formation, double now)
     {
@@ -5162,12 +5188,12 @@ private:
                 target = fits;
             }
         }
-        const double elapsed = now - fit.at;
-        bool snap = fit.at < 0 || elapsed < 0 || elapsed > .5 || !std::isfinite(fit.scale);
-        for (const auto& region : keepClear_) if (region.shown && !fit.regions.contains(region.name)) snap = true;
-        fit.scale = snap ? target : fit.scale + (target - fit.scale) * (1 - std::exp(-6 * elapsed));
-        fit.at = now; fit.regions.clear();
-        for (const auto& region : keepClear_) fit.regions << region.name;
+        bool appeared = false;
+        for (const auto& region : keepClear_)
+            if (isText(region) && region.shown && !fit.texts.contains(region.name)) appeared = true;
+        fit.scale = appeared ? party_motion::place(fit.size, target, now) : party_motion::follow(fit.size, target, now);
+        fit.texts.clear();
+        for (const auto& region : keepClear_) if (isText(region)) fit.texts << region.name;
     }
     // A pose moved by `shift`. A walker walks there, so its floor point and
     // depth move with it; a flyer climbs or sinks above the same floor point.
@@ -5188,19 +5214,28 @@ private:
             if (!shownOnly || region.shown) boxes.push_back(region.box.adjusted(-approach, 0, approach, 0));
         return boxes;
     }
+    static bool isText(const party_scene::KeepClear& region) { return region.kind == QStringLiteral("text"); }
+    // The act's text shown now. A performer that would cover it is moved off
+    // it at once: the one instant move party_motion's rule leaves.
+    std::vector<QRectF> shownTextBoxes() const
+    {
+        std::vector<QRectF> boxes;
+        for (const auto& region : keepClear_) if (isText(region) && region.shown) boxes.push_back(region.box);
+        return boxes;
+    }
     // How far a performer moves out of the act's keep-clear regions this frame.
     // `cover(shift)` is what it covers when moved by `shift`: its measured
-    // drawing, and for the delivery robot its speech bubble. The move eases
-    // toward the shortest clear one (party_scene::clearOffset) and keeps the
-    // side it chose. A region that is shown is never covered: when the easing
-    // has not got far enough, or a region appears already shown, as when the
-    // act changes, the performer moves at once.
+    // drawing, and for the delivery robot its speech bubble. The move follows
+    // the shortest clear one (party_scene::clearOffset) by party_motion's rule
+    // and keeps the side it chose. Text that is shown is never covered: when
+    // the move has not got far enough, or text appears shown already, as when
+    // the act changes, the performer moves off it at once.
     QPointF clearShift(const QString& key, const std::function<QRectF(QPointF)>& cover, double approach, const QRectF& limit,
                        double now, QPointF prefer = {}) const
     {
         constexpr double gap = keepClearGap, kept = keepClearKept;
         auto& state = clearings_[key];
-        const auto announced = keepClearBoxes(false, approach), shown = keepClearBoxes(true);
+        const auto announced = keepClearBoxes(false, approach), text = shownTextBoxes();
         QPointF target;
         for (int pass = 0; pass < 4; ++pass) {
             // A bubble held below the header moves less than its robot, so the
@@ -5209,13 +5244,8 @@ private:
             if (more.isNull()) break;
             target += more;
         }
-        const double elapsed = now - state.at;
-        bool snap = state.at < 0 || elapsed < 0 || elapsed > .5;
-        for (const auto& region : keepClear_) if (region.shown && !state.regions.contains(region.name)) snap = true;
-        state.offset = snap ? target : state.offset + (target - state.offset) * (1 - std::exp(-12 * elapsed));
-        if (!party_scene::keepsClear(cover(state.offset), shown, kept)) state.offset = target;
-        state.at = now; state.regions.clear();
-        for (const auto& region : keepClear_) state.regions << region.name;
+        state.offset = party_motion::follow(state.motion, target, now, width());
+        if (!party_scene::keepsClear(cover(state.offset), text, kept)) state.offset = party_motion::place(state.motion, target, now);
         return state.offset;
     }
     // The speech bubble and its pointer to the delivery robot, in screen space.
@@ -5227,14 +5257,14 @@ private:
         return t < handoverAt(delivery) || delivery.holdsText ? delivery.words : QStringLiteral("Na tri!  Jedan, dva... refren.");
     }
     // The bubble where the delivery robot is this frame: its lane, moved out of
-    // the act's text as the scene placed it. A shown text the bubble would
-    // still cover pushes the bubble away from it.
+    // the act's text as the scene placed it. Shown text the bubble would
+    // still cover pushes the bubble off it at once (shownTextBoxes).
     Bubble deliveryBubble(double w, double h, double u, const Delivery& delivery, double t) const
     {
         const auto raw = deliveryPose(w, h, u, delivery, t, formations_ ? formations_->current() : party_scene::Formation{});
         const auto clearing = clearings_.find(QStringLiteral("fleet-delivery-") + robotName(delivery.kind));
         Bubble bubble = bubbleAt(w, h, u, delivery, t, clearing == clearings_.end() ? raw : moved(raw, clearing->second.offset, h));
-        const auto shown = keepClearBoxes(true);
+        const auto shown = shownTextBoxes();
         if (!party_scene::keepsClear(bubble.box, shown, keepClearKept)) {
             const QPointF away = party_scene::clearOffset(bubble.box, shown, keepClearGap, QRectF(0, 0, w, h));
             bubble.box.translate(QPointF(0, std::round(away.y()))); bubble.anchor.ry() += std::round(away.y());
@@ -6395,7 +6425,7 @@ private:
     static constexpr double smallestDelivery = .65;
     party_scene::Formation marks_;
     bool marksActive_ = false;
-    struct Clearing { QPointF offset; double at = -1; QStringList regions; };
+    struct Clearing { QPointF offset; party_motion::Follower motion; };
     mutable std::map<QString, Clearing> clearings_;
     QPointer<party_scene::Commands> commands_;
     QPointer<QObject> fileCommands_, agentCommands_;   // owners of declared commands
