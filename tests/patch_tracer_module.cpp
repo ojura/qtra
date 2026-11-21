@@ -17,10 +17,9 @@
 // so a test reads them from this module instead of writing them again.
 //
 // Counting any function, local ones included:
-//   {"action": "count", "slot": 0 or 1, "symbol": name or "0x<address>",
-//    "object": path the object was loaded from (empty: the whole process,
-//    then the main program), "offset": which of several local functions of
-//    that name, "acceptIncomplete": bool}
+//   {"action": "count", "slot": 0 or 1, "symbol", "object", "offset": how
+//    the protocol names a function (parseFunctionRequest, elf_object.h),
+//    "acceptIncomplete": bool}
 //   {"action": "uncount", "slot": 0 or 1}
 //   {"action": "bytes", "symbol": ..., "object": ..., "offset": ..., "count": n}
 //     the first n bytes at the function's entry as they are in memory, as hex,
@@ -179,29 +178,18 @@ QJsonObject counts()
                                     {QStringLiteral("log"), QString::fromLatin1(logSymbol)}}}};
 }
 
-// The function a request names: by "0x" address, or by name in an object.
+// The function a request's symbol, object and offset name, by the one rule
+// (functionRequestFrom, elf_object.h); an address must be a function's entry.
 bool named(const QJsonObject& request, runtime_agent::FunctionSymbol& function, std::string& why)
 {
-    const QString symbol = request.value(QStringLiteral("symbol")).toString();
-    bool resolved = false;
-    if (symbol.startsWith(QStringLiteral("0x"))) {
-        bool ok = false;
-        const auto address = reinterpret_cast<void*>(symbol.mid(2).toULongLong(&ok, 16));
-        resolved = ok && runtime_agent::functionAt(address, function, why);
-    } else {
-        runtime_agent::FunctionQuery query;
-        query.name = symbol.toStdString();
-        query.path = request.value(QStringLiteral("object")).toString().toStdString();
-        const QJsonValue offset = request.value(QStringLiteral("offset"));
-        if (offset.isString()) {
-            bool ok = false;
-            query.offset = offset.toString().mid(2).toULongLong(&ok, 16);
-        } else if (offset.isDouble()) {
-            query.offset = static_cast<std::uint64_t>(offset.toDouble());
-        }
-        resolved = runtime_agent::resolveFunction(query, function, why);
+    runtime_agent::FunctionRequest wanted;
+    if (!runtime_agent::functionRequestFrom(request.value(QStringLiteral("symbol")),
+                                            request.value(QStringLiteral("object")),
+                                            request.value(QStringLiteral("offset")), wanted, why)) {
+        return false;
     }
-    return resolved;
+    return wanted.address != nullptr ? runtime_agent::functionAt(wanted.address, function, why)
+                                     : runtime_agent::resolveFunction(wanted.query, function, why);
 }
 
 // Binds slot's thunk at the function the request names.

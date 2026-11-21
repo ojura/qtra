@@ -826,9 +826,8 @@ void operatorRelease(const RuntimeAgentHost* host, const QJsonObject& request)
     if (request.contains(QStringLiteral("entry"))) {
         QString unknown;
         void* entry = runtime_agent::PatchService::targetFrom(
-            request.value(QStringLiteral("entry")).toString(),
-            request.value(QStringLiteral("object")).toString(), request.value(QStringLiteral("offset")),
-            unknown);
+            request.value(QStringLiteral("entry")), request.value(QStringLiteral("object")),
+            request.value(QStringLiteral("offset")), unknown);
         if (entry == nullptr) {
             fail(host, unknown);
             return;
@@ -865,32 +864,7 @@ void check(const RuntimeAgentHost* host, const QJsonObject& request)
 {
     QJsonArray answers;
     for (const QJsonValue& value : request.value(QStringLiteral("symbols")).toArray()) {
-        const QJsonObject named = value.isObject() ? value.toObject() : QJsonObject{};
-        const QString name = value.isObject() ? named.value(QStringLiteral("symbol")).toString()
-                                              : value.toString();
-        QString unknown;
-        void* target = name.isEmpty()
-            ? nullptr
-            : runtime_agent::PatchService::targetFrom(name, named.value(QStringLiteral("object")).toString(),
-                                                      named.value(QStringLiteral("offset")), unknown);
-        if (target == nullptr) {
-            answers.append(QJsonObject{
-                {QStringLiteral("symbol"), name},
-                {QStringLiteral("code"), RUNTIME_AGENT_PATCH_BIND_TARGET_UNPATCHABLE},
-                {QStringLiteral("error"), unknown.isEmpty() ? QStringLiteral("a symbol name is required")
-                                                            : unknown},
-            });
-            continue;
-        }
-        QJsonObject answer = runtime_agent::PatchService::instance().check(target);
-        const runtime_agent::CoverageDecision decision =
-            runtime_agent::PatchService::instance().coverageFor(target);
-        answer.insert(QStringLiteral("coverage"),
-                      QJsonObject{{QStringLiteral("coverage"), decision.present()
-                                       ? QJsonValue(decision.coverage) : QJsonValue()},
-                                  {QStringLiteral("allow"), decision.allow},
-                                  {QStringLiteral("reason"), decision.reason}});
-        answers.append(answer);
+        answers.append(runtime_agent::PatchService::instance().checkNamed(value));
     }
     finish(host, QJsonObject{{QStringLiteral("symbols"), answers}});
 }

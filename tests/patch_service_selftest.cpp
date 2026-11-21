@@ -451,7 +451,8 @@ int main(int argc, char** argv)
               QStringLiteral("each candidate is listed with its offset, %1 among them").arg(shown));
         QString error;
         void* named = runtime_agent::PatchService::targetFrom(
-            QStringLiteral("local_twin"), QString(), QJsonValue(QString::fromLatin1(shown)), error);
+            QJsonValue(QStringLiteral("local_twin")), QJsonValue(), QJsonValue(QString::fromLatin1(shown)),
+            error);
         check(named == reinterpret_cast<void*>(&local_twin),
               QStringLiteral("and the one at %1 is taken when the request names it: %2").arg(shown, error));
         std::vector<runtime_agent::PatchBinding> out;
@@ -468,6 +469,55 @@ int main(int argc, char** argv)
         std::vector<std::uint64_t> released;
         check(service.release({out.front().id}, true, released, error) == RUNTIME_AGENT_PATCH_OK,
               QStringLiteral("released: %1").arg(error));
+    }
+
+    std::printf("a request names a function by one rule\n");
+    {
+        using runtime_agent::FunctionRequest;
+        using runtime_agent::functionRequestFrom;
+        using runtime_agent::parseFunctionRequest;
+        FunctionRequest request;
+        std::string why;
+        check(!parseFunctionRequest("", "", "", request, why) && why == "a symbol name is required",
+              QStringLiteral("an empty symbol is refused: %1").arg(QString::fromStdString(why)));
+        check(parseFunctionRequest("0x1000", "ignored", "zz", request, why)
+                  && request.address == reinterpret_cast<const void*>(0x1000),
+              QStringLiteral("an address is taken as it is, object and offset unread"));
+        check(!parseFunctionRequest("0xzz", "", "", request, why) && why.find("not an address") != std::string::npos,
+              QStringLiteral("an address that is not hexadecimal is refused: %1").arg(QString::fromStdString(why)));
+        check(parseFunctionRequest("name", "0x2000", "0x10", request, why) && request.address == nullptr
+                  && request.query.name == "name"
+                  && request.query.inObject == reinterpret_cast<const void*>(0x2000)
+                  && request.query.path.empty() && request.query.offset == 16U,
+              QStringLiteral("a name in the object an address is inside, at a hexadecimal offset"));
+        check(parseFunctionRequest("name", "/some/module.so", "16", request, why)
+                  && request.query.path == "/some/module.so" && request.query.inObject == nullptr
+                  && request.query.offset == 16U,
+              QStringLiteral("a name in the object loaded from a path, at a decimal offset"));
+        check(!parseFunctionRequest("name", "", "0x", request, why) && why.find("offset 0x") != std::string::npos,
+              QStringLiteral("an offset without digits is refused: %1").arg(QString::fromStdString(why)));
+        check(!parseFunctionRequest("name", "0xq", "", request, why) && why.find("object 0xq") != std::string::npos,
+              QStringLiteral("an object address that is not hexadecimal is refused"));
+        check(functionRequestFrom(QJsonValue(QStringLiteral("name")), QJsonValue(), QJsonValue(16), request, why)
+                  && request.query.offset == 16U,
+              QStringLiteral("a whole number is an offset"));
+        check(!functionRequestFrom(QJsonValue(QStringLiteral("name")), QJsonValue(), QJsonValue(1.5), request, why)
+                  && !functionRequestFrom(QJsonValue(QStringLiteral("name")), QJsonValue(), QJsonValue(-1), request, why)
+                  && !functionRequestFrom(QJsonValue(QStringLiteral("name")), QJsonValue(), QJsonValue(true), request, why),
+              QStringLiteral("a fraction, a negative number and a boolean are not offsets"));
+        check(functionRequestFrom(QJsonValue(QJsonObject{{QStringLiteral("symbol"), QStringLiteral("name")},
+                                                         {QStringLiteral("object"), QStringLiteral("/m.so")},
+                                                         {QStringLiteral("offset"), QStringLiteral("0x20")}}),
+                                  request, why)
+                  && request.query.name == "name" && request.query.path == "/m.so" && request.query.offset == 32U,
+              QStringLiteral("an object {symbol, object, offset} names a function on its own"));
+        check(functionRequestFrom(QJsonValue(QStringLiteral("0x3000")), request, why)
+                  && request.address == reinterpret_cast<const void*>(0x3000),
+              QStringLiteral("and so does a symbol on its own"));
+        const QJsonObject refused = service.checkNamed(QJsonValue(QJsonObject{{QStringLiteral("symbol"), QString()}}));
+        check(refused.value(QStringLiteral("code")).toInt() == RUNTIME_AGENT_PATCH_BIND_TARGET_UNPATCHABLE
+                  && refused.value(QStringLiteral("error")).toString() == QStringLiteral("a symbol name is required"),
+              QStringLiteral("checkNamed answers a refusal with the code and the reason"));
     }
 
     std::printf("patching from another thread is refused\n");

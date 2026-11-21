@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <charconv>
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -47,7 +48,70 @@ std::string buildIdInNotes(const char* cursor, const char* const end)
     return findGnuBuildId(cursor, end, id, size) ? hex(id, size) : std::string();
 }
 
+bool isHexText(const std::string_view text)
+{
+    return text.size() >= 2 && text[0] == '0' && (text[1] == 'x' || text[1] == 'X');
+}
+
+// "0x<hex>" or decimal, every character read.
+bool parseNumber(std::string_view text, std::uint64_t& value)
+{
+    int base = 10;
+    if (isHexText(text)) {
+        text.remove_prefix(2);
+        base = 16;
+    }
+    if (text.empty()) {
+        return false;
+    }
+    const char* const end = text.data() + text.size();
+    const auto [stopped, failure] = std::from_chars(text.data(), end, value, base);
+    return failure == std::errc() && stopped == end;
+}
+
 } // namespace
+
+bool parseFunctionRequest(const std::string_view symbol, const std::string_view object,
+                          const std::string_view offset, FunctionRequest& request,
+                          std::string& error)
+{
+    request = FunctionRequest{};
+    if (symbol.empty()) {
+        error = "a symbol name is required";
+        return false;
+    }
+    std::uint64_t number = 0;
+    if (isHexText(symbol)) {
+        if (!parseNumber(symbol, number) || number == 0) {
+            error = "symbol " + std::string(symbol)
+                + " is not an address: an address is 0x and hexadecimal digits, other than 0";
+            return false;
+        }
+        request.address = reinterpret_cast<const void*>(number);
+        return true;
+    }
+    request.query.name = std::string(symbol);
+    if (isHexText(object)) {
+        if (!parseNumber(object, number) || number == 0) {
+            error = "object " + std::string(object)
+                + " is not an address: name the object by 0x and hexadecimal digits of an address "
+                  "inside it, or by the path it was loaded from";
+            return false;
+        }
+        request.query.inObject = reinterpret_cast<const void*>(number);
+    } else {
+        request.query.path = std::string(object);
+    }
+    if (!offset.empty()) {
+        if (!parseNumber(offset, number)) {
+            error = "offset " + std::string(offset)
+                + " is not a number: give it as \"0x<hex>\", as a status reports it, or in decimal";
+            return false;
+        }
+        request.query.offset = number;
+    }
+    return true;
+}
 
 ElfFile ElfFile::fromDescriptor(const int descriptor, const std::string& name)
 {

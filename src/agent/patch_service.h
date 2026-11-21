@@ -136,6 +136,13 @@ public:
     // a prepared area depends on the replacement, so it is left to bind.
     [[nodiscard]] QJsonObject check(void* target);
 
+    // patch.check's answer for one item, which names a function on its own
+    // (functionRequestFrom, elf_object.h): check's answer with the coverage
+    // decision added (coverage, allow, reason), or the item's symbol with the
+    // code and error when it names no function. The host's patch.check and
+    // the patch-service module's check action both answer with this.
+    [[nodiscard]] QJsonObject checkNamed(const QJsonValue& named);
+
     // Every entry with a gateway: its symbol, how it was redirected and under
     // what, and the bindings live on it.
     [[nodiscard]] QJsonArray entries();
@@ -145,16 +152,17 @@ public:
     // (functionAt, elf_object.h), or empty.
     [[nodiscard]] static QString symbolAt(const void* address);
 
-    // The function a request names. "0x<hex>" is its address. Any other text
-    // is a symbol name, resolved by one rule (resolveFunction, elf_object.h):
-    // a dynamic symbol first, then the .symtab of `object`, which is the path
-    // a module was loaded from or "0x<hex>", an address inside it, and when
-    // empty means the whole process's dynamic symbols and then the main
-    // program's .symtab. `offset` ("0x<hex>" or a number, the "offset" status
-    // reports) picks one of several local functions of that name. Null with
-    // error set when there is no such function or the name is ambiguous.
-    [[nodiscard]] static void* targetFrom(const QString& name, const QString& object,
+    // The function a request's symbol, object and offset name, read by the one
+    // rule (functionRequestFrom, elf_object.h): an address is taken as it is,
+    // and a name is resolved by resolveFunction, a dynamic symbol first and
+    // then the .symtab of the object. Null with error set when the fields do
+    // not name a function, there is no such function, or the name is
+    // ambiguous.
+    [[nodiscard]] static void* targetFrom(const QJsonValue& symbol, const QJsonValue& object,
                                           const QJsonValue& offset, QString& error);
+    // The same for a value that names a function on its own: a symbol, or an
+    // object {symbol, object, offset}.
+    [[nodiscard]] static void* targetFrom(const QJsonValue& named, QString& error);
 
     // That function as status reports it: symbol, symbolTable, offset, size,
     // object, objectBuildId, symbolsReadBy (how its file was opened, or why it

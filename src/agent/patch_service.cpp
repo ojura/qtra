@@ -135,49 +135,44 @@ QString PatchService::symbolAt(const void* address)
     return functionAt(address, function, ignored) ? QString::fromStdString(function.name) : QString();
 }
 
-void* PatchService::targetFrom(const QString& name, const QString& object, const QJsonValue& offset,
-                               QString& error)
+namespace {
+
+void* resolvedTarget(const bool parsed, const FunctionRequest& request, const std::string& why,
+                     QString& error)
 {
-    const auto address = [](const QString& text, bool& ok) {
-        ok = text.startsWith(QStringLiteral("0x"));
-        return ok ? text.mid(2).toULongLong(&ok, 16) : 0ULL;
-    };
-    bool isAddress = false;
-    const quint64 direct = address(name, isAddress);
-    if (isAddress) {
-        return reinterpret_cast<void*>(direct);
-    }
-    FunctionQuery query;
-    query.name = name.toStdString();
-    if (!object.isEmpty()) {
-        bool inside = false;
-        const quint64 at = address(object, inside);
-        if (inside) {
-            query.inObject = reinterpret_cast<const void*>(at);
-        } else {
-            query.path = QFile::encodeName(object).toStdString();
-        }
-    }
-    if (offset.isString()) {
-        bool ok = false;
-        const QString text = offset.toString();
-        const quint64 value = text.startsWith(QStringLiteral("0x")) ? text.mid(2).toULongLong(&ok, 16)
-                                                                    : text.toULongLong(&ok, 10);
-        if (!ok) {
-            error = QStringLiteral("offset %1 is not a number").arg(text);
-            return nullptr;
-        }
-        query.offset = value;
-    } else if (offset.isDouble()) {
-        query.offset = static_cast<std::uint64_t>(offset.toDouble());
-    }
-    FunctionSymbol function;
-    std::string why;
-    if (!resolveFunction(query, function, why)) {
+    if (!parsed) {
         error = QString::fromStdString(why);
         return nullptr;
     }
+    if (request.address != nullptr) {
+        return const_cast<void*>(request.address);
+    }
+    FunctionSymbol function;
+    std::string unresolved;
+    if (!resolveFunction(request.query, function, unresolved)) {
+        error = QString::fromStdString(unresolved);
+        return nullptr;
+    }
     return const_cast<void*>(function.entry);
+}
+
+} // namespace
+
+void* PatchService::targetFrom(const QJsonValue& symbol, const QJsonValue& object, const QJsonValue& offset,
+                               QString& error)
+{
+    FunctionRequest request;
+    std::string why;
+    const bool parsed = functionRequestFrom(symbol, object, offset, request, why);
+    return resolvedTarget(parsed, request, why, error);
+}
+
+void* PatchService::targetFrom(const QJsonValue& named, QString& error)
+{
+    FunctionRequest request;
+    std::string why;
+    const bool parsed = functionRequestFrom(named, request, why);
+    return resolvedTarget(parsed, request, why, error);
 }
 
 QJsonObject PatchService::describeFunction(const void* address)
@@ -293,6 +288,28 @@ std::int32_t PatchService::routeEntry(void* target,
         return RUNTIME_AGENT_PATCH_BIND_REFUSED;
     }
     return RUNTIME_AGENT_PATCH_OK;
+}
+
+QJsonObject PatchService::checkNamed(const QJsonValue& named)
+{
+    QString error;
+    void* target = targetFrom(named, error);
+    if (target == nullptr) {
+        return QJsonObject{
+            {QStringLiteral("symbol"), named.isObject() ? named.toObject().value(QStringLiteral("symbol")).toString()
+                                                        : named.toString()},
+            {QStringLiteral("code"), RUNTIME_AGENT_PATCH_BIND_TARGET_UNPATCHABLE},
+            {QStringLiteral("error"), error},
+        };
+    }
+    QJsonObject answer = check(target);
+    const CoverageDecision decision = coverageFor(target);
+    answer.insert(QStringLiteral("coverage"),
+                  QJsonObject{{QStringLiteral("coverage"),
+                               decision.present() ? QJsonValue(decision.coverage) : QJsonValue()},
+                              {QStringLiteral("allow"), decision.allow},
+                              {QStringLiteral("reason"), decision.reason}});
+    return answer;
 }
 
 QJsonObject PatchService::check(void* target)

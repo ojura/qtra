@@ -356,6 +356,37 @@ class LocalFunctions(unittest.TestCase):
                                                         "object": str(stripped)}])[0]
         self.assertIn("has no .symtab", checked["error"], checked)
 
+    def test_every_reader_names_a_function_by_one_rule(self) -> None:
+        """patch.check, symbol.resolve, patch.release and the tracer read a
+        request's {symbol, object, offset} by parseFunctionRequest
+        (src/agent/elf_object.h), so each takes the object as an address inside
+        it, and each refuses an offset that is not a number with the same words."""
+        resolved = self.host.ok("symbol.resolve", name="local_hidden_step", object=str(LOCAL_TARGET))
+        inside = resolved["address"]
+        checked = self.host.ok("patch.check", symbols=[{"symbol": "local_hidden_step", "object": inside}])[0]
+        self.assertEqual((checked["code"], checked["entry"]), (0, inside), checked)
+        # The host's patch.check answers the coverage decision, as the
+        # patch-service module's check action does.
+        self.assertIn("reason", checked["coverage"], checked)
+
+        bound = self.count(0, "local_hidden_step", object=inside)
+        self.assertEqual((bound["code"], bound["slots"][0]["entry"]), (0, inside), bound)
+        self.assertEqual(self.host.run(self.tracer, {"action": "uncount", "slot": 0})["code"], 0)
+
+        words = "offset 0xzz is not a number"
+        refused = self.host.ok("patch.check", symbols=[{"symbol": POINTER_STRING, "offset": "0xzz"}])[0]
+        self.assertEqual(refused["code"], -1, refused)
+        self.assertIn(words, refused["error"])
+        with self.assertRaises(ProtocolError) as resolve:
+            self.host.ok("symbol.resolve", name=POINTER_STRING, offset="0xzz")
+        self.assertIn(words, str(resolve.exception))
+        with self.assertRaises(ProtocolError) as release:
+            self.host.ok("patch.release", entry=POINTER_STRING, offset="0xzz")
+        self.assertIn(words, str(release.exception))
+        counted = self.count(1, POINTER_STRING, object="", offset="0xzz")
+        self.assertEqual(counted["code"], -1, counted)
+        self.assertIn(words, counted["error"])
+
     def test_a_local_name_the_host_has_twice_is_named_by_offset(self) -> None:
         """The host's own .symtab: the anonymous-namespace pointerString is
         defined in more than one of its translation units."""

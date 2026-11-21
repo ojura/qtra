@@ -355,7 +355,12 @@ into them do not pass through the entry.
   symbol name, resolved by one rule: a dynamic symbol first, then the `.symtab`
   of `object` (the path a module was loaded from, or a `0x` address inside it;
   without one, the host's). A local name several functions share is refused
-  with each one's offset and size, and `offset` names the one meant.
+  with each one's offset and size, and `offset` names the one meant, as `0x`
+  hex the way a status reports it, as decimal text or as a whole number. Every
+  reader of these three fields (`patch.check`, `patch.release`,
+  `symbol.resolve`, the patch-service module's `check` and `release`) reads
+  them by `parseFunctionRequest` in `src/agent/elf_object.h`, so a malformed
+  address or offset is refused with the same words by each.
   `removeGateways: true` also puts the function's own opening bytes back at each
   relocated entry left with nothing bound. Published as `patch.released`.
 - `patch.check {symbols}` answers, for each item (a name or `0x` address, or
@@ -364,7 +369,9 @@ into them do not pass through the entry.
   decides it and without writing anything: `redirect` (`prepared area`,
   `relocated prologue`, or `installed` for an entry that already has a
   gateway) and `write` (`spin-and-drain` or `same-thread-request-boundary`),
-  or the `code` and `error` `patch_bind` would refuse with. Tools ask it before
+  with the `coverage` decision (`coverage`, `allow`, `reason`) that decides
+  whether a replacement there reaches every call, or the `code` and `error`
+  `patch_bind` would refuse with. Tools ask it before
   building a replacement the host would refuse.
 
 ### Explicitly unsafe operations

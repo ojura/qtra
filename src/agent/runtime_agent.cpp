@@ -1086,7 +1086,7 @@ void RuntimeAgent::handlePatchRelease(QLocalSocket* socket,
         const QString name = parameters.value(QStringLiteral("entry")).toString();
         QString unknown;
         void* entry = runtime_agent::PatchService::targetFrom(
-            name, parameters.value(QStringLiteral("object")).toString(),
+            parameters.value(QStringLiteral("entry")), parameters.value(QStringLiteral("object")),
             parameters.value(QStringLiteral("offset")), unknown);
         if (entry == nullptr) {
             sendError(socket, requestId, QStringLiteral("unknown_entry"),
@@ -1144,25 +1144,7 @@ void RuntimeAgent::handlePatchCheck(QLocalSocket* socket,
     for (const QJsonValue& value : symbols.toArray()) {
         // A name, an address, or a name in one object, picked by offset among
         // several local functions of that name.
-        const QJsonObject named = value.isObject() ? value.toObject() : QJsonObject{};
-        const QString name = value.isObject() ? named.value(QStringLiteral("symbol")).toString()
-                                              : value.toString();
-        QString unknown;
-        void* address = name.isEmpty()
-            ? nullptr
-            : runtime_agent::PatchService::targetFrom(
-                  name, named.value(QStringLiteral("object")).toString(),
-                  named.value(QStringLiteral("offset")), unknown);
-        if (address == nullptr) {
-            result.append(QJsonObject{
-                {QStringLiteral("symbol"), name},
-                {QStringLiteral("code"), RUNTIME_AGENT_PATCH_BIND_TARGET_UNPATCHABLE},
-                {QStringLiteral("error"),
-                 unknown.isEmpty() ? QStringLiteral("a symbol name is required") : unknown},
-            });
-            continue;
-        }
-        result.append(runtime_agent::PatchService::instance().check(address));
+        result.append(runtime_agent::PatchService::instance().checkNamed(value));
     }
     sendSuccess(socket, requestId, result);
 }
@@ -1550,7 +1532,8 @@ void RuntimeAgent::handleSymbolResolve(QLocalSocket* socket,
         // reads the .symtab.
         QString unknown;
         address = runtime_agent::PatchService::targetFrom(
-            QString::fromUtf8(name), object, parameters.value(QStringLiteral("offset")), unknown);
+            parameters.value(QStringLiteral("name")), parameters.value(QStringLiteral("object")),
+            parameters.value(QStringLiteral("offset")), unknown);
         if (address == nullptr) {
             sendError(socket, requestId, QStringLiteral("symbol_not_found"), unknown);
             return;
@@ -2174,8 +2157,7 @@ void* RuntimeAgent::hostFindSymbol(void*, const char* symbolName)
     // is that of exactly one.
     QString ignored;
     return symbolName != nullptr && symbolName[0] != '\0'
-        ? runtime_agent::PatchService::targetFrom(QString::fromUtf8(symbolName), QString(),
-                                                  QJsonValue(), ignored)
+        ? runtime_agent::PatchService::targetFrom(QJsonValue(QString::fromUtf8(symbolName)), ignored)
         : nullptr;
 }
 
