@@ -643,25 +643,39 @@ class PersistStashTests(unittest.TestCase):
 
 
 class RunGenerationTests(unittest.TestCase):
-    """Where a newly loaded generation runs when --executor is not given."""
+    """Where a newly loaded generation runs when --executor is not given.
 
-    def test_a_module_runs_under_the_executor_it_declares(self) -> None:
+    Which host the fake answers for decides the source: a host built with the
+    descriptor's executor field reports it in module.list (declaredExecutor),
+    and agentctl takes it from there ("descriptor"); a host built before the
+    field (the 1b010c0c host) lists the module without that key, and agentctl
+    asks the module {"describe": true} ("describe")."""
+
+    # module.list entries of module 12 as each host writes them.
+    BEFORE_THE_FIELD = {"id": "12", "name": "m", "kind": "snippet"}
+
+    def test_on_a_host_before_the_field_a_module_runs_under_the_executor_it_describes(self) -> None:
         # The live crash: a reloaded stage ran under render inside the cube's
         # paint. It declares gui, whatever the outgoing generation recorded.
         for declared in ("gui", "render"):
             with self.subTest(declared=declared):
-                client = ScriptedClient([], answers={"12": describes(declared)})
+                client = ScriptedClient([self.BEFORE_THE_FIELD], answers={"12": describes(declared)})
                 ran = run_generation(client, "12", {"id": "9", "hadSuccessfulRun": True, "lastExecutor": "render"},
                                      None, None, {"stateFile": "s"}, 5)
                 self.assertEqual(ran["executor"], {"executor": declared, "source": "describe"})
                 self.assertEqual(client.runs[-1], ("12", declared, {"stateFile": "s"}))
 
-    def test_a_descriptors_declared_executor_skips_the_question(self) -> None:
-        modules = [{"id": "12", "name": "m", "kind": "snippet", "declaredExecutor": "render"}]
-        client = ScriptedClient(modules, answers={"12": describes("gui")})
-        ran = run_generation(client, "12", None, None, None, {"x": 1}, 5)
-        self.assertEqual(ran["executor"], {"executor": "render", "source": "descriptor"})
-        self.assertEqual(client.runs, [("12", "render", {"x": 1})])
+    def test_on_a_host_with_the_field_the_declared_executor_skips_the_question(self) -> None:
+        for declared in ("gui", "render"):
+            with self.subTest(declared=declared):
+                modules = [{**self.BEFORE_THE_FIELD, "declaredExecutor": declared}]
+                # The module would answer describe otherwise; it is not asked.
+                other = "render" if declared == "gui" else "gui"
+                client = ScriptedClient(modules, answers={"12": describes(other)})
+                ran = run_generation(client, "12", {"id": "9", "hadSuccessfulRun": True, "lastExecutor": other},
+                                     None, None, {"x": 1}, 5)
+                self.assertEqual(ran["executor"], {"executor": declared, "source": "descriptor"})
+                self.assertEqual(client.runs, [("12", declared, {"x": 1})])
 
     def test_an_explicit_executor_skips_the_question(self) -> None:
         client = ScriptedClient([], answers={"12": describes("gui")})
@@ -669,17 +683,26 @@ class RunGenerationTests(unittest.TestCase):
         self.assertEqual(ran["executor"], {"executor": "render", "source": "request"})
         self.assertEqual(client.runs, [("12", "render", {})])
 
+    # A module that declares no executor, as each host lists it.
+    DECLARING_NONE = {"before the field": BEFORE_THE_FIELD,
+                      "with the field": {**BEFORE_THE_FIELD, "declaredExecutor": None}}
+
     def test_a_module_without_describe_runs_where_the_outgoing_generation_ran(self) -> None:
-        client = ScriptedClient([], answers={"12": ignores_describe})
-        outgoing = {"id": "9", "hadSuccessfulRun": False, "hadAttemptedRun": True, "lastAttemptedExecutor": "render"}
-        ran = run_generation(client, "12", outgoing, None, None, {"x": 1}, 5)
-        self.assertEqual(ran["executor"]["source"], "recorded")
-        self.assertEqual(client.runs, [("12", "render", {"describe": True}), ("12", "render", {"x": 1})])
+        for host, entry in self.DECLARING_NONE.items():
+            with self.subTest(host=host):
+                client = ScriptedClient([entry], answers={"12": ignores_describe})
+                outgoing = {"id": "9", "hadSuccessfulRun": False, "hadAttemptedRun": True,
+                            "lastAttemptedExecutor": "render"}
+                ran = run_generation(client, "12", outgoing, None, None, {"x": 1}, 5)
+                self.assertEqual(ran["executor"]["source"], "recorded")
+                self.assertEqual(client.runs, [("12", "render", {"describe": True}), ("12", "render", {"x": 1})])
 
     def test_without_a_declaration_or_a_record_the_caller_has_to_name_the_executor(self) -> None:
-        client = ScriptedClient([], answers={"12": ignores_describe})
-        with self.assertRaisesRegex(ValueError, "--executor"):
-            run_generation(client, "12", None, None, None, {}, 5)
+        for host, entry in self.DECLARING_NONE.items():
+            with self.subTest(host=host):
+                client = ScriptedClient([entry], answers={"12": ignores_describe})
+                with self.assertRaisesRegex(ValueError, "--executor"):
+                    run_generation(client, "12", None, None, None, {}, 5)
 
 
 class ManifestTests(unittest.TestCase):
