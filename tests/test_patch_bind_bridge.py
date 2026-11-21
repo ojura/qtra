@@ -416,7 +416,6 @@ class BridgeIntoAnOlderHost(unittest.TestCase):
         below_first = int(installed["firstBindingId"])
         through_checking = self.host.ok("snippet.load", path=str(self.recorded("through-checking.so")))["moduleId"]
         admitted_below = self.host.run(checking, {"action": "status"})
-        compared_below = admitted_below["admissions"][-1]["interfaceHeadersCompared"]
         before = self.listed()
         earliest_status = self.host.run(earliest, {"action": "status"})
 
@@ -428,16 +427,19 @@ class BridgeIntoAnOlderHost(unittest.TestCase):
         self.assertEqual(taken["entries"], [], taken)
         self.assertEqual(taken["firstBindingId"], str(below_first + RANGE), taken)
         self.assertEqual(taken["bridgeBelow"]["moduleId"], checking, taken)
-        self.assertEqual(taken["withoutAdmission"], [], taken)
+        # The checking bridge keeps its verdicts in its memory, not in the
+        # stash, so the module it admitted by its record gets no entry, and the
+        # install lists it.
+        self.assertEqual(taken["withoutAdmission"], [through_checking], taken)
 
-        # The checking bridge's verdict, taken from its status once, and the
-        # host's for every module it did not decide.
+        # The host's verdict for every module the checking bridge did not decide.
         listed = self.listed()
-        self.assertEqual(self.admission(listed[through_checking]["handle"]), ["interface", compared_below, []])
+        self.assertIsNone(self.admission(listed[through_checking]["handle"]))
         self.assertEqual(self.admission(listed[self.tracer]["handle"])[0], "stamp")
         for module in (earliest, checking, bridge):
             self.assertEqual(self.admission(listed[module]["handle"]), ["unchecked", 0, []], module)
-        self.assertTrue(all(self.admissions().values()), self.admissions())
+        entries = self.admissions()
+        self.assertTrue(all(entry for module, entry in entries.items() if module != through_checking), entries)
         for module, entry in before.items():
             if module not in (earliest, checking):
                 self.assertEqual(listed[module], entry)

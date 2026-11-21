@@ -732,30 +732,6 @@ bool redirect(void* entry, void* ours, TakenOver& taken, std::uint64_t& binding,
     return true;
 }
 
-// One-off conversion: the verdicts bridge 34 (built from c3af3c4) holds in its
-// memory, by module path, read once from its status. Generations from then on
-// write every verdict into the stash, and the commit after the live step that
-// installs this generation removes this function and its call.
-QHash<QString, runtime_agent::ModuleAdmission> verdictsHeldBelow(const QJsonObject& status)
-{
-    QHash<QString, runtime_agent::ModuleAdmission> held;
-    for (const QJsonValue& value : status.value(QStringLiteral("admissions")).toArray()) {
-        const QJsonObject admitted = value.toObject();
-        const QString by = admitted.value(QStringLiteral("admittedBy")).toString();
-        if (by != QStringLiteral("interface") && by != QStringLiteral("accepted")) {
-            continue;
-        }
-        QStringList accepted;
-        for (const QJsonValue& header : admitted.value(QStringLiteral("acceptedHeaders")).toArray()) {
-            accepted.append(header.toString());
-        }
-        // Newest last, so a later load of the same path wins.
-        held.insert(admitted.value(QStringLiteral("path")).toString(),
-                    {by, admitted.value(QStringLiteral("interfaceHeadersCompared")).toInt(), accepted});
-    }
-    return held;
-}
-
 // Writes an admission entry for every loaded module that has none.
 void admitLoadedModules(const EarlierBridge& below, const bool decidedBelow)
 {
@@ -763,7 +739,6 @@ void admitLoadedModules(const EarlierBridge& below, const bool decidedBelow)
     if (!canWriteStash || !hostModules(modules)) {
         return;
     }
-    const QHash<QString, runtime_agent::ModuleAdmission> heldBelow = verdictsHeldBelow(below.status);
     const quint64 belowId = below.moduleId.toULongLong();
     withoutAdmission = QJsonArray{};
     for (const QJsonValue& value : modules) {
@@ -774,10 +749,8 @@ void admitLoadedModules(const EarlierBridge& below, const bool decidedBelow)
         }
         const QString path = module.value(QStringLiteral("path")).toString();
         const quint64 id = module.value(QStringLiteral("id")).toString().toULongLong();
-        if (const auto found = heldBelow.constFind(path); found != heldBelow.constEnd()) {
-            writeAdmission(handle, *found);
-        } else if (!decidedBelow || (belowId != 0 && id <= belowId)
-                   || !runtime_agent::readInterfaceRecord(path).present) {
+        if (!decidedBelow || (belowId != 0 && id <= belowId)
+            || !runtime_agent::readInterfaceRecord(path).present) {
             writeAdmission(handle, hostVerdict(module.value(QStringLiteral("stamped")).toBool()));
         } else {
             withoutAdmission.append(module.value(QStringLiteral("id")));
