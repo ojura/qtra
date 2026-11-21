@@ -60,28 +60,31 @@ struct TramSet { double rail, x, y, width, height, wire; };
 
 class PartyDance final : public QWidget {
 public:
-    PartyDance(CubeWidget* cube, party_scene::Scene* scene) : QWidget(cube), cube_(cube), scene_(scene)
+    // `resume` is what the previous generation kept in its handover entry to
+    // continue from: the act, its cycle, the form timer, the song and the theme.
+    PartyDance(CubeWidget* cube, party_scene::Scene* scene, const QJsonObject& resume)
+        : QWidget(cube), cube_(cube), scene_(scene)
     {
         setObjectName(QStringLiteral("partyDance")); setFocusPolicy(Qt::NoFocus);
         setAttribute(Qt::WA_TransparentForMouseEvents); setAttribute(Qt::WA_NoSystemBackground);
         setAutoFillBackground(false); setGeometry(cube->rect()); cube->installEventFilter(this);
-        cycle_ = std::max(0, cube->window()->property("partyDanceCycle").toInt()) % danceActs().size();
-        const qint64 storedInterval = cube->window()->property("partyDanceFormIntervalMs").toLongLong();
+        cycle_ = std::max(0, resume.value(QStringLiteral("cycle")).toInt()) % danceActs().size();
+        const qint64 storedInterval = resume.value(QStringLiteral("formIntervalMs")).toInteger();
         if (storedInterval >= 1000 && storedInterval <= 600000) formIntervalMs_ = storedInterval;
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
-        formStartedAt_ = cube->window()->property("partyDanceFormStartedAt").toLongLong();
+        formStartedAt_ = resume.value(QStringLiteral("formStartedAt")).toInteger();
         if (formStartedAt_ <= 0 || formStartedAt_ > now) formStartedAt_ = now;
-        songKey_ = cube->window()->property("partyDanceSongKey").toString();
-        songRevision_ = cube->window()->property("partyDanceSongRevision").toInt();
-        const QString automatic = cube->window()->property("partyDanceAutomaticTheme").toString();
+        songKey_ = resume.value(QStringLiteral("songKey")).toString();
+        songRevision_ = resume.value(QStringLiteral("songRevision")).toInt();
+        const QString automatic = resume.value(QStringLiteral("automaticTheme")).toString();
         if (supportedTheme(automatic)) automaticTheme_ = automatic;
         theme_ = automaticTheme_;
-        const QString effective = cube->window()->property("partyDanceTheme").toString();
+        const QString effective = resume.value(QStringLiteral("theme")).toString();
         if (supportedTheme(effective)) {
             theme_ = effective;
-            if (cube->window()->property("partyDanceThemeSource").toString() == QStringLiteral("cue")) themeSource_ = QStringLiteral("cue");
+            if (resume.value(QStringLiteral("themeSource")).toString() == QStringLiteral("cue")) themeSource_ = QStringLiteral("cue");
         }
-        act_ = cube->window()->property("partyDanceAct").toString();
+        act_ = resume.value(QStringLiteral("act")).toString();
         if (act_ != QStringLiteral("auto") && !danceActs().contains(act_)) act_ = QStringLiteral("auto");
         saveFormCycle();
         // The shared scene records every rendered frame; this layer needs no
@@ -126,7 +129,6 @@ public:
         if (request.contains(QStringLiteral("act"))) {
             act_ = request.value(QStringLiteral("act")).toString();
             if (act_ != QStringLiteral("auto")) cycle_ = danceActs().indexOf(act_);
-            cube_->window()->setProperty("partyDanceAct", act_);
         }
         if (request.contains(QStringLiteral("startAct"))) cycle_ = danceActs().indexOf(request.value(QStringLiteral("startAct")).toString());
         if (request.contains(QStringLiteral("formSeconds"))) formIntervalMs_ = qRound64(request.value(QStringLiteral("formSeconds")).toDouble() * 1000);
@@ -243,12 +245,11 @@ private:
     {
         return act_ == QStringLiteral("auto") ? danceActs().at(cycle_) : act_;
     }
-    void saveFormCycle()
-    {
-        cube_->window()->setProperty("partyDanceCycle", cycle_);
-        cube_->window()->setProperty("partyDanceFormStartedAt", formStartedAt_);
-        cube_->window()->setProperty("partyDanceFormIntervalMs", formIntervalMs_);
-    }
+    void saveFormCycle() { keep(); }
+    // Writes the handover entry (module_handover.h), once this generation has
+    // come up.
+    void keep();
+    bool cameUp_ = false;
     void rotateForms()
     {
         if (act_ != QStringLiteral("auto")) return;
@@ -309,8 +310,6 @@ private:
                 + track.value(QStringLiteral("artist")).toString();
             if (key != songKey_) {
                 songKey_ = key; ++songRevision_;
-                cube_->window()->setProperty("partyDanceSongKey", songKey_);
-                cube_->window()->setProperty("partyDanceSongRevision", songRevision_);
             }
             automaticTheme_ = booth::titleTheme(title);
             if (automaticTheme_.isEmpty()) {
@@ -325,9 +324,7 @@ private:
         if (!title.isEmpty() && !uid.isEmpty() && cue.value(QStringLiteral("trackUid")).toString() == uid && supportedTheme(requested)) {
             theme_ = requested; themeSource_ = QStringLiteral("cue");
         }
-        cube_->window()->setProperty("partyDanceAutomaticTheme", automaticTheme_);
-        cube_->window()->setProperty("partyDanceTheme", theme_);
-        cube_->window()->setProperty("partyDanceThemeSource", themeSource_);
+        keep();
     }
     // The act's Magic box commands: /ples with one alias per act, and /konfeti.
     void registerCommands()
@@ -364,7 +361,7 @@ private:
                 } else {
                     reply(false, QStringLiteral("Odaberi ples: disko, trake, konga, stadion, kolo, tramvaj, auto ili zadrži.")); return;
                 }
-                cube_->window()->setProperty("partyDanceAct", act_); saveFormCycle(); invalidateScene();
+                saveFormCycle(); invalidateScene();
             }, [this] {
                 // The act on stage, or "samo kolo" while one is held.
                 QString shown = currentAct();
@@ -1148,15 +1145,27 @@ private:
 
 QPointer<PartyDance> dance;
 constexpr const char* descriptorName = "LARICS procedural party dance";
+module_handover::Keeper keeper;
 // Everything a new generation needs to come up as this one is, in the fields
-// of a run request (module_handover.h). The act, its cycle and the form timer
-// also travel in the window's properties.
-QJsonObject handover()
+// of a run request (module_handover.h). "resume" is what it continues from
+// rather than sets: the act, its cycle and the form timer as they run, and the
+// song and theme the props follow.
+QJsonObject handover(const PartyDance& d)
 {
-    return {{QStringLiteral("stateFile"), dance->stateFile_}, {QStringLiteral("agentSocket"), dance->socketPath_},
-            {QStringLiteral("act"), dance->act_},
-            {QStringLiteral("startAct"), danceActs().value(dance->cycle_)},
-            {QStringLiteral("formSeconds"), double(dance->formIntervalMs_ / 1000)}};
+    return {{QStringLiteral("stateFile"), d.stateFile_}, {QStringLiteral("agentSocket"), d.socketPath_},
+            {QStringLiteral("act"), d.act_},
+            {QStringLiteral("startAct"), danceActs().value(d.cycle_)},
+            {QStringLiteral("formSeconds"), double(d.formIntervalMs_ / 1000)},
+            {QStringLiteral("resume"), QJsonObject{
+                {QStringLiteral("act"), d.act_}, {QStringLiteral("cycle"), d.cycle_},
+                {QStringLiteral("formStartedAt"), d.formStartedAt_}, {QStringLiteral("formIntervalMs"), d.formIntervalMs_},
+                {QStringLiteral("songKey"), d.songKey_}, {QStringLiteral("songRevision"), d.songRevision_},
+                {QStringLiteral("automaticTheme"), d.automaticTheme_}, {QStringLiteral("theme"), d.theme_},
+                {QStringLiteral("themeSource"), d.themeSource_}}}};
+}
+void PartyDance::keep()
+{
+    if (cameUp_) keeper.write(handover(*this));
 }
 void release(const RuntimeAgentHost* host)
 {
@@ -1165,7 +1174,7 @@ void release(const RuntimeAgentHost* host)
         host->fail(host->invocation_context, "Use the GUI executor to release party dance"); return;
     }
     if (!dance) { host->complete_json(host->invocation_context, "{\"removed\":false}"); return; }
-    module_handover::handOver(host, descriptorName, handover());
+    keeper.writeLast(handover(*dance));
     delete dance.data();
     module_handover::markReleased(host, descriptorName);
     host->complete_json(host->invocation_context, "{\"removed\":true}");
@@ -1178,30 +1187,24 @@ void run(const RuntimeAgentHost* host)
     auto* cube = static_cast<CubeWidget*>(host->find_qobject(host->agent_context, "cubeView"));
     if (!cube || QThread::currentThread() != cube->thread()) { host->fail(host->invocation_context, "Use the GUI executor with cubeView available"); return; }
     if (request.value(QStringLiteral("handover")).toBool()) {
-        module_handover::complete(host, dance ? handover() : module_handover::handed(host, descriptorName)); return;
+        module_handover::complete(host, dance ? handover(*dance) : module_handover::handed(host, descriptorName)); return;
     }
     if (request.value(QStringLiteral("restore")).toBool()) { release(host); return; }
+    keeper.attach(host, descriptorName);
     // A generation coming up takes what the previous one handed over as
-    // defaults under the request's own fields. The window's properties bring
-    // the act, its cycle and the form timer back already, and setting them
-    // again would restart the timer, so only handed-over values that differ
-    // from them are applied.
+    // defaults under the request's own fields. With "resume" it continues the
+    // act, its cycle and the form timer where they are, so the fields that
+    // would set them anew, and restart the timer, are not applied from the
+    // handover.
     const bool comingUp = !dance;
     if (comingUp) {
         QJsonObject handed = module_handover::handed(host, descriptorName);
-        const QWidget* window = cube->window();
-        const QString windowAct = window->property("partyDanceAct").toString();
-        if (handed.value(QStringLiteral("act")).toString() == (danceActs().contains(windowAct) ? windowAct : QStringLiteral("auto")))
-            handed.remove(QStringLiteral("act"));
-        const int windowCycle = std::max(0, window->property("partyDanceCycle").toInt()) % int(danceActs().size());
-        if (danceActs().indexOf(handed.value(QStringLiteral("startAct")).toString()) == windowCycle)
-            handed.remove(QStringLiteral("startAct"));
-        const qint64 windowInterval = window->property("partyDanceFormIntervalMs").toLongLong();
-        if (qRound64(handed.value(QStringLiteral("formSeconds")).toDouble() * 1000)
-                == (windowInterval >= 1000 && windowInterval <= 600000 ? windowInterval : 60000))
-            handed.remove(QStringLiteral("formSeconds"));
+        if (handed.contains(QStringLiteral("resume")) || request.contains(QStringLiteral("resume")))
+            for (const char* field : {"act", "startAct", "formSeconds"}) handed.remove(QLatin1String(field));
         request = module_handover::withHandover(handed, request);
     }
+    // Read when this generation comes up; a running one has nothing to resume.
+    const QJsonObject resume = request.take(QStringLiteral("resume")).toObject();
     if (request.contains(QStringLiteral("act"))) {
         const QString act = request.value(QStringLiteral("act")).toString();
         if (act != QStringLiteral("auto") && !danceActs().contains(act)) {
@@ -1229,11 +1232,12 @@ void run(const RuntimeAgentHost* host)
         }
         auto* scene = party_scene::Scene::acquire(cube);
         if (!scene) { host->fail(host->invocation_context, "Release the incompatible party scene owners first"); return; }
-        dance = new PartyDance(cube, scene);
+        dance = new PartyDance(cube, scene, resume);
     }
     if (!request.isEmpty()) dance->configure(request);
-    if (comingUp) module_handover::taken(host, descriptorName);
     module_handover::markInstalled(host, descriptorName);
+    dance->cameUp_ = true;
+    dance->keep();
     host->complete_json(host->invocation_context, QJsonDocument(dance->status()).toJson(QJsonDocument::Compact).constData());
 }
 const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnippet), descriptorName, &run, &release};

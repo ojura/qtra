@@ -583,7 +583,7 @@ unreadable state file. Status exposes `availableActs`, `formation`,
 Releasing or hot-reloading this module removes only
 its scene owner, timers and event connection; the audio and request-panel modules stay
 running. Use the GUI executor. The current choice survives a module reload in
-the host window's properties, together with the remaining form interval.
+the dance's handover entry, together with the remaining form interval.
 
 Run `python3 -m unittest discover -s booth/tests -p test_dance.py -v` for the
 private-display lifecycle, synthetic audio-event and occurrence-cue regressions,
@@ -852,16 +852,18 @@ a request as its predecessor was:
 
 | Module | Handed over |
 |---|---|
-| stage | state file, base URL, commands file, window toggle configuration, composer draft, panel, fullscreen, lyrics mode, the commands the DJ agent declared |
-| dance | state file, agent socket, act, cycle and form interval |
+| stage | state file, base URL, commands file, window toggle configuration, composer draft, panel, fullscreen, lyrics mode, the commands the DJ agent declared, the console |
+| dance | state file, agent socket, act, cycle and form interval, and what it resumes: the form timer as it runs, the song and the prop theme |
 | audio | capture device, sensitivity, dynamic range, style, beat events, state file, whether the visualizer was on |
 | orbit | whether the sphere was on |
 | Möbius | whether the ring was on, and its radius, width, tilt, spin, alpha and edge inset |
 
-The console, the lyrics mode and the window toggle configuration also travel in
-the window's properties, and so do the dance's act, cycle and form timer; the
-dance applies a handed-over act only when it differs from them, because setting
-it again would restart the timer. The stage selects the orbit and the ring from
+Each module keeps its handover entry current while it is installed, so the
+entry is the one record of that state: the stage writes it whenever its
+configuration changes and at most every half second while the guest types, the
+others whenever a run or a menu toggle changes them. A new dance continues the
+handed-over act, cycle and form timer where they are instead of setting them
+anew, which would restart the timer. The stage selects the orbit and the ring from
 the party state, and releasing the stage puts their actions back as they were
 when it took control. A stage refuses to run beside a live stage of another
 generation, as the dance does, and a release of a generation with nothing
@@ -869,10 +871,10 @@ installed answers `{"removed": false}`.
 
 After a crash, `launch.py start` starts a new host and the manifest's requests
 bring the modules back. The stash dies with the host, so a crash loses what
-travels only in a handover: the composer draft, the panel and fullscreen state,
-the commands the DJ agent declared, the audio settings, the Möbius parameters
-and whether the orbit and the ring were on. The console and the window's
-properties die with the window too.
+travels only in a handover: the console, the composer draft, the panel and
+fullscreen state, the lyrics mode, the commands the DJ agent declared, the
+dance's act and timer, the audio settings, the Möbius parameters and whether
+the orbit and the ring were on.
 
 `python3 -m unittest discover -s booth/tests -p test_reload.py -v` brings the
 five modules up from the manifest on a private host and reloads each with its

@@ -1104,7 +1104,9 @@ struct ConsoleStyle {
 
 class RequestDesk final : public QDockWidget {
 public:
-    RequestDesk(QMainWindow* window, const QString& baseUrl, party_scene::Commands* commands)
+    // `console` is the console the previous stage generation kept in its
+    // handover entry (consoleState()).
+    RequestDesk(QMainWindow* window, const QString& baseUrl, party_scene::Commands* commands, const QJsonObject& console)
         : QDockWidget(QStringLiteral("Pjesme i razgovor s DJ-em"), window), base_(baseUrl), commands_(commands)
     {
         setObjectName(QStringLiteral("partyRequestPanel"));
@@ -1285,7 +1287,7 @@ public:
         idleReturn_.start();
         registerDeskCommands();
         history_ = settings.value(QStringLiteral("commandHistory")).toStringList();
-        consoleClock_.start(); restoreConsole(); connectConsole();
+        consoleClock_.start(); restoreConsole(console); connectConsole();
         updateComposerMode(); composerChanged();
         setWidget(body);
         chatPoll_.setInterval(1500);
@@ -1301,7 +1303,8 @@ public:
     }
     ~RequestDesk() override
     {
-        saveConsole(); cancelSearch(); cancelResultArtwork();
+        if (commands_) commands_->clearConsole(this);
+        cancelSearch(); cancelResultArtwork();
         // The base classes' teardown would otherwise reach the desk's handlers:
         // the dock hides (visibilityChanged stops chatPoll_), the transcript's
         // scroll range changes (a follow scroll is pushed into chatScrollRuns_),
@@ -2288,10 +2291,10 @@ private:
         putInComposer(line);
         historyIndex_ = index;
     }
-    // The console survives a reload of the stage module: the window keeps it.
-    void saveConsole()
+    // The console as the stage's handover entry keeps it, so it survives a
+    // reload of the stage module.
+    QJsonObject consoleState() const
     {
-        if (commands_) commands_->clearConsole(this);
         QJsonArray jobs, notes;
         for (const auto& job : jobs_) {
             QJsonArray output;
@@ -2304,13 +2307,11 @@ private:
                 {QStringLiteral("output"), output}});
         }
         for (const auto& note : notes_) notes.append(QJsonObject{{QStringLiteral("at"), note.at}, {QStringLiteral("text"), note.text}});
-        if (auto* host = window())
-            host->setProperty("partyDeskConsole", QJsonDocument(QJsonObject{{QStringLiteral("next"), qint64(nextJob_)}, {QStringLiteral("seq"), qint64(consoleSeq_)},
-                {QStringLiteral("view"), consoleView_}, {QStringLiteral("jobs"), jobs}, {QStringLiteral("notes"), notes}}).toJson(QJsonDocument::Compact));
+        return QJsonObject{{QStringLiteral("next"), qint64(nextJob_)}, {QStringLiteral("seq"), qint64(consoleSeq_)},
+                {QStringLiteral("view"), consoleView_}, {QStringLiteral("jobs"), jobs}, {QStringLiteral("notes"), notes}};
     }
-    void restoreConsole()
+    void restoreConsole(const QJsonObject& saved)
     {
-        const auto saved = QJsonDocument::fromJson(window() ? window()->property("partyDeskConsole").toByteArray() : QByteArray()).object();
         if (saved.isEmpty()) return;
         nextJob_ = std::max<quint64>(1, quint64(number(saved, "next", 1))); consoleSeq_ = quint64(number(saved, "seq", 0));
         const QString view = text(saved, "view");
@@ -2981,8 +2982,11 @@ private:
 
 class PartyStage final : public QWidget {
 public:
-    explicit PartyStage(CubeWidget* cube, const QString& stateFile, const QString& requestBaseUrl = {})
-        : QWidget(cube), cube_(cube), originalTitle_(cube->window()->windowTitle())
+    // `console` is the desk console the previous generation kept in its
+    // handover entry; the desk, which this constructor opens, continues it.
+    explicit PartyStage(CubeWidget* cube, const QString& stateFile, const QString& requestBaseUrl = {},
+                        const QJsonObject& console = {})
+        : QWidget(cube), cube_(cube), originalTitle_(cube->window()->windowTitle()), resumeConsole_(console)
     {
         setObjectName(QStringLiteral("partyStage"));
         if (!requestBaseUrl.isEmpty()) setProperty("requestBaseUrl", requestBaseUrl);
@@ -3026,7 +3030,6 @@ public:
         playbackAction_ = createShortcut(GuestShortcut::Playback, [this] { setPlaybackPaused(); });
         previousAction_ = createShortcut(GuestShortcut::Previous, [this] { navigatePlayback(QStringLiteral("previous")); });
         nextAction_ = createShortcut(GuestShortcut::Next, [this] { navigatePlayback(QStringLiteral("next")); });
-        lyricsMode_ = window->property("partyLyricsMode").toBool();
         lyricsAction_ = createShortcut(GuestShortcut::Lyrics, [this] { setLyricsMode(!lyricsMode_); });
         lyricsAction_->setCheckable(true); lyricsAction_->setChecked(lyricsMode_);
         if (auto* main = qobject_cast<QMainWindow*>(window)) {
@@ -3064,7 +3067,7 @@ public:
             button->setFocusPolicy(Qt::NoFocus); button->setCursor(Qt::ArrowCursor); button->installEventFilter(this);
             connect(button, &QPushButton::clicked, action, &QAction::trigger);
         }
-        configureWindowToggle(QJsonObject::fromVariantMap(window->property("partyWindowToggleConfig").toMap()));
+        configureWindowToggle({});
         window->setWindowTitle(QStringLiteral("LARICS / LYRICS after hours"));
         // The desk lists the shared commands, so the registry exists before it.
         commands_ = party_scene::Commands::acquire(cube_);
@@ -3349,7 +3352,6 @@ public:
     void setLyricsMode(bool enabled)
     {
         lyricsMode_ = enabled;
-        cube_->window()->setProperty("partyLyricsMode", enabled);
         lyricsAction_->setChecked(enabled);
         karaokeGeometry_ = {};
         updatePlaybackControl(); update();
@@ -3360,7 +3362,8 @@ public:
         if (!desk_) {
             auto* window = qobject_cast<QMainWindow*>(cube_->window());
             if (!window) { QDesktopServices::openUrl(QUrl(requestUrl())); return; }
-            desk_ = new RequestDesk(window, requestUrl(), commands_);
+            desk_ = new RequestDesk(window, requestUrl(), commands_, resumeConsole_);
+            resumeConsole_ = {};
         }
         desk_->show();
     }
@@ -3377,7 +3380,6 @@ public:
     void configureWindowToggle(const QJsonObject& config)
     {
         windowToggle_ = config;
-        cube_->window()->setProperty("partyWindowToggleConfig", config.toVariantMap());
         spotifyAction_->setEnabled(QFileInfo::exists(text(config, "script")) && !text(config, "socket").isEmpty()
                                   && !text(config, "data").isEmpty());
     }
@@ -5541,6 +5543,11 @@ private:
     QString originalTitle_, stateFile_, fileError_, qrPath_, bookPath_, lastTrack_, lastRequest_, missionText_, effectError_;
     QHash<QString, bool> effectBefore_;
     QJsonObject state_, karaokeGeometry_, windowToggle_;
+    // The console the previous generation kept, until the desk takes it.
+    QJsonObject resumeConsole_;
+    // Writes the handover entry while this generation is installed; the
+    // stage's configuration also changes outside runs, as the guest types.
+    QTimer keepHandover_;
     QString windowToggleError_;
     QByteArray bytes_;
     QImage qr_, book_;
@@ -5576,13 +5583,13 @@ QPointer<PartyStage> stage;
 // generation declares again.
 QJsonArray agentCommands;
 constexpr const char* descriptorName = "LARICS / LYRICS party stage";
+module_handover::Keeper keeper;
 // Everything a new generation needs to come up as this one is, in the fields
-// of a run request (module_handover.h). The console, the lyrics mode and the
-// window toggle configuration also travel in the window's properties.
+// of a run request (module_handover.h).
 QJsonObject handover()
 {
     QJsonObject configuration{{QStringLiteral("stateFile"), stage->stateFile_},
-        {QStringLiteral("windowToggle"), QJsonObject::fromVariantMap(stage->cube_->window()->property("partyWindowToggleConfig").toMap())},
+        {QStringLiteral("windowToggle"), stage->windowToggle_},
         {QStringLiteral("commandsFile"), stage->commandsFile_},
         {QStringLiteral("panel"), stage->desk_ && stage->desk_->isVisible()},
         {QStringLiteral("fullscreen"), stage->cube_->window()->isFullScreen()},
@@ -5592,6 +5599,8 @@ QJsonObject handover()
     const QJsonObject draft = stage->composerDraft();
     if (!draft.isEmpty()) configuration.insert(QStringLiteral("composerDraft"), draft);
     if (!agentCommands.isEmpty()) configuration.insert(QStringLiteral("commands"), agentCommands);
+    const QJsonObject console = stage->desk_ ? stage->desk_->consoleState() : stage->resumeConsole_;
+    if (!console.isEmpty()) configuration.insert(QStringLiteral("console"), console);
     return configuration;
 }
 void release(const RuntimeAgentHost* host)
@@ -5601,7 +5610,7 @@ void release(const RuntimeAgentHost* host)
         host->fail(host->invocation_context, "Party stage release requires the GUI executor."); return;
     }
     if (!stage) { host->complete_json(host->invocation_context, "{\"removed\":false}"); return; }
-    module_handover::handOver(host, descriptorName, handover());
+    keeper.writeLast(handover());
     delete stage.data();
     module_handover::markReleased(host, descriptorName);
     host->complete_json(host->invocation_context, "{\"removed\":true}");
@@ -5611,6 +5620,7 @@ void run(const RuntimeAgentHost* host)
     if (!host || host->abi_version != RUNTIME_AGENT_ABI) return;
     QJsonObject request = module_handover::request(host);
     if (module_handover::answerDescribe(host, request, descriptorName, "gui", !stage.isNull())) return;
+    keeper.attach(host, descriptorName);
     if (QThread::currentThread() != qApp->thread()) {
         host->fail(host->invocation_context, "Party stage requires the GUI executor."); return;
     }
@@ -5634,7 +5644,7 @@ void run(const RuntimeAgentHost* host)
     }
     if (!stage) stage = new PartyStage(cube,
         text(request, "stateFile", QDir::homePath() + QStringLiteral("/.local/state/larics-dj/state.json")),
-        text(request, "requestBaseUrl"));
+        text(request, "requestBaseUrl"), request.value(QStringLiteral("console")).toObject());
     else if (request.contains(QStringLiteral("stateFile"))) stage->setStateFile(text(request, "stateFile"));
     if (request.contains(QStringLiteral("state"))) stage->applyState(request.value(QStringLiteral("state")).toObject());
     if (request.contains(QStringLiteral("requestBaseUrl"))) stage->setRequestBaseUrl(text(request, "requestBaseUrl"));
@@ -5654,8 +5664,12 @@ void run(const RuntimeAgentHost* host)
     if (request.contains(QStringLiteral("fullscreen"))) {
         request.value(QStringLiteral("fullscreen")).toBool() ? cube->window()->showFullScreen() : cube->window()->showNormal();
     }
-    if (comingUp) module_handover::taken(host, descriptorName);
     module_handover::markInstalled(host, descriptorName);
+    if (comingUp) {
+        QObject::connect(&stage->keepHandover_, &QTimer::timeout, stage, [] { if (stage) keeper.write(handover()); });
+        stage->keepHandover_.start(500);
+    }
+    keeper.write(handover());
     if (request.contains(QStringLiteral("capture"))) {
         const QString filename = text(request, "capture");
         if (!cube->window()->grab().save(filename)) { host->fail(host->invocation_context, "Could not save the party window capture"); return; }

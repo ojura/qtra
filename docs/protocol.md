@@ -200,10 +200,14 @@ not follow them.
   is superseded. For modules that write no entry, tools take the newest
   generation of that name that has run, and say so; one that never ran
   installed nothing.
-- **State.** A release writes `<descriptor name>/handover`: a JSON object in the
-  fields of the module's run request, holding everything a new generation needs
-  to come up as this one is. A generation coming up takes those fields as
-  defaults under its run request's own, and drops the entry once it has. The
+- **State.** `<descriptor name>/handover` is a JSON object in the fields of the
+  module's run request, holding everything a new generation needs to come up as
+  the installed one is. The installed generation keeps it current, writing it
+  whenever its configuration may have changed and once more on release
+  (`module_handover::Keeper`), so it is the one record of that configuration; a
+  generation writes it only after it has come up, so the entry it came up from
+  stays intact until then. A generation coming up takes those fields as
+  defaults under its run request's own and leaves the entry in place. The
   entry outlives a new generation that fails to run, so running the previous
   generation again takes the state back. `{"handover": true}` answers the
   object without changing anything. When a predecessor handed nothing over,

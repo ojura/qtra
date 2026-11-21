@@ -5,10 +5,13 @@
 // is installed. Both entries are keyed by the module's descriptor name, and the
 // host stamps each with the id and name of the module that wrote it:
 //
-//   <descriptor name>/handover   the configuration as a JSON object, written
-//                                on release. A generation coming up takes its
-//                                fields as defaults under its run request's
-//                                own, and drops the entry once it has.
+//   <descriptor name>/handover   the configuration as a JSON object. The
+//                                installed generation keeps it current
+//                                (Keeper) and writes it a last time on
+//                                release, so it is the one record of the
+//                                configuration. A generation coming up takes
+//                                its fields as defaults under its run
+//                                request's own.
 //   <descriptor name>/installed  written by the installed generation and
 //                                dropped by its release, so the writer's
 //                                module id (stash.get) is the current
@@ -75,18 +78,41 @@ inline QJsonObject withHandover(QJsonObject defaults, const QJsonObject& request
     return defaults;
 }
 
-inline void handOver(const RuntimeAgentHost* host, const char* descriptor, const QJsonObject& configuration)
-{
-    const QByteArray name = key(descriptor, "handover");
-    const QByteArray bytes = QJsonDocument(configuration).toJson(QJsonDocument::Compact);
-    host->stash_put(host->agent_context, name.constData(), bytes.constData(), bytes.size(), 1);
-}
+// Keeps <descriptor>/handover current while a generation is installed: the
+// module writes its configuration whenever it may have changed, and an
+// unchanged configuration is not written again. It keeps a copy of the host
+// struct with invocation_context cleared, as agent_abi.h allows for use outside
+// an invocation, so timers and handlers can write too. A generation that has
+// not attached it, because it never ran, writes nothing.
+class Keeper {
+public:
+    void attach(const RuntimeAgentHost* host, const char* descriptor)
+    {
+        host_ = *host;
+        host_.invocation_context = nullptr;
+        descriptor_ = descriptor;
+    }
+    void write(const QJsonObject& configuration)
+    {
+        if (descriptor_ == nullptr) return;
+        const QByteArray bytes = QJsonDocument(configuration).toJson(QJsonDocument::Compact);
+        if (bytes == last_) return;
+        last_ = bytes;
+        host_.stash_put(host_.agent_context, key(descriptor_, "handover").constData(), bytes.constData(), bytes.size(), 1);
+    }
+    // The release's write, after which this generation writes nothing more.
+    void writeLast(const QJsonObject& configuration)
+    {
+        write(configuration);
+        descriptor_ = nullptr;
+        last_.clear();
+    }
 
-// Drops the handed-over configuration once this generation has taken it.
-inline void taken(const RuntimeAgentHost* host, const char* descriptor)
-{
-    host->stash_drop(host->agent_context, key(descriptor, "handover").constData());
-}
+private:
+    RuntimeAgentHost host_{};
+    const char* descriptor_ = nullptr;
+    QByteArray last_;
+};
 
 // What this generation writes as its installed mark: the address of a static,
 // which is distinct in every loaded module because modules keep their statics

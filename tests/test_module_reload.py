@@ -13,6 +13,7 @@ releases it.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 from pathlib import Path
@@ -37,6 +38,7 @@ KEEPER = r"""#include "agent/agent_abi.h"
 #include <QJsonObject>
 namespace {
 QString value; bool installed = false, cameUp = false;
+module_handover::Keeper keeper;
 QJsonObject handover() { return {{"value", value}, {"installed", installed}}; }
 #ifdef KEEPER_NO_CONVENTIONS
 #define KEEPER_NO_DESCRIBE
@@ -47,7 +49,7 @@ constexpr bool conventions = true;
 void release(const RuntimeAgentHost* host)
 {
     if (!installed) { host->complete_json(host->invocation_context, "{\"removed\":false}"); return; }
-    if (conventions) module_handover::handOver(host, KEEPER_NAME, handover());
+    if (conventions) keeper.writeLast(handover());
     installed = false; cameUp = false;
     if (conventions) module_handover::markReleased(host, KEEPER_NAME);
     host->complete_json(host->invocation_context, "{\"removed\":true}");
@@ -58,15 +60,16 @@ void run(const RuntimeAgentHost* host)
 #ifndef KEEPER_NO_DESCRIBE
     if (module_handover::answerDescribe(host, request, KEEPER_NAME, KEEPER_EXECUTOR, installed)) return;
 #endif
+    if (conventions) keeper.attach(host, KEEPER_NAME);
     if (request.value("handover").toBool()) { module_handover::complete(host, handover()); return; }
     if (request.value("fail").toBool()) { host->fail(host->invocation_context, "asked to fail"); return; }
     const bool comingUp = !cameUp;
     if (conventions && comingUp) request = module_handover::withHandover(module_handover::handed(host, KEEPER_NAME), request);
     if (request.contains("value")) value = request.value("value").toString();
     installed = true;
-    if (conventions && comingUp) module_handover::taken(host, KEEPER_NAME);
     if (conventions) module_handover::markInstalled(host, KEEPER_NAME);
     cameUp = true;
+    if (conventions) keeper.write(handover());
     module_handover::complete(host, {{"value", value}});
 }
 const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnippet), KEEPER_NAME, &run, &release};
@@ -272,6 +275,25 @@ class ModuleReload(unittest.TestCase):
         self.assertEqual(code, 1, lone)
         self.assertIn("--executor", lone["note"])
         self.assertTrue(report["started"])
+
+    def test_the_handover_entry_is_kept_current_by_the_installed_generation(self) -> None:
+        ids = {m["path"]: m["id"] for m in self.up(self.keepers(), "a=first")["modules"]}
+        client = self.client()
+
+        def entry() -> tuple[str, dict]:
+            got = client.request("stash.get", {"key": "keeper a/handover"})
+            return str(got["moduleId"]), json.loads(base64.b64decode(got["base64"]))
+
+        self.assertEqual(entry(), (ids["a.so"], {"value": "first", "installed": True}))
+        self.run_module(client, ids["a.so"], value="changed")
+        self.assertEqual(entry(), (ids["a.so"], {"value": "changed", "installed": True}))
+        code, report = agentctl(self.environment, self.socket, "reload", str(self.build / "a.so"))
+        self.assertEqual(code, 0, report)
+        new = str(report["loaded"]["moduleId"])
+        # The new generation came up from the entry and keeps it; it is not dropped.
+        self.assertEqual(entry(), (new, {"value": "changed", "installed": True}))
+        self.run_module(client, new, value="newer")
+        self.assertEqual(entry(), (new, {"value": "newer", "installed": True}))
 
     def test_a_module_without_the_conventions_stays_installed_until_its_successor_loads(self) -> None:
         # Generations built before the conventions answer no describe, write

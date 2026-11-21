@@ -1318,12 +1318,20 @@ void remove(CubeWidget* cube)
     cube->update();
 }
 
+// Whether this generation has taken what the previous one handed over and
+// come up; until then it writes nothing over the entry it came up from.
+bool cameUp = false;
+// The handover entry, kept current (module_handover.h).
+module_handover::Keeper keeper;
+QJsonObject handover();
+
 void syncToggleAction()
 {
     if (toggleAction != nullptr) {
         const QSignalBlocker blocker(toggleAction);
         toggleAction->setChecked(viz != nullptr);
     }
+    if (cameUp) keeper.write(handover());
 }
 
 bool setEnabled(CubeWidget* cube,
@@ -1381,8 +1389,6 @@ void ensureToggleAction(CubeWidget* cube)
 // ---------------------------------------------------------------------------
 
 constexpr const char* descriptorName = "drive the cube from the system audio mix";
-// Whether this generation has taken what the previous one handed over.
-bool cameUp = false;
 
 // Everything a new generation needs to come up as this one is, in the fields
 // of a run request (module_handover.h).
@@ -1414,7 +1420,7 @@ void release(const RuntimeAgentHost* host)
     }
     if (viz == nullptr) {
         // The options still describe this generation, installed or not.
-        if (cameUp) module_handover::handOver(host, descriptorName, handover());
+        if (cameUp) keeper.writeLast(handover());
         module_handover::markReleased(host, descriptorName);
         cameUp = false;
         host->complete_json(host->invocation_context,
@@ -1431,7 +1437,7 @@ void release(const RuntimeAgentHost* host)
                    "executor=render so the scene is back before this reports completion");
         return;
     }
-    module_handover::handOver(host, descriptorName, handover());
+    keeper.writeLast(handover());
     const std::uint64_t frames = viz->framesDrawn;
     remove(cube);
     syncToggleAction();
@@ -1456,6 +1462,7 @@ void run(const RuntimeAgentHost* host)
     if (module_handover::answerDescribe(host, request, descriptorName, "render", viz != nullptr)) {
         return;
     }
+    keeper.attach(host, descriptorName);
     if (qApp == nullptr || QThread::currentThread() != qApp->thread()) {
         host->fail(host->invocation_context, "audio mutation must run on the GUI thread");
         return;
@@ -1530,10 +1537,10 @@ void run(const RuntimeAgentHost* host)
     if (viz != nullptr && visualStyle != VisualStyle::Ring) cube->m_scale = 0.0F;
 
     // Every run that completes leaves this generation the current one.
-    const auto complete = [host,cube,comingUp](QJsonObject result) {
-        if (comingUp) module_handover::taken(host, descriptorName);
+    const auto complete = [host,cube](QJsonObject result) {
         module_handover::markInstalled(host, descriptorName);
         cameUp = true;
+        keeper.write(handover());
         result.insert(QStringLiteral("menuToggle"), toggleAction != nullptr);
         result.insert(QStringLiteral("configuredDevice"),
             QString::fromStdString(currentOptions.device.empty()

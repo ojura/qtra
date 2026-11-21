@@ -349,12 +349,20 @@ void removeRing(CubeWidget* cube)
     cube->update();
 }
 
+// Whether this generation has taken what the previous one handed over and
+// come up; until then it writes nothing over the entry it came up from.
+bool cameUp = false;
+// The handover entry, kept current (module_handover.h).
+module_handover::Keeper keeper;
+QJsonObject handover();
+
 void syncToggleAction()
 {
     if (toggleAction != nullptr) {
         const QSignalBlocker blocker(toggleAction);
         toggleAction->setChecked(ring != nullptr);
     }
+    if (cameUp) keeper.write(handover());
 }
 
 // Returns false only when an install was asked for and failed.
@@ -443,8 +451,6 @@ QJsonObject describe(const RingState* state)
 // that completion would hand the next generation state this one still owns. So
 // this refuses; it does not defer.
 constexpr const char* descriptorName = "rotating translucent Mobius strip around the scene";
-// Whether this generation has taken what the previous one handed over.
-bool cameUp = false;
 
 // Everything a new generation needs to come up as this one is, in the fields
 // of a run request (module_handover.h).
@@ -471,7 +477,7 @@ void release(const RuntimeAgentHost* host)
         return;
     }
     if (ring == nullptr) {
-        if (cameUp) module_handover::handOver(host, descriptorName, handover());
+        if (cameUp) keeper.writeLast(handover());
         module_handover::markReleased(host, descriptorName);
         cameUp = false;
         host->complete_json(host->invocation_context,
@@ -485,7 +491,7 @@ void release(const RuntimeAgentHost* host)
         return;
     }
 
-    module_handover::handOver(host, descriptorName, handover());
+    keeper.writeLast(handover());
     QString error;
     setRingEnabled(cube, false, error);
     module_handover::markReleased(host, descriptorName);
@@ -502,6 +508,7 @@ void run(const RuntimeAgentHost* host)
     if (module_handover::answerDescribe(host, request, descriptorName, "render", ring != nullptr)) {
         return;
     }
+    keeper.attach(host, descriptorName);
     if (!qApp || QThread::currentThread() != qApp->thread()) {
         host->fail(host->invocation_context, "Mobius renderer requires the GUI thread with its context current."); return;
     }
@@ -536,10 +543,10 @@ void run(const RuntimeAgentHost* host)
     ensureToggleAction(cube);
 
     // Every run that completes leaves this generation the current one.
-    const auto complete = [host, comingUp](QJsonObject result) {
-        if (comingUp) module_handover::taken(host, descriptorName);
+    const auto complete = [host](QJsonObject result) {
         module_handover::markInstalled(host, descriptorName);
         cameUp = true;
+        keeper.write(handover());
         result.insert(QStringLiteral("menuToggle"), toggleAction != nullptr);
         host->complete_json(host->invocation_context,
                             QJsonDocument(result).toJson(QJsonDocument::Compact).constData());
