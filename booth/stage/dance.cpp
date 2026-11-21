@@ -522,12 +522,16 @@ private:
         const QHash<QString, PropPlacement> previous = placements_;
         placements_.clear();
         std::vector<Obstacle> placed;   // device pixels
+        // The stage's own panels over the set, such as the card of the song
+        // playing, which a prop raised overhead could otherwise reach.
+        const std::vector<party_scene::KeepClear> panels = formations_ ? formations_->panels() : std::vector<party_scene::KeepClear>{};
         for (const auto& performer : cast_) {
             if (!performer.carries) continue;
             const QTransform toPerformer = performer.upper().inverted();
             std::vector<Obstacle> obstacles;
             for (const auto& region : regions_)
                 if (region.name != performer.name) obstacles.push_back({region.name, toPerformer.mapRect(region.box)});
+            for (const auto& panel : panels) obstacles.push_back({panel.name, toPerformer.mapRect(panel.box)});
             for (const auto& prop : placed) obstacles.push_back({prop.name, toPerformer.mapRect(prop.box)});
             const auto last = previous.constFind(performer.name);
             PropPlacement place = placeProp(performer, propTheme(performer.toast), obstacles,
@@ -553,7 +557,9 @@ private:
         propRegions_.clear();
         for (const auto& prop : placed) propRegions_.push_back({prop.name, prop.box, true, QStringLiteral("prop")});
         regionReport_ = {};
-        for (const auto& region : regions_) {
+        std::vector<party_scene::KeepClear> reported = regions_;
+        reported.insert(reported.end(), panels.begin(), panels.end());
+        for (const auto& region : reported) {
             const QRectF& b = region.box;
             regionReport_.append(QJsonObject{{QStringLiteral("name"), region.name}, {QStringLiteral("kind"), region.kind},
                 {QStringLiteral("shown"), region.shown}, {QStringLiteral("box"), QJsonArray{b.x(), b.y(), b.width(), b.height()}}});

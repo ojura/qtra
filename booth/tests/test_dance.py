@@ -801,6 +801,36 @@ class PartyDance(unittest.TestCase):
                 self.assertLessEqual({"dance.tram.route", "dance.tram.sign"}, texts, "the tram's sign was not fitted")
         self.run_dance(restore=True)
 
+    def test_props_keep_clear_of_the_stages_panels(self):
+        # The stage publishes its panels over the set (the card of the song
+        # playing, the request card, the QR code, the queue preview) and every
+        # act's props keep clear of them as they do of the act's own set. A
+        # prop that cannot clear one says so in its collisions, and in the
+        # conga, where a prop held overhead reaches toward the header, no prop
+        # crosses a panel.
+        self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path)
+
+        def overlaps(a, b):
+            return a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]
+
+        for act in ("disco", "streamers", "conga", "kolo", "tram", "stadium"):
+            self.run_dance(act=act)
+            panels_seen, start = set(), time.monotonic()
+            while time.monotonic() - start < 8:
+                status = self.run_dance()
+                panels = [r for r in status["keepClear"] if r["kind"] == "panel"]
+                panels_seen.update(r["name"] for r in panels)
+                for prop in status["props"]:
+                    if prop["carry"] != "held":
+                        continue
+                    for panel in panels:
+                        if overlaps(prop["box"], panel["box"]):
+                            self.assertIn(panel["name"], prop["collisions"],
+                                          f"{act}: {prop['carrier']}'s prop crosses {panel['name']} without saying so")
+                            self.assertNotEqual(act, "conga", f"conga: {prop['carrier']}'s prop crosses {panel['name']}")
+            self.assertIn("stage.playing", panels_seen, f"{act}: the stage's panels did not reach the dance")
+        self.run_dance(restore=True)
+
     def test_a_held_prop_eases_to_its_other_hand(self):
         # When moving scenery takes a held prop's place, the prop changes
         # hand or height. It moves there over a third of a second from where

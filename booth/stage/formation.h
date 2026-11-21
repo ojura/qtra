@@ -54,6 +54,8 @@ struct Mark {
 // - "scenery": a piece of the set, such as the disco ball.
 // - "prop": a prop the act's performers carry, where it was drawn in the
 //   act's last frame.
+// - "panel": one of the stage's own panels over the set, such as the card
+//   of the song playing; the stage publishes these (Formations::setPanels).
 // The act's props keep clear of every kind; visiting performers keep clear
 // of text and props.
 struct KeepClear {
@@ -120,7 +122,8 @@ public:
     // The layout number (party_registry.h).
     // 2: Formation holds the act's keep-clear regions.
     // 3: each keep-clear region has a kind.
-    enum : int { abi = 3 + PARTY_REGISTRY_ABI_SHIFT };
+    // 4: the stage publishes its panels for the act's props.
+    enum : int { abi = 4 + PARTY_REGISTRY_ABI_SHIFT };
     using Provider = std::function<Formation()>;
     // The host's registry of this module's layout, created when there is none.
     static Formations* acquire(QObject* host)
@@ -146,6 +149,22 @@ public:
     }
     Formation current() const { return owner_ && provider_ ? provider_() : Formation{}; }
     bool active() const { return owner_ && provider_; }
+    // The other direction: the stage publishes the boxes of its own panels
+    // over the set, and the act's props keep clear of them. One stage
+    // publishes at a time; its panels go when it does.
+    using PanelProvider = std::function<std::vector<KeepClear>()>;
+    void setPanels(QObject* owner, PanelProvider provider)
+    {
+        disconnect(panelsDestroyed_);
+        panelOwner_ = owner; panels_ = std::move(provider);
+        panelsDestroyed_ = connect(owner, &QObject::destroyed, this, [this, owner] { clearPanels(owner); });
+    }
+    void clearPanels(QObject* owner)
+    {
+        if (panelOwner_ && panelOwner_ != owner) return;
+        disconnect(panelsDestroyed_); panelOwner_.clear(); panels_ = {};
+    }
+    std::vector<KeepClear> panels() const { return panelOwner_ && panels_ ? panels_() : std::vector<KeepClear>{}; }
 private:
     explicit Formations(QObject* host) : QObject(host)
     {
@@ -154,6 +173,9 @@ private:
     QPointer<QObject> owner_;
     Provider provider_;
     QMetaObject::Connection destroyed_;
+    QPointer<QObject> panelOwner_;
+    PanelProvider panels_;
+    QMetaObject::Connection panelsDestroyed_;
 };
 
 } // namespace party_scene

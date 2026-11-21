@@ -3111,6 +3111,8 @@ public:
         scene_ = party_scene::Scene::acquire(cube_);
         if (scene_) scene_->addOwner(this, [this](party_scene::Frame& frame) { submitScene(frame); });
         formations_ = party_scene::Formations::acquire(cube_);
+        // The act's props keep clear of the stage's own panels.
+        if (formations_) formations_->setPanels(this, [this] { return panelRegions(); });
         show(); raise();
     }
     ~PartyStage() override
@@ -5602,6 +5604,24 @@ private:
     // The scene's condition, the voice and Spotify as the controller sees
     // them, from the service's state.
     void reportScene() { if (des_) des_->setLevel(QStringLiteral("awake"), sceneMode() != QStringLiteral("quiet")); }
+    // The stage's panels over the set as the last overlay drew them: the
+    // card of the song playing, the request card, the QR code and the queue
+    // preview's cards.
+    std::vector<party_scene::KeepClear> panelRegions() const
+    {
+        std::vector<party_scene::KeepClear> regions;
+        const auto add = [&](const QString& name, const QRectF& box) {
+            if (!box.isEmpty()) regions.push_back({name, box, true, QStringLiteral("panel")});
+        };
+        add(QStringLiteral("stage.playing"), playingBounds_);
+        add(QStringLiteral("stage.request"), requestRect_);
+        add(QStringLiteral("stage.qr"), qrBounds_);
+        for (int i = 0; i < queuePreview_.size(); ++i) {
+            const auto b = queuePreview_.at(i).toObject().value(QStringLiteral("bounds")).toArray();
+            if (b.size() == 4) add(QStringLiteral("stage.queue.%1").arg(i + 1), QRectF(b[0].toDouble(), b[1].toDouble(), b[2].toDouble(), b[3].toDouble()));
+        }
+        return regions;
+    }
     void reportTransport()
     {
         if (!des_) return;
