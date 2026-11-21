@@ -541,6 +541,11 @@ private:
     };
     // One block of the matrices: the rows of one vector, a column per rule.
     struct Block { QString name, sub; int rows = 0; const DesMatrix* matrix = nullptr; bool transposed = false; double top = 0; Kind kind = JobNode; };
+    // A block's name beside its rows, in board units: the letter's and the
+    // index's sizes, and the size the tour's map step grows the name to.
+    static constexpr double blockNamePixels = 16, blockSubPixels = 11, mapNamePixels = 28;
+    // The fill behind everything the board draws, over the scene.
+    static QColor panelFill() { return QColor(6, 11, 24, 234); }
     struct Grid {
         double left = 0, vector = 0, labels = 0, cell = 4, top = 0;
         int vc = -1, rc = -1, u = -1, ud = -1, x = -1, vs = -1, rs = -1, us = -1, y = -1;
@@ -769,6 +774,12 @@ private:
     // Where the current flow stands in the lens, in board pixels, as far as
     // it has lifted out of the map.
     QRectF lensRect() const { return lensView().first; }
+    // Where a block's small name stands beside its rows: its baseline's left
+    // end, in the board's own coordinates.
+    QPointF blockNameAt(const Block& block) const
+    {
+        return QPointF(grid_.vector - grid_.labels + 2 * area_.unit, block.top + block.rows * grid_.cell / 2 + 6 * area_.unit);
+    }
     // Where the lens stands, and the part of the flow it shows, both in
     // board pixels. A window shows what lies around the rule in focus, as far
     // across the flow as it reaches; the whole flow otherwise.
@@ -919,22 +930,34 @@ private:
             }
         }
 
-        // While the tour rests on the map, the matrices' blocks are named at
-        // a size read from across a room, with the number of the rule that
-        // fired last above its column.
+        // While the tour rests on the map, each block's name grows to a size
+        // read from across a room: the small name beside the rows steps back
+        // under it while it moves from there to its large place, so the name
+        // is shown once. The number of the rule that fired last stands above
+        // its column.
         if (focus_.kind == TourMap) {
             const double local = double(now - focus_.start) / 1000.0, length = double(focus_.end - focus_.start) / 1000.0;
             const double strength = smooth(local / .5) * smooth((length - local) / .5);
+            const double U = area_.unit, big = mapNamePixels * U, shrunk = blockNamePixels / mapNamePixels;
+            const double grown = shrunk + (1 - shrunk) * strength;
+            const QColor ink(QStringLiteral("#eaf6ff"));
             p.setOpacity(strength);
-            const double big = 28 * area_.unit;
             for (const auto& block : blocks_) {
                 if (block.rows <= 0) continue;
-                const Patch& name = shadowed(block.name, big, QColor(QStringLiteral("#eaf6ff")), ratio);
-                const Patch& sub = shadowed(block.sub, big * .62, QColor(QStringLiteral("#eaf6ff")), ratio);
-                const double right = grid_.vector - 8 * area_.unit, middle = block.top + block.rows * grid_.cell / 2;
+                const QPointF small = blockNameAt(block);
+                p.setPen(Qt::NoPen); p.setBrush(panelFill());
+                p.drawRect(QRectF(small.x() - U, small.y() - blockNamePixels * U, grid_.labels - 2 * U, (blockNamePixels + blockSubPixels * .7) * U));
+                const Patch& name = shadowed(block.name, big, ink, ratio);
+                const Patch& sub = shadowed(block.sub, big * .62, ink, ratio);
                 const double width = name.size.width() + (block.sub.isEmpty() ? 0 : sub.size.width());
-                p.drawImage(QRectF(QPointF(right - width, middle - name.size.height() / 2), name.size), name.image);
-                if (!block.sub.isEmpty()) p.drawImage(QRectF(QPointF(right - sub.size.width(), middle - name.size.height() * .05), sub.size), sub.image);
+                // From the small name's place, its top at the letter's
+                // ascent above the baseline, to the large place.
+                const QPointF from(small.x(), small.y() - name.size.height() * shrunk * .78);
+                const QPointF to(grid_.vector - 8 * U - width, block.top + block.rows * grid_.cell / 2 - name.size.height() / 2);
+                const QPointF topLeft = from + (to - from) * strength;
+                p.drawImage(QRectF(topLeft, name.size * grown), name.image);
+                if (!block.sub.isEmpty())
+                    p.drawImage(QRectF(topLeft + QPointF(name.size.width(), name.size.height() * .45) * grown, sub.size * grown), sub.image);
             }
             for (std::size_t r = 0; r < rules.size() && r < grid_.columns.size(); ++r) {
                 if (rules[r].lastFired != des.lastFiredAt() || des.lastFiredAt() == DesMirror::never) continue;
@@ -2709,7 +2732,7 @@ private:
         const double U = area_.unit;
         const QColor quiet(150, 172, 200, 225), white(QStringLiteral("#f2f8ff"));
         if (!lit) {
-            p.setPen(Qt::NoPen); p.setBrush(QColor(6, 11, 24, 234));
+            p.setPen(Qt::NoPen); p.setBrush(panelFill());
             p.drawPath(panel_);
             // Each flow on a faintly lighter ground.
             for (const auto& flow : flows_) {
@@ -2741,14 +2764,13 @@ private:
         }
         if (!lit) {
             // Each block's name, and the frame of the vector column beside it.
-            const QFont big = font(16 * U, false), small = font(11 * U, false);
+            const QFont big = font(blockNamePixels * U, false), small = font(blockSubPixels * U, false);
             for (const auto& block : blocks_) {
                 if (block.rows <= 0) continue;
-                const double middle = block.top + block.rows * grid_.cell / 2 + 6 * U;
+                const QPointF at = blockNameAt(block);
                 p.setPen(quiet);
-                const double x = grid_.vector - grid_.labels + 2 * U;
-                p.setFont(big); p.drawText(QPointF(x, middle), block.name);
-                if (!block.sub.isEmpty()) { p.setFont(small); p.drawText(QPointF(x + QFontMetricsF(big).horizontalAdvance(block.name) + U, middle + 4 * U), block.sub); }
+                p.setFont(big); p.drawText(at, block.name);
+                if (!block.sub.isEmpty()) { p.setFont(small); p.drawText(at + QPointF(QFontMetricsF(big).horizontalAdvance(block.name) + U, 4 * U), block.sub); }
                 p.setPen(QPen(QColor(160, 190, 222, 70), 1)); p.setBrush(Qt::NoBrush);
                 p.drawRect(QRectF(grid_.vector - .5, block.top - .5, grid_.cell * .8 + 1, block.rows * grid_.cell + 1));
                 p.setPen(Qt::NoPen);
