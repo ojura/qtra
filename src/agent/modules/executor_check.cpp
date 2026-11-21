@@ -306,16 +306,15 @@ bool ownAdmission(const RuntimeAgentHost* host, const RuntimeAgent* found,
         }
         return true;
     }
-    const QByteArray key = admission::stashKey(QString::fromLatin1(admission::checkModuleName),
-                                               entry.value(QStringLiteral("handle")).toString())
-                               .toUtf8();
-    const std::int64_t size = host->stash_get(host->agent_context, key.constData(), nullptr, 0);
-    if (size <= 0) {
+    // The one reader of an admission entry, and the one rule for whose
+    // verdict it is (module_admission.h): an entry decided for another file,
+    // or written without one, is not this module's.
+    const QString handleText = entry.value(QStringLiteral("handle")).toString();
+    QString decidedFor;
+    if (admission::readEntry(*host, handleText, own, decidedFor) != admission::EntryRead::read) {
         return false;
     }
-    QByteArray bytes(static_cast<qsizetype>(size), Qt::Uninitialized);
-    host->stash_get(host->agent_context, key.constData(), bytes.data(), size);
-    return admission::fromEntry(bytes, own);
+    return admission::notFor(handleText, decidedFor, entry.value(QStringLiteral("path")).toString()).isEmpty();
 }
 
 // Status, with the page of refusals `request` asks for: "count" of them from
