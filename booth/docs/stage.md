@@ -84,9 +84,12 @@ shortcuts, restores the prior menu/status-bar visibility, title and window curso
 and restores the effect actions to the states they had when the stage took control.
 
 Party-stage requests also accept `panel:true|false` (both keep the desk open), `fullscreen:true|false`, a
-`requestBaseUrl` override for the local API, an
-inline `state` object, and `capture:"/absolute/path.png"`. Captures include the
-native overlay and request panel. `restore:true` releases the stage. Every run
+`requestBaseUrl` override for the local API, and an
+inline `state` object. `restore:true` releases the stage. The core module
+`agent_snippet_window_capture` captures the host's window, with the native
+overlay and the request panel, under `executor=gui`:
+`{"window": "mainWindow", "path": "/absolute/path.png"}`; the tests call it
+through `PartyStage.capture_window`. Every run
 returns its current revision, scene, effect, cue, pending cue count, loaded image
 status, panel state, and state-file or missing-effect errors.
 

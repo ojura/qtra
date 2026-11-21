@@ -6570,10 +6570,6 @@ void run(const RuntimeAgentHost* host)
         stage->keepHandover_.start(500);
     }
     keeper.write(handover());
-    if (request.contains(QStringLiteral("capture"))) {
-        const QString filename = text(request, "capture");
-        if (!cube->window()->grab().save(filename)) { host->fail(host->invocation_context, "Could not save the party window capture"); return; }
-    }
     QJsonObject intentResult;
     if (request.contains(QStringLiteral("setSearchIntent"))) intentResult = stage->setSearchIntent(request.value(QStringLiteral("setSearchIntent")).toObject());
     QJsonObject result = stage->status();

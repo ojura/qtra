@@ -31,6 +31,7 @@ from private_display import OwnDisplay, can_draw, child_environment
 BUILD = Path(os.environ.get("RUNTIME_AGENT_TEST_BUILD_DIR", ROOT / "build" / "release"))
 # The controller's endpoint module.
 ENDPOINT = BUILD / "agent_snippet_des.so"
+WINDOW_CAPTURE = BUILD / "agent_snippet_window_capture.so"
 
 
 def cover_png(rgb, width=64, height=64):
@@ -754,7 +755,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         far = probe(depth=9, sample=True)
         capture = os.environ.get("PARTY_DEPTH_CAPTURE")
         if capture:
-            self.run_stage(capture=str(Path(capture).with_suffix(".far.png")))
+            self.capture_window(str(Path(capture).with_suffix(".far.png")))
         self.assertEqual(far["scene"]["error"], "")
         self.assertGreater(far["rosePixels"], 150, far)
         self.assertGreater(far["greenPixels"], far["roiPixels"] * .25, "transparent actor padding hid the farther scene")
@@ -762,7 +763,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertLess(near["rosePixels"], 5, "the nearer real GL plane failed to occlude VIV")
         self.assertGreater(near["greenPixels"], far["greenPixels"])
         if capture:
-            self.run_stage(capture=str(Path(capture).with_suffix(".near.png")))
+            self.capture_window(str(Path(capture).with_suffix(".near.png")))
         crossed = probe(depth=9, sample=True)
         self.assertGreater(crossed["rosePixels"], 150, "VIV failed to reappear in front of the farther plane")
         self.assertTrue(crossed["stateRestored"], "the compositor leaked sampler/pixel-store/active-texture state")
@@ -807,7 +808,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         image, caption = shown["bookImageBounds"], shown["bookCaptionBounds"]
         self.assertLessEqual(image[1] + image[3], caption[1], "the photograph reaches into its caption band")
         capture = self.folder / "book.ppm"
-        self.run_stage(capture=str(capture))
+        self.capture_window(str(capture))
         # Qt writes binary PPM as three header lines (P6, the size, 255) and then RGB rows.
         data = capture.read_bytes()
         magic, size, depth, pixels = data.split(b"\n", 3)
@@ -1276,6 +1277,19 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual(self.run_stage(rules={})["rulesEdit"]["applied"], True)
         self.assertIsNone(rule("brings.quiet.MORUS"))
         self.assertEqual(self.des_model()["overlays"], [])
+
+    def capture_window(self, path):
+        """Writes the host's main window (src/main_window.cpp names it
+        "mainWindow") to an image file in the format of its suffix, through
+        the core's window capture module, loaded at the first capture."""
+        self.assertTrue(WINDOW_CAPTURE.exists(), f"build the window capture module first: {WINDOW_CAPTURE}")
+        if not getattr(self, "window_capture", None):
+            self.window_capture = self.client.request("snippet.load", {"path": str(WINDOW_CAPTURE)})["moduleId"]
+        started = self.client.request("snippet.run", {"moduleId": self.window_capture, "executor": "gui",
+                                                      "request": {"window": "mainWindow", "path": str(path)}})
+        finished = self.client.wait_for_operation(started["operationId"], timeout=10)["data"]
+        self.assertEqual(finished["outcome"], "completed", finished)
+        return finished["result"]
 
     def load_endpoint(self, library=None):
         """Loads the controller's endpoint module, or a copy of it as a new
@@ -1920,7 +1934,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertNotIn("partyDeskHeading", {item.get("objectName") for item in self.client.request("object.list", {})})
         capture = os.environ.get("PARTY_SHORTCUT_CAPTURE")
         if capture:
-            self.run_stage(capture=capture)
+            self.capture_window(capture)
         control = lambda: self.run_stage()["playbackControl"]
         self.server.skip_reply_gate = threading.Event(); self.key("ctrl+n")
         try:
@@ -2081,7 +2095,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertFalse(self.server.requests); self.assertFalse(self.server.posts); self.assertFalse(self.server.playback_requests)
         capture = os.environ.get("PARTY_STAGE_CAPTURE")
         if capture:
-            self.run_stage(capture=str(Path(capture).with_name("native269-search.png")))
+            self.capture_window(str(Path(capture).with_name("native269-search.png")))
 
     def test_initial_invalid_state_uses_only_the_explicit_private_service(self):
         self.state_file.write_text("")
@@ -2411,7 +2425,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual(self.run_stage()["chatCount"], 3, "receipt refresh duplicated a message")
         capture = os.environ.get("PARTY_STAGE_CAPTURE")
         if capture:
-            self.run_stage(capture=capture)
+            self.capture_window(capture)
         self.run_stage(panel=False)
         self.assertTrue(self.run_stage()["panelVisible"], "a legacy panel=false request hid the permanent desk")
         self.run_stage(restore=True)
@@ -2568,7 +2582,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
                         "resolved candidates were not displayed")
         capture = os.environ.get("PARTY_STAGE_CAPTURE")
         if capture:
-            self.run_stage(capture=str(Path(capture).with_name("native-ux-search.png")))
+            self.capture_window(str(Path(capture).with_name("native-ux-search.png")))
         self.assertFalse(self.server.requests)
         self.assertFalse(self.server.posts)
         self.client.request("object.set", {"objectName": "partyResults", "property": "currentRow", "value": 0})
@@ -2594,7 +2608,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
             self.set_text("partyMessage", "")
             self.eventually(lambda: not self.run_stage()["panelNoticeVisible"], "the transient notice did not dismiss", seconds=7)
             self.assertEqual(self.magic_bounds(), bounds, "dismissing the notice changed panel geometry")
-            self.run_stage(capture=str(Path(capture).with_name("native-ux-empty.png")))
+            self.capture_window(str(Path(capture).with_name("native-ux-empty.png")))
 
     def test_chat_processing_and_smooth_idle_return(self):
         stamp = int(time.time() * 1000)
@@ -2642,7 +2656,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         height = scroll("maximum")
         capture = os.environ.get("PARTY_CHAT_CAPTURE")
         if capture:
-            self.run_stage(capture=capture)
+            self.capture_window(capture)
         self.server.processing_ids = []
         self.eventually(lambda: self.run_stage()["processingCount"] == 0, "explicit completion did not clear the processing dot")
         self.assertNotIn("●", self.client.request("object.get", {"objectName": "partyChat", "property": "plainText"}))
@@ -2864,7 +2878,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual(self.magic_bounds(), bounds)
         capture = os.environ.get("PARTY_STAGE_CAPTURE")
         if capture:
-            self.run_stage(capture=str(Path(capture).with_name("native-artwork-queue.png")))
+            self.capture_window(str(Path(capture).with_name("native-artwork-queue.png")))
 
     def test_playback_is_explicit_attributed_and_uses_monotonic_canonical_state(self):
         (self.folder / "admin-token").write_text("private-fixture-token")
@@ -3028,7 +3042,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertNotIn("private-fixture-token", json.dumps(self.run_stage()))
         capture = os.environ.get("PARTY_SOURCE_LYRICS_CAPTURE")
         if capture:
-            self.run_stage(capture=str(Path(capture).with_name("native-source-lyrics-line.png")))
+            self.capture_window(str(Path(capture).with_name("native-source-lyrics-line.png")))
         time.sleep(.15)
         self.assertEqual(self.run_stage()["sourceLyrics"]["positionMs"], 1500)
         frame = self.publish_source_lyrics(progressMs=3500)
@@ -3057,7 +3071,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual(self.editor_draft(), draft); self.assertEqual(self.magic_bounds(), bounds)
         self.assertTrue(self.client.request("object.get", {"objectName": "partyMessage", "property": "focus"}))
         if capture:
-            self.run_stage(capture=str(Path(capture).with_name("native-source-lyrics-static.png")))
+            self.capture_window(str(Path(capture).with_name("native-source-lyrics-static.png")))
         self.state["karaoke"] = {"enabled": True, "source": "manual", "title": "Ručna originalna proba", "status": "paused",
                                  "positionMs": 1500, "sampledAt": int(time.time() * 1000), "durationMs": 8000,
                                  "lines": [{"text": "Ručno zadani redak.", "startMs": 1000, "endMs": 6000,
@@ -3195,7 +3209,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertTrue(self.client.request("object.get", {"objectName": "partyMessage", "property": "focus"}))
         capture = os.environ.get("PARTY_LYRICS_CAPTURE")
         if capture:
-            self.run_stage(capture=str(Path(capture).with_name("native307-lyrics-unavailable.png")))
+            self.capture_window(str(Path(capture).with_name("native307-lyrics-unavailable.png")))
         self.state["karaoke"] = {"enabled": True, "title": "The prepared cue title", "source": "spotify", "status": "paused",
                                  "trackUid": "lyrics-first", "trackUri": "spotify:track:first", "durationMs": 9000,
                                  "positionMs": 1500, "sampledAt": int(time.time() * 1000), "clockState": "paused",
@@ -3217,7 +3231,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.eventually(lambda: "note" in self.run_stage()["karaoke"], "the matched lyric was not rendered")
         self.assertEqual(self.run_stage()["karaoke"]["bounds"], lyric_bounds)
         if capture:
-            self.run_stage(capture=capture)
+            self.capture_window(capture)
         self.state["nowPlaying"]["uri"] = "spotify:track:relinked"
         self.assertTrue(publish()["available"], "a relinked URI broke the authoritative occurrence binding")
         self.state["nowPlaying"]["uid"] = "lyrics-second"
@@ -3414,7 +3428,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual(frame["lineBounds"], line_bounds, "highlighting moved the lyric area")
         capture = os.environ.get("PARTY_KARAOKE_CAPTURE")
         if capture:
-            self.run_stage(capture=capture)
+            self.capture_window(capture)
         photo = self.folder / "original-test-photo.ppm"
         photo.write_bytes(b"P6\n16 9\n255\n" + bytes(component for y in range(9) for x in range(16)
                                                     for component in (30 + x * 8, 55 + y * 14, 100)))
@@ -3426,7 +3440,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.eventually(lambda: self.run_stage()["captionId"] == "karaoke-photo", "the photo caption was not shown")
         self.assertTrue(self.run_stage()["bookLoaded"])
         if capture:
-            self.run_stage(capture=str(Path(capture).with_name("karaoke-photo-test.png")))
+            self.capture_window(str(Path(capture).with_name("karaoke-photo-test.png")))
         frame = change(positionMs=-4000, status="paused")
         self.assertEqual(frame["countInMs"], 5000, "count-in ignored the negative pre-roll")
         # Measure the clock interval instead of assuming the private GUI round
