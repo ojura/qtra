@@ -1,8 +1,10 @@
 // Checks the shared text-fitting rule of include/demo/party_text.h: text shrinks
 // to its minimum size before it is cut, a cut ends on a whole word with "…",
 // a word longer than a line is cut inside, formatted parts are measured as
-// drawn and keep their characters through a cut, and the drawn lines stay inside the
-// box whenever one line at the minimum size is not taller than the box.
+// drawn and keep their characters through a cut, wrapped lines break where a
+// sentence ends and then evenly at the same size and line count, and the drawn
+// lines stay inside the box whenever one line at the minimum size is not taller
+// than the box.
 #include "demo/party_text.h"
 
 #include <QGuiApplication>
@@ -76,6 +78,42 @@ int main(int argc, char** argv)
     check(broken.lines == 2 && !broken.shortened, "line breaks are kept", QString::number(broken.lines));
     check(party_text::lines(broken) == QStringLiteral("Prvi red\nDrugi red"), "lines() returns the laid-out lines", party_text::lines(broken));
 
+    // Where a sentence ends: a full stop, "!", "?" or "…" before closing quotes,
+    // followed by a capital; not an ordinal, an initial or a comma.
+    using party_text::detail::endsSentence;
+    check(endsSentence(u"došao.", u"Koreografija:"), "a full stop before a capital ends a sentence");
+    check(endsSentence(u"kraj!", u"Sad"), "an exclamation mark ends a sentence");
+    check(endsSentence(u"kraj.\u201d", u"\u201eNovi"), "a sentence ends before a closing quote");
+    check(!endsSentence(u"21.", u"Studenoga"), "an ordinal does not end a sentence");
+    check(!endsSentence(u"J.", u"Oršulić"), "an initial does not end a sentence");
+    check(!endsSentence(u"riječ,", u"Dalje"), "a comma does not end a sentence");
+    check(!endsSentence(u"došao.", u"koreografija"), "a sentence ends only before a capital");
+
+    // Two sentences that wrap to two lines break between the sentences, at the
+    // size and line count the text fits at anyway.
+    const QString first = QStringLiteral("Dress code: ono u čemu si došao.");
+    const QString second = QStringLiteral("Koreografija: ono što se upravo dogodilo.");
+    const QFontMetricsF caption(font(40));
+    const double sentenceBox = std::max(caption.horizontalAdvance(first), caption.horizontalAdvance(second)) * 1.15;
+    const auto sentences = party_text::fit(first + QLatin1Char(' ') + second, font(40), QRectF(0, 0, sentenceBox, 200), flags, 2, 40);
+    check(sentences.lines == 2 && !sentences.shortened && sentences.fits, "two sentences fit in two lines",
+          QString::number(sentences.lines));
+    check(party_text::lines(sentences) == first + QLatin1Char('\n') + second, "the lines break where the sentence ends",
+          party_text::lines(sentences));
+    check(sentences.sentenceBreaks == 1, "the fit counts its sentence break", QString::number(sentences.sentenceBreaks));
+    checkInside(sentences, QStringLiteral("sentences"));
+
+    // Without a sentence end, wrapped lines come out even: the last line does
+    // not hold one word left over from a full first line.
+    const QString counting = QStringLiteral("jedan dva tri četiri pet šest sedam osam devet deset");
+    const QFontMetricsF plainMetrics(font(30));
+    const double countingBox = plainMetrics.horizontalAdvance(counting.left(counting.lastIndexOf(QLatin1Char(' ')))) + 2;
+    const auto even = party_text::fit(counting, font(30), QRectF(0, 0, countingBox, 200), flags, 2, 30);
+    const QStringList evenLines = party_text::lines(even).split(QLatin1Char('\n'));
+    check(even.lines == 2 && evenLines.size() == 2 && evenLines.last().contains(QLatin1Char(' ')),
+          "wrapped lines are even, without one word left on the last", party_text::lines(even));
+    checkInside(even, QStringLiteral("even"));
+
     // Formats take part in the measuring: a bold key makes the text wider, and
     // a cut keeps the spacing between groups, so the formats still cover the
     // same characters and the ellipsis belongs to the group that was cut.
@@ -122,7 +160,13 @@ int main(int argc, char** argv)
             ++checked;
         }
         check(result.lines <= lines || !result.fits, "never more lines than allowed", label);
-        if (!result.shortened) check(result.text == QString(text).replace(QLatin1Char('\n'), QChar::LineSeparator), "an uncut text is whole", label);
+        if (!result.shortened) {
+            // Whole, apart from spaces made line breaks.
+            QString whole = result.text;
+            for (qsizetype i = 0; i < whole.size() && i < text.size(); ++i)
+                if (whole[i] == QChar::LineSeparator && text[i] == QLatin1Char(' ')) whole[i] = QLatin1Char(' ');
+            check(whole == QString(text).replace(QLatin1Char('\n'), QChar::LineSeparator), "an uncut text is whole", label);
+        }
     }
     check(checked > 1000, "the random sweep exercised enough boxes", QString::number(checked));
 

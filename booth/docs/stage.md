@@ -419,7 +419,13 @@ Every text box on the stage follows one rule, `include/demo/party_text.h`. Text
 takes the largest size, from its design size down to a minimum, at which it fits
 its box in at most a given number of lines. Text that does not fit even at the
 minimum size is cut at a whole word and ends with "…"; a single word longer than
-a line is cut inside the word. The same layout measures the text and draws it, so
+a line is cut inside the word. Text that wraps keeps the size and the line count
+it fits at, and chooses where its lines break: first at the end of a sentence,
+wherever that keeps the line count, then so the lines come out as even as the box
+allows, so a last line does not hold one leftover word. A full stop after a
+number or a single letter ("21. studenoga", an initial) does not end a sentence.
+Each fit's record in a status reports `sentenceBreaks`, the lines that end where
+a sentence ends. The same layout measures the text and draws it, so
 what is drawn is what was measured. Parts of a text can differ in weight and
 colour, such as a key in bold cyan before what it does; they are measured as
 drawn, and a cut keeps the text before it unchanged, so each part keeps its look.

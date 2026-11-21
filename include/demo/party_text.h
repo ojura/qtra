@@ -4,8 +4,11 @@
 // from its design size down to a minimum, at which it fits its box in at most a
 // given number of lines. Text that does not fit even at the minimum size is cut
 // at a whole word and ends with "…"; a single word longer than a line is cut
-// inside the word. The same layout measures the text and draws it, so what is
-// drawn is what was measured, and a Fit says whether it stayed inside its box.
+// inside the word. Text that wraps keeps the size and the line count it fits at,
+// and its lines break at the end of a sentence wherever that keeps them, then as
+// evenly as the box allows, so a last line does not hold one word. The same
+// layout measures the text and draws it, so what is drawn is what was measured,
+// and a Fit says whether it stayed inside its box.
 // Formats can set parts of the text apart, such as a key in bold and colour
 // before what it does; they take part in the measuring as well.
 //
@@ -30,13 +33,15 @@
 namespace party_text {
 
 struct Fit {
-    QString text;                    // as drawn: the whole text, or cut and ending in "…"
+    QString text;                    // as drawn: the whole text, or cut and ending in "…"; a space
+                                     // where a line was made to break is a line separator
     QFont font;                      // at the size chosen
     QRectF box;                      // the box the text was fitted to
     QRectF bounds;                   // the laid-out lines' extent
     int alignment = Qt::AlignCenter;
     double gap = 0;                  // extra space between lines
     int lines = 0;
+    int sentenceBreaks = 0;          // lines that end where a sentence ends
     bool shortened = false;          // words were cut
     bool fits = true;                // the lines stay inside the box
     QList<QTextLayout::FormatRange> formats;  // over `text`, cut to its length
@@ -91,6 +96,118 @@ inline QString ended(QString text)
 {
     while (!text.isEmpty() && (text.back().isSpace() || QStringLiteral(",;:-–").contains(text.back()))) text.chop(1);
     return text + QStringLiteral("…");
+}
+
+
+// Whether a sentence ends at the gap between `before` (the word ending there)
+// and `after` (the word starting after it): the word ends in ".", "!", "?" or
+// "…", before any closing quotes or brackets, and the next word starts with a
+// capital, after any opening quotes or brackets. A full stop after a number or
+// a single letter ends an ordinal ("21. studenoga") or an initial, not a sentence.
+inline bool endsSentence(QStringView before, QStringView after)
+{
+    const QString closers = QStringLiteral(")]}»\"'”’"), openers = QStringLiteral("([{«\"'„“‘");
+    while (!before.isEmpty() && closers.contains(before.back())) before.chop(1);
+    while (!after.isEmpty() && openers.contains(after.front())) after = after.mid(1);
+    if (before.isEmpty() || after.isEmpty() || !after.front().isUpper()) return false;
+    const QChar last = before.back();
+    if (last == QLatin1Char('.')) {
+        const QStringView stem = before.chopped(1);
+        if (stem.isEmpty() || stem.size() == 1) return false;
+        return !std::all_of(stem.begin(), stem.end(), [](QChar c) { return c.isDigit(); });
+    }
+    return QStringLiteral("!?…").contains(last);
+}
+
+// Chooses where a text that fits in `lines` lines breaks, keeping that count:
+// first as many breaks as possible where a sentence ends, then the lines as even
+// as possible (the least sum of squared space left at their ends). Returns the
+// text with each chosen space made a line separator and the count of sentence
+// breaks, or an empty text when no such layout is found. Line breaks already in
+// the text stay; a text with an empty line keeps the layout it has.
+struct Breaks { QString text; int sentences = 0; };
+inline Breaks rebreak(const QString& text, const QFont& font, double width, const QList<QTextLayout::FormatRange>& formats,
+                      int lines)
+{
+    const auto gapChar = [](QChar c) { return c == QLatin1Char(' ') || c == QChar::LineSeparator; };
+    struct Word { qsizetype start, end; };
+    QList<Word> words; QList<bool> forced;   // forced[k]: the text breaks after word k
+    for (qsizetype i = 0; i < text.size();) {
+        if (gapChar(text[i])) {
+            if (words.isEmpty()) return {};
+            int separators = 0; qsizetype j = i;
+            for (; j < text.size() && gapChar(text[j]); ++j) separators += text[j] == QChar::LineSeparator;
+            if (separators > 1 || j == text.size()) return {};
+            forced.append(separators == 1); i = j;
+        } else {
+            qsizetype j = i; while (j < text.size() && !gapChar(text[j])) ++j;
+            words.append({i, j}); i = j;
+        }
+    }
+    const int count = int(words.size());
+    if (count < 2 || lines < 2 || lines > count) return {};
+
+    // Where each character starts, from the text laid out as one line with its
+    // formats, so a line's width is the distance from its first to its last word.
+    QString flat = text; flat.replace(QChar::LineSeparator, QLatin1Char(' '));
+    QTextLayout layout(flat, font);
+    QTextOption one; one.setWrapMode(QTextOption::NoWrap); layout.setTextOption(one);
+    if (!formats.isEmpty()) layout.setFormats(within(formats, flat.size()));
+    layout.beginLayout();
+    QTextLine line = layout.createLine();
+    if (!line.isValid()) { layout.endLayout(); return {}; }
+    line.setLineWidth(1e7);
+    layout.endLayout();
+    const auto x = [&](qsizetype position) { return line.cursorToX(int(position)); };
+
+    QList<bool> sentence(count - 1);
+    for (int k = 0; k + 1 < count; ++k)
+        sentence[k] = endsSentence(QStringView(text).mid(words[k].start, words[k].end - words[k].start),
+                                   QStringView(text).mid(words[k + 1].start, words[k + 1].end - words[k + 1].start));
+
+    // best[l][k]: the best l lines that end after word k. A cost is the count of
+    // sentence breaks, more being better, then the squared space left, less
+    // being better.
+    struct Cost { int sentences = -1; double ragged = 0; int from = -1; };
+    const auto better = [](const Cost& a, const Cost& b) {
+        if (b.sentences < 0) return a.sentences >= 0;
+        if (a.sentences < 0) return false;
+        return a.sentences != b.sentences ? a.sentences > b.sentences : a.ragged < b.ragged - 1e-9;
+    };
+    QList<QList<Cost>> best(lines + 1, QList<Cost>(count));
+    for (int l = 1; l <= lines; ++l) {
+        for (int k = l - 1; k < count; ++k) {
+            if (k + 1 < count && l == lines) continue;      // the last line ends the text
+            // This line holds words j..k. It may not run past a line break the
+            // text forces, so every forced break ends a line.
+            for (int j = k; j >= l - 1; --j) {
+                if (j < k && forced[j]) break;
+                const double used = x(words[k].end) - x(words[j].start);
+                if (used > width + .5) break;
+                Cost cost;
+                if (l == 1) { if (j != 0) continue; cost.sentences = 0; }
+                else {
+                    const Cost& before = best[l - 1][j - 1];
+                    if (before.sentences < 0) continue;
+                    cost.sentences = before.sentences + (sentence[j - 1] ? 1 : 0);
+                    cost.ragged = before.ragged;
+                }
+                const double left = std::max(0.0, width - used);
+                cost.ragged += left * left; cost.from = j;
+                if (better(cost, best[l][k])) best[l][k] = cost;
+            }
+        }
+    }
+    const Cost& last = best[lines][count - 1];
+    if (last.sentences < 0) return {};
+    Breaks result; result.text = text; result.sentences = last.sentences;
+    for (int l = lines, k = count - 1; l > 1; --l) {
+        const int j = best[l][k].from;
+        const qsizetype space = words[j - 1].end;               // the gap after word j - 1
+        if (!forced[j - 1]) result.text[space] = QChar::LineSeparator;
+        k = j - 1;
+    }
+    return result;
 }
 
 } // namespace detail
@@ -165,7 +282,20 @@ inline Fit fit(const QString& source, const QFont& base, const QRectF& box, int 
     }
 
     result.formats = detail::within(formats, result.text.size());
-    const auto extent = detail::measure(result.text, result.font, width, alignment, gap, result.formats);
+    auto extent = detail::measure(result.text, result.font, width, alignment, gap, result.formats);
+    if (!result.shortened && extent.lines > 1) {
+        // Same size, same line count: break where sentences end, then evenly.
+        // The chosen breaks are kept only if the text laid out with them has as
+        // many lines and stays inside the box.
+        const auto breaks = detail::rebreak(result.text, result.font, width, result.formats, extent.lines);
+        if (breaks.text == result.text) result.sentenceBreaks = breaks.sentences;   // only the text's own breaks
+        else if (!breaks.text.isEmpty()) {
+            const auto rebroken = detail::measure(breaks.text, result.font, width, alignment, gap, result.formats);
+            if (rebroken.lines == extent.lines && rebroken.height <= box.height() + .5 && rebroken.width <= width + .5) {
+                result.text = breaks.text; result.sentenceBreaks = breaks.sentences; extent = rebroken;
+            }
+        }
+    }
     result.lines = extent.lines;
     const double y = (alignment & Qt::AlignBottom) ? box.bottom() - extent.height
         : (alignment & Qt::AlignVCenter) ? box.center().y() - extent.height / 2 : box.top();
@@ -213,12 +343,14 @@ inline QString lines(const Fit& fit)
 }
 
 // How a fit came out, for a module's status: the box, the lines' extent, the
-// size chosen, the line count, whether words were cut and whether it fits.
+// size chosen, the line count, how many lines end where a sentence ends,
+// whether words were cut and whether it fits.
 inline QJsonObject record(const Fit& fit)
 {
     const auto rect = [](const QRectF& r) { return QJsonArray{r.x(), r.y(), r.width(), r.height()}; };
     return {{QStringLiteral("box"), rect(fit.box)}, {QStringLiteral("bounds"), rect(fit.bounds)},
             {QStringLiteral("pixels"), fit.font.pixelSize()}, {QStringLiteral("lines"), fit.lines},
+            {QStringLiteral("sentenceBreaks"), fit.sentenceBreaks},
             {QStringLiteral("shortened"), fit.shortened}, {QStringLiteral("fits"), fit.fits}};
 }
 
