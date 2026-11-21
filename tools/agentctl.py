@@ -416,6 +416,12 @@ def module_from(args: argparse.Namespace, path: str) -> tuple[Path, bool]:
     return Path(built["output"]), True
 
 
+# Where agentctl runs the patch-service module's status and accept requests.
+# The module declares no executor; its check and its patch service work on the
+# agent's thread, the gui executor, where every generation has been run.
+PATCH_SERVICE_EXECUTOR = "gui"
+
+
 def deciding_bridge(client: "AgentClient", timeout: float = 10.0,
                     on_event: EventHandler | None = None) -> tuple[str | None, list[JsonObject]]:
     """The generation of the patch-service module whose check decides loads
@@ -432,7 +438,8 @@ def deciding_bridge(client: "AgentClient", timeout: float = 10.0,
     asked: list[JsonObject] = []
     for generation in generations:
         module_id = str(generation["id"])
-        data = (run_snippet(client, module_id, "gui", {"action": "status"}, None, timeout, on_event)
+        data = (run_snippet(client, module_id, PATCH_SERVICE_EXECUTOR, {"action": "status"}, None, timeout,
+                            on_event)
                 .get("finished") or {}).get("data") or {}
         status = data.get("result") if data.get("outcome") == "completed" else None
         if not isinstance(status, dict):
@@ -464,7 +471,7 @@ def load_module(client: "AgentClient", path: Path, accept: list[str] | None = No
                 raise ProtocolError(f"no generation of the {module_interface.BRIDGE_NAME} module decides loads in "
                                     f"this host, so nothing would read the accepted headers for {path}; asked: "
                                     f"{json.dumps(asked)}", "accept_refused")
-            ran = run_snippet(client, deciding, "gui",
+            ran = run_snippet(client, deciding, PATCH_SERVICE_EXECUTOR,
                               {"action": "accept", "path": str(path), "headers": list(accept)}, None, timeout,
                               on_event)
             data = (ran.get("finished") or {}).get("data") or {}
@@ -512,13 +519,20 @@ def admission_of(client: "AgentClient", module_id: str) -> JsonObject | None:
 def run_snippet(
     client: "AgentClient",
     module_id: str,
-    executor: str,
+    executor: str | None,
     request: Any,
     target: JsonObject | None,
     timeout: float,
     on_event: EventHandler | None = None,
 ) -> JsonObject:
-    params: JsonObject = {"moduleId": module_id, "executor": executor, "request": request}
+    """snippet.run, waited for. An executor of None leaves the key out, and the
+    host decides where the request runs: the executor its answer names
+    ("started"). The keys are sent in the order moduleId, executor, request,
+    target."""
+    params: JsonObject = {"moduleId": module_id}
+    if executor is not None:
+        params["executor"] = executor
+    params["request"] = request
     if target:
         params["target"] = target
     started = client.request("snippet.run", params, on_event=on_event)
@@ -606,7 +620,7 @@ def hand_over(
     ran = run_snippet(
         client,
         outgoing["id"],
-        executor or recorded_executor(outgoing) or "gui",
+        executor or recorded_executor(outgoing),
         parse_json(handover_request),
         target,
         timeout,
@@ -693,7 +707,7 @@ def current_generation(client: "AgentClient", name: str,
             "newest of that name that has run: no generation has written an installed entry")
 
 
-def describe_generation(client: "AgentClient", module_id: str, executor: str, target: JsonObject | None,
+def describe_generation(client: "AgentClient", module_id: str, executor: str | None, target: JsonObject | None,
                         timeout: float, on_event: EventHandler | None = None) -> tuple[JsonObject | None, JsonObject]:
     """Asks a generation {"describe": true}. Returns its answer, or None when
     it does not answer that request, together with the run's record. A module
@@ -717,13 +731,21 @@ def run_generation(client: "AgentClient", module_id: str, outgoing: JsonObject |
     declares, which a host that reads the descriptor reports in module.list
     (and then refuses any other), else the one the module declares when asked
     {"describe": true}, which every module answers before it does anything
-    else. A module that answers it and declares no executor (null) runs where
-    the generation it replaces ran, or without such a record under gui, where
-    the host runs a request that names no executor ("default"). A module that
-    does not answer it ran the question as an ordinary run; it then counts as
-    run under the executor of that run, which is the one the agent recorded for
-    the generation it replaces. Without such a record nothing names an
-    executor, and the caller has to.
+    else. The question goes under the executor recorded for the generation
+    it replaces, or, with nothing recorded, with no executor named, so the
+    host decides where it runs (a host that keeps modules to their declared
+    executor runs it there). A module that answers it and declares no
+    executor (null) runs where the generation it replaces ran, or without such
+    a record with no executor named: the host decides, and the result reports
+    the executor the host started it under ("host"). A module that does not
+    answer it ran the question as an ordinary run; it then counts as run under
+    the executor of that run, which is the one the agent recorded for the
+    generation it replaces. Without such a record nothing names an executor,
+    and the caller has to.
+
+    agentctl names an executor only when something names it: the caller, the
+    descriptor, the module's answer, or the record of the generation it
+    replaces.
     """
     declared = next((m.get("declaredExecutor") for m in loaded_snippet_modules(client)
                      if str(m.get("id")) == str(module_id)), None)
@@ -733,11 +755,10 @@ def run_generation(client: "AgentClient", module_id: str, outgoing: JsonObject |
         executor = {"executor": declared, "source": "descriptor"}
     else:
         recorded = recorded_executor(outgoing)
-        probe = recorded or "gui"
-        if probe == "object" and target is None:
+        if recorded == "object" and target is None:
             raise ValueError("the generation being replaced ran under the object executor, and module.list "
                              "does not report the object it ran on; pass --target-name or --target-id")
-        answer, probed = describe_generation(client, module_id, probe, target, timeout, on_event)
+        answer, probed = describe_generation(client, module_id, recorded, target, timeout, on_event)
         if answer is not None and answer["executor"] is not None:
             executor = {"executor": answer["executor"], "source": "describe"}
         elif answer is not None:
@@ -745,10 +766,10 @@ def run_generation(client: "AgentClient", module_id: str, outgoing: JsonObject |
                          "note": "the module answers describe and declares no executor, so it runs under the "
                                  "executor recorded for the generation it replaces"}
                         if recorded is not None else
-                        {"executor": "gui", "source": "default",
+                        {"executor": None, "source": "host",
                          "note": "the module answers describe and declares no executor, and the generation it "
-                                 "replaces has no recorded run, so it runs under gui, where the host runs a "
-                                 "request that names no executor"})
+                                 "replaces has no recorded run, so the request named no executor and the host "
+                                 "decided; executor is the one the host started it under"})
         elif recorded is not None:
             executor = {"executor": recorded, "source": "recorded",
                         "note": "the module does not answer describe, so that request ran as an ordinary run "
@@ -757,14 +778,17 @@ def run_generation(client: "AgentClient", module_id: str, outgoing: JsonObject |
                 return {"executor": executor, **probed}
         else:
             data = (probed.get("finished") or {}).get("data") or {}
+            ran_under = (probed.get("started") or {}).get("executor")
             raise ValueError(
                 "the module does not answer describe and the generation it replaces has no recorded run, so "
-                f"nothing names its executor; its describe request ran under gui ({data.get('outcome')}). "
-                "Pass --executor")
+                f"nothing names its executor; its describe request named none, and the host ran it under "
+                f"{ran_under} ({data.get('outcome')}). Pass --executor")
     if executor["executor"] == "object" and target is None:
         raise ValueError("this module runs under the object executor; pass --target-name or --target-id")
     ran = run_snippet(client, module_id, executor["executor"], request,
                       target if executor["executor"] == "object" else None, timeout, on_event)
+    if executor["source"] == "host":
+        executor["executor"] = (ran.get("started") or {}).get("executor")
     return {"executor": executor, **ran}
 
 
@@ -1347,7 +1371,9 @@ def build_parser() -> argparse.ArgumentParser:
     snippet = subparsers.add_parser("snippet", help="load a snippet, or build it from a source, run it, and optionally await it")
     snippet.add_argument("path")
     build_options(snippet)
-    snippet.add_argument("--executor", choices=EXECUTORS, default="gui")
+    snippet.add_argument("--executor", choices=EXECUTORS, default=None,
+                         help="where the request runs; without it the request names none and the host "
+                              "decides, as its answer (started) reports")
     target = snippet.add_mutually_exclusive_group()
     target.add_argument("--target-name")
     target.add_argument("--target-id")
@@ -1592,11 +1618,10 @@ def main(argv: list[str] | None = None) -> int:
                     )
                 loaded = load_module(client, Path(resolved), args.accept_header, timeout=args.timeout,
                                      on_event=show_event)
-                params: JsonObject = {
-                    "moduleId": loaded["moduleId"],
-                    "executor": args.executor,
-                    "request": request,
-                }
+                params: JsonObject = {"moduleId": loaded["moduleId"]}
+                if args.executor is not None:
+                    params["executor"] = args.executor
+                params["request"] = request
                 if args.executor == "object":
                     if args.target_name:
                         params["target"] = {"objectName": args.target_name}

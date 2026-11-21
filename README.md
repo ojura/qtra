@@ -1238,10 +1238,15 @@ declares a release entry point and the agent knows where it ran. The new
 generation runs under the executor it declares: every module answers a request
 `{"describe": true}` with `{"name", "executor", "installed"}` before it does
 anything else, under any executor, and `reload` asks the freshly loaded
-generation before it runs it. A module that declares no executor answers with
-`executor` null; it runs where the generation it replaces ran, or without such a
-record under `gui`, where the host runs a request that names none (`default`).
-A module built before that request existed runs
+generation before it runs it, under the executor recorded for the generation it
+replaces, or with no executor named when nothing is recorded, so the host
+decides where it runs (a host that keeps modules to their declared executor
+runs it there). A module that declares no executor answers with `executor`
+null; it runs where the generation it replaces ran, or without such a record
+with no executor named, and the output reports the executor the host started it
+under (`host`). agentctl names an executor only when something names it: the
+caller, the descriptor, the module's answer, or the record of the generation it
+replaces. A module built before that request existed runs
 the question as an ordinary run, under the executor the agent recorded for the
 generation it replaces (`lastExecutor` in `module.list`, or else
 `lastAttemptedExecutor`); with no such record nothing names its executor, and

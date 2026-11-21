@@ -573,10 +573,16 @@ class HandoverTests(unittest.TestCase):
 
 class ScriptedClient:
     """Answers module.list, stash.get and snippet.run from tables; a run's
-    answer is looked up by module and request and given the executor."""
+    answer is looked up by module and request and given the executor it ran
+    under. runs records each snippet.run as sent, with None for an executor the
+    request left out; the fake host then decides as `keeps` says (a host that
+    keeps a module to its declared executor), and otherwise runs it under gui,
+    its own choice, and its answer names the executor it chose."""
 
-    def __init__(self, modules: list[dict], stash: dict | None = None, answers: dict | None = None) -> None:
+    def __init__(self, modules: list[dict], stash: dict | None = None, answers: dict | None = None,
+                 keeps: dict | None = None) -> None:
         self.modules, self.stash, self.answers, self.runs = modules, stash or {}, answers or {}, []
+        self.keeps, self.ran_under = keeps or {}, []
 
     def request(self, command: str, params: dict | None = None, on_event: Any = None) -> Any:
         if command == "module.list":
@@ -586,13 +592,15 @@ class ScriptedClient:
                 return {"key": params["key"], "moduleId": self.stash[params["key"]]}
             raise ProtocolError("no stash entry under that key", "stash_key_not_found")
         if command == "snippet.run":
-            self.runs.append((params["moduleId"], params["executor"], params["request"]))
-            return {"operationId": str(len(self.runs))}
+            self.runs.append((params["moduleId"], params.get("executor"), params["request"]))
+            ran_under = params.get("executor") or self.keeps.get(params["moduleId"], "gui")
+            self.ran_under.append(ran_under)
+            return {"operationId": str(len(self.runs)), "executor": ran_under, "moduleId": params["moduleId"]}
         raise AssertionError(command)
 
     def wait_for_operation(self, operation_id: str, timeout: float = 0, on_event: Any = None) -> dict:
-        module, executor, request = self.runs[int(operation_id) - 1]
-        return {"data": self.answers[module](executor, request)}
+        module, _sent, request = self.runs[int(operation_id) - 1]
+        return {"data": self.answers[module](self.ran_under[int(operation_id) - 1], request)}
 
 
 def describes(executor: str | None):
@@ -698,13 +706,24 @@ class RunGenerationTests(unittest.TestCase):
                 self.assertIn("declares no executor", ran["executor"]["note"])
                 self.assertEqual(client.runs, [("12", "render", {"describe": True}), ("12", "render", {"x": 1})])
 
-    def test_without_a_predecessor_it_runs_where_the_host_runs_a_request_that_names_none(self) -> None:
+    def test_without_a_predecessor_the_request_names_no_executor_and_the_host_decides(self) -> None:
         for host, entry in self.DECLARING_NONE.items():
             with self.subTest(host=host):
-                client = ScriptedClient([entry], answers={"12": describes(None)})
+                client = ScriptedClient([entry], answers={"12": describes(None)}, keeps={"12": "render"})
                 ran = run_generation(client, "12", None, None, None, {"x": 1}, 5)
-                self.assertEqual((ran["executor"]["executor"], ran["executor"]["source"]), ("gui", "default"))
-                self.assertEqual(client.runs, [("12", "gui", {"describe": True}), ("12", "gui", {"x": 1})])
+                # The executor reported is the one the host started it under.
+                self.assertEqual((ran["executor"]["executor"], ran["executor"]["source"]), ("render", "host"))
+                self.assertEqual(client.runs, [("12", None, {"describe": True}), ("12", None, {"x": 1})])
+
+    def test_with_nothing_recorded_the_describe_question_names_no_executor(self) -> None:
+        # A host that keeps a module to its declared executor without listing it
+        # (the older host with the executor check): the question goes with no
+        # executor, the host runs it under render, and the module's answer
+        # names the executor of the run.
+        client = ScriptedClient([self.BEFORE_THE_FIELD], answers={"12": describes("render")}, keeps={"12": "render"})
+        ran = run_generation(client, "12", None, None, None, {"stateFile": "s"}, 5)
+        self.assertEqual(ran["executor"], {"executor": "render", "source": "describe"})
+        self.assertEqual(client.runs, [("12", None, {"describe": True}), ("12", "render", {"stateFile": "s"})])
 
     def test_a_module_without_describe_runs_where_the_outgoing_generation_ran(self) -> None:
         for host, entry in self.DECLARING_NONE.items():
@@ -720,8 +739,11 @@ class RunGenerationTests(unittest.TestCase):
         for host, entry in self.DECLARING_NONE.items():
             with self.subTest(host=host):
                 client = ScriptedClient([entry], answers={"12": ignores_describe})
-                with self.assertRaisesRegex(ValueError, "--executor"):
+                with self.assertRaisesRegex(ValueError, "--executor") as refused:
                     run_generation(client, "12", None, None, None, {}, 5)
+                # It says where the host ran the question, which named none.
+                self.assertIn("the host ran it under gui", str(refused.exception))
+                self.assertEqual(client.runs, [("12", None, {"describe": True})])
 
 
 class ManifestTests(unittest.TestCase):

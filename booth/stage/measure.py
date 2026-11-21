@@ -71,7 +71,7 @@ class Stage:
         module, found = current_generation(self.client, name)
         if module is None:
             raise SystemExit(f'{name}: {found}')
-        ran = run_snippet(self.client, str(module['id']), recorded_executor(module) or 'gui', request, None, 25)
+        ran = run_snippet(self.client, str(module['id']), recorded_executor(module), request, None, 25)
         data = (ran.get('finished') or {}).get('data') or {}
         return data.get('result') or {}
 
