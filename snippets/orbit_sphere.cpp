@@ -212,12 +212,7 @@ bool installSphere(CubeWidget* cube, QString& error)
     state->vertexArray.release();
     state->vertexBuffer.release();
 
-    state->scene = party_scene::Scene::acquire(cube);
-    if (!state->scene) {
-        error = QStringLiteral("Release the incompatible party scene owners first");
-        delete state;
-        return false;
-    }
+    state->scene = party_scene::Scene::acquire(cube, &state->geometryOwner);
     state->geometryOwner.setObjectName(QStringLiteral("partyOrbitGeometry"));
     party_scene::GeometryPasses passes;
     passes.prepare = [cube, state] { prepareOrbitingSphere(cube, *state); };

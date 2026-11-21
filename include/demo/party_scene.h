@@ -47,12 +47,6 @@
 
 namespace party_scene {
 
-// The layout number of Scene, Frame and the types they hold (party_registry.h).
-// 5: Frame and Scene carry fitted text records besides the tags.
-// 6: a sprite can be a front actor, drawn by the scene's front layer.
-// 7: front actors are rasterized into the atlas and the front layer copies them out.
-// 8: a sprite has an opacity and a fade group, and the scene fades groups (Fade).
-enum : int { sceneLayout = 8 + PARTY_REGISTRY_ABI_SHIFT };
 
 // QPainter's arcs measure angles in sixteenths of a degree.
 inline constexpr int arcUnits = 16;
@@ -952,17 +946,18 @@ private:
 // with depth testing off). That holds from the first to the last module of a
 // rolling reload in which a layout changed.
 class Scene final : public QObject {
+    // The scene is one object the party's modules share (include/agent/shared_object.h).
+    QTRA_SHARED_OBJECT("partySceneDepth");
 public:
-    enum : int { abi = sceneLayout };
     using Provider = std::function<void(Frame&)>;
-    // The cube's scene of this module's layout, created when there is none.
-    // The scene deletes itself when its last owner leaves; add first removes
-    // the owner without that check, so a module that has acquired the scene
-    // keeps it until its own first registration.
-    static Scene* acquire(CubeWidget* cube)
+    // The cube's scene made from this module's code, created when there is
+    // none; `keeper` is the joining module's object that lives as long as its
+    // join (qtra::join). The scene deletes itself when its last owner leaves;
+    // add first removes the owner without that check, so a module that has
+    // acquired the scene keeps it until its own first registration.
+    static Scene* acquire(CubeWidget* cube, QObject* keeper)
     {
-        if (auto* existing = findRegistry<Scene>(cube, QStringLiteral("partySceneDepth"), "partySceneAbi", abi)) return existing;
-        return new Scene(cube);
+        return qtra::join<Scene>(cube, keeper, [cube](const QList<QObject*>&) { return new Scene(cube); });
     }
     void addOwner(QObject* owner, Provider provider) { add(owner, std::move(provider), {}); }
     void addGeometryOwner(QObject* owner, GeometryPasses passes) { add(owner, {}, std::move(passes)); }
@@ -1060,7 +1055,6 @@ private:
     }
     explicit Scene(CubeWidget* cube) : QObject(cube), cube_(cube)
     {
-        setObjectName(QStringLiteral("partySceneDepth")); setProperty("partySceneAbi", int(abi));
         recordClock_.start();
         // The cube's own animation timer drives frames. This timer keeps actors
         // moving only while that timer is stopped.

@@ -204,21 +204,17 @@ inline ControlPlace placeControl(const QRectF& wanted, const std::vector<KeepCle
 }
 
 class Formations final : public QObject {
+    // The marks registry is one object the party's modules share
+    // (include/agent/shared_object.h).
+    QTRA_SHARED_OBJECT("partyFormations");
 public:
-    // The layout number (party_registry.h).
-    // 2: Formation holds the act's keep-clear regions.
-    // 3: each keep-clear region has a kind.
-    // 4: the stage publishes its panels for the act's props.
-    // 5: Formation holds the regions where the act covers the stage's panels,
-    //    and the place for the song card.
-    enum : int { abi = 5 + PARTY_REGISTRY_ABI_SHIFT };
     using Provider = std::function<Formation()>;
-    // The host's registry of this module's layout, created when there is none.
-    static Formations* acquire(QObject* host)
+    // The host's registry made from this module's code, created when there is
+    // none; `keeper` is the joining module's object that lives as long as its
+    // join (qtra::join).
+    static Formations* acquire(QObject* host, QObject* keeper)
     {
-        if (auto* existing = findRegistry<Formations>(host, QStringLiteral("partyFormations"), "partyFormationAbi", abi))
-            return existing;
-        return new Formations(host);
+        return qtra::join<Formations>(host, keeper, [host](const QList<QObject*>&) { return new Formations(host); });
     }
     // One act provides marks at a time; a newer provider replaces the older one.
     void setProvider(QObject* owner, Provider provider)
@@ -254,10 +250,7 @@ public:
     }
     std::vector<KeepClear> panels() const { return panelOwner_ && panels_ ? panels_() : std::vector<KeepClear>{}; }
 private:
-    explicit Formations(QObject* host) : QObject(host)
-    {
-        setObjectName(QStringLiteral("partyFormations")); setProperty("partyFormationAbi", int(abi));
-    }
+    explicit Formations(QObject* host) : QObject(host) {}
     QPointer<QObject> owner_;
     Provider provider_;
     QMetaObject::Connection destroyed_;

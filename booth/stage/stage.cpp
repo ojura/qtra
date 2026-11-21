@@ -4220,7 +4220,7 @@ public:
         configureWindowToggle({});
         window->setWindowTitle(QStringLiteral("LARICS / LYRICS after hours"));
         // The desk lists the shared commands, so the registry exists before it.
-        commands_ = party_scene::Commands::acquire(cube_);
+        commands_ = party_scene::Commands::acquire(cube_, this);
         // The controller exists before the commands: a command is an input to it.
         des_ = qtra::Des::acquire();
         // At host exit the window deletes this stage as one of its children;
@@ -4238,9 +4238,9 @@ public:
         toolTip_ = new StageToolTip(window, this);
         showRequests(true);
         cursorScope_ = new DjCursorScope(window, this);
-        scene_ = party_scene::Scene::acquire(cube_);
+        scene_ = party_scene::Scene::acquire(cube_, this);
         if (scene_) scene_->addOwner(this, [this](party_scene::Frame& frame) { submitScene(frame); });
-        formations_ = party_scene::Formations::acquire(cube_);
+        formations_ = party_scene::Formations::acquire(cube_, this);
         // The act's props keep clear of the stage's own panels.
         if (formations_) formations_->setPanels(this, [this] { return panelRegions(); });
         show(); raise();
@@ -4549,13 +4549,13 @@ public:
                     resizing.insert(QStringLiteral("fleet-delivery-") + robotName(delivery.kind), delivery.fit.size.rate());
             motion.insert(QStringLiteral("moving"), moving); motion.insert(QStringLiteral("resizing"), resizing);
             result.insert(QStringLiteral("motion"), motion);
-            // The marks the last scene frame read, and whether an act of this
-            // stage's registry layout provides them.
+            // The marks the last scene frame read, and whether an act that shares
+            // this stage's marks registry provides them.
             QJsonArray walkers, flyers;
             for (const auto& mark : marks_.walkers) walkers.append(QJsonArray{mark.ground.x(), mark.ground.y()});
             for (const auto& mark : marks_.flyers) flyers.append(QJsonArray{mark.ground.x(), mark.ground.y(), mark.altitude});
             result.insert(QStringLiteral("marks"), QJsonObject{{QStringLiteral("active"), marksActive_},
-                {QStringLiteral("layout"), int(party_scene::Formations::abi)},
+                {QStringLiteral("identity"), qtra::joinIdentity<party_scene::Formations>()},
                 {QStringLiteral("walkers"), walkers}, {QStringLiteral("flyers"), flyers}, {QStringLiteral("laneY"), marks_.laneY}});
         }
         result.insert(QStringLiteral("sceneDepth"), scene_ ? scene_->status()

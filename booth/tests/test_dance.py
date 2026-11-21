@@ -1766,15 +1766,17 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         expect(current["automaticTheme"], "automatic", next_identity)
         self.run_dance(restore=True)
 
-    # Two registry layouts in one host (include/demo/party_registry.h). The
-    # second layout is the dance built with PARTY_REGISTRY_ABI_SHIFT=1, from the
-    # build target test_party_dance_layout_shift.
+    # Two builds of the party registries in one host, at two identities
+    # (include/agent/shared_object.h). The second is the dance built with
+    # QTRA_SHARED_IDENTITY_VARIANT=shift, from the build target
+    # test_party_dance_layout_shift.
 
     def registry_probe(self, shift):
-        """Loads a probe of the party registries of layout shift `shift` into this
-        test's host and returns a function that runs it. Run with front=True, the
-        probe adds an owner of its layout's scene that submits one front actor;
-        front=False removes that owner."""
+        """Loads a probe of the party registries into this test's host, at the
+        dance's identity (shift 0) or at the shifted dance's (shift 1), and
+        returns a function that runs it. Run with front=True, the probe adds an
+        owner of its identity's scene that submits one front actor; front=False
+        removes that owner."""
         probes = type(self).__dict__.get("_registry_probes")
         if probes is None:
             folder = tempfile.TemporaryDirectory(prefix="qtra-registry-probe-")
@@ -1787,7 +1789,8 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
             library = probes["folder"] / f"registry_probe_{shift}.so"
             compiled = subprocess.run([fixture.sys.executable, str(fixture.ROOT / "tools" / "agentctl.py"), "--compact", "compile",
                 "--compile-db", str(fixture.BUILD / "compile_commands.json"), "--context", "booth/stage/stage.cpp",
-                str(source), "--output", str(library), f"--extra=-DPARTY_REGISTRY_ABI_SHIFT={shift}"], capture_output=True, text=True)
+                str(source), "--output", str(library),
+                *(["--extra=-DQTRA_SHARED_IDENTITY_VARIANT=shift"] if shift else [])], capture_output=True, text=True)
             self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
             probes[shift] = library
         module = self.client.request("snippet.load", {"path": str(probes[shift])})["moduleId"]
@@ -1800,13 +1803,14 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         return result["result"]
 
     def layouts(self, probe, name):
-        """The layout numbers of the cube's registries named `name`, in child order."""
+        """The identities of the cube's registries named `name`, in child order."""
         return [layout for registry, layout in probe()["registries"] if registry == name]
 
     def start_second_layout(self):
-        """Runs the layout-shifted dance beside the stage and checks that each
-        layout draws and keeps its commands and marks in its own registries.
-        Returns the shifted module's id, the two probes and the normal layout numbers."""
+        """Runs the shifted dance beside the stage and checks that each identity
+        draws and keeps its commands and marks in its own registries. Returns
+        the shifted module's id, the two probes, and the identities of the
+        normal and of the shifted build."""
         path = fixture.BUILD / "test_party_dance_layout_shift.so"
         dance = fixture.BUILD / "agent_snippet_party_dance.so"
         self.assertTrue(path.exists() and path.stat().st_mtime >= dance.stat().st_mtime,
@@ -1814,15 +1818,17 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
                         "--target test_party_dance_layout_shift")
         normal, shifted = self.registry_probe(0), self.registry_probe(1)
         layout = normal()["layout"]
-        self.assertEqual(shifted()["layout"], {key: value + 1 for key, value in layout.items()})
+        other = shifted()["layout"]
+        self.assertEqual(set(other), set(layout))
+        self.assertTrue(all(other[key] != layout[key] for key in layout), (layout, other))
         module = self.client.request("snippet.load", {"path": str(path)})["moduleId"]
         self.assertEqual(self.run_module(module, stateFile=str(self.stage.state_file), agentSocket=self.beats.path,
                                          act="kolo")["act"], "kolo")
         # The older layout's objects come first among the cube's children, which
         # is what a module that uses QObject::findChild relies on.
-        self.assertEqual(self.layouts(normal, "partySceneDepth"), [layout["scene"], layout["scene"] + 1])
-        self.assertEqual(self.layouts(normal, "partyCommands"), [layout["commands"], layout["commands"] + 1])
-        self.assertEqual(self.layouts(normal, "partyFormations"), [layout["formations"], layout["formations"] + 1])
+        self.assertEqual(self.layouts(normal, "partySceneDepth"), [layout["scene"], other["scene"]])
+        self.assertEqual(self.layouts(normal, "partyCommands"), [layout["commands"], other["commands"]])
+        self.assertEqual(self.layouts(normal, "partyFormations"), [layout["formations"], other["formations"]])
 
         def frames():
             return normal()["scene"]["frames"], shifted()["scene"]["frames"]
@@ -1886,16 +1892,16 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         normal(front=False)
         self.stage.eventually(lambda: normal()["scene"]["owners"] == 1 and normal()["scene"]["front"]["quads"] == 0,
                               "the probe's front actor did not leave the normal layout's scene")
-        return module, normal, shifted, layout
+        return module, normal, shifted, layout, other
 
     def test_two_registry_layouts_draw_side_by_side_and_part_with_the_stage_released_first(self):
-        module, normal, shifted, layout = self.start_second_layout()
-        both_marks = [layout["formations"], layout["formations"] + 1]
+        module, normal, shifted, layout, other = self.start_second_layout()
+        both_marks = [layout["formations"], other["formations"]]
         self.stage.run_stage(restore=True)
         # The stage's scene and command registry leave with it. The marks
         # registry it created stays: marks registries are never deleted.
-        self.assertEqual(self.layouts(normal, "partySceneDepth"), [layout["scene"] + 1])
-        self.assertEqual(self.layouts(normal, "partyCommands"), [layout["commands"] + 1])
+        self.assertEqual(self.layouts(normal, "partySceneDepth"), [other["scene"]])
+        self.assertEqual(self.layouts(normal, "partyCommands"), [other["commands"]])
         self.assertEqual(self.layouts(normal, "partyFormations"), both_marks)
         before = shifted()["scene"]["frames"]
         self.stage.eventually(lambda: shifted()["scene"]["frames"] > before + 2, "the shifted dance stopped with the stage")
@@ -1923,8 +1929,8 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual(self.client.request("hello", {})["pid"], self.stage.process.pid)
 
     def test_two_registry_layouts_part_with_the_dance_replaced_first(self):
-        module, normal, shifted, layout = self.start_second_layout()
-        both_marks = [layout["formations"], layout["formations"] + 1]
+        module, normal, shifted, layout, other = self.start_second_layout()
+        both_marks = [layout["formations"], other["formations"]]
         self.stage.run_stage(composerDraft={"text": "Nacrt ostaje dok se ples mijenja.", "cursor": 5, "anchor": 2})
         draft = self.stage.editor_draft()
         self.run_module(module, restore=True)
@@ -2033,8 +2039,8 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.stage.eventually(walkers_on_the_platform, "the replaced dance's marks did not place the walkers")
 
 
-# Reports the cube's party registries, in child order with their layout
-# numbers, and the state of those of the probe's own layout.
+# Reports the cube's party registries, in child order with their identities,
+# and the state of those of the probe's own identity.
 REGISTRY_PROBE = r"""#include "agent/agent_abi.h"
 #include "cube_widget.h"
 #include "commands.h"
@@ -2049,12 +2055,12 @@ void run(const RuntimeAgentHost* host) {
     auto* cube=static_cast<CubeWidget*>(host->find_qobject(host->agent_context,"cubeView"));
     const auto request=QJsonDocument::fromJson(QByteArray(host->request_json(host->invocation_context))).object();
     if(request.contains("front")) {
-        // An owner of this layout's scene that submits one front actor.
-        const QString name=QStringLiteral("registryProbeFront%1").arg(int(Scene::abi));
+        // An owner of this identity's scene that submits one front actor.
+        const QString name=QStringLiteral("registryProbeFront ")+qtra::joinIdentity<Scene>();
         delete cube->findChild<QObject*>(name,Qt::FindDirectChildrenOnly);
         if(request.value("front").toBool()) {
             auto* owner=new QObject(cube); owner->setObjectName(name);
-            Scene::acquire(cube)->addOwner(owner,[](Frame& frame) {
+            Scene::acquire(cube,owner)->addOwner(owner,[](Frame& frame) {
                 frame.front("probe.front",[](QPainter& p) { p.fillRect(QRectF(40,40,60,60),QColor(255,200,0)); });
             });
         }
@@ -2062,20 +2068,20 @@ void run(const RuntimeAgentHost* host) {
     QJsonArray registries;
     for(QObject* child:cube->children()) {
         const QString name=child->objectName();
-        const char* property=name=="partySceneDepth"?"partySceneAbi":name=="partyCommands"?"partyCommandsAbi"
-            :name=="partyFormations"?"partyFormationAbi":nullptr;
-        if(property) registries.append(QJsonArray{name,child->property(property).toInt()});
+        if(name=="partySceneDepth"||name=="partyCommands"||name=="partyFormations")
+            registries.append(QJsonArray{name,child->property(qtra::sharedIdentityProperty).toString()});
     }
     QJsonObject result{{"registries",registries},
-        {"layout",QJsonObject{{"scene",Scene::abi},{"commands",Commands::abi},{"formations",Formations::abi}}}};
-    if(auto* scene=findRegistry<Scene>(cube,"partySceneDepth","partySceneAbi",Scene::abi))
+        {"layout",QJsonObject{{"scene",qtra::joinIdentity<Scene>()},{"commands",qtra::joinIdentity<Commands>()},
+                              {"formations",qtra::joinIdentity<Formations>()}}}};
+    if(auto* scene=qtra::findShared<Scene>(cube))
         result.insert("scene",scene->status());
-    if(auto* commands=findRegistry<Commands>(cube,"partyCommands","partyCommandsAbi",Commands::abi)) {
+    if(auto* commands=qtra::findShared<Commands>(cube)) {
         QJsonArray names; for(const auto* command:commands->list()) names.append(command->name);
         QJsonArray settings; for(const auto* setting:commands->settings()) settings.append(setting->key);
         result.insert("commands",QJsonObject{{"names",names},{"settings",settings},{"console",commands->hasConsole()}});
     }
-    if(auto* formations=findRegistry<Formations>(cube,"partyFormations","partyFormationAbi",Formations::abi))
+    if(auto* formations=qtra::findShared<Formations>(cube))
         result.insert("formations",QJsonObject{{"active",formations->active()},
             {"walkers",int(formations->current().walkers.size())}});
     host->complete_json(host->invocation_context,QJsonDocument(result).toJson(QJsonDocument::Compact).constData());

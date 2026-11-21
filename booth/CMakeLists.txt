@@ -48,12 +48,13 @@ set_target_properties(agent_snippet_party_dance PROPERTIES
     PREFIX "" OUTPUT_NAME "agent_snippet_party_dance")
 agent_module(agent_snippet_party_dance)
 
-# A test build of the dance whose party registries have the next layout number
-# (PARTY_REGISTRY_ABI_SHIFT in include/demo/party_registry.h), so that
-# tests/test_dance.py can run modules of two registry layouts in one host.
+# A test build of the dance that joins the party's shared objects at a second
+# identity (QTRA_SHARED_IDENTITY_VARIANT, include/agent/shared_object.h), so
+# that tests/test_dance.py can run two builds of the registries in one host.
 # Only an explicit build of this target makes it.
 add_library(test_party_dance_layout_shift MODULE EXCLUDE_FROM_ALL tests/dance_layout_shift.cpp)
 target_include_directories(test_party_dance_layout_shift PRIVATE ${BOOTH_STAGE_INCLUDES})
+target_compile_definitions(test_party_dance_layout_shift PRIVATE QTRA_SHARED_IDENTITY_VARIANT=shift)
 target_link_libraries(test_party_dance_layout_shift PRIVATE
     Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::OpenGL Qt6::OpenGLWidgets)
 target_compile_options(test_party_dance_layout_shift PRIVATE -fno-access-control)

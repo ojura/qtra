@@ -146,23 +146,20 @@ inline bool parseCommand(const QString& text, CommandCall& call)
 }
 
 class Commands final : public QObject {
+    // The commands registry is one object the party's modules share
+    // (include/agent/shared_object.h).
+    QTRA_SHARED_OBJECT("partyCommands");
 public:
-    // The layout number (party_registry.h).
-    // 5: a command completes its arguments (Command::complete), and the
-    //    registry holds the modules' settings (Setting).
-    // 6: each completion carries what it does (Completion).
-    enum : int { abi = 6 + PARTY_REGISTRY_ABI_SHIFT };
     // A declared command may run commands, which may run commands; a loop ends here.
     static constexpr int maxDepth = 6;
-    // The host's registry of this module's layout, created when there is none.
-    // The registry deletes itself when its last command owner and its console
-    // owner have left. Only those two removals delete it, so a module that has
-    // acquired it keeps it until its own first registration.
-    static Commands* acquire(QObject* host)
+    // The host's registry made from this module's code, created when there is
+    // none; `keeper` is the joining module's object that lives as long as its
+    // join (qtra::join). The registry deletes itself when its last command owner
+    // and its console owner have left. Only those two removals delete it, so a
+    // module that has acquired it keeps it until its own first registration.
+    static Commands* acquire(QObject* host, QObject* keeper)
     {
-        if (auto* existing = findRegistry<Commands>(host, QStringLiteral("partyCommands"), "partyCommandsAbi", abi))
-            return existing;
-        return new Commands(host);
+        return qtra::join<Commands>(host, keeper, [host](const QList<QObject*>&) { return new Commands(host); });
     }
     void add(QObject* owner, Command command)
     {
@@ -328,10 +325,7 @@ public:
         handler(call, finish);
     }
 private:
-    explicit Commands(QObject* host) : QObject(host)
-    {
-        setObjectName(QStringLiteral("partyCommands")); setProperty("partyCommandsAbi", int(abi));
-    }
+    explicit Commands(QObject* host) : QObject(host) {}
     // Run by removeOwner and clearConsole. Callers hold the registry in a
     // QPointer, which becomes null when this deletes it.
     void deleteIfUnowned()

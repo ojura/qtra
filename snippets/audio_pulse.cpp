@@ -1209,12 +1209,6 @@ bool install(CubeWidget* cube, const audio_analysis::Analyzer::Options& options,
 
     seedParticles(*state);
 
-    state->scene = party_scene::Scene::acquire(cube);
-    if (state->scene == nullptr) {
-        error = QStringLiteral("the shared party scene has an incompatible ABI");
-        delete state;
-        return false;
-    }
 
     analyzer = candidate;
     audio_analysis::Analyzer::spawn(analyzer);
@@ -1242,9 +1236,7 @@ bool install(CubeWidget* cube, const audio_analysis::Analyzer::Options& options,
     if (boundResult != 0) {
         error = QStringLiteral("the host refused to bind the audio step function (%1)")
                     .arg(boundResult);
-        // No geometry owner was registered yet. Remove an empty registry we
-        // just acquired; an existing scene with other owners stays intact.
-        if (state->scene != nullptr) state->scene->removeOwner(nullptr);
+        // The scene is acquired only after the bind, so there is none to leave.
         state->glowArray.destroy();
         state->glowBuffer.destroy();
         state->pointArray.destroy();
@@ -1259,6 +1251,7 @@ bool install(CubeWidget* cube, const audio_analysis::Analyzer::Options& options,
     state->previousStep = bound.previous;
     state->renderOwner = new QObject(cube);
     state->renderOwner->setObjectName(QStringLiteral("audioPulseGeometry"));
+    state->scene = party_scene::Scene::acquire(cube, state->renderOwner);
     party_scene::GeometryPasses passes;
     passes.prepare = [cube] { prepareFrame(cube); };
     passes.background = [] { drawPreparedFrame(nullptr); };

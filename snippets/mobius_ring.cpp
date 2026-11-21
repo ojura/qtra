@@ -319,15 +319,11 @@ bool installRing(CubeWidget* cube, QString& error)
     state->edge.indices.create();
     uploadGeometry(state);
 
-    auto* scene = party_scene::Scene::acquire(cube);
-    if (!scene) {
-        destroyBand(state->surface); destroyBand(state->edge); delete state;
-        error = QStringLiteral("Release the incompatible party scene owners first"); return false;
-    }
-    state->scene = scene;
     ring = state;
     state->sceneOwner = new QObject(cube);
     state->sceneOwner->setObjectName(QStringLiteral("partyMobiusSceneOwner"));
+    auto* scene = party_scene::Scene::acquire(cube, state->sceneOwner);
+    state->scene = scene;
     party_scene::GeometryPasses passes;
     passes.opaque = [cube] { drawRing(cube, nullptr); };
     passes.translucentActive = [] { return ring && ring->alpha > 0; };

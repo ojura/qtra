@@ -3851,7 +3851,7 @@ void run(const RuntimeAgentHost* host) {
  if (q.value("restore").toBool()) { release(host); return; }
  if (!cube) {
   cube = static_cast<CubeWidget*>(host->find_qobject(host->agent_context, "cubeView"));
-  scene = party_scene::Scene::acquire(cube); owner = new QObject(cube);
+  owner = new QObject(cube); scene = party_scene::Scene::acquire(cube, owner);
   scene->addOwner(owner, paint);
  }
  QJsonObject result{{"scene", scene ? scene->status() : QJsonObject{}}, {"paneSize", QJsonArray{cube->width(), cube->height()}}};
@@ -3943,7 +3943,7 @@ void run(const RuntimeAgentHost* host) {
  if (q.value("restore").toBool()) { release(host); return; }
  if (!cube) {
   cube = static_cast<CubeWidget*>(host->find_qobject(host->agent_context, "cubeView"));
-  formations = party_scene::Formations::acquire(cube); owner = new QObject(cube); clock.start();
+  owner = new QObject(cube); formations = party_scene::Formations::acquire(cube, owner); clock.start();
   formations->setProvider(owner, formation);
  }
  host->complete_json(host->invocation_context, "{\"active\":true}");
@@ -3968,7 +3968,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
             return a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]
 
         probe()
-        # The stage reads the probe's marks from the registry of its layout.
+        # The stage reads the probe's marks from the registry of its identity.
         stage.eventually(lambda: stage.run_stage()["marks"]["active"], "the stage did not read the probe's marks")
         marks = stage.run_stage()["marks"]
         self.assertEqual((len(marks["walkers"]), len(marks["flyers"])), (2, 1), marks)
@@ -4115,7 +4115,7 @@ void run(const RuntimeAgentHost* host) {
   oldScale=cube->m_scale;oldSeconds=cube->m_elapsedSeconds;oldRunning=cube->isRunning();
   cube->setRunning(false);cube->m_scale=0;cube->m_elapsedSeconds=0;
   before=QObject::connect(cube,&CubeWidget::frameRendered,cube,[](qulonglong,float){seed();},Qt::DirectConnection);
-  scene=party_scene::Scene::acquire(cube);actorOwner=new QObject(cube);stateOwner=new QObject(cube);
+  actorOwner=new QObject(cube);stateOwner=new QObject(cube);scene=party_scene::Scene::acquire(cube,actorOwner);
   scene->addOwner(actorOwner,paint);
   party_scene::GeometryPasses passes;passes.prepare=[] {
    ++prepared;

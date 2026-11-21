@@ -313,8 +313,8 @@ class PartyDance final : public QWidget {
 public:
     // `resume` is what the previous generation kept in its handover entry to
     // continue from: the act, its cycle, the form timer, the song and the theme.
-    PartyDance(CubeWidget* cube, party_scene::Scene* scene, const QJsonObject& resume)
-        : QWidget(cube), cube_(cube), scene_(scene)
+    PartyDance(CubeWidget* cube, const QJsonObject& resume)
+        : QWidget(cube), cube_(cube), scene_(party_scene::Scene::acquire(cube, this))
     {
         setObjectName(QStringLiteral("partyDance")); setFocusPolicy(Qt::NoFocus);
         setAttribute(Qt::WA_TransparentForMouseEvents); setAttribute(Qt::WA_NoSystemBackground);
@@ -366,9 +366,9 @@ public:
             if (des_ && isVisible() && width() > 2 && height() > 2) { mirror_.refresh(des_); view_.prepare(mirror_, width(), height(), devicePixelRatioF()); }
         });
         scene_->addOwner(this, [this](party_scene::Frame& frame) { submit(frame); });
-        formations_ = party_scene::Formations::acquire(cube);
+        formations_ = party_scene::Formations::acquire(cube, this);
         if (formations_) formations_->setProvider(this, [this] { return formation(); });
-        commands_ = party_scene::Commands::acquire(cube);
+        commands_ = party_scene::Commands::acquire(cube, this);
         des_ = qtra::Des::acquire();
         connect(qApp, &QCoreApplication::aboutToQuit, this, [this] { quitting_ = true; });
         registerDes();
@@ -1934,9 +1934,7 @@ void run(const RuntimeAgentHost* host)
         if (cube->findChild<QWidget*>(QStringLiteral("partyDance"), Qt::FindDirectChildrenOnly)) {
             host->fail(host->invocation_context, "Release the previous party dance module first"); return;
         }
-        auto* scene = party_scene::Scene::acquire(cube);
-        if (!scene) { host->fail(host->invocation_context, "Release the incompatible party scene owners first"); return; }
-        dance = new PartyDance(cube, scene, resume);
+        dance = new PartyDance(cube, resume);
     }
     if (!request.isEmpty()) dance->configure(request);
     module_handover::markInstalled(host, descriptorName);

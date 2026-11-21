@@ -659,9 +659,9 @@ cover a grey photograph without darkening it.
 
 `include/demo/party_scene.h` owns a `partySceneDepth` QObject beneath the
 existing CubeWidget. The separately loaded stage, dance, orbit, Möbius and audio
-modules of one registry layout discover that same object and register explicit
-owners (see [Registry layouts](#registry-layouts) for modules of different
-layouts). The registry lives in the host object tree; it is not a static
+modules of one registry identity discover that same object and register explicit
+owners (see [Registry identities](#registry-identities) for modules of different
+identities). The registry lives in the host object tree; it is not a static
 per-library registry. Each owner unregisters before destroying its drawing
 state. The last owner deletes the scene, which disconnects the frame hook and
 releases GL resources with the correct context current. The host retains loaded
@@ -814,15 +814,16 @@ and the delivery robot drives or flies along the lane. Each robot's depth comes
 from its floor point, and a flyer casts a floor shadow there. Without a
 provider the fleet keeps its original spread across the stage.
 
-The registry stays when its provider leaves, and the next act of its layout
+The registry stays when its provider leaves, and the next act of its identity
 publishes into the same object. The stage acquires it once, when it is built,
 and its fleet follows a replaced dance's marks through that same object
 (`test_stage_fleet_follows_the_marks_of_a_replaced_dance` in
-`booth/tests/test_dance.py`). An empty marks object of an older layout
-therefore stays under the cube after the last module of that layout has left.
+`booth/tests/test_dance.py`). An empty marks object of another identity
+therefore stays under the cube after the last module of that identity has left.
 Deleting it when its provider leaves needs every reader to acquire the registry
-again when its pointer is null; the takeover of an older layout, in which the
-marks get an engine that is never deleted, would remove it too.
+again when its pointer is null; a takeover of the old object by the new
+identity's `create`, in which the marks get an engine that is never deleted,
+would remove it too.
 
 | Act | Walkers | Flyer | Lane |
 | --- | --- | --- | --- |
@@ -964,13 +965,12 @@ the regions like other tags and move to their robot's other side.
 Stage status reports the regions as the last scene frame used them, and each
 performer's move, under `keepClear.regions` and `keepClear.shifts`;
 `delivery.bubble` is the speech bubble's box while it shows. `marks` reports the
-marks the last scene frame read: whether an act provides them, the registry
-layout, the walkers' and flyers' marks and the lane. Formation holds
+marks the last scene frame read: whether an act provides them, the identity of
+the marks registry, the walkers' and flyers' marks and the lane. Formation holds
 the regions with their kinds, the regions where the act covers the stage's
-panels and the song card's place, so the marks registry has layout 5
-(`Formations::abi`). A dance and
-a stage of different layouts do not see each other's marks (see
-[Registry layouts](#registry-layouts)), so they are reloaded together.
+panels and the song card's place. A dance and a stage of different identities
+do not see each other's marks (see [Registry identities](#registry-identities)),
+so a reload takes them together.
 
 The focused private checks are:
 
@@ -1012,8 +1012,8 @@ provider replacement order. Its audio child preloads a bounded synthetic Pulse
 reader that accepts only the fixture's device token, with an unreachable Pulse
 server and autospawn disabled; it opens no desktop monitor. The affinity case
 rejects off-thread release, keeps owners intact and then succeeds on GUI retry.
-The registry layout cases run a dance of a second layout beside the stage and
-are described under [Registry layouts](#registry-layouts).
+The registry identity cases run a dance of a second identity beside the stage
+and are described under [Registry identities](#registry-identities).
 `PARTY_DEPTH_CAPTURE=/tmp/depth.png` saves these fixtures' useful crossing views.
 All inputs, rendering and synthetic events stay in the fixture-owned display
 and host.
@@ -1083,29 +1083,40 @@ five modules up from the manifest on a private host and reloads each with its
 state, and `tests/test_module_reload.py` tests `agentctl up` and `reload` with
 small modules of its own.
 
-### Registry layouts
+### Registry identities
 
 The scene, the marks and the commands registries are header-only classes, so
-every module compiles in the layout of the headers it was built from, and an
-object has the layout of the module that created it. Each class has a layout
-number (`Scene::abi`, `Formations::abi`, `Commands::abi`) that its objects
-carry in a property (`partySceneAbi`, `partyFormationAbi`, `partyCommandsAbi`).
-The number changes whenever the layout of the class, or of a type it holds,
-changes. The scene's is 8 since sprites gained their opacity and fade group,
-so the audio, orbit, Möbius, stage and dance modules go live together after
-that change. The commands' is 6 since each completion a command offers carries
-what it does, so the stage and the dance go live together after that change. `include/demo/party_registry.h` states the rule
-the three share.
+every module compiles in the code of the headers it was built from, and an
+object has the layout and the code of the module that created it. Each class is
+a shared object (`include/agent/shared_object.h`): it states
+`QTRA_SHARED_OBJECT` with its object's name, and its `acquire` goes through
+`qtra::join` with an object of the joining module that lives as long as the
+join. The step of the build that writes the module's interface record writes
+into the module the identity of the code it compiled each class from: a digest
+of the class's header and of the project headers that header includes, with the
+options that decide type layout. The interface record lists the same identities
+under `shares`, and each registry object holds its identity in the property
+`qtraSharedIdentity`.
+
+A change to a registry's header, or to a project header it includes, changes
+the identity of every module that joins that registry. `agentctl reload` and
+`agentctl up` read the host's index of joins and take every module that joins a
+changed registry into the same reload, rebuilding the ones that were not named
+from their own sources against the host (`shared_closure` in
+`tools/agentctl.py`). A change to the scene reloads the audio, orbit, Möbius,
+stage and dance modules together; a change to the commands or the marks reloads
+the stage and the dance. `include/demo/party_registry.h` states the rule the
+three share.
 
 A module's `acquire` returns the cube's direct child with the registry's name
-and the module's own layout number, and creates one when there is none, so a
-module always gets a registry. The acquiring code has no adapter for an object
-of another layout, so it leaves that object to the modules of its layout. The
-scene deletes itself when its last owner leaves, and the commands when the
-last owner of a command or a setting and the console owner have left. Only those removals delete
-an object, so a module that has just acquired one keeps it until its first
-registration. The marks object stays when its provider leaves, because the
-stage reads it through the pointer it acquired when it was built (see
+and the module's own identity, and creates one when there is none, so a module
+always gets a registry. The registries' `create` leaves an object of another
+identity to the modules of that identity. The scene deletes itself when its
+last owner leaves, and the commands when the last owner of a command or a
+setting and the console owner have left. Only those removals delete an object,
+so a module that has just acquired one keeps it until its first registration.
+The marks object stays when its provider leaves, because the stage reads it
+through the pointer it acquired when it was built (see
 [Fleet marks](#fleet-marks)).
 
 A registry object runs two kinds of code. What the scene does by itself (its
@@ -1115,18 +1126,20 @@ into the module that created the object, so a change to that code goes live
 only when the object is replaced, after its last owner has left. What a module
 calls, such as `acquire`, `addOwner`, `Frame::add`, `placeTag` and `addTag`,
 runs the calling module's own copy and goes live with that module. That holds
-for every reload, within one layout as well as across two.
+for every reload, within one identity as well as across two.
 
-When a reload changes a layout, the first reloaded module creates the objects
-of the new layout beside the old ones, and the old objects stay until the last
-module of the old layout is released; the old marks object stays after that,
-empty. The cube keeps its children in creation
-order. A module built before this rule takes the first child with the
-registry's name (`QObject::findChild`) and gives up when its layout differs; the
-object of its own layout is the older one, so it keeps finding it. Such a
-module's removals do not delete an emptied command registry, so a command
-registry whose owners all came from such modules stays, without owners, after
-they leave. For as long as both layouts exist:
+Two identities of a registry exist side by side while the modules of one
+reload come up one after another, when a reload is told to keep a split
+(`--allow-layout-split`), and in the test build below. The first module of the
+new identity creates its objects beside the old ones, and the old objects stay
+until the last module of the old identity is released; the old marks object
+stays after that, empty. The cube keeps its children in creation order. A
+module built before identities were recorded finds a registry by a layout
+number in a property (`partySceneAbi`, `partyCommandsAbi`,
+`partyFormationAbi`), which the objects `qtra::join` makes do not hold, so it
+keeps using the objects that modules like it made, and agentctl reloads it
+together with every module that joins a registry whose header it read. For as
+long as both identities exist:
 
 - Two scenes draw in every frame the cube renders, in the order they were
   created, each with its own frame hook, timer, front layer, atlas, fence and
@@ -1143,21 +1156,22 @@ they leave. For as long as both layouts exist:
   linear acts in that pass with depth testing off and additive blending, so
   while it is in the newer scene its glow lies over the older scene's actors.
 - The desk lists and runs only the commands registered in the object of its
-  own layout, and the fleet reads only the marks published in the object of its
-  own layout. A new stage beside an old dance lists neither `/ples` nor
+  own identity, and the fleet reads only the marks published in the object of
+  its own identity. A new stage beside an old dance lists neither `/ples` nor
   `/konfeti` and its fleet keeps its own spread, until the dance is reloaded
   too.
 
-Taking over an object of an older layout, so that a reloaded module carries the
-old object's owners into its own, needs that layout's header kept in a
-namespace named after its layout number and an adapter that reads the old
-object's owners and registers them in the new object. The registries do not
-have such adapters today.
+Taking over an object of another identity, so that a reloaded module carries
+the old object's owners into its own, needs the old header kept in a namespace
+of its own and an adapter in the class's `create`, which `qtra::join` hands the
+objects of the other identities, that reads the old object's owners and
+registers them in the new object. The registries do not have such adapters
+today.
 
-The build target `test_party_dance_layout_shift` builds the dance with
-`PARTY_REGISTRY_ABI_SHIFT=1`, which adds one to the three layout numbers, from
-`booth/tests/dance_layout_shift.cpp`, which sets the shift and includes the
-dance's source. Only an explicit build makes it:
+The build target `test_party_dance_layout_shift` builds the dance from
+`booth/tests/dance_layout_shift.cpp`, which includes the dance's source, with
+`-DQTRA_SHARED_IDENTITY_VARIANT=shift`, which gives it a second identity for
+all three registries. Only an explicit build makes it:
 
 ```sh
 cmake --build build/release --target test_party_dance_layout_shift
@@ -1165,23 +1179,23 @@ python3 -m unittest discover -s booth/tests -p test_dance.py -k registry_layouts
 python3 -m unittest discover -s booth/tests -p test_dance.py -k registry_leaves -v
 ```
 
-The layout cases run that dance beside a stage of the normal layout and check
-that each layout's scene draws its own actors with one owner and without an
+The identity cases run that dance beside a stage of the normal identity and
+check that each identity's scene draws its own actors with one owner and without an
 error, that both scenes' front layers show and repaint their own scene's front
 actors from that scene's atlas at the same time, and that the commands and
-marks stay in their layout's objects. They then release the stage and the
+marks stay in their identity's objects. They then release the stage and the
 shifted dance in either order and run a normal dance, and check that the scene
 and command objects leave with their last owner, that one scene and one command
 registry remain, and that both marks objects stay, the shifted one empty. The
 third case checks that the command registry leaves when it has no owner and is
 created again by the next acquire, and that the marks object stays and the next
 dance publishes into it. A probe module built in the test reports
-the cube's registries in child order with their layout numbers.
+the cube's registries in child order with their identities.
 
 ## Magic box commands
 
 `booth/stage/commands.h` owns a third shared object, `partyCommands`,
-one per registry layout (see [Registry layouts](#registry-layouts)). It deletes
+one per registry identity (see [Registry identities](#registry-identities)). It deletes
 itself when the last owner of a command or a setting and its console owner
 have left.
 A module registers the commands it can carry out with itself as the owner; the
