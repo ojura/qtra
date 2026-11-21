@@ -32,6 +32,7 @@
 
 #include "agent/agent_abi.h"
 #include "agent/elf_object.h"
+#include "agent/function_json.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -179,7 +180,7 @@ QJsonObject counts()
 }
 
 // The function a request's symbol, object and offset name, by the one rule
-// (functionRequestFrom, elf_object.h); an address must be a function's entry.
+// (functionRequestFrom, function_json.h); an address must be a function's entry.
 bool named(const QJsonObject& request, runtime_agent::FunctionSymbol& function, std::string& why)
 {
     runtime_agent::FunctionRequest wanted;

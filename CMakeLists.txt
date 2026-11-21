@@ -223,6 +223,7 @@ qt_add_executable(qt_runtime_cube
     src/agent/prologue_relocation.cpp
     src/agent/elf_object.cpp
     src/agent/elf_object.h
+    src/agent/function_json.h
     src/agent/gateway_record.h
     src/agent/quiescence.h
     src/agent/quiescence_providers.h

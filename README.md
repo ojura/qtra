@@ -1943,6 +1943,7 @@ src/agent/module_registry.*     dlopen, snippet descriptors, module identities
 src/agent/patch_service.*       patch_bind for any host function, and sets of them
 src/agent/elf_object.*          ELF sections and symbols; a function by address or name,
                                 from the dynamic symbol table or a .symtab
+src/agent/function_json.h       a function as a request's JSON names it, read by one rule
 src/agent/elf_note.h            the GNU build-id note, parsed once
 src/agent/module_admission.h    how a module was let in, the one definition of its fields
 src/agent/spin_drain.*          writing an entry while other threads may call it

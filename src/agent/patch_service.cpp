@@ -2,6 +2,7 @@
 
 #include "agent/build_id.h"
 #include "agent/elf_object.h"
+#include "agent/function_json.h"
 #include "agent/patch_area.h"
 #include "agent/patch_registry.h"
 #include "agent/patch_site.h"

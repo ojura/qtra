@@ -17,6 +17,7 @@
 
 #include "agent/agent_abi.h"
 #include "agent/elf_object.h"
+#include "agent/function_json.h"
 #include "agent/patch_service.h"
 
 #include <QCoreApplication>

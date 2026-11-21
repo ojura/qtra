@@ -359,7 +359,7 @@ into them do not pass through the entry.
   hex the way a status reports it, as decimal text or as a whole number. Every
   reader of these three fields (`patch.check`, `patch.release`,
   `symbol.resolve`, the patch-service module's `check` and `release`) reads
-  them by `parseFunctionRequest` in `src/agent/elf_object.h`, so a malformed
+  them by `functionRequestFrom` in `src/agent/function_json.h`, so a malformed
   address or offset is refused with the same words by each.
   `removeGateways: true` also puts the function's own opening bytes back at each
   relocated entry left with nothing bound. Published as `patch.released`.

@@ -24,9 +24,8 @@
 // is a lookup by the build id this file already reads, and is not built.
 //
 // Plain C++ and libc, so a module built for a host that predates this file
-// compiles it in. The readers of a request's JSON at the end of this header
-// are inline and compiled only where Qt Core is (QT_CORE_LIB), so the
-// selftests that build elf_object.cpp without Qt keep building.
+// compiles it in. Reading a request's JSON into a FunctionRequest is in
+// function_json.h, which uses Qt Core.
 
 #include <cstddef>
 #include <cstdint>
@@ -182,69 +181,11 @@ struct FunctionRequest {
     FunctionQuery query;
 };
 
-// The request the three fields make. False with error set when the symbol is
-// empty, or an address, an object address or an offset is not a number.
+// The request the three fields make, as text. False with error set when the
+// symbol is empty, or an address, an object address or an offset is not a
+// number. function_json.h reads the fields from a request's JSON.
 [[nodiscard]] bool parseFunctionRequest(std::string_view symbol, std::string_view object,
                                         std::string_view offset, FunctionRequest& request,
                                         std::string& error);
 
 } // namespace runtime_agent
-
-#ifdef QT_CORE_LIB
-#include <QFile>
-#include <QJsonObject>
-#include <QJsonValue>
-
-namespace runtime_agent {
-
-// The same rule, read from a request's JSON values: symbol and object are
-// text, and offset is text or a whole number.
-[[nodiscard]] inline bool functionRequestFrom(const QJsonValue& symbol, const QJsonValue& object,
-                                              const QJsonValue& offset, FunctionRequest& request,
-                                              std::string& error)
-{
-    const auto absent = [](const QJsonValue& value) { return value.isUndefined() || value.isNull(); };
-    if (!symbol.isString() && !absent(symbol)) {
-        error = "symbol must be text: a name or \"0x<hex>\"";
-        return false;
-    }
-    if (!object.isString() && !absent(object)) {
-        error = "object must be text: the path a module was loaded from or \"0x<hex>\"";
-        return false;
-    }
-    std::string offsetText;
-    if (offset.isDouble()) {
-        const double number = offset.toDouble();
-        if (!(number >= 0 && number < 18446744073709551616.0)
-            || number != static_cast<double>(static_cast<std::uint64_t>(number))) {
-            error = "offset " + QString::number(number).toStdString() + " is not a whole number";
-            return false;
-        }
-        offsetText = std::to_string(static_cast<std::uint64_t>(number));
-    } else if (offset.isString()) {
-        offsetText = offset.toString().toStdString();
-    } else if (!absent(offset)) {
-        error = "offset must be \"0x<hex>\", decimal text or a whole number";
-        return false;
-    }
-    return parseFunctionRequest(symbol.toString().toStdString(),
-                                QFile::encodeName(object.toString()).toStdString(), offsetText,
-                                request, error);
-}
-
-// A value that names a function on its own: the symbol as text, or an object
-// {symbol, object, offset}.
-[[nodiscard]] inline bool functionRequestFrom(const QJsonValue& named, FunctionRequest& request,
-                                              std::string& error)
-{
-    if (!named.isObject()) {
-        return functionRequestFrom(named, QJsonValue(), QJsonValue(), request, error);
-    }
-    const QJsonObject fields = named.toObject();
-    return functionRequestFrom(fields.value(QStringLiteral("symbol")),
-                               fields.value(QStringLiteral("object")),
-                               fields.value(QStringLiteral("offset")), request, error);
-}
-
-} // namespace runtime_agent
-#endif

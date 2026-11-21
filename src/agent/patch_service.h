@@ -137,7 +137,7 @@ public:
     [[nodiscard]] QJsonObject check(void* target);
 
     // patch.check's answer for one item, which names a function on its own
-    // (functionRequestFrom, elf_object.h): check's answer with the coverage
+    // (functionRequestFrom, function_json.h): check's answer with the coverage
     // decision added (coverage, allow, reason), or the item's symbol with the
     // code and error when it names no function. The host's patch.check and
     // the patch-service module's check action both answer with this.
@@ -153,7 +153,7 @@ public:
     [[nodiscard]] static QString symbolAt(const void* address);
 
     // The function a request's symbol, object and offset name, read by the one
-    // rule (functionRequestFrom, elf_object.h): an address is taken as it is,
+    // rule (functionRequestFrom, function_json.h): an address is taken as it is,
     // and a name is resolved by resolveFunction, a dynamic symbol first and
     // then the .symtab of the object. Null with error set when the fields do
     // not name a function, there is no such function, or the name is
