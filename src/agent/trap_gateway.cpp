@@ -114,8 +114,19 @@ bool handlerInstalled = false;
 
 // What each site's latest install established, by the site's address. Read
 // and written on the patching thread, under `installing`; the handler does not
-// read it.
-std::unordered_map<std::uintptr_t, TrapSiteRecord> records;
+// read it. Made at the first use and never freed, so that, like every object
+// of this file, it needs no constructor run before main: a copy of this code
+// rebuilt into a module beside a running host has its objects as the
+// module's file holds them, with no constructor run for them.
+std::unordered_map<std::uintptr_t, TrapSiteRecord>* installRecords = nullptr;
+
+std::unordered_map<std::uintptr_t, TrapSiteRecord>& recordTable()
+{
+    if (installRecords == nullptr) {
+        installRecords = new std::unordered_map<std::uintptr_t, TrapSiteRecord>;
+    }
+    return *installRecords;
+}
 
 void onTrap(const int signal, siginfo_t* const info, void* const raw)
 {
@@ -426,8 +437,9 @@ bool trapGatewayUsable(void* const entry, const TrapEvidence& evidence, std::str
 TrapSiteRecord trapSiteRecord(const TrapGateway& gateway)
 {
     const std::lock_guard<std::mutex> held(installing);
-    const auto found = records.find(reinterpret_cast<std::uintptr_t>(gateway.entry));
-    return found != records.end() ? found->second : TrapSiteRecord{};
+    const auto& table = recordTable();
+    const auto found = table.find(reinterpret_cast<std::uintptr_t>(gateway.entry));
+    return found != table.end() ? found->second : TrapSiteRecord{};
 }
 
 bool installTrapGateway(void* const entry, const TrapEvidence& evidence, TrapGateway& gateway,
@@ -456,7 +468,7 @@ bool installTrapGateway(void* const entry, const TrapEvidence& evidence, TrapGat
         gateway.savedByte = used->savedByte;
         gateway.firstInstructionBytes = used->length;
         gateway.selection->store(gateway.original, std::memory_order_release);
-        records[reinterpret_cast<std::uintptr_t>(at)] = record;
+        recordTable()[reinterpret_cast<std::uintptr_t>(at)] = record;
         return storeByte(at, int3, error);
     }
     KnownSite* const site = nextKnownSite();
@@ -510,7 +522,7 @@ bool installTrapGateway(void* const entry, const TrapEvidence& evidence, TrapGat
     gateway.selection = selection;
     gateway.savedByte = *at;
     gateway.firstInstructionBytes = decoded.length;
-    records[reinterpret_cast<std::uintptr_t>(at)] = record;
+    recordTable()[reinterpret_cast<std::uintptr_t>(at)] = record;
     if (!storeByte(at, int3, error)) {
         // The site stays known, selecting the original, which is harmless.
         return false;
