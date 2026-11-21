@@ -77,6 +77,15 @@ class DrawingWidget(unittest.TestCase):
         for entry in reading["openglWidgets"]:
             self.assertFalse(entry["paintingActive"], entry)
 
+    def test_the_host_names_the_executor_an_invocation_runs_under(self) -> None:
+        """invocation_executor: the host's own answer, which the stage's and
+        the dance's run and release read before falling back on drawingWidget()
+        (party_scene::invocationInsideDrawing)."""
+        self.assertEqual(self.ran({"action": "status"})["invocationExecutor"], "gui")
+        self.ran({"action": "window", "shown": True})
+        self.assertEqual(self.ran({"action": "status"}, executor="render")["invocationExecutor"],
+                         "render")
+
     def test_the_hosts_widget_inside_its_paint(self) -> None:
         self.ran({"action": "window", "shown": True})
         reading = self.ran({"action": "status"}, executor="render")

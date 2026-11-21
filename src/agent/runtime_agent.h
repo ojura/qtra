@@ -145,6 +145,8 @@ private:
         bool enteredModule = false;
         SnippetEntry entry = SnippetEntry::Run;
         QString executor;
+        // The executor's name as the module reads it (invocation_executor).
+        QByteArray executorUtf8;
         QPointer<QObject> target;
         RuntimeAgentHost host{};
     };
@@ -358,6 +360,7 @@ private:
     static void* hostFindQObject(void* agentContext, const char* objectName);
     static void* hostFindSymbol(void* agentContext, const char* symbolName);
     static const char* hostRequestJson(void* invocationContext);
+    static const char* hostInvocationExecutor(void* invocationContext);
     static void hostCompleteJson(void* invocationContext, const char* resultJson);
     static void hostFail(void* invocationContext, const char* error);
     static std::uint64_t hostMonotonicTimeNs(void* agentContext);

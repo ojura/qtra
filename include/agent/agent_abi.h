@@ -314,6 +314,15 @@ struct RuntimeAgentHost {
     std::int32_t (*patch_unbind_set)(void* agent_context,
                                      const std::uint64_t* binding_ids,
                                      std::uint32_t count);
+
+    // The executor this invocation runs under ("gui", "render", or any name an
+    // application registered), as UTF-8, valid for the invocation. The host
+    // decides it, and a module that must refuse one executor (a module that
+    // builds widgets refuses "render") reads it here instead of inferring it
+    // from what is drawing. Null outside an invocation. Present when
+    // struct_size covers it; module_handover.h's invocationExecutor reads it
+    // and answers null for a host built before it.
+    const char* (*invocation_executor)(void* invocation_context);
 };
 
 inline constexpr int RUNTIME_AGENT_STASH_WRITE_INTERVAL_MS = 250;

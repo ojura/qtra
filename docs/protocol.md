@@ -317,6 +317,11 @@ not follow them.
   `agentctl up` gives the new generation the manifest's request.
   `module_handover::Keeper` persists the entry, so on a host that has
   `stash_persist` it survives a crash of the host (the stash file, below).
+- **Executor of an invocation:** `invocation_executor` (agent_abi.h) names the
+  executor the host runs this invocation under, read through
+  `module_handover::invocationExecutor`, which answers null on a host built
+  before the field. A module that must refuse an executor reads it there, and
+  falls back on its own test only when it is null.
 
 ### Replacing any function of the host
 

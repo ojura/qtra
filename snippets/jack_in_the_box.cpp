@@ -1051,8 +1051,9 @@ int faceIndexFromName(const QString& name, bool& recognized)
 // face vertices back. Declared in the descriptor so a caller can ask whether
 // this module can be released, and get an error, not silence, when it cannot.
 //
-// Destroying the GL objects needs this widget's context current, which is only
-// true inside its paint callbacks. Deferring the work to the next frame would
+// Destroying the GL objects needs this widget's context current, which the
+// render executor runs it under, inside the cube's paint (when the context is
+// current is scene_toggle.h's to say). Deferring the work to the next frame would
 // let this report completion before the face is back, and a handover sequenced
 // on that completion would hand the next generation the zeroed vertices. So
 // this refuses instead of deferring.

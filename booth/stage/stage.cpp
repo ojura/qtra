@@ -8086,9 +8086,10 @@ void release(const RuntimeAgentHost* host)
         host->fail(host->invocation_context, "Party stage release requires the GUI executor."); return;
     }
     // The render executor runs on the GUI thread as well, inside the cube's
-    // paintGL(), where qtra::drawingWidget() names the cube by Qt's own mark of
-    // its painting; widgets deleted there go in the middle of Qt's repaint.
-    if (qtra::drawingWidget()) {
+    // paintGL(); party_scene::invocationInsideDrawing says whether this
+    // invocation is under it, from the host's own answer where it gives one;
+    // widgets deleted there go in the middle of Qt's repaint.
+    if (party_scene::invocationInsideDrawing(host)) {
         host->fail(host->invocation_context, "Party stage release requires the GUI executor (executor=gui); under the render executor it would delete "
                                              "its widgets in the middle of the cube's paint."); return;
     }
@@ -8115,7 +8116,7 @@ void run(const RuntimeAgentHost* host)
     // its painting. Widgets built and shown there go in the middle of Qt's
     // repaint, and the heap is corrupted a moment later.
     auto* cube = static_cast<CubeWidget*>(host->find_qobject(host->agent_context, "cubeView"));
-    if (qtra::drawingWidget()) {
+    if (party_scene::invocationInsideDrawing(host)) {
         host->fail(host->invocation_context, "Party stage requires the GUI executor (executor=gui); under the render executor it would build "
                                              "and show its widgets in the middle of the cube's paint."); return;
     }

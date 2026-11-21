@@ -17,8 +17,11 @@
 //   - a run whose event is refused writes a Missing line for each element it
 //     lacked, and its reply says why, from the controller's answer.
 #include "agent/discrete_events.h"
+#include "agent/module_handover.h"
 #include "agent/painting.h"
 #include "commands.h"
+
+#include <cstring>
 
 #include <QPointer>
 #include <QWidget>
@@ -41,6 +44,21 @@ inline std::function<QString()> drawingGuard(const QString& whose, QPointer<QWid
         return drawing == cube.data() ? QStringLiteral("%1 callbacks would run inside the cube's paint (the render executor)").arg(whose)
                                       : QStringLiteral("%1 callbacks would run inside the drawing of %2").arg(whose, drawing->objectName());
     };
+}
+
+// Whether a run or release of the stage or the dance would happen inside a
+// drawing, where it must not build or delete widgets: the host's own answer
+// when it names the invocation's executor (invocation_executor, through
+// module_handover::invocationExecutor), where "render" is the cube's paint;
+// and for a host built before that field, whether a widget is drawing now
+// (qtra::drawingWidget, Qt's own mark of a paint). One rule for both modules'
+// four entry points.
+inline bool invocationInsideDrawing(const RuntimeAgentHost* host)
+{
+    if (const char* executor = module_handover::invocationExecutor(host)) {
+        return std::strcmp(executor, "render") == 0;
+    }
+    return qtra::drawingWidget() != nullptr;
 }
 
 class DesCommand {

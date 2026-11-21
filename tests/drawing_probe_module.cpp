@@ -277,7 +277,16 @@ void run(const RuntimeAgentHost* host)
     const QJsonObject request = module_handover::request(host);
     if (module_handover::answerDescribe(host, request, descriptor, false)) return;
     const QString action = request.value(QStringLiteral("action")).toString(QStringLiteral("status"));
-    if (action == QStringLiteral("status")) { module_handover::complete(host, reading()); return; }
+    if (action == QStringLiteral("status")) {
+        // The reading, with the executor the host says this invocation runs
+        // under (invocation_executor), null on a host built before it.
+        QJsonObject answer = reading();
+        const char* executor = module_handover::invocationExecutor(host);
+        answer.insert(QStringLiteral("invocationExecutor"),
+                      executor != nullptr ? QJsonValue(QString::fromUtf8(executor)) : QJsonValue());
+        module_handover::complete(host, answer);
+        return;
+    }
 
     const QByteArray why = refusal(action.toUtf8().constData());
     if (action == QStringLiteral("releaseCurrentContext")) {

@@ -640,8 +640,9 @@ void ensureToggleAction(CubeWidget* cube, const RuntimeAgentHost* host)
 // whether this module can be released and get an answer, instead of sending a
 // payload and hoping something acted on it.
 //
-// Tearing the GL objects down needs this widget's context current, which holds
-// only inside its paint callbacks. Deferring to the next frame would report
+// Tearing the GL objects down needs this widget's context current, which the
+// render executor runs it under, inside the cube's paint (when the context is
+// current is scene_toggle.h's to say). Deferring to the next frame would report
 // completion before the scene is actually back, and a handover sequenced on
 // that completion would hand the next generation state this one still owns. So
 // this refuses; it does not defer.

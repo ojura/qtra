@@ -1848,9 +1848,10 @@ void release(const RuntimeAgentHost* host)
         host->fail(host->invocation_context, "Use the GUI executor to release party dance"); return;
     }
     // The render executor runs on the GUI thread as well, inside the cube's
-    // paintGL(), where qtra::drawingWidget() names the cube by Qt's own mark of
-    // its painting; a widget deleted there goes in the middle of Qt's repaint.
-    if (qtra::drawingWidget()) {
+    // paintGL(); party_scene::invocationInsideDrawing says whether this
+    // invocation is under it, from the host's own answer where it gives one;
+    // a widget deleted there goes in the middle of Qt's repaint.
+    if (party_scene::invocationInsideDrawing(host)) {
         host->fail(host->invocation_context, "Use the GUI executor (executor=gui) to release party dance; under the render executor it would "
                                              "delete its widget in the middle of the cube's paint"); return;
     }
@@ -1874,7 +1875,7 @@ void run(const RuntimeAgentHost* host)
     // paintGL(), where qtra::drawingWidget() names the cube by Qt's own mark of
     // its painting. A widget built and shown there goes in the middle of Qt's
     // repaint.
-    if (qtra::drawingWidget()) {
+    if (party_scene::invocationInsideDrawing(host)) {
         host->fail(host->invocation_context, "Use the GUI executor (executor=gui) to run party dance; under the render executor it would build "
                                              "and show its widget in the middle of the cube's paint"); return;
     }

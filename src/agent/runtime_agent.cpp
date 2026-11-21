@@ -1880,6 +1880,7 @@ void RuntimeAgent::runSnippet(RuntimeAgent::LoadedModule* module,
     invocation->operationId = operationId;
     invocation->entry = entry;
     invocation->executor = executor;
+    invocation->executorUtf8 = executor.toUtf8();
     invocation->target = target;
     invocation->requestJson = compactJsonValue(request);
 
@@ -1908,6 +1909,7 @@ void RuntimeAgent::runSnippet(RuntimeAgent::LoadedModule* module,
         &RuntimeAgent::hostStashPersist,
         &RuntimeAgent::hostPatchBindSet,
         &RuntimeAgent::hostPatchUnbindSet,
+        &RuntimeAgent::hostInvocationExecutor,
     };
 
     m_operationsInProgress[operationId] = OperationInProgress{
@@ -2170,6 +2172,16 @@ const char* RuntimeAgent::hostRequestJson(void* invocationContext)
     }
     auto* invocation = static_cast<SnippetInvocation*>(invocationContext);
     return invocation->requestJson.constData();
+}
+
+const char* RuntimeAgent::hostInvocationExecutor(void* invocationContext)
+{
+    // Outside an invocation there is no executor to name, and a module that
+    // asks there gets null, as the ABI says, not a guess.
+    if (invocationContext == nullptr) {
+        return nullptr;
+    }
+    return static_cast<SnippetInvocation*>(invocationContext)->executorUtf8.constData();
 }
 
 void RuntimeAgent::hostCompleteJson(void* invocationContext, const char* resultJson)
