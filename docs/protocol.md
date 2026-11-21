@@ -339,8 +339,23 @@ not follow them.
   resume at the replacement; the replacement reaches the original through a
   copy of the moved first instruction. Every call goes through the kernel, a
   few microseconds, so it suits a counter or a printf and not a function on
-  every frame. `patch.entries` lists it with `"kind": "trap"` and the count of
-  traps taken; a release with `removeGateways` puts the byte back.
+  every frame. A thread that blocks SIGTRAP and enters the function ends the
+  process: the kernel unblocks a synchronous trap and resets SIGTRAP to its
+  default action, a core dump (`force_sig_info_to_task`, kernel/signal.c).
+  So while any thread of the process blocks SIGTRAP, the bind is refused and
+  the refusal lists those threads by id and name, unless the module states
+  that the function is entered only on the thread the bind is made on
+  (`RUNTIME_AGENT_PATCH_ENTERED_ONLY_ON_BINDING_THREAD`) or the build's
+  coverage manifest shows that every caller runs on that thread; that
+  thread's own mask is checked then. The statement also covers threads
+  started after the bind, which the host cannot see then, and when it is
+  wrong the process ends. The bind is refused while a tracer is attached:
+  gdb's default for SIGTRAP is to stop and not pass it on, and the thread
+  would then resume inside the first instruction. `patch.entries` lists it
+  with `"kind": "trap"`, the count of traps taken and `installedOn`: the
+  basis the INT3 was written on and the threads that blocked SIGTRAP then. A
+  release with `removeGateways` puts the byte back; until then the byte
+  traps, into the original once no binding is live.
 - **A slot of the global offset table:** `patch_bind_slot` (agent_abi.h)
   redirects the calls one loaded object, named by the end of its path, makes
   to a symbol through its slot: one aligned store, no code written, so the

@@ -86,6 +86,16 @@ enum RuntimeAgentLogLevel : std::int32_t {
 // was safe.
 inline constexpr std::uint32_t RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE = 1u << 0;
 
+// For patch_bind_trap: the caller states that the function is entered only on
+// the thread the bind is made on, the agent's thread. A trap gateway's INT3
+// ends the process when a thread that blocks SIGTRAP enters the function, so
+// while any thread of the process blocks SIGTRAP the trap bind needs this
+// statement, or a coverage manifest showing every caller runs on that thread.
+// It is the caller's decision, as accepting incomplete coverage is: it also
+// covers threads started after the bind, which the host cannot see then, and
+// when it is wrong the process ends. Ignored by the other bind calls.
+inline constexpr std::uint32_t RUNTIME_AGENT_PATCH_ENTERED_ONLY_ON_BINDING_THREAD = 1u << 1;
+
 // Named results keep providers and modules from assigning meaning by matching an
 // error message. Bind and unbind use separate names because -1 and -2 describe
 // different facts for the two operations.
@@ -381,9 +391,15 @@ struct RuntimeAgentHost {
     // in its body, a branch into the bytes a jump would take. Every call then
     // goes through the kernel (a SIGTRAP the host handles), a few
     // microseconds, so it suits a counter or a printf and not a function on
-    // every frame. flags and the codes are patch_bind's; released with
-    // patch_unbind; listed in patch.entries with kind "trap". Present when
-    // struct_size covers it.
+    // every frame. A thread that blocks SIGTRAP and enters the function ends
+    // the process, so while any thread blocks it the bind is refused, listing
+    // those threads, unless flags has
+    // RUNTIME_AGENT_PATCH_ENTERED_ONLY_ON_BINDING_THREAD or the build's
+    // coverage manifest shows every caller runs on the agent's thread; it is
+    // refused while a tracer is attached. flags and the codes are patch_bind's
+    // otherwise; released with patch_unbind; listed in patch.entries with kind
+    // "trap" and what the install rested on. Present when struct_size covers
+    // it.
     std::int32_t (*patch_bind_trap)(void* agent_context,
                                     void* target,
                                     void* replacement,

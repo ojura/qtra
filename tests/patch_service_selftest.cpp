@@ -37,6 +37,7 @@
 #include <vector>
 
 #include <pthread.h>
+#include <unistd.h>
 
 asm(R"(
     .text
@@ -197,6 +198,9 @@ struct Worker {
     std::atomic<long> original{0};
     std::atomic<long> replaced{0};
     std::atomic<long> wrong{0};
+    // The thread's id, and whether it blocks every signal, SIGTRAP among them.
+    std::atomic<long> tid{0};
+    bool blocksSignals = false;
 };
 
 std::atomic<bool> stopping{false};
@@ -208,6 +212,7 @@ void work(Worker& worker, const bool blockSignals)
         sigfillset(&all);
         pthread_sigmask(SIG_BLOCK, &all, nullptr);
     }
+    worker.tid.store(static_cast<long>(::gettid()));
     long i = 0;
     while (!stopping.load(std::memory_order_relaxed)) {
         const long x = i++ & 0xFFFF;
@@ -283,7 +288,8 @@ int main(int argc, char** argv)
     std::vector<Worker> workers(6);
     std::vector<std::thread> threads;
     for (std::size_t index = 0; index < workers.size(); ++index) {
-        threads.emplace_back(work, std::ref(workers[index]), index % 2 == 0);
+        workers[index].blocksSignals = index % 2 == 0;
+        threads.emplace_back(work, std::ref(workers[index]), workers[index].blocksSignals);
     }
     check(waitFor(workers, &Worker::original, 1000),
           QStringLiteral("every worker runs the original first"));
@@ -487,25 +493,63 @@ int main(int argc, char** argv)
         std::memcpy(before, target, sizeof before);
         runtime_agent::PatchBinding bound;
         QString error;
+        // Three workers block every signal, as Mesa's threads do, so without
+        // a statement of who enters the function the INT3 is not written.
+        std::int32_t code = service.bindTrap(
+            target, reinterpret_cast<void*>(&oneByteReplacement), 17,
+            RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE, bound, error);
+        bool everyBlockerNamed = true;
+        for (const Worker& worker : workers) {
+            if (worker.blocksSignals) {
+                everyBlockerNamed = everyBlockerNamed
+                    && error.contains(QStringLiteral("%1 (").arg(worker.tid.load()));
+            }
+        }
+        check(code == RUNTIME_AGENT_PATCH_BIND_TARGET_UNPATCHABLE
+                  && std::memcmp(before, target, sizeof before) == 0
+                  && error.contains(QStringLiteral("block SIGTRAP")) && everyBlockerNamed
+                  && error.contains(QStringLiteral("RUNTIME_AGENT_PATCH_ENTERED_ONLY_ON_BINDING_THREAD")),
+              QStringLiteral("refused while threads block SIGTRAP, naming each of them and what "
+                             "supplies the bind, with nothing written: %1")
+                  .arg(error));
+        error.clear();
         const std::uint64_t trapsBefore = runtime_agent::trapsTaken();
-        const std::int32_t code = service.bindTrap(
-            target, reinterpret_cast<void*>(&oneByteReplacement), 17, true, bound, error,
-            [](const runtime_agent::PatchBinding& prepared) {
+        code = service.bindTrap(
+            target, reinterpret_cast<void*>(&oneByteReplacement), 17,
+            RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE | RUNTIME_AGENT_PATCH_ENTERED_ONLY_ON_BINDING_THREAD,
+            bound, error, [](const runtime_agent::PatchBinding& prepared) {
                 oneByteOriginal.store(reinterpret_cast<Function>(prepared.original));
             });
         check(code == RUNTIME_AGENT_PATCH_OK && static_cast<unsigned char*>(target)[0] == 0xCC,
-              QStringLiteral("bound by one INT3 over its one-byte first instruction: %1").arg(error));
+              QStringLiteral("bound by one INT3 over its one-byte first instruction, on the "
+                             "statement that only this thread enters it: %1")
+                  .arg(error));
         check(one_byte_first(2) == 7 + shift && runtime_agent::trapsTaken() > trapsBefore,
               QStringLiteral("a call traps, runs the replacement, and the replacement reaches the "
                              "original through the moved push"));
         bool listed = false;
+        QJsonObject installedOn;
         for (const QJsonValue& item : service.entries()) {
-            listed = listed
-                || (item.toObject().value(QStringLiteral("kind")) == QStringLiteral("trap")
-                    && item.toObject().value(QStringLiteral("selectedBinding")).toString()
-                           == QString::number(bound.id));
+            if (item.toObject().value(QStringLiteral("kind")) == QStringLiteral("trap")
+                && item.toObject().value(QStringLiteral("selectedBinding")).toString()
+                       == QString::number(bound.id)) {
+                listed = true;
+                installedOn = item.toObject().value(QStringLiteral("installedOn")).toObject();
+            }
         }
         check(listed, QStringLiteral("the trap is listed with its binding"));
+        int blockersListed = 0;
+        for (const QJsonValue& thread : installedOn.value(QStringLiteral("threadsBlockingSigtrap")).toArray()) {
+            for (const Worker& worker : workers) {
+                blockersListed += worker.blocksSignals
+                        && thread.toObject().value(QStringLiteral("tid")).toInteger() == worker.tid.load()
+                    ? 1 : 0;
+            }
+        }
+        check(installedOn.value(QStringLiteral("basis")).toString() == QStringLiteral("the caller's statement")
+                  && blockersListed == 3,
+              QStringLiteral("the listing says the INT3 was written on the caller's statement, and "
+                             "names the three threads that blocked SIGTRAP then"));
         std::vector<std::uint64_t> released;
         error.clear();
         check(service.release({bound.id}, true, released, error) == RUNTIME_AGENT_PATCH_OK

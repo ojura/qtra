@@ -2508,8 +2508,8 @@ std::int32_t RuntimeAgent::hostPatchBindTrap(void* agentContext,
     runtime_agent::PatchBinding binding;
     QString error;
     const std::int32_t result = runtime_agent::PatchService::instance().bindTrap(
-        target, replacement, context->module->id, (flags & RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE) != 0,
-        binding, error, [out](const runtime_agent::PatchBinding& prepared) {
+        target, replacement, context->module->id, flags, binding, error,
+        [out](const runtime_agent::PatchBinding& prepared) {
             *out = RuntimeAgentPatchBinding{prepared.id, prepared.original, prepared.previous};
         });
     if (result != RUNTIME_AGENT_PATCH_OK) {

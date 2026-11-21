@@ -164,15 +164,19 @@ public:
     // its first instruction, for a function the jump redirect refuses (a
     // one-byte first instruction, an indirect jump or a branch into the bytes
     // the jump would take). Every call then goes through the kernel, a few
-    // microseconds. The coverage decision applies as for bind. Bindings on one
-    // entry stack: each replacement reaches what it displaced through
-    // out.original. Released by unbind or release like an entry's; release
-    // with removeGateways puts the byte back once none is live; listed in
-    // entries() with kind "trap".
+    // microseconds. flags are the module ABI's: the coverage decision applies
+    // as for bind, with RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE; the INT3 is
+    // written by trap_gateway.h's rule for the threads that enter the
+    // function, whose evidence is RUNTIME_AGENT_PATCH_ENTERED_ONLY_ON_BINDING_THREAD
+    // or the coverage manifest's caller domain. Bindings on one entry stack:
+    // each replacement reaches what it displaced through out.original.
+    // Released by unbind or release like an entry's; release with
+    // removeGateways puts the byte back once none is live; listed in entries()
+    // with kind "trap" and what the install rested on.
     [[nodiscard]] std::int32_t bindTrap(void* target,
                                         void* replacement,
                                         std::uint64_t owner,
-                                        bool acceptIncompleteCoverage,
+                                        std::uint32_t flags,
                                         PatchBinding& out,
                                         QString& error,
                                         const std::function<void(const PatchBinding&)>&

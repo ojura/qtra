@@ -22,8 +22,36 @@
 // gateway's word selects, the replacement or the copy of the original, with
 // every register as the call left it, so the replacement is entered as the
 // function would have been. Any other SIGTRAP goes to the handler that was
-// installed before, or to the default action. A debugger attached to the
-// process sees the trap first and has to pass it on.
+// installed before, or to the default action.
+//
+// A thread that blocks SIGTRAP never reaches that handler. The INT3 raises a
+// synchronous SIGTRAP, which the kernel sends with force_sig (x86's
+// do_int3_user calls do_trap, which calls force_sig); when the signal is
+// blocked in that thread, force_sig_info_to_task unblocks it and resets the
+// process's action for SIGTRAP to the default (kernel/signal.c in Linux 7.0;
+// signal(7) gives SIGTRAP's default action as a core dump). So the first entry
+// of a trapped function on such a thread ends the whole process. Threads that
+// block every signal are common: Mesa starts its worker threads that way, and
+// so does qtra's own patch service selftest, on purpose.
+//
+// The rule, applied when the INT3 is written (installTrapGateway): while any
+// thread of the process blocks SIGTRAP, the gateway is installed only on the
+// evidence of which threads enter the function, which is either the caller's
+// statement that it is entered only on the thread the bind is made on
+// (TrapEvidence::onlyBindingThread) or the build's coverage manifest showing
+// every caller runs on that thread; that thread's own mask is then checked.
+// Without the evidence it is refused, and the refusal lists the threads that
+// block SIGTRAP, by id and name. While no thread blocks it, the gateway is
+// installed, and the listing says that was the basis. A thread started later
+// that blocks SIGTRAP is not seen at the install: the statement, or the
+// manifest, is what covers it, and when it is wrong the process ends. The
+// byte, not a binding, is what makes the hazard: a gateway whose bindings are
+// all released still traps, into the original, until its byte is put back.
+//
+// A tracer attached to the process is told of every trap before the process
+// is, and refuses the install: gdb's default for SIGTRAP is to stop and not
+// pass it on, after which the thread resumes after the INT3, inside the first
+// instruction. Detaching the tracer supplies the install.
 //
 // The copy of the original runs the moved first instruction and jumps to the
 // second, through an absolute jump, so the copy can sit anywhere.
@@ -36,6 +64,7 @@
 #include <atomic>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace runtime_agent {
 
@@ -51,18 +80,57 @@ struct TrapGateway {
     std::size_t firstInstructionBytes = 0;
 };
 
-// Whether a trap gateway can be put at this entry, and why not.
-[[nodiscard]] bool trapGatewayUsable(void* entry, std::string& error);
+// What the bind establishes about the threads that enter the function, before
+// the INT3 is written.
+struct TrapEvidence {
+    // The caller's statement: the function is entered only on the thread the
+    // bind is made on (RUNTIME_AGENT_PATCH_ENTERED_ONLY_ON_BINDING_THREAD).
+    bool onlyBindingThread = false;
+    // The build's coverage manifest shows that every caller runs on the thread
+    // the bind is made on (authorizesLiveTextWrite), with what it recorded.
+    bool callersOnBindingThreadByManifest = false;
+    std::string manifestEvidence;
+};
 
-// Puts a trap gateway at entry. Selects the original until select() names a
-// replacement. The gateway's copy and word are kept for the life of the
-// process, as the jump redirect's are: a thread may be inside the copy, or
-// trapped and about to read the word, at any moment.
-[[nodiscard]] bool installTrapGateway(void* entry, TrapGateway& gateway, std::string& error);
+// A thread of this process, by its id and its name (/proc/self/task/*/comm).
+struct ProcessThread {
+    long tid = 0;
+    std::string name;
+};
+
+// The threads of this process that block the signal now, from SigBlk in
+// /proc/self/task/*/status. False with error set when that cannot be read.
+[[nodiscard]] bool threadsBlocking(int signal, std::vector<ProcessThread>& threads,
+                                   std::string& error);
+
+// What the install of the gateway at a site established, for the listing.
+struct TrapSiteRecord {
+    bool found = false;
+    // "the caller's statement", "the coverage manifest", or "no thread blocked
+    // SIGTRAP": what the install rested on.
+    std::string basis;
+    std::string detail;
+    // The threads that blocked SIGTRAP when the INT3 was written.
+    std::vector<ProcessThread> blockingAtInstall;
+};
+
+// Whether a trap gateway can be put at this entry for this evidence, and why
+// not, without writing anything.
+[[nodiscard]] bool trapGatewayUsable(void* entry, const TrapEvidence& evidence, std::string& error);
+
+// Puts a trap gateway at entry, by the rule above. Selects the original until
+// select() names a replacement. The gateway's copy and word are kept for the
+// life of the process, as the jump redirect's are: a thread may be inside the
+// copy, or trapped and about to read the word, at any moment.
+[[nodiscard]] bool installTrapGateway(void* entry, const TrapEvidence& evidence,
+                                      TrapGateway& gateway, std::string& error);
 
 // Puts the first byte back. The word keeps selecting the original, so a
 // thread that trapped before the byte was back still runs the function.
 [[nodiscard]] bool removeTrapGateway(const TrapGateway& gateway, std::string& error);
+
+// What the latest install at the gateway's site established (gateway.entry).
+[[nodiscard]] TrapSiteRecord trapSiteRecord(const TrapGateway& gateway);
 
 // How many traps the handler has turned into a resume, in the whole process.
 [[nodiscard]] std::uint64_t trapsTaken() noexcept;

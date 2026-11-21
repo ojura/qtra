@@ -9,9 +9,14 @@
 #include <cerrno>
 #include <csignal>
 #include <cstring>
+#include <fstream>
 #include <mutex>
 #include <new>
+#include <sstream>
+#include <unordered_map>
 
+#include <dirent.h>
+#include <pthread.h>
 #include <sys/mman.h>
 #include <ucontext.h>
 
@@ -40,6 +45,11 @@ std::mutex installing;
 
 struct sigaction previous {};
 bool handlerInstalled = false;
+
+// What each site's latest install established, by the site's address. Read
+// and written on the patching thread, under `installing`; the handler does not
+// read it.
+std::unordered_map<std::uintptr_t, TrapSiteRecord> records;
 
 void onTrap(const int signal, siginfo_t* const info, void* const raw)
 {
@@ -122,6 +132,119 @@ bool trapSite(void* const entry, std::uint8_t*& at, DecodedInstruction& decoded,
     return true;
 }
 
+// The first line of a /proc file that starts with key, without the key.
+bool procField(const std::string& path, const char* key, std::string& value)
+{
+    std::ifstream file(path);
+    std::string line;
+    const std::size_t length = std::strlen(key);
+    while (std::getline(file, line)) {
+        if (line.compare(0, length, key) == 0) {
+            value = line.substr(length);
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string threadName(const std::string& directory)
+{
+    std::ifstream file(directory + "/comm");
+    std::string name;
+    std::getline(file, name);
+    return name;
+}
+
+// The tracer attached to this process, 0 when there is none.
+bool tracerOfProcess(long& tracer, std::string& name, std::string& error)
+{
+    std::string value;
+    if (!procField("/proc/self/status", "TracerPid:", value)) {
+        error = "/proc/self/status has no TracerPid line";
+        return false;
+    }
+    tracer = std::strtol(value.c_str(), nullptr, 10);
+    if (tracer != 0) {
+        name = threadName("/proc/" + std::to_string(tracer));
+    }
+    return true;
+}
+
+std::string listThreads(const std::vector<ProcessThread>& threads)
+{
+    std::ostringstream text;
+    for (std::size_t index = 0; index < threads.size(); ++index) {
+        text << (index == 0 ? "" : ", ") << threads[index].tid << " (" << threads[index].name << ")";
+    }
+    return text.str();
+}
+
+// The rule for the threads that enter the function, checked before the INT3
+// is written (trap_gateway.h). record says what the install rests on.
+bool admitThreads(const TrapEvidence& evidence, TrapSiteRecord& record, std::string& error)
+{
+    long tracer = 0;
+    std::string tracerName;
+    if (!tracerOfProcess(tracer, tracerName, error)) {
+        error = "whether a tracer is attached could not be read: " + error;
+        return false;
+    }
+    if (tracer != 0) {
+        error = "a tracer is attached to this process (pid " + std::to_string(tracer) + ", "
+            + tracerName + "). It is told of every trap before the process is, and gdb's default "
+              "for SIGTRAP is to stop and not pass it on, after which the thread resumes after the "
+              "INT3, inside the first instruction. Detaching the tracer supplies the bind";
+        return false;
+    }
+    std::vector<ProcessThread> blocking;
+    std::string why;
+    if (!threadsBlocking(SIGTRAP, blocking, why)) {
+        error = "which threads block SIGTRAP could not be read (" + why
+            + "), so nothing shows that a thread entering the function would not end the process "
+              "on its first trap";
+        return false;
+    }
+    record = TrapSiteRecord{};
+    record.found = true;
+    record.blockingAtInstall = blocking;
+    if (evidence.onlyBindingThread || evidence.callersOnBindingThreadByManifest) {
+        const char* basis = evidence.callersOnBindingThreadByManifest ? "the coverage manifest"
+                                                                      : "the caller's statement";
+        sigset_t mask;
+        sigemptyset(&mask);
+        if (pthread_sigmask(SIG_SETMASK, nullptr, &mask) != 0 || sigismember(&mask, SIGTRAP) == 1) {
+            error = std::string("by ") + basis
+                + " the function is entered only on the thread the bind is made on, and that "
+                  "thread blocks SIGTRAP, so the function's first call would end the process: the "
+                  "kernel unblocks a synchronous trap and resets SIGTRAP to its default action, a "
+                  "core dump";
+            return false;
+        }
+        record.basis = basis;
+        record.detail = evidence.callersOnBindingThreadByManifest
+            ? "the build's coverage manifest shows every caller runs on the thread the bind was "
+              "made on, which does not block SIGTRAP: " + evidence.manifestEvidence
+            : std::string("the caller stated that the function is entered only on the thread the "
+                          "bind was made on, which does not block SIGTRAP");
+        return true;
+    }
+    if (!blocking.empty()) {
+        error = std::to_string(blocking.size()) + " thread(s) of this process block SIGTRAP: "
+            + listThreads(blocking)
+            + ". A thread that blocks SIGTRAP and enters the function ends the process on its "
+              "first trap: the kernel unblocks a synchronous trap and resets SIGTRAP to its "
+              "default action, a core dump (kernel/signal.c, force_sig_info_to_task). What "
+              "supplies the bind is the caller's statement that the function is entered only on "
+              "the thread the bind is made on (RUNTIME_AGENT_PATCH_ENTERED_ONLY_ON_BINDING_THREAD), "
+              "or a coverage manifest showing that every caller runs on that thread";
+        return false;
+    }
+    record.basis = "no thread blocked SIGTRAP";
+    record.detail = "no thread of the process blocked SIGTRAP when the INT3 was written; a thread "
+                    "started later that blocks it and enters the function would end the process";
+    return true;
+}
+
 bool storeByte(std::uint8_t* const at, const std::uint8_t value, std::string& error)
 {
     const std::size_t page = pageSize();
@@ -145,14 +268,50 @@ bool storeByte(std::uint8_t* const at, const std::uint8_t value, std::string& er
 
 } // namespace
 
-bool trapGatewayUsable(void* const entry, std::string& error)
+bool threadsBlocking(const int signal, std::vector<ProcessThread>& threads, std::string& error)
+{
+    threads.clear();
+    DIR* const tasks = ::opendir("/proc/self/task");
+    if (tasks == nullptr) {
+        error = std::string("/proc/self/task: ") + std::strerror(errno);
+        return false;
+    }
+    const unsigned long long bit = 1ULL << (signal - 1);
+    while (const dirent* const task = ::readdir(tasks)) {
+        if (task->d_name[0] < '0' || task->d_name[0] > '9') {
+            continue;
+        }
+        const std::string directory = std::string("/proc/self/task/") + task->d_name;
+        std::string blocked;
+        // A thread that has ended since the directory was listed has no file.
+        if (!procField(directory + "/status", "SigBlk:", blocked)) {
+            continue;
+        }
+        if ((std::strtoull(blocked.c_str(), nullptr, 16) & bit) != 0) {
+            threads.push_back(ProcessThread{std::strtol(task->d_name, nullptr, 10), threadName(directory)});
+        }
+    }
+    ::closedir(tasks);
+    return true;
+}
+
+bool trapGatewayUsable(void* const entry, const TrapEvidence& evidence, std::string& error)
 {
     std::uint8_t* at = nullptr;
     DecodedInstruction decoded;
-    return trapSite(entry, at, decoded, error);
+    TrapSiteRecord record;
+    return trapSite(entry, at, decoded, error) && admitThreads(evidence, record, error);
 }
 
-bool installTrapGateway(void* const entry, TrapGateway& gateway, std::string& error)
+TrapSiteRecord trapSiteRecord(const TrapGateway& gateway)
+{
+    const std::lock_guard<std::mutex> held(installing);
+    const auto found = records.find(reinterpret_cast<std::uintptr_t>(gateway.entry));
+    return found != records.end() ? found->second : TrapSiteRecord{};
+}
+
+bool installTrapGateway(void* const entry, const TrapEvidence& evidence, TrapGateway& gateway,
+                        std::string& error)
 {
     gateway = TrapGateway{};
     std::uint8_t* at = nullptr;
@@ -161,6 +320,11 @@ bool installTrapGateway(void* const entry, TrapGateway& gateway, std::string& er
         return false;
     }
     const std::lock_guard<std::mutex> held(installing);
+    // Before the byte is written, at a new site or one used before.
+    TrapSiteRecord record;
+    if (!admitThreads(evidence, record, error)) {
+        return false;
+    }
     // A gateway put here before and removed keeps its copy and its word, and
     // the handler finds this entry by them, so a new install takes them again.
     for (std::size_t index = 0; index < siteCount.load(); ++index) {
@@ -173,6 +337,7 @@ bool installTrapGateway(void* const entry, TrapGateway& gateway, std::string& er
         gateway.savedByte = sites[index].savedByte;
         gateway.firstInstructionBytes = sites[index].length;
         gateway.selection->store(gateway.original, std::memory_order_release);
+        records[reinterpret_cast<std::uintptr_t>(at)] = record;
         return storeByte(at, int3, error);
     }
     if (siteCount.load() >= maximumSites) {
@@ -226,6 +391,7 @@ bool installTrapGateway(void* const entry, TrapGateway& gateway, std::string& er
     gateway.selection = selection;
     gateway.savedByte = *at;
     gateway.firstInstructionBytes = decoded.length;
+    records[reinterpret_cast<std::uintptr_t>(at)] = record;
     if (!storeByte(at, int3, error)) {
         // The site stays known, selecting the original, which is harmless.
         return false;

@@ -42,7 +42,9 @@ dynamic symbol table or its `.symtab` names, local ones included
 shows what is redirected.
 A function the host cannot redirect with a jump is refused with what is missing
 for it and what would supply it; `patch_bind_trap` redirects most of those by one
-INT3, at a kernel round trip per call. The calls one loaded object makes to another through a
+INT3, at a kernel round trip per call, and only where the threads that enter the
+function do not block SIGTRAP, since such a thread ends the process on the trap
+(`include/agent/agent_abi.h`). The calls one loaded object makes to another through a
 slot of its global offset table are redirected by `patch_bind_slot`, one store
 with no code written, which reaches that object's calls and not every caller's.
 When you need a function that is refused, close the gap in the core.

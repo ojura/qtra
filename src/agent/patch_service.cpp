@@ -604,7 +604,7 @@ PatchService::TrapEntry* PatchService::trapHolding(const std::uint64_t bindingId
 std::int32_t PatchService::bindTrap(void* const target,
                                     void* const replacement,
                                     const std::uint64_t owner,
-                                    const bool acceptIncompleteCoverage,
+                                    const std::uint32_t flags,
                                     PatchBinding& out,
                                     QString& error,
                                     const std::function<void(const PatchBinding&)>& beforeSelect)
@@ -620,7 +620,8 @@ std::int32_t PatchService::bindTrap(void* const target,
     // The same question as for any redirect of an entry: whether every call
     // passes through it, or the compiler left copies it does not reach.
     const CoverageDecision decision = coverageFor(target);
-    if (!admitsReplacementEffect(decision, acceptIncompleteCoverage, error)) {
+    if (!admitsReplacementEffect(decision, (flags & RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE) != 0,
+                                 error)) {
         error = QStringLiteral("%1: %2").arg(symbolAt(target), error);
         return RUNTIME_AGENT_PATCH_BIND_REFUSED;
     }
@@ -628,10 +629,20 @@ std::int32_t PatchService::bindTrap(void* const target,
     if (entry == nullptr) {
         entry = std::make_shared<TrapEntry>();
     }
+    // The threads that enter the function decide whether the INT3 may be
+    // written (trap_gateway.h). Once it is there, a later bind on the entry
+    // adds no hazard of its own, and the listing keeps what the install rested
+    // on.
     if (!entry->installed) {
+        TrapEvidence evidence;
+        evidence.onlyBindingThread = (flags & RUNTIME_AGENT_PATCH_ENTERED_ONLY_ON_BINDING_THREAD) != 0;
+        QString domain;
+        evidence.callersOnBindingThreadByManifest = authorizesLiveTextWrite(decision, domain);
+        evidence.manifestEvidence =
+            QStringLiteral("caller execution domain %1").arg(decision.domainStrength).toStdString();
         std::string why;
-        if (!installTrapGateway(target, entry->gateway, why)) {
-            error = QString::fromStdString(why);
+        if (!installTrapGateway(target, evidence, entry->gateway, why)) {
+            error = QStringLiteral("%1: %2").arg(symbolAt(target), QString::fromStdString(why));
             return RUNTIME_AGENT_PATCH_BIND_TARGET_UNPATCHABLE;
         }
         entry->installed = true;
@@ -726,6 +737,18 @@ QJsonArray PatchService::trapEntries()
                     selected != nullptr ? QString::number(selected->id) : QString());
         item.insert(QStringLiteral("bindings"), bindings);
         item.insert(QStringLiteral("trapsTaken"), static_cast<qint64>(trapsTaken()));
+        // What writing the INT3 rested on (trap_gateway.h): the evidence about
+        // the threads that enter the function, and who blocked SIGTRAP then.
+        const TrapSiteRecord record = trapSiteRecord(entry.gateway);
+        QJsonArray blocking;
+        for (const ProcessThread& thread : record.blockingAtInstall) {
+            blocking.append(QJsonObject{{QStringLiteral("tid"), static_cast<qint64>(thread.tid)},
+                                        {QStringLiteral("name"), QString::fromStdString(thread.name)}});
+        }
+        item.insert(QStringLiteral("installedOn"),
+                    QJsonObject{{QStringLiteral("basis"), QString::fromStdString(record.basis)},
+                                {QStringLiteral("detail"), QString::fromStdString(record.detail)},
+                                {QStringLiteral("threadsBlockingSigtrap"), blocking}});
         result.append(item);
     }
     return result;
