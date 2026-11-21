@@ -5,8 +5,9 @@ installed once per clone, into build/party-deps of the clone's main checkout:
 
     python3 -m pip install --target build/party-deps -r booth/service/requirements.txt
 
-Where the system has no eSpeak NG, the command the dedications speak with is
-unpacked under build/party-audio-deps of the same checkout. Worktrees of the
+Where the system has no eSpeak NG, the command dedications fall back to when
+the neural voice fails is unpacked under build/party-audio-deps of the same
+checkout. Worktrees of the
 clone use the main checkout's folders, so the service, its helpers and the
 booth's tests find them from any worktree. BOOTH_PYTHON_DEPS names another
 folder for the Python packages.
@@ -50,6 +51,11 @@ def python_folder() -> Path:
 
 def audio_tool(name: str) -> Path:
     return main_checkout() / 'build' / 'party-audio-deps' / 'usr' / 'bin' / name
+
+
+def has_package(name: str) -> bool:
+    """Whether the Python folder holds the package `name`, without importing it."""
+    return (python_folder() / name / '__init__.py').is_file()
 
 
 def use() -> None:

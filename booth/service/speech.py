@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -32,40 +33,101 @@ def short_text(text, maximum=170):
     return text
 
 
+NEURAL_VOICE = 'hr-HR-GabrijelaNeural'
+ESPEAK_VOICE = 'espeak-ng hr'
+
+
 @dataclass
 class PreparedSpeech:
     path: Path
     seconds: float
     directory: tempfile.TemporaryDirectory
+    voice: str = ESPEAK_VOICE
+    # Why the neural voice did not speak this line, when espeak-ng did.
+    fallback: str | None = None
 
     def close(self):
         self.directory.cleanup()
 
 
+def _failure(error):
+    """Why the neural voice failed, in one line: the last thing the failing
+    process wrote to stderr when there is one."""
+    stderr = getattr(error, 'stderr', None)
+    if isinstance(stderr, bytes):
+        stderr = stderr.decode('utf-8', errors='replace')
+    if isinstance(error, subprocess.TimeoutExpired):
+        detail = f'no answer within {error.timeout:g} s'
+    elif isinstance(error, subprocess.CalledProcessError):
+        detail = f'exit status {error.returncode}'
+    else:
+        detail = f'{type(error).__name__}: {error}'
+    if isinstance(stderr, str) and stderr.strip():
+        detail = stderr.strip().splitlines()[-1] + f' ({detail})'
+    return detail[:250]
+
+
 class CroatianVoice:
+    """Renders a short Croatian line to a 48 kHz mono WAV of at most 12 s.
+
+    Microsoft's neural voice hr-HR-GabrijelaNeural speaks it, through the
+    edge_tts package in the booth's dependency folder (deps.py), run as its
+    own process. edge_tts uses the online service behind Edge's Read Aloud,
+    which is not an official API, so the text goes to Microsoft. When edge_tts
+    is not installed or the network or the service fails, espeak-ng speaks the
+    line instead, and the prepared line says which voice spoke and why."""
+
     def __init__(self, directory, *, run=None):
         self.directory = Path(directory)
         self.run = subprocess.run if run is None else run
         local = deps.audio_tool('espeak-ng')
         self.command = shutil.which('espeak-ng') or (str(local) if local.is_file() else None)
         self.ffmpeg = shutil.which('ffmpeg')
-        self.available = bool(self.command and self.ffmpeg)
+        self.python = sys.executable if deps.has_package('edge_tts') else None
+        self.available = bool(self.ffmpeg and (self.python or self.command))
+
+    @property
+    def voices(self):
+        """The voice that speaks first, and the one that speaks when it fails."""
+        primary = NEURAL_VOICE if self.python else ESPEAK_VOICE if self.command else None
+        return primary, ESPEAK_VOICE if self.python and self.command else None
 
     def prepare(self, text):
         if not self.available:
-            raise SpeechError('Croatian speech needs espeak-ng and ffmpeg.')
+            raise SpeechError('Croatian speech needs ffmpeg and the neural voice or espeak-ng.')
         text = short_text(text)
         if not text:
             raise SpeechError('A dedication needs text.')
+        if not self.python:
+            return self._prepare(text, neural=False, fallback='edge_tts is not installed in the booth dependencies.')
+        try:
+            return self._prepare(text, neural=True)
+        except Exception as error:
+            fallback = _failure(error)
+            if not self.command:
+                raise SpeechError('The neural voice failed and espeak-ng is unavailable: ' + fallback) from error
+        return self._prepare(text, neural=False, fallback=fallback)
+
+    def _prepare(self, text, *, neural, fallback=None):
         self.directory.mkdir(parents=True, exist_ok=True)
         temporary = tempfile.TemporaryDirectory(prefix='voice-', dir=self.directory)
-        raw, ready = Path(temporary.name) / 'raw.wav', Path(temporary.name) / 'voice.wav'
+        folder = Path(temporary.name)
+        media, raw, ready = folder / 'neural.mp3', folder / 'raw.wav', folder / 'voice.wav'
         try:
             # Measure the actual voice duration, then shorten whole words if needed.
             while True:
-                self.run([self.command, '-v', 'hr', '-s', '180', '-p', '43',
-                                '-a', '110', '-w', str(raw), '--stdin'],
-                               input=text, text=True, capture_output=True, timeout=15, check=True)
+                if neural:
+                    self.run([self.python, '-s', '-m', 'edge_tts', '--voice', NEURAL_VOICE, '--file', '-',
+                              '--write-media', str(media)],
+                             input=text, text=True, capture_output=True, timeout=15, check=True,
+                             env=deps.environment())
+                    self.run([self.ffmpeg, '-nostdin', '-loglevel', 'error', '-y', '-i', str(media),
+                              '-ac', '1', '-c:a', 'pcm_s16le', str(raw)],
+                             capture_output=True, timeout=15, check=True)
+                else:
+                    self.run([self.command, '-v', 'hr', '-s', '180', '-p', '43',
+                              '-a', '110', '-w', str(raw), '--stdin'],
+                             input=text, text=True, capture_output=True, timeout=15, check=True)
                 with wave.open(str(raw)) as audio:
                     duration = audio.getnframes() / audio.getframerate()
                 if duration <= 11.5:
@@ -84,7 +146,8 @@ class CroatianVoice:
                 seconds = audio.getnframes() / audio.getframerate()
             if not 0 < seconds <= 12:
                 raise SpeechError('The prepared dedication has an invalid duration.')
-            return PreparedSpeech(ready, seconds, temporary)
+            return PreparedSpeech(ready, seconds, temporary, NEURAL_VOICE if neural else ESPEAK_VOICE,
+                                  None if neural else fallback)
         except Exception:
             temporary.cleanup()
             raise
@@ -312,8 +375,17 @@ class DedicationAudio:
         device = (playback_state or {}).get('device') or {}
         return device.get('id') if isinstance(device, dict) else None
 
-    def _record(self, key, text, status, error=None, evidence=None):
+    @staticmethod
+    def spoken_by(prepared):
+        """The voice of a prepared line, and why the neural voice did not speak it."""
+        voice = {'voice': getattr(prepared, 'voice', None)}
+        if getattr(prepared, 'fallback', None):
+            voice['voiceFallback'] = prepared.fallback
+        return voice if voice['voice'] else {}
+
+    def _record(self, key, text, status, error=None, evidence=None, voice=None):
         item = {'id': key, 'text': text, 'status': status, 'updatedAt': int(self.wall_clock()*1000)}
+        item.update(voice or {})
         if error:
             item['error'] = str(error)[:250]
         if evidence is not None:
@@ -328,7 +400,7 @@ class DedicationAudio:
 
     def _finish(self, job, status, error=None, evidence=None):
         try:
-            return self._record(job['key'], job['text'], status, error, evidence)
+            return self._record(job['key'], job['text'], status, error, evidence, job.get('voice'))
         except OSError as failure:
             self.last = {'id': job['key'], 'status': 'failed', 'error': str(failure)[:250]}
 
@@ -369,12 +441,15 @@ class DedicationAudio:
                         'occurrenceUid': target.get('uid'), 'text': target['text']}
                 if rid in self.ready:
                     item['seconds'] = self.ready[rid].seconds
+                    item.update(self.spoken_by(self.ready[rid]))
                 if error:
                     item['error'] = error
                 preparations.append(item)
             if self.unavailable_error:
                 attention.append({'requestId': None, 'kind': 'unavailable', 'error': self.unavailable_error})
-            return {'available': self.available, 'enabled': self.available and self.enabled, 'voice': 'hr',
+            primary, fallback = getattr(self.voice, 'voices', ('hr', None))
+            return {'available': self.available, 'enabled': self.available and self.enabled,
+                    'voice': primary, 'fallbackVoice': fallback,
                     'speaking': bool(self.last and self.last['status'] == 'speaking'),
                     'pending': len(self.jobs), 'last': dict(self.last) if self.last else None,
                     'preparations': preparations[:self.PREPARATION_LIMIT + 1],
@@ -608,13 +683,14 @@ class DedicationAudio:
                         raise SpeechCancelled('The playback observation expired before speech started.')
                     if job['automatic'] and progress > 15000:
                         raise SpeechCancelled('The opening of the requested song has passed.')
-                    self._record(job['key'], job['text'], 'starting')
+                    job['voice'] = self.spoken_by(ready)
+                    self._record(job['key'], job['text'], 'starting', voice=job['voice'])
 
                 def on_started():
                     with self.lock:
                         if not self._valid(job):
                             raise SpeechCancelled('Playback changed before speech started.')
-                        self._record(job['key'], job['text'], 'speaking')
+                        self._record(job['key'], job['text'], 'speaking', voice=job['voice'])
 
                 evidence = self.mixer.play(ready, lambda: self._valid(job), self.stop, on_started=on_started)
                 if (not isinstance(evidence, dict) or evidence.get('kind') != 'process_exit'

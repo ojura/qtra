@@ -1,5 +1,6 @@
 """Speech scheduling and stream mixing tests, without audible output."""
 import copy
+import json
 import math
 from pathlib import Path
 import tempfile
@@ -32,6 +33,7 @@ class FakeVoice:
         self.started = threading.Event()
         self.release = None
         self.error = None
+        self.spoken_by = None
 
     def prepare(self, text):
         self.calls.append(text)
@@ -41,6 +43,8 @@ class FakeVoice:
         if self.error is not None:
             raise self.error
         result = FakePrepared()
+        if self.spoken_by is not None:
+            result.voice, result.fallback = self.spoken_by
         self.prepared.append(result)
         return result
 
@@ -590,6 +594,26 @@ class DedicationTests(SilentTestCase):
         self.assertEqual(self.audio.last['evidence'], self.mixer.result)
         self.assertFalse(self.audio.snapshot()['speaking'])
         self.assertEqual(self.audio.snapshot()['attention'], [])
+
+    def test_history_and_status_name_the_voice_that_spoke_each_line(self):
+        self.voice.voices = ('hr-HR-GabrijelaNeural', 'espeak-ng hr')
+        self.assertEqual({key: self.audio.snapshot()[key] for key in ('voice', 'fallbackVoice')},
+                         {'voice': 'hr-HR-GabrijelaNeural', 'fallbackVoice': 'espeak-ng hr'})
+        self.audio.observe(self.current(), [])
+        self.audio.start()
+        for key, spoken_by in (('neural-line', ('hr-HR-GabrijelaNeural', None)),
+                               ('fallback-line', ('espeak-ng hr', 'CalledProcessError: Cannot connect to host'))):
+            self.voice.spoken_by = spoken_by
+            self.audio.submit(key, 'Pozdrav ekipi.')
+            self.wait_for(lambda: self.audio.last and self.audio.last['id'] == 'manual:' + key
+                          and self.audio.last['status'] == 'completed')
+        neural, fallback = self.audio.history['manual:neural-line'], self.audio.history['manual:fallback-line']
+        self.assertEqual(neural['voice'], 'hr-HR-GabrijelaNeural')
+        self.assertNotIn('voiceFallback', neural)
+        self.assertEqual(fallback['voice'], 'espeak-ng hr')
+        self.assertIn('Cannot connect', fallback['voiceFallback'])
+        saved = json.loads((Path(self.directory.name) / 'speech-history.json').read_text())
+        self.assertEqual(saved['manual:fallback-line']['voice'], 'espeak-ng hr')
 
     def test_mixer_failure_or_missing_completion_evidence_never_records_completed(self):
         self.audio.observe(self.current(), [])

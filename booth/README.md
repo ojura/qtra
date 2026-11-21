@@ -72,12 +72,23 @@ and is capped below full volume. Speech lasts at most 12 seconds; long messages
 remain complete on screen and are shortened at word boundaries for speech.
 Empty dedications stay silent.
 
-Speech uses `espeak-ng`, `ffmpeg`, `pactl` and `paplay`. On this laptop, the
-matching eSpeak NG command is unpacked under `build/party-audio-deps/` of the
-main checkout (`booth/service/deps.py`) and uses
-the installed engine and Croatian voice data. On another desktop, install the
-normal eSpeak NG and PulseAudio command packages. Public state reports
-`speech.available`, `speech.enabled`, and the last result.
+Speech is spoken by Microsoft's neural Croatian voice `hr-HR-GabrijelaNeural`,
+through the `edge_tts` package in the booth's Python dependencies. **Every
+spoken text, guest dedications and `/reci` lines included, is sent to
+Microsoft's online text-to-speech service.** edge_tts reaches it through the
+service behind Edge's Read Aloud, which is not an official API, so Microsoft can
+change or close it at any time. When edge_tts is missing, the network is down
+or the service fails, `espeak-ng` speaks the line instead. Each line in
+`speech-history.json` and each preparation in the state names its voice
+(`voice`) and, after a fallback, why the neural voice did not speak
+(`voiceFallback`).
+
+Speech also uses `ffmpeg`, `pactl` and `paplay`. On this laptop, the eSpeak NG
+command is unpacked under `build/party-audio-deps/` of the main checkout
+(`booth/service/deps.py`) and uses the installed engine and Croatian voice
+data. On another desktop, install the normal eSpeak NG and PulseAudio command
+packages. Public state reports `speech.available`, `speech.enabled`,
+`speech.voice`, `speech.fallbackVoice` and the last result.
 The DJ can turn spoken dedications off or on with
 `djctl.py configure --json '{"speechEnabled":false}'` (or `true`).
 

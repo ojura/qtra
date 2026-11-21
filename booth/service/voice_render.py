@@ -11,7 +11,8 @@ import sys
 import threading
 import wave
 
-from speech import CroatianVoice, short_text
+import deps
+from speech import NEURAL_VOICE, CroatianVoice, short_text
 
 
 DEFAULT_TEXT = 'Antonio, ovaj refren je za tebe. Pozdrav cijeloj ekipi.'
@@ -180,12 +181,17 @@ class VoiceRenderer:
         factory = CroatianVoice if voice_factory is None else voice_factory
         self.voice = factory(self.directory, run=self._run)
         if not self.voice.available:
-            raise RenderError('Croatian file rendering needs espeak-ng and ffmpeg.', stage='setup')
-        self._executables = {'espeak': self._executable(self.voice.command),
-                             'ffmpeg': self._executable(self.voice.ffmpeg)}
-        self.voice.command = self._executables['espeak']
+            raise RenderError('Croatian file rendering needs ffmpeg and the neural voice or espeak-ng.', stage='setup')
+        self._executables = {'ffmpeg': self._executable(self.voice.ffmpeg)}
         self.voice.ffmpeg = self._executables['ffmpeg']
+        if self.voice.command:
+            self.voice.command = self._executables['espeak'] = self._executable(self.voice.command)
+        if self.voice.python:
+            self.voice.python = self._executables['python'] = self._executable(self.voice.python)
         self._environment = {'LANG': 'C.UTF-8', 'LC_ALL': 'C.UTF-8', 'TMPDIR': str(self.directory)}
+        # The neural voice runs edge_tts from the booth's dependency folder and
+        # reaches Microsoft's service over the network; nothing else does.
+        self._neural_environment = {**self._environment, 'PYTHONPATH': str(deps.python_folder())}
 
     @property
     def executables(self):
@@ -205,13 +211,19 @@ class VoiceRenderer:
 
     def _private_wave(self, value, name):
         if not isinstance(value, str):
-            raise RenderError('WAV paths must be absolute strings.', stage='command')
+            raise RenderError('Voice file paths must be absolute strings.', stage='command')
         path = Path(value)
         if (not path.is_absolute() or path.name != name or path.parent.parent != self.directory
                 or not path.parent.name.startswith('voice-') or not path.parent.is_dir()
                 or path.is_symlink() or path.parent.is_symlink() or path.resolve() != path):
-            raise RenderError('The command must use its owned voice-* WAV files.', stage='command')
+            raise RenderError('The command must use its owned voice-* files.', stage='command')
         return path
+
+    def _spoken_text(self, options):
+        text = options.get('input')
+        if not isinstance(text, str) or not text or '\x00' in text or text != short_text(text):
+            raise RenderError('The voice input must be the normalized dedication text.', stage='command')
+        return text
 
     @staticmethod
     def _raw_duration(path):
@@ -237,16 +249,31 @@ class VoiceRenderer:
         if (options.get('capture_output') is not True or options.get('check') is not True
                 or type(options.get('timeout')) is not int or options['timeout'] != 15):
             raise RenderError('The command needs the fixed capture, check and timeout options.', stage='command')
-        if args[0] == self._executables['espeak']:
+        if args[0] == self._executables.get('espeak'):
             if (len(args) != 12 or args[:10] != [args[0], '-v', 'hr', '-s', '180', '-p', '43', '-a', '110', '-w']
                     or args[-1] != '--stdin' or set(options) != common | {'input', 'text'}
                     or options.get('text') is not True):
                 raise RenderError('Only the reviewed espeak WAV/stdin command is allowed.', stage='command')
             self._private_wave(args[10], 'raw.wav')
-            text = options['input']
-            if not isinstance(text, str) or not text or '\x00' in text or text != short_text(text):
-                raise RenderError('espeak input must be the normalized dedication text.', stage='command')
-            return args, 'synthesis', text
+            return args, 'synthesis', self._spoken_text(options)
+        if args[0] == self._executables.get('python'):
+            # The renderer supplies the environment itself.
+            if (len(args) != 10 or args[:9] != [args[0], '-s', '-m', 'edge_tts', '--voice', NEURAL_VOICE,
+                                                '--file', '-', '--write-media']
+                    or set(options) != common | {'input', 'text', 'env'} or options.get('text') is not True):
+                raise RenderError('Only the reviewed neural voice command is allowed.', stage='command')
+            self._private_wave(args[9], 'neural.mp3')
+            return args, 'neural', self._spoken_text(options)
+        if args[0] == self._executables['ffmpeg'] and len(args) == 12:
+            media = self._private_wave(args[6], 'neural.mp3')
+            raw = self._private_wave(args[11], 'raw.wav')
+            expected = [args[0], '-nostdin', '-loglevel', 'error', '-y', '-i', str(media),
+                        '-ac', '1', '-c:a', 'pcm_s16le', str(raw)]
+            if args != expected or set(options) != common or media.parent != raw.parent:
+                raise RenderError('Only the reviewed neural voice decoding is allowed.', stage='command')
+            safe = [args[0], '-nostdin', '-loglevel', 'error', '-y', '-protocol_whitelist', 'file',
+                    '-i', str(media), '-ac', '1', '-c:a', 'pcm_s16le', '-f', 'wav', str(raw)]
+            return safe, 'decoding', None
         if args[0] == self._executables['ffmpeg']:
             if len(args) != 14 or set(options) != common:
                 raise RenderError('Only the reviewed ffmpeg file conversion is allowed.', stage='command')
@@ -286,9 +313,10 @@ class VoiceRenderer:
 
     def _run(self, argv, **options):
         safe, stage, spoken = self._command(argv, options)
-        actual = {**options, 'cwd': str(self.directory), 'env': dict(self._environment),
+        environment = self._neural_environment if stage == 'neural' else self._environment
+        actual = {**options, 'cwd': str(self.directory), 'env': dict(environment),
                   'close_fds': True, 'shell': False}
-        if stage == 'conversion':
+        if stage in ('conversion', 'decoding'):
             actual['input'] = b''
         with self._state_lock:
             if self._pending is not None:
@@ -343,6 +371,7 @@ class VoiceRenderer:
             write_pcm(mix_path, mixed)
             return {'status': 'rendered', 'sourceText': text, 'spokenText': self.spoken_text,
                     'shortened': self.spoken_text != ' '.join(text.split()),
+                    'spokenBy': {'voice': prepared.voice, 'fallback': prepared.fallback},
                     'executables': self.executables, 'approvedProcessSpawns': self.approved_spawns,
                     'voice': voice_stats, 'mix': analyze_pcm(mixed), 'envelope': envelope,
                     'audibleVerification': 'unperformed', 'pronunciationVerification': 'unperformed',

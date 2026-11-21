@@ -10,7 +10,8 @@ import unittest
 from unittest.mock import patch
 import wave
 
-from speech import CroatianVoice
+import deps
+from speech import ESPEAK_VOICE, NEURAL_VOICE, CroatianVoice
 from voice_render import (DEFAULT_TEXT, DUCK_GAIN, RenderError, SAMPLE_RATE, VoiceRenderer,
                           analyze_pcm, mix_with_bed, write_pcm)
 
@@ -26,6 +27,8 @@ class FakeExecutor:
         self.output_rate = SAMPLE_RATE
         self.return_code = 0
         self.omit_return_code = False
+        self.neural_failure = None
+        self.neural_text = None
 
     def __call__(self, argv, **options):
         self.calls.append((list(argv), dict(options)))
@@ -38,11 +41,17 @@ class FakeExecutor:
             raise AssertionError('One pending command admitted a second spawn.')
         if self.failure:
             raise self.failure
-        if argv[0] == renderer.executables['espeak']:
-            count = round(self.duration(options['input']) * SAMPLE_RATE)
-            samples = array('h', [0] * count) if self.silent else array('h',
-                (round(5000 * math.sin(2 * math.pi * 600 * index / SAMPLE_RATE)) for index in range(count)))
-            write_pcm(argv[10], samples)
+        if argv[0] == renderer.executables.get('python'):
+            # edge_tts: Microsoft's service answers with an MP3, or the
+            # network or the service fails.
+            if self.neural_failure is not None:
+                return subprocess.CompletedProcess(argv, 1, stdout=b'', stderr=self.neural_failure.encode())
+            self.neural_text = options['input']
+            Path(argv[9]).write_bytes(b'ID3 fixture standing in for MP3 audio')
+        elif argv[0] == renderer.executables.get('espeak'):
+            self.write_speech(argv[10], options['input'])
+        elif '-af' not in argv:
+            self.write_speech(argv[-1], self.neural_text)
         else:
             if self.output_rate == SAMPLE_RATE:
                 shutil.copyfile(argv[8], argv[-1])
@@ -54,6 +63,12 @@ class FakeExecutor:
                     target.writeframes(array('h', [300, -300] * 100).tobytes())
         return (object() if self.omit_return_code else
                 subprocess.CompletedProcess(argv, self.return_code, stdout=b'', stderr=b''))
+
+    def write_speech(self, path, text):
+        count = round(self.duration(text) * SAMPLE_RATE)
+        samples = array('h', [0] * count) if self.silent else array('h',
+            (round(5000 * math.sin(2 * math.pi * 600 * index / SAMPLE_RATE)) for index in range(count)))
+        write_pcm(path, samples)
 
 
 class VoiceRenderTests(unittest.TestCase):
@@ -67,16 +82,19 @@ class VoiceRenderTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory(prefix='voice-render-test-')
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
-        self.espeak, self.ffmpeg = self.root / 'espeak-ng', self.root / 'ffmpeg'
-        for path in (self.espeak, self.ffmpeg):
+        self.espeak, self.ffmpeg, self.python = self.root / 'espeak-ng', self.root / 'ffmpeg', self.root / 'python3'
+        for path in (self.espeak, self.ffmpeg, self.python):
             path.write_text('not an executable fixture\n')
             path.chmod(0o700)
         self.executor = FakeExecutor()
         self.renderer = self.new_renderer(self.executor)
 
+    neural = False
+
     def voice_factory(self, directory, *, run):
         voice = CroatianVoice(directory, run=run)
         voice.command, voice.ffmpeg, voice.available = str(self.espeak), str(self.ffmpeg), True
+        voice.python = str(self.python) if self.neural else None
         return voice
 
     def new_renderer(self, executor):
@@ -132,6 +150,68 @@ class VoiceRenderTests(unittest.TestCase):
         self.assertEqual(argv[5:7], ['-protocol_whitelist', 'file'])
         self.assertEqual(argv[-5:-1], ['-c:a', 'pcm_s16le', '-f', 'wav'])
         self.assertEqual(options['input'], b'')
+
+    def test_the_neural_voice_speaks_through_three_reviewed_commands(self):
+        self.neural = True
+        self.renderer = self.new_renderer(self.executor)
+        report = self.renderer.render()
+        self.assertEqual(report['spokenBy'], {'voice': NEURAL_VOICE, 'fallback': None})
+        self.assertEqual(report['spokenText'], DEFAULT_TEXT)
+        self.assertEqual(report['approvedProcessSpawns'], 3)
+        (neural, neural_options), (decoding, _), (conversion, _) = self.executor.calls
+        folder = Path(neural[9]).parent
+        self.assertEqual(neural, [str(self.python), '-s', '-m', 'edge_tts', '--voice', NEURAL_VOICE,
+                                  '--file', '-', '--write-media', str(folder / 'neural.mp3')])
+        self.assertEqual(neural_options['input'], DEFAULT_TEXT)
+        self.assertEqual(neural_options['env']['PYTHONPATH'], str(deps.python_folder()))
+        self.assertNotIn('PYTHONPATH', conversion_env := self.executor.calls[2][1]['env'])
+        self.assertEqual(set(conversion_env), {'LANG', 'LC_ALL', 'TMPDIR'})
+        self.assertEqual(decoding, [str(self.ffmpeg), '-nostdin', '-loglevel', 'error', '-y', '-protocol_whitelist',
+                                    'file', '-i', str(folder / 'neural.mp3'), '-ac', '1', '-c:a', 'pcm_s16le',
+                                    '-f', 'wav', str(folder / 'raw.wav')])
+        self.assertIn('-af', conversion)
+        self.assertEqual(list(self.root.glob('voice-*')), [])
+
+    def test_espeak_speaks_when_the_neural_voice_fails_and_says_why(self):
+        self.neural = True
+        self.renderer = self.new_renderer(self.executor)
+        self.executor.neural_failure = 'aiohttp.client_exceptions.ClientConnectorError: Cannot connect to host'
+        report = self.renderer.render()
+        self.assertEqual(report['spokenBy']['voice'], ESPEAK_VOICE)
+        self.assertIn('Cannot connect to host', report['spokenBy']['fallback'])
+        self.assertEqual([call[0][0] for call in self.executor.calls],
+                         [str(self.python), str(self.espeak), str(self.ffmpeg)])
+        self.assertEqual(report['spokenText'], DEFAULT_TEXT)
+        self.assertEqual(list(self.root.glob('voice-*')), [])
+
+    def test_a_long_neural_line_is_shortened_and_rendered_again(self):
+        self.neural = True
+        self.renderer = self.new_renderer(self.executor)
+        self.executor.duration = lambda text: len(text.split()) * 1.5
+        text = 'Ovo je jedna vrlo duga posveta koja ne stane u kratki predah izmedu pjesama.'
+        report = self.renderer.render(text)
+        self.assertEqual(report['spokenBy']['voice'], NEURAL_VOICE)
+        self.assertTrue(report['shortened'])
+        self.assertLessEqual(len(report['spokenText'].split()) * 1.5, 11.5)
+        self.assertGreater([call[0][0] for call in self.executor.calls].count(str(self.python)), 1)
+
+    def test_rejects_a_changed_neural_voice_command_before_executor(self):
+        self.neural = True
+        self.renderer = self.new_renderer(self.executor)
+        media = self.root / 'voice-command'
+        media.mkdir()
+        command = [str(self.python), '-s', '-m', 'edge_tts', '--voice', NEURAL_VOICE, '--file', '-',
+                   '--write-media', str(media / 'neural.mp3')]
+        options = {'input': DEFAULT_TEXT, 'text': True, 'capture_output': True, 'timeout': 15, 'check': True, 'env': {}}
+        for changed, extra in ((command[:5] + ['hr-HR-SreckoNeural'] + command[6:], {}),
+                               (command[:7] + ['/etc/passwd'] + command[8:], {}),
+                               (command[:9] + [str(self.root / 'neural.mp3')], {}),
+                               (command, {'shell': True}),
+                               (command, {'input': 'nije normalizirano  '})):
+            with self.subTest(changed=changed[5:], extra=extra):
+                with self.assertRaises(RenderError):
+                    self.renderer._run(changed, **{**options, **extra})
+        self.assertEqual(self.executor.calls, [])
 
     def test_spawn_permission_is_exact_same_thread_single_use_and_cleared(self):
         def probe(argv, options):
@@ -255,7 +335,7 @@ class VoiceRenderTests(unittest.TestCase):
     def test_croatian_voice_captures_the_patched_executor_at_construction(self):
         with patch('subprocess.run', side_effect=RuntimeError('voice construction tripwire')) as tripwire:
             voice = CroatianVoice(self.root)
-        voice.command, voice.ffmpeg, voice.available = str(self.espeak), str(self.ffmpeg), True
+        voice.command, voice.ffmpeg, voice.available, voice.python = str(self.espeak), str(self.ffmpeg), True, None
         with self.assertRaisesRegex(RuntimeError, 'voice construction tripwire'):
             voice.prepare(DEFAULT_TEXT)
         tripwire.assert_called_once()
