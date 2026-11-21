@@ -7,6 +7,7 @@ default, in a private host built from this tree.
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 import tempfile
@@ -87,6 +88,13 @@ class EventHistory(unittest.TestCase):
         later = self.host.ok("event.history", afterSequence=page[-1]["sequence"], prefixes=["test.burst"],
                              limit=5)
         self.assertEqual([e["data"]["index"] for e in later], [256, 257, 258, 259, 260])
+        # hello reports the history's size where the host's other facts are read.
+        history = self.host.ok("hello")["eventHistory"]
+        self.assertEqual((history["events"], history["firstSequence"]), (len(everything), "1"), history)
+        self.assertGreaterEqual(int(history["lastSequence"]), int(everything[-1]["sequence"]))
+        lines = sum(len(json.dumps(e, separators=(",", ":"), sort_keys=True, ensure_ascii=False).encode()) + 1
+                    for e in everything)
+        self.assertEqual(history["bytes"], lines, history)
         last = int(everything[-1]["sequence"])
         self.assertEqual(self.host.ok("event.history", afterSequence=str(last)), [])
         self.assertEqual(self.host.ok("event.history", afterSequence=str(last + 1000)), [])

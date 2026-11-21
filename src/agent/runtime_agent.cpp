@@ -487,12 +487,17 @@ void RuntimeAgent::publishEvent(const QString& name, const QJsonObject& data)
     };
 
     // Every event is kept for the life of the process, so event.history can
-    // answer what happened since any sequence number.
+    // answer what happened since any sequence number. Its line is written once,
+    // counted for hello's eventHistory, and sent as it is to each subscriber.
+    QByteArray line = QJsonDocument(message).toJson(QJsonDocument::Compact);
+    line.append('\n');
+    m_eventHistoryBytes += line.size();
     m_eventHistory.enqueue(message);
 
     for (auto iterator = m_clients.begin(); iterator != m_clients.end(); ++iterator) {
-        if (clientWantsEvent(iterator.value(), name)) {
-            sendObject(iterator.key(), message);
+        if (clientWantsEvent(iterator.value(), name)
+            && iterator.key()->state() != QLocalSocket::UnconnectedState) {
+            iterator.key()->write(line);
         }
     }
 }
@@ -1794,6 +1799,17 @@ QJsonObject RuntimeAgent::coreHello()
         {QStringLiteral("stash"), QJsonObject{
             {QStringLiteral("file"), m_stashFile},
             {QStringLiteral("unreadable"), QJsonArray::fromStringList(m_stashUnreadable)},
+        }},
+        // The history event.history answers from, which keeps every event: how
+        // many, the first and last sequence number, and the bytes of their
+        // lines as published.
+        {QStringLiteral("eventHistory"), QJsonObject{
+            {QStringLiteral("events"), static_cast<qint64>(m_eventHistory.size())},
+            {QStringLiteral("firstSequence"), m_eventHistory.isEmpty()
+                 ? QJsonValue() : m_eventHistory.first().value(QStringLiteral("sequence"))},
+            {QStringLiteral("lastSequence"), m_eventHistory.isEmpty()
+                 ? QJsonValue() : m_eventHistory.last().value(QStringLiteral("sequence"))},
+            {QStringLiteral("bytes"), m_eventHistoryBytes},
         }},
     };
 }

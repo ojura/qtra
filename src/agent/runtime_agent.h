@@ -414,6 +414,8 @@ private:
     QElapsedTimer m_monotonicClock;
     quint64 m_eventSequence = 0;
     QQueue<QJsonObject> m_eventHistory;
+    // The bytes of the history's events as published, one line each.
+    qint64 m_eventHistoryBytes = 0;
     // Keep native snippet operation IDs in the high half, leaving applications
     // the low half for their own operation events without coordination.
     quint64 m_nextOperationId = (quint64{1} << 63);

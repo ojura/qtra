@@ -76,8 +76,10 @@ numbers start at 1 and rise; the number of `agent.connected`, which only the
 connecting client receives, is not in the history. One answer holds `limit` events, 256
 when the request names none; a client reads on from the last one it got. The
 history grows with the events published, by a few hundred bytes for each, and
-is freed when the process ends; live subscription is still preferable for
-high-rate observation.
+is freed when the process ends. `hello` reports it as `eventHistory`: the number
+of events kept, the first and last sequence number, and `bytes`, the length of
+their lines as published. Live subscription is still preferable for high-rate
+observation.
 
 The CLI convenience form is:
 
