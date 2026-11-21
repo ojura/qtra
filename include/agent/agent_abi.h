@@ -261,7 +261,21 @@ struct RuntimeAgentHost {
     // it, and RUNTIME_AGENT_PATCH_UNBIND_REFUSED means the host could not finish
     // the release, including a wrong-thread call or a failed publication.
     std::int32_t (*patch_unbind)(void* agent_context, std::uint64_t binding_id);
+
+    // Keeps a stash entry in the application's stash file as well as in
+    // memory (persist nonzero), or in memory only (zero, which is how every
+    // entry starts). The application names the file (stash.persist); a host
+    // started after a crash with the same file takes the persisted entries back,
+    // so a handover survives the crash. The host writes the file at most every
+    // RUNTIME_AGENT_STASH_WRITE_INTERVAL_MS while persisted entries change, and
+    // when a release completes and when it exits cleanly, so a crash loses at
+    // most the changes of that interval. Returns 0, -1 when the key is not in
+    // the stash, and -2 when the entry belongs to a different snippet. Present
+    // when struct_size covers it, like any field added after the first release.
+    std::int32_t (*stash_persist)(void* agent_context, const char* key_utf8, std::int32_t persist);
 };
+
+inline constexpr int RUNTIME_AGENT_STASH_WRITE_INTERVAL_MS = 250;
 
 using RuntimeAgentSnippetRun = void (*)(const RuntimeAgentHost* host);
 

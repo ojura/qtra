@@ -889,12 +889,17 @@ when it took control. A stage refuses to run beside a live stage of another
 generation, as the dance does, and a release of a generation with nothing
 installed answers `{"removed": false}`.
 
-After a crash, `launch.py start` starts a new host and the manifest's requests
-bring the modules back. The stash dies with the host, so a crash loses what
-travels only in a handover: the console, the composer draft, the panel and
-fullscreen state, the lyrics mode, the commands the DJ agent declared, the
-dance's act and timer, the audio settings, the Möbius parameters and whether
-the orbit and the ring were on.
+After a crash, `launch.py start` starts a new host and brings the modules back.
+It names `qtra-stash.json` beside the state file as the host's stash file, and
+each module persists its handover entry there, so on a host that has
+`stash_persist` the modules come up with their handovers: the console, the
+composer draft, the panel and fullscreen state, the lyrics mode, the commands
+the DJ agent declared, the dance's act and timer, the audio settings, the
+Möbius parameters and whether the orbit and the ring were on. A change made in
+the last 250 ms before the crash can be lost
+([protocol](../../docs/protocol.md#the-stash-file)). A host built before
+`stash_persist` keeps its stash in memory only, and a crash of it loses all of
+that.
 
 `python3 -m unittest discover -s booth/tests -p test_reload.py -v` brings the
 five modules up from the manifest on a private host and reloads each with its

@@ -446,6 +446,7 @@ Runtime data lives in `~/.local/state/larics-dj/`:
 | `request-qr.png` | Generated guest URL QR |
 | `server.pid`, `server.log` | Request service process and diagnostics |
 | `qtra.pid`, `qtra-host.json`, `qtra.log` | The native host the stage runs in, its socket and its output |
+| `qtra-stash.json` | The host's persisted stash entries, the stage modules' handovers among them, which a host started after a crash takes back |
 | `book/cards.json` | Source-linked photographs and page previews |
 
 Requests move from `pending` to `sending` to `queued`, then `playing` and

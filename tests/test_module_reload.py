@@ -129,11 +129,12 @@ class ModuleReload(unittest.TestCase):
             except ProcessLookupError:
                 pass
 
-    def up(self, manifest: dict, *variables: str, code: int = 0) -> dict:
+    def up(self, manifest: dict, *variables: str, code: int = 0, stash: Path | None = None) -> dict:
         path = self.folder / "manifest.json"
         path.write_text(json.dumps(manifest))
         status, report = agentctl(self.environment, self.socket, "up", str(path), "--build-dir", str(self.build),
-                                  "--log", str(self.folder / "host.log"), *(f"--var={v}" for v in variables))
+                                  "--log", str(self.folder / "host.log"), *(f"--var={v}" for v in variables),
+                                  *(("--stash-file", str(stash)) if stash else ()))
         self.assertEqual(status, code, report)
         self.pids.add(report["pid"])
         return report
@@ -294,6 +295,47 @@ class ModuleReload(unittest.TestCase):
         self.assertEqual(entry(), (new, {"value": "changed", "installed": True}))
         self.run_module(client, new, value="newer")
         self.assertEqual(entry(), (new, {"value": "newer", "installed": True}))
+
+    def test_handed_over_state_survives_a_crash_of_the_host(self) -> None:
+        # The keepers' handover entries are persisted (module_handover::Keeper),
+        # and the host writes the stash file at most every
+        # RUNTIME_AGENT_STASH_WRITE_INTERVAL_MS, 250 ms: a change made within
+        # that interval before a crash can be lost, and one older survives.
+        manifest = self.keepers()
+        stash = self.folder / "stash.json"
+        first = self.up(manifest, "a=first", stash=stash)
+        self.assertEqual((first["stash"]["restored"], first["stash"]["unreadable"]), ([], []))
+        ids = {m["path"]: m["id"] for m in first["modules"]}
+        client = self.client()
+        self.run_module(client, ids["c.so"], value="kept")
+        time.sleep(0.6)
+        self.assertIn("keeper c/handover", [entry["key"] for entry in json.loads(stash.read_text())["entries"]])
+        os.kill(first["pid"], signal.SIGKILL)
+        time.sleep(.5)
+        recovered = self.up(manifest, "a=after the crash", stash=stash)
+        self.assertTrue(recovered["started"])
+        self.assertIn("keeper c/handover", recovered["stash"]["restored"])
+        self.assertEqual(recovered["stash"]["unreadable"], [])
+        # c's manifest request names no value, so it comes up from the restored
+        # handover; a's names one, and a request's own fields win.
+        values = {m["path"]: m["result"]["value"] for m in recovered["modules"]}
+        self.assertEqual((values["a.so"], values["c.so"]), ("after the crash", "kept"))
+
+    def test_an_unreadable_stash_entry_is_reported_by_name_and_the_others_are_restored(self) -> None:
+        manifest = self.keepers()
+        stash = self.folder / "stash.json"
+        good = base64.b64encode(json.dumps({"value": "from the file", "installed": True}).encode()).decode()
+        stash.write_text(json.dumps({"entries": [
+            {"key": "keeper c/handover", "moduleName": "keeper c", "base64": good},
+            {"key": "keeper b/handover", "moduleName": "keeper b", "base64": "not base64!"}]}))
+        report = self.up(manifest, "a=one", stash=stash)
+        self.assertEqual((report["stash"]["restored"], report["stash"]["unreadable"]),
+                         (["keeper c/handover"], ["keeper b/handover"]))
+        self.assertEqual({m["path"]: m["result"]["value"] for m in report["modules"]}["c.so"], "from the file")
+        client = self.client()
+        self.assertEqual(client.request("hello", {})["stash"]["unreadable"], ["keeper b/handover"])
+        self.assertEqual(client.request("stash.list", {})["unreadable"], ["keeper b/handover"])
+        self.assertIn("keeper b/handover", (self.folder / "host.log").read_text())
 
     def test_a_module_without_the_conventions_stays_installed_until_its_successor_loads(self) -> None:
         # Generations built before the conventions answer no describe, write

@@ -132,9 +132,12 @@ and then failed.
 
 ### Byte stash
 
-- `stash.list`
-- `stash.get {key}`: returns `base64`, `size`, `monotonicNs`, `moduleId`
+- `stash.list`: the entries, the stash file and the names of its unreadable
+  entries
+- `stash.get {key}`: returns `base64`, `size`, `monotonicNs`, `moduleId`,
+  `persisted` and `restored`
 - `stash.drop {key}`
+- `stash.persist {path, restore}`: names the application's stash file
 
 The host keeps opaque byte strings under caller-chosen keys and never interprets
 them. A module that overwrites host state puts the original here so that code
@@ -157,6 +160,29 @@ module's. A buggy restore that corrupts instead of restoring must not
 delete the only good copy as its last act. Dropping an entry whose displacement
 is still in effect is how you lose the original: releasing then reports that it
 could not restore, and leaves the buffer alone.
+
+#### The stash file
+
+An entry lives in the host's memory, and a crash of the host takes it along,
+unless its writer persists it: `stash_persist` (agent_abi.h) keeps it in the
+application's stash file as well. The application names the file with
+`stash.persist {path}`; `agentctl up --stash-file` does that every time it
+attaches. With `restore: true`, which `up` sends to a host it has just
+started, the host first reads the file back: each readable entry returns
+under its key and owner, with `restored` set and `moduleId` 0, since its
+writer belonged to the previous process, and an entry already in the stash is
+kept as it is. An entry that cannot be read is skipped and reported by name, in
+the answer, in `hello`'s `stash.unreadable`, in `stash.list` and in the host's
+log; a file that cannot be read at all is reported by its path and kept beside
+the new one as `<path>.unreadable`. The readable entries are restored either
+way.
+
+The host writes the file by temporary file and rename, so a crash leaves the
+previous file or the new one. It writes at most once every
+`RUNTIME_AGENT_STASH_WRITE_INTERVAL_MS` (250 ms) while persisted entries
+change, at once when a release completes, and when it exits cleanly. A crash
+therefore loses at most the changes made to persisted entries in the last
+250 ms before it.
 
 Consumers replay an entry only after checking the displacement it describes is
 still in effect. For these snippets that check is that the face is still all
@@ -211,8 +237,9 @@ not follow them.
   entry outlives a new generation that fails to run, so running the previous
   generation again takes the state back. `{"handover": true}` answers the
   object without changing anything. When a predecessor handed nothing over,
-  `agentctl up` gives the new generation the manifest's request. The stash
-  lives in the host process, so a crash takes these entries with it.
+  `agentctl up` gives the new generation the manifest's request.
+  `module_handover::Keeper` persists the entry, so on a host that has
+  `stash_persist` it survives a crash of the host (the stash file, below).
 
 ### Function patches
 

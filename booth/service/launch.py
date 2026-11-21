@@ -145,7 +145,7 @@ def start_stage(data, args):
         variables['panel'] = True
     command = [sys.executable, str(REPO / 'tools/agentctl.py'), '--socket', str(socket), '--timeout', '30', '--compact',
                'up', str(MANIFEST), '--log', str(data / 'qtra.log'),
-               '--pid-file', str(data / 'qtra.pid')]
+               '--pid-file', str(data / 'qtra.pid'), '--stash-file', str(data / 'qtra-stash.json')]
     for name, value in variables.items():
         command += ['--var', f'{name}={json.dumps(value) if isinstance(value, bool) else value}']
     process = subprocess.run(command, cwd=REPO, capture_output=True, text=True)

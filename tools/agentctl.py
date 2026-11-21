@@ -800,6 +800,21 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
     return code, report
 
 
+def persist_stash(client: "AgentClient", path: Path, *, restore: bool) -> JsonObject:
+    """Names the host's stash file (stash.persist). A host up has just started
+    takes the persisted entries the file holds back first, so its modules come
+    up with their handovers after a crash; a host that was running keeps its
+    own entries and writes them there. The answer names the entries that were
+    restored and those that could not be read."""
+    try:
+        return client.request("stash.persist", {"path": str(path), "restore": restore})
+    except ProtocolError as exc:
+        if exc.code == "unknown_command":
+            return {"path": str(path), "persisted": False,
+                    "note": "this host predates stash.persist and keeps its stash in memory only"}
+        raise
+
+
 def attach_host(socket_path: Path, timeout: float = 20.0) -> "AgentClient | None":
     """A client of the host listening on `socket_path`, or None when nothing listens there."""
     if socket_path.exists():
@@ -896,8 +911,13 @@ def host_up(args: argparse.Namespace) -> int:
                     time.sleep(.1)
                     client = attach_host(socket_path)
             hello = verify_host(client, manifest.get("name"))
+            stash = None
+            if args.stash_file:
+                stash = persist_stash(client, Path(args.stash_file).expanduser().resolve(), restore=process is not None)
             code, report = bring_up(client, manifest, build, variables, reload=not args.no_reload,
                                     force=args.force, timeout=args.timeout)
+            if stash is not None:
+                report["stash"] = stash
         except BaseException:
             if process is not None and process.poll() is None:
                 process.terminate()
@@ -1112,6 +1132,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="run new generations even if an outgoing one failed to release")
     up.add_argument("--log", help="the started host's output file")
     up.add_argument("--pid-file", help="where to write the started host's PID")
+    up.add_argument("--stash-file",
+                    help="the file the host keeps persisted stash entries in, such as the modules' handovers; a "
+                         "host up starts takes them back from it, so its modules come up as they were before a crash")
 
     return parser
 

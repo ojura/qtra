@@ -1316,6 +1316,10 @@ and has no default is left out. `socket` and `buildDir` are always set. After a
 crash, `up` starts a new host and brings the same modules up with the
 manifest's requests, because the stash dies with the host. `--no-reload` reuses
 every installed generation; `--log` and `--pid-file` record the started host.
+`--stash-file` names the file the host keeps its persisted stash entries in,
+among them the modules' handovers: a host `up` starts takes them back from it,
+so after a crash the modules come up as they were rather than from the
+manifest's requests alone ([protocol](docs/protocol.md#the-stash-file)).
 
 Work queued for the `render` executor runs inside `paintGL()`, and `update()`
 only asks for a repaint. A window the compositor has stopped sending frame

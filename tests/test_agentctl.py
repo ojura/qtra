@@ -22,6 +22,7 @@ from agentctl import (
     current_generation,
     hand_over,
     main,
+    persist_stash,
     release_snippet,
     run_generation,
     substitute,
@@ -567,6 +568,24 @@ class CurrentGenerationTests(unittest.TestCase):
         self.assertEqual(current_generation(ScriptedClient(modules), "absent"), (None, "none loaded"))
         unrun = [m for m in modules if m["id"] == "11"]
         self.assertEqual(current_generation(ScriptedClient(unrun), "m"), (None, "none of that name has run"))
+
+
+class PersistStashTests(unittest.TestCase):
+    def test_a_host_without_stash_persist_keeps_its_stash_in_memory_and_up_goes_on(self) -> None:
+        class OlderHost:
+            def request(self, command: str, params: dict | None = None, on_event: Any = None) -> Any:
+                raise ProtocolError("unknown command", "unknown_command")
+
+        answer = persist_stash(OlderHost(), Path("/tmp/stash.json"), restore=True)
+        self.assertEqual((answer["persisted"], answer["path"]), (False, "/tmp/stash.json"))
+
+    def test_another_refusal_stops_up(self) -> None:
+        class Refusing:
+            def request(self, command: str, params: dict | None = None, on_event: Any = None) -> Any:
+                raise ProtocolError("path must be an absolute file path", "invalid_parameter")
+
+        with self.assertRaises(ProtocolError):
+            persist_stash(Refusing(), Path("/tmp/stash.json"), restore=False)
 
 
 class RunGenerationTests(unittest.TestCase):

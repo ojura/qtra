@@ -27,6 +27,9 @@
 // {"handover": true} answers the configuration without changing anything.
 #include "agent/agent_abi.h"
 
+#include <algorithm>
+#include <cstddef>
+#include <cstring>
 #include <QByteArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -83,12 +86,17 @@ inline QJsonObject withHandover(QJsonObject defaults, const QJsonObject& request
 // unchanged configuration is not written again. It keeps a copy of the host
 // struct with invocation_context cleared, as agent_abi.h allows for use outside
 // an invocation, so timers and handlers can write too. A generation that has
-// not attached it, because it never ran, writes nothing.
+// not attached it, because it never ran, writes nothing. On a host that has
+// stash_persist, the entry is kept in the application's stash file too, so it
+// survives a crash of the host.
 class Keeper {
 public:
     void attach(const RuntimeAgentHost* host, const char* descriptor)
     {
-        host_ = *host;
+        // Only the fields the host's struct_size covers: a host built before a
+        // field was added hands over a shorter struct.
+        host_ = RuntimeAgentHost{};
+        std::memcpy(&host_, host, std::min<std::size_t>(host->struct_size, sizeof host_));
         host_.invocation_context = nullptr;
         descriptor_ = descriptor;
     }
@@ -98,7 +106,11 @@ public:
         const QByteArray bytes = QJsonDocument(configuration).toJson(QJsonDocument::Compact);
         if (bytes == last_) return;
         last_ = bytes;
-        host_.stash_put(host_.agent_context, key(descriptor_, "handover").constData(), bytes.constData(), bytes.size(), 1);
+        const QByteArray name = key(descriptor_, "handover");
+        host_.stash_put(host_.agent_context, name.constData(), bytes.constData(), bytes.size(), 1);
+        if (!persisted_ && host_.struct_size >= offsetof(RuntimeAgentHost, stash_persist) + sizeof host_.stash_persist
+            && host_.stash_persist != nullptr)
+            persisted_ = host_.stash_persist(host_.agent_context, name.constData(), 1) == 0;
     }
     // The release's write, after which this generation writes nothing more.
     void writeLast(const QJsonObject& configuration)
@@ -112,6 +124,7 @@ private:
     RuntimeAgentHost host_{};
     const char* descriptor_ = nullptr;
     QByteArray last_;
+    bool persisted_ = false;
 };
 
 // What this generation writes as its installed mark: the address of a static,

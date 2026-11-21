@@ -8,6 +8,7 @@
 #include <QCoreApplication>
 #include <QFile>
 #include <QFileInfo>
+#include <QSaveFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonParseError>
@@ -243,6 +244,12 @@ RuntimeAgent::RuntimeAgent(QObject* root,
     setObjectName(QStringLiteral("runtimeAgent"));
     m_monotonicClock.start();
     registerCoreCommands();
+    // Coalesces the stash file's writes: at most one per interval, and only
+    // when a persisted entry changed. It runs once stash.persist names a file.
+    m_stashWrite.setInterval(RUNTIME_AGENT_STASH_WRITE_INTERVAL_MS);
+    connect(&m_stashWrite, &QTimer::timeout, this, [this] {
+        if (m_stashDirty.exchange(false)) writeStashFile();
+    });
 
     if (root == nullptr) {
         return;
@@ -261,6 +268,9 @@ RuntimeAgent::RuntimeAgent(QObject* root,
 
 RuntimeAgent::~RuntimeAgent()
 {
+    // A clean exit leaves the stash file as current as the stash.
+    m_stashWrite.stop();
+    if (m_stashDirty.exchange(false)) writeStashFile();
     // Stop new native callbacks and executor work, then wait until anything that
     // already entered has stopped using agent-owned state.
     m_callbackLifetime->stop();
@@ -661,6 +671,7 @@ void RuntimeAgent::registerCoreCommands()
     add("stash.list", {}, &RuntimeAgent::handleStashList);
     add("stash.get", {"key"}, &RuntimeAgent::handleStashGet);
     add("stash.drop", {"key"}, &RuntimeAgent::handleStashDrop);
+    add("stash.persist", {"path", "restore"}, &RuntimeAgent::handleStashPersist);
     add("symbol.resolve", {"name"}, &RuntimeAgent::handleSymbolResolve);
     add("unsafe.status", {}, &RuntimeAgent::handleUnsafeStatus);
     add("unsafe.memory.read", {"address", "size"}, &RuntimeAgent::handleUnsafeMemoryRead);
@@ -1246,6 +1257,8 @@ void RuntimeAgent::handleStashList(QLocalSocket* socket,
 {
     sendSuccess(socket, requestId, QJsonObject{
         {QStringLiteral("entries"), stashEntries()},
+        {QStringLiteral("file"), m_stashFile},
+        {QStringLiteral("unreadable"), QJsonArray::fromStringList(m_stashUnreadable)},
     });
     return;
 }
@@ -1269,6 +1282,8 @@ void RuntimeAgent::handleStashGet(QLocalSocket* socket,
         {QStringLiteral("monotonicNs"), QString::number(found->monotonicNs)},
         {QStringLiteral("moduleId"), QString::number(found->moduleId)},
         {QStringLiteral("moduleName"), found->moduleName},
+        {QStringLiteral("persisted"), found->persisted},
+        {QStringLiteral("restored"), found->restored},
         {QStringLiteral("base64"), QString::fromLatin1(found->bytes.toBase64())},
     };
     lock.unlock();
@@ -1286,6 +1301,111 @@ void RuntimeAgent::handleStashDrop(QLocalSocket* socket,
         {QStringLiteral("dropped"), stashDrop(key)},
     });
     return;
+}
+
+void RuntimeAgent::handleStashPersist(QLocalSocket* socket,
+                                      const QJsonValue& requestId,
+                                      const QJsonObject& parameters)
+{
+    // The application names the file. A host its launcher has just started,
+    // after a crash, takes the entries back first (restore true); a host that
+    // was already running keeps its own and writes them there.
+    const QString path = parameters.value(QStringLiteral("path")).toString();
+    if (path.isEmpty() || !QFileInfo(path).isAbsolute()) {
+        sendError(socket, requestId, QStringLiteral("invalid_parameter"),
+                  QStringLiteral("path must be an absolute file path"));
+        return;
+    }
+    QJsonObject result{{QStringLiteral("path"), path}};
+    if (parameters.value(QStringLiteral("restore")).toBool()) {
+        const QJsonObject restored = restoreStashFile(path);
+        for (auto it = restored.begin(); it != restored.end(); ++it) result.insert(it.key(), it.value());
+    }
+    m_stashFile = path;
+    m_stashDirty = true;
+    writeStashFile();
+    m_stashDirty = false;
+    m_stashWrite.start();
+    result.insert(QStringLiteral("unreadable"), QJsonArray::fromStringList(m_stashUnreadable));
+    result.insert(QStringLiteral("writeIntervalMs"), RUNTIME_AGENT_STASH_WRITE_INTERVAL_MS);
+    sendSuccess(socket, requestId, result);
+}
+
+QJsonObject RuntimeAgent::restoreStashFile(const QString& path)
+{
+    QJsonArray restored;
+    QStringList unreadable;
+    QFile file(path);
+    if (file.exists()) {
+        QJsonParseError error{};
+        const QJsonDocument document = file.open(QIODevice::ReadOnly)
+            ? QJsonDocument::fromJson(file.readAll(), &error) : QJsonDocument();
+        file.close();
+        const QJsonValue entries = document.object().value(QStringLiteral("entries"));
+        if (!entries.isArray()) {
+            // Kept beside the new file, which the next write would otherwise
+            // put in its place.
+            unreadable.append(path);
+            QFile::remove(path + QStringLiteral(".unreadable"));
+            QFile::rename(path, path + QStringLiteral(".unreadable"));
+        } else {
+            QMutexLocker lock(&m_stashMutex);
+            int index = 0;
+            for (const QJsonValue& value : entries.toArray()) {
+                const QJsonObject item = value.toObject();
+                const QString key = item.value(QStringLiteral("key")).toString();
+                const QString owner = item.value(QStringLiteral("moduleName")).toString();
+                const QByteArray encoded = item.value(QStringLiteral("base64")).toString().toLatin1();
+                auto decoded = QByteArray::fromBase64Encoding(encoded, QByteArray::AbortOnBase64DecodingErrors);
+                if (key.isEmpty() || owner.isEmpty() || !item.value(QStringLiteral("base64")).isString() || !decoded) {
+                    unreadable.append(key.isEmpty() ? QStringLiteral("#%1").arg(index) : key);
+                } else if (!m_stash.contains(key)) {
+                    StashEntry entry;
+                    entry.bytes = *decoded;
+                    entry.monotonicNs = static_cast<quint64>(m_monotonicClock.nsecsElapsed());
+                    entry.moduleName = owner;
+                    entry.persisted = true;
+                    entry.restored = true;
+                    m_stash.insert(key, entry);
+                    restored.append(key);
+                }
+                ++index;
+            }
+        }
+    }
+    for (const QString& name : unreadable) {
+        qWarning("runtime agent: stash file %s: entry %s is unreadable and was not restored",
+                 qPrintable(path), qPrintable(name));
+    }
+    m_stashUnreadable = unreadable;
+    return {{QStringLiteral("restored"), restored}};
+}
+
+void RuntimeAgent::writeStashFile()
+{
+    if (m_stashFile.isEmpty()) return;
+    QJsonArray entries;
+    {
+        QMutexLocker lock(&m_stashMutex);
+        for (auto it = m_stash.constBegin(); it != m_stash.constEnd(); ++it) {
+            if (!it->persisted) continue;
+            entries.append(QJsonObject{
+                {QStringLiteral("key"), it.key()},
+                {QStringLiteral("moduleName"), it->moduleName},
+                {QStringLiteral("base64"), QString::fromLatin1(it->bytes.toBase64())},
+            });
+        }
+    }
+    // QSaveFile writes a temporary file beside the target and renames it over
+    // the target on commit, so a crash leaves the previous file or the new one.
+    QSaveFile file(m_stashFile);
+    if (!file.open(QIODevice::WriteOnly)
+        || file.write(QJsonDocument(QJsonObject{{QStringLiteral("entries"), entries}}).toJson(QJsonDocument::Compact)) < 0
+        || !file.commit()) {
+        qWarning("runtime agent: could not write the stash file %s: %s", qPrintable(m_stashFile),
+                 qPrintable(file.errorString()));
+        m_stashDirty = true;
+    }
 }
 
 void RuntimeAgent::handleSymbolResolve(QLocalSocket* socket,
@@ -1534,6 +1654,12 @@ QJsonObject RuntimeAgent::coreHello()
         // The build a module has to have been compiled against for the loader
         // to accept it, readable without loading anything.
         {QStringLiteral("buildId"), runtime_agent::hostBuildId()},
+        // The stash file stash.persist named, and the entries it held that
+        // could not be read back.
+        {QStringLiteral("stash"), QJsonObject{
+            {QStringLiteral("file"), m_stashFile},
+            {QStringLiteral("unreadable"), QJsonArray::fromStringList(m_stashUnreadable)},
+        }},
     };
 }
 
@@ -1626,6 +1752,7 @@ void RuntimeAgent::runSnippet(RuntimeAgent::LoadedModule* module,
         &RuntimeAgent::hostStashList,
         &RuntimeAgent::hostPatchBind,
         &RuntimeAgent::hostPatchUnbind,
+        &RuntimeAgent::hostStashPersist,
     };
 
     publishEvent(QStringLiteral("operation.started"), QJsonObject{
@@ -1736,6 +1863,9 @@ void RuntimeAgent::finishSnippet(
         event.insert(QStringLiteral("error"), invocation->error);
     }
     publishEvent(QStringLiteral("operation.finished"), event);
+    // A completed release has just written its handover: the file gets it at
+    // once rather than at the next interval.
+    if (invocation->entry == SnippetEntry::Release && m_stashDirty.exchange(false)) writeStashFile();
 }
 
 QJsonValue RuntimeAgent::parseSnippetResult(const QByteArray& json) const
@@ -2005,7 +2135,10 @@ std::int32_t RuntimeAgent::hostStashPut(void* agentContext,
     entry.monotonicNs = static_cast<quint64>(agent->m_monotonicClock.nsecsElapsed());
     entry.moduleId = context->module->id;
     entry.moduleName = context->module->name;
+    // A persisted entry stays persisted when its owner writes it again.
+    entry.persisted = existed && agent->m_stash.value(name).persisted;
     agent->m_stash.insert(name, entry);
+    if (entry.persisted) agent->m_stashDirty = true;
     return existed ? 1 : 0;
 }
 
@@ -2066,8 +2199,32 @@ std::int32_t RuntimeAgent::hostStashDrop(void* agentContext, const char* key)
     if (!found->moduleName.isEmpty() && found->moduleName != context->module->name) {
         return -2;
     }
+    if (found->persisted) agent->m_stashDirty = true;
     agent->m_stash.erase(found);
     return 1;
+}
+
+std::int32_t RuntimeAgent::hostStashPersist(void* agentContext, const char* key, const std::int32_t persist)
+{
+    auto* context = static_cast<ModuleContext*>(agentContext);
+    CallbackLease lease = agentOf(agentContext);
+    if (!lease || context == nullptr || context->module == nullptr || key == nullptr) {
+        return -2;
+    }
+    RuntimeAgent* const agent = lease.get();
+    QMutexLocker lock(&agent->m_stashMutex);
+    const auto found = agent->m_stash.find(QString::fromUtf8(key));
+    if (found == agent->m_stash.end()) {
+        return -1;
+    }
+    if (!found->moduleName.isEmpty() && found->moduleName != context->module->name) {
+        return -2;
+    }
+    if (found->persisted != (persist != 0)) {
+        found->persisted = persist != 0;
+        agent->m_stashDirty = true;
+    }
+    return 0;
 }
 
 std::int64_t RuntimeAgent::hostStashList(void* agentContext,
@@ -2101,6 +2258,8 @@ QJsonArray RuntimeAgent::stashEntries() const
             {QStringLiteral("monotonicNs"), QString::number(it->monotonicNs)},
             {QStringLiteral("moduleId"), QString::number(it->moduleId)},
             {QStringLiteral("moduleName"), it->moduleName},
+            {QStringLiteral("persisted"), it->persisted},
+            {QStringLiteral("restored"), it->restored},
         });
     }
     return entries;
@@ -2109,5 +2268,9 @@ QJsonArray RuntimeAgent::stashEntries() const
 bool RuntimeAgent::stashDrop(const QString& key)
 {
     QMutexLocker lock(&m_stashMutex);
-    return m_stash.remove(key) > 0;
+    const auto found = m_stash.find(key);
+    if (found == m_stash.end()) return false;
+    if (found->persisted) m_stashDirty = true;
+    m_stash.erase(found);
+    return true;
 }

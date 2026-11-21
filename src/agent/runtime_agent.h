@@ -13,7 +13,9 @@
 #include <QPointer>
 #include <QQueue>
 #include <QStringList>
+#include <QTimer>
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -188,6 +190,12 @@ private:
         // which is the handover the stash exists to support.
         quint64 moduleId = 0;
         QString moduleName;
+
+        // Kept in the stash file as well (stash_persist). An entry read back
+        // from the file by a host started after a crash has no writer in this
+        // process, so its moduleId is 0 and `restored` says where it came from.
+        bool persisted = false;
+        bool restored = false;
     };
 
     void acceptConnections();
@@ -286,6 +294,9 @@ private:
     void handleStashGet(QLocalSocket* socket,
                        const QJsonValue& requestId,
                        const QJsonObject& parameters);
+    void handleStashPersist(QLocalSocket* socket,
+                            const QJsonValue& requestId,
+                            const QJsonObject& parameters);
     void handleStashDrop(QLocalSocket* socket,
                         const QJsonValue& requestId,
                         const QJsonObject& parameters);
@@ -363,11 +374,16 @@ private:
                                       RuntimeAgentPatchBinding* out);
     static std::int32_t hostPatchUnbind(void* agentContext, std::uint64_t bindingId);
     static std::int64_t hostStashList(void* agentContext, char* buffer, std::int64_t capacity);
+    static std::int32_t hostStashPersist(void* agentContext, const char* key, std::int32_t persist);
 
     [[nodiscard]] ModuleContext* contextForModule(const LoadedModule* module);
     [[nodiscard]] static CallbackLease agentOf(void* agentContext);
     [[nodiscard]] QJsonArray stashEntries() const;
     [[nodiscard]] bool stashDrop(const QString& key);
+    // The stash file (stash.persist): the persisted entries, written by
+    // temporary file and rename, and read back by a host started after a crash.
+    void writeStashFile();
+    [[nodiscard]] QJsonObject restoreStashFile(const QString& path);
 
     // Process-lifetime storage for every native module. Descriptor-specific
     // loaders remain in the application layer and adopt their records here.
@@ -413,4 +429,14 @@ private:
     // callback as easily as from the GUI thread.
     mutable QMutex m_stashMutex;
     QMap<QString, StashEntry> m_stash;
+
+    // The application's stash file, and what goes with it. A change to a
+    // persisted entry sets m_stashDirty from whichever thread made it; the
+    // timer, on this agent's thread, writes the file at most every
+    // RUNTIME_AGENT_STASH_WRITE_INTERVAL_MS, and a completed release and the
+    // agent's destruction write it at once.
+    QString m_stashFile;
+    QStringList m_stashUnreadable;
+    std::atomic_bool m_stashDirty{false};
+    QTimer m_stashWrite;
 };
