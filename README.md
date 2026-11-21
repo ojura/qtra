@@ -1515,7 +1515,10 @@ that, so it is built against the host's interface (`agentctl.py compile
 src/agent/modules/executor_check.cpp --host <pid>`), and it refuses to install
 when its load accepted a header difference by hand. Its status lists the last
 refusals. The refusal's code and words are those of the host that reads the
-field (`src/agent/declared_executor.h`).
+field (`src/agent/declared_executor.h`). The way back that passes through no
+wrapper is `agent_snippet_command_restore.so`: loading it, with no run, puts the
+host's own handlers back into the `snippet.run` and `snippet.release` entries,
+built by the host's own `registerCoreCommands`.
 
 `RUNTIME_AGENT_ABI` is 1 and stays 1. It would earn its keep by refusing a
 module built against a header this host no longer has, and nothing is in that

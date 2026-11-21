@@ -44,6 +44,7 @@ from agentctl import AgentClient, ProtocolError  # noqa: E402
 
 UNMODIFIED = os.environ.get("RUNTIME_AGENT_UNMODIFIED_HOST")
 CHECK_SOURCE = ROOT / "src" / "agent" / "modules" / "executor_check.cpp"
+RESTORE_SOURCE = ROOT / "src" / "agent" / "modules" / "command_restore.cpp"
 BRIDGE = BUILD / "agent_patch_bind_bridge.so"
 RUN_REFUSAL = ("this module declares the render executor in its descriptor, so it runs only there; run it "
                "with executor render, or leave the executor out")
@@ -124,6 +125,7 @@ class OlderHost(Checked):
         cls.folder = Path(cls.scratch.name)
         (cls.folder / "keeper.cpp").write_text(KEEPER)
         cls.check = cls.folder / "executor-check.so"
+        cls.restore = cls.folder / "command-restore.so"
         build_host = cls.folder / "build-host"
         build_host.mkdir()
         host = Host(build_host, Path(UNMODIFIED))
@@ -136,6 +138,7 @@ class OlderHost(Checked):
             if not host.run(module, {}).get("moduleCheck"):
                 raise unittest.SkipTest("the patch-service module was built without this host's record")
             agentctl("compile", str(CHECK_SOURCE), "--host", str(host.socket), "--output", str(cls.check))
+            agentctl("compile", str(RESTORE_SOURCE), "--host", str(host.socket), "--output", str(cls.restore))
         finally:
             host.close()
         (cls.folder / "closer.cpp").write_text(CLOSER)
@@ -277,6 +280,29 @@ class OlderHost(Checked):
         self.assertTrue(self.start({}, module=check)["result"]["installed"])
         self.refused("snippet.run", moduleId=render, executor="gui", request={})
 
+    def test_loading_the_restore_module_puts_the_hosts_handlers_back(self) -> None:
+        help_before = self.host.ok("help")
+        check = self.install()
+        render = self.load(self.keepers["render.so"], "render.so")
+        self.refused("snippet.run", moduleId=render, executor="gui", request={})
+        # Loaded, not run: its load alone puts both handlers back.
+        restore = self.load(self.restore, "restore.so")
+        self.assertEqual(self.start({"value": "v"}, "gui", render)["started"]["executor"], "gui")
+        self.assertEqual(self.release(render, "gui")["started"]["executor"], "gui")
+        self.assertEqual(self.host.ok("help"), help_before)
+        answer = self.start({}, module=restore)["result"]
+        self.assertEqual([(c["command"], c["restored"], c["heldTheHostsOwn"]) for c in answer["commands"]],
+                         [("snippet.run", True, False), ("snippet.release", True, False)], answer)
+        # The check still counts itself installed, sees the host's own handlers,
+        # and its release only marks it released.
+        status = self.status(check)
+        self.assertTrue(status["installed"], status)
+        self.assertEqual(status["entries"], {"snippet.run": "the host's own handler",
+                                             "snippet.release": "the host's own handler"})
+        self.assertFalse(self.release(check)["data"]["result"]["installed"])
+        self.assertEqual(self.start({"value": "w"}, "gui", render)["started"]["executor"], "gui")
+        self.assertEqual(self.host.ok("help"), help_before)
+
     def test_with_a_patch_service_module_installed_first(self) -> None:
         bridge = self.load(BRIDGE, "bridge.so")
         self.assertTrue(self.host.run(bridge, {})["redirected"])
@@ -325,6 +351,18 @@ class HostThatKeepsItself(Checked):
         self.assertEqual((answer["installed"], answer["hostKeepsItself"]), (False, True), answer)
         self.assertIn("keeps to declared executors itself", answer["note"])
         self.release(check)
+
+    def test_the_restore_module_puts_back_handlers_nobody_wrapped(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.host = Host(Path(directory.name))
+        self.addCleanup(self.host.close)
+        help_before = self.host.ok("help")
+        restore = str(self.host.ok("snippet.load", path=str(BUILD / "agent_snippet_command_restore.so"))["moduleId"])
+        answer = self.start({}, module=restore)["result"]
+        self.assertEqual([(c["command"], c["restored"], c["heldTheHostsOwn"]) for c in answer["commands"]],
+                         [("snippet.run", True, True), ("snippet.release", True, True)], answer)
+        self.assertEqual(self.host.ok("help"), help_before)
 
 
 if __name__ == "__main__":

@@ -458,6 +458,17 @@ set_target_properties(agent_snippet_executor_check PROPERTIES
     PREFIX "" OUTPUT_NAME "agent_snippet_executor_check")
 agent_module(agent_snippet_executor_check)
 
+# Puts the host's own handlers back into named command entries when it is
+# loaded, the way back from a module that wraps them: see the file. It reads
+# the host's private types, so access control is off.
+add_library(agent_snippet_command_restore MODULE src/agent/modules/command_restore.cpp)
+target_include_directories(agent_snippet_command_restore PRIVATE include src)
+target_link_libraries(agent_snippet_command_restore PRIVATE Qt6::Core)
+target_compile_options(agent_snippet_command_restore PRIVATE -fno-access-control)
+set_target_properties(agent_snippet_command_restore PROPERTIES
+    PREFIX "" OUTPUT_NAME "agent_snippet_command_restore")
+agent_module(agent_snippet_command_restore)
+
 # The admission fields of module.list for a host whose module record does not
 # hold them, from the stash entries the patch-service module's check writes.
 add_library(agent_snippet_admission_report MODULE src/agent/modules/admission_report.cpp)

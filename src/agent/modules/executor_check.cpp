@@ -71,9 +71,12 @@
 //   - Entries are found by name each time. registerCommand can reallocate the
 //     vector, so no pointer or reference into it is kept across calls.
 //   - At release, each entry's handler must still be this generation's
-//     wrapper (its target is compared). When another module has wrapped the
-//     entry since, the release refuses and says that the later wrapper goes
+//     wrapper (its target is compared), or a handler of the host's own kind,
+//     which the restoring module (command_restore.cpp) puts back without this
+//     module; such an entry is left as it is. When another module has wrapped
+//     the entry since, the release refuses and says that the later wrapper goes
 //     first, since moving this module's handler back would drop that one.
+//     Status reports what each entry holds, read from the table.
 //
 // What it depends on in the host, all from src/agent/runtime_agent.h and
 // src/agent/module_registry.h:
@@ -176,6 +179,32 @@ bool holds(const Handler& handler, const Wrapper wrapper)
 {
     const Wrapper* target = handler.target<Wrapper>();
     return target != nullptr && *target == wrapper;
+}
+
+// What a command entry holds, for this generation: its wrapper; a handler of
+// the host's own kind, the type of the one this module moved out, which a
+// restore (command_restore.cpp) put back; or anything else, which a module
+// that wrapped the entry later put there.
+enum class Holds { Wrapper, HostsOwn, Other };
+
+Holds holding(const RuntimeAgent::CommandEntry* entry, const Wrapper wrapper, const Handler& previous)
+{
+    if (entry == nullptr) {
+        return Holds::Other;
+    }
+    if (holds(entry->handler, wrapper)) {
+        return Holds::Wrapper;
+    }
+    if (previous && entry->handler && entry->handler.target_type() == previous.target_type()) {
+        return Holds::HostsOwn;
+    }
+    return Holds::Other;
+}
+
+const char* nameOf(const Holds held)
+{
+    return held == Holds::Wrapper ? "this module's wrapper" : held == Holds::HostsOwn ? "the host's own handler"
+                                                                                      : "another handler";
 }
 
 QJsonObject handover()
@@ -310,6 +339,15 @@ QJsonObject status(const RuntimeAgent* found, const QJsonObject& request = {})
     if (found != nullptr) {
         result.insert(QStringLiteral("dispatchDepth"), found->m_dispatchDepth);
     }
+    // What the two entries hold now, read from the table itself.
+    if (installed && agent != nullptr) {
+        result.insert(QStringLiteral("entries"),
+                      QJsonObject{{QString::fromLatin1(runCommand),
+                                   QString::fromLatin1(nameOf(holding(entryOf(runCommand), &wrappedRun, previousRun)))},
+                                  {QString::fromLatin1(releaseCommand),
+                                   QString::fromLatin1(nameOf(holding(entryOf(releaseCommand), &wrappedRelease,
+                                                                      previousRelease)))}});
+    }
     return result;
 }
 
@@ -416,14 +454,14 @@ void release(const RuntimeAgentHost* host)
     }
     RuntimeAgent::CommandEntry* runEntry = entryOf(runCommand);
     RuntimeAgent::CommandEntry* releaseEntry = entryOf(releaseCommand);
-    for (const auto& [entry, wrapper, name] :
-         {std::tuple{runEntry, static_cast<Wrapper>(&wrappedRun), runCommand},
-          std::tuple{releaseEntry, static_cast<Wrapper>(&wrappedRelease), releaseCommand}}) {
-        if (entry == nullptr || !holds(entry->handler, wrapper)) {
+    const Holds runHeld = holding(runEntry, &wrappedRun, previousRun);
+    const Holds releaseHeld = holding(releaseEntry, &wrappedRelease, previousRelease);
+    for (const auto& [held, name] : {std::pair{runHeld, runCommand}, std::pair{releaseHeld, releaseCommand}}) {
+        if (held == Holds::Other) {
             host->fail(host->invocation_context,
-                       QStringLiteral("the %1 entry's handler is no longer this module's wrapper: a module "
-                                      "loaded later has wrapped it, so that module is released first, "
-                                      "and then this one")
+                       QStringLiteral("the %1 entry holds neither this module's wrapper nor the host's own "
+                                      "handler: a module loaded later has wrapped it, so that module is "
+                                      "released first, and then this one")
                            .arg(QString::fromLatin1(name))
                            .toUtf8()
                            .constData());
@@ -433,11 +471,19 @@ void release(const RuntimeAgentHost* host)
     if (!noHandlerOnTheStack(host, "release")) {
         return;
     }
-    // The wrapper that comes out is a plain function pointer and owns nothing.
-    std::swap(releaseEntry->handler, previousRelease);
-    std::swap(runEntry->handler, previousRun);
-    previousRelease = Handler();
-    previousRun = Handler();
+    // An entry that holds the wrapper gets the host's handler back, and the
+    // wrapper that comes out is a plain function pointer that owns nothing.
+    // An entry that already holds a handler of the host's own kind was put back
+    // by another module (command_restore.cpp); the handler this module moved
+    // out stays in its static, unused.
+    if (releaseHeld == Holds::Wrapper) {
+        std::swap(releaseEntry->handler, previousRelease);
+        previousRelease = Handler();
+    }
+    if (runHeld == Holds::Wrapper) {
+        std::swap(runEntry->handler, previousRun);
+        previousRun = Handler();
+    }
     installed = false;
     keeper.writeLast(handover());
     module_handover::markReleased(host, descriptorName);
