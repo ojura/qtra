@@ -7,7 +7,7 @@ that defines it the copy of the first module loaded, even when each is opened
 with RTLD_LOCAL, so a newer generation of a module would read and write an older
 generation's statics. The agent's modules are compiled with hidden visibility
 and linked with include/agent/agent_module.map (limit_module_exports in
-CMakeLists.txt, and tools/compile_snippet.py for a context built that way), so
+CMakeLists.txt, and agentctl compile for a context built that way), so
 they export the agent's two entry points and every other symbol is their own.
 
 The live tests load two generations of one small module that differ only in

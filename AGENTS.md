@@ -56,8 +56,9 @@ appears, fix it in the owner of the fact.
 ## Improve qtra core where it falls short
 
 qtra's core is the agent runtime (`src/agent`, `include/agent`) and the tools
-that work with any application, such as `tools/agentctl.py`,
-`tools/compile_snippet.py` and `tools/private_display.py`. Everything else is
+that work with any application, such as `tools/agentctl.py` (with the build
+oracle its `compile` command runs, `tools/compile_snippet.py`) and
+`tools/private_display.py`. Everything else is
 an application of it:
 
 - the cube demo: `src/` outside `src/agent`, the `qt_runtime_cube` executable,

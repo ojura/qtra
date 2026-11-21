@@ -347,3 +347,11 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
         raise BuildOracleError(f"compiler succeeded but did not create {staging}")
     os.replace(staging, output)
     return result
+
+
+if __name__ == "__main__":
+    # Its command line is agentctl's; run as a script, it only says so, so an
+    # old command fails instead of appearing to build a module.
+    print("compile_snippet.py is a library, the build oracle that agentctl runs. "
+          "The command is: python3 tools/agentctl.py compile <source>", file=sys.stderr)
+    raise SystemExit(2)
