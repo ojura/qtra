@@ -14,6 +14,8 @@ import threading
 import time
 import wave
 
+import deps
+
 
 class SpeechError(RuntimeError):
     pass
@@ -44,7 +46,7 @@ class CroatianVoice:
     def __init__(self, directory, *, run=None):
         self.directory = Path(directory)
         self.run = subprocess.run if run is None else run
-        local = Path(__file__).resolve().parents[2] / 'build/party-audio-deps/usr/bin/espeak-ng'
+        local = deps.audio_tool('espeak-ng')
         self.command = shutil.which('espeak-ng') or (str(local) if local.is_file() else None)
         self.ffmpeg = shutil.which('ffmpeg')
         self.available = bool(self.command and self.ffmpeg)

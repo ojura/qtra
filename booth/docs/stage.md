@@ -35,12 +35,8 @@ new host. It writes `qtra.pid`, `qtra-modules.json`, and `qtra.log` beside the s
 file. The native request desk is always open (`--panel` remains compatible). `--state-file`, `--base-url`,
 `--socket`, `--runtime-dir`, and `--build-dir` select an alternative local setup.
 
-For the Ctrl+Tab switch to native Spotify, install the small X11 event dependency into
-the existing local dependency folder:
-
-```sh
-python3 -m pip install --target build/party-deps python-xlib
-```
+The Ctrl+Tab switch to native Spotify needs `python-xlib`, one of the booth's
+Python dependencies ([installing them](../README.md#prerequisites)).
 
 The launcher starts `booth/service/window_toggle.py` once and reports its status
 in `windowToggle`. It owns `window-toggle.pid`, `window-toggle.sock`, and

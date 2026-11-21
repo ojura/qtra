@@ -73,7 +73,8 @@ remain complete on screen and are shortened at word boundaries for speech.
 Empty dedications stay silent.
 
 Speech uses `espeak-ng`, `ffmpeg`, `pactl` and `paplay`. On this laptop, the
-matching eSpeak NG command is unpacked under `build/party-audio-deps/` and uses
+matching eSpeak NG command is unpacked under `build/party-audio-deps/` of the
+main checkout (`booth/service/deps.py`) and uses
 the installed engine and Croatian voice data. On another desktop, install the
 normal eSpeak NG and PulseAudio command packages. Public state reports
 `speech.available`, `speech.enabled`, and the last result.
@@ -127,13 +128,17 @@ requests are retained while the service reconnects. An ordinary observation
 does not create a controller tab. Use the explicit setup procedure in
 [Spotify transport](docs/spotify-transport.md) when recovery needs one.
 
-Install Python dependencies into the repository's ignored build directory:
+Install the Python dependencies once per clone, into the ignored
+`build/party-deps` of its main checkout:
 
 ```sh
 python3 -m pip install --target build/party-deps -r booth/service/requirements.txt
 ```
 
-`launch.py` adds that directory to the service's Python import path. To build
+`booth/service/deps.py` names that folder, and every worktree of the clone uses
+it: `launch.py` puts it on the service's import path, the window toggle helper
+and the Spotify reconnect helper on their own, and the booth's ctest entries on
+their tests'. `BOOTH_PYTHON_DEPS` names another folder. To build
 the native modules, use the instructions in
 [booth/docs/stage.md](docs/stage.md). The show uses the existing
 system audio monitor and QtNetwork support.
@@ -409,8 +414,8 @@ and rejects longer messages without silently truncating them.
 ## Verification and source context
 
 ```sh
-PYTHONPATH=build/party-deps python3 -m unittest discover -s booth/service -p 'test_*.py' -v
-python3 -m unittest discover -s booth/tests -p test_stage.py -v
+ctest --test-dir build/release -R booth-service-tests --output-on-failure
+ctest --test-dir build/release -R booth-stage-tests --output-on-failure
 node --check booth/service/web/app.js
 node --check booth/service/spotify_bridge.js
 ```

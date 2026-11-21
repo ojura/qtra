@@ -14,9 +14,11 @@ import subprocess
 import sys
 import time
 
+import deps
+
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / 'tools'))
-sys.path.insert(0, str(REPO / 'build/party-deps'))
+deps.use()
 from agentctl import AgentClient
 
 

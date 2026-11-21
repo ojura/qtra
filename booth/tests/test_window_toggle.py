@@ -16,10 +16,11 @@ from unittest.mock import Mock, patch
 
 import test_stage as stage_test
 
-sys.path.insert(0, str(stage_test.ROOT / 'build/party-deps'))
+sys.path.insert(0, str(stage_test.ROOT / 'booth' / 'service'))
+import deps
+deps.use()
 from Xlib import X, Xatom, XK, display, error, protocol
-sys.path.insert(0, str(stage_test.ROOT / 'booth'))
-from service import window_toggle
+import window_toggle
 
 
 class WindowManager:

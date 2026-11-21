@@ -41,11 +41,30 @@ set_target_properties(test_party_dance_layout_shift PROPERTIES
 stamp_with_host_build_id(test_party_dance_layout_shift)
 
 if(BUILD_TESTING AND Python3_Interpreter_FOUND)
+    # The booth's Python packages are where service/deps.py says, which is the
+    # same folder from every worktree of the clone. Both suites run with it on
+    # their import path.
+    execute_process(
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/service/deps.py
+        OUTPUT_VARIABLE BOOTH_PYTHON_DEPS OUTPUT_STRIP_TRAILING_WHITESPACE
+        COMMAND_ERROR_IS_FATAL ANY)
+    if(NOT IS_DIRECTORY "${BOOTH_PYTHON_DEPS}")
+        message(STATUS "The booth's Python packages are not installed in ${BOOTH_PYTHON_DEPS}; "
+                       "booth/README.md says how to install them")
+    endif()
+
     # The stage, dance and window toggle tests, which start private hosts of
     # this configuration's build.
     add_test(NAME booth-stage-tests
              COMMAND ${Python3_EXECUTABLE} -m unittest discover
                      -s ${CMAKE_CURRENT_SOURCE_DIR}/tests -p "test_*.py" -v)
-    set_tests_properties(booth-stage-tests PROPERTIES
-        ENVIRONMENT "PYTHONPATH=${PROJECT_SOURCE_DIR}/tools;RUNTIME_AGENT_TEST_BUILD_DIR=${CMAKE_BINARY_DIR}")
+    set_tests_properties(booth-stage-tests PROPERTIES ENVIRONMENT
+        "PYTHONPATH=${BOOTH_PYTHON_DEPS}:${PROJECT_SOURCE_DIR}/tools;BOOTH_PYTHON_DEPS=${BOOTH_PYTHON_DEPS};RUNTIME_AGENT_TEST_BUILD_DIR=${CMAKE_BINARY_DIR}")
+
+    # The request service, its desk, launcher and helpers, without a display.
+    add_test(NAME booth-service-tests
+             COMMAND ${Python3_EXECUTABLE} -m unittest discover
+                     -s ${CMAKE_CURRENT_SOURCE_DIR}/service -p "test_*.py" -v)
+    set_tests_properties(booth-service-tests PROPERTIES ENVIRONMENT
+        "PYTHONPATH=${BOOTH_PYTHON_DEPS};BOOTH_PYTHON_DEPS=${BOOTH_PYTHON_DEPS}")
 endif()

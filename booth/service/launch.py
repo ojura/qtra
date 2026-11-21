@@ -14,6 +14,8 @@ import time
 import urllib.error
 import urllib.request
 
+import deps
+
 ROOT = Path(__file__).resolve().parent
 REPO = ROOT.parents[1]
 DEFAULT_DATA = Path.home() / '.local/state/larics-dj'
@@ -108,10 +110,7 @@ def main():
         if pid is None:
             if health(args.port) is not None:
                 raise RuntimeError(f'Port {args.port} already has a service without this PID record. Check it before starting another.')
-            env = os.environ.copy()
-            deps = REPO / 'build/party-deps'
-            if deps.is_dir():
-                env['PYTHONPATH'] = str(deps) + (os.pathsep + env['PYTHONPATH'] if env.get('PYTHONPATH') else '')
+            env = deps.environment()
             with (data / 'server.log').open('a') as log:
                 child = subprocess.Popen([sys.executable, '-u', str(ROOT / 'server.py'),
                     '--data', str(data), '--port', str(args.port)], cwd=REPO,

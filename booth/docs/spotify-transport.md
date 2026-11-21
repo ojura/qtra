@@ -328,7 +328,7 @@ command acknowledgement as its response.
 
 ```sh
 python3 -m unittest discover -s booth/service -p test_spotify_bridge.py -v
-PYTHONPATH=build/party-deps python3 -m unittest discover -s booth/service -p test_spotify_native.py -v
+PYTHONPATH=$(python3 booth/service/deps.py) python3 -m unittest discover -s booth/service -p test_spotify_native.py -v
 node --check booth/service/spotify_bridge.js
 ```
 

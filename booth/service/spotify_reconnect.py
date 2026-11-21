@@ -21,11 +21,9 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlsplit
 
-ROOT = Path(__file__).resolve().parent
-REPO = ROOT.parents[1]
-DEPS = REPO / 'build/party-deps'
-if DEPS.is_dir():
-    sys.path.insert(0, str(DEPS))
+import deps
+
+deps.use()
 
 DAEMON = 'http://127.0.0.1:7799'
 NATIVE = 'http://127.0.0.1:9224/json/list'

@@ -74,7 +74,7 @@ another browser or daemon beside it.
 ## Verification
 
 ```sh
-PYTHONPATH=build/party-deps python3 -m unittest discover -s booth/service -p test_spotify_reconnect.py -v
+PYTHONPATH=$(python3 booth/service/deps.py) python3 -m unittest discover -s booth/service -p test_spotify_reconnect.py -v
 ```
 
 The focused suite uses isolated process/controller fixtures. It covers native
