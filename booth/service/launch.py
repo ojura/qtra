@@ -110,6 +110,24 @@ def reload_server(data, port):
     raise RuntimeError(f'The service did not report the reload within 120 s. Read {data / "server.log"}.')
 
 
+# How long start waits for the recorded service to answer. A reload of the
+# service's code (reload_server, tools/pyhandover.py) keeps its PID and
+# listening socket, and connections wait in the socket's queue until the next
+# generation accepts them, so a service in the middle of one answers late.
+RELOAD_WAIT = 30
+
+
+def answering(port, pid):
+    """The service's health, waiting up to RELOAD_WAIT seconds while the
+    recorded process lives."""
+    deadline = time.monotonic() + RELOAD_WAIT
+    while True:
+        answer = health(port)
+        if answer is not None or time.monotonic() >= deadline or not (Path('/proc') / str(pid)).exists():
+            return answer
+        time.sleep(.2)
+
+
 def start_stage(data, args):
     """Brings the party's modules up in the host on the party's socket through
     agentctl, which starts the host when none runs there. The manifest's
@@ -174,8 +192,9 @@ def main():
             stop_server(data, args.port)
             pid = None
         reused = pid is not None
-        if reused and health(args.port) is None:
-            raise RuntimeError('The recorded service is not responding. Use start --restart and inspect server.log.')
+        if reused and answering(args.port, pid) is None:
+            raise RuntimeError(f'The recorded service, PID {pid}, did not answer within {RELOAD_WAIT} s. Read '
+                               f'{data / "server.log"}; when it is hung rather than reloading, start --restart replaces it.')
         if pid is None:
             if health(args.port) is not None:
                 raise RuntimeError(f'Port {args.port} already has a service without this PID record. Check it before starting another.')

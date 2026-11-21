@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import ExitStack
+import itertools
 from pathlib import Path
 import signal
 import subprocess
@@ -41,6 +42,22 @@ class LaunchTests(unittest.TestCase):
             with self.subTest(script=str(script)):
                 self.record_process(self.data, 8787, script)
                 self.assertEqual(launch.owned_server(self.data, 8787), 12345)
+
+    def test_start_waits_for_the_service_while_it_reloads_its_code(self):
+        # A reload keeps the PID and queues connections, so /health answers
+        # only once the next generation accepts.
+        with patch.object(launch, 'health', side_effect=[None, None, {'ok': True}]), \
+             patch.object(launch.time, 'monotonic', side_effect=itertools.count()), \
+             patch.object(launch.time, 'sleep') as sleep:
+            self.assertEqual(launch.answering(8787, 12345), {'ok': True})
+        self.assertEqual(sleep.call_count, 2)
+
+    def test_a_service_whose_process_is_gone_is_not_waited_for(self):
+        with patch.object(launch, 'health', return_value=None) as health, \
+             patch.object(launch.time, 'sleep') as sleep:
+            self.assertIsNone(launch.answering(8787, 54321))
+        self.assertEqual(health.call_count, 1)
+        sleep.assert_not_called()
 
     def test_another_server_script_is_not_the_service(self):
         other = self.root / 'server.py'

@@ -16,7 +16,8 @@ From the qtra repository:
 python3 booth/service/launch.py start --fullscreen
 ```
 
-The command reuses the running service, and brings the party's modules up in
+The command reuses the running service, waiting up to 30 seconds for it to
+answer while it reloads its own code, and brings the party's modules up in
 the qtra host on its socket through `tools/agentctl.py up` with the party's
 manifest, `stage/modules.json`, starting a host when none runs there. A module
 whose build output changed since it was loaded is replaced in the running host
