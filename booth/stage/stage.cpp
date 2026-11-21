@@ -923,6 +923,49 @@ struct DeskPalette {
     QColor consoleText{216, 227, 242}, ok{142, 216, 189}, error{255, 154, 138}, warning{242, 196, 118};
 };
 const DeskPalette& deskPalette() { static const DeskPalette palette; return palette; }
+// A row of the Magic box popup, in pixels: its closed height by kind, its
+// margins inside the list and the corners of its highlight and hover; the
+// text inset from both ends and the gaps between texts. A song row starts
+// with its cover, a command or choice row with its group icon; the text
+// column starts past it. Rows of a list share their texts' sizes; an open
+// row grows to show its whole help (up to helpLines lines) or its whole
+// title and artist (up to titleLines lines each) and how a description
+// matched it (up to matchLines lines).
+struct MagicRow {
+    static constexpr int songHeight = 88, choiceHeight = 58, commandHeight = 76;
+    static constexpr double marginX = 4, marginY = 2, corner = 12, inset = 14, gap = 14, blockedOpacity = .45;
+    // A song's cover, centred on the closed row, and its column.
+    static constexpr double coverOut = 4, cover = 62, coverCorner = 11, coverGap = 16;
+    static constexpr int coverPixels = 124;
+    // A command's or choice's icon, its column, and its hop when highlighted.
+    static constexpr double iconCentre = 15, iconColumn = 46, commandIcon = 28, choiceIcon = 24, hop = 1.4, hopRise = 6;
+    // The texts' sizes in pixels.
+    static constexpr int titlePixels = 25, artistPixels = 22, timePixels = 20, matchPixels = 20;
+    static constexpr int namePixels = 26, choiceNamePixels = 24, nowPixels = 21, keyPixels = 19, usagePixels = 22, choiceUsagePixels = 21, helpPixels = 21;
+    // A closed song row: the time's box and share, the title's and artist's
+    // boxes, the match's share of the artist line.
+    static constexpr double timeTop = 12, timeHeight = 30, timeShare = .4, titleTop = 10, titleHeight = 34, artistTop = 44, artistHeight = 30, matchShare = .55;
+    // An open song row: its title, artist and match, each line no lower than
+    // its closed line.
+    static constexpr double openTop = 12, titleLine = 32, titleGap = 2, artistLine = 28, matchGap = 8, openBottom = 12;
+    static constexpr int titleLines = 2, artistLines = 2, matchLines = 14, helpLines = 8;
+    // A command or choice row: its first line, the name's share, the value's
+    // smallest share and the room it leaves the name, the gaps after the
+    // value and after the name, the help's line and the gap below an open help.
+    static constexpr double commandLineTop = 8, lineHeight = 34, nameShare = .55, nowShare = .34, nowRoom = 24, nowGap = 16, usageGap = 12;
+    static constexpr double helpHeight = 28, commandHelpTop = 42, choiceHelpTop = 46, helpBottom = 10;
+    static QString tabKey() { return QStringLiteral("Tab ⇥"); }
+    static QColor hoverInk() { return QColor(255, 255, 255, 12); }
+    static QColor coverBlank() { return QColor(43, 86, 109); }
+    static QColor coverRim() { return QColor(255, 255, 255, 28); }
+    static int closedHeight(int kind);
+    // Where a row's text column starts: past the cover on a song row, past
+    // the icon otherwise.
+    static double songText(const QRectF& row) { return row.left() + inset - coverOut + cover + coverGap; }
+    static double commandText(const QRectF& row) { return row.left() + inset + iconColumn; }
+    // A row's area inside its item rectangle.
+    static QRectF area(const QRectF& item) { return item.adjusted(marginX, marginY, -marginX, -marginY); }
+};
 // The 3-D effects around the cube. The scene's "effect" holds one bit per
 // effect, in this order; each effect is a host action and a word in the
 // /efekt command, with the words it also understands.
@@ -969,14 +1012,23 @@ struct StageInk {
     static QColor lyricsLine() { return QColor("#d5e0ee"); }
     static QColor lyricsUnsung() { return QColor("#97a8c1"); }
 };
-// The stage window's tooltip (StageToolTip), in the desk's colours and size.
+// A colour for a style sheet, with its alpha when it has one.
+QString cssColour(const QColor& c)
+{
+    return c.alpha() == 255 ? c.name() : QStringLiteral("rgba(%1,%2,%3,%4)").arg(c.red()).arg(c.green()).arg(c.blue()).arg(c.alpha());
+}
+// The stage window's tooltip (StageToolTip), in the desk's colours and size:
+// its edge is the accent at edgeAlpha, its corners and padding in pixels.
+struct ToolTipLook { static constexpr int edgeAlpha = 110, corner = 8, padY = 10, padX = 14; };
 QString tooltipStyle(int pixels)
 {
+    using T = ToolTipLook;
     const auto& palette = deskPalette();
-    return QStringLiteral("QLabel#partyToolTip { font:%1px 'DejaVu Sans'; color:%2; background:%3; border:1px solid rgba(%4,%5,%6,110);"
-                          " border-radius:8px; padding:10px 14px; }")
-        .arg(pixels).arg(palette.text.name(), palette.surface.name())
-        .arg(palette.accent.red()).arg(palette.accent.green()).arg(palette.accent.blue());
+    QColor edge = palette.accent; edge.setAlpha(T::edgeAlpha);
+    return QStringLiteral("QLabel#partyToolTip { font:%1px 'DejaVu Sans'; color:%2; background:%3; border:1px solid %4;"
+                          " border-radius:%5px; padding:%6px %7px; }")
+        .arg(pixels).arg(palette.text.name(), palette.surface.name(), cssColour(edge))
+        .arg(T::corner).arg(T::padY).arg(T::padX);
 }
 
 enum MagicRole {
@@ -994,6 +1046,7 @@ enum MagicRole {
     MagicMoreRole                        // what an open song row adds below its artist: how a description matched it
 };
 enum MagicKind { MagicSong = 1, MagicCommand, MagicChoice };
+int MagicRow::closedHeight(int kind) { return kind == MagicSong ? songHeight : kind == MagicChoice ? choiceHeight : commandHeight; }
 
 // Line icons for the command groups, in the stage's rounded line-art style.
 // Each icon is drawn on a `grid` units square around its centre, with
@@ -1077,7 +1130,7 @@ public:
         if (text().isEmpty()) return height() - contentsRect().height();
         const int frameX = width - (this->width() - contentsRect().width()), frameY = height() - contentsRect().height();
         const QFont base = font();
-        const auto natural = party_text::fit(text(), base, QRectF(0, 0, std::max(1, frameX), 1e6), Qt::AlignLeft | Qt::AlignTop,
+        const auto natural = party_text::fit(text(), base, QRectF(0, 0, std::max(1, frameX), party_text::unbounded), Qt::AlignLeft | Qt::AlignTop,
                                              lines_, base.pixelSize() > 0 ? base.pixelSize() : QFontInfo(base).pixelSize(), 0, formats_);
         return int(std::ceil(natural.bounds.height())) + frameY;
     }
@@ -1161,24 +1214,24 @@ public:
         const QFontMetricsF metrics(label_->font());
         double widest = 0;
         for (const auto& line : tip.text.split(QLatin1Char('\n'))) widest = std::max(widest, metrics.horizontalAdvance(line));
-        label_->resize(100, 100);
+        label_->resize(measuringSize, measuringSize);
         const int frameX = label_->width() - label_->contentsRect().width();
-        const int width = std::min({int(std::ceil(widest)) + frameX + 2, int(34 * metrics.height()), area.width()});
+        const int width = std::min({int(std::ceil(widest)) + frameX + 2, int(readingMeasure * metrics.height()), area.width()});
         const int height = std::min(label_->heightForWidth(width), area.height());
         // Below the pointer's drawn cursor, or above the pointer when that runs
         // out of the window; never outside it.
         const QPoint at = window_->mapFromGlobal(global);
         const QCursor cursor = owner->cursor();
         const int below = cursor.shape() == Qt::BitmapCursor
-            ? int(cursor.pixmap().height() / cursor.pixmap().devicePixelRatio()) - cursor.hotSpot().y() : 20;
-        int y = at.y() + below + 4;
-        if (y + height > area.bottom() + 1) y = at.y() - height - 8;
-        const int x = std::clamp(at.x() - width / 6, area.left(), std::max(area.left(), area.right() + 1 - width));
+            ? int(cursor.pixmap().height() / cursor.pixmap().devicePixelRatio()) - cursor.hotSpot().y() : cursorBelow;
+        int y = at.y() + below + gapBelow;
+        if (y + height > area.bottom() + 1) y = at.y() - height - gapAbove;
+        const int x = std::clamp(at.x() - width / leftShare, area.left(), std::max(area.left(), area.right() + 1 - width));
         y = std::clamp(y, area.top(), std::max(area.top(), area.bottom() + 1 - height));
         label_->setGeometry(x, y, width, height); label_->raise(); label_->show();
         ++shown_;
         // Qt keeps a tooltip up for ten seconds, and longer for long text.
-        expire_.start(10000 + 40 * std::max(0, int(tip.text.size()) - 100));
+        expire_.start(shownMs + msPerExtraChar * std::max(0, int(tip.text.size()) - shortText));
     }
     void hide()
     {
@@ -1240,7 +1293,14 @@ protected:
         }
     }
 private:
-    static constexpr int margin = 8;
+    // The tooltip keeps `margin` pixels inside the window, is at most
+    // readingMeasure line heights wide, and stands gapBelow pixels under the
+    // drawn cursor (cursorBelow pixels when the cursor is Qt's own) or
+    // gapAbove pixels over the pointer, a leftShare-th of its width left of
+    // it. It stays shownMs, and msPerExtraChar more per character past
+    // shortText. Its label is measured at measuringSize to find its frame.
+    static constexpr int margin = 8, readingMeasure = 34, cursorBelow = 20, gapBelow = 4, gapAbove = 8, leftShare = 6;
+    static constexpr int shownMs = 10000, msPerExtraChar = 40, shortText = 100, measuringSize = 100;
     Tip tipAt(QWidget* widget, QPoint at) const
     {
         if (const auto source = sources_.constFind(widget); source != sources_.constEnd()) return source.value()(at);
@@ -1277,17 +1337,26 @@ inline QList<QTextLayout::FormatRange> keyFormats(int keyLength, const QColor& k
 // first row is the default target even before an arrow key picks one.
 class MagicList final : public QListWidget {
 public:
+    // The highlight springs to its row in slideMs, overshooting by
+    // `overshoot`, and pops in over popMs; the list scrolls to a row in
+    // scrollMs and keeps scrollMargin pixels around it; rows open and close
+    // one step every paceMs. The highlight is warm on the left and cool on
+    // the right, quieter (defaultStrength) on the default target.
+    struct Motion {
+        static constexpr int slideMs = 260, popMs = 420, scrollMs = 200, paceMs = 16, scrollMargin = 6;
+        static constexpr double overshoot = 1.05, defaultStrength = .55, warm = .20, cool = .07, edge = .34;
+    };
     explicit MagicList(QWidget* parent) : QListWidget(parent)
     {
-        QEasingCurve spring(QEasingCurve::OutBack); spring.setOvershoot(1.05);
-        slide_.setDuration(260); slide_.setEasingCurve(spring);
+        QEasingCurve spring(QEasingCurve::OutBack); spring.setOvershoot(Motion::overshoot);
+        slide_.setDuration(Motion::slideMs); slide_.setEasingCurve(spring);
         connect(&slide_, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) {
             highlight_ = value.toRectF(); viewport()->update();
         });
-        pop_.setDuration(420); pop_.setStartValue(0.0); pop_.setEndValue(1.0);
+        pop_.setDuration(Motion::popMs); pop_.setStartValue(0.0); pop_.setEndValue(1.0);
         connect(&pop_, &QVariantAnimation::valueChanged, this, [this] { viewport()->update(); });
         scroll_ = new QPropertyAnimation(verticalScrollBar(), QByteArrayLiteral("value"), this);
-        scroll_->setDuration(200); scroll_->setEasingCurve(QEasingCurve::OutCubic);
+        scroll_->setDuration(Motion::scrollMs); scroll_->setEasingCurve(QEasingCurve::OutCubic);
         const auto later = [this] { QTimer::singleShot(0, this, [this] { retarget(false); }); };
         connect(model(), &QAbstractItemModel::rowsInserted, this, later);
         connect(model(), &QAbstractItemModel::rowsRemoved, this, later);
@@ -1301,7 +1370,7 @@ public:
         connect(verticalScrollBar(), &QScrollBar::valueChanged, viewport(), qOverload<>(&QWidget::update));
         rest_.setSingleShot(true); rest_.setInterval(restMs);
         connect(&rest_, &QTimer::timeout, this, [this] { open(restRow_, restBy_); });
-        pace_.setInterval(16);
+        pace_.setInterval(Motion::paceMs);
         connect(&pace_, &QTimer::timeout, this, [this] { step(); });
     }
     // ~QListWidget clears the model, whose signals reach the handlers above.
@@ -1370,7 +1439,8 @@ protected:
         const QRect rect = visualRect(index);
         auto* bar = verticalScrollBar(); int target = scroll_->state() == QAbstractAnimation::Running ? scroll_->endValue().toInt() : bar->value();
         const int top = rect.top() + bar->value() - target, bottom = rect.bottom() + bar->value() - target;
-        if (top < 0) target += top - 6; else if (bottom > viewport()->height()) target += bottom - viewport()->height() + 6;
+        if (top < 0) target += top - Motion::scrollMargin;
+        else if (bottom > viewport()->height()) target += bottom - viewport()->height() + Motion::scrollMargin;
         target = std::clamp(target, bar->minimum(), bar->maximum());
         if (target == bar->value()) return;
         scroll_->stop(); scroll_->setStartValue(bar->value()); scroll_->setEndValue(target); scroll_->start();
@@ -1408,13 +1478,13 @@ protected:
             const auto& palette = deskPalette();
             QPainter p(viewport()); p.setRenderHint(QPainter::Antialiasing);
             const QRectF band = highlight_.translated(0, -verticalOffset());
-            const double strength = currentRow() >= 0 ? 1 : .55;
+            const double strength = currentRow() >= 0 ? 1 : Motion::defaultStrength;
             QLinearGradient fill(band.topLeft(), band.topRight());
             QColor warm = palette.warm, cool = palette.accent;
-            warm.setAlphaF(.20 * strength); cool.setAlphaF(.07 * strength);
+            warm.setAlphaF(Motion::warm * strength); cool.setAlphaF(Motion::cool * strength);
             fill.setColorAt(0, warm); fill.setColorAt(1, cool);
-            QColor edge = palette.warm; edge.setAlphaF(.34 * strength);
-            p.setPen(QPen(edge, 1)); p.setBrush(fill); p.drawRoundedRect(band.adjusted(.5, .5, -.5, -.5), 12, 12);
+            QColor edge = palette.warm; edge.setAlphaF(Motion::edge * strength);
+            p.setPen(QPen(edge, 1)); p.setBrush(fill); p.drawRoundedRect(band.adjusted(.5, .5, -.5, -.5), MagicRow::corner, MagicRow::corner);
         }
         QListWidget::paintEvent(event);
     }
@@ -1443,7 +1513,7 @@ private:
     }
     void placeHighlight(int row, bool animate)
     {
-        QRectF to = visualItemRect(item(row)); to.translate(0, verticalOffset()); to.adjust(4, 2, -4, -2);
+        QRectF to = MagicRow::area(visualItemRect(item(row))); to.translate(0, verticalOffset());
         if (!shown_ || !animate || !isVisible()) { slide_.stop(); highlight_ = to; shown_ = true; }
         else if (slide_.state() != QAbstractAnimation::Running || slide_.endValue().toRectF() != to) {
             slide_.stop(); slide_.setStartValue(highlight_); slide_.setEndValue(to); slide_.start();
@@ -1480,7 +1550,7 @@ private:
     // place in the list while rows above it change.
     void step()
     {
-        const double elapsed = clock_.isValid() ? clock_.restart() / 1000.0 : 0.0;
+        const double elapsed = lapSeconds(clock_);
         const QString wanted = wantedKey();
         if (!wanted.isEmpty() && !levels_.count(wanted)) levels_.emplace(wanted, party_scene::Fade::Level());
         bool moving = false;
@@ -1523,7 +1593,7 @@ class MagicDelegate final : public QStyledItemDelegate {
 public:
     using QStyledItemDelegate::QStyledItemDelegate;
     // A closed row's height; an open row grows by the lines its help takes.
-    static int closedHeight(int kind) { return kind == MagicSong ? 88 : kind == MagicChoice ? 58 : 76; }
+    static int closedHeight(int kind) { return MagicRow::closedHeight(kind); }
     QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override
     {
         const int kind = index.data(MagicKindRole).toInt();
@@ -1531,16 +1601,18 @@ public:
         const QString detail = index.data(MagicDetailRole).toString();
         const double level = list ? list->openLevel(index.row()) : 0;
         if (level <= 0) return {0, closedHeight(kind)};
-        const QRectF row = QRectF(0, 0, list->viewport()->width(), closedHeight(kind)).adjusted(4, 2, -4, -2);
+        using M = MagicRow;
+        const QRectF row = M::area(QRectF(0, 0, list->viewport()->width(), closedHeight(kind)));
         double open = closedHeight(kind);
-        if (kind == MagicSong) open = std::max(open, 4 + openSong(row, index).height);
+        if (kind == MagicSong) open = std::max(open, 2 * M::marginY + openSong(row, index).height);
         // The row's margins, the help's top inside it, its lines and a gap below.
-        else if (!detail.isEmpty()) open = std::max(open, 4 + helpTop(kind) + openHelp(detail, helpBox(row, kind)).bounds.height() + 10);
+        else if (!detail.isEmpty()) open = std::max(open, 2 * M::marginY + helpTop(kind) + openHelp(detail, helpBox(row, kind)).bounds.height() + M::helpBottom);
         // A row that is opening or closing is as tall as it has opened.
         return {0, int(std::ceil(closedHeight(kind) + (open - closedHeight(kind)) * level))};
     }
     void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override
     {
+        using M = MagicRow;
         const auto& palette = deskPalette();
         auto& p = *painter; p.save(); p.setRenderHint(QPainter::Antialiasing); p.setRenderHint(QPainter::SmoothPixmapTransform);
         const auto* list = dynamic_cast<const MagicList*>(option.widget);
@@ -1549,10 +1621,10 @@ public:
         // Stale rows wait for their replacement; blocked commands are outside
         // what the current state allows.
         const QString blocked = index.data(MagicBlockedRole).toString();
-        if (!(option.state & QStyle::State_Enabled) || !blocked.isEmpty()) p.setOpacity(.45);
-        const QRectF row = QRectF(option.rect).adjusted(4, 2, -4, -2);
+        if (!(option.state & QStyle::State_Enabled) || !blocked.isEmpty()) p.setOpacity(M::blockedOpacity);
+        const QRectF row = M::area(QRectF(option.rect));
         if ((option.state & QStyle::State_MouseOver) && !target) {
-            p.setPen(Qt::NoPen); p.setBrush(QColor(255, 255, 255, 12)); p.drawRoundedRect(row, 12, 12);
+            p.setPen(Qt::NoPen); p.setBrush(M::hoverInk()); p.drawRoundedRect(row, M::corner, M::corner);
         }
         const int kind = index.data(MagicKindRole).toInt();
         const QString name = index.data(MagicNameRole).toString(), usage = index.data(MagicUsageRole).toString();
@@ -1561,26 +1633,26 @@ public:
             QFont result = stageFont(pixels, bold); result.setItalic(italic); return result;
         };
         // The leading mark (icon or cover) and where the text starts.
-        double left = row.left() + 14;
+        double left = row.left() + M::inset;
+        // The closed row's middle: the cover and the icon stay there in an
+        // open row, beside its first line.
+        const double middle = row.top() + (closedHeight(kind) - 2 * M::marginY) / 2.0;
         if (kind == MagicSong) {
-            // Centred on the closed row, so an open row keeps it beside its title.
-            const QRectF cover(left - 4, row.top() + (closedHeight(kind) - 4) / 2.0 - 31, 62, 62);
-            QPainterPath round; round.addRoundedRect(cover, 11, 11);
+            const QRectF cover(left - M::coverOut, middle - M::cover / 2, M::cover, M::cover);
+            QPainterPath round; round.addRoundedRect(cover, M::coverCorner, M::coverCorner);
             const QIcon icon = qvariant_cast<QIcon>(index.data(Qt::DecorationRole));
             p.save(); p.setClipPath(round);
-            if (!icon.isNull()) p.drawPixmap(cover.toRect(), icon.pixmap(QSize(124, 124)));
-            else p.fillRect(cover, QColor(43, 86, 109));
+            if (!icon.isNull()) p.drawPixmap(cover.toRect(), icon.pixmap(QSize(M::coverPixels, M::coverPixels)));
+            else p.fillRect(cover, M::coverBlank());
             p.restore();
-            p.setPen(QPen(QColor(255, 255, 255, 28), 1)); p.setBrush(Qt::NoBrush); p.drawPath(round);
-            left = cover.right() + 16;
+            p.setPen(QPen(M::coverRim(), 1)); p.setBrush(Qt::NoBrush); p.drawPath(round);
+            left = M::songText(row);
         } else {
             // The highlighted row's icon turns warm and gives one small hop.
-            const double hop = std::sin(std::clamp(arrival, 0.0, 1.0) * 3.14159265) * (1 - arrival) * 1.4;
-            // Centred on the closed row, so an open row keeps it beside its name.
-            const double iconY = row.top() + (closedHeight(kind) - 4) / 2.0;
-            paintGroupIcon(p, index.data(MagicGroupRole).toString(), QPointF(left + 15, iconY - hop * 6),
-                           kind == MagicChoice ? 24 : 28, target ? palette.warm : palette.muted);
-            left += 46;
+            const double hop = std::sin(std::clamp(arrival, 0.0, 1.0) * pi) * (1 - arrival) * M::hop;
+            paintGroupIcon(p, index.data(MagicGroupRole).toString(), QPointF(left + M::iconCentre, middle - hop * M::hopRise),
+                           kind == MagicChoice ? M::choiceIcon : M::commandIcon, target ? palette.warm : palette.muted);
+            left = M::commandText(row);
         }
         // Each text of a row is cut at a whole word by the shared fitting rule,
         // at its own size, so the rows of one list keep one size. The list
@@ -1592,7 +1664,7 @@ public:
             if (list) list->noteText(index.row(), part, fit);
             return fit;
         };
-        const double right = row.right() - 14;
+        const double right = row.right() - M::inset;
         // An open song row shows its title and artist over up to two lines each
         // and how a description matched it below them; the same layout gives
         // the row its height (sizeHint).
@@ -1618,31 +1690,32 @@ public:
         });
         if (kind == MagicSong) {
             faded(1 - level, [&] {
-            const QFont titleFont = font(25, true), artistFont = font(22), timeFont = font(20);
+            const QFont titleFont = font(M::titlePixels, true), artistFont = font(M::artistPixels), timeFont = font(M::timePixels);
             // A song that plays now or already waits in the queue says so where
             // its length would be; the length matters less once it is chosen.
             const QString tag = index.data(MagicTagRole).toString();
             const QString time = tag.isEmpty() ? index.data(MagicTimeRole).toString() : tag;
             double titleRight = right;
             if (!time.isEmpty()) {
-                const QFont timeShown = tag.isEmpty() ? timeFont : font(20, true);
+                const QFont timeShown = tag.isEmpty() ? timeFont : font(M::timePixels, true);
                 p.setPen(tag.isEmpty() ? palette.faint : index.data(MagicLiveRole).toBool() ? palette.warm : palette.accent);
-                const double width = std::min(QFontMetricsF(timeShown).horizontalAdvance(time) + 1, (right - left) * .4);
-                line(QStringLiteral("time"), time, timeShown, QRectF(right - width, row.top() + 12, width, 30), Qt::AlignRight);
-                titleRight -= width + 14;
+                const double width = std::min(QFontMetricsF(timeShown).horizontalAdvance(time) + 1, (right - left) * M::timeShare);
+                line(QStringLiteral("time"), time, timeShown, QRectF(right - width, row.top() + M::timeTop, width, M::timeHeight), Qt::AlignRight);
+                titleRight -= width + M::gap;
             }
             p.setPen(palette.text);
-            line(QStringLiteral("title"), name, titleFont, QRectF(left, row.top() + 10, titleRight - left, 34), Qt::AlignLeft);
+            line(QStringLiteral("title"), name, titleFont, QRectF(left, row.top() + M::titleTop, titleRight - left, M::titleHeight), Qt::AlignLeft);
             // The artist, then how a description matched, set apart by a gap and
             // the accent colour.
             const double room = right - left;
-            const double howWidth = detail.isEmpty() ? 0 : std::min(room * .55, QFontMetricsF(artistFont).horizontalAdvance(detail) + 1);
+            const double howWidth = detail.isEmpty() ? 0 : std::min(room * M::matchShare, QFontMetricsF(artistFont).horizontalAdvance(detail) + 1);
             p.setPen(palette.muted);
             const auto artist = line(QStringLiteral("artist"), usage, artistFont,
-                                     QRectF(left, row.top() + 44, room - howWidth - (detail.isEmpty() ? 0 : 14), 30), Qt::AlignLeft);
+                                     QRectF(left, row.top() + M::artistTop, room - howWidth - (detail.isEmpty() ? 0 : M::gap), M::artistHeight), Qt::AlignLeft);
             if (!detail.isEmpty()) {
                 p.setPen(palette.accent);
-                line(QStringLiteral("match"), detail, artistFont, QRectF(left + artist.bounds.width() + 14, row.top() + 44, howWidth, 30), Qt::AlignLeft);
+                line(QStringLiteral("match"), detail, artistFont, QRectF(left + artist.bounds.width() + M::gap, row.top() + M::artistTop, howWidth, M::artistHeight),
+                     Qt::AlignLeft);
             }
             });
             p.restore();
@@ -1652,31 +1725,31 @@ public:
         // Tab will do. ⊗ names the resource a blocked command lacks, as the
         // console does after LARICS's matrix-based discrete-event notation.
         const QString now = blocked.isEmpty() ? index.data(MagicNowRole).toString() : QStringLiteral("⊗ ") + blocked;
-        const QString key = target ? QStringLiteral("Tab ⇥") : QString();
-        const QFont nameFont = font(kind == MagicChoice ? 24 : 26, true), nowFont = font(21), keyFont = font(19, true);
+        const QString key = target ? M::tabKey() : QString();
+        const QFont nameFont = font(kind == MagicChoice ? M::choiceNamePixels : M::namePixels, true), nowFont = font(M::nowPixels), keyFont = font(M::keyPixels, true);
         const QFontMetricsF nameMetrics(nameFont), nowMetrics(nowFont);
         const double keyWidth = key.isEmpty() ? 0 : QFontMetricsF(keyFont).horizontalAdvance(key) + 1;
         // An open row grows below its first line; the first line stays where a
         // closed row has it.
         const double open = detail.isEmpty() ? 0 : level;
-        const double lineTop = kind == MagicChoice ? row.top() : row.top() + 8;
-        const double lineHeight = kind == MagicChoice ? closedHeight(kind) - 4 : 34;
+        const double lineTop = kind == MagicChoice ? row.top() : row.top() + M::commandLineTop;
+        const double lineHeight = kind == MagicChoice ? closedHeight(kind) - 2 * M::marginY : M::lineHeight;
         const auto drawKey = [&](double top, double height) {
             p.setPen(palette.accent);
             line(QStringLiteral("key"), key, keyFont, QRectF(right - keyWidth, top, keyWidth, height), Qt::AlignRight);
         };
         // A choice row is one line: the key, then the self-loop on the current state.
         double nameRight = right;
-        if (kind == MagicChoice && !key.isEmpty()) { drawKey(lineTop, lineHeight); nameRight -= keyWidth + 14; }
+        if (kind == MagicChoice && !key.isEmpty()) { drawKey(lineTop, lineHeight); nameRight -= keyWidth + M::gap; }
         // The value takes what the name leaves, so a transition such as
         // "zatvoreni → otvoreni" stays whole beside a short name.
-        const double nameWidth = std::min(nameMetrics.horizontalAdvance(name), (nameRight - left) * .55);
+        const double nameWidth = std::min(nameMetrics.horizontalAdvance(name), (nameRight - left) * M::nameShare);
         const double nowWidth = now.isEmpty() ? 0
-            : std::min(nowMetrics.horizontalAdvance(now) + 1, std::max((nameRight - left) * .34, nameRight - left - nameWidth - 24));
+            : std::min(nowMetrics.horizontalAdvance(now) + 1, std::max((nameRight - left) * M::nowShare, nameRight - left - nameWidth - M::nowRoom));
         if (!now.isEmpty()) {
             p.setPen(!blocked.isEmpty() ? palette.muted : kind == MagicChoice ? palette.warm : palette.accent);
             line(QStringLiteral("now"), now, nowFont, QRectF(nameRight - nowWidth, lineTop, nowWidth, lineHeight), Qt::AlignRight);
-            nameRight -= nowWidth + 16;
+            nameRight -= nowWidth + M::nowGap;
         }
         // Typed letters of the name glow warm; the rest stays white.
         const int matched = std::clamp(index.data(MagicMatchRole).toInt(), 0, int(name.size()));
@@ -1685,16 +1758,16 @@ public:
         p.setPen(palette.text);
         const auto shownName = line(QStringLiteral("name"), name, nameFont, QRectF(left, lineTop, nameRight - left, lineHeight), Qt::AlignLeft, typed);
         if (!usage.isEmpty()) {
-            const QFont usageFont = font(kind == MagicChoice ? 21 : 22);
+            const QFont usageFont = font(kind == MagicChoice ? M::choiceUsagePixels : M::usagePixels);
             p.setPen(kind == MagicChoice ? palette.faint : palette.muted);
-            const double from = left + shownName.bounds.width() + 12;
-            if (nameRight - from > 12)
+            const double from = left + shownName.bounds.width() + M::usageGap;
+            if (nameRight - from > M::usageGap)
                 line(QStringLiteral("usage"), usage, usageFont, QRectF(from, lineTop, nameRight - from, lineHeight), Qt::AlignLeft);
         }
         // A command row's second line: its help, and the key if Tab completes it.
         // An open row shows the whole help over as many lines as it takes; an
         // open choice row shows its command's help below the choice.
-        if (kind == MagicCommand && !key.isEmpty()) drawKey(row.top() + helpTop(kind), 28);
+        if (kind == MagicCommand && !key.isEmpty()) drawKey(row.top() + helpTop(kind), M::helpHeight);
         faded(open, [&] {
             p.setPen(palette.muted);
             const auto help = openHelp(detail, helpBox(row, kind));
@@ -1702,9 +1775,9 @@ public:
             if (list) list->noteText(index.row(), QStringLiteral("help"), help);
         });
         if (kind == MagicCommand && !detail.isEmpty()) faded(1 - open, [&] {
-            const double detailRight = right - (key.isEmpty() ? 0 : keyWidth + 14);
+            const double detailRight = right - (key.isEmpty() ? 0 : keyWidth + M::gap);
             p.setPen(palette.muted);
-            line(QStringLiteral("help"), detail, font(21), QRectF(left, row.top() + helpTop(kind), detailRight - left, 28), Qt::AlignLeft);
+            line(QStringLiteral("help"), detail, font(M::helpPixels), QRectF(left, row.top() + helpTop(kind), detailRight - left, M::helpHeight), Qt::AlignLeft);
         });
         p.restore();
     }
@@ -1716,51 +1789,55 @@ private:
     struct OpenSong { party_text::Fit time, title, artist, more; double height = 0; };
     static OpenSong openSong(const QRectF& row, const QModelIndex& index)
     {
+        using M = MagicRow;
         OpenSong song;
-        const double left = row.left() + 14 + 58 + 16, right = row.right() - 14, room = std::max(1.0, right - left);
+        const double left = M::songText(row), right = row.right() - M::inset, room = std::max(1.0, right - left);
         const QString tag = index.data(MagicTagRole).toString();
         const QString time = tag.isEmpty() ? index.data(MagicTimeRole).toString() : tag;
         double titleRight = right;
         if (!time.isEmpty()) {
-            const QFont timeFont = stageFont(20, !tag.isEmpty());
-            const double width = std::min(QFontMetricsF(timeFont).horizontalAdvance(time) + 1, room * .4);
-            song.time = party_text::fit(time, timeFont, QRectF(right - width, row.top() + 12, width, 30), Qt::AlignRight | Qt::AlignVCenter, 1, 20);
-            titleRight -= width + 14;
+            const QFont timeFont = stageFont(M::timePixels, !tag.isEmpty());
+            const double width = std::min(QFontMetricsF(timeFont).horizontalAdvance(time) + 1, room * M::timeShare);
+            song.time = party_text::fit(time, timeFont, QRectF(right - width, row.top() + M::timeTop, width, M::timeHeight), Qt::AlignRight | Qt::AlignVCenter, 1,
+                                        M::timePixels);
+            titleRight -= width + M::gap;
         }
         const auto wrapped = [](const QString& words, const QFont& f, const QRectF& box, int lines) {
             return party_text::fit(words, f, box, Qt::AlignLeft | Qt::AlignTop, lines, f.pixelSize());
         };
-        double y = row.top() + 12;
-        song.title = wrapped(index.data(MagicNameRole).toString(), stageFont(25, true), QRectF(left, y, std::max(1.0, titleRight - left), 1e6), 2);
-        y += std::max(32.0, song.title.bounds.height()) + 2;
-        song.artist = wrapped(index.data(MagicUsageRole).toString(), stageFont(22), QRectF(left, y, room, 1e6), 2);
-        y += std::max(28.0, song.artist.bounds.height());
+        double y = row.top() + M::openTop;
+        song.title = wrapped(index.data(MagicNameRole).toString(), stageFont(M::titlePixels, true), QRectF(left, y, std::max(1.0, titleRight - left), party_text::unbounded),
+                             M::titleLines);
+        y += std::max(M::titleLine, song.title.bounds.height()) + M::titleGap;
+        song.artist = wrapped(index.data(MagicUsageRole).toString(), stageFont(M::artistPixels), QRectF(left, y, room, party_text::unbounded), M::artistLines);
+        y += std::max(M::artistLine, song.artist.bounds.height());
         if (const QString more = index.data(MagicMoreRole).toString(); !more.isEmpty()) {
-            song.more = wrapped(more, stageFont(20), QRectF(left, y + 8, room, 1e6), 14);
-            y += 8 + song.more.bounds.height();
+            song.more = wrapped(more, stageFont(M::matchPixels), QRectF(left, y + M::matchGap, room, party_text::unbounded), M::matchLines);
+            y += M::matchGap + song.more.bounds.height();
         }
-        song.height = std::max(double(closedHeight(MagicSong) - 4), y + 12 - row.top());
+        song.height = std::max(double(closedHeight(MagicSong) - 2 * M::marginY), y + M::openBottom - row.top());
         return song;
     }
     // Where the help starts below a row's top: the second line of a command
     // row, or under the name of an open choice row.
-    static double helpTop(int kind) { return kind == MagicChoice ? 46 : 42; }
+    static double helpTop(int kind) { return kind == MagicChoice ? MagicRow::choiceHelpTop : MagicRow::commandHelpTop; }
     // The help's box in a row: from the text column to the right edge, less
     // the Tab key on a command row's second line. An open row keeps the key's
     // room whether or not it is the target, so its height does not depend on
     // where the selection is.
     static QRectF helpBox(const QRectF& row, int kind)
     {
-        const double left = row.left() + 14 + 46, right = row.right() - 14;
-        const double key = kind == MagicCommand ? QFontMetricsF(stageFont(19, true)).horizontalAdvance(QStringLiteral("Tab ⇥")) + 1 + 14 : 0;
-        return {left, row.top() + helpTop(kind), std::max(1.0, right - key - left), 1e6};
+        using M = MagicRow;
+        const double left = M::commandText(row), right = row.right() - M::inset;
+        const double key = kind == MagicCommand ? QFontMetricsF(stageFont(M::keyPixels, true)).horizontalAdvance(M::tabKey()) + 1 + M::gap : 0;
+        return {left, row.top() + helpTop(kind), std::max(1.0, right - key - left), party_text::unbounded};
     }
     // The whole help, at the size of a closed row's help, over up to eight
     // lines; the shared fitting rule wraps it, preferring sentence ends.
     static party_text::Fit openHelp(const QString& detail, const QRectF& box)
     {
-        const QFont f = stageFont(21);
-        return party_text::fit(detail, f, box, Qt::AlignLeft | Qt::AlignTop, 8, f.pixelSize());
+        const QFont f = stageFont(MagicRow::helpPixels);
+        return party_text::fit(detail, f, box, Qt::AlignLeft | Qt::AlignTop, MagicRow::helpLines, f.pixelSize());
     }
 };
 
@@ -1768,11 +1845,19 @@ private:
 // hugs its rows and unfolds upwards from the composer when it appears.
 class MagicPanel final : public QWidget {
 public:
-    static constexpr int side = 10, below = 9, inset = 6;
+    // The panel's margin at the sides and below its surface, the content's
+    // inset, how long it takes to grow to its content, its corners, its
+    // shadow (shadowLayers layers, each shadowInk dark, shadowDrop lower)
+    // and the light line along its top (glossInset from the corners,
+    // glossDrop down).
+    static constexpr int side = 10, below = 9, inset = 6, growMs = 220, shadowLayers = 9;
+    static constexpr double corner = 16, shadowDrop = 3, glossInset = 16, glossDrop = 1.5;
+    static QColor shadowInk() { return QColor(0, 0, 0, 9); }
+    static QColor glossInk() { return QColor(255, 255, 255, 16); }
     explicit MagicPanel(QWidget* parent) : QWidget(parent)
     {
         setAttribute(Qt::WA_NoSystemBackground); setAutoFillBackground(false);
-        grow_.setDuration(220); grow_.setEasingCurve(QEasingCurve::OutCubic);
+        grow_.setDuration(growMs); grow_.setEasingCurve(QEasingCurve::OutCubic);
         connect(&grow_, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) { apply(value.toDouble()); });
     }
     // The content area's natural height; the panel follows it up to the room
@@ -1825,14 +1910,14 @@ protected:
         const QRectF panel = surface();
         if (panel.height() < 2) return;
         p.setPen(Qt::NoPen);
-        for (int i = 9; i >= 1; --i) {
-            p.setBrush(QColor(0, 0, 0, 9)); p.drawRoundedRect(panel.adjusted(-i, -i + 3, i, i + 3), 16 + i, 16 + i);
+        for (int i = shadowLayers; i >= 1; --i) {
+            p.setBrush(shadowInk()); p.drawRoundedRect(panel.adjusted(-i, -i + shadowDrop, i, i + shadowDrop), corner + i, corner + i);
         }
         QLinearGradient fill(panel.topLeft(), panel.bottomLeft());
         fill.setColorAt(0, palette.surface); fill.setColorAt(1, palette.surfaceLow);
-        p.setBrush(fill); p.setPen(QPen(palette.edge, 1)); p.drawRoundedRect(panel.adjusted(.5, .5, -.5, -.5), 16, 16);
-        p.setPen(QPen(QColor(255, 255, 255, 16), 1));
-        p.drawLine(QPointF(panel.left() + 16, panel.top() + 1.5), QPointF(panel.right() - 16, panel.top() + 1.5));
+        p.setBrush(fill); p.setPen(QPen(palette.edge, 1)); p.drawRoundedRect(panel.adjusted(.5, .5, -.5, -.5), corner, corner);
+        p.setPen(QPen(glossInk(), 1));
+        p.drawLine(QPointF(panel.left() + glossInset, panel.top() + glossDrop), QPointF(panel.right() - glossInset, panel.top() + glossDrop));
     }
 private:
     void apply(double value)
@@ -1847,10 +1932,11 @@ private:
         update();
     }
     QVariantAnimation grow_;
-    double surface_ = 0, target_ = 120;
+    // The panel's smallest height, its height before it learns its content's,
+    // and the share of its height it unfolds from.
+    static constexpr double smallest = 56, firstHeight = 120, unfoldsFrom = .6;
+    double surface_ = 0, target_ = firstHeight;
     bool hiding_ = false;   // fading out after setShown(false); hidden when the fade ends
-    // The panel's smallest height, and the share of its height it unfolds from.
-    static constexpr double smallest = 56, unfoldsFrom = .6;
 };
 
 // Colours of the desk console's rows, from the desk's one palette. The console

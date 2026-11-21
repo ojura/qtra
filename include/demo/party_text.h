@@ -55,12 +55,15 @@ struct Fit {
     QList<QTextLayout::FormatRange> formats;  // over `text`, cut to its length
 };
 
+// A width or height no text reaches: a box this large does not limit a fit,
+// and a line laid out without a width limit gets it.
+inline constexpr double unbounded = 1e7;
+
 namespace detail {
 
-// A fitted line may run this many pixels over its box and still fit; a line
-// laid out without a width limit gets `unbounded`; two raggedness scores this
-// close are equal.
-inline constexpr double slack = .5, unbounded = 1e7, tiny = 1e-9;
+// A fitted line may run this many pixels over its box and still fit; two
+// raggedness scores this close are equal.
+inline constexpr double slack = .5, tiny = 1e-9;
 
 inline QTextOption option(int alignment)
 {

@@ -222,7 +222,7 @@ public:
         const qint64 now = des.now();
         const double beat = std::clamp(pulse, 0.0, 1.0);
         readState(des, now, t, beat);
-        read(des, now);
+        noteRecentReadings(des, now);
         lastFiredAge_ = seconds(now - des.lastFiredAt());
         schedule(des, now);
         flying_ = 0;
@@ -2228,7 +2228,7 @@ private:
     {
         return party_text::fit(text, font(pixels), box, alignment, lines, pixels);
     }
-    static constexpr double unbounded = 1e5;   // a width no label reaches
+    static constexpr double unbounded = party_text::unbounded;   // a width no label reaches
     static QSizeF measured(const QString& text, int pixels, double widest = unbounded, int lines = 1)
     {
         const QFontMetricsF metrics(font(pixels));
@@ -3388,34 +3388,12 @@ private:
         return des.events().empty() ? std::numeric_limits<double>::infinity() : seconds(now - des.events().back().at);
     }
 
-    // The newest rule that fired or event that was refused within the last
-    // seconds, as a sentence: the rule's row of F, an arrow, its column of S.
-    Reading read(const DesMirror& des, qint64 now)
+    // Rules that fire in one step are read out one at a time on the top line
+    // (schedule); status lists the sentence of each rule that fired within
+    // readingSeconds.
+    void noteRecentReadings(const DesMirror& des, qint64 now)
     {
-        Reading reading;
         const auto& events = des.events();
-        for (auto event = events.rbegin(); event != events.rend(); ++event) {
-            const double since = seconds(now - event->at);
-            if (since > readingSeconds) break;
-            if (event->kind != DesEvent::Fired && event->kind != DesEvent::Refused) continue;
-            reading.age = since; reading.key = event->key;
-            if (event->kind == DesEvent::Refused) {
-                reading = refusal(event->label, event->detail, event->key);
-                reading.age = since;
-                break;
-            }
-            const int index = ruleIndex_.value(event->key, -1);
-            if (index < 0) { reading = Reading(); continue; }
-            const double age = reading.age;
-            reading = sentenceOf(des, index);
-            reading.age = age;
-            break;
-        }
-        reading.text.clear();
-        for (const auto& run : reading.runs) reading.text += run.text;
-        if (!reading.text.isEmpty()) { lastReading_ = reading.text; lastReadingKey_ = reading.key; }
-        // Rules that fire in one step are read out one at a time on the top
-        // line; status lists the sentence of each rule that fired lately.
         recent_.erase(std::remove_if(recent_.begin(), recent_.end(), [&](const Recent& entry) { return seconds(now - entry.at) > readingSeconds; }), recent_.end());
         for (auto event = events.rbegin(); event != events.rend(); ++event) {
             if (seconds(now - event->at) > readingSeconds) break;
@@ -3423,7 +3401,6 @@ private:
             if (std::any_of(recent_.begin(), recent_.end(), [&](const Recent& entry) { return entry.sequence == event->sequence; })) continue;
             if (const int r = ruleIndex_.value(event->key, -1); r >= 0) recent_.push_back({event->sequence, event->at, event->key, sentenceOf(des, r).text});
         }
-        return reading;
     }
 
     // A rule as a sentence, in the order it was written: its row of F joined
@@ -3639,7 +3616,7 @@ private:
     QRectF stepWordBox_;
     QImage dim_, lit_;
     QHash<QString, Patch> patches_;
-    QString lastReading_, lastReadingKey_;
+    QString lastReading_, lastReadingKey_;   // the sentence the top line read out last, and its rule or input; schedule() writes them
     std::vector<Recent> recent_;
     quint64 structure_ = 0;
     Wanted laidOut_;                   // what the layout on show is for

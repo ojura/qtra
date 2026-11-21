@@ -1902,8 +1902,9 @@ void run(const RuntimeAgentHost* host)
     }
     if (request.contains(QStringLiteral("clockSeconds"))) {
         const auto value = request.value(QStringLiteral("clockSeconds"));
-        if (!value.isDouble() || !std::isfinite(value.toDouble()) || value.toDouble() < 0 || value.toDouble() > 1e6) {
-            host->fail(host->invocation_context, "clockSeconds must be a number from 0 to 1000000"); return;
+        constexpr qint64 latestClock = 1000000;   // the act clock a test may set, in seconds
+        if (!value.isDouble() || !std::isfinite(value.toDouble()) || value.toDouble() < 0 || value.toDouble() > latestClock) {
+            host->fail(host->invocation_context, QStringLiteral("clockSeconds must be a number from 0 to %1").arg(latestClock).toUtf8().constData()); return;
         }
     }
     if (request.contains(QStringLiteral("formSeconds"))) {

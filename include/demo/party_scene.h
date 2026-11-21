@@ -790,7 +790,7 @@ void main() {
 // tagSmallestShare of the font's size, never below tagSmallestPixels; the
 // text stands tagInset of the tag's height inside each end; its edge is
 // tagEdge of its height wide, at least one pixel.
-inline constexpr double tagHeight = 1.32, tagSmallestShare = .75, tagSmallestPixels = 10, tagInset = .35, tagEdge = .05, tagUnbounded = 1e6;
+inline constexpr double tagHeight = 1.32, tagSmallestShare = .75, tagSmallestPixels = 10, tagInset = .35, tagEdge = .05, tagUnbounded = party_text::unbounded;
 inline QColor tagBacking() { return QColor(7, 12, 24, 216); }
 inline double tagSmallestText(const QFont& font) { return std::max(tagSmallestPixels, font.pixelSize() * tagSmallestShare); }
 inline QSizeF tagSize(const QFont& font, const QString& text, double maxWidth = tagUnbounded)
