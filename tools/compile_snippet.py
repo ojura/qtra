@@ -22,6 +22,7 @@ import os
 import shlex
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Sequence
@@ -414,12 +415,91 @@ def command_record(entry: CompileEntry, command: Sequence[str], output: Path) ->
     }
 
 
+def cmake_inputs(build_dir: Path) -> list[Path]:
+    """The files whose change makes CMake configure the build again, as the
+    Ninja build's own RERUN_CMAKE statement lists them; empty for a build
+    without build.ninja."""
+    ninja = build_dir / "build.ninja"
+    if not ninja.is_file():
+        return []
+    lines: list[str] = []
+    with ninja.open(encoding="utf-8", errors="replace") as stream:
+        for line in stream:
+            if not lines and not (line.startswith("build build.ninja") and "RERUN_CMAKE" in line):
+                continue
+            lines.append(line.rstrip("\n"))
+            if not line.rstrip("\n").endswith("$"):
+                break
+    text = " ".join(line[:-1] if line.endswith("$") else line for line in lines)
+    if "|" not in text:
+        return []
+    # Ninja escapes a space as "$ ", a colon as "$:" and a dollar as "$$".
+    tokens, word, i, rest = [], "", 0, text.split("|", 1)[1].split("||", 1)[0]
+    while i < len(rest):
+        if rest[i] == "$" and i + 1 < len(rest):
+            word += rest[i + 1]; i += 2; continue
+        if rest[i].isspace():
+            if word:
+                tokens.append(word)
+            word = ""
+        else:
+            word += rest[i]
+        i += 1
+    if word:
+        tokens.append(word)
+    return [Path(token) if Path(token).is_absolute() else build_dir / token for token in tokens]
+
+
+def stale_inputs(compile_db: Path) -> list[Path]:
+    """The CMake inputs changed after the compile database was written: the
+    database and the link and interface records beside it are stale until the
+    build is configured again."""
+    written = compile_db.stat().st_mtime_ns
+    return [path for path in cmake_inputs(compile_db.parent) if path.exists() and path.stat().st_mtime_ns > written]
+
+
+def source_revision(directory: Path) -> str | None:
+    """The commit checked out where the source is, or None outside git."""
+    done = subprocess.run(["git", "-C", str(directory), "rev-parse", "HEAD"], capture_output=True, text=True, check=False)
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
+def dependencies(listing: Path, directory: Path) -> list[Path]:
+    """The files a compiler's -MD listing names, the source and every header."""
+    text = listing.read_text(errors="replace").replace("\\\n", " ")
+    text = text.split(":", 1)[1] if ":" in text else ""
+    files, word, i = [], "", 0
+    while i < len(text):
+        if text[i] == "\\" and i + 1 < len(text) and text[i + 1] == " ":
+            word += " "; i += 2; continue
+        if text[i].isspace():
+            if word:
+                files.append(word)
+            word = ""
+        else:
+            word += text[i]
+        i += 1
+    if word:
+        files.append(word)
+    return [Path(name) if Path(name).is_absolute() else directory / name for name in files]
+
+
 def compile_module(source: Path, compile_db: Path, *, context: str | None = None, output: Path | None = None,
                    optimization: str | None = None, extra: Iterable[str] = (), host_binary: Path | None = None,
                    stamp: bool = True, interface: bool = True, host: str | None = None,
-                   respect_access_control: bool = False, dry_run: bool = False) -> dict[str, Any]:
+                   respect_access_control: bool = False, dry_run: bool = False,
+                   configure: bool = True) -> dict[str, Any]:
     """Builds `source` with the flags of `context` (by default the source's own
     compilation) and returns the command record.
+
+    The compile database and the records beside it are written when CMake
+    configures the build. When a CMake input is newer than the database, the
+    build is configured again first (`configure`, a configure-only cmake run
+    that builds nothing), or the call refuses and names the input. A header
+    or the source that changes while the compiler reads it, as when another
+    checkout lands in the same tree, makes the call refuse: the module could
+    hold two commits' sources. The result names the commit checked out at the
+    start and at the end.
 
     A source that a module target builds goes to that target's output, linked
     with its libraries and stamped for its host, so the call needs no flags.
@@ -441,6 +521,17 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
     source = source.resolve()
     if not source.is_file():
         raise BuildOracleError(f"source is not a regular file: {source}")
+    configured: list[str] = []
+    if compile_db.is_file():
+        stale = stale_inputs(compile_db)
+        if stale and (dry_run or not configure):
+            raise BuildOracleError(f"{compile_db} is older than {stale[0]}" + (f" and {len(stale) - 1} more CMake inputs" if len(stale) > 1 else "")
+                                   + f"; configure the build again (cmake {compile_db.parent}), which builds nothing")
+        if stale:
+            done = subprocess.run(["cmake", str(compile_db.parent)], capture_output=True, text=True, check=False)
+            if done.returncode != 0:
+                raise BuildOracleError(f"configuring {compile_db.parent} again failed: {done.stderr.strip()[-2000:]}")
+            configured = [str(path) for path in stale]
     entry = select_entry(load_database(compile_db), context or str(source))
     record = load_link_record(compile_db, entry.file)
     if output is None:
@@ -476,9 +567,14 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
     result.update(target=(record or {}).get("target"), buildId=built_for)
     if overlay is not None:
         result["hostInterface"] = {**found, "overlay": str(overlay)}
+    if configured:
+        result["configured"] = configured
     if dry_run:
         return result
-    completed = subprocess.run(command, cwd=entry.directory, check=False)
+    listing = staging.with_name(staging.name + ".d")
+    head = source_revision(entry.file.parent)
+    started = time.time_ns()
+    completed = subprocess.run([*command, "-MD", "-MF", str(listing)], cwd=entry.directory, check=False)
     if completed.returncode != 0:
         raise BuildOracleError(f"compiler exited with status {completed.returncode}")
     if not staging.is_file():
@@ -495,6 +591,15 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
                 staging.unlink()
                 raise BuildOracleError(f"built {source} against the host's interface, and the host would "
                                        f"refuse it: {verdict['reason']}")
+    # A file the compiler read that changed after the compile started may be
+    # in the module in either version, and the record may describe the other.
+    changed = [path for path in dependencies(listing, entry.directory) if path.exists() and path.stat().st_mtime_ns > started]
+    listing.unlink(missing_ok=True)
+    if changed:
+        staging.unlink(missing_ok=True)
+        raise BuildOracleError(f"{changed[0]} changed while {source.name} was compiled" + (f", and {len(changed) - 1} more files" if len(changed) > 1 else "")
+                               + "; build it again")
+    result["revision"] = {"atStart": head, "atEnd": source_revision(entry.file.parent)}
     os.replace(staging, output)
     return result
 

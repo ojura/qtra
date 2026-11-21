@@ -325,7 +325,7 @@ def compile_source(args: argparse.Namespace, source: Path, output: Path | None =
                           stamp=not getattr(args, "no_build_id", False),
                           interface=not getattr(args, "no_record", False), host=getattr(args, "host", None),
                           respect_access_control=getattr(args, "respect_access_control", False),
-                          dry_run=getattr(args, "dry_run", False))
+                          dry_run=getattr(args, "dry_run", False), configure=not getattr(args, "no_configure", False))
 
 
 def inline_patch_command(client: AgentClient, args: argparse.Namespace) -> tuple[int, JsonObject]:
@@ -1155,6 +1155,9 @@ def build_parser() -> argparse.ArgumentParser:
                                   "an executable: the project headers it was built from, fetched from git by the "
                                   "blob ids of its interface record, come first on the search path, and the "
                                   "module's record is checked against the host's")
+    compile_cmd.add_argument("--no-configure", action="store_true",
+                             help="refuse, naming the input, when a CMake input is newer than the compile database, "
+                                  "instead of configuring the build again first (which builds nothing)")
     compile_cmd.add_argument("--no-record", action="store_true",
                              help="do not write the interface record; a host that checks records then loads the "
                                   "module only when asked to take it unchecked")

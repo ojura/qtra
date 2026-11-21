@@ -167,6 +167,32 @@ class CompileSnippetTests(unittest.TestCase):
             self.assertEqual(built["buildId"], read_build_id(host))
             self.assertIn(f'-DRUNTIME_AGENT_TARGET_BUILD_ID="{read_build_id(host)}"', built["arguments"])
 
+    def test_a_stale_database_is_configured_again_or_refused(self) -> None:
+        import os
+        import compile_snippet
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Path(tmp)
+            lists = build / "CMakeLists.txt"
+            lists.write_text("project(x)\n")
+            (build / "build.ninja").write_text(f"rule RERUN_CMAKE\n  command = cmake\nbuild build.ninja: RERUN_CMAKE | {lists} $\n    {build}/other$ dir/x.cmake\n  pool = console\n")
+            self.assertEqual(compile_snippet.cmake_inputs(build), [lists, build / "other dir" / "x.cmake"])
+            database = build / "compile_commands.json"
+            database.write_text("[]")
+            os.utime(lists, ns=(database.stat().st_mtime_ns + 10**9,) * 2)
+            self.assertEqual(compile_snippet.stale_inputs(database), [lists])
+            source = build / "module.cpp"
+            source.write_text("int x;\n")
+            with self.assertRaisesRegex(BuildOracleError, "older than .*CMakeLists.txt.*configure the build again"):
+                compile_snippet.compile_module(source, database, output=build / "m.so", configure=False)
+
+    def test_the_files_a_compile_read_come_from_its_dependency_listing(self) -> None:
+        import compile_snippet
+        with tempfile.TemporaryDirectory() as tmp:
+            listing = Path(tmp) / "m.d"
+            listing.write_text("m.so.new: ../src/m.cpp /usr/include/a\\ b.h \\\n /abs/c.h\n")
+            self.assertEqual(compile_snippet.dependencies(listing, Path("/build")),
+                             [Path("/build/../src/m.cpp"), Path("/usr/include/a b.h"), Path("/abs/c.h")])
+
     def test_command_string_database(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
