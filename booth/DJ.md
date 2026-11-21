@@ -256,7 +256,8 @@ python3 booth/dj.py visual --clear
 A visual cue binds to the current occurrence UID. It yields to the next song
 automatically. See [visual plugins](plugins/visuals.md) for the motif vocabulary,
 procedural robots, the independent 60-second form cycle and extension points.
-Disco, streamers, conga, stadium, kolo and tram share that cycle; song-driven
+Disco, streamers, conga, stadium, kolo, tram and matrica share that cycle;
+matrica draws the stage's discrete-event controller as it runs. Song-driven
 props retain their separate timing. Vary rhythm, scale, colour and humour in
 response to the room; the archived show is a mild seed.
 Book/photo material is optional and can remain disabled.
@@ -299,6 +300,7 @@ an ordinary request or failed dedication stays in the Spotify workflow.
 | [REHEARSAL.md](REHEARSAL.md) | Silent checks, actual file synthesis and performance readiness |
 | [Service reference](README.md) | API/CLI details, state, installation and recovery |
 | [Native stage](docs/stage.md) | Build, private UI checks and native controls |
+| [The party's controller](docs/controller.md) | What the stage routes through its discrete-event controller, how to read and change its rules while the stage runs, and the board the matrix act draws |
 
 The command entry is `dj.py`; implementation stays in
 `booth/service/desk.py` beside the service. Use `--help` for individual commands.

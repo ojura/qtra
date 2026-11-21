@@ -9,7 +9,7 @@ or require every show to use robots, photographs or cocktail glasses.
 
 | Piece | Responsibility | Reuse seam |
 |---|---|---|
-| `booth/stage/dance.cpp` | Disco, streamers, conga, stadium wave, circular kolo and blue tram; large figures and props | GUI module requests, state file and `audio.beat` events |
+| `booth/stage/dance.cpp` | Disco, streamers, conga, stadium wave, circular kolo, blue tram and the board of the stage's [discrete-event controller](../docs/controller.md#the-board); large figures and props | GUI module requests, state file and `audio.beat` events |
 | `booth/stage/stage.cpp` | Track display, captions, robot fleet, optional photos, karaoke and guest desk | The state file's fields and named controls |
 | `snippets/audio_pulse.cpp` | Audio analysis and ring/city/waterfall renderer | Already-running `audio.beat` event stream |
 | `booth/stage/modules.json` | The party's modules and their first-load requests, brought up by `agentctl up` | Each module's handover and installed entries in the host's stash |
