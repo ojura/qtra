@@ -111,10 +111,12 @@ such claims before sending them, and challenge them in reports you relay.
 
 ## Module code
 
-- **Executors:** a module declares the executor it needs in its answer to
-  `{"describe": true}` (`docs/protocol.md`, "Module handover"), and tools run it
-  there. A module that builds widgets declares `gui`: building them inside the
-  host's paint callback, under `render`, corrupted a live host's heap.
+- **Executors:** a module declares the executor it needs in its descriptor
+  (`executor_utf8`, `docs/protocol.md`, "Module handover"); the host runs it
+  there and refuses another, and the module answers `{"describe": true}` from
+  that field for hosts built before it. A module that builds widgets declares
+  `gui`: building them inside the host's paint callback, under `render`,
+  corrupted a live host's heap.
 - **Handover:** a module hands its state to its next generation through the
   host's stash and marks its installed generation there
   (`include/agent/module_handover.h`); tools read both from the host.

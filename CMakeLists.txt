@@ -443,6 +443,15 @@ set_target_properties(agent_snippet_window_capture PROPERTIES
     PREFIX "" OUTPUT_NAME "agent_snippet_window_capture")
 agent_module(agent_snippet_window_capture)
 
+# Keeps a host built before the descriptor's executor field to the executor a
+# module declares there, through patch_bind: see the file.
+add_library(agent_snippet_executor_check MODULE src/agent/modules/executor_check.cpp)
+target_include_directories(agent_snippet_executor_check PRIVATE include)
+target_link_libraries(agent_snippet_executor_check PRIVATE Qt6::Core)
+set_target_properties(agent_snippet_executor_check PROPERTIES
+    PREFIX "" OUTPUT_NAME "agent_snippet_executor_check")
+agent_module(agent_snippet_executor_check)
+
 add_library(agent_snippet_orbit_sphere MODULE snippets/orbit_sphere.cpp)
 target_include_directories(agent_snippet_orbit_sphere PRIVATE include src)
 target_link_libraries(agent_snippet_orbit_sphere PRIVATE

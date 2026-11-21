@@ -8,6 +8,7 @@
 #include <QJsonArray>
 
 #include <atomic>
+#include <cstddef>
 
 #include <dlfcn.h>
 
@@ -184,10 +185,13 @@ ModuleRegistry::LoadedModule* ModuleRegistry::loadSnippet(const QString& path,
         return nullptr;
     }
 
+    // A descriptor is versioned by struct_size: every field up to release is
+    // required, and a field appended after it is read only when struct_size
+    // covers it, so a module built before that field still loads.
     const RuntimeAgentSnippet* descriptor = init();
     if (descriptor == nullptr
         || descriptor->abi_version != RUNTIME_AGENT_ABI
-        || descriptor->struct_size < sizeof(RuntimeAgentSnippet)
+        || descriptor->struct_size < offsetof(RuntimeAgentSnippet, executor_utf8)
         || descriptor->run == nullptr) {
         error = QStringLiteral("invalid RuntimeAgentSnippet descriptor");
         closeUnadopted(handle);
@@ -209,6 +213,10 @@ ModuleRegistry::LoadedModule* ModuleRegistry::loadSnippet(const QString& path,
     module->admittedBy = admission.by;
     module->interfaceCompared = admission.compared;
     module->acceptedHeaders = admission.accepted;
+    if (descriptor->struct_size >= offsetof(RuntimeAgentSnippet, executor_utf8) + sizeof(const char*)
+        && descriptor->executor_utf8 != nullptr) {
+        module->declaredExecutor = QString::fromUtf8(descriptor->executor_utf8);
+    }
     return adopt(std::move(module));
 }
 
@@ -239,6 +247,10 @@ QJsonObject ModuleRegistry::describe(const LoadedModule& module)
         {QStringLiteral("interfaceHeadersCompared"), module.interfaceCompared},
         {QStringLiteral("acceptedHeaders"), QJsonArray::fromStringList(module.acceptedHeaders)},
         {QStringLiteral("declaresRelease"), module.declaresRelease()},
+        // The executor the module's descriptor declares, which run and release
+        // keep to; null when it declares none.
+        {QStringLiteral("declaredExecutor"), module.declaredExecutor.isEmpty()
+             ? QJsonValue() : QJsonValue(module.declaredExecutor)},
         {QStringLiteral("hadSuccessfulRun"), module.hadSuccessfulRun},
         {QStringLiteral("hadAttemptedRun"), module.hadAttemptedRun},
     };

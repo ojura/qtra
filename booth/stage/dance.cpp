@@ -1336,6 +1336,8 @@ private:
 
 QPointer<PartyDance> dance;
 constexpr const char* descriptorName = "LARICS procedural party dance";
+// Defined below; run answers describe from it.
+extern const RuntimeAgentSnippet descriptor;
 module_handover::Keeper keeper;
 // Everything a new generation needs to come up as this one is, in the fields
 // of a run request (module_handover.h). "resume" is what it continues from
@@ -1381,7 +1383,7 @@ void run(const RuntimeAgentHost* host)
 {
     if (!host || host->abi_version != RUNTIME_AGENT_ABI) return;
     auto request = module_handover::request(host);
-    if (module_handover::answerDescribe(host, request, descriptorName, "gui", !dance.isNull())) return;
+    if (module_handover::answerDescribe(host, request, descriptor, !dance.isNull())) return;
     auto* cube = static_cast<CubeWidget*>(host->find_qobject(host->agent_context, "cubeView"));
     if (!cube || QThread::currentThread() != cube->thread()) { host->fail(host->invocation_context, "Use the GUI executor with cubeView available"); return; }
     if (request.value(QStringLiteral("handover")).toBool()) {
@@ -1445,6 +1447,7 @@ void run(const RuntimeAgentHost* host)
     dance->keep();
     host->complete_json(host->invocation_context, QJsonDocument(dance->status()).toJson(QJsonDocument::Compact).constData());
 }
-const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnippet), descriptorName, &run, &release};
+const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnippet), descriptorName, &run, &release,
+                                     "gui"};
 }
 extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet_init() { return &descriptor; }

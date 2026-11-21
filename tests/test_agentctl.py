@@ -603,6 +603,13 @@ class RunGenerationTests(unittest.TestCase):
                 self.assertEqual(ran["executor"], {"executor": declared, "source": "describe"})
                 self.assertEqual(client.runs[-1], ("12", declared, {"stateFile": "s"}))
 
+    def test_a_descriptors_declared_executor_skips_the_question(self) -> None:
+        modules = [{"id": "12", "name": "m", "kind": "snippet", "declaredExecutor": "render"}]
+        client = ScriptedClient(modules, answers={"12": describes("gui")})
+        ran = run_generation(client, "12", None, None, None, {"x": 1}, 5)
+        self.assertEqual(ran["executor"], {"executor": "render", "source": "descriptor"})
+        self.assertEqual(client.runs, [("12", "render", {"x": 1})])
+
     def test_an_explicit_executor_skips_the_question(self) -> None:
         client = ScriptedClient([], answers={"12": describes("gui")})
         ran = run_generation(client, "12", None, "render", None, {}, 5)

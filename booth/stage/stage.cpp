@@ -6607,6 +6607,8 @@ QPointer<PartyStage> stage;
 // generation declares again.
 QJsonArray agentCommands;
 constexpr const char* descriptorName = "LARICS / LYRICS party stage";
+// Defined below; run answers describe from it.
+extern const RuntimeAgentSnippet descriptor;
 module_handover::Keeper keeper;
 // Everything a new generation needs to come up as this one is, in the fields
 // of a run request (module_handover.h).
@@ -6654,7 +6656,7 @@ void run(const RuntimeAgentHost* host)
 {
     if (!host || host->abi_version != RUNTIME_AGENT_ABI) return;
     QJsonObject request = module_handover::request(host);
-    if (module_handover::answerDescribe(host, request, descriptorName, "gui", !stage.isNull())) return;
+    if (module_handover::answerDescribe(host, request, descriptor, !stage.isNull())) return;
     keeper.attach(host, descriptorName);
     if (QThread::currentThread() != qApp->thread()) {
         host->fail(host->invocation_context, "Party stage requires the GUI executor."); return;
@@ -6740,6 +6742,7 @@ void run(const RuntimeAgentHost* host)
     if (request.value(QStringLiteral("getComposerDraft")).toBool()) result.insert(QStringLiteral("composerDraft"), stage->composerDraft());
     host->complete_json(host->invocation_context, QJsonDocument(result).toJson(QJsonDocument::Compact).constData());
 }
-const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnippet), descriptorName, &run, &release};
+const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnippet), descriptorName, &run, &release,
+                                     "gui"};
 } // namespace
 extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet_init() { return &descriptor; }

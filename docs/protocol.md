@@ -78,7 +78,8 @@ python3 tools/agentctl.py history --after 200 --limit 128 --prefix operation.
 
 - `module.list`
 - `snippet.load {path, acceptUnchecked?, acceptHeaders?}`
-- `snippet.run {moduleId, executor, target?, request}`
+- `snippet.run {moduleId, executor?, target?, request}`: `executor` defaults to the
+  one the module's descriptor declares, else `gui`
 - `snippet.release {moduleId, executor?, target?, request?}`
 
 Executors:
@@ -226,16 +227,22 @@ comes up as its predecessor was, without knowing the module.
 `tools/agentctl.py reload` and `up` rely on them and handle a module that does
 not follow them.
 
-- **Executor.** A run request `{"describe": true}` is answered with
+- **Executor.** A module declares the executor it needs in its descriptor,
+  `executor_utf8` (`include/agent/agent_abi.h`). The host runs and releases it
+  there when a request names no executor, refuses a request that names another
+  with `wrong_executor`, and reports the declaration in `module.list` as
+  `declaredExecutor`. A run request `{"describe": true}` is answered from the
+  descriptor (`module_handover::answerDescribe`) with
   `{"name": <descriptor name>, "executor": "gui" | "render" | "object",
-  "installed": <bool>}` before the module does anything else, under any
-  executor, and changes nothing. `reload` asks a freshly loaded generation and
-  runs it under the executor it declares. A module that does not answer runs
-  the question as an ordinary run; `reload` then treats that run as the new
-  generation's, under the executor recorded for the generation it replaces,
-  and with no such record it asks for `--executor`. A field of the snippet
-  descriptor would be the general home of this declaration; the request is the
-  convention until the host reads one.
+  "installed": <bool>}` before the module does anything else, and changes
+  nothing; it is how a host built before the field, and a tool talking to one,
+  learn the executor. In such a host, `agent_snippet_executor_check.so` keeps to
+  the declaration through `patch_bind`. `reload` runs a new generation under
+  the executor `module.list` reports, or else the one it answers to describe. A
+  module that does not answer runs the question as an ordinary run; `reload`
+  then treats that run as the new generation's, under the executor recorded
+  for the generation it replaces, and with no such record it asks for
+  `--executor`.
 - **Installed generation.** The installed generation writes
   `<descriptor name>/installed`, and its release drops the entry when it wrote
   it. The host stamps the entry with the writer's module id, so `stash.get`

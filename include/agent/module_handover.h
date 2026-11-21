@@ -23,7 +23,9 @@
 //
 // A request {"describe": true} is answered with {"name", "executor",
 // "installed"} before a module does anything else, under any executor, so a
-// tool can ask a freshly loaded generation which executor it needs. A request
+// tool can ask a freshly loaded generation which executor it needs. The
+// executor is the descriptor's executor_utf8, which a host that reads it shows
+// in module.list; describe is how a host built before that field learns it. A request
 // {"handover": true} answers the configuration without changing anything.
 #include "agent/agent_abi.h"
 
@@ -52,13 +54,16 @@ inline void complete(const RuntimeAgentHost* host, const QJsonObject& result)
     host->complete_json(host->invocation_context, QJsonDocument(result).toJson(QJsonDocument::Compact).constData());
 }
 
-// Answers {"describe": true} and returns true; returns false for any other request.
-inline bool answerDescribe(const RuntimeAgentHost* host, const QJsonObject& request, const char* descriptor,
-                           const char* executor, bool installed)
+// Answers {"describe": true} from the module's descriptor, whose executor_utf8
+// is the one declaration of the executor, and returns true; returns false for
+// any other request.
+inline bool answerDescribe(const RuntimeAgentHost* host, const QJsonObject& request,
+                           const RuntimeAgentSnippet& descriptor, bool installed)
 {
     if (!request.value(QStringLiteral("describe")).toBool()) return false;
-    complete(host, {{QStringLiteral("name"), QString::fromUtf8(descriptor)},
-                    {QStringLiteral("executor"), QString::fromUtf8(executor)},
+    complete(host, {{QStringLiteral("name"), QString::fromUtf8(descriptor.name_utf8)},
+                    {QStringLiteral("executor"), descriptor.executor_utf8 != nullptr
+                         ? QJsonValue(QString::fromUtf8(descriptor.executor_utf8)) : QJsonValue()},
                     {QStringLiteral("installed"), installed}});
     return true;
 }

@@ -1476,6 +1476,16 @@ const RuntimeAgentSnippet descriptor{
 `release` receives a host and reports through `complete_json`/`fail` exactly as
 `run` does, so a release that fails is an error a program can act on.
 
+A sixth field, `executor_utf8`, declares the executor the module needs
+(`"gui"`, `"render"` or `"object"`). The host runs and releases the module
+there when a request names no executor, refuses a request naming another with
+`wrong_executor`, and shows the declaration in `module.list` as
+`declaredExecutor`; `module_handover::answerDescribe` answers
+`{"describe": true}` from it, which is how a host built before the field learns
+it. In such a host, `agent_snippet_executor_check.so` keeps to the declaration
+by binding replacements of the host's `snippet.run` and `snippet.release`
+handlers through `patch_bind`.
+
 `RUNTIME_AGENT_ABI` is 1 and stays 1. It would earn its keep by refusing a
 module built against a header this host no longer has, and nothing is in that
 position: every module here is compiled by the same cmake run as the host, from

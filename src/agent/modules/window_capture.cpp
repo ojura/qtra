@@ -41,6 +41,8 @@
 namespace {
 
 constexpr const char* name = "window capture";
+// Defined below; run answers describe from it.
+extern const RuntimeAgentSnippet descriptor;
 bool installed = false;
 
 // Why a capture must not run now, or an empty string.
@@ -94,7 +96,7 @@ void run(const RuntimeAgentHost* host)
 {
     if (!host || host->abi_version != RUNTIME_AGENT_ABI) return;
     const QJsonObject request = module_handover::request(host);
-    if (module_handover::answerDescribe(host, request, name, "gui", installed)) return;
+    if (module_handover::answerDescribe(host, request, descriptor, installed)) return;
     if (const QByteArray reason = refusal(); !reason.isEmpty()) { host->fail(host->invocation_context, reason.constData()); return; }
     if (!installed) { module_handover::markInstalled(host, name); installed = true; }
 
@@ -152,7 +154,8 @@ void release(const RuntimeAgentHost* host)
     host->complete_json(host->invocation_context, "{\"removed\":true}");
 }
 
-const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnippet), name, &run, &release};
+const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnippet), name, &run, &release,
+                                     "gui"};
 
 } // namespace
 

@@ -597,15 +597,21 @@ def run_generation(client: "AgentClient", module_id: str, outgoing: JsonObject |
                    on_event: EventHandler | None = None) -> JsonObject:
     """Runs a newly loaded generation under the executor it needs.
 
-    That is the executor the caller names, else the one the module declares
-    when asked {"describe": true}, which every module answers before it does
-    anything else. A module that does not answer it ran the question as an
-    ordinary run; it then counts as run under the executor of that run, which
-    is the one the agent recorded for the generation it replaces. Without such
-    a record nothing names an executor, and the caller has to.
+    That is the executor the caller names, else the one its descriptor
+    declares, which a host that reads the descriptor reports in module.list
+    (and then refuses any other), else the one the module declares when asked
+    {"describe": true}, which every module answers before it does anything
+    else. A module that does not answer it ran the question as an ordinary run;
+    it then counts as run under the executor of that run, which is the one the
+    agent recorded for the generation it replaces. Without such a record
+    nothing names an executor, and the caller has to.
     """
+    declared = next((m.get("declaredExecutor") for m in loaded_snippet_modules(client)
+                     if str(m.get("id")) == str(module_id)), None)
     if explicit:
         executor: JsonObject = {"executor": explicit, "source": "request"}
+    elif declared in EXECUTORS:
+        executor = {"executor": declared, "source": "descriptor"}
     else:
         recorded = recorded_executor(outgoing)
         probe = recorded or "gui"

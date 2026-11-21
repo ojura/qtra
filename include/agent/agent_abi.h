@@ -341,6 +341,16 @@ struct RuntimeAgentSnippet {
     // Release should be safe to call when nothing is installed, and leaves the
     // module resident and runnable again afterwards.
     RuntimeAgentSnippetRun release;
+
+    // Optional: the executor run and release need, "gui", "render" or
+    // "object". A host that reads it runs and releases the module there when a
+    // request names no executor, refuses a request that names another, and
+    // reports it in module.list as declaredExecutor. A module that builds
+    // widgets declares "gui". Null declares none, and the request decides.
+    // Present when struct_size covers it; a host built before it does not read
+    // it, and a module tells such a host through its answer to
+    // {"describe": true} (include/agent/module_handover.h).
+    const char* executor_utf8;
 };
 
 using RuntimeAgentSnippetInit = const RuntimeAgentSnippet* (*)();

@@ -117,6 +117,9 @@ public:
         QString admittedBy;
         int interfaceCompared = 0;
         QStringList acceptedHeaders;
+        // The executor the descriptor declares (executor_utf8), empty when it
+        // declares none. snippet.run and snippet.release keep to it.
+        QString declaredExecutor;
 
         // Whether the module carries a release entry point. The loader refuses
         // any descriptor whose layout does not match this host exactly, so the

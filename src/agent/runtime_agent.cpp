@@ -1206,8 +1206,25 @@ void RuntimeAgent::handleSnippetRun(QLocalSocket* socket,
         return;
     }
 
-    const QString executor = parameters.value(QStringLiteral("executor")).toString(
-        QStringLiteral("gui"));
+    // A module that declares its executor in its descriptor runs there: a
+    // request that names none gets it, and one that names another is refused,
+    // since running a widget-building module under render corrupts the heap.
+    QString executor = parameters.value(QStringLiteral("executor")).toString();
+    if (!module->declaredExecutor.isEmpty()) {
+        if (executor.isEmpty()) {
+            executor = module->declaredExecutor;
+        } else if (executor != module->declaredExecutor) {
+            sendError(socket, requestId, QStringLiteral("wrong_executor"),
+                      QStringLiteral("this module declares the %1 executor in its descriptor, so it "
+                                     "runs only there; run it with executor %1, or leave the "
+                                     "executor out")
+                          .arg(module->declaredExecutor));
+            return;
+        }
+    }
+    if (executor.isEmpty()) {
+        executor = QStringLiteral("gui");
+    }
     if (!executorExists(executor)) {
         sendError(socket, requestId, QStringLiteral("invalid_executor"),
                   QStringLiteral("executor must be one of: %1").arg(executorChoices()));
@@ -1266,10 +1283,23 @@ void RuntimeAgent::handleSnippetRelease(QLocalSocket* socket,
     // leaving state behind, and its attempt is the only place that state
     // can safely be torn down from. Reported so a caller can tell which
     // was used without having to assume.
+    // A declared executor comes before everything else, and a request naming
+    // another is refused, as for snippet.run.
     const bool executorGiven = parameters.contains(QStringLiteral("executor"));
     QString executor;
     QString executorSource;
-    if (executorGiven) {
+    if (!module->declaredExecutor.isEmpty()) {
+        if (executorGiven
+            && parameters.value(QStringLiteral("executor")).toString() != module->declaredExecutor) {
+            sendError(socket, requestId, QStringLiteral("wrong_executor"),
+                      QStringLiteral("this module declares the %1 executor in its descriptor, so it "
+                                     "releases only there; leave the executor out")
+                          .arg(module->declaredExecutor));
+            return;
+        }
+        executor = module->declaredExecutor;
+        executorSource = QStringLiteral("declared");
+    } else if (executorGiven) {
         executor = parameters.value(QStringLiteral("executor")).toString();
         executorSource = QStringLiteral("request");
     } else if (module->hadSuccessfulRun) {

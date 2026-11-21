@@ -28,7 +28,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
-from agentctl import AgentClient  # noqa: E402
+from agentctl import AgentClient, ProtocolError  # noqa: E402
 from private_display import OwnDisplay, can_draw, child_environment  # noqa: E402
 
 BUILD = Path(os.environ.get("RUNTIME_AGENT_TEST_BUILD_DIR", ROOT / "build" / "release"))
@@ -46,6 +46,14 @@ constexpr bool conventions = false;
 #else
 constexpr bool conventions = true;
 #endif
+// A keeper without describe declares no executor in its descriptor either, as
+// a module built before both.
+#ifdef KEEPER_NO_DESCRIBE
+constexpr const char* declared = nullptr;
+#else
+constexpr const char* declared = KEEPER_EXECUTOR;
+#endif
+extern const RuntimeAgentSnippet descriptor;
 void release(const RuntimeAgentHost* host)
 {
     if (!installed) { host->complete_json(host->invocation_context, "{\"removed\":false}"); return; }
@@ -58,7 +66,7 @@ void run(const RuntimeAgentHost* host)
 {
     QJsonObject request = module_handover::request(host);
 #ifndef KEEPER_NO_DESCRIBE
-    if (module_handover::answerDescribe(host, request, KEEPER_NAME, KEEPER_EXECUTOR, installed)) return;
+    if (module_handover::answerDescribe(host, request, descriptor, installed)) return;
 #endif
     if (conventions) keeper.attach(host, KEEPER_NAME);
     if (request.value("handover").toBool()) { module_handover::complete(host, handover()); return; }
@@ -72,7 +80,8 @@ void run(const RuntimeAgentHost* host)
     if (conventions) keeper.write(handover());
     module_handover::complete(host, {{"value", value}});
 }
-const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnippet), KEEPER_NAME, &run, &release};
+const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnippet), KEEPER_NAME, &run, &release,
+                                     declared};
 }
 extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet_init() { return &descriptor; }
 """
@@ -177,7 +186,7 @@ class ModuleReload(unittest.TestCase):
                 record = modules[module["id"]]
                 self.assertEqual(Path(record["path"]).parent, self.build / "runtime-snippets")
                 self.assertEqual(record["lastExecutor"], {"a.so": "gui", "b.so": "render", "c.so": "gui"}[module["path"]])
-                self.assertEqual(module["executor"]["source"], "describe")
+                self.assertEqual(module["executor"]["source"], "descriptor")
                 name = record["name"]
                 self.assertEqual(client.request("stash.get", {"key": f"{name}/installed"})["moduleId"], module["id"])
         self.assertEqual([m["result"]["value"] for m in first["modules"]], ["first", "from the manifest", ""])
@@ -257,6 +266,31 @@ class ModuleReload(unittest.TestCase):
         self.assertEqual(code, 0, by_name)
         self.assertEqual((by_name["moduleId"], by_name["found"]), (new, "installed entry"))
         self.assertEqual(by_name["finished"]["data"]["result"]["value"], "by name")
+
+    def test_the_host_keeps_a_module_to_the_executor_its_descriptor_declares(self) -> None:
+        self.build_keeper("declared.so", "declared keeper", "render")
+        self.up({"host": "qt_runtime_cube", "modules": []})
+        client = self.client()
+        loaded = str(client.request("snippet.load", {"path": str(self.build / "declared.so")})["moduleId"])
+        listed = {str(m["id"]): m for m in client.request("module.list", {})}[loaded]
+        self.assertEqual(listed["declaredExecutor"], "render")
+        with self.assertRaises(ProtocolError) as refused:
+            client.request("snippet.run", {"moduleId": loaded, "executor": "gui", "request": {"value": "v"}})
+        self.assertEqual(refused.exception.code, "wrong_executor")
+        self.assertIn("render", str(refused.exception))
+        started = client.request("snippet.run", {"moduleId": loaded, "request": {"value": "v"}})
+        self.assertEqual(started["executor"], "render")
+        self.assertEqual(client.wait_for_operation(started["operationId"], timeout=20)["data"]["outcome"], "completed")
+        with self.assertRaises(ProtocolError) as refused:
+            client.request("snippet.release", {"moduleId": loaded, "executor": "gui"})
+        self.assertEqual(refused.exception.code, "wrong_executor")
+        released = client.request("snippet.release", {"moduleId": loaded})
+        self.assertEqual(released["executor"], "render")
+        # A module built before the field declares none, and the request decides.
+        self.build_keeper("undeclared.so", "undeclared keeper", "gui", "-DKEEPER_NO_DESCRIBE")
+        other = str(client.request("snippet.load", {"path": str(self.build / "undeclared.so")})["moduleId"])
+        self.assertIsNone({str(m["id"]): m for m in client.request("module.list", {})}[other]["declaredExecutor"])
+        self.run_module(client, other, "gui", value="w")
 
     def test_a_module_that_does_not_declare_its_executor_runs_where_its_predecessor_ran(self) -> None:
         self.build_keeper("old.so", "old keeper", "render", "-DKEEPER_NO_DESCRIBE")

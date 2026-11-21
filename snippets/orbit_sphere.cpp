@@ -302,6 +302,8 @@ void ensureToggleAction(CubeWidget* cube)
 // Release runs synchronously with the cube's own OpenGL context current, so
 // completion follows owner deregistration and GL resource destruction.
 constexpr const char* descriptorName = "draw a sphere orbiting the cube";
+// Defined below; run answers describe from it.
+extern const RuntimeAgentSnippet descriptor;
 
 // Everything a new generation needs to come up as this one is, in the fields
 // of a run request (module_handover.h).
@@ -354,7 +356,7 @@ void run(const RuntimeAgentHost* host)
         return;
     }
     QJsonObject request = module_handover::request(host);
-    if (module_handover::answerDescribe(host, request, descriptorName, "render", orbit != nullptr)) {
+    if (module_handover::answerDescribe(host, request, descriptor, orbit != nullptr)) {
         return;
     }
     keeper.attach(host, descriptorName);
@@ -451,6 +453,7 @@ const RuntimeAgentSnippet descriptor{
     descriptorName,
     &run,
     &release,
+    "render",
 };
 
 } // namespace

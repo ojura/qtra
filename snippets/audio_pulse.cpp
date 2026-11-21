@@ -1398,6 +1398,8 @@ void ensureToggleAction(CubeWidget* cube)
 // ---------------------------------------------------------------------------
 
 constexpr const char* descriptorName = "drive the cube from the system audio mix";
+// Defined below; run answers describe from it.
+extern const RuntimeAgentSnippet descriptor;
 
 // Everything a new generation needs to come up as this one is, in the fields
 // of a run request (module_handover.h).
@@ -1469,7 +1471,7 @@ void run(const RuntimeAgentHost* host)
         return;
     }
     QJsonObject request = module_handover::request(host);
-    if (module_handover::answerDescribe(host, request, descriptorName, "render", viz != nullptr)) {
+    if (module_handover::answerDescribe(host, request, descriptor, viz != nullptr)) {
         return;
     }
     keeper.attach(host, descriptorName);
@@ -1647,6 +1649,7 @@ const RuntimeAgentSnippet descriptor{
     descriptorName,
     &run,
     &release,
+    "render",
 };
 
 } // namespace

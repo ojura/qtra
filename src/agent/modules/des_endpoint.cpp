@@ -269,6 +269,8 @@ QByteArray refusal(const char* what)
     return {};
 }
 constexpr const char* descriptorName = "discrete-event controller endpoint";
+// Defined below; run answers describe from it.
+extern const RuntimeAgentSnippet descriptor;
 // The endpoint hands nothing over through the stash: its clients'
 // registrations belong to objects under the controller's port and stay there
 // through a reload, and the next generation finds them (see clientName). It
@@ -291,7 +293,7 @@ void run(const RuntimeAgentHost* host)
 {
     if (!host || host->abi_version != RUNTIME_AGENT_ABI) return;
     const QJsonObject request = module_handover::request(host);
-    if (module_handover::answerDescribe(host, request, descriptorName, "gui", !endpoint.isNull())) return;
+    if (module_handover::answerDescribe(host, request, descriptor, !endpoint.isNull())) return;
     if (const QByteArray reason = refusal("run the controller's endpoint"); !reason.isEmpty()) {
         host->fail(host->invocation_context, reason.constData()); return;
     }
@@ -304,7 +306,8 @@ void run(const RuntimeAgentHost* host)
     keeper.write({});
     module_handover::complete(host, reply);
 }
-const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnippet), descriptorName, &run, &release};
+const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnippet), descriptorName, &run, &release,
+                                     "gui"};
 
 } // namespace
 
