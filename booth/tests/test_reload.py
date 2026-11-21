@@ -239,10 +239,9 @@ class PartyReload(unittest.TestCase):
         self.controller(new)
 
     def test_a_reload_of_the_stage_hands_over_everything_it_keeps(self) -> None:
-        # The new generation hands over the record its predecessor did. The
-        # one difference is the composer's identity, which a reload renews by
-        # design (booth/docs/stage.md, the composer RPCs), so a cue the DJ's
-        # desk bound to the draft before the reload is refused after it.
+        # The new generation hands over the record its predecessor did, the
+        # composer's identity and revision included, so a cue the DJ's desk
+        # bound to the draft before the reload applies after it.
         stage = self.up()["agent_snippet_party_stage.so"]["id"]
         self.run_module(stage, "gui", composerDraft={"text": "Pusti nešto veselo", "cursor": 4, "anchor": 4}, panel=True)
         self.run_module(stage, "gui", runCommand="/pomoć", sender="test")
@@ -252,12 +251,11 @@ class PartyReload(unittest.TestCase):
         report = self.reload("agent_snippet_party_stage.so")
         self.assertEqual(report["handedOver"]["record"], before, "the stash did not hold what the stage handed over")
         new = str(report["loaded"]["moduleId"])
-        after = self.run_module(new, "gui", handover=True)
-        self.assertNotEqual(after["composerDraft"].pop("composerId"), before["composerDraft"].pop("composerId"))
-        self.assertEqual(after, before)
+        self.assertEqual(self.run_module(new, "gui", handover=True), before)
         binding = {key: draft[key] for key in ("guestId", "composerId", "draftRevision", "text", "editorMode")}
+        self.assertEqual(self.run_module(new, "gui", getComposerDraft=True)["composerDraft"]["composerId"], draft["composerId"])
         result = self.run_module(new, "gui", setSearchIntent={**binding, "intent": "chat"})["searchIntentResult"]
-        self.assertEqual(result, {"applied": False, "error": "Composer identity, revision, text or mode changed."})
+        self.assertEqual(result, {"applied": True, "effectiveIntent": "chat"})
 
     def test_a_reload_of_the_dance_continues_the_rotation_where_it_was(self) -> None:
         # The rotation moves on at least once, then waits ten minutes, so the

@@ -2293,6 +2293,13 @@ public:
         if (!description.isEmpty() && text(description, "text") == message_->toPlainText().trimmed() && selectedTrack_.isEmpty()) {
             descriptionRequestId_ = text(description, "requestId"); beginDescription(true);
         }
+        // A draft its predecessor handed over continues the same composer, so
+        // a cue the DJ's desk bound to it (setSearchIntent) before a reload
+        // still applies after it. Applying the draft above counted as edits.
+        if (const QString composer = text(draft, "composerId"); !composer.isEmpty() && draft.value(QStringLiteral("draftRevision")).isDouble()) {
+            composerId_ = composer;
+            draftRevision_ = static_cast<quint64>(draft.value(QStringLiteral("draftRevision")).toDouble());
+        }
     }
     void recallLatest() { recallMessage(); }
     QJsonObject setSearchIntent(const QJsonObject& cue)

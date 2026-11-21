@@ -106,13 +106,15 @@ passing it as `composerDraft` in a run request restores a draft explicitly.
 The name field remains `partyName`; the composer is `partyMessage` and exposes
 Qt's `plainText` property.
 
-The draft response also exposes `guestId`, a fresh per-editor `composerId`,
+The draft response also exposes `guestId`, a per-editor `composerId`,
 `draftRevision`, exact untrimmed `text`, and `editorMode` (`message` or `dedication`).
 An operator may send a GUI request with `setSearchIntent` containing those exact
 five fields plus `intent:chat|music|auto`. The result is `searchIntentResult` with
-`applied` and either `effectiveIntent` or an error. Editing, restoration, recall,
-send, song selection/cancellation and service changes invalidate old bindings;
-reloading creates a new composer identity. A chat cue immediately hides and
+`applied` and either `effectiveIntent` or an error. Editing, recall, send, song
+selection/cancellation and service changes invalidate old bindings, and so does
+restoring a draft without `composerId` and `draftRevision`. A draft restored with
+them, as each stage generation hands its draft to the next, takes that identity
+and revision, so a cue bound before a reload applies after it. A chat cue immediately hides and
 invalidates automatic results; a music cue searches the current text without
 selecting or submitting a song. Reading the complete draft is explicit. Draft
 identity and revision remain local; text classified as music can be sent as a
