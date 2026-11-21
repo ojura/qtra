@@ -3,6 +3,7 @@
 #include "agent/address_text.h"
 #include "agent/build_id.h"
 #include "agent/elf_object.h"
+#include "agent/entry_hotpatch.h"
 #include "agent/function_json.h"
 #include "agent/patch_area.h"
 #include "agent/patch_registry.h"
@@ -792,9 +793,16 @@ std::int32_t PatchService::bindSlot(const QString& caller,
     // binding in the process whichever kind it is.
     GotRegistry::instance().setIdSource(&PatchManager::takeBindingId);
     GotBinding binding;
-    // The replacement is reached by an indirect branch, as an entry's
-    // replacement is through its gateway's word, and checked the same way.
-    if (!GotRegistry::instance().bind(site, replacement, owner, LandingPadRule::NotChecked,
+    // The caller reaches the replacement by an indirect branch, as an entry's
+    // gateway reaches its replacement through its word, so the replacement is
+    // held to the rule an entry's is held to where it applies to a slot: a
+    // landing pad where the build turned on branch tracking
+    // (processRequiresLandingPads, entry_hotpatch.h). The entry path also asks
+    // for one when the target function begins with one, which a slot, whose
+    // displaced destination is not overwritten, has no reason to.
+    const LandingPadRule landingPad =
+        processRequiresLandingPads() ? LandingPadRule::Required : LandingPadRule::NotChecked;
+    if (!GotRegistry::instance().bind(site, replacement, owner, landingPad,
                                       binding, why, [&](const GotBinding& prepared) {
                                           PatchBinding handed;
                                           handed.id = prepared.id;
@@ -902,6 +910,52 @@ std::int32_t PatchService::releaseEntry(void* entry,
                                         std::vector<std::uint64_t>& released,
                                         QString& error)
 {
+    if (const auto trap = m_traps.find(entry); trap != m_traps.end() && (*trap)->installed) {
+        released.clear();
+        if (!onPatchingThread(error)) {
+            return RUNTIME_AGENT_PATCH_UNBIND_REFUSED;
+        }
+        TrapEntry& held = **trap;
+        // Newest first: a binding is released only while it is the newest live
+        // one on the entry, because the one above it was handed it as its
+        // original. releaseTrap puts the byte back with the last when
+        // removeGateways asks.
+        std::vector<std::uint64_t> live;
+        for (auto generation = held.generations.rbegin(); generation != held.generations.rend();
+             ++generation) {
+            if (!generation->released) {
+                live.push_back(generation->id);
+            }
+        }
+        for (const std::uint64_t id : live) {
+            const std::int32_t code = releaseTrap(id, 0, false, removeGateways, error);
+            if (code != RUNTIME_AGENT_PATCH_OK) {
+                return code;
+            }
+            released.push_back(id);
+        }
+        if (!live.empty()) {
+            // releaseTrap answers OK with error set when the byte stayed.
+            return error.isEmpty() ? RUNTIME_AGENT_PATCH_OK : RUNTIME_AGENT_PATCH_UNBIND_REFUSED;
+        }
+        // Every binding was released before: the byte still traps, into the
+        // original, until it is put back.
+        if (!removeGateways) {
+            error = QStringLiteral("nothing is bound at %1").arg(addressText(entry));
+            return RUNTIME_AGENT_PATCH_UNBIND_NOT_LIVE;
+        }
+        std::string why;
+        if (!removeTrapGateway(held.gateway, why)) {
+            error = QStringLiteral("the trap at %1 stays: %2")
+                        .arg(addressText(entry), QString::fromStdString(why));
+            return RUNTIME_AGENT_PATCH_UNBIND_REFUSED;
+        }
+        held.installed = false;
+        if (m_observer) {
+            m_observer(entry);
+        }
+        return RUNTIME_AGENT_PATCH_OK;
+    }
     std::vector<std::uint64_t> ids;
     if (PatchRegistry::instance().knows(entry)) {
         for (const auto& [id, owner] : PatchRegistry::instance().forEntry(entry).liveBindings()) {

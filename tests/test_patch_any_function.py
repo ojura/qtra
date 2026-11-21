@@ -387,6 +387,139 @@ class LocalFunctions(unittest.TestCase):
 
 
 @unittest.skipUnless(CAN_DRAW, "no display can be had on this machine")
+class TrapAndSlotBindings(unittest.TestCase):
+    """patch_bind_trap and patch_bind_slot from a module: the tracer binds its
+    counting thunks at the local target's assembly functions, which open with
+    a one-byte push the jump redirect refuses, and at a slot of the local
+    target's own global offset table (tests/local_target_module.cpp)."""
+
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.host = Host(Path(directory.name))
+        self.addCleanup(self.host.close)
+        self.tracer = self.host.ok("snippet.load", path=str(TRACER))["moduleId"]
+        self.target = self.host.ok("snippet.load", path=str(LOCAL_TARGET))["moduleId"]
+
+    def trap(self, slot: int, symbol: str, **fields: object) -> dict:
+        return self.host.run(self.tracer, {"action": "trap", "slot": slot, "symbol": symbol,
+                                           "object": str(LOCAL_TARGET), "acceptIncomplete": True,
+                                           **fields})
+
+    def refusal(self) -> str:
+        return self.host.ok("event.history", prefixes=["patch.bindRefused"])[-1]["data"]["reason"]
+
+    def bytes_of(self, symbol: str, count: int = 8) -> str:
+        return self.host.run(self.tracer, {"action": "bytes", "symbol": symbol,
+                                           "object": str(LOCAL_TARGET), "count": count})["bytes"]
+
+    def calls(self, slot: int) -> int:
+        return int(self.host.run(self.tracer, {"action": "status"})["slots"][slot]["calls"])
+
+    def release_trap(self, slot: int, symbol: str) -> None:
+        self.assertEqual(self.host.run(self.tracer, {"action": "uncount", "slot": slot})["code"], 0)
+        self.host.ok("patch.release", entry=symbol, object=str(LOCAL_TARGET), removeGateways=True)
+
+    def test_a_trap_bind_waits_for_the_statement_while_a_thread_blocks_sigtrap(self) -> None:
+        blocker = self.host.run(self.target, {"blocker": "start"})["blockerTid"]
+        self.addCleanup(self.host.run, self.target, {"blocker": "stop"})
+        own = self.bytes_of("local_trap_one_byte")
+
+        refused = self.trap(0, "local_trap_one_byte")
+        self.assertEqual(refused["code"], -1, refused)
+        reason = self.refusal()
+        self.assertIn(f"{blocker} (sigtrap-block)", reason)
+        self.assertIn("RUNTIME_AGENT_PATCH_ENTERED_ONLY_ON_BINDING_THREAD", reason)
+        self.assertEqual(self.bytes_of("local_trap_one_byte"), own, "a refused bind wrote nothing")
+
+        bound = self.trap(0, "local_trap_one_byte", enteredOnlyOnBindingThread=True)
+        self.assertEqual(bound["code"], 0, bound)
+        self.assertEqual(self.bytes_of("local_trap_one_byte", 1), "cc")
+        entry = self.host.entry("local_trap_one_byte")
+        self.assertEqual((entry["kind"], entry["state"]), ("trap", "replacement"), entry)
+        self.assertEqual(entry["installedOn"]["basis"], "the caller's statement", entry)
+        self.assertIn(blocker, [thread["tid"] for thread in entry["installedOn"]["threadsBlockingSigtrap"]])
+        self.assertEqual(entry["sigtrapAction"], "gateways", entry)
+        self.assertNotIn("callOutcome", entry)
+
+        # The target's run calls it on the thread the bind was made on.
+        answered = self.host.run(self.target, {"oneByteCalls": 3})
+        self.assertEqual(answered["oneByte"], sum(x + 5 for x in range(3)))
+        self.assertEqual(self.calls(0), 3)
+        self.assertEqual(self.host.entry("local_trap_one_byte")["trapsTaken"], 3)
+
+        self.release_trap(0, "local_trap_one_byte")
+        self.assertEqual(self.host.entry("local_trap_one_byte"), {})
+        self.assertEqual(self.bytes_of("local_trap_one_byte"), own, "the byte is back")
+        self.assertEqual(self.host.run(self.target, {"oneByteCalls": 3})["oneByte"], 18)
+        self.assertEqual(self.calls(0), 3, "a released trap still counted")
+
+    def test_each_trap_site_counts_its_own_traps(self) -> None:
+        for slot, symbol in ((0, "local_trap_one_byte"), (1, "local_trap_indirect")):
+            bound = self.trap(slot, symbol, enteredOnlyOnBindingThread=True, acceptIndirectJumps=True)
+            self.assertEqual(bound["code"], 0, bound)
+        before = self.host.ok("hello")["trapGateways"]
+        self.host.run(self.target, {"oneByteCalls": 3, "indirectCalls": 1})
+        self.assertEqual(self.host.entry("local_trap_one_byte")["trapsTaken"], 3)
+        self.assertEqual(self.host.entry("local_trap_indirect")["trapsTaken"], 1)
+        after = self.host.ok("hello")["trapGateways"]
+        self.assertEqual(after["trapsTaken"], before["trapsTaken"] + 4, (before, after))
+        self.assertEqual((after["sites"], after["handlerInstalled"], after["sigtrapAction"]),
+                         (before["sites"], True, "gateways"), after)
+        for slot, symbol in ((0, "local_trap_one_byte"), (1, "local_trap_indirect")):
+            self.release_trap(slot, symbol)
+
+    def test_a_body_that_jumps_back_to_the_first_instruction_is_refused(self) -> None:
+        own = self.bytes_of("local_trap_loop")
+        refused = self.trap(0, "local_trap_loop", enteredOnlyOnBindingThread=True)
+        self.assertEqual(refused["code"], -1, refused)
+        self.assertIn("jumps back to the first instruction", self.refusal())
+        self.assertEqual(self.bytes_of("local_trap_loop"), own)
+        self.assertEqual(self.host.entry("local_trap_loop"), {})
+
+    def test_an_indirect_jump_in_the_body_needs_the_callers_acceptance(self) -> None:
+        own = self.bytes_of("local_trap_indirect")
+        refused = self.trap(1, "local_trap_indirect", enteredOnlyOnBindingThread=True)
+        self.assertEqual(refused["code"], -1, refused)
+        self.assertIn("RUNTIME_AGENT_PATCH_ACCEPT_INDIRECT_JUMPS", self.refusal())
+        self.assertEqual(self.bytes_of("local_trap_indirect"), own)
+
+        bound = self.trap(1, "local_trap_indirect", enteredOnlyOnBindingThread=True,
+                          acceptIndirectJumps=True)
+        self.assertEqual(bound["code"], 0, bound)
+        entry = self.host.entry("local_trap_indirect")
+        self.assertEqual(entry["installedOn"]["indirectJumpsAccepted"], 1, entry)
+        self.assertEqual(self.host.run(self.target, {"indirectCalls": 2})["indirect"], 3 + 4)
+        self.assertEqual(self.calls(1), 2)
+        self.release_trap(1, "local_trap_indirect")
+        self.assertEqual(self.bytes_of("local_trap_indirect"), own)
+
+    def test_a_slot_of_the_targets_own_table_counts_only_its_calls(self) -> None:
+        symbol = "_ZNK13QJsonDocument6toJsonENS_10JsonFormatE"
+        bound = self.host.run(self.tracer, {"action": "slot", "slot": 0, "caller": LOCAL_TARGET.name,
+                                            "symbol": symbol})
+        self.assertEqual(bound["code"], 0, bound)
+        listed = [item for item in self.host.ok("patch.entries")
+                  if item.get("kind") == "slot" and item["symbol"] == symbol]
+        self.assertEqual(len(listed), 1, listed)
+        self.assertNotEqual(listed[0]["selected"], listed[0]["original"], listed[0])
+        self.assertEqual(listed[0]["selectedBinding"], bound["slots"][0]["bindingId"], listed[0])
+
+        # Every run of the target calls toJson once through that slot; the
+        # tracer's own answers go through its own table and are not counted.
+        for _ in range(3):
+            self.host.run(self.target, {"calls": 0})
+        self.assertEqual(self.calls(0), 3)
+
+        self.assertEqual(self.host.run(self.tracer, {"action": "uncount", "slot": 0})["code"], 0)
+        self.assertEqual([item for item in self.host.ok("patch.entries")
+                          if item.get("kind") == "slot" and item["symbol"] == symbol
+                          and item["liveBindings"] > 0], [])
+        self.host.run(self.target, {"calls": 0})
+        self.assertEqual(self.calls(0), 3, "a released slot still counted")
+
+
+@unittest.skipUnless(CAN_DRAW, "no display can be had on this machine")
 class MainProgramLocalNames(unittest.TestCase):
     """The main program's own .symtab, in the fixture host, which defines
     host_twin in two translation units so a local name is ambiguous there on

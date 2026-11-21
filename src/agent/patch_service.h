@@ -145,24 +145,19 @@ public:
     // what, and the bindings live on it.
     [[nodiscard]] QJsonArray entries();
 
-    // Redirects one slot of the global offset table: the word through which
-    // the loaded object whose path ends in caller calls symbol in another
-    // object. One aligned store, no code written, so no rule about the
-    // target's first instructions applies; every call the caller makes through
-    // that slot goes to replacement, which reaches what it displaced through
-    // out.original. The binding takes its id from the counter entries use, is
-    // released by unbind or release like an entry's, and is listed in entries()
-    // with kind "slot".
     // Redirects a function by a trap gateway (trap_gateway.h): one INT3 over
     // its first instruction, for a function the jump redirect refuses (a
-    // one-byte first instruction, an indirect jump or a branch into the bytes
-    // the jump would take). Every call then goes through the kernel, a few
-    // microseconds. flags are the module ABI's: the coverage decision applies
-    // as for bind, with RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE; the INT3 is
-    // written by trap_gateway.h's rule for the threads that enter the
-    // function, whose evidence is RUNTIME_AGENT_PATCH_ENTERED_ONLY_ON_BINDING_THREAD
-    // or the coverage manifest's caller domain. Bindings on one entry stack:
-    // each replacement reaches what it displaced through out.original.
+    // one-byte first instruction, a branch into the bytes the jump would take
+    // other than to the first instruction, or an indirect jump the caller
+    // accepts). Every call then goes through the kernel, a few microseconds.
+    // flags are the module ABI's: the coverage decision applies as for bind,
+    // with RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE; the INT3 is written by
+    // trap_gateway.h's rules for the threads that enter the function, whose
+    // evidence is RUNTIME_AGENT_PATCH_ENTERED_ONLY_ON_BINDING_THREAD or the
+    // coverage manifest's caller domain, and for the body, where an indirect
+    // jump needs RUNTIME_AGENT_PATCH_ACCEPT_INDIRECT_JUMPS. Bindings on one
+    // entry stack: each replacement reaches what it displaced through
+    // out.original.
     // Released by unbind or release like an entry's; release with
     // removeGateways puts the byte back once none is live; listed in entries()
     // with kind "trap" and what the install rested on.
@@ -175,6 +170,16 @@ public:
                                         const std::function<void(const PatchBinding&)>&
                                             beforeSelect = {});
 
+    // Redirects one slot of the global offset table: the word through which
+    // the loaded object whose path ends in caller calls symbol in another
+    // object. One aligned store, no code written, so no rule about the
+    // target's first instructions applies; every call the caller makes through
+    // that slot goes to replacement, which reaches what it displaced through
+    // out.original. The binding takes its id from the counter entries use, is
+    // released by unbind or release like an entry's, and is listed in entries()
+    // with kind "slot". The caller reaches replacement by an indirect branch,
+    // so where the build turned on branch tracking the replacement has to
+    // begin with a landing pad, as an entry's replacement has to.
     [[nodiscard]] std::int32_t bindSlot(const QString& caller,
                                         const QString& symbol,
                                         void* replacement,

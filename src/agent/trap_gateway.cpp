@@ -51,6 +51,12 @@ struct KnownSite {
 // an instant before its byte is put back and still has to find where to
 // resume. The handler does only lock-free atomic loads and one fetch_add,
 // which are safe in a signal handler.
+//
+// The handler finds a site by scanning every site the process has ever made,
+// and a site stays in the table after its gateway is removed, so the time a
+// trap takes grows with that number. A table keyed by the trap address,
+// published by pointer, with each superseded table kept because a handler may
+// still be reading it, would make the lookup independent of it.
 constexpr std::size_t sitesPerBlock = 64;
 struct KnownSiteBlock {
     KnownSite sites[sitesPerBlock];

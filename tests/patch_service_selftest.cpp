@@ -772,6 +772,58 @@ int main(int argc, char** argv)
               QStringLiteral("both released with their bytes back: %1").arg(error));
     }
 
+    std::printf("an operator's release by entry reaches a trap entry\n");
+    {
+        const std::uint32_t flags =
+            RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE | RUNTIME_AGENT_PATCH_ENTERED_ONLY_ON_BINDING_THREAD;
+        auto* const target = reinterpret_cast<void*>(trap_many_table[2]);
+        unsigned char before[4];
+        std::memcpy(before, target, sizeof before);
+        runtime_agent::PatchBinding lower;
+        runtime_agent::PatchBinding upper;
+        QString error;
+        const bool stacked =
+            service.bindTrap(target, reinterpret_cast<void*>(&manyReplacement0), 17, flags, lower, error,
+                             [](const runtime_agent::PatchBinding& prepared) {
+                                 manyOriginal[0].store(reinterpret_cast<Function>(prepared.original));
+                             }) == RUNTIME_AGENT_PATCH_OK
+            && service.bindTrap(target, reinterpret_cast<void*>(&manyReplacement1), 18, flags, upper, error,
+                                [](const runtime_agent::PatchBinding& prepared) {
+                                    manyOriginal[1].store(reinterpret_cast<Function>(prepared.original));
+                                }) == RUNTIME_AGENT_PATCH_OK;
+        // The upper replacement reaches the lower one as its original.
+        check(stacked && trap_many_table[2](1) == 1 + 2 * shift,
+              QStringLiteral("two bindings stacked on one trap entry: %1").arg(error));
+        std::vector<std::uint64_t> released;
+        error.clear();
+        const std::int32_t both = service.releaseEntry(target, true, released, error);
+        check(both == RUNTIME_AGENT_PATCH_OK && released == std::vector<std::uint64_t>{upper.id, lower.id}
+                  && std::memcmp(before, target, sizeof before) == 0 && trap_many_table[2](1) == 1,
+              QStringLiteral("released by entry, newest first, with the byte back: %1").arg(error));
+
+        error.clear();
+        const bool once = service.bindTrap(target, reinterpret_cast<void*>(&manyReplacement0), 17, flags,
+                                           lower, error, [](const runtime_agent::PatchBinding& prepared) {
+                                               manyOriginal[0].store(
+                                                   reinterpret_cast<Function>(prepared.original));
+                                           }) == RUNTIME_AGENT_PATCH_OK
+            && service.release({lower.id}, false, released, error) == RUNTIME_AGENT_PATCH_OK;
+        check(once && static_cast<unsigned char*>(target)[0] == 0xCC && trap_many_table[2](1) == 1,
+              QStringLiteral("a binding released without removeGateways leaves the byte trapping "
+                             "into the original: %1")
+                  .arg(error));
+        error.clear();
+        const std::int32_t kept = service.releaseEntry(target, false, released, error);
+        check(kept == RUNTIME_AGENT_PATCH_UNBIND_NOT_LIVE && static_cast<unsigned char*>(target)[0] == 0xCC,
+              QStringLiteral("by entry without removeGateways, nothing is bound and the byte stays: %1")
+                  .arg(error));
+        error.clear();
+        const std::int32_t removed = service.releaseEntry(target, true, released, error);
+        check(removed == RUNTIME_AGENT_PATCH_OK && released.empty()
+                  && std::memcmp(before, target, sizeof before) == 0,
+              QStringLiteral("and with removeGateways the byte goes back: %1").arg(error));
+    }
+
     std::printf("trap gateway sites are not limited to a fixed number\n");
     {
         const std::uint32_t flags =
@@ -802,9 +854,9 @@ int main(int argc, char** argv)
             }
             ++done;
         }
-        // The first two were sites already, from the case above.
+        // The first three were sites already, from the cases above.
         const std::size_t sitesAfter = runtime_agent::trapGatewayTotals().sites;
-        check(done == trapManyCount && sitesAfter == sitesBefore + trapManyCount - 2,
+        check(done == trapManyCount && sitesAfter == sitesBefore + trapManyCount - 3,
               QStringLiteral("each of %1 functions was bound, trapped into its replacement and "
                              "released with its byte back, with %2 sites known in all; it stopped "
                              "at %3: %4")

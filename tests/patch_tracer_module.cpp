@@ -15,14 +15,31 @@
 // "targets" ("parse", "nextId", "clock"), so a test reads them from this
 // module instead of writing them again.
 //
-// Counting any function, local ones included:
+// Counting any function, local ones included, in one of two slots, each by
+// one of the three ways a function is redirected:
 //   {"action": "count", "slot": 0 or 1, "symbol", "object", "offset": how
 //    the protocol names a function (parseFunctionRequest, elf_object.h),
 //    "acceptIncomplete": bool}
+//     a jump at the function's entry, through patch_bind
+//   {"action": "trap", "slot", "symbol", "object", "offset",
+//    "acceptIncomplete": bool, "enteredOnlyOnBindingThread": bool,
+//    "acceptIndirectJumps": bool}
+//     one INT3 over its first instruction, through patch_bind_trap; the two
+//     fields are RUNTIME_AGENT_PATCH_ENTERED_ONLY_ON_BINDING_THREAD and
+//     RUNTIME_AGENT_PATCH_ACCEPT_INDIRECT_JUMPS (include/agent/agent_abi.h)
+//   {"action": "slot", "slot", "caller": the end of a loaded object's path,
+//    "symbol": a symbol it calls through its global offset table}
+//     that object's calls through its slot, through patch_bind_slot; the
+//     slot of a test module's own call reaches nothing but that module
 //   {"action": "uncount", "slot": 0 or 1}
+//     releases the slot's binding, whichever way it was made
 //   {"action": "bytes", "symbol": ..., "object": ..., "offset": ..., "count": n}
 //     the first n bytes at the function's entry as they are in memory, as hex,
 //     so a caller can compare them with the file's after a gateway is removed
+// It declares the gui executor, since a bind is made on the agent's thread,
+// answers {"describe": true} (include/agent/module_handover.h), and its
+// release takes out every binding it holds.
+//
 // The name is resolved in this module by resolveFunction
 // (src/agent/elf_object.cpp, compiled in), by the rule the host's patch.check
 // uses, and the host is asked for patch_bind of the address it finds. The
@@ -34,6 +51,7 @@
 #include "agent/agent_abi.h"
 #include "agent/elf_object.h"
 #include "agent/function_json.h"
+#include "agent/module_handover.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -79,10 +97,14 @@ extern "C" void tracer_count_slot1();
 
 namespace {
 
+// Defined below; run answers describe from it.
+extern const RuntimeAgentSnippet descriptor;
+
 static_assert(sizeof(RuntimeAgentPatchBinding) == 24 && offsetof(RuntimeAgentPatchBinding, original) == 8,
               "the thunks read original at these offsets");
 
-// What each slot was bound to, for status.
+// What each slot was bound to, for status: the target and how ("jump",
+// "trap" or "slot").
 struct Slot {
     bool bound = false;
     QJsonObject target;
@@ -164,8 +186,9 @@ bool named(const QJsonObject& request, runtime_agent::FunctionSymbol& function, 
                                      : runtime_agent::resolveFunction(wanted.query, function, why);
 }
 
-// Binds slot's thunk at the function the request names.
-QJsonObject count(const RuntimeAgentHost* host, const QJsonObject& request)
+// Binds slot's thunk, at the function the request names ("count" and "trap")
+// or in the global offset table slot it names ("slot").
+QJsonObject count(const RuntimeAgentHost* host, const QJsonObject& request, const QString& how)
 {
     const int index = request.value(QStringLiteral("slot")).toInt(-1);
     QJsonObject result = counts();
@@ -174,27 +197,48 @@ QJsonObject count(const RuntimeAgentHost* host, const QJsonObject& request)
         result.insert(QStringLiteral("error"), QStringLiteral("name a free slot, 0 or 1"));
         return result;
     }
-    runtime_agent::FunctionSymbol function;
-    std::string why;
-    if (!named(request, function, why)) {
-        result.insert(QStringLiteral("code"), RUNTIME_AGENT_PATCH_BIND_TARGET_UNPATCHABLE);
-        result.insert(QStringLiteral("error"), QString::fromStdString(why));
-        return result;
-    }
     void* const thunks[2]{reinterpret_cast<void*>(&tracer_count_slot0),
                           reinterpret_cast<void*>(&tracer_count_slot1)};
     __atomic_store_n(&tracer_slot_calls[index], 0, __ATOMIC_RELAXED);
-    const std::uint32_t flags = request.value(QStringLiteral("acceptIncomplete")).toBool()
-        ? RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE
-        : 0U;
-    const std::int32_t code = host->patch_bind(host->agent_context, const_cast<void*>(function.entry),
-                                               thunks[index], flags, &tracer_slot_binding[index]);
-    countSlots[index].target = QJsonObject{
-        {QStringLiteral("symbol"), QString::fromStdString(function.name)},
-        {QStringLiteral("symbolTable"), QString::fromStdString(function.table)},
-        {QStringLiteral("offset"), runtime_agent::hexText(function.offset)},
-        {QStringLiteral("entry"), runtime_agent::addressText(function.entry)},
-    };
+    std::int32_t code = RUNTIME_AGENT_PATCH_BIND_REFUSED;
+    QJsonObject target{{QStringLiteral("how"), how}};
+    if (how == QStringLiteral("slot")) {
+        const QByteArray caller = request.value(QStringLiteral("caller")).toString().toUtf8();
+        const QByteArray symbol = request.value(QStringLiteral("symbol")).toString().toUtf8();
+        code = host->patch_bind_slot(host->agent_context, caller.constData(), symbol.constData(),
+                                     thunks[index], &tracer_slot_binding[index]);
+        target.insert(QStringLiteral("caller"), QString::fromUtf8(caller));
+        target.insert(QStringLiteral("symbol"), QString::fromUtf8(symbol));
+    } else {
+        runtime_agent::FunctionSymbol function;
+        std::string why;
+        if (!named(request, function, why)) {
+            result.insert(QStringLiteral("code"), RUNTIME_AGENT_PATCH_BIND_TARGET_UNPATCHABLE);
+            result.insert(QStringLiteral("error"), QString::fromStdString(why));
+            return result;
+        }
+        std::uint32_t flags = request.value(QStringLiteral("acceptIncomplete")).toBool()
+            ? RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE
+            : 0U;
+        if (how == QStringLiteral("trap")) {
+            flags |= request.value(QStringLiteral("enteredOnlyOnBindingThread")).toBool()
+                ? RUNTIME_AGENT_PATCH_ENTERED_ONLY_ON_BINDING_THREAD
+                : 0U;
+            flags |= request.value(QStringLiteral("acceptIndirectJumps")).toBool()
+                ? RUNTIME_AGENT_PATCH_ACCEPT_INDIRECT_JUMPS
+                : 0U;
+            code = host->patch_bind_trap(host->agent_context, const_cast<void*>(function.entry),
+                                         thunks[index], flags, &tracer_slot_binding[index]);
+        } else {
+            code = host->patch_bind(host->agent_context, const_cast<void*>(function.entry),
+                                    thunks[index], flags, &tracer_slot_binding[index]);
+        }
+        target.insert(QStringLiteral("symbol"), QString::fromStdString(function.name));
+        target.insert(QStringLiteral("symbolTable"), QString::fromStdString(function.table));
+        target.insert(QStringLiteral("offset"), runtime_agent::hexText(function.offset));
+        target.insert(QStringLiteral("entry"), runtime_agent::addressText(function.entry));
+    }
+    countSlots[index].target = target;
     countSlots[index].bound = code == RUNTIME_AGENT_PATCH_OK;
     result = counts();
     result.insert(QStringLiteral("code"), code);
@@ -212,6 +256,10 @@ void run(const RuntimeAgentHost* host)
     const QJsonObject request =
         QJsonDocument::fromJson(QByteArray(host->request_json(host->invocation_context)))
             .object();
+    if (module_handover::answerDescribe(host, request, descriptor,
+                                        boundCount != 0 || countSlots[0].bound || countSlots[1].bound)) {
+        return;
+    }
     const QString action = request.value(QStringLiteral("action")).toString();
     // The host may be built from an older commit than this module, so each
     // call appended after the first release is checked before it is used.
@@ -225,7 +273,17 @@ void run(const RuntimeAgentHost* host)
 
     if (action == QStringLiteral("count")) {
         if (lacks(RUNTIME_AGENT_HOST_HAS(host, patch_bind), "patch_bind")) return;
-        finish(host, count(host, request));
+        finish(host, count(host, request, QStringLiteral("jump")));
+        return;
+    }
+    if (action == QStringLiteral("trap")) {
+        if (lacks(RUNTIME_AGENT_HOST_HAS(host, patch_bind_trap), "patch_bind_trap")) return;
+        finish(host, count(host, request, QStringLiteral("trap")));
+        return;
+    }
+    if (action == QStringLiteral("slot")) {
+        if (lacks(RUNTIME_AGENT_HOST_HAS(host, patch_bind_slot), "patch_bind_slot")) return;
+        finish(host, count(host, request, QStringLiteral("slot")));
         return;
     }
     if (action == QStringLiteral("bytes")) {
@@ -312,8 +370,44 @@ void run(const RuntimeAgentHost* host)
     finish(host, counts());
 }
 
+// Takes out every binding this generation holds: the set and both slots.
+void release(const RuntimeAgentHost* host)
+{
+    QJsonArray refused;
+    if (boundCount != 0) {
+        std::uint64_t ids[3]{};
+        for (std::uint32_t index = 0; index < boundCount; ++index) {
+            ids[index] = bound[index].id;
+        }
+        const std::int32_t code = host->patch_unbind_set(host->agent_context, ids, boundCount);
+        if (code == RUNTIME_AGENT_PATCH_OK) {
+            boundCount = 0;
+        } else {
+            refused.append(QJsonObject{{QStringLiteral("what"), QStringLiteral("set")},
+                                       {QStringLiteral("code"), code}});
+        }
+    }
+    for (int index = 0; index < 2; ++index) {
+        if (!countSlots[index].bound) {
+            continue;
+        }
+        const std::int32_t code = host->patch_unbind(host->agent_context, tracer_slot_binding[index].id);
+        countSlots[index].bound = code != RUNTIME_AGENT_PATCH_OK;
+        if (countSlots[index].bound) {
+            refused.append(QJsonObject{{QStringLiteral("what"), QStringLiteral("slot %1").arg(index)},
+                                       {QStringLiteral("code"), code}});
+        }
+    }
+    if (!refused.isEmpty()) {
+        const QByteArray text = QJsonDocument(refused).toJson(QJsonDocument::Compact);
+        host->fail(host->invocation_context, ("bindings kept: " + text).constData());
+        return;
+    }
+    finish(host, counts());
+}
+
 const RuntimeAgentSnippet descriptor{
-    RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnippet), "patch tracer", &run, nullptr,
+    RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnippet), "patch tracer", &run, &release, "gui",
 };
 
 } // namespace
