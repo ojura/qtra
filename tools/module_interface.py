@@ -609,6 +609,11 @@ def main() -> int:
     bridge.add_argument("--target", default=None, help="the host's CMake target")
     bridge.add_argument("--revision", help="the git revision the host was built from (see target)")
     bridge.add_argument("--build-id-of", type=Path, help="the host binary whose build id the header names")
+    bridge.add_argument("--record-of",
+                        help="a running host's PID or socket: the header takes the record its check "
+                             "uses (host_record) and its build id, in place of --build-dir and "
+                             "--build-id-of. For a successor bridge, whose host's build directory may "
+                             "have been configured again since the host was built")
     show = sub.add_parser("show", help="print the record of a binary, or of a running host given "
                                        "by its PID or socket")
     show.add_argument("binary")
@@ -626,7 +631,14 @@ def main() -> int:
         if args.command == "bridge-header":
             record: dict = {}
             build_id = ""
-            if args.build_dir is not None:
+            if args.record_of is not None:
+                if args.build_dir is not None or args.build_id_of is not None:
+                    raise RuntimeError("--record-of takes the place of --build-dir and --build-id-of")
+                found_record, found = host_record(args.record_of)
+                if found_record is None or not found.get("buildId"):
+                    raise RuntimeError(f"the host {args.record_of} has no interface record to take: {found}")
+                record, build_id = found_record, found["buildId"]
+            elif args.build_dir is not None:
                 if not args.target:
                     raise RuntimeError("--build-dir needs --target")
                 record = record_target(args.build_dir.resolve(), args.target, None, args.revision)

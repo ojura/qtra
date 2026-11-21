@@ -819,14 +819,25 @@ if(BUILD_TESTING)
     # The general patch_bind, the operator's release and the module check, for a
     # host built before them: see the file. It contains the interface record of
     # the host it is meant for, built from that host's build directory, which
-    # it only reads. tests/test_patch_bind_bridge.py drives it against such a
-    # host when RUNTIME_AGENT_UNMODIFIED_HOST names one.
+    # it only reads, or taken from the running host, where the bridge installed
+    # before it publishes the record its check uses. tests/test_patch_bind_bridge.py
+    # drives it against such a host when RUNTIME_AGENT_UNMODIFIED_HOST names one.
     set(RUNTIME_AGENT_BRIDGE_HOST_BUILD_DIR "" CACHE PATH
         "build directory of the host the bridge is meant for; empty builds it without a module check")
     set(RUNTIME_AGENT_BRIDGE_HOST_REVISION "" CACHE STRING
         "git revision that host was built from, when its source tree has moved on since; empty reads the tree as it is")
+    set(RUNTIME_AGENT_BRIDGE_HOST_RECORD_OF "" CACHE STRING
+        "a running host (PID or socket) whose record, as its check uses it, the bridge takes in place of the build directory's")
     set(BRIDGE_HOST_RECORD "${CMAKE_BINARY_DIR}/generated/bridge_host_record.h")
-    if(RUNTIME_AGENT_BRIDGE_HOST_BUILD_DIR)
+    if(RUNTIME_AGENT_BRIDGE_HOST_RECORD_OF)
+        add_custom_command(OUTPUT ${BRIDGE_HOST_RECORD}
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/module_interface.py bridge-header
+                    --header ${BRIDGE_HOST_RECORD}
+                    --record-of ${RUNTIME_AGENT_BRIDGE_HOST_RECORD_OF}
+            DEPENDS ${CMAKE_SOURCE_DIR}/tools/module_interface.py
+            COMMENT "Taking the interface record of the running host the bridge is meant for"
+            VERBATIM)
+    elseif(RUNTIME_AGENT_BRIDGE_HOST_BUILD_DIR)
         set(bridge_revision)
         if(RUNTIME_AGENT_BRIDGE_HOST_REVISION)
             set(bridge_revision --revision ${RUNTIME_AGENT_BRIDGE_HOST_REVISION})
