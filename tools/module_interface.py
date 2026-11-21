@@ -547,24 +547,40 @@ def record_target(build_dir: Path, target: str, binary: Path | None,
         record = record_for(compilations, places, build_dir)
     else:
         source = dict(places)["source"]
+        build = build_dir.resolve()
         with tempfile.TemporaryDirectory(prefix="qtra-revision-") as directory:
             extracted = Path(directory)
             archive = subprocess.run(["git", "-C", str(source), "archive", revision],
                                      capture_output=True, check=True).stdout
             subprocess.run(["tar", "-x", "-C", str(extracted)], input=archive, check=True)
+            # The build tree's generated files the compilations read (moc
+            # output, generated headers) are copied to the same place below the
+            # extracted tree, so a relative include from one of them reaches the
+            # revision's header and not the source tree's current one.
+            try:
+                shadow = extracted / build.relative_to(source)
+            except ValueError:
+                shadow = build
+            if shadow != build:
+                used = {Path(token[token.index(str(build)):]).relative_to(build).parts[0]
+                        for arguments, _d, file in compilations for token in [*arguments, str(file)]
+                        if str(build) + "/" in token}
+                shadow.mkdir(parents=True, exist_ok=True)
+                for part in sorted(used):
+                    if (build / part).is_dir():
+                        shutil.copytree(build / part, shadow / part, symlinks=True)
 
             def moved(token: str) -> str:
-                # The build tree is inside the source tree and stays where it is.
-                if str(build_dir) in token:
-                    return token
-                return token.replace(str(source) + "/", str(extracted) + "/")
-            shifted = [([moved(t) for t in arguments], directory_, Path(moved(str(file))))
+                return token.replace(str(build), str(shadow)) if str(build) in token \
+                    else token.replace(str(source) + "/", str(extracted) + "/")
+            shifted = [([moved(t) for t in arguments], shadow if Path(directory_).resolve() == build
+                        else Path(directory_), Path(moved(str(file))))
                        for arguments, directory_, file in compilations]
-            # A generated file in the build tree that includes a header by a
-            # relative path reaches the source tree itself; it is named as the
-            # source tree's, and a content differing from the revision's is
-            # reported by record_for as two contents for one header.
-            record = record_for(shifted, [("source", extracted), ("build", build_dir.resolve()),
+            # Anything still reached outside the extracted tree is named as the
+            # build or source tree's own, and a header read there with a content
+            # other than the revision's is reported by record_for as two
+            # contents for one header.
+            record = record_for(shifted, [("build", shadow), ("source", extracted), ("build", build),
                                           ("source", source)], build_dir)
             record["revision"] = subprocess.run(["git", "-C", str(source), "rev-parse", revision],
                                                 capture_output=True, text=True, check=True).stdout.strip()
