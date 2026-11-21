@@ -116,6 +116,24 @@ class AgentClientTests(unittest.TestCase):
                     result = client.request("event.history")
             self.assertEqual(len(result["text"]), len(large))
 
+    def test_a_completion_seen_before_many_other_events_is_still_found(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "agent.sock"
+
+            def handler(agent: FakeAgent, connection: socket.socket) -> None:
+                request = agent.receive(connection)
+                agent.send(connection, {"event": "operation.finished",
+                                        "data": {"operationId": "7", "outcome": "completed"}})
+                for frame in range(3000):
+                    agent.send(connection, {"event": "cube.frame", "data": {"frameIndex": str(frame)}})
+                agent.send(connection, {"id": request["id"], "ok": True, "result": {}})
+
+            with FakeAgent(path, handler):
+                with AgentClient(os.fspath(path), timeout=10) as client:
+                    client.request("hello")
+                    finished = client.wait_for_operation("7", timeout=1)
+            self.assertEqual(finished["data"]["outcome"], "completed")
+
     def test_a_line_that_never_ends_is_bounded_by_the_timeout(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "agent.sock"

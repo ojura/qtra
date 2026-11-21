@@ -54,14 +54,14 @@ class AgentClient:
         # arriving in many chunks is searched once and not again per chunk.
         self._searched = 0
         self._messages: Deque[JsonObject] = deque()
-        # Events seen while waiting for a command response. Without this they
-        # were dropped, so an operation.finished arriving during an unrelated
-        # request left a later wait_for_operation waiting for something that had
-        # already happened, which reads as the application hanging. The bound is
-        # this client's own choice and is not tied to the agent's retained-event
-        # count; dropping oldest first fails safe, because a wait for a dropped
-        # completion times out instead of matching the wrong one.
-        self._deferred_events: Deque[JsonObject] = deque(maxlen=1024)
+        # Events seen while waiting for a command response, kept for a later
+        # wait_for_operation: an operation.finished can arrive during an
+        # unrelated request. Every one is kept. A dropped completion would show
+        # up as a wait that times out, which is a hang, and the client could not
+        # say which event it lost. What limits the buffer is the client's
+        # lifetime; a client that lives long and wants fewer events asks the host
+        # for fewer with event.subscribe.
+        self._deferred_events: Deque[JsonObject] = deque()
         self._next_id = 1
 
     def __enter__(self) -> "AgentClient":
