@@ -538,54 +538,53 @@ def search_path_with(arguments: Sequence[str], overlay_root: Path, source_tree: 
 def record_target(build_dir: Path, target: str, binary: Path | None,
                   revision: str | None = None) -> dict:
     """The record of a CMake target, from the source tree as it is, or as it was
-    at a git revision: the revision's tree is extracted and every compilation
-    of the target is run against it, so the record names the headers the
-    target read at that revision and their content then."""
-    compilations = compilations_of(build_dir, target)
-    places = trees(build_dir)
+    at a git revision (record_at_revision)."""
     if revision is None:
-        record = record_for(compilations, places, build_dir)
+        record = record_for(compilations_of(build_dir, target), trees(build_dir), build_dir)
     else:
-        source = dict(places)["source"]
-        build = build_dir.resolve()
-        with tempfile.TemporaryDirectory(prefix="qtra-revision-") as directory:
-            extracted = Path(directory)
-            archive = subprocess.run(["git", "-C", str(source), "archive", revision],
-                                     capture_output=True, check=True).stdout
-            subprocess.run(["tar", "-x", "-C", str(extracted)], input=archive, check=True)
-            # The build tree's generated files the compilations read (moc
-            # output, generated headers) are copied to the same place below the
-            # extracted tree, so a relative include from one of them reaches the
-            # revision's header and not the source tree's current one.
-            try:
-                shadow = extracted / build.relative_to(source)
-            except ValueError:
-                shadow = build
-            if shadow != build:
-                used = {Path(token[token.index(str(build)):]).relative_to(build).parts[0]
-                        for arguments, _d, file in compilations for token in [*arguments, str(file)]
-                        if str(build) + "/" in token}
-                shadow.mkdir(parents=True, exist_ok=True)
-                for part in sorted(used):
-                    if (build / part).is_dir():
-                        shutil.copytree(build / part, shadow / part, symlinks=True)
-
-            def moved(token: str) -> str:
-                return token.replace(str(build), str(shadow)) if str(build) in token \
-                    else token.replace(str(source) + "/", str(extracted) + "/")
-            shifted = [([moved(t) for t in arguments], shadow if Path(directory_).resolve() == build
-                        else Path(directory_), Path(moved(str(file))))
-                       for arguments, directory_, file in compilations]
-            # Anything still reached outside the extracted tree is named as the
-            # build or source tree's own, and a header read there with a content
-            # other than the revision's is reported by record_for as two
-            # contents for one header.
-            record = record_for(shifted, [("build", shadow), ("source", extracted), ("build", build),
-                                          ("source", source)], build_dir)
-            record["revision"] = subprocess.run(["git", "-C", str(source), "rev-parse", revision],
-                                                capture_output=True, text=True, check=True).stdout.strip()
+        record = record_at_revision(build_dir, target, revision)
     if binary is not None:
         embed(binary, record)
+    return record
+
+
+def record_at_revision(build_dir: Path, target: str, revision: str) -> dict:
+    """The record of a target as built from a git revision, for a host linked
+    from a commit its build directory has moved on from: that directory may
+    have been configured again since, so its compile database describes
+    today's sources.
+
+    The revision's tree is extracted and configured with its own preset into
+    its own tree (compile_snippet.configure_tree), with the Qt `build_dir` was
+    configured with (else the one qt_location finds), and every compilation of the target in that tree's
+    database is run against it; the target's AUTOMOC output is generated there
+    first (compile_snippet.refresh_autogen, which runs nothing else). So the
+    record names the headers the target read at that revision and their
+    content then. Header names are the same as for a record made in place,
+    and buildDir is `build_dir`, the host's build directory; the blob ids are
+    written into `build_dir`'s repository."""
+    source = dict(trees(build_dir))["source"]
+    found_qt = compile_snippet.qt_of_tree(build_dir / "CMakeCache.txt") or compile_snippet.qt_location(source)
+    with tempfile.TemporaryDirectory(prefix="qtra-revision-") as directory:
+        extracted = Path(directory)
+        archive = subprocess.run(["git", "-C", str(source), "archive", revision],
+                                 capture_output=True, check=True).stdout
+        subprocess.run(["tar", "-x", "-C", str(extracted)], input=archive, check=True)
+        own = extracted / compile_snippet.PRESET_TREE
+        compile_snippet.configure_tree(own, extracted, found_qt)
+        compilations = compilations_of(own, target)
+        steps = sorted({step for _a, _d, file in compilations
+                        if (step := compile_snippet.autogen_step(own, file)) is not None})
+        for step in steps:
+            compile_snippet.refresh_autogen(own, step, [])
+        # The repository comes last among the source trees, so record_for
+        # writes the blob ids there, where overlay() fetches them. A header
+        # read from the repository's working tree instead of the extracted one
+        # gets the same name as its extracted copy, and record_for refuses a
+        # name read with two contents.
+        record = record_for(compilations, [("build", own), ("source", extracted), ("source", source)], build_dir)
+    record["revision"] = subprocess.run(["git", "-C", str(source), "rev-parse", revision],
+                                        capture_output=True, text=True, check=True).stdout.strip()
     return record
 
 

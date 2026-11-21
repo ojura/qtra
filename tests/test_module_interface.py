@@ -148,6 +148,84 @@ class Digest(unittest.TestCase):
                             module_interface.declarations_digest('auto s = "a // b";'))
 
 
+SCRATCH_PROJECT = {
+    ".gitignore": "build/\n",
+    "CMakeLists.txt": "cmake_minimum_required(VERSION 3.21)\nproject(scratch CXX)\n"
+                      "set(CMAKE_CXX_STANDARD 20)\n"
+                      "add_executable(host src/host.cpp${EXTRA})\n"
+                      "target_include_directories(host PRIVATE include)\n",
+    "CMakePresets.json": json.dumps({
+        "version": 6, "cmakeMinimumRequired": {"major": 3, "minor": 21, "patch": 0},
+        "configurePresets": [{"name": "release", "generator": "Ninja",
+                              "binaryDir": "${sourceDir}/build/release",
+                              "cacheVariables": {"CMAKE_BUILD_TYPE": "Release",
+                                                 "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"}}]}),
+    "src/host.cpp": '#include "api.h"\nint main() { return answer(); }\n',
+}
+
+
+class RevisionRecord(unittest.TestCase):
+    """The record of a host built from a commit its build directory has moved
+    on from. The build directory is configured again after a later commit adds
+    a source file and changes a header, so its compile database names a file
+    the earlier commit lacks; the record at the earlier commit comes from that
+    commit's own configured tree. No host runs."""
+
+    def git(self, *arguments: str) -> str:
+        return subprocess.run(["git", "-C", str(self.repository), "-c", "user.name=test",
+                               "-c", "user.email=test@invalid", *arguments],
+                              capture_output=True, text=True, check=True).stdout.strip()
+
+    def test_the_record_at_a_revision_comes_from_that_revisions_own_tree(self) -> None:
+        scratch = tempfile.TemporaryDirectory(prefix="qtra-revision-record-")
+        self.addCleanup(scratch.cleanup)
+        self.repository = Path(scratch.name).resolve() / "repository"
+        for name, text in SCRATCH_PROJECT.items():
+            (self.repository / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.repository / name).write_text(text.replace("${EXTRA}", ""))
+        built_from = "inline int answer() { return 0; }\n"
+        (self.repository / "include").mkdir()
+        (self.repository / "include" / "api.h").write_text(built_from)
+        subprocess.run(["git", "init", "--quiet", str(self.repository)], check=True)
+        self.git("add", "-A")
+        self.git("commit", "--quiet", "-m", "the host's commit")
+        earlier = self.git("rev-parse", "HEAD")
+
+        # The host's build directory, configured with the Qt the test names,
+        # which the configure of the earlier commit's tree is given too.
+        build = self.repository / "build" / "release"
+        subprocess.run(["cmake", "--preset", "release", "-S", str(self.repository),
+                        "-DQt6_DIR=/the/hosts/qt/lib/cmake/Qt6"], cwd=self.repository,
+                       capture_output=True, check=True)
+        self.assertEqual(module_interface.record_target(build, "host", None)["headers"]["source:include/api.h"]
+                         ["digest"], module_interface.declarations_digest(built_from))
+
+        # A later commit; the build directory is configured again for it.
+        (self.repository / "CMakeLists.txt").write_text(
+            SCRATCH_PROJECT["CMakeLists.txt"].replace("${EXTRA}", " src/extra.cpp"))
+        (self.repository / "src" / "extra.cpp").write_text('#include "api.h"\nint extra() { return answer(); }\n')
+        (self.repository / "include" / "api.h").write_text("inline int answer() { return 1; }\n")
+        self.git("add", "-A")
+        self.git("commit", "--quiet", "-m", "later")
+        subprocess.run(["cmake", str(build)], capture_output=True, check=True)
+        self.assertIn("src/extra.cpp", (build / "compile_commands.json").read_text())
+
+        record = module_interface.record_target(build, "host", None, earlier)
+        self.assertEqual(record["revision"], earlier)
+        self.assertEqual(record["sources"], ["source:src/host.cpp"])
+        self.assertEqual(record["buildDir"], str(build))
+        api = record["headers"]["source:include/api.h"]
+        self.assertEqual(api["digest"], module_interface.declarations_digest(built_from))
+        self.assertEqual(api["as"], ["include:api.h"])
+        # The blob is in the repository, where a module's overlay fetches it.
+        self.assertEqual(self.git("cat-file", "-p", api["blob"]), built_from.strip())
+        # The same record as one made in place at that commit.
+        self.git("checkout", "--quiet", earlier)
+        subprocess.run(["cmake", str(build)], capture_output=True, check=True)
+        in_place = module_interface.record_target(build, "host", None)
+        self.assertEqual({k: v for k, v in record.items() if k != "revision"}, in_place)
+
+
 @unittest.skipUnless(fixture.CAN_DRAW, "no display can be had on this machine")
 class ModuleCheck(unittest.TestCase):
     def setUp(self) -> None:
