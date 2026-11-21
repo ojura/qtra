@@ -225,10 +225,12 @@ struct RuntimeAgentHost {
     // module's.
     std::int32_t (*stash_drop)(void* agent_context, const char* key_utf8);
 
-    // Writes a JSON array of {key, size, monotonicNs, moduleId} as UTF-8 and
-    // returns its total length, following the same convention as stash_get: a
-    // capacity of 0 queries the length. The host stamps each entry, so
-    // provenance does not depend on the depositor reporting it honestly.
+    // Writes a JSON array of {key, size, monotonicNs, moduleId, moduleName} as
+    // UTF-8 and returns its total length, following the same convention as
+    // stash_get: a capacity of 0 queries the length. The host stamps each
+    // entry, so provenance does not depend on the depositor reporting it
+    // honestly; moduleName is the writer's descriptor name, which decides who
+    // may overwrite or drop the entry.
     std::int64_t (*stash_list)(void* agent_context, char* buffer, std::int64_t capacity);
 
     // Replacing a function in the host.

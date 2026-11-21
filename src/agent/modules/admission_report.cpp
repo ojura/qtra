@@ -27,9 +27,12 @@
 //   to the next generation.
 //   {"action": "status"} reports, with withoutVerdict: every loaded module that
 //   module.list lists without the fields, by id, handle and path, with the
-//   reason, read at the request from describe's output and the stash. The
-//   counts of entries answered with and without a verdict leave out the
-//   entries status reads itself.
+//   reason (no entry, an entry that holds no verdict, one written without a
+//   path, one decided for another file, or the report not installed) and the
+//   entry's writer when another module than the check wrote it, read at the
+//   request from describe's output and the stash. The counts of entries
+//   answered with and without a verdict leave out the entries status reads
+//   itself.
 // release takes the binding out again; the gateway at describe stays, selecting
 // the original, until the patch service's release with removeGateways puts the
 // function's own bytes back.
@@ -162,6 +165,23 @@ QJsonArray modulesWithoutVerdict(const RuntimeAgentHost& host)
         if (reason.isEmpty()) {
             reason = QStringLiteral("this module's admission entry applies, and the report is not installed, so "
                                     "module.list does not show it");
+        }
+        // Who wrote the entry under the handle, when it was not the check: the
+        // stash stamps each entry with its writer (entryWriter), and an entry
+        // another module wrote is one the check can neither overwrite nor drop.
+        const QString handle = entry.value(QStringLiteral("handle")).toString();
+        QString writerId;
+        QString writerName;
+        if (!handle.isEmpty()
+            && runtime_agent::module_admission::entryWriter(
+                host,
+                runtime_agent::module_admission::stashKey(
+                    QString::fromLatin1(runtime_agent::module_admission::checkModuleName), handle),
+                writerId, writerName)
+            && writerName != QLatin1String(runtime_agent::module_admission::checkModuleName)) {
+            reason += QStringLiteral(". The entry under that handle was written by module %1 (%2), not by the "
+                                     "patch-service module, so its check cannot replace it")
+                          .arg(writerId, writerName);
         }
         without.append(QJsonObject{{QStringLiteral("id"), entry.value(QStringLiteral("id"))},
                                    {QStringLiteral("handle"), entry.value(QStringLiteral("handle"))},

@@ -97,8 +97,9 @@ inline QByteArray entryBytes(const ModuleAdmission& admission, const QString& pa
 
 // The verdict and path back from an entry's bytes; false for bytes that are
 // not such an entry. The path is empty for an entry written by a generation
-// of the patch-service module that recorded none (a later generation's
-// install completes it; patch_bind_bridge.cpp, admitLoadedModules).
+// of the patch-service module that recorded none (7c20411 and before), which
+// is not an entry of this form: notFor refuses it, and only the one-off
+// conversion in patch_bind_bridge.cpp's admitLoadedModules reads it.
 inline bool fromEntry(const QByteArray& bytes, ModuleAdmission& admission, QString& path)
 {
     const QJsonObject object = QJsonDocument::fromJson(bytes).object();
@@ -118,6 +119,30 @@ inline bool fromEntry(const QByteArray& bytes, ModuleAdmission& admission, QStri
 // What reading a handle's entry found.
 enum class EntryRead { absent, notAVerdict, read };
 
+// Who wrote the stash entry under a key, as the host stamps it: the writer's
+// module id and descriptor name, from stash_list (hosts from 7141818 on list
+// both). False when the key is not listed. The name is what the host compares to decide who may
+// overwrite an entry, so an entry whose writer's name is not checkModuleName
+// is one the check cannot write.
+inline bool entryWriter(const RuntimeAgentHost& host, const QString& key, QString& moduleId, QString& moduleName)
+{
+    const std::int64_t size = host.stash_list(host.agent_context, nullptr, 0);
+    if (size <= 0) {
+        return false;
+    }
+    QByteArray listing(static_cast<qsizetype>(size), Qt::Uninitialized);
+    host.stash_list(host.agent_context, listing.data(), size);
+    for (const QJsonValue& value : QJsonDocument::fromJson(listing).array()) {
+        const QJsonObject entry = value.toObject();
+        if (entry.value(QStringLiteral("key")).toString() == key) {
+            moduleId = entry.value(QStringLiteral("moduleId")).toString();
+            moduleName = entry.value(QStringLiteral("moduleName")).toString();
+            return true;
+        }
+    }
+    return false;
+}
+
 // The entry the stash holds for a handle under the patch-service module's
 // name, read through a module's host struct (which may be a copy made at an
 // install, for reads outside an invocation).
@@ -135,11 +160,16 @@ inline EntryRead readEntry(const RuntimeAgentHost& host, const QString& handle, 
 }
 
 // Why an entry decided for entryPath is not the verdict of the module that
-// module.list lists with that handle at listedPath, or empty when it is. An
-// entry without a path is taken as it is: nothing in it says otherwise.
+// module.list lists with that handle at listedPath, or empty when it is.
 inline QString notFor(const QString& handle, const QString& entryPath, const QString& listedPath)
 {
-    if (entryPath.isEmpty() || entryPath == listedPath) {
+    if (entryPath.isEmpty()) {
+        return QStringLiteral("the admission entry for handle %1 was written without the file it was decided "
+                              "for, by a generation of the patch-service module before 0f2686d; a later "
+                              "generation completes it at its install while that one is installed below")
+            .arg(handle);
+    }
+    if (entryPath == listedPath) {
         return {};
     }
     return QStringLiteral("the admission entry for handle %1 was decided for %2, and the module with that "

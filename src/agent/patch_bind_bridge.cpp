@@ -47,9 +47,11 @@
 // generation or loaded without a record. A module with a record that was
 // loaded after the generation below and has no entry gets none, and status
 // lists it under withoutAdmission. An entry without a path, which a
-// generation that recorded none wrote, is completed with the module's path
-// (admitLoadedModules says what that assumes). Loads are answered on the
-// agent's thread, which is also where this module runs.
+// generation that recorded none wrote, is completed with the module's path, a
+// one-off conversion (admitLoadedModules says what that assumes). A write the
+// stash refuses, because another module wrote the entry under that key, is
+// listed under stashRefused. Loads are answered on the agent's thread, which
+// is also where this module runs.
 //
 // While the check is installed the host's record is also in the host's stash,
 // under the key tools/module_interface.py names (BRIDGE_RECORD_KEY), where
@@ -206,6 +208,10 @@ bool canWriteStash = false;
 int admissionsWritten = 0;
 // Entries without a path that the install completed with the module's path.
 int admissionsCompleted = 0;
+// The handles whose entry the stash refused to take, with the path the verdict
+// was decided for and stash_put's code, until a later write for the handle is
+// taken. The module id is looked up when status is read.
+QHash<QString, QJsonObject> stashRefused;
 // Loaded modules with a record that were loaded after the generation below
 // and have no admission entry, by module id.
 QJsonArray withoutAdmission;
@@ -249,17 +255,27 @@ bool storedAdmission(const QString& handle, runtime_agent::ModuleAdmission& admi
 }
 
 // Writes a module's verdict, decided for the file at path, where the
-// admission-report module reads it.
+// admission-report module reads it. A write the stash refuses (-2: the entry
+// under the key was written by another module, whose name the host compares)
+// is kept for status.
 bool writeAdmission(const QString& handle, const QString& path, const runtime_agent::ModuleAdmission& admission)
 {
     if (!canWriteStash || handle.isEmpty()) {
         return false;
     }
     const QByteArray bytes = runtime_agent::module_admission::entryBytes(admission, path);
-    return stashHost.stash_put(stashHost.agent_context, admissionKey(handle).constData(), bytes.constData(),
-                               bytes.size(), 1)
-        >= 0;
+    const std::int32_t code = stashHost.stash_put(stashHost.agent_context, admissionKey(handle).constData(),
+                                                  bytes.constData(), bytes.size(), 1);
+    if (code < 0) {
+        stashRefused.insert(handle, QJsonObject{{QStringLiteral("handle"), handle},
+                                                {QStringLiteral("path"), path},
+                                                {QStringLiteral("code"), code}});
+        return false;
+    }
+    stashRefused.remove(handle);
+    return true;
 }
+
 
 bool hostManages(void* target)
 {
@@ -408,6 +424,27 @@ bool hostModules(QJsonArray& modules)
     }
     modules = list(instance());
     return true;
+}
+
+// The refused writes, each with the module id module.list gives its handle
+// now (null when no loaded module has it).
+QJsonArray refusedWrites()
+{
+    QJsonArray modules;
+    QHash<QString, QJsonValue> ids;
+    if (!stashRefused.isEmpty() && hostModules(modules)) {
+        for (const QJsonValue& module : modules) {
+            ids.insert(module.toObject().value(QStringLiteral("handle")).toString(),
+                       module.toObject().value(QStringLiteral("id")));
+        }
+    }
+    QJsonArray refused;
+    for (auto it = stashRefused.begin(); it != stashRefused.end(); ++it) {
+        QJsonObject write = it.value();
+        write.insert(QStringLiteral("moduleId"), ids.value(it.key(), QJsonValue()));
+        refused.append(write);
+    }
+    return refused;
 }
 
 // The loaded module whose object holds `function`: its module id and file as
@@ -633,6 +670,7 @@ QJsonObject status()
         {QStringLiteral("admissionsWritten"), admissionsWritten},
         {QStringLiteral("admissionsCompleted"), admissionsCompleted},
         {QStringLiteral("withoutAdmission"), withoutAdmission},
+        {QStringLiteral("stashRefused"), refusedWrites()},
         {QStringLiteral("pendingAcceptances"), [] {
              QJsonObject pending;
              for (auto it = acceptances.begin(); it != acceptances.end(); ++it) {
@@ -764,14 +802,18 @@ void admitLoadedModules(const EarlierBridge& below, const bool decidedBelow)
         QString storedPath;
         if (storedAdmission(handle, stored, storedPath)) {
             if (storedPath.isEmpty()) {
-                // The assumption that completes an entry without a path: it was
-                // written by the generation below, which recorded no paths, while
-                // that generation's check was installed, and the check has stayed
-                // installed since, so every load that could have taken this
-                // handle over wrote a newer entry. decidedBelow says a check is
-                // installed now, not that it never left; an entry without a
-                // generation below is left as it is, and the report takes it as
-                // it is (module_admission.h, notFor).
+                // A one-off conversion, and the only place an entry without a
+                // path is read: generations up to 7c20411 wrote entries without
+                // the file they were decided for (host 151979 has them from its
+                // module 9). It is removed once no host of the 1b010c0c binary
+                // with a 7c20411 generation is running.
+                // The assumption that completes such an entry: it was written by
+                // the generation below while that generation's check was
+                // installed, and the check has stayed installed since, so every
+                // load that could have taken this handle over wrote a newer
+                // entry. decidedBelow says a check is installed now, not that it
+                // never left. An entry without a generation below is left as it
+                // is, and the report does not use it (module_admission.h, notFor).
                 if (decidedBelow && writeAdmission(handle, path, stored)) {
                     ++admissionsCompleted;
                 }

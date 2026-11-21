@@ -383,8 +383,22 @@ class BridgeIntoAnOlderHost(unittest.TestCase):
         self.assertEqual((without[by_interface]["handle"], without[by_interface]["path"]),
                          (entry["handle"], entry["path"]))
         self.assertIn("decided for /elsewhere/other.so", without[by_interface]["reason"])
+        # The stash says who wrote it, and the reason names that module.
+        self.assertIn(f"written by module {self.tracer} (patch tracer)", without[by_interface]["reason"])
         import agentctl
         self.assertIsNone(agentctl.admission_of(self.host.client, by_interface)["by"])
+
+        # An entry without the file it was decided for, as generations before
+        # 0f2686d wrote them, is not used either.
+        self.host.ok("stash.drop", key=key)
+        pathless = {key: value for key, value in elsewhere.items() if key != "path"}
+        written = self.host.run(self.tracer, {"action": "stashPut", "key": key,
+                                              "base64": base64.b64encode(json.dumps(pathless).encode()).decode()})
+        self.assertEqual(written["code"], 0, written)
+        self.assertNotIn("admittedBy", self.listed()[by_interface])
+        without = {m["id"]: m for m in self.host.run(report, {"action": "status"})["withoutVerdict"]}
+        self.assertEqual(set(without), {by_interface}, without)
+        self.assertIn("written without the file it was decided for", without[by_interface]["reason"])
 
         # Without an entry, the module is listed with that reason.
         self.host.ok("stash.drop", key=key)
@@ -398,6 +412,34 @@ class BridgeIntoAnOlderHost(unittest.TestCase):
         without = {m["id"]: m for m in self.host.run(report, {"action": "status"})["withoutVerdict"]}
         self.assertEqual(set(without), set(self.listed()), without)
         self.assertIn("not installed", without[self.tracer]["reason"])
+
+    def test_a_write_the_stash_refuses_is_listed_in_the_checks_status(self) -> None:
+        first, installed = self.install(self.copy(BRIDGE, "first-bridge.so"))
+        if not installed.get("moduleCheck"):
+            self.skipTest(f"the bridge was built without this host's record: {installed}")
+        self.assertEqual(installed["stashRefused"], [], installed)
+        # The tracer's entry, written by the check at its install, is replaced
+        # by one the tracer writes itself, decided for another file: the host
+        # then lets only the tracer overwrite it.
+        tracer = self.listed()[self.tracer]
+        key = f"{BRIDGE_NAME}/admission/{tracer['handle']}"
+        self.host.ok("stash.drop", key=key)
+        elsewhere = {"admittedBy": "stamp", "interfaceHeadersCompared": 0, "acceptedHeaders": [],
+                     "path": "/elsewhere/tracer.so"}
+        written = self.host.run(self.tracer, {"action": "stashPut", "key": key,
+                                              "base64": base64.b64encode(json.dumps(elsewhere).encode()).decode()})
+        self.assertEqual(written["code"], 0, written)
+
+        # A later generation's install decides that entry again, as one for
+        # another file, and the stash refuses its write.
+        later, taken = self.install(self.copy(BRIDGE, "later-bridge.so"))
+        self.assertTrue(taken["tookOverOpen"], taken)
+        self.assertEqual(taken["stashRefused"],
+                         [{"handle": tracer["handle"], "path": tracer["path"], "code": -2,
+                           "moduleId": self.tracer}], taken)
+        self.assertEqual(json.loads(base64.b64decode(self.host.ok("stash.get", key=key)["base64"]))["path"],
+                         "/elsewhere/tracer.so")
+        self.assertEqual(self.host.run(later, {"action": "status"})["stashRefused"], taken["stashRefused"])
 
     @unittest.skipUnless(PATHLESS_PREDECESSOR, "RUNTIME_AGENT_PATHLESS_PREDECESSOR_BRIDGE names no bridge "
                                                "whose admission entries record no path")

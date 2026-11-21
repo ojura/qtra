@@ -175,9 +175,19 @@ apart. The admission report (`src/agent/modules/admission_report.cpp`), an
 ordinary module, binds `ModuleRegistry::describe` through `patch_bind` and adds
 the three fields to `module.list` from the entry of the module's handle when
 that entry was decided for the module's path; it installs nothing on a host that
-reports admission itself. Its `{"action": "status"}` lists under
-`withoutVerdict` every loaded module `module.list` shows without the fields, by
-`id`, `handle` and `path`, with the `reason`, read at the request.
+reports admission itself. An entry without a `path`, which generations of the
+patch-service module before 0f2686d wrote, is not used: a later generation's
+install completes it with the module's path while the generation that wrote it
+is installed below, a one-off conversion. The report's `{"action": "status"}`
+lists under `withoutVerdict` every loaded module `module.list` shows without
+the fields, by `id`, `handle` and `path`, with the `reason` (no entry, an entry
+that holds no verdict, one written without a path, one decided for another
+file, or the report not installed), and names the entry's writer when another
+module than the patch-service module wrote it, read at the request. The check's
+status lists under `stashRefused` each handle whose entry the stash refused to
+take, with the `moduleId`, the `path` and the stash's `code` (-2 when another
+module wrote the entry under that key: the host lets only the writer's
+descriptor name overwrite it).
 
 `module.list` reports `declaresRelease`, `hadSuccessfulRun`, `hadAttemptedRun`,
 and the recorded `lastExecutor`/`lastTarget` for each snippet module. A module
