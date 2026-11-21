@@ -112,7 +112,9 @@ class AudioActs(unittest.TestCase):
         self.assertGreater(max(difference),5,'the two acts should have different compositions')
         state_file=self.folder/'state.json'
         self.write_state(state_file,{'scene':{'audioStyle':'city'}})
-        self.invoke({'stateFile':str(state_file)})
+        self.invoke({'stateFile':str(state_file),'styleKey':''})
+        self.assertIn('styleKey',self.wait_status(lambda s:bool(s['styleFileError']))['styleFileError'])
+        self.invoke({'styleKey':'scene.audioStyle'})
         state_city=self.wait_status(lambda s:s['style']=='city' and s['captureHops']>water['captureHops'])
         self.assertEqual(state_city['historyRows'],96)
         self.write_state(state_file,{'scene':{'audioStyle':'unknown'}})

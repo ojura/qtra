@@ -303,6 +303,9 @@ bool emitBeatEvents = true;
 enum class VisualStyle { Ring, City, Waterfall };
 VisualStyle visualStyle = VisualStyle::Ring;
 QString visualStateFile;
+// The dotted path, inside that file, of the field that names the style, such
+// as "scene.audioStyle". The caller that owns the file's format supplies it.
+QString visualStyleKey;
 QString visualStateError;
 std::chrono::steady_clock::time_point nextStyleRead{};
 
@@ -339,10 +342,16 @@ void readVisualState()
         visualStateError = error.errorString();
         return;
     }
-    const QString requested = object.value(QStringLiteral("scene")).toObject()
-        .value(QStringLiteral("audioStyle")).toString();
+    if (visualStyleKey.isEmpty()) {
+        visualStateError = QStringLiteral("styleKey names no field of the state file");
+        return;
+    }
+    QJsonValue value = object;
+    for (const QString& part : visualStyleKey.split(QLatin1Char('.'), Qt::SkipEmptyParts))
+        value = value.toObject().value(part);
+    const QString requested = value.toString();
     if (!requested.isEmpty() && !selectStyle(requested)) {
-        visualStateError = QStringLiteral("Unknown audioStyle: ") + requested;
+        visualStateError = QStringLiteral("Unknown style at ") + visualStyleKey + QStringLiteral(": ") + requested;
         return;
     }
     visualStateError.clear();
@@ -1397,7 +1406,8 @@ QJsonObject handover()
     QJsonObject configuration{{QStringLiteral("sensitivity"), currentOptions.sensitivity},
                               {QStringLiteral("dynamicRangeDb"), currentOptions.dynamicRangeDb},
                               {QStringLiteral("style"), styleName()}, {QStringLiteral("events"), emitBeatEvents},
-                              {QStringLiteral("stateFile"), visualStateFile}, {QStringLiteral("installed"), viz != nullptr}};
+                              {QStringLiteral("stateFile"), visualStateFile}, {QStringLiteral("styleKey"), visualStyleKey},
+                              {QStringLiteral("installed"), viz != nullptr}};
     if (!currentOptions.device.empty())
         configuration.insert(QStringLiteral("device"), QString::fromStdString(currentOptions.device));
     return configuration;
@@ -1533,6 +1543,11 @@ void run(const RuntimeAgentHost* host)
         nextStyleRead = {};
         visualStateError.clear();
     }
+    if (request.contains(QStringLiteral("styleKey"))) {
+        visualStyleKey = request.value(QStringLiteral("styleKey")).toString();
+        nextStyleRead = {};
+        visualStateError.clear();
+    }
 
     if (viz != nullptr && visualStyle != VisualStyle::Ring) cube->m_scale = 0.0F;
 
@@ -1550,6 +1565,7 @@ void run(const RuntimeAgentHost* host)
         result.insert(QStringLiteral("sliceDraws"),viz ? static_cast<qint64>(viz->sliceDraws) : 0);
         result.insert(QStringLiteral("style"),styleName());
         result.insert(QStringLiteral("stateFile"),visualStateFile);
+        result.insert(QStringLiteral("styleKey"),visualStyleKey);
         result.insert(QStringLiteral("styleFileError"),visualStateError);
         result.insert(QStringLiteral("captureHops"),analyzer ? static_cast<qint64>(analyzer->hopsAnalyzed()) : 0);
         result.insert(QStringLiteral("historyRows"),viz ? viz->history.count : 0);

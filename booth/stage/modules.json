@@ -3,7 +3,8 @@
   "name": "qt-runtime-cube",
   "modules": [
     {"path": "agent_snippet_audio_pulse.so",
-     "request": {"events": true, "stateFile": {"$var": "stateFile"}, "device": {"$var": "audioDevice"}}},
+     "request": {"events": true, "stateFile": {"$var": "stateFile"}, "styleKey": "scene.audioStyle",
+                 "device": {"$var": "audioDevice"}}},
     {"path": "agent_snippet_orbit_sphere.so", "request": {"restore": true}},
     {"path": "agent_snippet_mobius_ring.so", "request": {"restore": true}},
     {"path": "agent_snippet_party_stage.so",

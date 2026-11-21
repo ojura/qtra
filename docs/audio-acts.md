@@ -26,13 +26,17 @@ cmake --build build/release --target agent_snippet_audio_pulse --parallel 3
 Run its snippet on the render executor with a request such as:
 
 ```json
-{"style":"city","events":true,"stateFile":"/home/juraj/.local/state/larics-dj/state.json"}
+{"style":"city","events":true,"stateFile":"/path/to/state.json","styleKey":"scene.audioStyle"}
 ```
 
-The optional state file is read every half second. Its `scene.audioStyle` field
-selects `city`, `waterfall` or `ring`. Missing style fields keep the selected
-style; a malformed file or unknown style keeps the current act and reports
-`styleFileError`. Pass `stateFile:""` to return to direct style control.
+The optional state file is read every half second, and `styleKey` is the
+dotted path of its field that selects `city`, `waterfall` or `ring`. The caller
+that owns the file says which field that is; the DJ booth passes
+`scene.audioStyle` (`booth/stage/modules.json`). A missing field keeps the
+selected style; a malformed file, a missing `styleKey` or an unknown style keeps
+the current act and reports `styleFileError`. Pass `stateFile:""` to return to
+direct style control. Both fields go to the next generation with the module's
+handover.
 
 The default remains `ring` for existing demo callers. Native style requests
 reject unknown names. `restore:true`, or the module's release entry point, removes
