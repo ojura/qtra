@@ -145,6 +145,28 @@ class CompileSnippetTests(unittest.TestCase):
             with self.assertRaisesRegex(BuildOracleError, "name --output"):
                 compile_module(root / "snippet.cpp", database, context="src/widget.cpp", dry_run=True)
 
+    def test_agentctl_compile_stamps_with_the_host_binary_it_names(self) -> None:
+        # The command line gives --host-binary as text; the oracle reads it as
+        # the file whose build id stamps the module, over the link record's.
+        import agentctl
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from read_build_id import read_build_id
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.make_database(root)
+            self.write_link_record(root)
+            host = Path(sys.executable).resolve()
+            printed = StringIO()
+            with redirect_stdout(printed):
+                status = agentctl.main(["--compact", "compile", str(root / "src" / "widget.cpp"),
+                                        "--build-dir", str(root), "--host-binary", str(host), "--dry-run"])
+            self.assertEqual(status, 0)
+            built = json.loads(printed.getvalue())
+            self.assertEqual(built["buildId"], read_build_id(host))
+            self.assertIn(f'-DRUNTIME_AGENT_TARGET_BUILD_ID="{read_build_id(host)}"', built["arguments"])
+
     def test_command_string_database(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

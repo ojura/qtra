@@ -319,8 +319,9 @@ def compile_source(args: argparse.Namespace, source: Path, output: Path | None =
 
     build = Path(args.build_dir).expanduser().resolve()
     database = Path(args.compile_db).expanduser() if args.compile_db else build / "compile_commands.json"
+    host_binary = getattr(args, "host_binary", None)
     return compile_module(source, database, context=args.context, output=output, optimization=args.optimization,
-                          extra=args.extra, host_binary=getattr(args, "host_binary", None),
+                          extra=args.extra, host_binary=Path(host_binary).expanduser() if host_binary else None,
                           stamp=not getattr(args, "no_build_id", False),
                           interface=not getattr(args, "no_record", False), host=getattr(args, "host", None),
                           respect_access_control=getattr(args, "respect_access_control", False),
