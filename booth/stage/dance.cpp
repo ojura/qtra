@@ -46,6 +46,8 @@
 
 namespace {
 constexpr double pi = 3.14159265358979323846;
+// QPainter's arcs measure angles in sixteenths of a degree.
+constexpr int arcUnits = 16;
 double fraction(double value) { return value - std::floor(value); }
 QColor opacity(QColor color, double value) { color.setAlphaF(std::clamp(value, 0.0, 1.0)); return color; }
 // The acts in the order of the rotation, each with its Croatian name. The
@@ -87,6 +89,221 @@ bool wornTheme(const QString& theme)
 // Set geometry shared by an act's drawing and the marks it offers visitors.
 struct KoloSet { QPointF center; double rx, ry; };
 struct TramSet { double rail, x, y, width, height, wire; };
+
+// The dance's layout unit: one unit is a pixel on a 1440 x 1000 pane.
+struct DanceLayout { static constexpr double referenceWidth = 1440, referenceHeight = 1000; };
+double danceUnit(double w, double h) { return std::min(w / DanceLayout::referenceWidth, h / DanceLayout::referenceHeight); }
+
+// Each act's measures, colours and marks. Places on the pane are shares of
+// its width (x) and height (y, a row); sizes are in the dance's layout unit
+// unless they are shares of the pane or in a performer's own units; speeds
+// are in radians, degrees or shares per second as the drawing reads them.
+// A colour of the palette is the act's colour(i); the others are named here.
+// The marks are where the act puts the stage's visiting walkers and flyer,
+// and its delivery lane (laneRow, at laneAltitude of the height for a
+// flyer).
+
+// The disco: a mirror ball hangs on a thread over a lit floor, its lights
+// falling from it to below the floor, and two fans dance at the sides.
+struct DiscoAct {
+    // The ball: its centre, radius and spin; its tiles, every mirrorEvery-th
+    // in a palette colour and the others mirrors of shine and the tint;
+    // its thread, body, tile edges and rim.
+    static constexpr double ballX = .5, ballY = .36, ball = 105, spin = .14;
+    static constexpr int latitudes = 6, longitudes = 14, mirrorEvery = 5;
+    static constexpr double shine = .27, shineFace = .55, mirrorRed = .8, mirrorGreen = .91, tile = .83, tileEdge = .9, thread = 1.4, rim = 2, rimInk = .55;
+    static QColor threadInk() { return QColor(160, 190, 210, 65); }
+    static QColor body() { return QColor(15, 21, 35, 210); }
+    static QColor tileEdgeInk() { return QColor(12, 18, 32, 145); }
+    // The lights: one per palette colour, from lightFrom of the width
+    // lightSpacing apart, swaying; each is lightBase of the ball's radius
+    // wide at the ball and lightSpread of the width wide at floorBottom.
+    static constexpr int lights = 4;
+    static constexpr double lightFrom = .12, lightSpacing = .255, lightSway = .045, lightSwaySpeed = .13, lightBase = .4, lightSpread = .11;
+    static constexpr double lightTop = .02, lightInk = .11, lightPulse = .025;
+    // The floor: rows x columns tiles from the horizon to floorBottom, the
+    // rows growing by rowGrowth; floorTop of the width wide at the horizon on
+    // each side, floorSpread more at the bottom; each tile breathes.
+    static constexpr int rows = 6, columns = 8;
+    static constexpr double horizon = .59, floorBottom = 1.03, rowGrowth = 1.8, floorTop = .11, floorSpread = .48;
+    static constexpr double tileInk = .045, tileBreath = .035, tileBreathSpeed = .65, tileColumnPhase = .7, tilePulse = .045;
+    static constexpr double tileEdgeAlpha = .25, tileEdgePulse = .09, tileEdgeWidth = 1.1;
+    // The marks: walkers in front of the fans; the flyer circles the ball,
+    // passing in front of it and behind.
+    static constexpr double walkerX = .41, walkerRow = .79, circleSpeed = .5, circleX = .17, circleRow = .62, circleY = .045, flyerAltitude = .26;
+    static constexpr double laneRow = .80, laneAltitude = .40;
+};
+
+// Streamers: ribbons wave across the floor and records turn among them;
+// the fans dance as in the disco.
+struct StreamersAct {
+    // The ribbons: `points` segments each, from ribbonFrom of the width
+    // across ribbonSpan, on ribbonRow waving by ribbonWave, each
+    // ribbonSpacing lower; a glow and a core.
+    static constexpr int ribbons = 7, points = 48;
+    static constexpr double ribbonFrom = -.1, ribbonSpan = 1.2, ribbonRow = .51, ribbonWave = .18, waveSpeed = .2, ribbonPhase = .34, ribbonSpacing = 13;
+    static constexpr double glow = .12, glowWidth = 11, glowPulse = 2, core = .60, coreWidth = 2.7;
+    // The records: circling the centre at recordSpeed, recordRadius around
+    // (recordX, recordRow); their radius breathes and beats.
+    static constexpr int records = 5, grooves = 3;
+    static constexpr double recordSpeed = .16, recordX = .5, recordReach = .29, recordRow = .58, recordRise = .14;
+    static constexpr double recordRadius = 43, recordBreath = 9, recordPulse = 3, rim = .8, rimWidth = 2;
+    static constexpr double grooveFrom = .35, grooveStep = .14, label = .24, hole = 3;
+    static QColor vinyl() { return QColor(10, 15, 28, 220); }
+    static QColor groove() { return QColor(120, 150, 180, 65); }
+    static QColor holeInk() { return QColor("#101522"); }
+    // The marks: walkers between the fans; the flyer weaves along the ribbons.
+    static constexpr double walkerX = .40, walkerRow = .78, weaveSpeed = .2, weave = .32, flyerRow = .74, flyerAltitude = .20, flyerBob = .05, bobSpeed = 2.3;
+    static constexpr double laneRow = .80, laneAltitude = .40;
+};
+
+// The fans of the disco and the streamers: two, at fanX and 1 - fanX.
+struct FansAct {
+    static constexpr int fans = 2;
+    static constexpr double fanX = .25, row = .69, scale = 1.6, lift = .45, liftSwing = .12, liftSpeed = .7;
+};
+
+// The stadium: two rows of fans do the wave, and a card rises over them
+// from cardFrom to cardUntil seconds of every cardCycle; performers are
+// told cardLead seconds ahead.
+struct StadiumAct {
+    static constexpr int rows = 2, columns = 4;
+    static constexpr double fanX = .17, columnSpacing = .22, firstRow = .51, rowSpacing = .24, scale = 1.05, rowGrowth = .25;
+    static constexpr double waveSpeed = .65, columnPhase = .8, rowPhase = .35, waveSharpness = 3;
+    // The card: centred at cardX, cardRow, its outline, its corners and its
+    // words, which fade in and out over cardFade and change every cycle.
+    static constexpr double cardCycle = 22, cardFrom = 1, cardUntil = 5, cardLead = .6, cardFade = .7;
+    static constexpr double cardX = .5, cardRow = .27, cardWidth = 280, cardHeight = 94, outline = 4, corner = 14;
+    static constexpr double words = 46, padX = 14, padY = 8, smallestShare = .8;
+    static QColor cardInk() { return QColor("#0b1829"); }
+    static QColor wordsInk() { return QColor("#f7fcff"); }
+    // The marks: walkers in the aisle between the rows; the flyer films the crowd.
+    static constexpr double walkerX = .28, aisle = .63, filmSpeed = .19, film = .34, flyerAltitude = .27, laneAltitude = .25;
+};
+
+// The conga: a line of six robots winds across the floor along a path
+// through the pane, the leader in a hat at its head.
+struct CongaAct {
+    // The path: progress 0 to 1 runs from pathFrom across pathSpan of the
+    // width, on pathRow waving by pathWave.
+    static constexpr double pathFrom = -.15, pathSpan = 1.3, pathRow = .63, pathWave = .07, pathSpeed = .20;
+    // The line: robots `spacing` apart from `start`, moving `speed` a second.
+    static constexpr int robots = 6, trailPoints = 64;
+    static constexpr double start = .8, speed = .018, spacing = .11, scale = 1.45;
+    static constexpr double gaitSpeed = 3.2, gaitPhase = .64, gaitBounce = 4, pulseBounce = 2;
+    static constexpr double reach = 80, maxReach = 116, handY = -82, handStep = 5, wavingHandY = -116;
+    // The trail they follow, the shadow under each.
+    static constexpr double trailDrop = 8, trailInk = .23, trailWidth = 2;
+    static QColor shadow() { return QColor(0, 0, 0, 70); }
+    static constexpr QRectF shadowBox{-38, -1, 76, 10};
+    // A robot's drawing, in its own units: its limbs, body, chest light and
+    // head; the leader's head is a disc with rings and a hat, the others'
+    // rounded boxes with an antenna.
+    static constexpr double limbInk = .88, limbWidth = 6, handInk = .95, hand = 5;
+    static constexpr double bodyEdge = .9, bodyEdgeWidth = 2.5, bodyCorner = 9, headCorner = 10;
+    static constexpr double chestLight = .15, chest = 16, chestCore = .65, chestCoreSize = 6, chestCorePulse = 2, chestY = -61;
+    static constexpr int rings = 3;
+    static constexpr double ringInk = .35, ringRadius = 20, ringStep = 4, headY = -113, face = 14, antennaSway = 5, antennaTip = 4;
+    static QColor body() { return QColor(13, 22, 36, 235); }
+    static QColor head() { return QColor(13, 22, 36, 245); }
+    static QColor leaderHead() { return QColor(8, 13, 25, 245); }
+    static QColor eyes() { return QColor("#ccfbff"); }
+    // The marks: the walkers join the end of the line; the flyer leads it.
+    static constexpr int firstWalker = robots;
+    static constexpr double flyerAhead = .07, flyerAltitude = .24, laneRow = .80, laneAltitude = .40;
+};
+
+// The kolo: eight dancers hold hands in a ring on an oval floor.
+struct KoloAct {
+    static constexpr int dancers = 8;
+    static constexpr double centreX = .5, centreRow = .65, radiusX = .32, radiusY = .13;
+    static constexpr double turnSpeed = .15, stepSpeed = 3.6, stepPhase = .12, scale = 1.40, depthScale = .20;
+    static constexpr double stepBounce = 5, pulseBounce = 2, shoulderHeight = 73, handSway = 12, handSpeed = 1.8;
+    // The floor under the ring.
+    static constexpr double floorDrop = 9, floorX = 35, floorY = 20, floorEdge = .26, floorEdgeWidth = 3;
+    static QColor floor() { return QColor(8, 20, 34, 70); }
+    static QColor shadow() { return QColor(0, 0, 0, 65); }
+    static constexpr QRectF shadowBox{-36, -2, 72, 12};
+    // A dancer's arms to the shared hands, in layout units, and its drawing
+    // in its own units.
+    static constexpr double armInk = .95, armWidth = 6, shoulderX = 23, elbowSag = 8, hand = 5;
+    static constexpr double limbWidth = 5, bodyEdgeWidth = 3.5, bodyCorner = 8, headCorner = 10, antennaTip = 5, chestLight = .45, chest = 15;
+    static constexpr QRectF bodyBox{-27, -83, 54, 49}, headBox{-34, -128, 68, 37};
+    static QColor handInk() { return QColor("#fff1b8"); }
+    static QColor bodyInk() { return QColor("#0b2033"); }
+    static QColor eyes() { return QColor("#edffff"); }
+    // The marks: two walkers turn a small ring inside the kolo against its
+    // direction; the flyer circles above the dancers with a record.
+    static constexpr double walkerSpeed = .34, walkerRing = .42, flyerSpeed = .21, flyerRing = .62, flyerAltitude = .27;
+    static constexpr double laneBelow = .07, laneAltitude = .40;
+};
+
+// The tram: a large blue tram sways on its rails through a travelling city,
+// dancing passengers in its windows and its destination sign above them.
+struct TramAct {
+    // The tram on its rails and its wire.
+    static constexpr double rail = .79, widthShare = .79, height = 245, swayX = .065, swaySpeed = .17, lift = 24, bob = 2, bobSpeed = 4, wire = 65;
+    // The sign: inset in the tram's top, its text inset, the route number
+    // and the stop, which change every stopSeconds.
+    static constexpr double signX = 20, signY = 9, signHeight = 26, signCorner = 5, signInset = 10, signPixels = 18;
+    static constexpr double routeWidth = 34, stopInset = 46, stopSeconds = 4, smallestShare = .8;
+    static QColor signInk() { return QColor("#07263e"); }
+    static QColor signWords() { return QColor("#ffe59b"); }
+    // The city: buildings passing behind.
+    static constexpr int buildings = 9, windowRows = 4, windowColumns = 3;
+    static constexpr double cityRow = .49, cityBottom = .69, cityFrom = -.1, citySpan = 1.2, citySpeed = .011, buildingWidth = .12;
+    static constexpr double buildingHeight = 125, buildingSpread = 110, buildingStep = 53, buildingCorner = 5, buildingEdge = .35, buildingEdgeWidth = 2;
+    static constexpr double windowX = 15, windowY = 20, windowSpacingX = 27, windowSpacingY = 35, windowWidth = 13, windowHeight = 20;
+    static constexpr double windowInk = .28, windowPulse = .15;
+    static QColor building(int index) { return QColor(15, 34 + index % 3 * 7, 56, 210); }
+    // The rails and their ties.
+    static constexpr int ties = 28;
+    static constexpr double gauge = 17, railWidth = 3, tieSpeed = .04, tieWidth = 4, tieSlant = 8;
+    static QColor railInk() { return QColor("#92b9ca"); }
+    static QColor tieInk() { return QColor(72, 93, 108, 150); }
+    // The pole to the wire, the wheels, the body and its windows.
+    static constexpr double wireWidth = 3, poleAt = .55, poleFoot = 35, poleKnee = 15, poleKneeY = 34, poleHead = 20;
+    static constexpr std::array<double, 4> axles{.16, .25, .72, .81};
+    static constexpr double axleDrop = 10, wheel = 25, spoke = 18, spin = 4, wheelEdge = 3, bodyEdge = 3, bodyCorner = 25;
+    static constexpr int windows = 6;
+    static constexpr double windowGap = 12, windowSide = 19, windowTop = 43, passengerWindow = 147, windowCorner = 10, windowEdge = 3, clipInset = 2;
+    static constexpr double passengerDrop = 25, passengerScale = 1.13, passengerLift = .6, passengerSwing = .35, passengerSpeed = 2.6, passengerPhase = .8;
+    static constexpr double stripeY = 207, stripeInset = 16, stripeWidth = 3, lampY = 215, lampHeight = 12, lampCorner = 4, headlampWidth = 24, headlampInset = 38, taillampWidth = 15, taillampInset = 14;
+    static QColor wireInk() { return QColor("#c5e0ea"); }
+    static QColor wheelEdgeInk() { return QColor("#c8e6f3"); }
+    static QColor wheelInk() { return QColor("#081320"); }
+    static QColor bodyTop() { return QColor("#55bfff"); }
+    static QColor bodyBottom() { return QColor("#0752b6"); }
+    static QColor bodyEdgeInk() { return QColor("#bceeff"); }
+    static QColor windowEdgeInk() { return QColor("#c6edff"); }
+    static QColor windowInkDark() { return QColor("#0b243d"); }
+    static QColor stripe() { return QColor("#e1f7ff"); }
+    static QColor headlamp() { return QColor("#ffe9aa"); }
+    static QColor taillamp() { return QColor("#ff9275"); }
+    // The marks: walkers wait on the platform in front of the tram; the
+    // flyer patrols above its roof, in front of the overhead wire.
+    static constexpr double platform = 70, walkerX = .30, patrolSpeed = .23, patrol = .30, patrolFloor = 34, belowWire = 70;
+};
+
+// The dance's colours outside the palette: the dark of the fans' bodies and
+// the stadium's card, and the ink and white of the props.
+struct DanceInk {
+    static QColor dark() { return QColor("#0b1829"); }
+    static QColor propInk() { return QColor("#0a1423"); }
+    static QColor propWhite() { return QColor("#f2fbff"); }
+};
+
+// A fan, in its own units: its head and body, how its bounce follows its
+// lift, how far its carrying hand reaches, the hand it waves with its lift,
+// its limbs, body and face.
+struct Fan {
+    static constexpr QRectF head{-33, -121, 66, 35}, body{-27, -80, 54, 49};
+    static constexpr double liftBounce = 10, reach = 78, maxReach = 112;
+    static constexpr double handX = 43, handY = -61, handLift = 43;
+    static constexpr double limbWidth = 5, edgeWidth = 3.5, bodyCorner = 8, headCorner = 10, hand = 5, toe = 9, chestLight = .45, chest = 16, smileWidth = 3;
+    static QPointF restingHand(double side, double lift) { return QPointF(side * handX, handY - handLift * lift); }
+    static QColor eyes() { return QColor("#e4fcff"); }
+};
 
 class PartyDance final : public QWidget {
 public:
@@ -282,7 +499,7 @@ private:
         if (!isVisible()) return;
         decayPulse();
         QElapsedTimer work; work.start();
-        const double w = width(), h = height(), u = std::min(w / 1440.0, h / 1000.0);
+        const double w = width(), h = height(), u = danceUnit(w, h);
         const double t = seconds();
         if (w < 2 || h < 2) return;
         // A held prop's extent comes from its own drawing. It is measured here,
@@ -745,44 +962,62 @@ private:
     // The act's clock in seconds. A test can set it (clockSeconds) to reach a
     // moment of an act, such as the stadium card.
     double seconds() const { return clock_.elapsed() / 1000.0 + clockOffset_; }
-    KoloSet koloSet(double w, double h) const { return {QPointF(w * .5, h * .65), w * .32, h * .13}; }
+    KoloSet koloSet(double w, double h) const
+    {
+        using K = KoloAct;
+        return {QPointF(w * K::centreX, h * K::centreRow), w * K::radiusX, h * K::radiusY};
+    }
     // The acts' text areas. The drawing and the keep-clear regions published
     // with the marks use these same boxes.
-    QRectF tramSignPanel(const TramSet& set, double u) const { return QRectF(set.x + 20 * u, set.y + 9 * u, set.width - 40 * u, 26 * u); }
-    QRectF stadiumCard(double w, double h, double u) const { return QRectF(w * .5 - 140 * u, h * .27 - 47 * u, 280 * u, 94 * u); }
-    static double stadiumCardOutline(double u) { return 4 * u; }
-    // The card shows from cardFrom to cardUntil seconds of every cardCycle
-    // seconds of the stadium act; performers are told cardLead seconds ahead.
-    static constexpr double cardCycle = 22, cardFrom = 1, cardUntil = 5, cardLead = .6;
-    static double stadiumCardPhase(double t) { return std::fmod(t, cardCycle); }
+    QRectF tramSignPanel(const TramSet& set, double u) const
+    {
+        using T = TramAct;
+        return QRectF(set.x + T::signX * u, set.y + T::signY * u, set.width - 2 * T::signX * u, T::signHeight * u);
+    }
+    QRectF stadiumCard(double w, double h, double u) const
+    {
+        using S = StadiumAct;
+        return QRectF(w * S::cardX - S::cardWidth / 2 * u, h * S::cardRow - S::cardHeight / 2 * u, S::cardWidth * u, S::cardHeight * u);
+    }
+    static double stadiumCardOutline(double u) { return StadiumAct::outline * u; }
+    static double stadiumCardPhase(double t) { return std::fmod(t, StadiumAct::cardCycle); }
     TramSet tramSet(double w, double h, double u, double t) const
     {
-        const double rail = h * .79, width = w * .79, height = 245 * u;
-        const double x = w * .5 - width * .5 + w * .065 * std::sin(t * .17);
-        const double y = rail - height - 24 * u + 2 * u * std::sin(t * 4);
-        return {rail, x, y, width, height, y - 65 * u};
+        using T = TramAct;
+        const double rail = h * T::rail, width = w * T::widthShare, height = T::height * u;
+        const double x = w / 2 - width / 2 + w * T::swayX * std::sin(t * T::swaySpeed);
+        const double y = rail - height - T::lift * u + T::bob * u * std::sin(t * T::bobSpeed);
+        return {rail, x, y, width, height, y - T::wire * u};
     }
     QPointF congaPoint(double w, double h, double t, double progress) const
     {
-        return {w * (progress * 1.3 - .15), h * (.63 + .07 * std::sin(progress * 2 * pi + t * .20))};
+        using C = CongaAct;
+        return {w * (progress * C::pathSpan + C::pathFrom), h * (C::pathRow + C::pathWave * std::sin(progress * 2 * pi + t * C::pathSpeed))};
     }
+    // How far along the conga's path the line's `place`-th dancer is: the
+    // robots are places 0 to 5, the walkers who join the end follow them.
+    static double congaProgress(double t, int place) { using C = CongaAct; return fraction(C::start + t * C::speed - place * C::spacing); }
     Performer fanPerformer(const QString& name, QPointF at, double scale, double lift, int id, bool carries, int handSide) const
     {
         Performer fan; fan.name = name; fan.at = at; fan.scale = scale; fan.lift = lift; fan.id = id;
-        fan.bounce = 10 * lift + pulse_; fan.carries = carries; fan.handSide = handSide; fan.toast = carries && handSide < 0;
-        fan.head = fanHead(); fan.body = fanBody(); fan.reach = 78; fan.maxReach = 112; fan.handY = -61 - 43 * lift;
+        fan.bounce = Fan::liftBounce * lift + pulse_; fan.carries = carries; fan.handSide = handSide; fan.toast = carries && handSide < 0;
+        fan.head = Fan::head; fan.body = Fan::body; fan.reach = Fan::reach; fan.maxReach = Fan::maxReach; fan.handY = Fan::restingHand(1, lift).y();
         return fan;
     }
     Performer congaPerformer(int robot, double w, double h, double u, double t) const
     {
+        using C = CongaAct;
         Performer r; r.name = QStringLiteral("dance.conga.robot.%1").arg(robot); r.robot = true; r.id = robot;
-        r.at = congaPoint(w, h, t, fraction(.8 + t * .018 - robot * .11)); r.scale = u * 1.45;
-        r.gait = std::sin(t * 3.2 - robot * .64); r.bounce = 4 * std::abs(r.gait) + 2 * pulse_;
-        r.carries = robot == 0 || robot == 3; r.toast = robot == 3; r.handSide = 1;
+        r.at = congaPoint(w, h, t, congaProgress(t, robot)); r.scale = u * C::scale;
+        r.gait = std::sin(t * C::gaitSpeed - robot * C::gaitPhase); r.bounce = C::gaitBounce * std::abs(r.gait) + C::pulseBounce * pulse_;
+        r.carries = congaCarries(robot); r.toast = congaToasts(robot); r.handSide = 1;
         r.head = congaHead(robot); r.body = congaBody(); r.hat = congaHat(robot);
-        r.reach = 80; r.maxReach = 116; r.handY = -82 + 5 * r.gait;
+        r.reach = C::reach; r.maxReach = C::maxReach; r.handY = C::handY + C::handStep * r.gait;
         return r;
     }
+    // The conga's leader and its fourth robot carry props; the fourth toasts.
+    static bool congaCarries(int robot) { return robot == 0 || robot == 3; }
+    static bool congaToasts(int robot) { return robot == 3; }
     // The performers of an act that can carry props, in drawing order. The
     // kolo's dancers hold hands and the tram's passengers ride inside it, so
     // those acts have none.
@@ -790,26 +1025,32 @@ private:
     {
         std::vector<Performer> performers;
         if (act == QStringLiteral("disco") || act == QStringLiteral("streamers")) {
-            for (int fan = 0; fan < 2; ++fan)
-                performers.push_back(fanPerformer(QStringLiteral("dance.fan.%1").arg(fan), QPointF(w * (fan ? .75 : .25), h * .69),
-                                                  u * 1.6, .45 + .12 * std::sin(t * .7 + fan), fan, true, fan ? -1 : 1));
+            using F = FansAct;
+            for (int fan = 0; fan < F::fans; ++fan)
+                performers.push_back(fanPerformer(QStringLiteral("dance.fan.%1").arg(fan), QPointF(w * (fan ? 1 - F::fanX : F::fanX), h * F::row),
+                                                  u * F::scale, F::lift + F::liftSwing * std::sin(t * F::liftSpeed + fan), fan, true, fan ? -1 : 1));
         } else if (act == QStringLiteral("stadium")) {
-            for (int row = 0; row < 2; ++row) for (int col = 0; col < 4; ++col)
-                performers.push_back(fanPerformer(QStringLiteral("dance.stadium.fan.%1").arg(row * 4 + col),
-                    QPointF(w * (.17 + col * .22), h * (.51 + row * .24)), u * (1.05 + row * .25),
-                    std::pow(std::max(0.0, std::cos(t * .65 - col * .8 - row * .35)), 3), row * 4 + col,
-                    row == 1 && (col == 1 || col == 2), col < 2 ? 1 : -1));
+            using S = StadiumAct;
+            for (int row = 0; row < S::rows; ++row) for (int col = 0; col < S::columns; ++col)
+                performers.push_back(fanPerformer(QStringLiteral("dance.stadium.fan.%1").arg(row * S::columns + col),
+                    QPointF(w * (S::fanX + col * S::columnSpacing), h * (S::firstRow + row * S::rowSpacing)), u * (S::scale + row * S::rowGrowth),
+                    std::pow(std::max(0.0, std::cos(t * S::waveSpeed - col * S::columnPhase - row * S::rowPhase)), S::waveSharpness), row * S::columns + col,
+                    stadiumCarries(row, col), col < S::columns / 2 ? 1 : -1));
         } else if (act == QStringLiteral("conga")) {
-            for (int robot = 5; robot >= 0; --robot) performers.push_back(congaPerformer(robot, w, h, u, t));
+            for (int robot = CongaAct::robots - 1; robot >= 0; --robot) performers.push_back(congaPerformer(robot, w, h, u, t));
         }
         return performers;
     }
+    // The two middle fans of the stadium's front row carry props.
+    static bool stadiumCarries(int row, int col) { return row == StadiumAct::rows - 1 && (col == 1 || col == 2); }
     struct Disc { QPointF center; double radius; };
-    Disc discoBall(double w, double h, double u) const { return {QPointF(w * .5, h * .36), 105 * u}; }
+    Disc discoBall(double w, double h, double u) const { using D = DiscoAct; return {QPointF(w * D::ballX, h * D::ballY), D::ball * u}; }
     Disc streamerRecord(int record, double w, double h, double u, double t) const
     {
-        const double phase = t * .16 + record * 2 * pi / 5;
-        return {QPointF(w * (.5 + .29 * std::cos(phase)), h * (.58 + .14 * std::sin(phase))), (43 + 9 * std::sin(phase) + 3 * pulse_) * u};
+        using S = StreamersAct;
+        const double phase = t * S::recordSpeed + record * 2 * pi / S::records;
+        return {QPointF(w * (S::recordX + S::recordReach * std::cos(phase)), h * (S::recordRow + S::recordRise * std::sin(phase))),
+                (S::recordRadius + S::recordBreath * std::sin(phase) + S::recordPulse * pulse_) * u};
     }
     static QRectF discBox(const Disc& disc) { return QRectF(disc.center - QPointF(disc.radius, disc.radius), QSizeF(2, 2) * disc.radius); }
     // Everything on the set that something keeps clear of, by kind: the act's
@@ -824,17 +1065,18 @@ private:
         } else if (act == QStringLiteral("stadium")) {
             // The card is announced before it fades in, so performers move
             // away before it shows. Half its outline lies outside its box.
+            using S = StadiumAct;
             const double phase = stadiumCardPhase(t), rim = stadiumCardOutline(u) / 2;
-            if (phase >= cardFrom - cardLead && phase < cardUntil + cardLead)
+            if (phase >= S::cardFrom - S::cardLead && phase < S::cardUntil + S::cardLead)
                 regions.push_back({QStringLiteral("dance.stadium.card"), stadiumCard(w, h, u).adjusted(-rim, -rim, rim, rim),
-                                   phase >= cardFrom && phase < cardUntil});
+                                   phase >= S::cardFrom && phase < S::cardUntil});
         }
         for (const auto& performer : performers)
             regions.push_back({performer.name, performer.region(), true, QStringLiteral("performer")});
         if (act == QStringLiteral("disco"))
             regions.push_back({QStringLiteral("dance.disco.ball"), discBox(discoBall(w, h, u)), true, QStringLiteral("scenery")});
         if (act == QStringLiteral("streamers"))
-            for (int record = 0; record < 5; ++record)
+            for (int record = 0; record < StreamersAct::records; ++record)
                 regions.push_back({QStringLiteral("dance.record.%1").arg(record), discBox(streamerRecord(record, w, h, u, t)), true,
                                    QStringLiteral("scenery")});
         return regions;
@@ -844,7 +1086,7 @@ private:
     party_scene::Formation formation() const
     {
         party_scene::Formation result;
-        const double w = width(), h = height(), u = std::min(w / 1440.0, h / 1000.0), t = seconds();
+        const double w = width(), h = height(), u = danceUnit(w, h), t = seconds();
         if (!isVisible() || w < 2 || h < 2) return result;
         const auto facing = [](double velocity) { return velocity < 0 ? -1.0 : 1.0; };
         const QString act = currentAct();
@@ -852,133 +1094,146 @@ private:
         if (act == QStringLiteral("kolo")) {
             // Two walkers turn a small ring inside the kolo, against its
             // direction; the flyer circles above the dancers with a record.
+            using K = KoloAct;
             const auto set = koloSet(w, h);
             for (int k = 0; k < 2; ++k) {
-                const double a = -t * .34 + k * pi;
-                result.walkers.push_back({set.center + QPointF(set.rx * .42 * std::cos(a), set.ry * .42 * std::sin(a)), 0,
+                const double a = -t * K::walkerSpeed + k * pi;
+                result.walkers.push_back({set.center + QPointF(set.rx * K::walkerRing * std::cos(a), set.ry * K::walkerRing * std::sin(a)), 0,
                                           facing(std::sin(a)), false});
             }
-            const double b = t * .21;
-            result.flyers.push_back({set.center + QPointF(set.rx * .62 * std::cos(b), set.ry * .62 * std::sin(b)), h * .27,
+            const double b = t * K::flyerSpeed;
+            result.flyers.push_back({set.center + QPointF(set.rx * K::flyerRing * std::cos(b), set.ry * K::flyerRing * std::sin(b)), h * K::flyerAltitude,
                                      facing(-std::sin(b)), true});
-            result.laneY = set.center.y() + set.ry + h * .07; result.laneAltitude = result.laneY - h * .40;
+            result.laneY = set.center.y() + set.ry + h * K::laneBelow; result.laneAltitude = result.laneY - h * K::laneAltitude;
         } else if (act == QStringLiteral("tram")) {
             // Walkers wait on the platform in front of the tram; the flyer
             // patrols above its roof, in front of the overhead wire.
+            using T = TramAct;
             const auto set = tramSet(w, h, u, t);
-            const double platform = set.rail + 70 * u, flight = set.wire - 70 * u, s = t * .23;
-            result.walkers = {{QPointF(w * .30, platform), 0, 1, false}, {QPointF(w * .70, platform), 0, -1, false}};
-            result.flyers.push_back({QPointF(w * (.5 + .30 * std::sin(s)), set.rail + 34 * u), set.rail + 34 * u - flight,
+            const double platform = set.rail + T::platform * u, flight = set.wire - T::belowWire * u, s = t * T::patrolSpeed;
+            result.walkers = {{QPointF(w * T::walkerX, platform), 0, 1, false}, {QPointF(w * (1 - T::walkerX), platform), 0, -1, false}};
+            result.flyers.push_back({QPointF(w * (.5 + T::patrol * std::sin(s)), set.rail + T::patrolFloor * u), set.rail + T::patrolFloor * u - flight,
                                      facing(std::cos(s)), false});
             result.laneY = platform; result.laneAltitude = platform - flight;
         } else if (act == QStringLiteral("conga")) {
             // The walkers join the end of the line; the flyer leads it.
+            using C = CongaAct;
             for (int k = 0; k < 2; ++k)
-                result.walkers.push_back({congaPoint(w, h, t, fraction(.8 + t * .018 - (6 + k) * .11)), 0, 1, false});
-            result.flyers.push_back({congaPoint(w, h, t, fraction(.8 + t * .018 + .07)), h * .24, 1, true});
-            result.laneY = h * .80; result.laneAltitude = h * .40;
+                result.walkers.push_back({congaPoint(w, h, t, congaProgress(t, C::firstWalker + k)), 0, 1, false});
+            result.flyers.push_back({congaPoint(w, h, t, fraction(C::start + t * C::speed + C::flyerAhead)), h * C::flyerAltitude, 1, true});
+            result.laneY = h * C::laneRow; result.laneAltitude = h * C::laneAltitude;
         } else if (act == QStringLiteral("stadium")) {
             // Walkers stand in the aisle between the rows; the flyer films the crowd.
-            const double s = t * .19;
-            result.walkers = {{QPointF(w * .28, h * .63), 0, 1, false}, {QPointF(w * .72, h * .63), 0, -1, false}};
-            result.flyers.push_back({QPointF(w * (.5 + .34 * std::sin(s)), h * .63), h * .27, facing(std::cos(s)), false});
-            result.laneY = h * .63; result.laneAltitude = h * .25;
+            using S = StadiumAct;
+            const double s = t * S::filmSpeed;
+            result.walkers = {{QPointF(w * S::walkerX, h * S::aisle), 0, 1, false}, {QPointF(w * (1 - S::walkerX), h * S::aisle), 0, -1, false}};
+            result.flyers.push_back({QPointF(w * (.5 + S::film * std::sin(s)), h * S::aisle), h * S::flyerAltitude, facing(std::cos(s)), false});
+            result.laneY = h * S::aisle; result.laneAltitude = h * S::laneAltitude;
         } else if (act == QStringLiteral("streamers")) {
             // Walkers dance between the fans; the flyer weaves along the ribbons.
-            const double s = t * .2;
-            result.walkers = {{QPointF(w * .40, h * .78), 0, 1, false}, {QPointF(w * .60, h * .78), 0, -1, false}};
-            result.flyers.push_back({QPointF(w * (.5 + .32 * std::sin(s)), h * .74), h * (.20 + .05 * std::sin(s * 2.3)),
+            using S = StreamersAct;
+            const double s = t * S::weaveSpeed;
+            result.walkers = {{QPointF(w * S::walkerX, h * S::walkerRow), 0, 1, false}, {QPointF(w * (1 - S::walkerX), h * S::walkerRow), 0, -1, false}};
+            result.flyers.push_back({QPointF(w * (.5 + S::weave * std::sin(s)), h * S::flyerRow), h * (S::flyerAltitude + S::flyerBob * std::sin(s * S::bobSpeed)),
                                      facing(std::cos(s)), false});
-            result.laneY = h * .80; result.laneAltitude = h * .40;
+            result.laneY = h * S::laneRow; result.laneAltitude = h * S::laneAltitude;
         } else {
             // Walkers dance on the floor in front of the fans; the flyer
             // circles the disco ball, passing in front of and behind it.
-            const double b = t * .5;
-            result.walkers = {{QPointF(w * .41, h * .79), 0, 1, false}, {QPointF(w * .59, h * .79), 0, -1, false}};
-            result.flyers.push_back({QPointF(w * (.5 + .17 * std::cos(b)), h * (.62 + .045 * std::sin(b))), h * .26,
+            using D = DiscoAct;
+            const double b = t * D::circleSpeed;
+            result.walkers = {{QPointF(w * D::walkerX, h * D::walkerRow), 0, 1, false}, {QPointF(w * (1 - D::walkerX), h * D::walkerRow), 0, -1, false}};
+            result.flyers.push_back({QPointF(w * (D::ballX + D::circleX * std::cos(b)), h * (D::circleRow + D::circleY * std::sin(b))), h * D::flyerAltitude,
                                      facing(-std::sin(b)), false});
-            result.laneY = h * .80; result.laneAltitude = h * .40;
+            result.laneY = h * D::laneRow; result.laneAltitude = h * D::laneAltitude;
         }
         result.keepClear = actRegions(act, cast(act, w, h, u, t), w, h, u, t);
         result.keepClear.insert(result.keepClear.end(), propRegions_.begin(), propRegions_.end());
         return result;
     }
+    // The palette the acts colour their parts from: a song's revision turns
+    // it, and a warm song starts warmShift colours along.
     QColor color(int index) const
     {
-        const QColor palette[] = {QColor("#63efff"), QColor("#ff6bc9"), QColor("#ffd166"), QColor("#8b81ff")};
-        return palette[(index + songRevision_ + (cool_ ? 0 : 2)) % 4];
+        static const std::array<QColor, 4> palette{QColor("#63efff"), QColor("#ff6bc9"), QColor("#ffd166"), QColor("#8b81ff")};
+        constexpr int warmShift = 2;
+        return palette[std::size_t((index + songRevision_ + (cool_ ? 0 : warmShift)) % int(palette.size()))];
     }
     void submitDisco(party_scene::Frame& frame, double w, double h, double u, double t)
     {
+        using D = DiscoAct;
         const Disc disc = discoBall(w, h, u); const QPointF ball = disc.center; const double radius = disc.radius;
-        const double horizon = h * .59, bottom = h * 1.03;
-        frame.add(QStringLiteral("dance.disco.lights"), party_scene::groundDepth(.59), [&](QPainter& p) {
+        const double horizon = h * D::horizon, bottom = h * D::floorBottom;
+        frame.add(QStringLiteral("dance.disco.lights"), party_scene::groundDepth(D::horizon), [&](QPainter& p) {
             p.setPen(Qt::NoPen);
-            for (int i = 0; i < 4; ++i) {
-                const double end = w * (.12 + i * .255 + .045 * std::sin(t * .13 + i));
+            for (int i = 0; i < D::lights; ++i) {
+                const double end = w * (D::lightFrom + i * D::lightSpacing + D::lightSway * std::sin(t * D::lightSwaySpeed + i));
                 QLinearGradient light(ball, QPointF(end, bottom));
-                light.setColorAt(0, opacity(color(i), .02)); light.setColorAt(1, opacity(color(i), .11 + .025 * pulse_));
-                p.setBrush(light); p.drawPolygon(QPolygonF{ball + QPointF(-radius * .4, 0), ball + QPointF(radius * .4, 0),
-                    QPointF(end + w * .11, bottom), QPointF(end - w * .11, bottom)});
+                light.setColorAt(0, opacity(color(i), D::lightTop)); light.setColorAt(1, opacity(color(i), D::lightInk + D::lightPulse * pulse_));
+                p.setBrush(light); p.drawPolygon(QPolygonF{ball + QPointF(-radius * D::lightBase, 0), ball + QPointF(radius * D::lightBase, 0),
+                    QPointF(end + w * D::lightSpread, bottom), QPointF(end - w * D::lightSpread, bottom)});
             }
         });
         frame.ground(QStringLiteral("dance.disco.floor"), [&](QPainter& p) {
-            for (int row = 0; row < 6; ++row) {
-                const double a = std::pow(row / 6.0, 1.8), b = std::pow((row + 1) / 6.0, 1.8);
+            for (int row = 0; row < D::rows; ++row) {
+                const double a = std::pow(row / double(D::rows), D::rowGrowth), b = std::pow((row + 1) / double(D::rows), D::rowGrowth);
                 const double y1 = horizon + (bottom - horizon) * a, y2 = horizon + (bottom - horizon) * b;
-                for (int col = 0; col < 8; ++col) {
-                    const double left = (col - 4) / 4.0, right = (col - 3) / 4.0;
-                    const QPolygonF tile{QPointF(w * .5 + left * w * (.11 + .48 * a), y1),
-                        QPointF(w * .5 + right * w * (.11 + .48 * a), y1),
-                        QPointF(w * .5 + right * w * (.11 + .48 * b), y2),
-                        QPointF(w * .5 + left * w * (.11 + .48 * b), y2)};
+                const double half = D::columns / 2;
+                for (int col = 0; col < D::columns; ++col) {
+                    const double left = (col - half) / half, right = (col + 1 - half) / half;
+                    const auto x = [&](double side, double depth) { return w / 2 + side * w * (D::floorTop + D::floorSpread * depth); };
+                    const QPolygonF tile{QPointF(x(left, a), y1), QPointF(x(right, a), y1), QPointF(x(right, b), y2), QPointF(x(left, b), y2)};
                     const QColor shade = color(col + row);
-                    p.setBrush(opacity(shade, .045 + .035 * (1 + std::sin(t * .65 + col * .7 + row)) + .045 * pulse_));
-                    p.setPen(QPen(opacity(shade, .25 + .09 * pulse_), 1.1 * u)); p.drawPolygon(tile);
+                    p.setBrush(opacity(shade, D::tileInk + D::tileBreath * (1 + std::sin(t * D::tileBreathSpeed + col * D::tileColumnPhase + row))
+                                                  + D::tilePulse * pulse_));
+                    p.setPen(QPen(opacity(shade, D::tileEdgeAlpha + D::tileEdgePulse * pulse_), D::tileEdgeWidth * u)); p.drawPolygon(tile);
                 }
             }
         });
-        frame.add(QStringLiteral("dance.disco.ball"), party_scene::groundDepth(.59), [&](QPainter& p) {
-            p.setPen(QPen(QColor(160, 190, 210, 65), 1.4 * u)); p.drawLine(QPointF(ball.x(), 0), ball - QPointF(0, radius));
-            p.setPen(Qt::NoPen); p.setBrush(QColor(15, 21, 35, 210)); p.drawEllipse(ball, radius, radius);
-            for (int row = 0; row < 6; ++row) for (int col = 0; col < 14; ++col) {
-                const double lat1 = -pi / 2 + row * pi / 6, lat2 = lat1 + pi / 6;
-                const double lon1 = col * 2 * pi / 14 + t * .14, lon2 = lon1 + 2 * pi / 14;
+        frame.add(QStringLiteral("dance.disco.ball"), party_scene::groundDepth(D::horizon), [&](QPainter& p) {
+            p.setPen(QPen(D::threadInk(), D::thread * u)); p.drawLine(QPointF(ball.x(), 0), ball - QPointF(0, radius));
+            p.setPen(Qt::NoPen); p.setBrush(D::body()); p.drawEllipse(ball, radius, radius);
+            for (int row = 0; row < D::latitudes; ++row) for (int col = 0; col < D::longitudes; ++col) {
+                const double lat1 = -pi / 2 + row * pi / D::latitudes, lat2 = lat1 + pi / D::latitudes;
+                const double lon1 = col * 2 * pi / D::longitudes + t * D::spin, lon2 = lon1 + 2 * pi / D::longitudes;
                 const double face = std::cos((lon1 + lon2) / 2);
                 if (face <= 0) continue;
                 auto point = [&](double lat, double lon) { return ball + QPointF(std::cos(lat) * std::sin(lon), std::sin(lat)) * radius; };
-                const double shine = .27 + .55 * face * std::cos((lat1 + lat2) / 2);
-                QColor tile = ((row + col) % 5 == 0) ? color(row + col) : QColor::fromRgbF(shine * .8, shine * .91, shine);
-                p.setBrush(opacity(tile, .83)); p.setPen(QPen(QColor(12, 18, 32, 145), .9 * u));
+                const double shine = D::shine + D::shineFace * face * std::cos((lat1 + lat2) / 2);
+                QColor tile = ((row + col) % D::mirrorEvery == 0) ? color(row + col) : QColor::fromRgbF(shine * D::mirrorRed, shine * D::mirrorGreen, shine);
+                p.setBrush(opacity(tile, D::tile)); p.setPen(QPen(D::tileEdgeInk(), D::tileEdge * u));
                 p.drawPolygon(QPolygonF{point(lat1, lon1), point(lat1, lon2), point(lat2, lon2), point(lat2, lon1)});
             }
-            p.setBrush(Qt::NoBrush); p.setPen(QPen(opacity(color(0), .55), 2 * u)); p.drawEllipse(ball, radius, radius);
+            p.setBrush(Qt::NoBrush); p.setPen(QPen(opacity(color(0), D::rimInk), D::rim * u)); p.drawEllipse(ball, radius, radius);
         });
     }
     void submitStreamers(party_scene::Frame& frame, double w, double h, double u, double t)
     {
-        for (int ribbon = 0; ribbon < 7; ++ribbon) {
+        using S = StreamersAct;
+        for (int ribbon = 0; ribbon < S::ribbons; ++ribbon) {
             QPainterPath path;
-            for (int point = 0; point <= 48; ++point) {
-                const double a = point / 48.0;
-                const double x = w * (a * 1.2 - .1);
-                const double y = h * (.51 + .18 * std::sin(a * pi * 2 + t * .2 + ribbon * .34)) + ribbon * 13 * u;
+            for (int point = 0; point <= S::points; ++point) {
+                const double a = point / double(S::points);
+                const double x = w * (a * S::ribbonSpan + S::ribbonFrom);
+                const double y = h * (S::ribbonRow + S::ribbonWave * std::sin(a * pi * 2 + t * S::waveSpeed + ribbon * S::ribbonPhase)) + ribbon * S::ribbonSpacing * u;
                 point ? path.lineTo(x, y) : path.moveTo(x, y);
             }
             frame.add(QStringLiteral("dance.streamer.%1").arg(ribbon),
-                      party_scene::groundDepth(.51 + ribbon * 13 * u / h), [&](QPainter& p) {
-                p.setBrush(Qt::NoBrush); p.setPen(QPen(opacity(color(ribbon), .12), (11 + 2 * pulse_) * u, Qt::SolidLine, Qt::RoundCap)); p.drawPath(path);
-                p.setPen(QPen(opacity(color(ribbon), .60), 2.7 * u, Qt::SolidLine, Qt::RoundCap)); p.drawPath(path);
+                      party_scene::groundDepth(S::ribbonRow + ribbon * S::ribbonSpacing * u / h), [&](QPainter& p) {
+                p.setBrush(Qt::NoBrush); p.setPen(QPen(opacity(color(ribbon), S::glow), (S::glowWidth + S::glowPulse * pulse_) * u, Qt::SolidLine, Qt::RoundCap));
+                p.drawPath(path);
+                p.setPen(QPen(opacity(color(ribbon), S::core), S::coreWidth * u, Qt::SolidLine, Qt::RoundCap)); p.drawPath(path);
             });
         }
-        for (int record = 0; record < 5; ++record) {
+        for (int record = 0; record < S::records; ++record) {
             const Disc disc = streamerRecord(record, w, h, u, t); const QPointF center = disc.center; const double r = disc.radius;
             frame.add(QStringLiteral("dance.record.%1").arg(record), party_scene::groundDepth(center.y() / h), [&](QPainter& p) {
-                p.setPen(QPen(opacity(color(record), .8), 2 * u)); p.setBrush(QColor(10, 15, 28, 220)); p.drawEllipse(center, r, r);
-                p.setBrush(Qt::NoBrush); p.setPen(QPen(QColor(120, 150, 180, 65), u));
-                for (int groove = 1; groove < 4; ++groove) p.drawEllipse(center, r * (.35 + groove * .14), r * (.35 + groove * .14));
-                p.setPen(Qt::NoPen); p.setBrush(color(record)); p.drawEllipse(center, r * .24, r * .24);
-                p.setBrush(QColor("#101522")); p.drawEllipse(center, 3 * u, 3 * u);
+                p.setPen(QPen(opacity(color(record), S::rim), S::rimWidth * u)); p.setBrush(S::vinyl()); p.drawEllipse(center, r, r);
+                p.setBrush(Qt::NoBrush); p.setPen(QPen(S::groove(), u));
+                for (int groove = 1; groove <= S::grooves; ++groove)
+                    p.drawEllipse(center, r * (S::grooveFrom + groove * S::grooveStep), r * (S::grooveFrom + groove * S::grooveStep));
+                p.setPen(Qt::NoPen); p.setBrush(color(record)); p.drawEllipse(center, r * S::label, r * S::label);
+                p.setBrush(S::holeInk()); p.drawEllipse(center, S::hole * u, S::hole * u);
             });
         }
     }
@@ -1176,77 +1431,81 @@ private:
         }
         p.restore();
     }
-    static QRectF fanHead() { return QRectF(-33, -121, 66, 35); }
-    static QRectF fanBody() { return QRectF(-27, -80, 54, 49); }
     void drawFan(QPainter& p, const Performer& fan, const PropPlacement* place, double t)
     {
+        using F = Fan;
         p.save(); p.translate(fan.at); p.scale(fan.scale, fan.scale);
         const QColor accent = color(fan.id + 1); const double bounce = fan.bounce, lift = fan.lift;
         const bool holding = place && !place->worn;
-        p.setPen(QPen(accent, 5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setPen(QPen(accent, F::limbWidth, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         for (int side : {-1, 1}) {
             p.drawPolyline(QPolygonF{QPointF(side * 13, -31 - bounce), QPointF(side * 21, -13), QPointF(side * 27, 0)});
-            p.drawLine(QPointF(side * 27 - 9, 0), QPointF(side * 27 + 9, 0));
+            p.drawLine(QPointF(side * 27 - F::toe, 0), QPointF(side * 27 + F::toe, 0));
             const QPointF hand = holding && side == place->side ? place->grip - QPointF(0, bounce)
-                                                                : QPointF(side * 43, -61 - 43 * lift - bounce);
+                                                                : F::restingHand(side, lift) - QPointF(0, bounce);
             p.drawPolyline(QPolygonF{QPointF(side * 24, -67 - bounce), QPointF(side * 37, -56 - 24 * lift - bounce), hand});
-            p.setBrush(accent); p.drawEllipse(hand, 5, 5);
+            p.setBrush(accent); p.drawEllipse(hand, F::hand, F::hand);
         }
-        p.translate(0, -bounce); p.setBrush(QColor("#0b1829")); p.setPen(QPen(accent, 3.5));
-        p.drawRoundedRect(fanBody(), 8, 8); p.drawRoundedRect(fanHead(), 10, 10);
-        p.setBrush(opacity(accent, .45)); p.drawEllipse(QPointF(0, -56), 16, 16);
-        p.setPen(Qt::NoPen); p.setBrush(QColor("#e4fcff")); p.drawEllipse(QPointF(-12, -105), 4.5, 6); p.drawEllipse(QPointF(12, -105), 4.5, 6);
-        p.setPen(QPen(QColor("#e4fcff"), 3, Qt::SolidLine, Qt::RoundCap)); p.drawArc(QRectF(-9, -105, 18, 15), 205 * 16, 130 * 16);
+        p.translate(0, -bounce); p.setBrush(DanceInk::dark()); p.setPen(QPen(accent, F::edgeWidth));
+        p.drawRoundedRect(F::body, F::bodyCorner, F::bodyCorner); p.drawRoundedRect(F::head, F::headCorner, F::headCorner);
+        p.setBrush(opacity(accent, F::chestLight)); p.drawEllipse(QPointF(0, -56), F::chest, F::chest);
+        p.setPen(Qt::NoPen); p.setBrush(F::eyes()); p.drawEllipse(QPointF(-12, -105), 4.5, 6); p.drawEllipse(QPointF(12, -105), 4.5, 6);
+        p.setPen(QPen(F::eyes(), F::smileWidth, Qt::SolidLine, Qt::RoundCap)); p.drawArc(QRectF(-9, -105, 18, 15), 205 * arcUnits, 130 * arcUnits);
         if (place) drawPlacedProp(p, fan, *place, t);
         p.restore();
     }
     void submitStadium(party_scene::Frame& frame, double w, double h, double u, double t)
     {
+        using S = StadiumAct;
         for (const auto& fan : cast_)
             frame.add(fan.name, party_scene::groundDepth(fan.at.y() / h), [&](QPainter& p) { drawFan(p, fan, placementOf(fan), t); });
         const double phase = stadiumCardPhase(t);
-        if (phase >= cardFrom && phase < cardUntil) {
+        if (phase >= S::cardFrom && phase < S::cardUntil) {
             const QRectF card = stadiumCard(w, h, u);
-            QFont font(QStringLiteral("DejaVu Sans")); font.setPixelSize(qRound(46 * u)); font.setBold(true);
-            const auto words = party_text::fit(static_cast<int>(t / 22) % 2 ? QStringLiteral("BIS!") : QStringLiteral("OPA!"), font,
-                                               card.adjusted(14 * u, 8 * u, -14 * u, -8 * u), Qt::AlignCenter, 1, font.pixelSize() * .8);
+            QFont font(QStringLiteral("DejaVu Sans")); font.setPixelSize(qRound(S::words * u)); font.setBold(true);
+            const auto words = party_text::fit(static_cast<int>(t / S::cardCycle) % 2 ? QStringLiteral("BIS!") : QStringLiteral("OPA!"), font,
+                                               card.adjusted(S::padX * u, S::padY * u, -S::padX * u, -S::padY * u), Qt::AlignCenter, 1,
+                                               font.pixelSize() * S::smallestShare);
             frame.text.insert(QStringLiteral("dance.stadium.card"), party_text::record(words));
-            frame.add(QStringLiteral("dance.stadium.card"), party_scene::groundDepth(.51), [&](QPainter& p) {
-                p.save(); p.setOpacity(std::clamp(std::min((phase - cardFrom) / .7, (cardUntil - phase) / .7), 0.0, 1.0));
-                p.setPen(QPen(color(2), stadiumCardOutline(u))); p.setBrush(QColor("#0b1829")); p.drawRoundedRect(card, 14 * u, 14 * u);
-                p.setPen(QColor("#f7fcff")); party_text::draw(p, words);
+            frame.add(QStringLiteral("dance.stadium.card"), party_scene::groundDepth(S::firstRow), [&](QPainter& p) {
+                p.save(); p.setOpacity(std::clamp(std::min((phase - S::cardFrom) / S::cardFade, (S::cardUntil - phase) / S::cardFade), 0.0, 1.0));
+                p.setPen(QPen(color(2), stadiumCardOutline(u))); p.setBrush(DanceInk::dark()); p.drawRoundedRect(card, S::corner * u, S::corner * u);
+                p.setPen(S::wordsInk()); party_text::draw(p, words);
                 p.restore();
             });
         }
     }
-    // The conga leader's head is a disc; the others' heads are rounded boxes.
+    // A conga robot's head, body and what rises above its head, in its own
+    // units: the leader's head is a disc under a hat, the others' heads are
+    // rounded boxes under an antenna.
     static QRectF congaHead(int robot) { return robot == 0 ? QRectF(-34, -147, 68, 68) : QRectF(-30, -132, 60, 39); }
     static QRectF congaBody() { return QRectF(-25, -88, 50, 53); }
-    // What rises above a robot's head: the leader's hat, the others' antennae.
     static QRectF congaHat(int robot) { return robot == 0 ? QRectF(-15, -171, 30, 26) : QRectF(-10, -153, 20, 22); }
     void submitConga(party_scene::Frame& frame, double w, double h, double u, double t)
     {
+        using C = CongaAct;
         QPainterPath trail;
-        for (int point = 0; point <= 64; ++point) {
-            const QPointF at = congaPoint(w, h, t, (point / 64.0 + .15) / 1.3) + QPointF(0, 8 * u);
+        for (int point = 0; point <= C::trailPoints; ++point) {
+            // The trail spans the pane: the path's progress for x from 0 to 1.
+            const QPointF at = congaPoint(w, h, t, (point / double(C::trailPoints) - C::pathFrom) / C::pathSpan) + QPointF(0, C::trailDrop * u);
             point ? trail.lineTo(at) : trail.moveTo(at);
         }
         frame.ground(QStringLiteral("dance.conga.trail"), [&](QPainter& p) {
-            p.setBrush(Qt::NoBrush); p.setPen(QPen(opacity(color(0), .23), 2 * u, Qt::DashLine)); p.drawPath(trail);
+            p.setBrush(Qt::NoBrush); p.setPen(QPen(opacity(color(0), C::trailInk), C::trailWidth * u, Qt::DashLine)); p.drawPath(trail);
         });
         for (const auto& performer : cast_) {
             const int robot = performer.id;
             const double x = performer.at.x(), y = performer.at.y(), gait = performer.gait, bounce = performer.bounce;
             const QColor accent = color(robot);
             frame.ground(QStringLiteral("dance.conga.shadow.%1").arg(robot), [&](QPainter& p) {
-                p.save(); p.translate(x, y); p.scale(u * 1.45, u * 1.45);
-                p.setPen(Qt::NoPen); p.setBrush(QColor(0, 0, 0, 70)); p.drawEllipse(QRectF(-38, -1, 76, 10));
+                p.save(); p.translate(x, y); p.scale(performer.scale, performer.scale);
+                p.setPen(Qt::NoPen); p.setBrush(C::shadow()); p.drawEllipse(C::shadowBox);
                 p.restore();
             });
             frame.add(performer.name, party_scene::groundDepth(y / h), [&](QPainter& p) {
                 p.save(); p.translate(x, y); p.scale(performer.scale, performer.scale);
                 const PropPlacement* place = placementOf(performer);
-                p.setPen(QPen(opacity(accent, .88), 6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+                p.setPen(QPen(opacity(accent, C::limbInk), C::limbWidth, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
                 for (int side : {-1, 1}) {
                     const double step = side * gait;
                     const QPointF hip(side * 13, -36 - bounce);
@@ -1259,31 +1518,33 @@ private:
                     const bool holding = place && !place->worn && side == place->side;
                     const bool waving = robot % 3 == 1 && side == -1 && !holding;
                     const QPointF hand = holding ? place->grip - QPointF(0, bounce)
-                                                 : QPointF(side * 59, (waving ? -116 : -82) - bounce + 5 * step);
+                                                 : QPointF(side * 59, (waving ? C::wavingHandY : C::handY) - bounce + C::handStep * step);
                     p.drawPolyline(QPolygonF{shoulder, elbow, hand});
-                    p.setBrush(opacity(accent, .95)); p.drawEllipse(hand, 5, 5);
+                    p.setBrush(opacity(accent, C::handInk)); p.drawEllipse(hand, C::hand, C::hand);
                 }
                 p.translate(0, -bounce);
-                p.setPen(QPen(opacity(accent, .9), 2.5)); p.setBrush(QColor(13, 22, 36, 235));
-                p.drawRoundedRect(congaBody(), 9, 9);
-                p.setBrush(opacity(accent, .15)); p.drawEllipse(QPointF(0, -61), 16, 16);
-                p.setBrush(opacity(accent, .65)); p.drawEllipse(QPointF(0, -61), 6 + 2 * pulse_, 6 + 2 * pulse_);
+                p.setPen(QPen(opacity(accent, C::bodyEdge), C::bodyEdgeWidth)); p.setBrush(C::body());
+                p.drawRoundedRect(congaBody(), C::bodyCorner, C::bodyCorner);
+                p.setBrush(opacity(accent, C::chestLight)); p.drawEllipse(QPointF(0, C::chestY), C::chest, C::chest);
+                const double core = C::chestCoreSize + C::chestCorePulse * pulse_;
+                p.setBrush(opacity(accent, C::chestCore)); p.drawEllipse(QPointF(0, C::chestY), core, core);
                 if (robot == 0) {
-                    p.setBrush(QColor(8, 13, 25, 245)); p.drawEllipse(congaHead(robot));
-                    p.setBrush(Qt::NoBrush); p.setPen(QPen(opacity(accent, .35), 1));
-                    for (int ring = 0; ring < 3; ++ring) p.drawEllipse(QPointF(0, -113), 20 + ring * 4, 20 + ring * 4);
-                    p.setPen(Qt::NoPen); p.setBrush(color(1)); p.drawEllipse(QPointF(0, -113), 14, 14);
+                    p.setBrush(C::leaderHead()); p.drawEllipse(congaHead(robot));
+                    p.setBrush(Qt::NoBrush); p.setPen(QPen(opacity(accent, C::ringInk), 1));
+                    for (int ring = 0; ring < C::rings; ++ring)
+                        p.drawEllipse(QPointF(0, C::headY), C::ringRadius + ring * C::ringStep, C::ringRadius + ring * C::ringStep);
+                    p.setPen(Qt::NoPen); p.setBrush(color(1)); p.drawEllipse(QPointF(0, C::headY), C::face, C::face);
                     p.setBrush(color(2)); p.drawPolygon(QPolygonF{QPointF(-13, -146), QPointF(0, -169), QPointF(13, -146)});
                 } else {
-                    p.setPen(QPen(opacity(accent, .9), 2.5)); p.setBrush(QColor(13, 22, 36, 245));
-                    p.drawRoundedRect(congaHead(robot), 10, 10);
-                    p.drawLine(QPointF(0, -132), QPointF(5 * gait, -145));
-                    p.setBrush(accent); p.drawEllipse(QPointF(5 * gait, -148), 4, 4);
+                    p.setPen(QPen(opacity(accent, C::bodyEdge), C::bodyEdgeWidth)); p.setBrush(C::head());
+                    p.drawRoundedRect(congaHead(robot), C::headCorner, C::headCorner);
+                    p.drawLine(QPointF(0, -132), QPointF(C::antennaSway * gait, -145));
+                    p.setBrush(accent); p.drawEllipse(QPointF(C::antennaSway * gait, -148), C::antennaTip, C::antennaTip);
                 }
-                p.setPen(Qt::NoPen); p.setBrush(QColor("#ccfbff"));
+                p.setPen(Qt::NoPen); p.setBrush(C::eyes());
                 p.drawEllipse(QPointF(-11, -115), 4, 6); p.drawEllipse(QPointF(11, -115), 4, 6);
-                p.setBrush(Qt::NoBrush); p.setPen(QPen(QColor("#ccfbff"), 2));
-                p.drawArc(QRectF(-8, -115, 16, 16), 205 * 16, 130 * 16);
+                p.setBrush(Qt::NoBrush); p.setPen(QPen(C::eyes(), 2));
+                p.drawArc(QRectF(-8, -115, 16, 16), 205 * arcUnits, 130 * arcUnits);
                 if (place) drawPlacedProp(p, performer, *place, t);
                 p.restore();
             });
@@ -1291,137 +1552,145 @@ private:
     }
     void submitKolo(party_scene::Frame& frame, double w, double h, double u, double t)
     {
+        using K = KoloAct;
         struct Dancer { QPointF foot, shoulder; double scale, step, bounce; int id; };
-        std::array<Dancer, 8> dancers;
-        std::array<QPointF, 8> hands;
+        std::array<Dancer, K::dancers> dancers;
+        std::array<QPointF, K::dancers> hands;
         const auto set = koloSet(w, h);
         const QPointF center = set.center;
         const double rx = set.rx, ry = set.ry;
         frame.ground(QStringLiteral("dance.kolo.floor"), [&](QPainter& p) {
-            p.setBrush(QColor(8, 20, 34, 70)); p.setPen(QPen(opacity(color(0), .26), 3 * u));
-            p.drawEllipse(center + QPointF(0, 9 * u), rx + 35 * u, ry + 20 * u);
+            p.setBrush(K::floor()); p.setPen(QPen(opacity(color(0), K::floorEdge), K::floorEdgeWidth * u));
+            p.drawEllipse(center + QPointF(0, K::floorDrop * u), rx + K::floorX * u, ry + K::floorY * u);
         });
-        for (int i = 0; i < 8; ++i) {
-            const double angle = t * .15 + i * 2 * pi / 8, depth = std::sin(angle);
-            const double step = std::sin(t * 3.6 + i * .12), scale = u * (1.40 + .20 * depth);
+        for (int i = 0; i < K::dancers; ++i) {
+            const double angle = t * K::turnSpeed + i * 2 * pi / K::dancers, depth = std::sin(angle);
+            const double step = std::sin(t * K::stepSpeed + i * K::stepPhase), scale = u * (K::scale + K::depthScale * depth);
             const QPointF foot = center + QPointF(rx * std::cos(angle), ry * depth);
-            const double bounce = (5 * std::abs(step) + 2 * pulse_) * scale;
-            dancers[i] = {foot, foot - QPointF(0, 73 * scale + bounce), scale, step, bounce, i};
+            const double bounce = (K::stepBounce * std::abs(step) + K::pulseBounce * pulse_) * scale;
+            dancers[i] = {foot, foot - QPointF(0, K::shoulderHeight * scale + bounce), scale, step, bounce, i};
         }
-        for (int i = 0; i < 8; ++i)
-            hands[i] = (dancers[i].shoulder + dancers[(i + 1) % 8].shoulder) * .5 + QPointF(0, -12 * u * std::sin(t * 1.8));
+        for (int i = 0; i < K::dancers; ++i)
+            hands[i] = (dancers[i].shoulder + dancers[(i + 1) % K::dancers].shoulder) * .5 + QPointF(0, -K::handSway * u * std::sin(t * K::handSpeed));
         std::sort(dancers.begin(), dancers.end(), [](const Dancer& a, const Dancer& b) { return a.foot.y() < b.foot.y(); });
         for (const auto& d : dancers) {
             const QColor accent = color(d.id);
             frame.ground(QStringLiteral("dance.kolo.shadow.%1").arg(d.id), [&](QPainter& p) {
                 p.save(); p.translate(d.foot); p.scale(d.scale, d.scale);
-                p.setPen(Qt::NoPen); p.setBrush(QColor(0, 0, 0, 65)); p.drawEllipse(QRectF(-36, -2, 72, 12));
+                p.setPen(Qt::NoPen); p.setBrush(K::shadow()); p.drawEllipse(K::shadowBox);
                 p.restore();
             });
             frame.add(QStringLiteral("dance.kolo.dancer.%1").arg(d.id), party_scene::groundDepth(d.foot.y() / h), [&](QPainter& p) {
                 // Each dancer keeps both arms at the shared hand coordinates.
-                p.setPen(QPen(opacity(color(d.id), .95), 6 * u, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-                for (const auto& hand : {hands[(d.id + 7) % 8], hands[d.id]}) {
+                p.setPen(QPen(opacity(color(d.id), K::armInk), K::armWidth * u, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+                for (const auto& hand : {hands[(d.id + K::dancers - 1) % K::dancers], hands[d.id]}) {
                     const double side = hand.x() < d.shoulder.x() ? -1 : 1;
-                    const QPointF shoulder = d.shoulder + QPointF(side * 23 * d.scale, 0);
-                    p.drawPolyline(QPolygonF{shoulder, (shoulder + hand) * .5 + QPointF(0, 8 * u), hand});
+                    const QPointF shoulder = d.shoulder + QPointF(side * K::shoulderX * d.scale, 0);
+                    p.drawPolyline(QPolygonF{shoulder, (shoulder + hand) * .5 + QPointF(0, K::elbowSag * u), hand});
                 }
-                p.setBrush(QColor("#fff1b8")); p.drawEllipse(hands[d.id], 5 * u, 5 * u);
+                p.setBrush(K::handInk()); p.drawEllipse(hands[d.id], K::hand * u, K::hand * u);
                 p.save(); p.translate(d.foot); p.scale(d.scale, d.scale);
                 const double bounce = d.bounce / d.scale;
-                p.setPen(QPen(accent, 5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+                p.setPen(QPen(accent, K::limbWidth, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
                 for (int side : {-1, 1}) {
                     const double step = side * d.step;
                     const QPointF foot(side * 27 + d.step * 7, -std::max(0.0, step) * 10);
                     p.drawPolyline(QPolygonF{QPointF(side * 13, -34 - bounce), QPointF(side * 21, -17 - step * 5), foot});
                     p.drawLine(foot - QPointF(9, 0), foot + QPointF(9, 0));
                 }
-                p.translate(0, -bounce); p.setBrush(QColor("#0b2033")); p.setPen(QPen(accent, 3.5));
-                p.drawRoundedRect(QRectF(-27, -83, 54, 49), 8, 8);
-                p.drawRoundedRect(QRectF(-34, -128, 68, 37), 10, 10);
-                p.drawLine(QPointF(0, -128), QPointF(0, -143));
-                p.setBrush(accent); p.drawEllipse(QPointF(0, -146), 5, 5);
-                p.setBrush(opacity(accent, .45)); p.drawEllipse(QPointF(0, -59), 15 + pulse_, 15 + pulse_);
-                p.setPen(Qt::NoPen); p.setBrush(QColor("#edffff"));
+                p.translate(0, -bounce); p.setBrush(K::bodyInk()); p.setPen(QPen(accent, K::bodyEdgeWidth));
+                p.drawRoundedRect(K::bodyBox, K::bodyCorner, K::bodyCorner);
+                p.drawRoundedRect(K::headBox, K::headCorner, K::headCorner);
+                p.drawLine(QPointF(0, K::headBox.top()), QPointF(0, -143));
+                p.setBrush(accent); p.drawEllipse(QPointF(0, -146), K::antennaTip, K::antennaTip);
+                p.setBrush(opacity(accent, K::chestLight)); p.drawEllipse(QPointF(0, -59), K::chest + pulse_, K::chest + pulse_);
+                p.setPen(Qt::NoPen); p.setBrush(K::eyes());
                 p.drawEllipse(QPointF(-12, -112), 5, 6); p.drawEllipse(QPointF(12, -112), 5, 6);
-                p.setPen(QPen(QColor("#edffff"), 3, Qt::SolidLine, Qt::RoundCap));
-                p.drawArc(QRectF(-10, -111, 20, 16), 205 * 16, 130 * 16);
+                p.setPen(QPen(K::eyes(), 3, Qt::SolidLine, Qt::RoundCap));
+                p.drawArc(QRectF(-10, -111, 20, 16), 205 * arcUnits, 130 * arcUnits);
                 p.restore();
             });
         }
     }
     void submitTram(party_scene::Frame& frame, double w, double h, double u, double t)
     {
+        using T = TramAct;
         // A travelling city backdrop and one large blue tram, with dancing passengers.
-        for (int building = 0; building < 9; ++building) {
-            const double x = w * (fraction(building / 9.0 - t * .011) * 1.2 - .1);
-            const double height = (125 + (building * 53) % 110) * u, bottom = h * .69;
-            frame.add(QStringLiteral("dance.tram.building.%1").arg(building), party_scene::groundDepth(.49), [&](QPainter& p) {
-                p.setPen(QPen(opacity(color(building), .35), 2 * u));
-                p.setBrush(QColor(15, 34 + building % 3 * 7, 56, 210));
-                p.drawRoundedRect(QRectF(x, bottom - height, w * .12, height), 5 * u, 5 * u);
-                for (int row = 0; row < 4; ++row) for (int col = 0; col < 3; ++col) {
-                    p.setPen(Qt::NoPen); p.setBrush(opacity(color(building + row), .28 + .15 * pulse_));
-                    p.drawRect(QRectF(x + (15 + col * 27) * u, bottom - height + (20 + row * 35) * u, 13 * u, 20 * u));
+        for (int building = 0; building < T::buildings; ++building) {
+            const double x = w * (fraction(building / double(T::buildings) - t * T::citySpeed) * T::citySpan + T::cityFrom);
+            const double height = (T::buildingHeight + (building * int(T::buildingStep)) % int(T::buildingSpread)) * u, bottom = h * T::cityBottom;
+            frame.add(QStringLiteral("dance.tram.building.%1").arg(building), party_scene::groundDepth(T::cityRow), [&](QPainter& p) {
+                p.setPen(QPen(opacity(color(building), T::buildingEdge), T::buildingEdgeWidth * u));
+                p.setBrush(T::building(building));
+                p.drawRoundedRect(QRectF(x, bottom - height, w * T::buildingWidth, height), T::buildingCorner * u, T::buildingCorner * u);
+                for (int row = 0; row < T::windowRows; ++row) for (int col = 0; col < T::windowColumns; ++col) {
+                    p.setPen(Qt::NoPen); p.setBrush(opacity(color(building + row), T::windowInk + T::windowPulse * pulse_));
+                    p.drawRect(QRectF(x + (T::windowX + col * T::windowSpacingX) * u, bottom - height + (T::windowY + row * T::windowSpacingY) * u,
+                                      T::windowWidth * u, T::windowHeight * u));
                 }
             });
         }
         const auto set = tramSet(w, h, u, t);
         const double rail = set.rail;
         frame.ground(QStringLiteral("dance.tram.rails"), [&](QPainter& p) {
-            p.setPen(QPen(QColor("#92b9ca"), 3 * u)); p.drawLine(QPointF(0, rail), QPointF(w, rail));
-            p.drawLine(QPointF(0, rail + 17 * u), QPointF(w, rail + 17 * u));
-            for (int tie = 0; tie < 28; ++tie) {
-                const double x = w * fraction(tie / 28.0 - t * .04);
-                p.setPen(QPen(QColor(72, 93, 108, 150), 4 * u)); p.drawLine(QPointF(x, rail), QPointF(x - 8 * u, rail + 17 * u));
+            p.setPen(QPen(T::railInk(), T::railWidth * u)); p.drawLine(QPointF(0, rail), QPointF(w, rail));
+            p.drawLine(QPointF(0, rail + T::gauge * u), QPointF(w, rail + T::gauge * u));
+            for (int tie = 0; tie < T::ties; ++tie) {
+                const double x = w * fraction(tie / double(T::ties) - t * T::tieSpeed);
+                p.setPen(QPen(T::tieInk(), T::tieWidth * u)); p.drawLine(QPointF(x, rail), QPointF(x - T::tieSlant * u, rail + T::gauge * u));
             }
         });
         const double tw = set.width, th = set.height, x = set.x, y = set.y;
         const float depth = party_scene::groundDepth(rail / h);
         // The destination sign: the line number on the left, then, as on a
         // real tram, the destination and the next stop in turn.
-        const QRectF sign = tramSignPanel(set, u).adjusted(10 * u, 0, -10 * u, 0);
-        QFont signFont(QStringLiteral("DejaVu Sans")); signFont.setPixelSize(qRound(18 * u)); signFont.setBold(true);
-        const auto route = party_text::fit(QStringLiteral("30"), signFont, QRectF(sign.left(), sign.top(), 34 * u, sign.height()),
-                                           Qt::AlignLeft | Qt::AlignVCenter, 1, signFont.pixelSize() * .8);
-        const auto stop = party_text::fit(static_cast<int>(t / 4) % 2 ? QStringLiteral("SLJEDEĆA: REFREN") : QStringLiteral("LARICS"), signFont,
-                                          sign.adjusted(46 * u, 0, -46 * u, 0), Qt::AlignCenter, 1, signFont.pixelSize() * .8);
+        const QRectF sign = tramSignPanel(set, u).adjusted(T::signInset * u, 0, -T::signInset * u, 0);
+        QFont signFont(QStringLiteral("DejaVu Sans")); signFont.setPixelSize(qRound(T::signPixels * u)); signFont.setBold(true);
+        const auto route = party_text::fit(QStringLiteral("30"), signFont, QRectF(sign.left(), sign.top(), T::routeWidth * u, sign.height()),
+                                           Qt::AlignLeft | Qt::AlignVCenter, 1, signFont.pixelSize() * T::smallestShare);
+        const auto stop = party_text::fit(static_cast<int>(t / T::stopSeconds) % 2 ? QStringLiteral("SLJEDEĆA: REFREN") : QStringLiteral("LARICS"), signFont,
+                                          sign.adjusted(T::stopInset * u, 0, -T::stopInset * u, 0), Qt::AlignCenter, 1, signFont.pixelSize() * T::smallestShare);
         frame.text.insert(QStringLiteral("dance.tram.route"), party_text::record(route));
         frame.text.insert(QStringLiteral("dance.tram.sign"), party_text::record(stop));
         frame.add(QStringLiteral("dance.tram.wire"), depth, [&](QPainter& p) {
-            p.setPen(QPen(QColor("#c5e0ea"), 3 * u));
+            p.setPen(QPen(T::wireInk(), T::wireWidth * u));
             p.drawLine(QPointF(0, set.wire), QPointF(w, set.wire));
         });
         frame.add(QStringLiteral("dance.tram.body"), depth, [&](QPainter& p) {
-            p.setPen(QPen(QColor("#c5e0ea"), 3 * u));
-            const double pole = x + tw * .55;
-            p.drawPolyline(QPolygonF{QPointF(pole - 35 * u, y), QPointF(pole + 15 * u, y - 34 * u),
-                QPointF(pole - 20 * u, y - 65 * u), QPointF(pole + 35 * u, y - 65 * u)});
-            for (double fraction : {.16, .25, .72, .81}) {
-                const QPointF axle(x + tw * fraction, y + th + 10 * u);
-                p.setPen(QPen(QColor("#c8e6f3"), 3 * u)); p.setBrush(QColor("#081320")); p.drawEllipse(axle, 25 * u, 25 * u);
-                p.drawLine(axle - QPointF(std::cos(t * 4) * 18 * u, std::sin(t * 4) * 18 * u),
-                           axle + QPointF(std::cos(t * 4) * 18 * u, std::sin(t * 4) * 18 * u));
+            // The pole runs from the roof to the wire.
+            p.setPen(QPen(T::wireInk(), T::wireWidth * u));
+            const double pole = x + tw * T::poleAt;
+            p.drawPolyline(QPolygonF{QPointF(pole - T::poleFoot * u, y), QPointF(pole + T::poleKnee * u, y - T::poleKneeY * u),
+                QPointF(pole - T::poleHead * u, set.wire), QPointF(pole + T::poleFoot * u, set.wire)});
+            for (double fraction : T::axles) {
+                const QPointF axle(x + tw * fraction, y + th + T::axleDrop * u);
+                p.setPen(QPen(T::wheelEdgeInk(), T::wheelEdge * u)); p.setBrush(T::wheelInk()); p.drawEllipse(axle, T::wheel * u, T::wheel * u);
+                const QPointF spoke(std::cos(t * T::spin) * T::spoke * u, std::sin(t * T::spin) * T::spoke * u);
+                p.drawLine(axle - spoke, axle + spoke);
             }
-            QLinearGradient body(0, y, 0, y + th); body.setColorAt(0, QColor("#55bfff")); body.setColorAt(1, QColor("#0752b6"));
-            p.setPen(QPen(QColor("#bceeff"), 3 * u)); p.setBrush(body); p.drawRoundedRect(QRectF(x, y, tw, th), 25 * u, 25 * u);
-            const double windowGap = 12 * u, windowWidth = (tw - 38 * u - 5 * windowGap) / 6;
-            for (int passenger = 0; passenger < 6; ++passenger) {
-                const QRectF window(x + 19 * u + passenger * (windowWidth + windowGap), y + 43 * u, windowWidth, 147 * u);
-                p.setPen(QPen(QColor("#c6edff"), 3 * u)); p.setBrush(QColor("#0b243d")); p.drawRoundedRect(window, 10 * u, 10 * u);
-                p.save(); p.setClipRect(window.adjusted(2 * u, 2 * u, -2 * u, -2 * u));
+            QLinearGradient body(0, y, 0, y + th); body.setColorAt(0, T::bodyTop()); body.setColorAt(1, T::bodyBottom());
+            p.setPen(QPen(T::bodyEdgeInk(), T::bodyEdge * u)); p.setBrush(body); p.drawRoundedRect(QRectF(x, y, tw, th), T::bodyCorner * u, T::bodyCorner * u);
+            const double windowGap = T::windowGap * u, windowWidth = (tw - 2 * T::windowSide * u - (T::windows - 1) * windowGap) / T::windows;
+            for (int passenger = 0; passenger < T::windows; ++passenger) {
+                const QRectF window(x + T::windowSide * u + passenger * (windowWidth + windowGap), y + T::windowTop * u, windowWidth, T::passengerWindow * u);
+                p.setPen(QPen(T::windowEdgeInk(), T::windowEdge * u)); p.setBrush(T::windowInkDark()); p.drawRoundedRect(window, T::windowCorner * u, T::windowCorner * u);
+                const double clip = T::clipInset * u;
+                p.save(); p.setClipRect(window.adjusted(clip, clip, -clip, -clip));
                 drawFan(p, fanPerformer(QStringLiteral("dance.tram.passenger.%1").arg(passenger),
-                                        QPointF(window.center().x(), window.bottom() + 25 * u), u * 1.13,
-                                        .6 + .35 * std::sin(t * 2.6 + passenger * .8), passenger, false, 1), nullptr, t);
+                                        QPointF(window.center().x(), window.bottom() + T::passengerDrop * u), u * T::passengerScale,
+                                        T::passengerLift + T::passengerSwing * std::sin(t * T::passengerSpeed + passenger * T::passengerPhase), passenger, false, 1),
+                        nullptr, t);
                 p.restore();
             }
-            p.setPen(Qt::NoPen); p.setBrush(QColor("#07263e"));
-            p.drawRoundedRect(tramSignPanel(set, u), 5 * u, 5 * u);
-            p.setPen(QColor("#ffe59b")); party_text::draw(p, route); party_text::draw(p, stop);
-            p.setPen(QPen(QColor("#e1f7ff"), 3 * u)); p.drawLine(QPointF(x + 16 * u, y + 207 * u), QPointF(x + tw - 16 * u, y + 207 * u));
-            p.setPen(Qt::NoPen); p.setBrush(QColor("#ffe9aa"));
-            p.drawRoundedRect(QRectF(x + tw - 38 * u, y + 215 * u, 24 * u, 12 * u), 4 * u, 4 * u);
-            p.setBrush(QColor("#ff9275")); p.drawRoundedRect(QRectF(x + 14 * u, y + 215 * u, 15 * u, 12 * u), 4 * u, 4 * u);
+            p.setPen(Qt::NoPen); p.setBrush(T::signInk());
+            p.drawRoundedRect(tramSignPanel(set, u), T::signCorner * u, T::signCorner * u);
+            p.setPen(T::signWords()); party_text::draw(p, route); party_text::draw(p, stop);
+            p.setPen(QPen(T::stripe(), T::stripeWidth * u));
+            p.drawLine(QPointF(x + T::stripeInset * u, y + T::stripeY * u), QPointF(x + tw - T::stripeInset * u, y + T::stripeY * u));
+            p.setPen(Qt::NoPen); p.setBrush(T::headlamp());
+            p.drawRoundedRect(QRectF(x + tw - T::headlampInset * u, y + T::lampY * u, T::headlampWidth * u, T::lampHeight * u), T::lampCorner * u, T::lampCorner * u);
+            p.setBrush(T::taillamp());
+            p.drawRoundedRect(QRectF(x + T::taillampInset * u, y + T::lampY * u, T::taillampWidth * u, T::lampHeight * u), T::lampCorner * u, T::lampCorner * u);
         });
     }
     // The act's confetti drift over the whole stage, photographs and captions
