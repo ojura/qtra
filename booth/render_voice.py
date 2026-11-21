@@ -125,7 +125,7 @@ def run_render(text=None, export=None, *, renderer_factory=None, guard_factory=N
         guard.install()
         guard.self_check()
         if renderer_factory is None:
-            sys.path.insert(0, str(ROOT / "tools" / "party_dj"))
+            sys.path.insert(0, str(ROOT / "booth" / "service"))
             from voice_render import VoiceRenderer
             renderer_factory = VoiceRenderer
         renderer = renderer_factory(directory)

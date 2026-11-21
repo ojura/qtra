@@ -22,7 +22,7 @@ import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 from agentctl import AgentClient
 from private_display import OwnDisplay, can_draw, child_environment
@@ -664,7 +664,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
 """)
         library = self.folder / "scene_depth_probe.so"
         compiled = subprocess.run([sys.executable, str(ROOT / "tools" / "compile_snippet.py"),
-            "--compile-db", str(BUILD / "compile_commands.json"), "--context", "snippets/party_stage.cpp",
+            "--compile-db", str(BUILD / "compile_commands.json"), "--context", "booth/stage/stage.cpp",
             "--source", str(source), "--output", str(library), "--compact"], capture_output=True, text=True)
         self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
         module = self.client.request("snippet.load", {"path": str(library)})["moduleId"]
@@ -1104,7 +1104,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
 """)
         probe_library = self.folder / "cursor_probe.so"
         compiled = subprocess.run([sys.executable, str(ROOT / "tools" / "compile_snippet.py"),
-            "--compile-db", str(BUILD / "compile_commands.json"), "--context", "snippets/party_stage.cpp",
+            "--compile-db", str(BUILD / "compile_commands.json"), "--context", "booth/stage/stage.cpp",
             "--source", str(probe_source), "--output", str(probe_library), "--compact"],
             capture_output=True, text=True)
         self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
@@ -2865,7 +2865,7 @@ const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnipp
 extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet_init() { return &descriptor; }
 """)
         compiled = subprocess.run([sys.executable, str(ROOT / "tools" / "compile_snippet.py"),
-            "--compile-db", str(BUILD / "compile_commands.json"), "--context", "snippets/party_stage.cpp",
+            "--compile-db", str(BUILD / "compile_commands.json"), "--context", "booth/stage/stage.cpp",
             "--source", str(source), "--output", str(library), "--compact"], capture_output=True, text=True)
         self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
         module = client.request("snippet.load", {"path": str(library)})["moduleId"]
@@ -2916,7 +2916,7 @@ class FleetKeepClear(unittest.TestCase):
         source, library = stage.folder / "act_probe.cpp", stage.folder / "act_probe.so"
         source.write_text(r"""#include "agent/agent_abi.h"
 #include "cube_widget.h"
-#include "demo/party_formation.h"
+#include "formation.h"
 #include <QElapsedTimer>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -2956,7 +2956,7 @@ const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnipp
 extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet_init() { return &descriptor; }
 """)
         compiled = subprocess.run([sys.executable, str(ROOT / "tools" / "compile_snippet.py"),
-            "--compile-db", str(BUILD / "compile_commands.json"), "--context", "snippets/party_stage.cpp",
+            "--compile-db", str(BUILD / "compile_commands.json"), "--context", "booth/stage/stage.cpp",
             "--source", str(source), "--output", str(library), "--compact"], capture_output=True, text=True)
         self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
         stage.run_stage(stateFile=str(stage.state_file), fullscreen=False)
@@ -3143,7 +3143,7 @@ const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI,sizeof(RuntimeAgentSnippe
 extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet_init(){return &descriptor;}
 """)
         compiled = subprocess.run([sys.executable, str(ROOT / "tools" / "compile_snippet.py"),
-            "--compile-db", str(BUILD / "compile_commands.json"), "--context", "snippets/party_stage.cpp",
+            "--compile-db", str(BUILD / "compile_commands.json"), "--context", "booth/stage/stage.cpp",
             "--source", str(source), "--output", str(library), "--compact"], capture_output=True, text=True)
         self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
         probe_module = client.request("snippet.load", {"path": str(library)})["moduleId"]

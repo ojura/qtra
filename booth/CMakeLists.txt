@@ -1,0 +1,51 @@
+# The booth's stage modules, loaded into the cube's host. They reach into the
+# cube widget and share its scene compositor (include/demo/party_scene.h),
+# hence the root's include directories and -fno-access-control. Their headers
+# are beside them in stage/.
+#
+# The modules are written to the top of the build directory, beside the host
+# and the cube's modules, where the launchers, the tests and a running host's
+# module list name them.
+set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
+set(BOOTH_STAGE_INCLUDES ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/stage)
+
+add_library(agent_snippet_party_stage MODULE stage/stage.cpp)
+target_include_directories(agent_snippet_party_stage PRIVATE ${BOOTH_STAGE_INCLUDES})
+target_link_libraries(agent_snippet_party_stage PRIVATE
+    Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::OpenGL Qt6::OpenGLWidgets)
+target_compile_options(agent_snippet_party_stage PRIVATE -fno-access-control)
+set_target_properties(agent_snippet_party_stage PROPERTIES
+    PREFIX "" OUTPUT_NAME "agent_snippet_party_stage")
+stamp_with_host_build_id(agent_snippet_party_stage)
+
+add_library(agent_snippet_party_dance MODULE stage/dance.cpp)
+target_include_directories(agent_snippet_party_dance PRIVATE ${BOOTH_STAGE_INCLUDES})
+target_link_libraries(agent_snippet_party_dance PRIVATE
+    Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::OpenGL Qt6::OpenGLWidgets)
+target_compile_options(agent_snippet_party_dance PRIVATE -fno-access-control)
+set_target_properties(agent_snippet_party_dance PROPERTIES
+    PREFIX "" OUTPUT_NAME "agent_snippet_party_dance")
+stamp_with_host_build_id(agent_snippet_party_dance)
+
+# A test build of the dance whose party registries have the next layout number
+# (PARTY_REGISTRY_ABI_SHIFT in include/demo/party_registry.h), so that
+# tests/test_dance.py can run modules of two registry layouts in one host.
+# Only an explicit build of this target makes it.
+add_library(test_party_dance_layout_shift MODULE EXCLUDE_FROM_ALL tests/dance_layout_shift.cpp)
+target_include_directories(test_party_dance_layout_shift PRIVATE ${BOOTH_STAGE_INCLUDES})
+target_link_libraries(test_party_dance_layout_shift PRIVATE
+    Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::OpenGL Qt6::OpenGLWidgets)
+target_compile_options(test_party_dance_layout_shift PRIVATE -fno-access-control)
+set_target_properties(test_party_dance_layout_shift PROPERTIES
+    PREFIX "" OUTPUT_NAME "test_party_dance_layout_shift")
+stamp_with_host_build_id(test_party_dance_layout_shift)
+
+if(BUILD_TESTING AND Python3_Interpreter_FOUND)
+    # The stage, dance and window toggle tests, which start private hosts of
+    # this configuration's build.
+    add_test(NAME booth-stage-tests
+             COMMAND ${Python3_EXECUTABLE} -m unittest discover
+                     -s ${CMAKE_CURRENT_SOURCE_DIR}/tests -p "test_*.py" -v)
+    set_tests_properties(booth-stage-tests PROPERTIES
+        ENVIRONMENT "PYTHONPATH=${PROJECT_SOURCE_DIR}/tools;RUNTIME_AGENT_TEST_BUILD_DIR=${CMAKE_BINARY_DIR}")
+endif()

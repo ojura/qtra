@@ -1,16 +1,19 @@
-# Working on the party
+# Working on the booth
 
-The party (LARICS / LYRICS) is an application of qtra: the request service and
-its guest page in `tools/party_dj/`, the stage and dance modules
-(`snippets/party_*.cpp`, `include/demo/`), their launcher
-`tools/launch_party_stage.py`, and the DJ's desk in `virtual-dj/`. These rules
-apply to every party file, on top of the repository's `AGENTS.md`.
+The DJ booth (the party, LARICS / LYRICS) is an application of qtra, and this
+folder holds all of it: the request service and its guest page in
+`booth/service/`, the stage and dance modules and their launcher in
+`booth/stage/`, their tests in `booth/tests/`, their docs in `booth/docs/`, and
+the DJ's desk, playbook and material at the top. The stage shares the scene
+compositor with the cube demo (`include/demo/party_scene.h`, which includes
+`party_text.h` and `party_registry.h`). These rules apply to every booth file
+and to those shared headers, on top of the repository's `AGENTS.md`.
 
 ## Deploying
 
 - The stage runs in a qtra host, so the repository's rule holds: deploy into
   the running host and never restart it. Until `tools/agentctl.py` can start
-  and recover hosts, `tools/party_dj/launch.py start` does it for the party,
+  and recover hosts, `booth/service/launch.py start` does it for the party,
   and only to recover a crashed host.
 - Never deploy by restarting the party service. It reads its guest page files
   from the checkout on every request, so a page change goes live when it
@@ -32,7 +35,7 @@ act:
 ## Module code
 
 - **Executors:** the stage and dance modules build widgets and run under `gui`.
-- **Teardown:** `cutConnectionsInto` (`snippets/party_stage.cpp`) cuts every
+- **Teardown:** `cutConnectionsInto` (`booth/stage/stage.cpp`) cuts every
   connection into an object; call it first in the destructor of any party
   object whose children's signals reach its members.
 - **Shared registries:** the scene, command and formation registries are named
@@ -42,10 +45,10 @@ act:
 ## Tests
 
 - The stage fixture fills freed memory with a pattern by default
-  (`poison_freed=True` in `tests/test_party_stage.py`).
+  (`poison_freed=True` in `booth/tests/test_stage.py`).
 - While developing or testing, never send real playback or queue commands to
   Spotify; the user tests those. Running the party as its DJ follows
-  `virtual-dj/PLAYBOOK.md`.
+  `booth/PLAYBOOK.md`.
 
 ## Stage, desk and guest page style
 

@@ -16,10 +16,10 @@ controller can provide Spotify Connect access when native debugging is absent.
 Run commands from the qtra repository root:
 
 ```sh
-python3 tools/party_dj/launch.py status
-python3 virtual-dj/dj.py status
-python3 virtual-dj/dj.py queue
-python3 virtual-dj/dj.py inbox
+python3 booth/service/launch.py status
+python3 booth/dj.py status
+python3 booth/dj.py queue
+python3 booth/dj.py inbox
 ```
 
 `status` requests a fresh Spotify observation. `status --cached` inspects only
@@ -31,12 +31,12 @@ Queue planning requires a complete explicit queue, an identified current
 occurrence and active device, and an observation no older than ten seconds.
 Disconnected or invalid observations stop the operation. Ordinary observations
 do not create a controller tab. Explicit connection setup and recovery are
-documented in [Spotify transport](../docs/spotify-transport.md).
+documented in [Spotify transport](docs/spotify-transport.md).
 
 For a new session, start or reuse the service and native show:
 
 ```sh
-python3 tools/party_dj/launch.py start --fullscreen
+python3 booth/service/launch.py start --fullscreen
 ```
 
 Use the returned guest URL or the stage's QR code on the same reachable network.
@@ -66,7 +66,7 @@ Closing the mode or changing that target discards the old reply. The display
 distinguishes loading, unavailable content and a missing player connection;
 close and reopen after a failed lookup to request it again. Pause, buffering and
 the observation deadline hold timed highlighting at the last trusted position.
-See [the native lyrics reference](../docs/party-stage.md#karaoke) for source,
+See [the native lyrics reference](docs/stage.md#karaoke) for source,
 clock and rehearsal behavior, and [DECISIONS.md](DECISIONS.md) for the live outcome.
 
 The laptop's Magic box also takes slash commands: `/` lists them. They cover
@@ -74,7 +74,7 @@ speech and dedications (`/posveta`, `/reci`, `/govor`), the stage (`/robot`,
 `/odbrojavanje`, `/natpis`, `/foto`), its looks (`/scena`, `/stil`, `/motiv`,
 `/efekt`), the dance (`/kolo`, `/tramvaj`, `/konfeti`) and playback. Show macros
 live in [magic-commands.json](plugins/magic-commands.json) and change as soon as
-the file is saved; see [Magic box commands](../tools/party_dj/README.md#magic-box-commands).
+the file is saved; see [Magic box commands](README.md#magic-box-commands).
 The transcript doubles as their console, with each run and its outcome between
 the messages; the DJ agent's runs appear there under its own name.
 
@@ -89,10 +89,10 @@ the messages; the DJ agent's runs appear there under its own name.
    for a new audience signal instead of programming a long inflexible set.
 
 ```sh
-python3 virtual-dj/dj.py history
-python3 virtual-dj/dj.py directions
-python3 virtual-dj/dj.py search 'Dino Dvornik'
-python3 virtual-dj/dj.py front 'ACTUAL_QUEUE_UID_1' 'ACTUAL_QUEUE_UID_2'
+python3 booth/dj.py history
+python3 booth/dj.py directions
+python3 booth/dj.py search 'Dino Dvornik'
+python3 booth/dj.py front 'ACTUAL_QUEUE_UID_1' 'ACTUAL_QUEUE_UID_2'
 ```
 
 `front` previews the full requested order; it writes nothing by default. Select
@@ -101,8 +101,8 @@ in the supplied order, and every other explicit occurrence keeps its order.
 `order` accepts a complete permutation when the whole order needs attention.
 
 ```sh
-python3 virtual-dj/dj.py front 'ACTUAL_QUEUE_UID_1' --save /tmp/dj-front.json
-python3 virtual-dj/dj.py apply /tmp/dj-front.json
+python3 booth/dj.py front 'ACTUAL_QUEUE_UID_1' --save /tmp/dj-front.json
+python3 booth/dj.py apply /tmp/dj-front.json
 ```
 
 The bridge compares the full queue, current occurrence and device immediately
@@ -113,7 +113,7 @@ not replayed automatically. The return includes Spotify's observed result.
 To add a searched recording, use its exact URI and a stable request ID:
 
 ```sh
-python3 virtual-dj/dj.py add 'spotify:track:SEARCH_RESULT_ID' --request-id 'set-next-001'
+python3 booth/dj.py add 'spotify:track:SEARCH_RESULT_ID' --request-id 'set-next-001'
 ```
 
 `--front` waits briefly for that request's actual Spotify UID and promotes it
@@ -143,7 +143,7 @@ as a ban on music the room wants.
 One operator owns the event cursor and guest replies:
 
 ```sh
-python3 virtual-dj/dj.py --operator 'night-dj' watch --cursor /tmp/dj-events.json
+python3 booth/dj.py --operator 'night-dj' watch --cursor /tmp/dj-events.json
 ```
 
 The first read starts at the present. Subsequent reads resume the saved cursor,
@@ -161,8 +161,8 @@ asserts LLM availability. The top-right DJ badge follows a separate, short lease
 that the designated live DJ renews only while actually attending to the session:
 
 ```sh
-python3 virtual-dj/dj.py --operator 'morning-dj' presence online --agent-session 'morning-dj-20261117-a' --sequence 1 --lease-seconds 60
-python3 virtual-dj/dj.py --operator 'morning-dj' presence offline --agent-session 'morning-dj-20261117-a' --sequence 2
+python3 booth/dj.py --operator 'morning-dj' presence online --agent-session 'morning-dj-20261117-a' --sequence 1 --lease-seconds 60
+python3 booth/dj.py --operator 'morning-dj' presence offline --agent-session 'morning-dj-20261117-a' --sequence 2
 ```
 
 Choose a fresh session identifier at each activation. Increase its sequence for
@@ -181,8 +181,8 @@ before automatic catalogue lookup. The DJ can correct that decision for the
 exact native draft it has read:
 
 ```sh
-python3 virtual-dj/dj.py composer --save /tmp/dj-composer.json
-python3 virtual-dj/dj.py intent chat --draft /tmp/dj-composer.json
+python3 booth/dj.py composer --save /tmp/dj-composer.json
+python3 booth/dj.py intent chat --draft /tmp/dj-composer.json
 ```
 
 Use `music` to search that exact text, or `auto` to restore local gating. These
@@ -203,7 +203,7 @@ followed by the action they actually need. Send a reply using a stable request I
 and the last message actually read:
 
 ```sh
-python3 tools/party_dj/djctl.py reply --json '{"requestId":"dj-reply-001","readThrough":123,"text":"Vidim zahtjev. Provjeravam sljedeće pjesme."}'
+python3 booth/service/djctl.py reply --json '{"requestId":"dj-reply-001","readThrough":123,"text":"Vidim zahtjev. Provjeravam sljedeće pjesme."}'
 ```
 
 Reuse that ID only when recovering the same reply. `readThrough` is a receipt;
@@ -212,8 +212,8 @@ For a description, search catalogue
 candidates and resolve its event ID with exact URIs:
 
 ```sh
-python3 virtual-dj/dj.py describe 'ona Bebekova iz kafane gdje nije sklopio oka zbog ljubavi'
-python3 virtual-dj/dj.py resolve 'DESCRIPTION_ID' 'spotify:track:2QQYG5M39oAaxz3hbzfCB8' --note 'Željko Bebek: Sinoć sam pola kafane popio'
+python3 booth/dj.py describe 'ona Bebekova iz kafane gdje nije sklopio oka zbog ljubavi'
+python3 booth/dj.py resolve 'DESCRIPTION_ID' 'spotify:track:2QQYG5M39oAaxz3hbzfCB8' --note 'Željko Bebek: Sinoć sam pola kafane popio'
 ```
 
 Resolution returns choices to the person who asked; it does not enqueue them.
@@ -233,10 +233,10 @@ is currently being performed; review, deployment waits and blocked work have the
 own states.
 
 ```sh
-python3 virtual-dj/dj.py work active 123 --summary 'Checking the requested transition'
-python3 virtual-dj/dj.py work waiting 123 --summary 'Implementation is awaiting native review'
-python3 virtual-dj/dj.py work completed 123 --outcome 'The requested change is deployed' --evidence 'Actual commit and observed deployment result'
-python3 virtual-dj/dj.py message-info 123
+python3 booth/dj.py work active 123 --summary 'Checking the requested transition'
+python3 booth/dj.py work waiting 123 --summary 'Implementation is awaiting native review'
+python3 booth/dj.py work completed 123 --outcome 'The requested change is deployed' --evidence 'Actual commit and observed deployment result'
+python3 booth/dj.py message-info 123
 ```
 
 Use real message IDs and evidence. `completed` requires an outcome and evidence;
@@ -254,9 +254,9 @@ event kind, so they do not enter the ordinary guest instruction stream.
 ## Change the show without interrupting the song
 
 ```sh
-python3 virtual-dj/dj.py cue 'Robot je došao samo na jednu pjesmu. Prije tri sata.'
-python3 virtual-dj/dj.py visual cocktail
-python3 virtual-dj/dj.py visual --clear
+python3 booth/dj.py cue 'Robot je došao samo na jednu pjesmu. Prije tri sata.'
+python3 booth/dj.py visual cocktail
+python3 booth/dj.py visual --clear
 ```
 
 A visual cue binds to the current occurrence UID. It yields to the next song
@@ -270,8 +270,8 @@ Book/photo material is optional and can remain disabled.
 ## Rehearse speech and karaoke quietly
 
 ```sh
-python3 -B virtual-dj/rehearsal.py --json
-python3 -B virtual-dj/render_voice.py --json
+python3 -B booth/rehearsal.py --json
+python3 -B booth/render_voice.py --json
 ```
 
 The first command exercises timing, identity, cancellation, mixer ownership and
@@ -303,10 +303,10 @@ an ordinary request or failed dedication stays in the Spotify workflow.
 | [seeds/music-directions.json](seeds/music-directions.json) | Broad musical directions and verified examples, open to expansion |
 | [plugins/visuals.md](plugins/visuals.md) | Reusable visuals and source history |
 | [REHEARSAL.md](REHEARSAL.md) | Silent checks, actual file synthesis and performance readiness |
-| [Service reference](../tools/party_dj/README.md) | API/CLI details, state, installation and recovery |
-| [Native stage](../docs/party-stage.md) | Build, private UI checks and native controls |
+| [Service reference](README.md) | API/CLI details, state, installation and recovery |
+| [Native stage](docs/stage.md) | Build, private UI checks and native controls |
 
 The command entry is `dj.py`; implementation stays in
-`tools/party_dj/desk.py` beside the service. Use `--help` for individual commands.
+`booth/service/desk.py` beside the service. Use `--help` for individual commands.
 Global `--url`, `--data` and `--operator` options precede the command. Service
 credentials stay in the local state directory and are never guest-page data.

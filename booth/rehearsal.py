@@ -216,7 +216,7 @@ def run_rehearsal(selected, timeout):
     suite_errors = []
     try:
         guard.self_check()
-        sys.path.insert(0, str(ROOT / "tools" / "party_dj"))
+        sys.path.insert(0, str(ROOT / "booth" / "service"))
 
         def exercise():
             try:

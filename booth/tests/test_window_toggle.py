@@ -14,11 +14,12 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-import test_party_stage as stage_test
+import test_stage as stage_test
 
 sys.path.insert(0, str(stage_test.ROOT / 'build/party-deps'))
 from Xlib import X, Xatom, XK, display, error, protocol
-from party_dj import window_toggle
+sys.path.insert(0, str(stage_test.ROOT / 'booth'))
+from service import window_toggle
 
 
 class WindowManager:
@@ -128,7 +129,7 @@ class WindowToggle(unittest.TestCase):
         self.socket = self.native.folder / 'agent.sock'
         self.log = (self.data / 'test.log').open('w+')
         self.addCleanup(self.log.close)
-        script = stage_test.ROOT / 'tools/party_dj/window_toggle.py'
+        script = stage_test.ROOT / 'booth/service/window_toggle.py'
         self.process = subprocess.Popen([sys.executable, str(script), 'serve', '--data', str(self.data), '--socket', str(self.socket)],
                                         env=self.native.environment, stdout=self.log, stderr=self.log)
         self.addCleanup(self.stop)

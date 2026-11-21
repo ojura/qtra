@@ -2,7 +2,8 @@
 
 // The party modules share three registries, each a named direct child of the
 // host cube: the scene compositor (party_scene.h), the Magic box commands
-// (party_commands.h) and the acts' marks (party_formation.h). Every module
+// (booth/stage/commands.h) and the acts' marks
+// (booth/stage/formation.h). Every module
 // compiles the registry classes in from these headers, so an object has the
 // layout of the module that created it. Each class has a layout number, `abi`,
 // that its objects carry in a property. The number changes whenever the layout
@@ -15,7 +16,7 @@
 // keep using it. The scene and the command registry delete themselves when
 // their last owner leaves. The marks registry stays when its provider leaves,
 // because the stage reads it through a pointer it acquires once, so an empty
-// marks object of an older layout stays under the cube (party_formation.h
+// marks object of an older layout stays under the cube (booth/stage/formation.h
 // says what would remove it). During a
 // rolling reload, from the first reloaded module until the last module of the
 // older layout is released, objects of both layouts therefore live side by

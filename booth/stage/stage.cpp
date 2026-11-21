@@ -1,10 +1,10 @@
-// A party display that follows tools/party_dj's JSON file while qtra keeps
+// A party display that follows booth/service's JSON file while qtra keeps
 // rendering and analysing the system audio. The fleet's colours and silhouettes
 // follow the LARICS Spomenar robots; their cargo tonight is a record.
 #include "agent/agent_abi.h"
 #include "cube_widget.h"
-#include "demo/party_commands.h"
-#include "demo/party_formation.h"
+#include "commands.h"
+#include "formation.h"
 #include "demo/party_scene.h"
 #include "demo/party_text.h"
 

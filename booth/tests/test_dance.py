@@ -12,7 +12,7 @@ import threading
 import time
 import unittest
 
-import test_party_stage as fixture
+import test_stage as fixture
 from agentctl import ProtocolError
 
 
@@ -607,7 +607,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
 """)
         library = self.stage.folder / "private_executor_target.so"
         compiled = subprocess.run([fixture.sys.executable, str(fixture.ROOT / "tools" / "compile_snippet.py"),
-            "--compile-db", str(fixture.BUILD / "compile_commands.json"), "--context", "snippets/party_stage.cpp",
+            "--compile-db", str(fixture.BUILD / "compile_commands.json"), "--context", "booth/stage/stage.cpp",
             "--source", str(source), "--output", str(library), "--compact"], capture_output=True, text=True)
         self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
         module = self.client.request("snippet.load", {"path": str(library)})["moduleId"]
@@ -736,7 +736,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
             source.write_text(REGISTRY_PROBE)
             library = probes["folder"] / f"registry_probe_{shift}.so"
             compiled = subprocess.run([fixture.sys.executable, str(fixture.ROOT / "tools" / "compile_snippet.py"),
-                "--compile-db", str(fixture.BUILD / "compile_commands.json"), "--context", "snippets/party_stage.cpp",
+                "--compile-db", str(fixture.BUILD / "compile_commands.json"), "--context", "booth/stage/stage.cpp",
                 "--source", str(source), "--output", str(library), f"--extra=-DPARTY_REGISTRY_ABI_SHIFT={shift}",
                 "--compact"], capture_output=True, text=True)
             self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
@@ -958,7 +958,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual(marks(), registry)
 
     def test_stage_fleet_follows_the_marks_of_a_replaced_dance(self):
-        # The stage acquires the marks registry once (snippets/party_stage.cpp,
+        # The stage acquires the marks registry once (booth/stage/stage.cpp,
         # PartyStage's constructor) and reads it through that pointer. The
         # registry stays when the dance that provides the marks is released,
         # so the next dance publishes its marks where the stage reads them.
@@ -984,8 +984,8 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
 # numbers, and the state of those of the probe's own layout.
 REGISTRY_PROBE = r"""#include "agent/agent_abi.h"
 #include "cube_widget.h"
-#include "demo/party_commands.h"
-#include "demo/party_formation.h"
+#include "commands.h"
+#include "formation.h"
 #include "demo/party_scene.h"
 #include <QJsonArray>
 #include <QJsonDocument>

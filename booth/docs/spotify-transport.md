@@ -9,7 +9,7 @@ Ordinary client operations reuse an existing native debugging connection or an
 already listed Spotify browser page. If neither is available, they report a
 disconnected/preparation-required error and do not create a tab or prepare an
 absent target. A later listed page can be attached normally. Browser/controller
-setup is explicit: `python3 tools/party_dj/spotify_reconnect.py ensure` owns any
+setup is explicit: `python3 booth/service/spotify_reconnect.py ensure` owns any
 needed controller-tab creation. The native-port path is unchanged.
 
 ## Playback ownership
@@ -143,8 +143,8 @@ preconditions in its JSON body:
 The reusable desk obtains a fresh observation and can save a reviewable plan:
 
 ```sh
-python3 tools/party_dj/desk.py front q-three --save queue-plan.json
-python3 tools/party_dj/desk.py apply queue-plan.json
+python3 booth/service/desk.py front q-three --save queue-plan.json
+python3 booth/service/desk.py apply queue-plan.json
 ```
 
 Use actual occurrence UIDs from `desk.py queue`; `order` accepts the complete
@@ -202,7 +202,7 @@ accepts the same JSON body through `--json` or `--file`:
 ```
 
 Replace these example UIDs with the complete explicit order in fresh state, then
-pass the body to `python3 tools/party_dj/djctl.py move --file move.json`.
+pass the body to `python3 booth/service/djctl.py move --file move.json`.
 The service reconciles the confirmed `result.status` and publishes public state
 before responding. Its Spotify-error response includes `dispatched`, including
 an unconfirmed command; callers must inspect fresh state instead of replaying it.
@@ -274,7 +274,7 @@ From the repository root, after that assessment, the supported invocation is:
 python3 - 'spotify:track:TRACK_ID' 'assessed-REQUEST_ID-1' <<'PY'
 import json
 import sys
-from tools.party_dj.spotify_native import SpotifyClient
+from booth.service.spotify_native import SpotifyClient
 
 client = SpotifyClient()
 try:
@@ -327,9 +327,9 @@ command acknowledgement as its response.
 ## Verification and deployment
 
 ```sh
-python3 -m unittest discover -s tools/party_dj -p test_spotify_bridge.py -v
-PYTHONPATH=build/party-deps python3 -m unittest discover -s tools/party_dj -p test_spotify_native.py -v
-node --check tools/party_dj/spotify_bridge.js
+python3 -m unittest discover -s booth/service -p test_spotify_bridge.py -v
+PYTHONPATH=build/party-deps python3 -m unittest discover -s booth/service -p test_spotify_native.py -v
+node --check booth/service/spotify_bridge.js
 ```
 
 Tests execute the real bridge in Node with isolated PlayerAPI and Connect

@@ -1,6 +1,6 @@
 # LARICS / LYRICS party stage
 
-`snippets/party_stage.cpp` adds a live party display and an integrated song request
+`booth/stage/stage.cpp` adds a live party display and an integrated song request
 and DJ chat panel to qtra. The display follows the DJ service's state file while
 the existing `audio_pulse` module keeps analysing the system audio and rendering
 its spectrum ring, beat shells, shockwaves and particles.
@@ -26,7 +26,7 @@ uses the generated report for that exact executable.
 Start or reuse qtra, register its scene modules, and show the stage:
 
 ```sh
-python3 tools/launch_party_stage.py --fullscreen
+python3 booth/stage/launch.py --fullscreen
 ```
 
 The launcher reuses the exact existing socket and recorded module IDs. It checks
@@ -42,7 +42,7 @@ the existing local dependency folder:
 python3 -m pip install --target build/party-deps python-xlib
 ```
 
-The launcher starts `tools/party_dj/window_toggle.py` once and reports its status
+The launcher starts `booth/service/window_toggle.py` once and reports its status
 in `windowToggle`. It owns `window-toggle.pid`, `window-toggle.sock`, and
 `window-toggle.log` beside the state file. Its `status` and `stop` commands inspect
 or release the binding; they do not change playback. The Qt action works in qtra
@@ -57,7 +57,7 @@ For manual runtime control, start qtra with a dedicated socket:
 build/release/qt_runtime_cube --agent-socket /run/user/1000/larics-dj-qtra.sock
 ```
 
-Use the [runtime protocol](protocol.md) or `tools/agentctl.py` to load these modules:
+Use the [runtime protocol](../../docs/protocol.md) or `tools/agentctl.py` to load these modules:
 
 | Module | Executor | Initial request |
 |---|---|---|
@@ -423,7 +423,7 @@ scene's tags and signs appear there too, under their names.
 
 ```sh
 (cd build/release && ctest -R party-text --output-on-failure)
-python3 -m unittest discover -s tests -p test_party_stage.py -k every_text_box -k every_desk_text -v
+python3 -m unittest discover -s booth/tests -p test_stage.py -k every_text_box -k every_desk_text -v
 ```
 
 The self-test checks the rule on fixed cases, on formatted parts and on random
@@ -439,7 +439,7 @@ in each act, the tram's sign included.
 ## Verification
 
 ```sh
-python3 -m unittest discover -s tests -p test_party_stage.py -v
+python3 -m unittest discover -s booth/tests -p test_stage.py -v
 ```
 
 The integration test owns an Xvfb display, qtra process, and HTTP fixture, and
@@ -475,7 +475,7 @@ separate private Ctrl+Tab/F11 lifecycle fixture.
 
 ## Procedural dance act
 
-`snippets/party_dance.cpp` is an independent GUI module that submits its actors
+`booth/stage/dance.cpp` is an independent GUI module that submits its actors
 to the shared scene compositor. It follows the free main pane's bounds; the
 permanent guest panel and captions keep their screen-space layout. The fleet
 and dancers share scene depth. The first act combines
@@ -515,7 +515,7 @@ accepted art, including through a module reload. A valid state with no current
 track shows the remembered automatic motif until a matching occurrence returns.
 
 The visuals are reusable starting material, with runtime selection and extension
-procedures in [the visual plugin seed](../virtual-dj/plugins/visuals.md).
+procedures in [the visual plugin seed](../plugins/visuals.md).
 
 The launcher loads it with `stateFile` and `agentSocket`. One asynchronous local
 socket subscribes to the existing `audio.beat` events; the module never opens an
@@ -545,7 +545,7 @@ its scene owner, timers and event connection; the audio and request-panel module
 running. Use the GUI executor. The current choice survives a module reload in
 the host window's properties, together with the remaining form interval.
 
-Run `python3 -m unittest discover -s tests -p test_party_dance.py -v` for the
+Run `python3 -m unittest discover -s booth/tests -p test_dance.py -v` for the
 private-display lifecycle, synthetic audio-event and occurrence-cue regressions,
 plus the new kolo/tram rendering, independent clock, manual hold and reload cases.
 These tests own their display, host, HTTP fixture and synthetic beat socket.
@@ -673,7 +673,7 @@ owner; releases that need GL also require the cube's own current context.
 
 ### Fleet marks
 
-`include/demo/party_formation.h` owns a second shared object, `partyFormations`.
+`booth/stage/formation.h` owns a second shared object, `partyFormations`.
 An act publishes marks: floor points where visiting walkers stand, floor points
 under visiting flyers with their height, and a floor lane for performers who
 cross the set. The dance module provides the marks for the current act, computed
@@ -687,7 +687,7 @@ The registry stays when its provider leaves, and the next act of its layout
 publishes into the same object. The stage acquires it once, when it is built,
 and its fleet follows a replaced dance's marks through that same object
 (`test_stage_fleet_follows_the_marks_of_a_replaced_dance` in
-`tests/test_party_dance.py`). An empty marks object of an older layout
+`booth/tests/test_dance.py`). An empty marks object of an older layout
 therefore stays under the cube after the last module of that layout has left.
 Deleting it when its provider leaves needs every reader to acquire the registry
 again when its pointer is null; the takeover of an older layout, in which the
@@ -738,17 +738,17 @@ a stage of different layouts do not see each other's marks (see
 The focused private checks are:
 
 ```sh
-python3 -m unittest discover -s tests -p test_party_stage.py -k shared_scene_crosses -v
-python3 -m unittest discover -s tests -p test_party_stage.py -k shared_scene_transparency -v
-python3 -m unittest discover -s tests -p test_party_stage.py -k book_caption_band -v
-python3 -m unittest discover -s tests -p test_party_dance.py -k shared_scene_budget -v
-python3 -m unittest discover -s tests -p test_party_dance.py -k shared_scene_rejects -v
-python3 -m unittest discover -s tests -p test_party_dance.py -k acts_place -v
-python3 -m unittest discover -s tests -p test_party_dance.py -k fleet_tags -v
-python3 -m unittest discover -s tests -p test_party_dance.py -k registry_layouts -v
-python3 -m unittest discover -s tests -p test_party_dance.py -k registry_leaves -v
-python3 -m unittest discover -s tests -p test_party_dance.py -k keep_clear -v
-python3 -m unittest discover -s tests -p test_party_stage.py -k fleet_robots_move_out -v
+python3 -m unittest discover -s booth/tests -p test_stage.py -k shared_scene_crosses -v
+python3 -m unittest discover -s booth/tests -p test_stage.py -k shared_scene_transparency -v
+python3 -m unittest discover -s booth/tests -p test_stage.py -k book_caption_band -v
+python3 -m unittest discover -s booth/tests -p test_dance.py -k shared_scene_budget -v
+python3 -m unittest discover -s booth/tests -p test_dance.py -k shared_scene_rejects -v
+python3 -m unittest discover -s booth/tests -p test_dance.py -k acts_place -v
+python3 -m unittest discover -s booth/tests -p test_dance.py -k fleet_tags -v
+python3 -m unittest discover -s booth/tests -p test_dance.py -k registry_layouts -v
+python3 -m unittest discover -s booth/tests -p test_dance.py -k registry_leaves -v
+python3 -m unittest discover -s booth/tests -p test_dance.py -k keep_clear -v
+python3 -m unittest discover -s booth/tests -p test_stage.py -k fleet_robots_move_out -v
 ```
 
 They draw a controlled real GL plane in front of and behind the fleet, check
@@ -863,13 +863,13 @@ have such adapters today.
 
 The build target `test_party_dance_layout_shift` builds the dance with
 `PARTY_REGISTRY_ABI_SHIFT=1`, which adds one to the three layout numbers, from
-`tests/party_dance_layout_shift.cpp`, which sets the shift and includes the
+`booth/tests/dance_layout_shift.cpp`, which sets the shift and includes the
 dance's source. Only an explicit build makes it:
 
 ```sh
 cmake --build build/release --target test_party_dance_layout_shift
-python3 -m unittest discover -s tests -p test_party_dance.py -k registry_layouts -v
-python3 -m unittest discover -s tests -p test_party_dance.py -k registry_leaves -v
+python3 -m unittest discover -s booth/tests -p test_dance.py -k registry_layouts -v
+python3 -m unittest discover -s booth/tests -p test_dance.py -k registry_leaves -v
 ```
 
 The layout cases run that dance beside a stage of the normal layout and check
@@ -887,7 +887,7 @@ the cube's registries in child order with their layout numbers.
 
 ## Magic box commands
 
-`include/demo/party_commands.h` owns a third shared object, `partyCommands`,
+`booth/stage/commands.h` owns a third shared object, `partyCommands`,
 one per registry layout (see [Registry layouts](#registry-layouts)). It deletes
 itself when its last command owner and its console owner have left.
 A module registers the commands it can carry out with itself as the owner; the
@@ -941,7 +941,7 @@ A command supplies its state through two optional callbacks, `now` and
 ### Declared commands
 
 Commands can also be declared as data. The launcher passes
-`virtual-dj/plugins/magic-commands.json` (`--commands-file`) to the stage, which
+`booth/plugins/magic-commands.json` (`--commands-file`) to the stage, which
 watches the file and its directory and replaces the declared commands whenever
 the file is saved. A run request's `commands` array declares commands for the
 agent in the same format; each request replaces the previous set.
@@ -1018,9 +1018,9 @@ interrupted. A run request with `runCommand` runs a command line as the DJ agent
 their output, the notes, the hidden-message count and the history.
 
 ```sh
-python3 -m unittest discover -s tests -p test_party_stage.py -k magic_box -v
-python3 -m unittest discover -s tests -p test_party_stage.py -k console_multiplexes -v
-python3 -m unittest discover -s tests -p test_party_dance.py -k magic_box -v
+python3 -m unittest discover -s booth/tests -p test_stage.py -k magic_box -v
+python3 -m unittest discover -s booth/tests -p test_stage.py -k console_multiplexes -v
+python3 -m unittest discover -s booth/tests -p test_dance.py -k magic_box -v
 ```
 
 The first checks listing, filtering, diacritics, Tab completion, every service

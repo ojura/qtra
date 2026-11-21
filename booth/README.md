@@ -5,7 +5,7 @@ request page. Guests can search the actual Spotify catalogue, request a track,
 add a dedication, vote on the mood, and talk to the live DJ. The native display
 reacts to system audio, changes its geometry and introduces robot deliveries.
 Photographs and stories from the LARICS Spomenar are an optional visual source.
-The reusable operator entry is [Virtual DJ](../../virtual-dj/README.md), with
+The reusable operator entry is [Virtual DJ](DJ.md), with
 queue workflows, audience guidance and silent performance rehearsals.
 
 ## Start the party
@@ -13,7 +13,7 @@ queue workflows, audience guidance and silent performance rehearsals.
 From the qtra repository:
 
 ```sh
-python3 tools/party_dj/launch.py start --fullscreen
+python3 booth/service/launch.py start --fullscreen
 ```
 
 The command reuses the running service and qtra host. Its JSON result gives the
@@ -56,8 +56,8 @@ Speech needs `/govor uključi` and a playing song; without them the words still
 appear as a caption. Service commands use the local admin token, so they work
 only against the service on this laptop. The show macros (`/fešta`,
 `/rođendan <ime>`, `/refren`, `/val`, `/laku-noć`, `/dron-show`) come from
-`virtual-dj/plugins/magic-commands.json`; editing that file changes them
-immediately. See [the native stage reference](../../docs/party-stage.md#magic-box-commands)
+`booth/plugins/magic-commands.json`; editing that file changes them
+immediately. See [the native stage reference](docs/stage.md#magic-box-commands)
 for the registry and the file format.
 
 Speech is disabled on new installs until deliberately configured for a session.
@@ -84,16 +84,16 @@ The mixer follows the actual native Spotify stream and uses the same audio
 output. A song skip, pause or output change cancels speech and returns the owned
 stream level. A newer host volume change takes precedence. Persistent occurrence
 history prevents duplicate speech across restarts; the song already playing at
-startup stays silent. See [REHEARSAL.md](../../virtual-dj/REHEARSAL.md) for guarded
+startup stays silent. See [REHEARSAL.md](REHEARSAL.md) for guarded
 logic tests and actual file-only synthesis/mix measurements. Successful process
 completion, waveform quality and an observed audible performance are separate
 results.
 
 ```sh
-python3 tools/party_dj/launch.py status
-python3 tools/party_dj/launch.py start --restart --fullscreen
-python3 tools/party_dj/launch.py start --request-url http://192.168.1.115:8787
-python3 tools/party_dj/launch.py stop
+python3 booth/service/launch.py status
+python3 booth/service/launch.py start --restart --fullscreen
+python3 booth/service/launch.py start --request-url http://192.168.1.115:8787
+python3 booth/service/launch.py stop
 ```
 
 `stop` stops the request service and releases its Spotify control connection.
@@ -125,22 +125,22 @@ registry and uses its PlayerAPI. These application internals can change with a
 Spotify update. A failed connection is shown in the guest interface; queued
 requests are retained while the service reconnects. An ordinary observation
 does not create a controller tab. Use the explicit setup procedure in
-[Spotify transport](../../docs/spotify-transport.md) when recovery needs one.
+[Spotify transport](docs/spotify-transport.md) when recovery needs one.
 
 Install Python dependencies into the repository's ignored build directory:
 
 ```sh
-python3 -m pip install --target build/party-deps -r tools/party_dj/requirements.txt
+python3 -m pip install --target build/party-deps -r booth/service/requirements.txt
 ```
 
 `launch.py` adds that directory to the service's Python import path. To build
 the native modules, use the instructions in
-[docs/party-stage.md](../../docs/party-stage.md). The show uses the existing
+[booth/docs/stage.md](docs/stage.md). The show uses the existing
 system audio monitor and QtNetwork support.
 
 ## Working the desk
 
-`virtual-dj/dj.py` provides fresh status, full queue, guarded ordering, request
+`booth/dj.py` provides fresh status, full queue, guarded ordering, request
 and event-watching workflows. `djctl.py` remains the low-level API entry. Both
 read the local admin token and call the running service. The guest
 page receives the public state and chat only. `dj.llm` reports the live agent's
@@ -148,17 +148,17 @@ explicitly renewed 30-120 second presence lease; `dj.watcher` reports event
 polling separately. Polling, ordinary admin actions and work records do not renew
 agent availability. The native and web badges expire the lease locally even
 when updates stop or the state file remains unchanged. A service restart clears
-the in-memory leases. See the [Virtual DJ presence commands](../../virtual-dj/README.md#stay-present-and-respond-quickly).
+the in-memory leases. See the [Virtual DJ presence commands](DJ.md#stay-present-and-respond-quickly).
 
 ```sh
-python3 tools/party_dj/djctl.py events --after 0 --wait 25
-python3 tools/party_dj/djctl.py state
-python3 tools/party_dj/djctl.py search 'Dino Dvornik'
-python3 tools/party_dj/djctl.py reply --json '{"requestId":"dj-welcome-001","text":"Tu sam. Što se sluša?","caption":true}'
-python3 tools/party_dj/djctl.py cue 'Robot je upravo zatražio još jedan refren.'
-python3 tools/party_dj/djctl.py speak --json '{"requestId":"spoken-dedication-001","text":"Ova je za cijelu ekipu."}'
-python3 tools/party_dj/djctl.py scene --json '{"mode":"auto","effect":3,"energy":0.75,"holdSeconds":180}'
-python3 tools/party_dj/djctl.py book --json '{"filename":"p0319-robot-drummer-photo.jpg","seconds":35}'
+python3 booth/service/djctl.py events --after 0 --wait 25
+python3 booth/service/djctl.py state
+python3 booth/service/djctl.py search 'Dino Dvornik'
+python3 booth/service/djctl.py reply --json '{"requestId":"dj-welcome-001","text":"Tu sam. Što se sluša?","caption":true}'
+python3 booth/service/djctl.py cue 'Robot je upravo zatražio još jedan refren.'
+python3 booth/service/djctl.py speak --json '{"requestId":"spoken-dedication-001","text":"Ova je za cijelu ekipu."}'
+python3 booth/service/djctl.py scene --json '{"mode":"auto","effect":3,"energy":0.75,"holdSeconds":180}'
+python3 booth/service/djctl.py book --json '{"filename":"p0319-robot-drummer-photo.jpg","seconds":35}'
 ```
 
 After each event read, carry `lastId` into the next `--after`. Events include
@@ -170,9 +170,9 @@ also schedules the reply on the native screen.
 Record what is actually happening to a guest request:
 
 ```sh
-python3 virtual-dj/dj.py work active 93 --summary 'Checking the requested transition'
-python3 virtual-dj/dj.py work waiting 93 --summary 'Waiting for native review'
-python3 virtual-dj/dj.py work completed 93 --outcome 'The change is deployed' --evidence 'Actual commit and deployment observation'
+python3 booth/dj.py work active 93 --summary 'Checking the requested transition'
+python3 booth/dj.py work waiting 93 --summary 'Waiting for native review'
+python3 booth/dj.py work completed 93 --outcome 'The change is deployed' --evidence 'Actual commit and deployment observation'
 ```
 
 The authenticated `POST /api/admin/work` accepts `messageIds`, `state`, `summary`,
@@ -190,7 +190,7 @@ by a blanket lease renewal. Use the work API for an intentional reopen.
 
 New submissions retain caller-declared `source` (`native`, `web`, `api`, `test`),
 guest ID and actual HTTP peer privately. Public chat exposes safe source labels
-and separate `acceptedAt`/`readAt` timestamps. `virtual-dj/dj.py message-info ID`
+and separate `acceptedAt`/`readAt` timestamps. `booth/dj.py message-info ID`
 reads the authenticated detail. Explicit test submissions use `role:test` and
 `test_message` events. Legacy origin is unknown. Control-command events record
 dispatch and returned/error outcomes, including the operator label and observed
@@ -199,7 +199,7 @@ occurrence/device; set `--operator` for the current operator.
 To request a track as DJ, first search for it, then use its exact returned URI:
 
 ```sh
-python3 tools/party_dj/djctl.py request --json '{"requestId":"dj-dino-001","uri":"spotify:track:704GJCYwhZ8w3xsbXXqrMC","requestedBy":"DJ","dedication":"Za ekipu koja je došla samo na jednu."}'
+python3 booth/service/djctl.py request --json '{"requestId":"dj-dino-001","uri":"spotify:track:704GJCYwhZ8w3xsbXXqrMC","requestedBy":"DJ","dedication":"Za ekipu koja je došla samo na jednu."}'
 ```
 
 `next`, `pause` and `resume` remain low-level controls. The native play/pause
@@ -244,14 +244,14 @@ and `ring` retains the original circular show. The audio module follows this
 field from the same state file without restarting capture. Start a new act with:
 
 ```sh
-python3 tools/party_dj/djctl.py scene --json '{"audioStyle":"city","mode":"laser","energy":0.8}'
+python3 booth/service/djctl.py scene --json '{"audioStyle":"city","mode":"laser","energy":0.8}'
 ```
 
 City and waterfall alternate every 10 minutes. Their start time persists across
 service restarts; palette and energy changes keep the existing schedule. An
 overdue act changes once on recovery. Selecting a different style starts a fresh
 period. Linear acts keep legacy sphere/ribbon geometry off (`effect:0`).
-See [docs/audio-acts.md](../../docs/audio-acts.md) for native controls and rendering.
+See [docs/audio-acts.md](../docs/audio-acts.md) for native controls and rendering.
 
 In ring mode, automatic geometry changes run every 75 seconds outside a manual hold. Book
 rotation runs every 105 seconds, with three original photographs for each page
@@ -320,9 +320,9 @@ All cue intervals are absolute milliseconds from the beginning of the recording.
 Use the lyrics and timing file supplied for the selected performance.
 
 ```sh
-python3 tools/party_dj/djctl.py karaoke --file /path/to/timed-song.json
-python3 tools/party_dj/djctl.py karaoke --json '{"command":"offset","offsetMs":250}'
-python3 tools/party_dj/djctl.py karaoke --json '{"command":"stop"}'
+python3 booth/service/djctl.py karaoke --file /path/to/timed-song.json
+python3 booth/service/djctl.py karaoke --json '{"command":"offset","offsetMs":250}'
+python3 booth/service/djctl.py karaoke --json '{"command":"stop"}'
 ```
 
 A short original fixture illustrates the format:
@@ -409,10 +409,10 @@ and rejects longer messages without silently truncating them.
 ## Verification and source context
 
 ```sh
-PYTHONPATH=build/party-deps python3 -m unittest discover -s tools/party_dj -p 'test_*.py' -v
-python3 -m unittest discover -s tests -p test_party_stage.py -v
-node --check tools/party_dj/web/app.js
-node --check tools/party_dj/spotify_bridge.js
+PYTHONPATH=build/party-deps python3 -m unittest discover -s booth/service -p 'test_*.py' -v
+python3 -m unittest discover -s booth/tests -p test_stage.py -v
+node --check booth/service/web/app.js
+node --check booth/service/spotify_bridge.js
 ```
 
 Backend tests exercise request idempotency, concurrent metadata lookup, dispatch

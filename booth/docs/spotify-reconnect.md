@@ -3,7 +3,7 @@
 Run the recovery helper after a desktop session or browser restart:
 
 ```sh
-python3 tools/party_dj/spotify_reconnect.py
+python3 booth/service/spotify_reconnect.py
 ```
 
 It first checks the native Spotify debugging endpoint at port 9224. When that
@@ -27,9 +27,9 @@ daemon and controller tab.
 ## Inspection and configuration
 
 ```sh
-python3 tools/party_dj/spotify_reconnect.py inspect
-python3 tools/party_dj/spotify_reconnect.py ensure --timeout 180
-python3 tools/party_dj/spotify_reconnect.py --skill-root /home/juraj/claude-skills/cdp-daemon
+python3 booth/service/spotify_reconnect.py inspect
+python3 booth/service/spotify_reconnect.py ensure --timeout 180
+python3 booth/service/spotify_reconnect.py --skill-root /home/juraj/claude-skills/cdp-daemon
 ```
 
 `inspect` reads native/daemon availability and process identity without launching
@@ -74,7 +74,7 @@ another browser or daemon beside it.
 ## Verification
 
 ```sh
-PYTHONPATH=build/party-deps python3 -m unittest discover -s tools/party_dj -p test_spotify_reconnect.py -v
+PYTHONPATH=build/party-deps python3 -m unittest discover -s booth/service -p test_spotify_reconnect.py -v
 ```
 
 The focused suite uses isolated process/controller fixtures. It covers native

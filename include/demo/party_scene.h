@@ -698,7 +698,7 @@ inline QSizeF tagSize(const QFont& font, const QString& text, double maxWidth = 
 // A prop the owner carries, a pose or a change to its drawing therefore cannot
 // separate the tag from its owner. The other side is used when the preferred
 // one leaves `limit`, covers a tag placed earlier in the frame or covers one of
-// the `avoid` regions (an act's text, see party_formation.h); when both do,
+// the `avoid` regions (an act's text, see booth/stage/formation.h); when both do,
 // the preferred side is kept and the placement is reported as overlapping, as
 // long as that box still reaches into `limit`. Returns the placement, with an
 // empty box, not recorded in the frame, when the owner drew nothing or when

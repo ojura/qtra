@@ -22,8 +22,9 @@ DEFAULT_DATA = Path.home() / '.local/state/larics-dj'
 REORDER_FIELDS = ('orderedQueuedUids', 'expectedQueuedUids', 'expectedCurrentUid', 'expectedDeviceId')
 COMPOSER_FIELDS = ('guestId', 'composerId', 'draftRevision', 'text', 'editorMode')
 sys.path.insert(0, str(REPO / 'tools'))
+sys.path.insert(0, str(REPO / 'booth'))
 from agentctl import AgentClient
-from launch_party_stage import invoke
+from stage.launch import invoke
 
 
 class DeskError(Exception):
@@ -417,7 +418,7 @@ def main(argv=None):
     client = ServiceClient(args.url, args.data, args.operator)
     try:
         if args.command == 'directions':
-            catalogue = json.loads((REPO / 'virtual-dj/seeds/music-directions.json').read_text())
+            catalogue = json.loads((REPO / 'booth/seeds/music-directions.json').read_text())
             result = [item for item in catalogue['directions'] if args.query.casefold() in json.dumps(item, ensure_ascii=False).casefold()]
         elif args.command == 'status':
             state = client.call('/api/state') if args.cached else client.sync()['state']

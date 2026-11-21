@@ -40,7 +40,7 @@ Keep these cases in the queue rehearsal:
 - An add request loses its response after dispatch.
 - The current song changes naturally while a plan is being calculated.
 
-The expected result is a deliberate next sequence, one dispatch for each intended action, preserved guest edits and an unchanged current performance except where the guest explicitly requested transport control. The [transport tests and implementation](../docs/spotify-transport.md#verification-and-deployment) cover the operation itself; the seed's direction examples add the musical decision scenarios.
+The expected result is a deliberate next sequence, one dispatch for each intended action, preserved guest edits and an unchanged current performance except where the guest explicitly requested transport control. The [transport tests and implementation](docs/spotify-transport.md#verification-and-deployment) cover the operation itself; the seed's direction examples add the musical decision scenarios.
 
 Treat artist and album as separate named fields. A discussion during the set briefly misread the album **Svicky** as an artist mismatch for **Ritam moj**. Exact Spotify metadata and the label's release information confirmed **Dino Dvornik** as performer. A corrective move would have been unnecessary. The playbook therefore asks for explicit artist/album labels and verification before a title-based correction.
 
@@ -63,13 +63,13 @@ A complete rehearsal must answer these questions:
 7. **Is there one audio owner?** A simulated provider turn may start only after the intended Spotify pause is observed, and Spotify may resume only after the provider has stopped and the agreed return is still current.
 8. **Does an ordinary request stay ordinary?** A search, a dedication draft and a provider URL do not start media. Empty dedications and cancelled turns remain silent.
 
-The [karaoke format](../tools/party_dj/README.md#karaoke) and [native renderer](../snippets/party_stage.cpp) provide the existing clock and cue-sheet foundation. The [speech implementation](../tools/party_dj/speech.py) and its tests provide the starting point for isolated audio checks. Record concrete test results in the implementation's maintained documentation. Do not mark the performance ready because a file was generated or a status says it played.
+The [karaoke format](README.md#karaoke) and [native renderer](stage/stage.cpp) provide the existing clock and cue-sheet foundation. The [speech implementation](service/speech.py) and its tests provide the starting point for isolated audio checks. Record concrete test results in the implementation's maintained documentation. Do not mark the performance ready because a file was generated or a status says it played.
 
 ## Connection and listener recovery
 
 The party required repeated controller recovery and later encountered CoS MCP request timeouts. These are different failures.
 
-For Spotify, use the [reconnect helper](../docs/spotify-reconnect.md), inspect the active device and require fresh observations. A sustained paused clock can be correct. At the end of this party the user explicitly said they had paused, so recovery work did not authorize playback.
+For Spotify, use the [reconnect helper](docs/spotify-reconnect.md), inspect the active device and require fresh observations. A sustained paused clock can be correct. At the end of this party the user explicitly said they had paused, so recovery work did not authorize playback.
 
 For the agent's event delivery, keep the same watcher and cursor. A timeout can occur after output was read or after a write was dispatched. Recover retained output by original byte offset, assemble partial lines, and deduplicate handled event IDs. Preserve the raw response metadata needed to recover the next failure. A new watcher is justified only after the previous process has been shown gone and its last cursor has been recovered.
 

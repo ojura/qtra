@@ -2,8 +2,8 @@
 // stream and submits its actors to the shared scene.
 #include "agent/agent_abi.h"
 #include "cube_widget.h"
-#include "demo/party_commands.h"
-#include "demo/party_formation.h"
+#include "commands.h"
+#include "formation.h"
 #include "demo/party_scene.h"
 
 #include <QApplication>

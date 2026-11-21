@@ -280,7 +280,7 @@ class Party:
             qrcode.make(self.request_url, border=3, box_size=8).save(temporary, format='PNG')
             os.replace(temporary, target)
         except ImportError:
-            print('QR generation needs qrcode and Pillow; use tools/party_dj/launch.py with the documented dependencies.', flush=True)
+            print('QR generation needs qrcode and Pillow; use booth/service/launch.py with the documented dependencies.', flush=True)
 
     def _book_cards(self):
         source = self.data / 'book/cards.json'

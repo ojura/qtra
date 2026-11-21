@@ -4,8 +4,9 @@ These rules apply to every agent working in this repository: the lead
 session, forks, subagents and teammates. Put them in every brief you write.
 
 An application keeps its own rules beside its code, and they apply on top of
-these to its files. The party's are in `tools/party_dj/AGENTS.md`; read them
-before working on any party file, wherever it is.
+these to its files. The DJ booth's are in `booth/AGENTS.md`; read them before
+working on any file in `booth/` or on the party scene headers the booth shares
+with the cube demo (`include/demo/party_*.h`).
 
 ## Deploy into the running host; never restart
 
@@ -59,10 +60,11 @@ that work with any application, such as `tools/agentctl.py`,
 an application of it:
 
 - the cube demo: `src/` outside `src/agent`, the `qt_runtime_cube` executable,
-  its `cube_patch_*` modules and the other modules in `snippets/`;
-- the party, which runs inside the cube's host: `snippets/party_*.cpp`,
-  `include/demo/`, `tools/party_dj/`, `tools/launch_party_stage.py` and
-  `virtual-dj/`.
+  its `cube_patch_*` modules, the modules in `snippets/` and the headers in
+  `include/demo/`, among them the scene compositor (`party_scene.h`) that the
+  cube's modules and the booth's stage share;
+- the DJ booth (the party), which runs inside the cube's host: everything in
+  `booth/`.
 
 Core code and core tools name no application, the cube included. Where they
 still do (`src/agent/module_manager.cpp`, the defaults of `agentctl.py`,
@@ -125,7 +127,7 @@ such claims before sending them, and challenge them in reports you relay.
   user's screen.
 - Run test hosts with freed memory filled with a pattern, so a teardown that
   touches destroyed memory fails inside the test. Only the party's stage
-  fixture does this today (`tests/test_party_stage.py`); it belongs in the
+  fixture does this today (`booth/tests/test_stage.py`); it belongs in the
   core's private-host tooling.
 - Report a frame-rate measurement together with the load average it was taken
   at; other agents' software-rendered test hosts load the machine heavily.

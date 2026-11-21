@@ -35,7 +35,7 @@ def owned_server(data, expected_port=None):
             raise RuntimeError(f'PID {pid} belongs to another user; it will not be signalled.')
         command = (process / 'cmdline').read_bytes().split(b'\0')
         script = str(ROOT / 'server.py').encode()
-        correct_script = script in command or (b'tools/party_dj/server.py' in command and (process / 'cwd').resolve() == REPO)
+        correct_script = script in command or (b'booth/service/server.py' in command and (process / 'cwd').resolve() == REPO)
         if not correct_script:
             raise RuntimeError(f'PID {pid} belongs to another command; it will not be signalled.')
         arguments = [part.decode() for part in command if part]
@@ -147,7 +147,7 @@ def main():
                 json.load(response)
         result = {'pid': pid, 'reused': reused, 'service': health(args.port), 'stateFile': str(data / 'state.json')}
         if not args.service_only:
-            command = [sys.executable, str(REPO / 'tools/launch_party_stage.py'),
+            command = [sys.executable, str(REPO / 'booth/stage/launch.py'),
                 '--state-file', str(data / 'state.json'), '--runtime-dir', str(data),
                 '--base-url', f'http://127.0.0.1:{args.port}']
             if args.fullscreen:

@@ -3,10 +3,10 @@
 Run the repeatable logic checks from the repository root:
 
 ```sh
-python3 -B virtual-dj/rehearsal.py
-python3 -B virtual-dj/rehearsal.py --suite karaoke --json
-python3 -B virtual-dj/rehearsal.py --suite speech --verbose
-python3 -B virtual-dj/rehearsal.py --suite voice-render --json
+python3 -B booth/rehearsal.py
+python3 -B booth/rehearsal.py --suite karaoke --json
+python3 -B booth/rehearsal.py --suite speech --verbose
+python3 -B booth/rehearsal.py --suite voice-render --json
 ```
 
 The default runs the karaoke, speech, voice-render and render-cli suites. `--json` emits one structured result; `--verbose` includes individual test output. `--timeout SECONDS` bounds the selected suites, defaults to 60 seconds, and accepts values greater than zero up to 600. Exit 0 means every selected suite ran and passed, every guard check passed, and cleanup completed. Skipped or empty suites, unexpected side-effect attempts and leaked workers fail the run. Exit 1 reports a rehearsal failure; invalid CLI arguments use argparse's exit 2.
@@ -39,20 +39,20 @@ The JSON report includes `status`, per-suite test counts/failures/skips, `guardC
 
 A timeout prevents another selected suite from starting. The runner prints through the original output streams, keeps the guard active, and exits nonzero if a worker remains. When cleanup runs while a worker is still alive, `privateOutputs` is `cleanup_unresolved` and `privateDirectory` identifies the path that needs inspection after the process has exited. A normal successful run reports `cleaned`.
 
-The scope is scheduling, identity, clock behavior, mixer commands, file-render command validation and failure handling. Native stage rendering has its own [renderer checks](../docs/party-stage.md). The file command below measures actual synthesized waveforms. Pronunciation and intelligibility on the intended speaker remain separate observations.
+The scope is scheduling, identity, clock behavior, mixer commands, file-render command validation and failure handling. Native stage rendering has its own [renderer checks](docs/stage.md). The file command below measures actual synthesized waveforms. Pronunciation and intelligibility on the intended speaker remain separate observations.
 
 ## File-only speech measurements
 
 Run actual Croatian synthesis and an offline synthetic-bed mix:
 
 ```sh
-python3 -B virtual-dj/render_voice.py --json
+python3 -B booth/render_voice.py --json
 ```
 
 The original default phrase is “Antonio, ovaj refren je za tebe. Pozdrav cijeloj ekipi.” To supply different original text, pass it through stdin:
 
 ```sh
-printf '%s\n' 'Antonio, pozdrav cijeloj ekipi.' | python3 -B virtual-dj/render_voice.py --text-stdin --json
+printf '%s\n' 'Antonio, pozdrav cijeloj ekipi.' | python3 -B booth/render_voice.py --text-stdin --json
 ```
 
 The command uses the existing `CroatianVoice` preparation algorithm. It normalizes the phrase, shortens whole words when required by the duration limit, synthesizes with Croatian espeak-ng, and converts the result with the existing ffmpeg filters. The report retains the supplied text and the actual last synthesized text.
@@ -64,7 +64,7 @@ Waveform measurements include duration, sample format, RMS and peak dBFS, nonzer
 Both WAVs are removed after measurement. An explicit export writes `voice.wav` and `mix.wav` into a new directory:
 
 ```sh
-python3 -B virtual-dj/render_voice.py --export /tmp/virtual-dj-voice-preview --json
+python3 -B booth/render_voice.py --export /tmp/virtual-dj-voice-preview --json
 ```
 
 The export parent must exist, and the requested directory must not exist. An export failure removes the owned partial files. The JSON result contains the exported paths only when export succeeds; ordinary runs return measurements and `privateOutputs: cleaned`. Errors include the failing stage and process status when available. Unexpected denied operations fail the result even when lower-level code catches their exception. Run this command as its own Python process because its audit hook remains installed through exit.
@@ -121,7 +121,7 @@ ffmpeg -nostdin -loglevel error -i "$dedication_dir/voice.mp3" \
 The retained environment supplies the Edge neural renderer; it has no automatic
 connection to the service's speech scheduler. Measure the WAV before admission
 and retain the existing maximum of 12 seconds. From the repository root with
-`PYTHONPATH=tools/party_dj`, use `speech.PreparedSpeech` for the prepared file and
+`PYTHONPATH=booth/service`, use `speech.PreparedSpeech` for the prepared file and
 the existing runtime call
 `SpotifyMixer().play(prepared, valid, stop, on_started=...)`.
 The `valid` callback must keep checking the exact current UID and device, a fresh
@@ -152,7 +152,7 @@ The new-install server policy keeps speech disabled until configured for an inte
 4. Check the start, exact zero, pause, buffering, backward seek, forward seek, expiry, reconnect and repeated-recording cases. A held or stale clock keeps a stable position. The native renderer interpolates only a playing snapshot and caps elapsed time at the supplied deadline.
 5. Inspect the privately rendered stage at the intended viewing size before the performance is ready. Confirm the words, active cue, title and performer order. Keep this visual observation separate from the Python suite result.
 
-The maintained [karaoke format](../tools/party_dj/README.md#karaoke) defines cue input, and the [playbook](PLAYBOOK.md#karaoke) covers the performance procedure.
+The maintained [karaoke format](README.md#karaoke) defines cue input, and the [playbook](PLAYBOOK.md#karaoke) covers the performance procedure.
 
 ## Server and renderer integration
 

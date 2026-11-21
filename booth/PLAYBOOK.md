@@ -8,7 +8,7 @@ This directory is a nonexclusive seed. Reuse its controls, selection methods and
 
 The ordinary musical action is to maintain the next two or three songs while the current song plays. A guest should feel the response in that next sequence. Acknowledging a mood request without changing an unsuitable queue does not complete it.
 
-Start with the [operator entry](README.md) for the reusable commands. The [party desk guide](../tools/party_dj/README.md) retains the lower-level API reference, and the [Spotify transport guide](../docs/spotify-transport.md) describes occurrence identity, confirmed moves and playback clocks. Use the [reconnect helper](../docs/spotify-reconnect.md) for connection recovery. The [lessons and acceptance scenarios](LESSONS.md) explain which audience failures these procedures must prevent. The maintained [decision inventory](DECISIONS.md) preserves the requests, later corrections and unresolved work.
+Start with the [operator entry](DJ.md) for the reusable commands. The [party desk guide](README.md) retains the lower-level API reference, and the [Spotify transport guide](docs/spotify-transport.md) describes occurrence identity, confirmed moves and playback clocks. Use the [reconnect helper](docs/spotify-reconnect.md) for connection recovery. The [lessons and acceptance scenarios](LESSONS.md) explain which audience failures these procedures must prevent. The maintained [decision inventory](DECISIONS.md) preserves the requests, later corrections and unresolved work.
 
 ## Start a session
 
@@ -131,10 +131,10 @@ Use the actual explicit queue as the starting point. The context preview, servic
 Read fresh state and history, then confirm that the short front needs the track. Use the exact searched URI and a stable request ID for that intended request:
 
 ```sh
-python3 virtual-dj/dj.py status
-python3 virtual-dj/dj.py history
-python3 virtual-dj/dj.py search 'artist title'
-python3 virtual-dj/dj.py add 'spotify:track:EXACT_SEARCH_RESULT_ID' --request-id 'set-next-001'
+python3 booth/dj.py status
+python3 booth/dj.py history
+python3 booth/dj.py search 'artist title'
+python3 booth/dj.py add 'spotify:track:EXACT_SEARCH_RESULT_ID' --request-id 'set-next-001'
 ```
 
 The desk's `status` and `history` commands read the actual player. `status --cached` and the lower-level `djctl.py state` inspect published state and cannot substitute for that fresh read. The add command checks observed history by URI and normalized artist/title; use `--allow-repeat` only for an intentional repeat. Keep an empty dedication for an ordinary music request. Wait for the confirmed `queued` event and its occurrence UID before treating the track as part of the actual front. A saved request or lost response is inspected under the same request ID rather than submitted as a new intention.
@@ -144,14 +144,14 @@ The desk's `status` and `history` commands read the actual player. `status --cac
 Read the full current explicit UID order, including artist and album metadata. Select the next two or three existing occurrences, then preview their promotion:
 
 ```sh
-python3 virtual-dj/dj.py queue
-python3 virtual-dj/dj.py front 'ACTUAL_QUEUE_UID_1' 'ACTUAL_QUEUE_UID_2' --save /tmp/dj-front.json
-python3 virtual-dj/dj.py apply /tmp/dj-front.json
+python3 booth/dj.py queue
+python3 booth/dj.py front 'ACTUAL_QUEUE_UID_1' 'ACTUAL_QUEUE_UID_2' --save /tmp/dj-front.json
+python3 booth/dj.py apply /tmp/dj-front.json
 ```
 
-Replace the illustrative UIDs with actual fresh occurrences. The saved plan includes the complete expected order, current occurrence and active device. Apply compares those conditions immediately before one write and preserves the order of unselected entries. A changed queue or player requires a new decision. Use the confirmed returned state or a new observation before another change. The lower-level `move` operation remains available for one exact occurrence and anchor in the [service reference](../tools/party_dj/README.md).
+Replace the illustrative UIDs with actual fresh occurrences. The saved plan includes the complete expected order, current occurrence and active device. Apply compares those conditions immediately before one write and preserves the order of unselected entries. A changed queue or player requires a new decision. Use the confirmed returned state or a new observation before another change. The lower-level `move` operation remains available for one exact occurrence and anchor in the [service reference](README.md).
 
-If an order or move is refused with `dispatched:false`, refresh and reconsider the plan. If dispatch may have occurred, inspect the real queue and report uncertainty; do not send the same musical action again automatically. See the [confirmed-move details](../docs/spotify-transport.md#moving-an-existing-queue-occurrence).
+If an order or move is refused with `dispatched:false`, refresh and reconsider the plan. If dispatch may have occurred, inspect the real queue and report uncertainty; do not send the same musical action again automatically. See the [confirmed-move details](docs/spotify-transport.md#moving-an-existing-queue-occurrence).
 
 ### React to a manual edit
 
@@ -161,9 +161,9 @@ Rebuild the plan from the new observed order. Do not interpret every difference 
 
 Use the actual active device and distinguish playback, pause and buffering. The same song URI can appear twice with different queue UIDs. Its previous occurrence's clock must not be reused.
 
-A successful command and a successful audience outcome are different observations. The [transport implementation](../docs/spotify-transport.md) confirms pause/resume against the active player and publishes fresh state. A `next` acknowledgement by itself is not proof that the intended next occurrence is playing. Verify that occurrence after a skip.
+A successful command and a successful audience outcome are different observations. The [transport implementation](docs/spotify-transport.md) confirms pause/resume against the active player and publishes fresh state. A `next` acknowledgement by itself is not proof that the intended next occurrence is playing. Verify that occurrence after a skip.
 
-On disconnect, show that the current track is unavailable until a fresh observation arrives. Retain guest requests for reconciliation. Use the [existing recovery script](../docs/spotify-reconnect.md) rather than recreating browser setup during the party. Its successful recovery requires fresh player observations; it preserves playback.
+On disconnect, show that the current track is unavailable until a fresh observation arrives. Retain guest requests for reconciliation. Use the [existing recovery script](docs/spotify-reconnect.md) rather than recreating browser setup during the party. Its successful recovery requires fresh player observations; it preserves playback.
 
 A tool request timeout is not proof that the underlying watcher or command stopped. Retain the event cursor and output offset. Recover the existing session's unread output, deduplicate event IDs and stable reply IDs, and inspect the real result before repeating a write. Report tool delivery failures separately from a Spotify connection failure.
 
@@ -175,7 +175,7 @@ Larger visual acts can rotate independently. The interval belongs to the current
 
 Use fewer large figures, strong outlines and clear contrast for a small laptop seen from a distance. Allow enough time to read captions. Inspect the real visible window before reporting a visual change as present. A loaded module that is hidden behind another application has not yet delivered the requested screen effect.
 
-The [native stage](../docs/party-stage.md), [audio acts](../docs/audio-acts.md), [party dance module](../snippets/party_dance.cpp), [caption bank](../tools/party_dj/captions.json) and [Spomenar guide](../tools/party_dj/BOOK.md) provide reusable material. Their stories and aesthetic choices can be replaced. Honour an explicit request to stop photos, speech or a visual style in both manual controls and automatic rotation.
+The [native stage](docs/stage.md), [audio acts](../docs/audio-acts.md), [party dance module](stage/dance.cpp), [caption bank](service/captions.json) and [Spomenar guide](BOOK.md) provide reusable material. Their stories and aesthetic choices can be replaced. Honour an explicit request to stop photos, speech or a visual style in both manual controls and automatic rotation.
 
 ## Exceptional playback changes and performances
 

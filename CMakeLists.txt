@@ -488,37 +488,6 @@ target_compile_options(party_text_selftest PRIVATE -Wall -Wextra -Wpedantic)
 add_test(NAME party-text COMMAND party_text_selftest)
 set_tests_properties(party-text PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 
-add_library(agent_snippet_party_stage MODULE snippets/party_stage.cpp)
-target_include_directories(agent_snippet_party_stage PRIVATE include src)
-target_link_libraries(agent_snippet_party_stage PRIVATE
-    Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::OpenGL Qt6::OpenGLWidgets)
-target_compile_options(agent_snippet_party_stage PRIVATE -fno-access-control)
-set_target_properties(agent_snippet_party_stage PROPERTIES
-    PREFIX "" OUTPUT_NAME "agent_snippet_party_stage")
-stamp_with_host_build_id(agent_snippet_party_stage)
-
-add_library(agent_snippet_party_dance MODULE snippets/party_dance.cpp)
-target_include_directories(agent_snippet_party_dance PRIVATE include src)
-target_link_libraries(agent_snippet_party_dance PRIVATE
-    Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::OpenGL Qt6::OpenGLWidgets)
-target_compile_options(agent_snippet_party_dance PRIVATE -fno-access-control)
-set_target_properties(agent_snippet_party_dance PROPERTIES
-    PREFIX "" OUTPUT_NAME "agent_snippet_party_dance")
-stamp_with_host_build_id(agent_snippet_party_dance)
-
-# A test build of the dance whose party registries have the next layout number
-# (PARTY_REGISTRY_ABI_SHIFT in include/demo/party_registry.h), so that
-# tests/test_party_dance.py can run modules of two registry layouts in one host.
-# Only an explicit build of this target makes it.
-add_library(test_party_dance_layout_shift MODULE EXCLUDE_FROM_ALL tests/party_dance_layout_shift.cpp)
-target_include_directories(test_party_dance_layout_shift PRIVATE include src)
-target_link_libraries(test_party_dance_layout_shift PRIVATE
-    Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::OpenGL Qt6::OpenGLWidgets)
-target_compile_options(test_party_dance_layout_shift PRIVATE -fno-access-control)
-set_target_properties(test_party_dance_layout_shift PROPERTIES
-    PREFIX "" OUTPUT_NAME "test_party_dance_layout_shift")
-stamp_with_host_build_id(test_party_dance_layout_shift)
-
 add_library(agent_snippet_jack_in_the_box MODULE snippets/jack_in_the_box.cpp)
 target_include_directories(agent_snippet_jack_in_the_box PRIVATE include src)
 target_link_libraries(agent_snippet_jack_in_the_box PRIVATE
@@ -745,3 +714,6 @@ if(BUILD_TESTING)
             ENVIRONMENT "PYTHONPATH=${CMAKE_SOURCE_DIR}/tools;RUNTIME_AGENT_TEST_BUILD_DIR=${CMAKE_BINARY_DIR}")
     endif()
 endif()
+
+# The DJ booth, an application that runs inside the cube's host.
+add_subdirectory(booth)

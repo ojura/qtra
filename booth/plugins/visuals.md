@@ -9,16 +9,16 @@ or require every show to use robots, photographs or cocktail glasses.
 
 | Piece | Responsibility | Reuse seam |
 |---|---|---|
-| `snippets/party_dance.cpp` | Disco, streamers, conga, stadium wave, circular kolo and blue tram; large figures and props | GUI module requests, state file and `audio.beat` events |
-| `snippets/party_stage.cpp` | Track display, captions, robot fleet, optional photos, karaoke and guest desk | Existing state contracts and named controls |
+| `booth/stage/dance.cpp` | Disco, streamers, conga, stadium wave, circular kolo and blue tram; large figures and props | GUI module requests, state file and `audio.beat` events |
+| `booth/stage/stage.cpp` | Track display, captions, robot fleet, optional photos, karaoke and guest desk | Existing state contracts and named controls |
 | `snippets/audio_pulse.cpp` | Audio analysis and ring/city/waterfall renderer | Already-running `audio.beat` event stream |
-| `tools/launch_party_stage.py` | Explicit session startup and module registration | Recorded host/socket/module identities |
-| `tests/test_party_dance.py` | Private renderer fixture and synthetic beat source | Silent preview and regression entry point |
+| `booth/stage/launch.py` | Explicit session startup and module registration | Recorded host/socket/module identities |
+| `booth/tests/test_dance.py` | Private renderer fixture and synthetic beat source | Silent preview and regression entry point |
 
 The dance layer is mouse-transparent and confined to the free main pane. It
 submits its actors to the shared scene, which orders them by depth with the
 fleet, and it offers each act's marks to the visiting fleet (see
-[Fleet marks](../../docs/party-stage.md#fleet-marks)). It owns one asynchronous
+[Fleet marks](../docs/stage.md#fleet-marks)). It owns one asynchronous
 local socket subscription, its poll timer and its widget.
 It consumes beat strength/count/BPM; it does not open an audio device. Releasing
 this layer leaves the other modules running.
@@ -38,9 +38,9 @@ The authenticated scene operation accepts this optional field:
 With the service's existing CLI, from the repository root:
 
 ```sh
-python3 tools/party_dj/djctl.py state
-python3 tools/party_dj/djctl.py scene --json '{"songVisual":{"trackUid":"q123","theme":"compass"}}'
-python3 tools/party_dj/djctl.py scene --json '{"songVisual":null}'
+python3 booth/service/djctl.py state
+python3 booth/service/djctl.py scene --json '{"songVisual":{"trackUid":"q123","theme":"compass"}}'
+python3 booth/service/djctl.py scene --json '{"songVisual":null}'
 ```
 
 Replace `q123` with the observed occurrence. Supply `--url` and `--data` for the
@@ -80,7 +80,7 @@ host/stage dependencies are built, only the dance target needs rebuilding:
 ```sh
 cmake --build build/release --target agent_snippet_party_dance --parallel 2
 PARTY_DANCE_CAPTURE=/tmp/dj-visual-preview \
-  python3 -m unittest discover -s tests -p test_party_dance.py -v
+  python3 -m unittest discover -s booth/tests -p test_dance.py -v
 convert /tmp/dj-visual-preview.disco.png -resize 1280x800 \
   /tmp/dj-visual-preview.disco-small.png
 ```
@@ -93,7 +93,7 @@ guest panel. The prefix produces `.disco.png`, `.bottles.png`, `.dandelion.png`,
 the exact smaller resample, then delete the generated preview files.
 
 `RUNTIME_AGENT_TEST_BUILD_DIR` selects another built tree. The required host and
-stage setup is described in [the maintained party-stage guide](../../docs/party-stage.md).
+stage setup is described in [the maintained party-stage guide](../docs/stage.md).
 Omit `PARTY_DANCE_CAPTURE` when only a state/protocol change needs validation;
 the same test command then runs without creating previews.
 
