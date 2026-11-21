@@ -23,7 +23,8 @@ sys.path.insert(0, str(ROOT / "tools"))
 from agentctl import AgentClient  # noqa: E402
 from private_display import OwnDisplay, can_draw, child_environment  # noqa: E402
 
-BUILD = Path(os.environ.get("RUNTIME_AGENT_TEST_BUILD_DIR", ROOT / "build" / "release"))
+from compile_snippet import preset_tree  # noqa: E402
+BUILD = Path(os.environ.get("RUNTIME_AGENT_TEST_BUILD_DIR", preset_tree(ROOT)))
 BINARY = BUILD / "qt_runtime_cube"
 MODULE = BUILD / "agent_snippet_window_capture.so"
 

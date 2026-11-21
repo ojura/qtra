@@ -611,7 +611,7 @@ def record_at_revision(build_dir: Path, target: str, revision: str) -> dict:
         archive = subprocess.run(["git", "-C", str(source), "archive", revision],
                                  capture_output=True, check=True).stdout
         subprocess.run(["tar", "-x", "-C", str(extracted)], input=archive, check=True)
-        own = extracted / compile_snippet.PRESET_TREE
+        own = compile_snippet.preset_tree(extracted)
         compile_snippet.configure_tree(own, extracted, found_qt)
         compilations = compilations_of(own, target)
         steps = sorted({step for _a, _d, file in compilations

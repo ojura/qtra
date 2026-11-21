@@ -19,9 +19,9 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
-from compile_snippet import derive_unit_command, load_database, select_entry
+from compile_snippet import derive_unit_command, load_database, preset_tree, select_entry
 
-BUILD = Path(os.environ.get("RUNTIME_AGENT_TEST_BUILD_DIR", ROOT / "build" / "release"))
+BUILD = Path(os.environ.get("RUNTIME_AGENT_TEST_BUILD_DIR", preset_tree(ROOT)))
 HEADERS = sorted([*(ROOT / "booth" / "stage").glob("*.h"), *(ROOT / "include" / "demo").glob("*.h")])
 
 

@@ -41,13 +41,13 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
 from agentctl import AgentClient, ProtocolError  # noqa: E402
-from compile_snippet import derive_unit_command, load_database  # noqa: E402
+from compile_snippet import derive_unit_command, load_database, preset_tree  # noqa: E402
 from private_display import OwnDisplay, can_draw, child_environment  # noqa: E402
 import inline_patch  # noqa: E402
 from inline_patch import Change, PatchRefused  # noqa: E402
 from inline_set import compute_set, host_evidence  # noqa: E402
 
-BUILD = Path(os.environ.get("RUNTIME_AGENT_TEST_BUILD_DIR", ROOT / "build" / "release"))
+BUILD = Path(os.environ.get("RUNTIME_AGENT_TEST_BUILD_DIR", preset_tree(ROOT)))
 FIXTURE_HOST = BUILD / "inline_fixture_host"
 CUBE_HOST = BUILD / "qt_runtime_cube"
 CALLER = BUILD / "test_inline_patch_caller.so"

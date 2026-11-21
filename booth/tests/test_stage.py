@@ -28,7 +28,8 @@ sys.path.insert(0, str(ROOT / "tools"))
 from agentctl import AgentClient
 from private_display import OwnDisplay, can_draw, child_environment
 
-BUILD = Path(os.environ.get("RUNTIME_AGENT_TEST_BUILD_DIR", ROOT / "build" / "release"))
+from compile_snippet import preset_tree  # noqa: E402
+BUILD = Path(os.environ.get("RUNTIME_AGENT_TEST_BUILD_DIR", preset_tree(ROOT)))
 # The controller's endpoint module.
 ENDPOINT = BUILD / "agent_snippet_des.so"
 WINDOW_CAPTURE = BUILD / "agent_snippet_window_capture.so"

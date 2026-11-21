@@ -17,6 +17,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from agentctl import AgentClient  # noqa: E402
+from compile_snippet import preset_tree  # noqa: E402
 from private_display import OwnDisplay, child_environment  # noqa: E402
 
 
@@ -61,7 +62,8 @@ def module_id(result: dict[str, Any]) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     root = Path(__file__).resolve().parent.parent
-    parser.add_argument("--build-dir", type=Path, default=root / "build" / "release")
+    parser.add_argument("--build-dir", type=Path, default=preset_tree(root),
+                        help="defaults to the tree the release preset writes in this checkout")
     parser.add_argument("--timeout", type=float, default=20.0)
     parser.add_argument("--keep-runtime", action="store_true")
     args = parser.parse_args(argv)

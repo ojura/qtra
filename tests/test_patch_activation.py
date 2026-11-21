@@ -41,7 +41,8 @@ from private_display import OwnDisplay, can_draw, child_environment
 # This chooses which binary the test launches and decides nothing the product
 # does. The manifest each binary reads is still the one its own build wrote,
 # beside it.
-BUILD = Path(os.environ.get("RUNTIME_AGENT_TEST_BUILD_DIR", ROOT / "build" / "release"))
+from compile_snippet import preset_tree  # noqa: E402
+BUILD = Path(os.environ.get("RUNTIME_AGENT_TEST_BUILD_DIR", preset_tree(ROOT)))
 BINARY = BUILD / "qt_runtime_cube"
 # The build analyses every function and writes one manifest per build id.
 MANIFEST = BUILD / "patch-coverage" / "last-build-id"

@@ -320,14 +320,18 @@ SOURCE_SUFFIXES = (".cpp", ".cc", ".cxx", ".c++")
 
 
 def default_build_dir() -> Path:
-    """build/release of the checkout this tool belongs to: the host's tree for
-    the commands that start or patch the host this checkout built."""
-    return Path(__file__).resolve().parents[1] / "build" / "release"
+    """The tree the `release` preset writes in the checkout this tool belongs
+    to (compile_snippet.preset_tree): the host's tree for the commands that
+    start or patch the host this checkout built."""
+    from compile_snippet import preset_tree
+
+    return preset_tree(Path(__file__).resolve().parents[1])
 
 
 def source_tree(args: argparse.Namespace, source: Path) -> Path:
-    """The build tree a source is built with: the one named, or build/release of
-    the checkout the source belongs to (compile_snippet.tree_for). A source
+    """The build tree a source is built with: the one named, or the one the
+    `release` preset writes in the checkout the source belongs to
+    (compile_snippet.tree_for). A source
     outside any checkout takes its context's tree, which is named in this
     checkout's tree when no tree is given."""
     from compile_snippet import tree_for
@@ -1098,7 +1102,7 @@ def host_up(args: argparse.Namespace) -> int:
 
     manifest_path = Path(args.manifest).expanduser().resolve()
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    build = Path(args.build_dir).expanduser().resolve()
+    build = Path(args.build_dir or default_build_dir()).expanduser().resolve()
     socket_path = Path(args.socket).expanduser().absolute()
     if not manifest.get("host"):
         raise ValueError("the manifest names no host binary")
@@ -1249,8 +1253,9 @@ def build_parser() -> argparse.ArgumentParser:
     def build_options(command: argparse.ArgumentParser) -> None:
         command.add_argument("--build-dir", default=None,
                              help="the build whose compile database and module link records a source is built "
-                                  "with; defaults to build/release of the checkout the source belongs to, which "
-                                  "the oracle configures with the release preset when it does not exist. A tree "
+                                  "with; defaults to the tree the release preset in CMakePresets.json writes in "
+                                  "the checkout the source belongs to, which the oracle configures with that "
+                                  "preset when it does not exist. A tree "
                                   "configured for another checkout is refused")
         command.add_argument("--compile-db", help="defaults to compile_commands.json in --build-dir")
         command.add_argument("--context", help="the compilation whose flags a source takes; defaults to the "
@@ -1403,8 +1408,9 @@ def build_parser() -> argparse.ArgumentParser:
                     "brings the same modules up again.",
     )
     up.add_argument("manifest", help='JSON: {"host": <binary>, "name": <hello name>, "modules": [{"path", "request"}]}')
-    up.add_argument("--build-dir", default=str(Path(__file__).resolve().parents[1] / "build" / "release"),
-                    help="where the host and the manifest's module paths are")
+    up.add_argument("--build-dir", default=None,
+                    help="where the host and the manifest's module paths are; defaults to the tree the "
+                         "release preset writes in this checkout")
     up.add_argument("--var", action="append", default=[], metavar="NAME=VALUE",
                     help='a value for {"$var": NAME} in the manifest\'s requests, JSON or else a string')
     up.add_argument("--no-reload", action="store_true",

@@ -21,7 +21,8 @@ sys.path.insert(0,str(ROOT/'tools'))
 from agentctl import AgentClient
 from private_display import OwnDisplay, can_draw, child_environment
 
-BUILD = Path(os.environ.get('RUNTIME_AGENT_TEST_BUILD_DIR',ROOT/'build/release'))
+from compile_snippet import preset_tree  # noqa: E402
+BUILD = Path(os.environ.get('RUNTIME_AGENT_TEST_BUILD_DIR',preset_tree(ROOT)))
 
 
 @unittest.skipUnless(can_draw(),'a private display is required')

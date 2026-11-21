@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -40,9 +41,9 @@ from read_build_id import BuildIdError, read_build_id
 AGENT_MODULE_MAP = Path(__file__).resolve().parents[1] / "include" / "agent" / "agent_module.map"
 
 # The configure preset that owns a tree's options (CMakePresets.json, which
-# scripts/build.sh and the README use), and the tree it writes.
+# scripts/build.sh and the README use). Where it writes its tree is read from
+# the checkout's CMakePresets.json (preset_tree).
 CONFIGURE_PRESET = "release"
-PRESET_TREE = Path("build") / "release"
 
 
 class BuildOracleError(RuntimeError):
@@ -607,14 +608,65 @@ def configured_for(build_dir: Path) -> Path | None:
     return None
 
 
+# The macros of a preset's binaryDir that depend on the checkout and the
+# preset only (cmake-presets(7), "Macro Expansion").
+_PRESET_MACRO = re.compile(r"\$(?:\{(\w+)\}|(env|penv|vendor)\{[^}]*\})")
+
+
+def preset_tree(checkout: Path, preset: str = CONFIGURE_PRESET) -> Path:
+    """The tree a configure preset of a checkout writes: its binaryDir in the
+    checkout's CMakePresets.json, following "inherits", with ${sourceDir},
+    ${sourceParentDir}, ${sourceDirName}, ${presetName}, ${fileDir} and
+    ${dollar} expanded as cmake expands them. That file is the one owner of
+    where a checkout's tree is, and every tool and test reads it here."""
+    checkout = checkout.resolve()
+    presets_file = checkout / "CMakePresets.json"
+    purpose = f"the place of the tree the {preset!r} configure preset writes, which the tools build modules in"
+    try:
+        presets = {entry.get("name"): entry
+                   for entry in json.loads(presets_file.read_text(encoding="utf-8")).get("configurePresets", [])}
+    except (OSError, ValueError) as error:
+        raise BuildOracleError(f"reading {presets_file} failed ({error}); it gives {purpose}") from error
+    seen: list[str] = []
+    name = preset
+    while True:
+        entry = presets.get(name)
+        if entry is None:
+            raise BuildOracleError(f"{presets_file} has no configure preset {name!r}"
+                                   + (f" (inherited by {seen[-1]!r})" if seen else "") + f"; it gives {purpose}")
+        if "binaryDir" in entry:
+            binary_dir = entry["binaryDir"]
+            break
+        seen.append(name)
+        inherits = entry.get("inherits", [])
+        inherits = [inherits] if isinstance(inherits, str) else inherits
+        if not inherits or inherits[0] in seen:
+            raise BuildOracleError(f"the configure preset {preset!r} in {presets_file} sets no binaryDir"
+                                   f"{' through ' + ' -> '.join(seen) if len(seen) > 1 else ''}; it gives {purpose}")
+        name = inherits[0]
+    values = {"sourceDir": str(checkout), "sourceParentDir": str(checkout.parent),
+              "sourceDirName": checkout.name, "presetName": preset, "fileDir": str(checkout), "dollar": "$"}
+
+    def expand(found: re.Match[str]) -> str:
+        if found.group(1) in values:
+            return values[found.group(1)]
+        raise BuildOracleError(f"the binaryDir {binary_dir!r} of the configure preset {preset!r} in {presets_file} "
+                               f"uses {found.group(0)}, which the tools do not expand; write the tree's place with "
+                               "${sourceDir} or a path relative to the checkout")
+
+    tree = Path(_PRESET_MACRO.sub(expand, binary_dir))
+    return tree if tree.is_absolute() else checkout / tree
+
+
 def tree_for(source: Path, context: str | None, fallback: Path) -> Path:
-    """The build tree a source is built with when none is named: build/release
-    of the checkout the source belongs to. A source outside any checkout
-    belongs to its context's checkout, which is the checkout of `fallback`,
-    the tree the context is named in; without a context it has no tree."""
+    """The build tree a source is built with when none is named: the one the
+    `release` preset writes in the checkout the source belongs to
+    (preset_tree). A source outside any checkout belongs to its context's
+    checkout, which is the checkout of `fallback`, the tree the context is
+    named in; without a context it has no tree."""
     checkout = checkout_of(source)
     if checkout is not None:
-        return checkout / PRESET_TREE
+        return preset_tree(checkout)
     if context is None:
         raise BuildOracleError(f"{source} is in no git checkout, so no build tree is its own; name --context, the "
                                "compilation whose tree and flags it takes")
@@ -655,22 +707,22 @@ def qt_of_tree(cache: Path) -> tuple[list[str], dict[str, str]] | None:
 def qt_location(checkout: Path) -> tuple[list[str], dict[str, str]]:
     """Where a tree the oracle configures finds Qt, as cmake options, and where
     that was read. The environment's CMAKE_PREFIX_PATH when it is set, which
-    cmake reads itself; otherwise the main worktree's own tree (build/release
-    there, found through git), whose CMakeCache.txt holds the Qt the main
+    cmake reads itself; otherwise the main worktree's own tree (the one its
+    `release` preset writes, found through git), whose CMakeCache.txt holds the Qt the main
     checkout's host was built against (qt_of_tree). A module must be built
     against the host's Qt, so without either the oracle does not configure."""
     prefix = os.environ.get("CMAKE_PREFIX_PATH")
     if prefix:
         return [], {"from": "the environment", "variable": "CMAKE_PREFIX_PATH", "value": prefix}
     main = main_worktree(checkout)
-    cache = main / PRESET_TREE / "CMakeCache.txt" if main is not None else None
+    cache = preset_tree(main) / "CMakeCache.txt" if main is not None else None
     found = qt_of_tree(cache) if cache is not None else None
     if found is not None:
         return found
     where = (f"{cache}, which " + ("names neither CMAKE_PREFIX_PATH nor Qt6_DIR" if cache.is_file()
                                    else "does not exist")) if cache is not None else \
         f"the main worktree of {checkout}, which git does not name"
-    raise BuildOracleError(f"the oracle does not know which Qt to configure {checkout / PRESET_TREE} with: "
+    raise BuildOracleError(f"the oracle does not know which Qt to configure {preset_tree(checkout)} with: "
                            f"CMAKE_PREFIX_PATH is not set, and the main worktree's tree gives none ({where}). "
                            "Set CMAKE_PREFIX_PATH to the Qt installation the host was built against, or configure "
                            "the main worktree's tree (cmake --preset release there, with Qt6_DIR or "
@@ -680,13 +732,13 @@ def qt_location(checkout: Path) -> tuple[list[str], dict[str, str]]:
 def configure_tree(build_dir: Path, checkout: Path,
                    qt_found: tuple[list[str], dict[str, str]] | None = None) -> dict[str, Any]:
     """Configures a tree that does not exist yet with the preset that owns the
-    options. The preset writes one tree, build/release of the checkout; Qt is
+    options. The preset writes one tree (preset_tree); Qt is
     `qt_found` when given (qt_of_tree), else the one qt_location names, and
     the answer reports which. Configuring builds nothing, and no host binary
     exists in a tree that was never configured."""
-    if build_dir.resolve() != (checkout / PRESET_TREE).resolve():
+    if build_dir.resolve() != preset_tree(checkout).resolve():
         raise BuildOracleError(f"{build_dir} has no compile database, and the oracle configures only the tree the "
-                               f"{CONFIGURE_PRESET!r} preset writes ({checkout / PRESET_TREE}); configure {build_dir} "
+                               f"{CONFIGURE_PRESET!r} preset writes ({preset_tree(checkout)}); configure {build_dir} "
                                "yourself or name that tree")
     options, qt = qt_found if qt_found is not None else qt_location(checkout)
     done = subprocess.run(["cmake", "--preset", CONFIGURE_PRESET, "-S", str(checkout), *options], cwd=checkout,
@@ -766,7 +818,7 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
     configured for another checkout is refused, since its include paths,
     generated files and records describe that checkout. A source outside any
     checkout takes its context's tree. A missing tree at the place the
-    `release` preset writes (build/release of the checkout) is configured with
+    `release` preset writes (preset_tree) is configured with
     that preset and the Qt qt_location finds, reported under "configured". The
     reported revision is the source's checkout's commit, and
     the module is linked with that checkout's version script. Under `host` the
@@ -802,7 +854,7 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
                                f"configured for the checkout {tree_checkout}, whose include paths, generated files "
                                "and records describe that checkout and not this source's. Build it with its own "
                                f"checkout's tree: the same command without --build-dir and --compile-db uses "
-                               f"{source_checkout / PRESET_TREE}, configuring it when it does not exist")
+                               f"{preset_tree(source_checkout)}, configuring it when it does not exist")
     checkout = source_checkout or tree_checkout
     module_map = checkout / "include" / "agent" / "agent_module.map" if checkout is not None else AGENT_MODULE_MAP
     if not module_map.is_file():

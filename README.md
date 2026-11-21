@@ -1138,12 +1138,15 @@ target builds, one call with no flags rebuilds that module:
 python3 tools/agentctl.py compile booth/stage/stage.cpp
 ```
 
-A source is built with the build tree of the checkout it belongs to:
-`build/release` of that checkout unless `--build-dir` names another, configured
-with the `release` preset (`CMakePresets.json`) when it does not exist. That
+A source is built with the build tree of the checkout it belongs to: the
+tree the `release` preset in that checkout's `CMakePresets.json` writes (its
+`binaryDir`, `build/release` today) unless `--build-dir` names another,
+configured with that preset when it does not exist. The tools read the tree's
+place from the presets file (`preset_tree` in `tools/compile_snippet.py`), as
+agentctl's default `--build-dir` and the tests' default build directory do. That
 configure uses the Qt the host was built against: `CMAKE_PREFIX_PATH` from the
 environment when it is set, otherwise the `CMAKE_PREFIX_PATH` or `Qt6_DIR` in
-the main worktree's `build/release/CMakeCache.txt`, which git finds from any
+the `CMakeCache.txt` of the main worktree's tree, which git finds from any
 worktree. The answer says which, under `configured`; without either, the
 oracle refuses and names both ways to supply it. A tree
 configured for another checkout is refused, because its include paths, its

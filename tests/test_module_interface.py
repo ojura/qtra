@@ -223,7 +223,7 @@ class RevisionRecord(unittest.TestCase):
 
         # The host's build directory, configured with the Qt the test names,
         # which the configure of the earlier commit's tree is given too.
-        build = self.repository / "build" / "release"
+        build = module_interface.compile_snippet.preset_tree(self.repository)
         subprocess.run(["cmake", "--preset", "release", "-S", str(self.repository),
                         "-DQt6_DIR=/the/hosts/qt/lib/cmake/Qt6"], cwd=self.repository,
                        capture_output=True, check=True)

@@ -19,6 +19,7 @@ from compile_snippet import (
     link_arguments,
     load_database,
     load_link_record,
+    preset_tree,
     select_entry,
 )
 
@@ -283,7 +284,7 @@ class CompileSnippetTests(unittest.TestCase):
 
 
 ROOT = TOOLS_DIR.parent
-BUILD = Path(__import__("os").environ.get("RUNTIME_AGENT_TEST_BUILD_DIR", ROOT / "build" / "release"))
+BUILD = Path(__import__("os").environ.get("RUNTIME_AGENT_TEST_BUILD_DIR", preset_tree(ROOT)))
 
 
 def configure_only(directory: Path) -> Path:
@@ -359,14 +360,74 @@ class ConfiguredTree(unittest.TestCase):
 
 
 
+# The configure presets of a scratch checkout: the `release` preset the oracle
+# configures with, writing its tree where this repository's preset writes its
+# own, so the tests read the place through preset_tree as the oracle does.
+SCRATCH_PRESETS = json.dumps({
+    "version": 6, "cmakeMinimumRequired": {"major": 3, "minor": 21, "patch": 0},
+    "configurePresets": [{"name": "release", "generator": "Ninja", "binaryDir": "${sourceDir}/build/release",
+                          "cacheVariables": {"CMAKE_BUILD_TYPE": "Release"}}]})
+
+
 def git_repository(root: Path) -> Path:
-    """A repository with one commit at root, its main worktree."""
+    """A repository with one commit at root, holding CMakePresets.json, its
+    main worktree."""
     import subprocess
     root.mkdir(parents=True)
+    (root / "CMakePresets.json").write_text(SCRATCH_PRESETS, encoding="utf-8")
     subprocess.run(["git", "-C", str(root), "init", "--quiet"], check=True)
+    subprocess.run(["git", "-C", str(root), "add", "CMakePresets.json"], check=True)
     subprocess.run(["git", "-C", str(root), "-c", "user.name=test", "-c", "user.email=test@invalid",
-                    "commit", "--quiet", "--allow-empty", "-m", "start"], check=True)
+                    "commit", "--quiet", "-m", "start"], check=True)
     return root.resolve()
+
+
+class PresetTree(unittest.TestCase):
+    """Where a checkout's tree is comes from its CMakePresets.json, read by
+    preset_tree; the oracle, agentctl and the tests all ask it there. No host
+    runs and nothing is configured."""
+
+    def checkout(self, presets: list[dict]) -> Path:
+        scratch = tempfile.TemporaryDirectory(prefix="qtra-presets-")
+        self.addCleanup(scratch.cleanup)
+        root = Path(scratch.name).resolve()
+        (root / "CMakePresets.json").write_text(json.dumps({"version": 6, "configurePresets": presets}))
+        return root
+
+    def test_macros_and_relative_places_are_expanded_as_cmake_expands_them(self) -> None:
+        root = self.checkout([{"name": "release", "binaryDir": "${sourceDir}/out/${presetName}"},
+                              {"name": "other", "binaryDir": "relative/tree"},
+                              {"name": "dollar", "binaryDir": "${sourceParentDir}/${sourceDirName}-${dollar}"}])
+        self.assertEqual(preset_tree(root), root / "out" / "release")
+        self.assertEqual(preset_tree(root, "other"), root / "relative" / "tree")
+        self.assertEqual(preset_tree(root, "dollar"), root.parent / f"{root.name}-$")
+
+    def test_an_inherited_binary_dir_is_followed(self) -> None:
+        root = self.checkout([{"name": "base", "hidden": True, "binaryDir": "${sourceDir}/from-base"},
+                              {"name": "release", "inherits": ["base"]}])
+        self.assertEqual(preset_tree(root), root / "from-base")
+
+    def test_what_cannot_be_read_is_refused_with_the_file_and_the_purpose(self) -> None:
+        root = self.checkout([{"name": "release", "binaryDir": "$env{HOME}/tree"},
+                              {"name": "loop", "inherits": "loop"}])
+        with self.assertRaisesRegex(BuildOracleError, r"uses \$env\{HOME\}"):
+            preset_tree(root)
+        with self.assertRaisesRegex(BuildOracleError, "sets no binaryDir"):
+            preset_tree(root, "loop")
+        with self.assertRaisesRegex(BuildOracleError, "has no configure preset 'missing'"):
+            preset_tree(root, "missing")
+        (root / "CMakePresets.json").unlink()
+        with self.assertRaises(BuildOracleError) as refused:
+            preset_tree(root)
+        self.assertIn(str(root / "CMakePresets.json"), str(refused.exception))
+        self.assertIn("which the tools build modules in", str(refused.exception))
+
+    def test_agentctl_and_the_oracle_take_this_checkouts_tree_from_its_presets(self) -> None:
+        import agentctl
+        import compile_snippet
+        self.assertEqual(agentctl.default_build_dir(), preset_tree(ROOT))
+        source = ROOT / "tests" / "patch_tracer_module.cpp"
+        self.assertEqual(compile_snippet.tree_for(source, None, BUILD), preset_tree(ROOT))
 
 
 class QtLocation(unittest.TestCase):
@@ -388,7 +449,7 @@ class QtLocation(unittest.TestCase):
             self.addCleanup(os.environ.__setitem__, "CMAKE_PREFIX_PATH", saved)
 
     def cache(self, *lines: str) -> Path:
-        cache = self.main / "build" / "release" / "CMakeCache.txt"
+        cache = preset_tree(self.main) / "CMakeCache.txt"
         cache.parent.mkdir(parents=True)
         cache.write_text("".join(line + "\n" for line in ("CMAKE_BUILD_TYPE:STRING=Release", *lines)))
         return cache
@@ -415,11 +476,11 @@ class QtLocation(unittest.TestCase):
 
     def test_without_either_the_tree_is_not_configured(self) -> None:
         import compile_snippet
-        tree = self.worktree / "build" / "release"
+        tree = preset_tree(self.worktree)
         with self.assertRaises(BuildOracleError) as refused:
             compile_snippet.configure_tree(tree, self.worktree)
         message = str(refused.exception)
-        self.assertIn(str(self.main / "build" / "release" / "CMakeCache.txt"), message)
+        self.assertIn(str(preset_tree(self.main) / "CMakeCache.txt"), message)
         self.assertIn("does not exist", message)
         self.assertIn("Set CMAKE_PREFIX_PATH", message)
         self.assertIn("configure the main worktree's tree", message)
@@ -465,13 +526,13 @@ class SourceCheckout(unittest.TestCase):
         import module_interface
         source = self.tree / "tests" / "patch_tracer_module.cpp"
         own = compile_snippet.tree_for(source, None, BUILD)
-        self.assertEqual(own, self.tree.resolve() / "build" / "release")
+        self.assertEqual(own, preset_tree(self.tree))
         self.assertFalse((own / "compile_commands.json").exists())
         output = Path(self.scratch.name) / "tracer.so"
         built = compile_module(source, own / "compile_commands.json", output=output, stamp=False)
         self.assertEqual(built["configured"]["preset"], "release", built["configured"])
         # Qt from the main worktree's tree, found through git.
-        main_cache = compile_snippet.main_worktree(self.tree) / "build" / "release" / "CMakeCache.txt"
+        main_cache = preset_tree(compile_snippet.main_worktree(self.tree)) / "CMakeCache.txt"
         qt = built["configured"]["qt"]
         self.assertEqual(qt["from"], str(main_cache), qt)
         self.assertIn(f"{qt['variable']}:", main_cache.read_text(errors="replace"))
