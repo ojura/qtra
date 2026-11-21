@@ -127,6 +127,14 @@ the third of a second this takes. While a dedication is being prepared or
 spoken, the service refuses the reload until it finishes. `/health` reports
 the process, its generation and the last refused reload.
 
+`reload` then does the same for the window switcher that answers the stage's
+Ctrl+Tab (`window_toggle.py reload`), on its PID, lock and control socket; its
+result is under `windowToggle`. Its Ctrl+Tab and F11 grabs belong to its X
+connection, so the next generation grabs the Spotify windows again within a
+second. A switcher started before it had this code is moved onto it once with
+`window_toggle.py adopt --pid PID`, which runs the takeover inside it through
+`tools/pyattach.py` and needs ptrace permission for that process (`--via`).
+
 `stop` stops the request service and releases its Spotify control connection.
 The qtra host keeps rendering; it may also contain other loaded modules. A
 restart preserves requests, chat and settings in SQLite. `--service-only`

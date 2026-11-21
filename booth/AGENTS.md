@@ -26,7 +26,8 @@ and to those shared headers, on top of the repository's `AGENTS.md`.
   for itself instead). State a new attribute must not carry goes in that list;
   a test fails when the state holds a value the handover cannot carry. The
   mechanism is qtra's `tools/pyhandover.py`; `server.py` holds only the
-  service's policy.
+  service's policy. The same command reloads the window switcher
+  (`window_toggle.py`) on the same mechanism.
 
 ## Shared rules the party already has
 

@@ -5,6 +5,7 @@ import os
 import contextlib
 from pathlib import Path
 import select
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -91,6 +92,11 @@ class WindowManager:
     def close(self):
         self.stopped.set(); self.thread.join(2)
         self.display.close()
+
+
+# The helper's code from before it could reload (tools/party_dj/window_toggle.py),
+# as the live helper that `adopt` moves onto the current code runs it.
+BEFORE_RELOAD = 'd214982'
 
 
 @unittest.skipUnless(stage_test.can_draw(), 'a private display is required')
@@ -206,6 +212,74 @@ class WindowToggle(unittest.TestCase):
     def is_fullscreen(self, window):
         value = window.get_full_property(self.x.intern_atom('_NET_WM_STATE'), Xatom.ATOM)
         return value is not None and self.x.intern_atom('_NET_WM_STATE_FULLSCREEN') in value.value
+
+    def round_trip(self, label):
+        self.native.key('ctrl+Tab')
+        self.eventually(lambda: self.native_property('visible') is False, f'{label}: Ctrl+Tab did not switch to Spotify')
+        self.key(self.spotify, 'ctrl+Tab')
+        self.eventually(lambda: self.native_property('visible') and self.native_focused(), f'{label}: Ctrl+Tab did not return to qtra')
+
+    def test_a_reload_keeps_the_helper_its_lock_and_its_shortcuts(self):
+        script = stage_test.ROOT / 'booth/service/window_toggle.py'
+        before = self.status()
+        self.assertEqual((before['pid'], before['generation'], before['reloadError']), (self.process.pid, 1, None))
+        result = window_toggle.reload(self.data)
+        self.assertEqual((result['pid'], result['generation'], result['previousGeneration']), (self.process.pid, 2, 1))
+        self.assertIsNone(self.process.poll())
+        # The grabs left with the old X connection; the next generation makes them again.
+        self.eventually(lambda: self.status().get('windows') == [self.spotify.id], 'the next generation did not grab Ctrl+Tab')
+        self.eventually(lambda: self.status().get('fullscreenWindows') == [self.spotify.id], 'the next generation did not grab F11')
+        for leftover in ('window-toggle-handover.pickle', 'window-toggle-handover.check'):
+            self.assertFalse((self.data / leftover).exists(), leftover)
+        # The lock stayed with the process, so a second helper leaves at once.
+        second = subprocess.run([sys.executable, str(script), 'serve', '--data', str(self.data), '--socket', str(self.socket)],
+                                env=self.native.environment, capture_output=True, text=True, timeout=10)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(self.status()['pid'], self.process.pid)
+        self.round_trip('after the reload')
+        # Code that cannot take the state over is refused, and the helper keeps its own.
+        broken = self.native.folder / 'broken_toggle.py'
+        broken.write_text('raise SystemExit("refuses on purpose")\n')
+        with self.assertRaisesRegex(RuntimeError, 'cannot take over the window switcher: refuses on purpose'):
+            window_toggle.reload(self.data, broken)
+        self.assertEqual((self.status()['generation'], self.status()['pid']), (2, self.process.pid))
+        self.assertEqual(window_toggle.reload(self.data)['generation'], 3)
+        self.round_trip('after the second reload')
+
+    @unittest.skipUnless(shutil.which('gdb'), 'gdb is required')
+    def test_a_helper_from_before_the_reload_code_is_adopted_in_place(self):
+        old = subprocess.run(['git', '-C', str(stage_test.ROOT), 'show', f'{BEFORE_RELOAD}:tools/party_dj/window_toggle.py'],
+                             capture_output=True, text=True)
+        if old.returncode:
+            self.skipTest(f'the helper of {BEFORE_RELOAD} is not in this clone: {old.stderr.strip()}')
+        window_toggle.request(self.data, 'stop')
+        self.process.wait(5)
+        # The old helper in a tree laid out as it was then: tools/party_dj beside
+        # the tools it imports, and build/party-deps.
+        tree = self.native.folder / 'before-reload'
+        tools = tree / 'tools'
+        (tools / 'party_dj').mkdir(parents=True)
+        for item in (stage_test.ROOT / 'tools').glob('*.py'):
+            (tools / item.name).symlink_to(item)
+        (tools / 'party_dj' / 'window_toggle.py').write_text(old.stdout)
+        (tree / 'build').mkdir()
+        (tree / 'build' / 'party-deps').symlink_to(deps.python_folder())
+        # ptracer_any lets this test's gdb attach, as --via does for the live helper.
+        self.process = subprocess.Popen([sys.executable, str(stage_test.ROOT / 'tools/ptracer_any.py'), sys.executable,
+                                         str(tools / 'party_dj' / 'window_toggle.py'), 'serve', '--data', str(self.data),
+                                         '--socket', str(self.socket)], env=self.native.environment, stdout=self.log, stderr=self.log)
+        self.eventually(lambda: self.status().get('pid') == self.process.pid and self.status().get('windows') == [self.spotify.id],
+                        'the helper from before the reload code did not grab Ctrl+Tab')
+        self.assertNotIn('generation', self.status())
+        result = window_toggle.adopt(self.data, self.process.pid)
+        self.assertEqual((result['pid'], result['generation']), (self.process.pid, 2))
+        command = Path(f'/proc/{self.process.pid}/cmdline').read_bytes().split(b'\0')
+        self.assertIn(str(stage_test.ROOT / 'booth/service/window_toggle.py').encode(), command)
+        self.eventually(lambda: self.status().get('windows') == [self.spotify.id], 'the adopted helper did not grab Ctrl+Tab')
+        self.round_trip('after the adoption')
+        # From there it reloads like any generation.
+        self.assertEqual(window_toggle.reload(self.data)['generation'], 3)
+        self.round_trip('after a reload of the adopted helper')
 
     def test_f11_toggles_only_spotify_and_releases_with_its_owner(self):
         draft = {'text': 'Private F11 fixture only.', 'cursor': 8, 'anchor': 2}

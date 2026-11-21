@@ -187,7 +187,12 @@ def main():
             print(json.dumps(stop_server(data, args.port), indent=2))
             return
         if args.action == 'reload':
-            print(json.dumps(reload_server(data, args.port), indent=2))
+            result = reload_server(data, args.port)
+            # The window switcher's code changes the same way (window_toggle.py reload).
+            toggle = subprocess.run([sys.executable, str(ROOT / 'window_toggle.py'), 'reload', '--data', str(data)],
+                                    capture_output=True, text=True, timeout=60)
+            result['windowToggle'] = json.loads(toggle.stdout) if toggle.returncode == 0 else {'ok': False, 'error': toggle.stderr.strip()}
+            print(json.dumps(result, indent=2))
             return
         if args.restart and pid:
             stop_server(data, args.port)

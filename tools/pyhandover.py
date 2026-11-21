@@ -1,4 +1,4 @@
-"""Put new code into a running Python HTTP service without restarting it.
+"""Put new code into a running Python process without restarting it.
 
 A service built on Server runs its code in generations. A reload checks that
 the new code can take the current state over, then the running generation
@@ -19,6 +19,12 @@ The service supplies the policy, everything that knows what it is:
   which passes both on to Server(listen_fd=...) and decode();
 - a --check-handover FILE mode in the new script, which builds the service
   from the state in a scratch location and prints a JSON report on success.
+
+A process that serves something other than HTTP takes the same two steps
+itself: preflight() checks the new code on its state, and execute() makes the
+process the next generation, keeping the file descriptors it names open, such
+as a listening socket and a lock. `name` keeps the files of two processes
+that share a folder apart.
 """
 from __future__ import annotations
 
@@ -92,10 +98,10 @@ def interpreter_flags():
         return ['-u']
 
 
-def preflight(script, state, folder):
+def preflight(script, state, folder, name='service'):
     """Run the new code once on `state`, in its own process, before this
     process commits to it."""
-    path = Path(folder) / 'service-handover.check'
+    path = Path(folder) / f'{name}-handover.check'
     try:
         write_private(path, encode(state))
         run = subprocess.run([sys.executable, *interpreter_flags(), str(script), '--check-handover', str(path)],
@@ -118,6 +124,32 @@ class Undone(Exception):
     def __init__(self, error, state):
         super().__init__(str(error))
         self.state = state
+
+
+def execute(script, state, *, argv, keep, release, folder, name='service'):
+    """Make this process the next generation: write `state` to a private file
+    in `folder`, call release() for what the next generation opens again, and
+    execute `script` with the arguments argv(handover_file), keeping the file
+    descriptors in `keep` open for it. It returns only by raising: ValueError
+    before anything is released when the state cannot be carried, Undone when
+    the exec failed after release()."""
+    data = encode(state)
+    path = Path(folder) / f'{name}-handover.pickle'
+    write_private(path, data)
+    command = [sys.executable, *interpreter_flags(), str(script), *argv(path)]
+    # Nothing below is undone: the process becomes the next generation.
+    release()
+    print(f'Generation {state.get("generation")} hands over to {script}', flush=True)
+    sys.stderr.flush()
+    for descriptor in keep:
+        os.set_inheritable(descriptor, True)
+    try:
+        os.execv(sys.executable, command)
+    except OSError as error:
+        for descriptor in keep:
+            os.set_inheritable(descriptor, False)
+        path.unlink(missing_ok=True)
+        raise Undone(error, decode(data)) from error
 
 
 class Server(ThreadingHTTPServer):
@@ -225,20 +257,7 @@ class Server(ThreadingHTTPServer):
         if reasons:
             return 'The service has work in progress (' + '; '.join(reasons) + ').'
         try:
-            data = encode({'generation': self.generation, **state()})
+            execute(script, {'generation': self.generation, **state()}, argv=lambda path: argv(path, self.fileno()),
+                    keep=[self.fileno()], release=release, folder=folder)
         except ValueError as error:
             return str(error)
-        path = Path(folder) / 'service-handover.pickle'
-        write_private(path, data)
-        command = [sys.executable, *interpreter_flags(), str(script), *argv(path, self.fileno())]
-        # Nothing below is undone: the process becomes the next generation.
-        release()
-        print(f'Generation {self.generation} hands over to {script}', flush=True)
-        sys.stderr.flush()
-        os.set_inheritable(self.fileno(), True)
-        try:
-            os.execv(sys.executable, command)
-        except OSError as error:
-            os.set_inheritable(self.fileno(), False)
-            path.unlink(missing_ok=True)
-            raise Undone(error, decode(data)) from error
