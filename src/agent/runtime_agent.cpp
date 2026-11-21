@@ -1803,6 +1803,8 @@ QJsonObject RuntimeAgent::coreHello()
         // The history event.history answers from, which keeps every event: how
         // many, the first and last sequence number, and the bytes of their
         // lines as published.
+        // Every snippet operation started and not finished.
+        {QStringLiteral("operationsInProgress"), operationsInProgress()},
         {QStringLiteral("eventHistory"), QJsonObject{
             {QStringLiteral("events"), static_cast<qint64>(m_eventHistory.size())},
             {QStringLiteral("firstSequence"), m_eventHistory.isEmpty()
@@ -1812,6 +1814,27 @@ QJsonObject RuntimeAgent::coreHello()
             {QStringLiteral("bytes"), m_eventHistoryBytes},
         }},
     };
+}
+
+QJsonArray RuntimeAgent::operationsInProgress() const
+{
+    QJsonArray operations;
+    const qint64 now = m_monotonicClock.nsecsElapsed();
+    for (const auto& [operationId, operation] : m_operationsInProgress) {
+        operations.append(QJsonObject{
+            {QStringLiteral("operationId"), QString::number(operationId)},
+            {QStringLiteral("moduleId"), QString::number(operation.moduleId)},
+            {QStringLiteral("name"), operation.moduleName},
+            {QStringLiteral("entry"), operation.entry == SnippetEntry::Release ? QStringLiteral("release")
+                                                                              : QStringLiteral("run")},
+            {QStringLiteral("executor"), operation.executor},
+            {QStringLiteral("target"), operation.target != nullptr
+                 ? QJsonValue(operation.target->objectName()) : QJsonValue()},
+            {QStringLiteral("startedNs"), QString::number(operation.startedNs)},
+            {QStringLiteral("runningMs"), (now - operation.startedNs) / 1000000},
+        });
+    }
+    return operations;
 }
 
 QJsonObject RuntimeAgent::hello()
@@ -1908,6 +1931,8 @@ void RuntimeAgent::runSnippet(RuntimeAgent::LoadedModule* module,
         &RuntimeAgent::hostPatchUnbindSet,
     };
 
+    m_operationsInProgress[operationId] = OperationInProgress{
+        module->id, module->name, entry, executor, target, m_monotonicClock.nsecsElapsed()};
     publishEvent(QStringLiteral("operation.started"), QJsonObject{
         {QStringLiteral("operationId"), QString::number(invocation->operationId)},
         {QStringLiteral("kind"), entry == SnippetEntry::Release
@@ -1984,6 +2009,7 @@ void RuntimeAgent::finishSnippet(
     const std::shared_ptr<SnippetInvocation>& invocation)
 {
     Q_ASSERT(QThread::currentThread() == thread());
+    m_operationsInProgress.erase(invocation->operationId);
 
     // All process-lifetime module bookkeeping belongs to the agent thread. The
     // native entry may have run elsewhere, but its observed result arrives here.

@@ -18,6 +18,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <unordered_map>
@@ -146,6 +147,17 @@ private:
         QString executor;
         QPointer<QObject> target;
         RuntimeAgentHost host{};
+    };
+
+    // A snippet operation started and not finished: scheduled by runSnippet,
+    // and running or waiting for its executor until finishSnippet reports it.
+    struct OperationInProgress {
+        quint64 moduleId = 0;
+        QString moduleName;
+        SnippetEntry entry = SnippetEntry::Run;
+        QString executor;
+        QPointer<QObject> target;
+        qint64 startedNs = 0;
     };
 
     // What a module's host callbacks carry as agent_context, instead of the
@@ -316,6 +328,7 @@ private:
     // registered. Split out so registerHelloField can refuse a field the core
     // already writes instead of silently losing to it.
     [[nodiscard]] QJsonObject coreHello();
+    [[nodiscard]] QJsonArray operationsInProgress() const;
     [[nodiscard]] QJsonObject hello();
     [[nodiscard]] QJsonArray commandList() const;
 
@@ -416,6 +429,10 @@ private:
     QQueue<QJsonObject> m_eventHistory;
     // The bytes of the history's events as published, one line each.
     qint64 m_eventHistoryBytes = 0;
+    // Every snippet operation started and not finished, by operation id, the
+    // one record of what is in progress: hello reports it, and a module reads
+    // it here. Written on the agent's thread only.
+    std::map<quint64, OperationInProgress> m_operationsInProgress;
     // Keep native snippet operation IDs in the high half, leaving applications
     // the low half for their own operation events without coordination.
     quint64 m_nextOperationId = (quint64{1} << 63);

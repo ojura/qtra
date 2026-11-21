@@ -81,6 +81,13 @@ of events kept, the first and last sequence number, and `bytes`, the length of
 their lines as published. Live subscription is still preferable for high-rate
 observation.
 
+`hello` also reports `operationsInProgress`: every snippet run and release that
+has started and not finished, with its `operationId`, `moduleId`, module
+`name`, `entry` (`run` or `release`), `executor`, `target` (the object's name,
+or null), `startedNs` and `runningMs`. The host keeps this one record
+(`RuntimeAgent::m_operationsInProgress`): runSnippet adds an operation when it
+schedules it, and finishSnippet removes it when it reports it.
+
 The CLI convenience form is:
 
 ```bash
