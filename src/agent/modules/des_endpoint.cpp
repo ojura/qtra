@@ -256,19 +256,15 @@ private:
 
 QPointer<Endpoint> endpoint;
 
-// Why this request must not run now, or nullptr. The controller's callbacks
-// run on the GUI thread, so a request runs there, and not while a module that
-// registered a guard says it must not, for example inside the application's
-// paint, where callbacks that build or delete widgets corrupt the heap. The
-// application knows when it is painting; a general test does not: a current
-// OpenGL context is also current between paints, and the render executor can
-// run outside a paint event.
+// Why this request must not run, or empty. The controller runs on the GUI
+// thread. A request under any executor of that thread is served: while a
+// module's guard says nothing may be evaluated, for example inside the
+// application's paint, the engine records the request and evaluates it from
+// the event loop afterwards, and no module's callback runs inside the paint.
 QByteArray refusal(const char* what)
 {
     if (!QCoreApplication::instance() || QThread::currentThread() != QCoreApplication::instance()->thread())
-        return QByteArray("Use the GUI executor (executor=gui) to ") + what + ": the controller runs on the GUI thread";
-    if (const QString reason = Des::acquire()->refusal(); !reason.isEmpty())
-        return QByteArray("Use the GUI executor (executor=gui) to ") + what + ": " + reason.toUtf8();
+        return QByteArray("Use an executor of the GUI thread to ") + what + ": the controller runs on the GUI thread";
     return {};
 }
 void release(const RuntimeAgentHost* host)

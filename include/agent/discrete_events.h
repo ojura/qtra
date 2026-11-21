@@ -456,10 +456,11 @@ struct DesHooks {
     std::function<void(const QJsonObject& part)> start, finish, produce;
     std::function<int(const QJsonObject& part, const QJsonArray& choices)> choose;
     std::function<void(const QJsonObject& notice)> notify;
-    // Why a request from outside the process, such as one through the
-    // agent's endpoint, must not run now, or empty when it may. A module
-    // whose callbacks must not run inside the application's paint registers
-    // one with the guard verb; the endpoint asks before every request.
+    // Why nothing may be evaluated now, or empty when it may. A module whose
+    // callbacks must not run inside the application's paint registers one
+    // with the guard verb. While a guard refuses, the engine records what
+    // arrives, refuses events that may not wait, calls no module callback,
+    // and evaluates from the event loop once every guard lets it.
     std::function<QString()> refuse;
 };
 // The engine, as everything outside it sees it. These two functions are the
@@ -550,6 +551,7 @@ public:
                 if (!hooks.owner || !hooks.notify) return fail(QStringLiteral("A listener needs an owner and a callback."));
                 m.listeners_.push_back({hooks, a.value(QStringLiteral("events")).toBool()}); m.watch(hooks.owner);
                 return QJsonObject(); }},
+            {"attrs", [](DesMachine& m, A a, H hooks) { return m.attrsVerb(a, hooks); }},
             {"guard", [](DesMachine& m, A, H hooks) {
                 if (!hooks.owner || !hooks.refuse) return fail(QStringLiteral("A guard needs an owner and a callback."));
                 m.guards_.push_back(hooks); m.watch(hooks.owner);
@@ -592,6 +594,25 @@ public:
         note(owner, QStringLiteral("element:") + key, problem.isEmpty() ? std::vector<DesProblem>() : std::vector<DesProblem>{problem});
         if (!problem.isEmpty()) return {{QStringLiteral("error"), problem.text}, {QStringLiteral("problem"), problem.json()}};
         if (const QJsonObject attrs = a.value(QStringLiteral("attrs")).toObject(); attrs.isEmpty()) attrs_.remove(key); else attrs_.insert(key, attrs);
+        return {};
+    }
+    // Replaces what an element's owner says about it for a view, such as a
+    // size that changes with the window. The structure's revision changes, so
+    // a mirror reads the model again.
+    QJsonObject attrsVerb(const QJsonObject& a, const DesHooks& hooks)
+    {
+        const QString key = keyOf(a);
+        QObject* owner = nullptr;
+        if (const int i = find(jobs_, key); i >= 0) owner = jobs_[std::size_t(i)].owner;
+        else if (const int r = find(resources_, key); r >= 0) owner = resources_[std::size_t(r)].owner;
+        else if (const int n = find(inputs_, key); n >= 0) owner = inputs_[std::size_t(n)].owner;
+        else if (const int o = find(outputs_, key); o >= 0) owner = outputs_[std::size_t(o)].owner;
+        else return fail(QStringLiteral("\"%1\" is not a registered element").arg(key));
+        if (!hooks.owner || hooks.owner != owner) return fail(QStringLiteral("Only the owner of \"%1\" says what its attributes are").arg(key));
+        const QJsonObject attrs = a.value(QStringLiteral("attrs")).toObject();
+        if (attrs == attrs_.value(key)) return {};
+        if (attrs.isEmpty()) attrs_.remove(key); else attrs_.insert(key, attrs);
+        ++structure_; ++state_;
         return {};
     }
     QJsonObject ruleVerb(const QJsonObject& a, const DesHooks& hooks)
@@ -1043,6 +1064,16 @@ private:
         if (dirty_) rebuild();
         const int index = find(inputs_, key);
         if (index < 0 || inputs_[std::size_t(index)].condition()) { Lack lack; lack.labels << key; lack.down = true; return answer(0, false, false, lack); }
+        // While a guard refuses, nothing is evaluated: an event that may not
+        // wait is refused with the guard's reason, since it must not fire later.
+        if (const QString reason = guardReason(); !reason.isEmpty() && inputs_[std::size_t(index)].kind == DesInput::Now) {
+            auto& input = inputs_[std::size_t(index)];
+            ++input.posted; ++input.refused; input.lastPosted = now();
+            log(DesEvent::Refused, input.key, input.label, 0, reason);
+            Lack lack; lack.reason = reason; lack.down = true;
+            ++state_;
+            return answer(0, false, false, lack);
+        }
         const quint64 token = enqueue(index, data);
         ++state_;
         // Inside a batch the event is evaluated when the batch closes; its
@@ -1054,7 +1085,12 @@ private:
         if (after < 0) return answer(token, false, false, {});
         const auto& input = inputs_[std::size_t(after)];
         const bool waits = std::any_of(input.waiting.begin(), input.waiting.end(), [&](const Part& t) { return t.id == token; });
-        if (waits) return answer(token, true, false, lackOf(after));
+        if (waits) {
+            Lack lack = lackOf(after);
+            // Waiting for a guard: why it has not started yet.
+            if (guarded_ && lack.reason.isEmpty()) lack.reason = lastGuard_;
+            return answer(token, true, false, lack);
+        }
         if (std::find(refused_.begin(), refused_.end(), token) != refused_.end()) return answer(token, false, false, lackOf(after));
         return answer(token, true, true, {});
     }
@@ -1114,27 +1150,16 @@ private:
         if (!on) {
             // The jobs that started under the condition are asked to finish; each
             // ends, reports its completion, and its rule releases what it holds.
-            struct Ask { QString job; Part token; };
-            std::vector<Ask> asks;
+            // The evaluation calls them, so a guard holds them back too.
             for (auto& job : jobs_) {
                 if (!job.hooks.finish) continue;
                 for (auto& token : job.active) {
                     if (token.asked || !token.conditions.contains(key)) continue;
                     token.asked = true;
                     log(DesEvent::AskedToFinish, job.key, job.label, token.id);
-                    asks.push_back({job.key, token});
+                    asks_.push_back({job.key, token});
                 }
             }
-            ++defer_;
-            for (const auto& ask : asks) {
-                const int found = find(jobs_, ask.job);
-                if (found < 0) continue;
-                const auto finish = jobs_[std::size_t(found)].hooks.finish;
-                if (finish) finish(ask.token.json());
-            }
-            ++state_;
-            if (--defer_ == 0) settle();
-            return;
         }
         request();
     }
@@ -1179,11 +1204,8 @@ private:
         if (what == QLatin1String("active")) { const int i = find(jobs_, key); return value(i < 0 ? 0 : int(jobs_[std::size_t(i)].active.size())); }
         if (what == QLatin1String("waiting")) { const int i = find(inputs_, key); return value(i < 0 ? 0 : int(inputs_[std::size_t(i)].waiting.size())); }
         if (what == QLatin1String("refusal")) {
-            // Why a request from outside must not run now, from the first
-            // guard that refuses.
-            for (const auto& guard : guards_)
-                if (guard.owner && guard.refuse) if (const QString reason = guard.refuse(); !reason.isEmpty()) return value(reason);
-            return value(QString());
+            // Why nothing may be evaluated now, from the first guard that refuses.
+            return value(guardReason());
         }
         if (what == QLatin1String("lacking")) {
             // What an event on this input would lack if it were posted now, and
@@ -1328,6 +1350,8 @@ private:
                 // Some problems follow the marking, such as parts no rule takes.
                 {QStringLiteral("problems"), DesProblem::json(problems())},
                 {QStringLiteral("depthLimited"), qint64(depthLimited_)},
+                // Evaluations a guard held back, and the last reason a guard gave.
+                {QStringLiteral("deferred"), qint64(deferred_)}, {QStringLiteral("guardReason"), lastGuard_},
                 {QStringLiteral("returnedResources"), qint64(returned_)}, {QStringLiteral("strayReleases"), qint64(stray_)}};
     }
     // The view for people and agents: each element's declaration and its state
@@ -1357,7 +1381,7 @@ private:
             resources.replace(qsizetype(r), resource);
         }
         all.insert(QStringLiteral("resources"), resources);
-        for (const char* field : {"state", "now", "steps", "tokens", "vectors", "events", "depthLimited", "returnedResources", "strayReleases"})
+        for (const char* field : {"state", "now", "steps", "tokens", "vectors", "events", "depthLimited", "deferred", "guardReason", "returnedResources", "strayReleases"})
             all.insert(QLatin1String(field), state.value(QLatin1String(field)));
         QJsonArray refused;
         for (const auto& rule : rules_) if (rule.refused) refused.append(rule.why.text);
@@ -1405,7 +1429,9 @@ private:
             notes.append(QJsonObject{{QStringLiteral("about"), each.about}, {QStringLiteral("problem"), each.problem.json()}});
             clashes << each.problem.text;
         }
-        return {{QStringLiteral("engine"), version}, {QStringLiteral("now"), now()}, {QStringLiteral("notes"), notes},
+        QJsonArray asks;
+        for (const auto& ask : asks_) asks.append(QJsonObject{{QStringLiteral("job"), ask.job}, {QStringLiteral("part"), ask.token.json()}});
+        return {{QStringLiteral("engine"), version}, {QStringLiteral("now"), now()}, {QStringLiteral("notes"), notes}, {QStringLiteral("asks"), asks},
                 {QStringLiteral("jobs"), jobs}, {QStringLiteral("resources"), resources}, {QStringLiteral("inputs"), inputs},
                 {QStringLiteral("outputs"), outputs}, {QStringLiteral("declared"), declared}, {QStringLiteral("overlays"), overlays},
                 {QStringLiteral("ruleStats"), stats}, {QStringLiteral("events"), events},
@@ -1414,7 +1440,8 @@ private:
                 {QStringLiteral("counters"), QJsonObject{{QStringLiteral("tokens"), qint64(tokens_)}, {QStringLiteral("turns"), qint64(turns_)},
                     {QStringLiteral("sequence"), qint64(sequence_)}, {QStringLiteral("structure"), qint64(structure_)}, {QStringLiteral("state"), qint64(state_)},
                     {QStringLiteral("steps"), qint64(steps_)}, {QStringLiteral("returned"), qint64(returned_)}, {QStringLiteral("stray"), qint64(stray_)},
-                    {QStringLiteral("depthLimited"), qint64(depthLimited_)}, {QStringLiteral("changes"), qint64(changes_)}}}};
+                    {QStringLiteral("depthLimited"), qint64(depthLimited_)}, {QStringLiteral("changes"), qint64(changes_)},
+                    {QStringLiteral("deferred"), qint64(deferred_)}}}, {QStringLiteral("guardReason"), lastGuard_}};
     }
     // Takes an older engine's state over. An element whose owner has gone in
     // the meantime is not taken, and its parts' resources return to idle.
@@ -1430,6 +1457,9 @@ private:
         state_ = number(counters.value(QStringLiteral("state"))) + 1; steps_ = number(counters.value(QStringLiteral("steps")));
         returned_ = number(counters.value(QStringLiteral("returned"))); stray_ = number(counters.value(QStringLiteral("stray")));
         depthLimited_ = number(counters.value(QStringLiteral("depthLimited"))); changes_ = number(counters.value(QStringLiteral("changes")));
+        deferred_ = number(counters.value(QStringLiteral("deferred"))); lastGuard_ = state.value(QStringLiteral("guardReason")).toString();
+        for (const auto& value : state.value(QStringLiteral("asks")).toArray())
+            asks_.push_back({value.toObject().value(QStringLiteral("job")).toString(), Part::from(value.toObject().value(QStringLiteral("part")).toObject())});
         for (const auto& value : state.value(QStringLiteral("events")).toArray()) events_.push_back(DesEvent::from(value.toObject()));
         for (const auto& value : state.value(QStringLiteral("resources")).toArray()) {
             const QJsonObject o = value.toObject();
@@ -1842,8 +1872,11 @@ private:
     {
         pending_ = false;
         if (retired_) return;
+        if (const QString reason = guardReason(); !reason.isEmpty()) { deferFor(reason); return; }
+        guarded_ = false;
         if (depth_ >= 24) { ++depthLimited_; QTimer::singleShot(0, this, [this] { settle(); }); return; }
         ++depth_;
+        askRecorded();
         for (int rounds = 0; rounds < 512; ++rounds) {
             if (dirty_) rebuild();
             const int nRules = int(rules_.size());
@@ -1873,6 +1906,40 @@ private:
         }
         if (--depth_ == 0) refuseLeftovers();
         ++state_;
+    }
+    // Why a guard says that nothing may be evaluated now, or empty.
+    QString guardReason() const
+    {
+        for (const auto& guard : guards_)
+            if (guard.owner && guard.refuse) if (const QString reason = guard.refuse(); !reason.isEmpty()) return reason;
+        return {};
+    }
+    // An evaluation a guard held back runs from the event loop as soon as the
+    // guard lets it; deferred counts the evaluations held back.
+    void deferFor(const QString& reason)
+    {
+        if (!guarded_) ++deferred_;
+        guarded_ = true; lastGuard_ = reason; pending_ = true;
+        if (!retry_) {
+            retry_ = new QTimer(this); retry_->setSingleShot(true); retry_->setInterval(10);
+            connect(retry_, &QTimer::timeout, this, [this] { if (!retired_ && guarded_ && defer_ == 0) settle(); });
+        }
+        if (!retry_->isActive()) retry_->start();
+    }
+    // Calls the finish callbacks of the jobs that were asked to finish since
+    // the last evaluation. Their completions are evaluated with the rest.
+    void askRecorded()
+    {
+        if (asks_.empty()) return;
+        const auto asks = std::exchange(asks_, {});
+        ++defer_;
+        for (const auto& ask : asks) {
+            const int found = find(jobs_, ask.job);
+            if (found < 0) continue;
+            const auto finish = jobs_[std::size_t(found)].hooks.finish;
+            if (finish) finish(ask.token.json());
+        }
+        --defer_; pending_ = false;
     }
     struct Grant { int rule = -1; std::vector<quint64> jobTokens, inputTokens; };
     // The dispatcher. It walks the ready rules by priority and by how long
@@ -2039,7 +2106,6 @@ private:
     bool askToFinish(const std::vector<quint8>& blockedByJobs, const std::vector<quint8>& blockedByResources,
                      const std::vector<quint8>& blockedByInputs)
     {
-        struct Ask { QString job; Part token; };
         std::vector<Ask> asks;
         for (std::size_t i = 0; i < rules_.size(); ++i) {
             const auto& rule = rules_[i];
@@ -2082,7 +2148,13 @@ private:
     quint64 changes_ = 0;
     QHash<QString, QJsonObject> attrs_;   // what each element's owner declared about it, by element key
     std::vector<Listener> listeners_;
-    std::vector<DesHooks> guards_;        // callbacks that say why a request from outside must not run now
+    std::vector<DesHooks> guards_;        // callbacks that say why nothing may be evaluated now
+    struct Ask { QString job; Part token; };
+    std::vector<Ask> asks_;               // jobs asked to finish, whose callbacks the next evaluation calls
+    QTimer* retry_ = nullptr;             // runs an evaluation a guard held back
+    QString lastGuard_;                   // the last reason a guard gave
+    bool guarded_ = false;                // an evaluation waits for a guard
+    quint64 deferred_ = 0;
     QHash<QObject*, QMetaObject::Connection> watched_;
     DesMatrix fv_, fr_, fu_, fd_, sv_, sr_, sy_, su_, waits_;
     std::vector<quint8> lastX_, lastUd_, lastVs_, lastRs_, lastY_, lastFed_;
@@ -2211,13 +2283,19 @@ public:
     // callback the higher priority wins, then the rule whose parts have waited
     // longest.
     using Policy = std::function<int(const DesToken& token, const std::vector<DesChoice>& choices)>;
-    // Registers why a request from outside must not run now; see DesHooks::refuse.
+    // Replaces what an element's owner says about it for a view.
+    void setAttrs(QObject* owner, const QString& key, const QJsonObject& attrs)
+    {
+        DesHooks hooks; hooks.owner = owner;
+        call(QStringLiteral("attrs"), {{QStringLiteral("key"), key}, {QStringLiteral("attrs"), attrs}}, &hooks);
+    }
+    // Registers why nothing may be evaluated now; see DesHooks::refuse.
     void guard(QObject* owner, std::function<QString()> refuse)
     {
         DesHooks hooks; hooks.owner = owner; hooks.refuse = std::move(refuse);
         call(QStringLiteral("guard"), {}, &hooks);
     }
-    // Why a request from outside must not run now, or empty.
+    // Why nothing may be evaluated now, or empty.
     QString refusal() { return ask("refusal", {}).toString(); }
     void setPolicy(QObject* owner, const QString& place, Policy policy)
     {

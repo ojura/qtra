@@ -1006,25 +1006,80 @@ void problemCodes()
     check(std::all_of(file.begin(), file.end(), [](const DesProblem& p) { return !p.text.isEmpty(); }), "every problem keeps the engine's English sentence");
 }
 
-// A module registers why a request from outside must not run now; the
-// endpoint asks before every request. The guard leaves with its owner, and a
-// takeover keeps it.
+// While a module's guard says nothing may be evaluated, for example inside
+// the application's paint, the engine calls no module callback: it records
+// what arrives and evaluates from the event loop once the guard lets it. An
+// event that may wait waits; an event that may not wait is refused with the
+// guard's reason. A completion made meanwhile releases its resource at the
+// deferred evaluation, a condition dropped meanwhile asks its jobs then, and
+// a guard leaves with its owner. A takeover keeps the guard.
 void guards()
 {
-    Rig s; auto* m = new Module; bool painting = false;
-    check(s.des->refusal().isEmpty(), "without a guard a request may run");
-    s.des->guard(&m->owner, [&] { return painting ? q("inside the application's paint") : QString(); });
-    check(s.des->refusal().isEmpty(), "a guard that does not refuse lets a request run");
+    Rig s; Module m; auto* painter = new Module; bool painting = false;
+    QStringList asked;
+    m.job(s.des, q("show")); m.resource(s.des, q("band")); m.input(s.des, q("cue")); m.input(s.des, q("now"), DesInput::Now);
+    m.input(s.des, q("awake"), DesInput::Condition); m.input(s.des, q("hint"));
+    s.des->addJob(&m.owner, {q("aside"), q("aside"), {}, [&](const DesToken& t) { m.token[q("aside")] = t.id; },
+                             [&](const DesToken& t) { asked << q("aside"); s.des->complete(q("aside"), t.id); }});
+    m.rules(s.des, "begin: cue ⊗ band → show\nend: show → band\nquick: now ⊗ band → show\nside: hint ⊗ awake → aside\nside.end: aside →");
+    check(s.des->refusal().isEmpty(), "without a guard everything is evaluated at once");
+    s.des->guard(&painter->owner, [&] { return painting ? q("inside the application's paint") : QString(); });
     painting = true;
     check(s.des->refusal() == q("inside the application's paint"), "a guard that refuses gives its reason");
+    const auto waits = s.des->post(q("cue"));
+    check(waits.accepted && !waits.started && waits.reason == q("inside the application's paint") && m.started.isEmpty(),
+          "under the guard an event that may wait is accepted, not started, and no callback runs");
+    const auto refused = s.des->post(q("now"));
+    check(!refused.accepted && refused.reason == q("inside the application's paint") && s.des->waiting(q("now")) == 0,
+          "an event that may not wait is refused with the guard's reason");
+    check(s.status().value(q("deferred")).toInt() == 1 && s.status().value(q("guardReason")).toString() == q("inside the application's paint"),
+          "the status counts the held-back evaluation and gives the guard's reason");
+    painting = false;
+    spin(60);
+    check(m.started == QStringList{q("show")} && s.des->waiting(q("cue")) == 0, "once the guard lets it, the waiting event starts from the event loop");
+    painting = true;
+    s.des->complete(q("show"), m.token[q("show")]);
+    check(s.des->held(q("band")), "a completion under the guard is recorded, and its rule waits");
+    painting = false;
+    spin(60);
+    check(s.des->idle(q("band")), "the deferred evaluation releases the resource");
+    // A condition dropped under the guard asks its jobs at the deferred evaluation.
+    s.des->setLevel(q("awake"), true);
+    s.des->post(q("hint"));
+    check(s.des->active(q("aside")) == 1, "a job started under the condition");
+    painting = true;
+    s.des->setLevel(q("awake"), false);
+    check(asked.isEmpty(), "the job is not asked to finish while the guard refuses");
+    painting = false;
+    spin(60);
+    check(asked == QStringList{q("aside")} && s.des->active(q("aside")) == 0, "it is asked once the guard lets the evaluation run");
+    // The guard survives a takeover and leaves with its owner.
+    painting = true;
     qtra::DesMachine::install(s.des);
     spin(5);
     check(s.des->refusal() == q("inside the application's paint"), "an engine that takes over keeps the guard");
-    qtra::DesHooks empty; empty.owner = &m->owner;
+    s.des->post(q("cue"));
+    check(m.started.size() == 1, "and holds back evaluations as before");
+    qtra::DesHooks empty; empty.owner = &m.owner;
     check(s.des->call(q("guard"), {}, &empty).contains(q("error")), "a guard without a callback is refused");
-    delete m;
-    spin(5);
-    check(s.des->refusal().isEmpty(), "the guard leaves with its owner");
+    delete painter;
+    spin(60);
+    check(s.des->refusal().isEmpty() && m.started.size() == 2, "a guard leaves with its owner, and the held-back event then starts");
+}
+
+// An owner replaces what it says about an element for a view; a reader of the
+// model sees the new attributes, and nobody else may change them.
+void attributes()
+{
+    Rig s; Module m, other;
+    s.des->addResource(&m.owner, {q("robot"), q("robot"), {}, 1, {{q("footprint"), 0.1}}});
+    const quint64 before = s.see().structure();
+    s.des->setAttrs(&m.owner, q("robot"), {{q("footprint"), 0.2}});
+    check(s.see().resources()[0].attrs.value(q("footprint")).toDouble() == 0.2 && s.seen.structure() != before,
+          "the owner's new attributes are in the model, and the mirror reads them");
+    qtra::DesHooks hooks; hooks.owner = &other.owner;
+    check(s.des->call(q("attrs"), {{q("key"), q("robot")}, {q("attrs"), QJsonObject{{q("footprint"), 0.3}}}}, &hooks).contains(q("error"))
+          && s.see().resources()[0].attrs.value(q("footprint")).toDouble() == 0.2, "another module cannot change them");
 }
 
 } // namespace
@@ -1060,6 +1115,7 @@ int main(int argc, char** argv)
     documentedVerbs();
     problemCodes();
     guards();
+    attributes();
     std::vector<unsigned> seeds{1u, 2u, 3u, 2026u, 12345u};
     if (const QByteArray extra = qgetenv("PARTY_DES_SEED"); !extra.isEmpty()) seeds.push_back(extra.toUInt());
     for (const unsigned seed : seeds) randomEventsKeepTheMarking(seed);
