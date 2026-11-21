@@ -1038,8 +1038,17 @@ void guards()
           "an event that may not wait is refused with the guard's reason");
     check(s.status().value(q("deferred")).toInt() == 1 && s.status().value(q("guardReason")).toString() == q("inside the application's paint"),
           "the status counts the held-back evaluation and gives the guard's reason");
+    {
+        const QJsonObject held = s.status().value(q("held")).toObject();
+        check(held.value(q("by")) == q("painter") && held.value(q("reason")) == q("inside the application's paint")
+                  && held.value(q("forMs")).toDouble() >= 0,
+              "the status says since when and by whose guard evaluation is held");
+    }
     painting = false;
     spin(60);
+    check(s.status().value(q("guardReason")).toString().isEmpty() && s.status().value(q("held")).isNull()
+              && s.status().value(q("lastRefusal")).toObject().value(q("reason")) == q("inside the application's paint"),
+          "once the guard lets it, nothing holds evaluation and the last refusal keeps its own name");
     check(m.started == QStringList{q("show")} && s.des->waiting(q("cue")) == 0, "once the guard lets it, the waiting event starts from the event loop");
     painting = true;
     s.des->complete(q("show"), m.token[q("show")]);

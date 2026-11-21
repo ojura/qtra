@@ -147,7 +147,9 @@ public:
             return {{QStringLiteral("answers"), answers}};
         }
         if (verb.isEmpty())
-            return {{QStringLiteral("engine"), des_->engineVersion()}, {QStringLiteral("clients"), QJsonArray::fromStringList(clients())},
+            return {{QStringLiteral("engine"), des_->engineVersion()}, {QStringLiteral("engineDigest"), des_->engineDigest()},
+                    {QStringLiteral("engineMismatches"), QJsonArray::fromStringList(des_->engineMismatches())},
+                    {QStringLiteral("clients"), QJsonArray::fromStringList(clients())},
                     {QStringLiteral("verbs"), QJsonArray::fromStringList(verbs())}};
         const QJsonObject arguments = request.value(QStringLiteral("arguments")).toObject();
         QString as = request.value(QStringLiteral("as")).toString();

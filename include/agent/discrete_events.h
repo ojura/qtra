@@ -621,7 +621,14 @@ public:
     // reference anywhere gets one process-wide symbol, which the loader shares
     // between modules even though each is opened on its own, and a module that
     // carries a newer engine would then read the installed engine's number.
-    enum : int { version = 4 };
+    enum : int { version = 5 };
+    // A digest of this header's engine code: everything from the top of this
+    // file to the end of DesMachine, without this line. tests/test_engine_identity.py
+    // computes it again and fails when the code changed and this digest, and
+    // with it version, did not, so a changed engine cannot keep an old number.
+    // The port reports an installed engine whose digest differs from a module's
+    // engine of the same version (Des::engineMismatches).
+    static const char* codeDigest() { return "903c1e847fef52213102be567f436ebb61da1aa08c55ee4de91ea9f89d9a9d0f"; }
     enum : qint64 { never = std::numeric_limits<qint64>::min() / 4 };
 
     // Installs this engine on the port. An engine already there hands over its
@@ -638,6 +645,7 @@ public:
         }
         port->setProperty("qtraDesEngine", QVariant::fromValue<void*>(static_cast<DesEngine*>(machine)));
         port->setProperty("qtraDesEngineVersion", version);
+        port->setProperty("qtraDesEngineDigest", QString::fromLatin1(codeDigest()));
         if (previous) machine->request();
     }
 
@@ -701,7 +709,8 @@ public:
             {"marking", [](DesMachine& m, A a, H) { return m.marking(quint64(a.value(QStringLiteral("since")).toDouble())); }},
             {"status", [](DesMachine& m, A, H) { return m.status(); }},
             {"version", [](DesMachine&, A, H) {
-                return QJsonObject{{QStringLiteral("engine"), int(version)}, {QStringLiteral("verbs"), QJsonArray::fromStringList(verbs())}}; }},
+                return QJsonObject{{QStringLiteral("engine"), int(version)}, {QStringLiteral("digest"), QString::fromLatin1(codeDigest())},
+                                   {QStringLiteral("verbs"), QJsonArray::fromStringList(verbs())}}; }},
             {"export", [](DesMachine& m, A, H) { return m.exported(); }},
             {"retire", [](DesMachine& m, A, H) { m.retire(); return QJsonObject(); }}};
         return table;
@@ -1450,6 +1459,20 @@ private:
                 {QStringLiteral("problems"), DesProblem::json(problems())},
                 {QStringLiteral("overlays"), overlays}, {QStringLiteral("ruleFile"), ruleFile_}, {QStringLiteral("guards"), guardList()}};
     }
+    // Evaluation held now: since when (engine time, and for how long), by whose
+    // guard and why; null while nothing holds it.
+    QJsonValue held() const
+    {
+        if (!guarded_) return QJsonValue();
+        return QJsonObject{{QStringLiteral("since"), heldSince_}, {QStringLiteral("forMs"), now() - heldSince_},
+                           {QStringLiteral("by"), heldBy_}, {QStringLiteral("reason"), lastGuard_}};
+    }
+    // The last refusal any guard gave and when, or null when none has.
+    QJsonValue lastRefusal() const
+    {
+        if (lastRefusalAt_ == never) return QJsonValue();
+        return QJsonObject{{QStringLiteral("reason"), lastGuard_}, {QStringLiteral("at"), lastRefusalAt_}};
+    }
     // The registered guards in the order they are asked, each by its owner's
     // object name (its class when it has none) and what it answers now.
     QJsonArray guardList() const
@@ -1485,8 +1508,11 @@ private:
                 // Some problems follow the marking, such as parts no rule takes.
                 {QStringLiteral("problems"), DesProblem::json(problems())},
                 {QStringLiteral("depthLimited"), qint64(depthLimited_)},
-                // Evaluations a guard held back, and the last reason a guard gave.
-                {QStringLiteral("deferred"), qint64(deferred_)}, {QStringLiteral("guardReason"), lastGuard_},
+                // Evaluations a guard held back; what a guard answers now, and
+                // since when and by whose guard evaluation is held; and the last
+                // refusal with its time, under its own name.
+                {QStringLiteral("deferred"), qint64(deferred_)}, {QStringLiteral("guardReason"), guardReason()},
+                {QStringLiteral("held"), held()}, {QStringLiteral("lastRefusal"), lastRefusal()},
                 {QStringLiteral("returnedResources"), qint64(returned_)}, {QStringLiteral("strayReleases"), qint64(stray_)}};
     }
     // The view for people and agents: each element's declaration and its state
@@ -1516,7 +1542,7 @@ private:
             resources.replace(qsizetype(r), resource);
         }
         all.insert(QStringLiteral("resources"), resources);
-        for (const char* field : {"state", "now", "steps", "tokens", "vectors", "events", "depthLimited", "deferred", "guardReason", "returnedResources", "strayReleases"})
+        for (const char* field : {"state", "now", "steps", "tokens", "vectors", "events", "depthLimited", "deferred", "guardReason", "held", "lastRefusal", "returnedResources", "strayReleases"})
             all.insert(QLatin1String(field), state.value(QLatin1String(field)));
         QJsonArray refused;
         for (const auto& rule : rules_) if (rule.refused) refused.append(rule.why.text);
@@ -1565,7 +1591,7 @@ private:
                     {QStringLiteral("steps"), qint64(steps_)}, {QStringLiteral("returned"), qint64(returned_)}, {QStringLiteral("stray"), qint64(stray_)},
                     {QStringLiteral("depthLimited"), qint64(depthLimited_)}, {QStringLiteral("changes"), qint64(changes_)},
                     {QStringLiteral("deferred"), qint64(deferred_)}, {QStringLiteral("attrs"), qint64(attrsRevision_)}}},
-                {QStringLiteral("guardReason"), lastGuard_}};
+                {QStringLiteral("guardReason"), lastGuard_}, {QStringLiteral("lastRefusal"), lastRefusal()}};
     }
     // Takes an older engine's state over. An element whose owner has gone in
     // the meantime is not taken, and its parts' resources return to idle.
@@ -1581,6 +1607,11 @@ private:
         returned_ = number(counters.value(QStringLiteral("returned"))); stray_ = number(counters.value(QStringLiteral("stray")));
         depthLimited_ = number(counters.value(QStringLiteral("depthLimited"))); changes_ = number(counters.value(QStringLiteral("changes")));
         deferred_ = number(counters.value(QStringLiteral("deferred"))); lastGuard_ = state.value(QStringLiteral("guardReason")).toString();
+        if (const QJsonObject refusal = state.value(QStringLiteral("lastRefusal")).toObject(); !refusal.isEmpty()) {
+            lastGuard_ = refusal.value(QStringLiteral("reason")).toString();
+            // The older engine's clock is this one's: origin_ continues it.
+            if (refusal.value(QStringLiteral("at")).isDouble()) lastRefusalAt_ = qint64(refusal.value(QStringLiteral("at")).toDouble());
+        }
         attrsRevision_ = number(counters.value(QStringLiteral("attrs")));
         for (const auto& value : state.value(QStringLiteral("asks")).toArray())
             asks_.push_back({value.toObject().value(QStringLiteral("job")).toString(), Part::from(value.toObject().value(QStringLiteral("part")).toObject())});
@@ -1977,8 +2008,9 @@ private:
     {
         pending_ = false;
         if (retired_) return;
-        if (const QString reason = guardReason(); !reason.isEmpty()) { deferFor(reason); return; }
-        guarded_ = false;
+        QString by;
+        if (const QString reason = guardReason(&by); !reason.isEmpty()) { deferFor(reason, by); return; }
+        guarded_ = false; heldSince_ = never; heldBy_.clear();
         if (depth_ >= 24) { ++depthLimited_; QTimer::singleShot(0, this, [this] { settle(); }); return; }
         ++depth_;
         askRecorded();
@@ -2012,19 +2044,23 @@ private:
         if (--depth_ == 0) refuseLeftovers();
         ++state_;
     }
-    // Why a guard says that nothing may be evaluated now, or empty.
-    QString guardReason() const
+    // Why a guard says that nothing may be evaluated now, or empty; by names
+    // the guard's owner.
+    QString guardReason(QString* by = nullptr) const
     {
         for (const auto& guard : guards_)
-            if (guard.owner && guard.refuse) if (const QString reason = guard.refuse(); !reason.isEmpty()) return reason;
+            if (guard.owner && guard.refuse) if (const QString reason = guard.refuse(); !reason.isEmpty()) {
+                if (by) *by = guard.owner->objectName().isEmpty() ? QString::fromLatin1(guard.owner->metaObject()->className()) : guard.owner->objectName();
+                return reason;
+            }
         return {};
     }
     // An evaluation a guard held back runs from the event loop as soon as the
     // guard lets it; deferred counts the evaluations held back.
-    void deferFor(const QString& reason)
+    void deferFor(const QString& reason, const QString& by)
     {
-        if (!guarded_) ++deferred_;
-        guarded_ = true; lastGuard_ = reason; pending_ = true;
+        if (!guarded_) { ++deferred_; heldSince_ = now(); }
+        guarded_ = true; lastGuard_ = reason; heldBy_ = by; lastRefusalAt_ = now(); pending_ = true;
         if (!retry_) {
             retry_ = new QTimer(this); retry_->setSingleShot(true); retry_->setInterval(10);
             connect(retry_, &QTimer::timeout, this, [this] { if (!retired_ && guarded_ && defer_ == 0) settle(); });
@@ -2257,7 +2293,10 @@ private:
     std::vector<Ask> asks_;               // jobs asked to finish, whose callbacks the next evaluation calls
     QTimer* retry_ = nullptr;             // runs an evaluation a guard held back
     QString lastGuard_;                   // the last reason a guard gave
+    qint64 lastRefusalAt_ = never;        // when it gave it, on this engine's clock
     bool guarded_ = false;                // an evaluation waits for a guard
+    qint64 heldSince_ = never;            // since when, while guarded_
+    QString heldBy_;                      // and by whose guard
     quint64 deferred_ = 0;
     QHash<QObject*, QMetaObject::Connection> watched_;
     DesMatrix fv_, fr_, fu_, fd_, sv_, sr_, sy_, su_, waits_;
@@ -2296,7 +2335,20 @@ public:
     {
         Des* port = find(host);
         if (!port) port = new Des(host);
-        if (port->property("qtraDesEngineVersion").toInt() < DesMachine::version) DesMachine::install(port);
+        const int installed = port->property("qtraDesEngineVersion").toInt();
+        if (installed < DesMachine::version) {
+            DesMachine::install(port);
+        } else if (installed == DesMachine::version
+                   && port->property("qtraDesEngineDigest").toString() != QLatin1String(DesMachine::codeDigest())) {
+            // Same number, different code: this module runs against the
+            // installed engine, not its own. Said where the port's state is
+            // read (engineMismatches), not left silent.
+            QStringList mismatches = port->property("qtraDesEngineMismatches").toStringList();
+            const QString text = QStringLiteral("a module carries engine %1 with digest %2, the installed engine %1 has digest %3, "
+                                                "and the module runs against the installed one; a changed engine needs a new version")
+                                     .arg(installed).arg(QLatin1String(DesMachine::codeDigest()), port->property("qtraDesEngineDigest").toString());
+            if (!mismatches.contains(text)) port->setProperty("qtraDesEngineMismatches", mismatches << text);
+        }
         return port;
     }
     // The port when a module has created it, or null. Unlike acquire it
@@ -2312,6 +2364,11 @@ public:
         return engine ? engine->call(verb, arguments, hooks) : QJsonObject{{QStringLiteral("error"), QStringLiteral("The controller has no engine.")}};
     }
     int engineVersion() const { return property("qtraDesEngineVersion").toInt(); }
+    // The installed engine's code digest (DesMachine::codeDigest; empty for an
+    // engine of version 4 or older), and what acquire() found: modules whose
+    // engine has the installed version and another digest.
+    QString engineDigest() const { return property("qtraDesEngineDigest").toString(); }
+    QStringList engineMismatches() const { return property("qtraDesEngineMismatches").toStringList(); }
 
     // Registration. What a module registers leaves with the owner object.
     void addJob(QObject* owner, DesJob job)

@@ -498,7 +498,10 @@ guard refuses, the engine records each event and completion, answers an
 event that may wait as accepted and not started (with the reason), refuses an
 event that may not wait, and evaluates again from the event loop. The model
 lists the guards by their owners with what each answers now; `deferred`
-counts the evaluations held back and `guardReason` keeps the last reason.
+counts the evaluations held back; `guardReason` is what a guard answers now
+(empty when none refuses); `held` says, while evaluation is held, since when,
+for how long and by whose guard; and `lastRefusal` keeps the last reason any
+guard gave, with its time.
 
 ## The rule base as data
 
@@ -633,7 +636,12 @@ only the engine depends on the engine's memory layout.
   `qtraDes`, whose only state is two properties. `Des::acquire()` finds it or
   creates it, and installs its own engine when that is newer; `Des::find()`
   only finds it, for a caller that reads and must not install an engine. Its property `qtraDesEngine` holds the installed engine and
-  `qtraDesEngineVersion` that engine's version. Every module, whichever version
+  `qtraDesEngineVersion` that engine's version, and `qtraDesEngineDigest` a
+  digest of its code (`DesMachine::codeDigest`, which
+  tests/test_engine_identity.py checks against the header, so a changed engine
+  cannot keep its number). A module whose engine has the installed version and
+  another digest runs against the installed engine, and acquire() records that
+  in `qtraDesEngineMismatches`, which the endpoint reports. Every module, whichever version
   of the header it was built from, sees the same object, and the port outlives
   every module and every window.
 - **The engine.** `DesMachine` is the engine. It is reached only through

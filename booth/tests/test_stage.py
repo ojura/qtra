@@ -1472,7 +1472,10 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.eventually(lambda: any(d["text"] == "Iz iscrtavanja" for d in self.run_stage()["deliveries"]), "the held-back delivery did not start")
         model = self.des_model()
         self.assertGreaterEqual(model["deferred"], 1)
-        self.assertIn("inside the cube's paint", model["guardReason"])
+        # By now the guard lets evaluation through, so guardReason (what holds
+        # now) is empty and the refusal is kept as the last one, with its time.
+        self.assertIn("inside the cube's paint", model["lastRefusal"]["reason"])
+        self.assertIsNone(model["held"])
         self.assertIn("partyStage", [guard["owner"] for guard in model["guards"]])
         self.assertEqual(run(endpoint, "gui", {})["outcome"], "completed")
 
