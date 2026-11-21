@@ -3463,10 +3463,14 @@ public:
                 regions.append(QJsonObject{{QStringLiteral("name"), region.name}, {QStringLiteral("shown"), region.shown},
                     {QStringLiteral("kind"), region.kind},
                     {QStringLiteral("box"), QJsonArray{region.box.x(), region.box.y(), region.box.width(), region.box.height()}}});
-            QJsonObject shifts;
-            for (const auto& [key, clearing] : clearings_)
+            QJsonObject shifts, avoids;
+            for (const auto& [key, clearing] : clearings_) {
                 shifts.insert(key, QJsonArray{clearing.offset.x(), clearing.offset.y()});
-            result.insert(QStringLiteral("keepClear"), QJsonObject{{QStringLiteral("regions"), regions}, {QStringLiteral("shifts"), shifts}});
+                avoids.insert(key, clearing.flies ? QJsonArray{QStringLiteral("text")}
+                                                  : QJsonArray{QStringLiteral("text"), QStringLiteral("prop")});
+            }
+            result.insert(QStringLiteral("keepClear"), QJsonObject{{QStringLiteral("regions"), regions}, {QStringLiteral("shifts"), shifts},
+                                                                   {QStringLiteral("avoids"), avoids}});
             // The motion rule and what moves by it now: each move out of the
             // way in pixels per second, each delivery's size in its fraction
             // per second.
@@ -4846,9 +4850,10 @@ private:
 
         });
         const auto formation = formations_ ? formations_->current() : party_scene::Formation{};
-        // Visiting performers keep clear of the act's text and of the props its
-        // performers carry; its performers and scenery are there for the act's
-        // own props.
+        // Visiting performers keep clear of the act's text, and those on the
+        // floor also of the props its performers carry; a flyer passes props
+        // and scenery by depth (clearShift). Its performers and scenery are
+        // there for the act's own props.
         keepClear_.clear();
         for (const auto& region : formation.keepClear)
             if (region.kind == QStringLiteral("text") || region.kind == QStringLiteral("prop")) keepClear_.push_back(region);
@@ -4868,7 +4873,7 @@ private:
                     robot(p, kind, raw.at, raw.scale, t + kind, t * 18, raw.facing, pulse, raw.carrying);
                 });
                 const auto pose = moved(raw, clearShift(id, [&](QPointF shift) { return drawn.translated(shift); },
-                                                        std::max(drawn.width() * .5, 120 * u), stageArea, t), h);
+                                                        std::max(drawn.width() * .5, 120 * u), stageArea, raw.flying, t), h);
                 if (pose.flying) frame.ground(id + QStringLiteral("-shadow"), [&](QPainter& p) {
                     // A flyer's shadow marks the floor point that sets its depth.
                     p.setPen(Qt::NoPen); p.setBrush(QColor(0, 0, 0, int(72 * present)));
@@ -4898,7 +4903,7 @@ private:
             const auto pose = moved(raw, clearShift(id, [&](QPointF shift) {
                 const QRectF robotBox = drawn.translated(shift);
                 return talking ? robotBox.united(bubbleAt(w, h, u, delivery, t, moved(raw, shift, h)).box) : robotBox;
-            }, 240 * u, stageArea, t), h);
+            }, 240 * u, stageArea, raw.flying, t), h);
             frame.add(id, pose.depth, [&](QPainter& p) {
                 robot(p, delivery.kind, pose.at, pose.scale, t, pose.at.x(), 1, pulse, pose.carrying);
             });
@@ -4907,8 +4912,8 @@ private:
                 // The delivered record flies from the robot to the deck. When
                 // the deck lies on the act's text, the record lands next to it,
                 // on the side it comes from, so its flight does not cross it.
-                // On the way it steps out of the act's props and text like a
-                // performer (clearShift).
+                // On the way it steps out of the act's text like a performer
+                // that flies (clearShift).
                 const double fade = std::min(1.0, (5.5 - handed) / 2), delivered = smooth(handed / 1.3);
                 const double radius = 28 * u * graphicsScale(), turn = t * 36;
                 const QPointF pickup(pose.at.x() + (delivery.kind == 2 ? 47 * pose.scale : 0),
@@ -4916,11 +4921,11 @@ private:
                 const QPointF deck(w * centreX, h * .57);
                 const QRectF record = frame.measure([&](QPainter& p) { disc(p, deck, radius, orange, turn); });
                 const QPointF landing = deck + clearShift(id + QStringLiteral("-record"),
-                    [&](QPointF shift) { return record.translated(shift); }, 0, stageArea, t, QPointF(0, pickup.y() - deck.y()));
+                    [&](QPointF shift) { return record.translated(shift); }, 0, stageArea, true, t, QPointF(0, pickup.y() - deck.y()));
                 QPointF at = pickup * (1 - delivered) + landing * delivered;
                 const QPointF flying = at - deck;
                 at += clearShift(id + QStringLiteral("-record-flight"), [&](QPointF shift) { return record.translated(flying + shift); },
-                                 0, stageArea, t, QPointF(0, pickup.y() - at.y()));
+                                 0, stageArea, true, t, QPointF(0, pickup.y() - at.y()));
                 frame.add(id + QStringLiteral("-record"), pose.depth, [&](QPainter& p) {
                     p.save(); p.setOpacity(fade); disc(p, at, radius, orange, turn); p.restore();
                 });
@@ -5253,27 +5258,27 @@ private:
         return pose;
     }
     // The act's keep-clear regions: every published one, or only those shown
-    // now. A performer moving across starts its move before it reaches one,
-    // because the field reaches `approach` pixels further sideways (clearShift).
-    std::vector<QRectF> keepClearBoxes(bool shownOnly) const
+    // now, and all kinds the stage reads or only its text. A performer moving
+    // across starts its move before it reaches one, because the field reaches
+    // `approach` pixels further sideways (clearShift).
+    std::vector<QRectF> keepClearBoxes(bool shownOnly, bool textOnly = false) const
     {
         std::vector<QRectF> boxes;
         for (const auto& region : keepClear_)
-            if (!shownOnly || region.shown) boxes.push_back(region.box);
+            if ((!shownOnly || region.shown) && (!textOnly || isText(region))) boxes.push_back(region.box);
         return boxes;
     }
     static bool isText(const party_scene::KeepClear& region) { return region.kind == QStringLiteral("text"); }
     // The act's text shown now. A performer that would cover it is moved off
     // it at once: the one instant move party_motion's rule leaves.
-    std::vector<QRectF> shownTextBoxes() const
-    {
-        std::vector<QRectF> boxes;
-        for (const auto& region : keepClear_) if (isText(region) && region.shown) boxes.push_back(region.box);
-        return boxes;
-    }
+    std::vector<QRectF> shownTextBoxes() const { return keepClearBoxes(true, true); }
     // How far a performer moves out of the act's keep-clear regions this frame.
     // `cover(shift)` is what it covers when moved by `shift`: its measured
-    // drawing, and for the delivery robot its speech bubble. The regions repel
+    // drawing, and for the delivery robot its speech bubble. A performer on
+    // the floor moves out of the act's text and the props its dancers carry;
+    // one that flies, a flying robot or a record in the air, moves out of the
+    // text only and passes in front of and behind the props and the scenery
+    // by depth, as EagleRed circles the disco ball. The regions repel
     // it through a potential field (party_scene::clearPush) and a weak spring
     // (keepClearSpring) draws it back toward its mark, so it drifts around a
     // region that moves, such as a dancer's raised prop, instead of flipping
@@ -5282,11 +5287,12 @@ private:
     // far enough, or text appears shown already, as when the act changes, the
     // performer moves off it at once (party_scene::clearOffset).
     QPointF clearShift(const QString& key, const std::function<QRectF(QPointF)>& cover, double approach, const QRectF& limit,
-                       double now, QPointF prefer = {}) const
+                       bool flies, double now, QPointF prefer = {}) const
     {
         constexpr double gap = keepClearGap, kept = keepClearKept;
         auto& state = clearings_[key];
-        const auto announced = keepClearBoxes(false), text = shownTextBoxes();
+        state.flies = flies;
+        const auto announced = keepClearBoxes(false, flies), text = shownTextBoxes();
         const QPointF from = state.motion.placed() ? state.offset : QPointF();
         QPointF target = from + party_scene::clearPush(cover(from), announced, gap, approach, prefer.isNull() ? from : prefer)
             - from * keepClearSpring;
@@ -6510,7 +6516,7 @@ private:
     static constexpr double smallestDelivery = .65;
     party_scene::Formation marks_;
     bool marksActive_ = false;
-    struct Clearing { QPointF offset; party_motion::Follower motion; };
+    struct Clearing { QPointF offset; party_motion::Follower motion; bool flies = false; };
     mutable std::map<QString, Clearing> clearings_;
     QPointer<party_scene::Commands> commands_;
     QPointer<QObject> fileCommands_, agentCommands_;   // owners of declared commands

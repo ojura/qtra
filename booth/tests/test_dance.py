@@ -1142,6 +1142,11 @@ class PartyDance(unittest.TestCase):
                 owner = lambda name: (f"fleet-delivery-{kind}" if name == "bubble"
                                       else name.removesuffix("-tag").removesuffix("-shadow"))
                 on_its_way = lambda name: owner(name) in moving or owner(name) + "-flight" in moving
+                # A performer that flies keeps clear of the text only and passes
+                # props by depth; the stage says which kinds each one avoids.
+                avoids = status["keepClear"]["avoids"]
+                avoided = lambda name, region: (region.get("kind", "text") in avoids.get(owner(name), ["text", "prop"])
+                                                or name == owner(name) + "-tag")
                 for region in regions:
                     label = f"{act} with {kind} at {status['delivery']['age']:.1f} s: {region['name']}"
                     delivery = performers.get(f"fleet-delivery-{kind}")
@@ -1150,7 +1155,7 @@ class PartyDance(unittest.TestCase):
                     if region["name"] in texts:
                         self.assertTrue(inside(texts[region["name"]]["box"], region["box"]), f"{label} does not enclose its text")
                     for name, bounds in performers.items():
-                        if region.get("kind") == "prop" and on_its_way(name):
+                        if region.get("kind") == "prop" and (on_its_way(name) or not avoided(name, region)):
                             continue
                         self.assertFalse(overlaps(bounds, region["box"]), f"{label} is covered by {name} {bounds}")
                 for key, (dx, dy) in status["keepClear"]["shifts"].items():

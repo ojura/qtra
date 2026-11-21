@@ -766,9 +766,13 @@ act, and the stadium's card from 0.6 seconds before it fades in until it is
 gone, marked as not yet shown for those first 0.6 seconds. Its performers' heads
 and bodies are kind `performer`, and its scenery, the disco ball and the
 streamers' orbiting records, kind `scenery`. The act's own props keep clear of
-every kind; the stage's visiting performers keep clear of the text, and the
-stage reads only those. An act that adds text or scenery publishes it the same
-way.
+every kind. The stage's visiting performers on the floor keep clear of the text
+and of the props, kind `prop`. One that flies, a flying robot or a delivered
+record in the air, keeps clear of the text only and passes in front of and
+behind the props and the scenery by depth: EagleRed circles the disco ball
+through the fans' raised props instead of steering around them. The stage
+reports what each performer keeps clear of in `keepClear.avoids`. An act that
+adds text or scenery publishes it the same way.
 
 The act does not know how large the cast draws its performers, so the stage
 places them. Every frame it measures what each robot draws, carried record
