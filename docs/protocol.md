@@ -415,10 +415,11 @@ into them do not pass through the entry.
   them by `functionRequestFrom` in `src/agent/function_json.h`, so a malformed
   address or offset is refused with the same words by each.
   `removeGateways: true` also puts the function's own opening bytes back at each
-  relocated entry left with nothing bound. For a trap entry, by entry releases
-  its live bindings newest first, since only the newest on an entry may go,
-  and with `removeGateways` puts its first byte back, also when every binding
-  was released before. Published as `patch.released`.
+  relocated entry left with nothing bound, and at each trap entry, also one
+  whose bindings were all released before. Bindings on one entry, of any kind,
+  stack and may be released in any order: releasing one that is not selected
+  leaves the selection alone, and releasing the selected one selects the
+  newest still live, or the original. Published as `patch.released`.
 - `patch.check {symbols}` answers, for each item (a name or `0x` address, or
   `{symbol, object, offset}` named by the same rule), what binding a
   replacement for it would do at its entry, decided the way `patch_bind`

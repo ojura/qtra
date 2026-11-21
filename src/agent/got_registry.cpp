@@ -115,6 +115,20 @@ bool GotRegistry::holds(const std::uint64_t id) const
     return false;
 }
 
+bool GotRegistry::ownerOf(const std::uint64_t id, std::uint64_t& owner) const
+{
+    const std::lock_guard<std::mutex> held(m_mutex);
+    for (const auto& [address, slot] : m_slots) {
+        for (const Generation& generation : slot->generations) {
+            if (generation.id == id && !generation.released) {
+                owner = generation.owner;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 bool GotRegistry::release(const std::uint64_t id, std::string& error)
 {
     std::uint64_t owner = 0;

@@ -147,6 +147,10 @@ public:
     [[nodiscard]] bool holds(std::uint64_t id) const;
     [[nodiscard]] bool release(std::uint64_t id, std::string& error);
 
+    // The owner of a live binding, for checking a set of releases as a whole
+    // before any is made; false when the id is not live.
+    [[nodiscard]] bool ownerOf(std::uint64_t id, std::uint64_t& owner) const;
+
     // What one slot holds, or nothing where this has never bound it.
     [[nodiscard]] bool statusOf(void** slot, GotSlotStatus& into) const;
 

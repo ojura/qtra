@@ -156,8 +156,9 @@ public:
     // evidence is RUNTIME_AGENT_PATCH_ENTERED_ONLY_ON_BINDING_THREAD or the
     // coverage manifest's caller domain, and for the body, where an indirect
     // jump needs RUNTIME_AGENT_PATCH_ACCEPT_INDIRECT_JUMPS. Bindings on one
-    // entry stack: each replacement reaches what it displaced through
-    // out.original.
+    // entry stack as an entry's do: out.original is the function's own code,
+    // out.previous what the binding displaced, and they may be released in
+    // any order.
     // Released by unbind or release like an entry's; release with
     // removeGateways puts the byte back once none is live; listed in entries()
     // with kind "trap" and what the install rested on.

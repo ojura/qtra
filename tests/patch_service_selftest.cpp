@@ -789,10 +789,12 @@ int main(int argc, char** argv)
                              }) == RUNTIME_AGENT_PATCH_OK
             && service.bindTrap(target, reinterpret_cast<void*>(&manyReplacement1), 18, flags, upper, error,
                                 [](const runtime_agent::PatchBinding& prepared) {
-                                    manyOriginal[1].store(reinterpret_cast<Function>(prepared.original));
+                                    manyOriginal[1].store(reinterpret_cast<Function>(prepared.previous));
                                 }) == RUNTIME_AGENT_PATCH_OK;
-        // The upper replacement reaches the lower one as its original.
-        check(stacked && trap_many_table[2](1) == 1 + 2 * shift,
+        // The upper replacement chains to the lower one through previous; its
+        // original is the function's own code, as an entry binding's is.
+        check(stacked && trap_many_table[2](1) == 1 + 2 * shift
+                  && upper.original == lower.original && upper.previous != upper.original,
               QStringLiteral("two bindings stacked on one trap entry: %1").arg(error));
         std::vector<std::uint64_t> released;
         error.clear();
@@ -822,6 +824,92 @@ int main(int argc, char** argv)
         check(removed == RUNTIME_AGENT_PATCH_OK && released.empty()
                   && std::memcmp(before, target, sizeof before) == 0,
               QStringLiteral("and with removeGateways the byte goes back: %1").arg(error));
+    }
+
+    std::printf("a release of a mixed set is all or none, and trap bindings go in any order\n");
+    {
+        const std::uint32_t flags =
+            RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE | RUNTIME_AGENT_PATCH_ENTERED_ONLY_ON_BINDING_THREAD;
+        auto* const jumped = reinterpret_cast<void*>(&branch_first);
+        auto* const trapped = reinterpret_cast<void*>(trap_many_table[3]);
+        unsigned char jumpedBefore[16];
+        unsigned char trappedBefore[4];
+        std::memcpy(jumpedBefore, jumped, sizeof jumpedBefore);
+        std::memcpy(trappedBefore, trapped, sizeof trappedBefore);
+        std::vector<runtime_agent::PatchBinding> entry;
+        std::size_t failed = 0;
+        runtime_agent::PatchBinding lower;
+        runtime_agent::PatchBinding middle;
+        runtime_agent::PatchBinding upper;
+        QString error;
+        localCalls.store(0);
+        const bool made =
+            service.bind({{jumped, reinterpret_cast<void*>(&localReplacement)}}, 17, true, entry, failed, error,
+                         [](const std::vector<runtime_agent::PatchBinding>& prepared) {
+                             localOriginal.store(reinterpret_cast<Function>(prepared[0].original));
+                         }) == RUNTIME_AGENT_PATCH_OK
+            && service.bindTrap(trapped, reinterpret_cast<void*>(&manyReplacement0), 17, flags, lower, error,
+                                [](const runtime_agent::PatchBinding& prepared) {
+                                    manyOriginal[0].store(reinterpret_cast<Function>(prepared.original));
+                                }) == RUNTIME_AGENT_PATCH_OK
+            // A third module's binding between the two of module 17.
+            && service.bindTrap(trapped, reinterpret_cast<void*>(&manyReplacement1), 19, flags, middle, error,
+                                [](const runtime_agent::PatchBinding& prepared) {
+                                    manyOriginal[1].store(reinterpret_cast<Function>(prepared.original));
+                                }) == RUNTIME_AGENT_PATCH_OK
+            && service.bindTrap(trapped, reinterpret_cast<void*>(&manyReplacement0), 17, flags, upper, error)
+                == RUNTIME_AGENT_PATCH_OK;
+        check(made && branch_first(5) == 14 && localCalls.load() == 1 && trap_many_table[3](1) == 1 + shift,
+              QStringLiteral("a jump binding and three stacked trap bindings, the middle one another "
+                             "module's: %1")
+                  .arg(error));
+
+        // One id that is not live refuses the whole set, with nothing released.
+        std::vector<std::uint64_t> released;
+        error.clear();
+        const std::int32_t refused =
+            service.release({entry[0].id, lower.id, upper.id, 999999}, true, released, error);
+        check(refused == RUNTIME_AGENT_PATCH_UNBIND_NOT_LIVE && released.empty()
+                  && trapListing(service, upper.id).value(QStringLiteral("selectedBinding")).toString()
+                         == QString::number(upper.id)
+                  && branch_first(5) == 14 && localCalls.load() == 2,
+              QStringLiteral("a set with an id that is not live releases none of it: %1").arg(error));
+
+        // The module's own unbind of a set holding another module's binding is
+        // refused before any of it is released.
+        error.clear();
+        const std::int32_t foreign = service.unbind({entry[0].id, middle.id}, 17, error);
+        check(foreign == RUNTIME_AGENT_PATCH_UNBIND_WRONG_OWNER && branch_first(5) == 14
+                  && localCalls.load() == 3,
+              QStringLiteral("an unbind naming another module's trap binding releases nothing: %1")
+                  .arg(error));
+
+        // The lower trap binding first, below two live ones, then the rest of
+        // module 17's: the middle one is left selected.
+        error.clear();
+        const std::int32_t first = service.release({lower.id}, false, released, error);
+        check(first == RUNTIME_AGENT_PATCH_OK && trap_many_table[3](1) == 1 + shift,
+              QStringLiteral("a buried trap binding is released and the selection stays: %1").arg(error));
+        error.clear();
+        const std::int32_t rest = service.release({entry[0].id, upper.id}, false, released, error);
+        const QJsonObject listed = trapListing(service, middle.id);
+        check(rest == RUNTIME_AGENT_PATCH_OK && branch_first(5) == 14 && localCalls.load() == 3
+                  && listed.value(QStringLiteral("selectedBinding")).toString() == QString::number(middle.id)
+                  && trap_many_table[3](1) == 1 + shift,
+              QStringLiteral("the jump binding and the selected trap binding go together, and the "
+                             "third module's binding is selected: %1")
+                  .arg(error));
+        error.clear();
+        const std::int32_t last = service.release({middle.id}, true, released, error);
+        std::vector<std::uint64_t> gone;
+        QString gateway;
+        const std::int32_t jumpGateway = service.releaseEntry(jumped, true, gone, gateway);
+        check(last == RUNTIME_AGENT_PATCH_OK && jumpGateway == RUNTIME_AGENT_PATCH_OK
+                  && std::memcmp(trappedBefore, trapped, sizeof trappedBefore) == 0
+                  && std::memcmp(jumpedBefore, jumped, sizeof jumpedBefore) == 0
+                  && trap_many_table[3](1) == 1,
+              QStringLiteral("the last released with the byte back, and the jump gateway removed: %1 %2")
+                  .arg(error, gateway));
     }
 
     std::printf("trap gateway sites are not limited to a fixed number\n");
@@ -854,9 +942,9 @@ int main(int argc, char** argv)
             }
             ++done;
         }
-        // The first three were sites already, from the cases above.
+        // The first four were sites already, from the cases above.
         const std::size_t sitesAfter = runtime_agent::trapGatewayTotals().sites;
-        check(done == trapManyCount && sitesAfter == sitesBefore + trapManyCount - 3,
+        check(done == trapManyCount && sitesAfter == sitesBefore + trapManyCount - 4,
               QStringLiteral("each of %1 functions was bound, trapped into its replacement and "
                              "released with its byte back, with %2 sites known in all; it stopped "
                              "at %3: %4")

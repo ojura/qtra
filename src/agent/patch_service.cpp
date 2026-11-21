@@ -523,6 +523,18 @@ std::int32_t PatchService::unbind(const std::vector<std::uint64_t>& bindingIds,
     if (!onPatchingThread(error)) {
         return RUNTIME_AGENT_PATCH_UNBIND_REFUSED;
     }
+    // Whether a live trap or slot binding belongs to owner.
+    const auto ownsTrapOrSlot = [this](const std::uint64_t id, const std::uint64_t who) {
+        if (const TrapEntry* entry = trapHolding(id)) {
+            for (const TrapGeneration& generation : entry->generations) {
+                if (generation.id == id) {
+                    return generation.owner == who;
+                }
+            }
+        }
+        std::uint64_t holder = 0;
+        return GotRegistry::instance().ownerOf(id, holder) && holder == who;
+    };
     // Checked as a whole before anything changes, so a refusal of any member
     // refuses the set.
     std::vector<PatchManager*> managers;
@@ -532,7 +544,13 @@ std::int32_t PatchService::unbind(const std::vector<std::uint64_t>& bindingIds,
     for (const std::uint64_t id : bindingIds) {
         PatchManager* manager = managerHolding(id);
         if (manager == nullptr && (GotRegistry::instance().holds(id) || trapHolding(id))) {
-            slotIds.push_back(id);   // a slot or trap binding, released below
+            // A slot or trap binding, released below, and its owner checked
+            // here with the entries' members.
+            if (!ownsTrapOrSlot(id, owner)) {
+                error = QStringLiteral("binding %1 belongs to another module").arg(id);
+                return RUNTIME_AGENT_PATCH_UNBIND_WRONG_OWNER;
+            }
+            slotIds.push_back(id);
             continue;
         }
         if (manager == nullptr) {
@@ -649,10 +667,15 @@ std::int32_t PatchService::bindTrap(void* const target,
         }
         entry->installed = true;
     }
+    // As for an entry's bindings (PatchManager::prepareBinding): original is
+    // the function's own code, the gateway's copy, and previous what this
+    // binding displaces, which a replacement that chains calls. Neither names
+    // a replacement a later release could take away from under it, so
+    // bindings on the entry may be released in any order.
     const TrapGeneration* displaced = entry->newestLive();
     out.id = PatchManager::takeBindingId();
-    out.original = displaced != nullptr ? displaced->replacement : entry->gateway.original;
-    out.previous = out.original;
+    out.original = entry->gateway.original;
+    out.previous = displaced != nullptr ? displaced->replacement : entry->gateway.original;
     entry->generations.push_back(TrapGeneration{out.id, owner, replacement, false});
     if (beforeSelect) {
         beforeSelect(out);
@@ -680,16 +703,9 @@ std::int32_t PatchService::releaseTrap(const std::uint64_t id,
                 error = QStringLiteral("binding %1 belongs to another module").arg(id);
                 return RUNTIME_AGENT_PATCH_UNBIND_WRONG_OWNER;
             }
-            // A replacement above this one was handed this one as its
-            // original, so only the newest may go: the word would otherwise
-            // name a replacement whose original is gone.
-            if (&generation != entry.newestLive()) {
-                error = QStringLiteral("binding %1 is below binding %2 on this entry; release "
-                                       "that one first")
-                            .arg(id)
-                            .arg(entry.newestLive()->id);
-                return RUNTIME_AGENT_PATCH_UNBIND_REFUSED;
-            }
+            // In any order, as an entry's and a slot's: releasing one that is
+            // not selected leaves the word alone, and releasing the selected
+            // one selects the newest still live, or the original.
             generation.released = true;
             const TrapGeneration* remaining = entry.newestLive();
             entry.gateway.selection->store(remaining != nullptr ? remaining->replacement
@@ -916,10 +932,9 @@ std::int32_t PatchService::releaseEntry(void* entry,
             return RUNTIME_AGENT_PATCH_UNBIND_REFUSED;
         }
         TrapEntry& held = **trap;
-        // Newest first: a binding is released only while it is the newest live
-        // one on the entry, because the one above it was handed it as its
-        // original. releaseTrap puts the byte back with the last when
-        // removeGateways asks.
+        // Newest first, so the word names each remaining replacement in turn
+        // the way the bindings were made; releaseTrap puts the byte back with
+        // the last when removeGateways asks.
         std::vector<std::uint64_t> live;
         for (auto generation = held.generations.rbegin(); generation != held.generations.rend();
              ++generation) {
