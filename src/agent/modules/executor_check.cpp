@@ -12,11 +12,13 @@
 // installs nothing.
 //
 // Requests: {} installs, {"action": "status"} reports, {"describe": true}
-// answers from the descriptor; release puts the host's handlers back. Status
-// lists the last refusals (at most keptRefusals, the oldest dropped first) with
-// the total beside them, how many requests were kept to a declaration, and the
-// host's dispatch depth (see below). The counters and the list are handed to
-// the next generation.
+// answers from the descriptor; release puts the host's handlers back. The
+// module keeps every refusal it made (module, verb, executor asked for, the
+// declared one, when). Status answers a page of them, the newest
+// defaultRefusalPage unless the request names "from" (the index of the first)
+// and "count", with refusedTotal, how many requests were kept to a
+// declaration, and the host's dispatch depth (see below). The count and the
+// refusals are handed to the next generation.
 //
 // How it works. The host answers protocol commands from a table,
 // RuntimeAgent::m_commands: a std::vector of CommandEntry, each a command name,
@@ -41,10 +43,13 @@
 //     event loop, so neither is on the stack when the module runs. Another
 //     handler can run a nested event loop (widget.click on a button that opens
 //     a modal dialog; readClient's comment says so), and queued calls, this
-//     module's run among them, then run inside it; that handler's entry is not
-//     one this module changes. status reports the host's dispatch depth
-//     (m_dispatchDepth), which is above 0 exactly while a handler is on the
-//     stack around this module's run.
+//     module's run among them, then run inside it. The install and the
+//     release read the host's dispatch depth (m_dispatchDepth, the number of
+//     requests being handled, counting ones nested inside another's event
+//     loop) at the moment they are about to exchange the handlers, and refuse
+//     when it is not 0: a run that comes from the event loop sees 0, and
+//     anything else means a handler of another request is on the stack around
+//     it. Status reports the depth too.
 //   - Even so, a handler that may be executing is only ever moved: never
 //     destroyed, and never left empty at a moment a call could arrive. The
 //     entry's handler is exchanged with a std::function holding the wrapper
@@ -105,6 +110,7 @@
 #include <QJsonValue>
 #include <QString>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <tuple>
@@ -123,8 +129,8 @@ extern const RuntimeAgentSnippet descriptor;
 
 constexpr const char* runCommand = "snippet.run";
 constexpr const char* releaseCommand = "snippet.release";
-// How many refusals status lists; the total is reported beside them.
-constexpr qsizetype keptRefusals = 32;
+// How many refusals one status answer holds when the request names no count.
+constexpr qsizetype defaultRefusalPage = 32;
 
 using Handler = RuntimeAgent::CommandHandler;
 using Wrapper = void (*)(RuntimeAgent::Client, const QJsonValue&, const QJsonObject&);
@@ -134,7 +140,7 @@ Handler previousRun;
 Handler previousRelease;
 bool installed = false;
 long long keptToDeclared = 0;
-long long refusedTotal = 0;
+// Every refusal, oldest first.
 QJsonArray refusals;
 module_handover::Keeper keeper;
 
@@ -174,9 +180,7 @@ bool holds(const Handler& handler, const Wrapper wrapper)
 
 QJsonObject handover()
 {
-    return {{QStringLiteral("keptToDeclared"), keptToDeclared},
-            {QStringLiteral("refusedTotal"), refusedTotal},
-            {QStringLiteral("refusals"), refusals}};
+    return {{QStringLiteral("keptToDeclared"), keptToDeclared}, {QStringLiteral("refusals"), refusals}};
 }
 
 // The executor the module a request names declares, or an empty string.
@@ -209,7 +213,6 @@ void kept(const declared::Verb verb, const Handler& previous, RuntimeAgent::Clie
         return;
     }
     if (declared::namesAnother(parameters, executor, verb)) {
-        ++refusedTotal;
         refusals.append(QJsonObject{
             {QStringLiteral("moduleId"), parameters.value(QStringLiteral("moduleId"))},
             {QStringLiteral("verb"), QString::fromLatin1(declared::verbName(verb))},
@@ -217,9 +220,6 @@ void kept(const declared::Verb verb, const Handler& previous, RuntimeAgent::Clie
             {QStringLiteral("declared"), executor},
             {QStringLiteral("at"), QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)},
         });
-        while (refusals.size() > keptRefusals) {
-            refusals.removeFirst();
-        }
         keeper.write(handover());
         agent->sendError(std::move(client), requestId, QString::fromLatin1(declared::refusalCode),
                          declared::refusal(executor, verb));
@@ -289,16 +289,47 @@ bool ownAdmission(const RuntimeAgentHost* host, const RuntimeAgent* found,
     return admission::fromEntry(bytes, own);
 }
 
-QJsonObject status(const RuntimeAgent* found)
+// Status, with the page of refusals `request` asks for: "count" of them from
+// index "from", the newest defaultRefusalPage by default.
+QJsonObject status(const RuntimeAgent* found, const QJsonObject& request = {})
 {
-    QJsonObject result = handover();
-    result.insert(QStringLiteral("installed"), installed);
-    result.insert(QStringLiteral("keptRefusals"), static_cast<qint64>(keptRefusals));
+    const qsizetype total = refusals.size();
+    const qsizetype count = std::max<qsizetype>(1, request.value(QStringLiteral("count")).toInteger(defaultRefusalPage));
+    const qsizetype from = std::clamp<qsizetype>(
+        request.value(QStringLiteral("from")).toInteger(std::max<qsizetype>(0, total - count)), 0, total);
+    QJsonArray page;
+    for (qsizetype index = from; index < std::min(total, from + count); ++index) {
+        page.append(refusals.at(index));
+    }
+    QJsonObject result{{QStringLiteral("installed"), installed},
+                       {QStringLiteral("keptToDeclared"), keptToDeclared},
+                       {QStringLiteral("refusedTotal"), static_cast<qint64>(total)},
+                       {QStringLiteral("refusalsFrom"), static_cast<qint64>(from)},
+                       {QStringLiteral("refusals"), page}};
     result.insert(QStringLiteral("hostKeepsItself"), found != nullptr && hostKeepsItself(found));
     if (found != nullptr) {
         result.insert(QStringLiteral("dispatchDepth"), found->m_dispatchDepth);
     }
     return result;
+}
+
+// Whether no request's handler is on the stack around this run, which comes
+// from the event loop when none is; fails the run, naming the depth, when one
+// is.
+bool noHandlerOnTheStack(const RuntimeAgentHost* host, const char* step)
+{
+    if (agent->m_dispatchDepth == 0) {
+        return true;
+    }
+    host->fail(host->invocation_context,
+               QStringLiteral("the host is handling %1 request(s) around this run (dispatch depth %1): a "
+                              "handler is waiting in a nested event loop, such as a modal dialog. Nothing "
+                              "was changed; run the %2 again when that handler has returned")
+                   .arg(agent->m_dispatchDepth)
+                   .arg(QString::fromLatin1(step))
+                   .toUtf8()
+                   .constData());
+    return false;
 }
 
 void install(const RuntimeAgentHost* host, RuntimeAgent* found, const QJsonObject& handed)
@@ -328,8 +359,10 @@ void install(const RuntimeAgentHost* host, RuntimeAgent* found, const QJsonObjec
                        .constData());
         return;
     }
+    if (!noHandlerOnTheStack(host, "install")) {
+        return;
+    }
     keptToDeclared = handed.value(QStringLiteral("keptToDeclared")).toInteger();
-    refusedTotal = handed.value(QStringLiteral("refusedTotal")).toInteger();
     refusals = handed.value(QStringLiteral("refusals")).toArray();
     // Each exchange leaves the entry holding a handler at every moment: the
     // swap puts the wrapper in and takes the host's handler out in one step on
@@ -355,7 +388,7 @@ void run(const RuntimeAgentHost* host)
     QString error;
     RuntimeAgent* found = agent != nullptr ? agent : findAgent(error);
     if (request.value(QStringLiteral("action")).toString() == QStringLiteral("status") || installed) {
-        module_handover::complete(host, status(found));
+        module_handover::complete(host, status(found, request));
         return;
     }
     if (found == nullptr) {
@@ -396,6 +429,9 @@ void release(const RuntimeAgentHost* host)
                            .constData());
             return;
         }
+    }
+    if (!noHandlerOnTheStack(host, "release")) {
+        return;
     }
     // The wrapper that comes out is a plain function pointer and owns nothing.
     std::swap(releaseEntry->handler, previousRelease);

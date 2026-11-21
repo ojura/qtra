@@ -12,8 +12,8 @@ keepers of tests/test_module_reload.py, stamped with that host's build id.
   - installed, the check wraps the host's snippet.run and snippet.release
     handlers: a module declaring render runs and is released there when the
     request names no executor, and a request naming gui is refused with
-    wrong_executor, in the words of src/agent/declared_executor.h, and listed
-    in the check's status;
+    wrong_executor, in the words of src/agent/declared_executor.h, and kept in
+    the check's status, which answers every refusal in pages;
   - a module declaring no executor is run wherever the request says;
   - released, the check puts both handlers back, and the host runs a module
     wherever the request says again;
@@ -31,6 +31,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -39,13 +40,31 @@ import test_patch_any_function as fixture  # noqa: E402
 from test_patch_any_function import BUILD, ROOT, Host  # noqa: E402
 from test_module_reload import KEEPER  # noqa: E402
 
-from agentctl import ProtocolError  # noqa: E402
+from agentctl import AgentClient, ProtocolError  # noqa: E402
 
 UNMODIFIED = os.environ.get("RUNTIME_AGENT_UNMODIFIED_HOST")
 CHECK_SOURCE = ROOT / "src" / "agent" / "modules" / "executor_check.cpp"
 BRIDGE = BUILD / "agent_patch_bind_bridge.so"
 RUN_REFUSAL = ("this module declares the render executor in its descriptor, so it runs only there; run it "
                "with executor render, or leave the executor out")
+# Closes the modal dialog in front, from inside its event loop.
+CLOSER = r"""#include "agent/agent_abi.h"
+#include <QApplication>
+#include <QWidget>
+namespace {
+void run(const RuntimeAgentHost* host)
+{
+    QWidget* modal = QApplication::activeModalWidget();
+    if (modal != nullptr) {
+        modal->close();
+    }
+    host->complete_json(host->invocation_context, modal != nullptr ? "{\"closed\":true}" : "{\"closed\":false}");
+}
+const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnippet), "modal closer", &run, nullptr,
+                                     "gui"};
+}
+extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet_init() { return &descriptor; }
+"""
 RELEASE_REFUSAL = ("this module declares the render executor in its descriptor, so it releases only there; "
                    "leave the executor out")
 
@@ -119,6 +138,11 @@ class OlderHost(Checked):
             agentctl("compile", str(CHECK_SOURCE), "--host", str(host.socket), "--output", str(cls.check))
         finally:
             host.close()
+        (cls.folder / "closer.cpp").write_text(CLOSER)
+        cls.closer = cls.folder / "closer.so"
+        agentctl("compile", "--compile-db", str(BUILD / "compile_commands.json"), "--context",
+                 "snippets/inspect_cube.cpp", str(cls.folder / "closer.cpp"), "--output", str(cls.closer),
+                 "--host-binary", UNMODIFIED)
         cls.keepers = {}
         for file, name, extra in (("render.so", "render keeper", ["--extra=-DKEEPER_EXECUTOR=\"render\""]),
                                   ("undeclared.so", "undeclared keeper",
@@ -203,7 +227,55 @@ class OlderHost(Checked):
             self.host.ok("stash.get", key="declared executor check/installed")
         handed = json.loads(__import__("base64").b64decode(
             self.host.ok("stash.get", key="declared executor check/handover")["base64"]))
-        self.assertEqual(handed["refusedTotal"], 2, handed)
+        self.assertEqual([r["verb"] for r in handed["refusals"]], ["snippet.run", "snippet.release"], handed)
+
+    def test_every_refusal_is_kept_and_read_in_pages(self) -> None:
+        check = self.install()
+        render = self.load(self.keepers["render.so"], "render.so")
+        for _ in range(40):
+            self.refused("snippet.run", moduleId=render, executor="gui", request={})
+        newest = self.status(check)
+        self.assertEqual((newest["refusedTotal"], newest["refusalsFrom"], len(newest["refusals"])), (40, 8, 32))
+        first = self.start({"action": "status", "from": 0, "count": 5}, module=check)["result"]
+        self.assertEqual((first["refusalsFrom"], len(first["refusals"])), (0, 5))
+        self.assertEqual(first["refusals"][0]["at"] <= newest["refusals"][-1]["at"], True)
+        rest = self.start({"action": "status", "from": 35, "count": 100}, module=check)["result"]
+        self.assertEqual((rest["refusalsFrom"], len(rest["refusals"])), (35, 5))
+
+    def test_the_install_waits_for_a_handler_in_a_nested_event_loop(self) -> None:
+        check = self.load(self.check, "check.so")
+        render = self.load(self.keepers["render.so"], "render.so")
+        closer = self.load(self.closer, "closer.so")
+        help_before = self.host.ok("help")
+        # Another client triggers the About action, whose handler waits in the
+        # modal dialog's event loop; its answer comes when the dialog closes.
+        other = AgentClient(str(self.host.socket), timeout=20)
+        other.connect()
+        self.addCleanup(other.close)
+        other.send({"id": "about", "command": "action.trigger", "params": {"objectName": "actionAbout"}})
+        deadline = time.monotonic() + 10
+        while self.status(check)["dispatchDepth"] == 0:
+            self.assertLess(time.monotonic(), deadline, "the About dialog did not open")
+            time.sleep(0.05)
+        self.assertEqual(self.status(check)["dispatchDepth"], 1)
+
+        started = self.host.ok("snippet.run", moduleId=check, request={})
+        refused = self.host.client.wait_for_operation(started["operationId"], timeout=20)["data"]
+        self.assertEqual(refused["outcome"], "failed", refused)
+        self.assertIn("dispatch depth 1", refused["error"])
+        self.assertFalse(self.status(check)["installed"])
+        self.assertEqual(self.host.ok("help"), help_before)
+        # Nothing was wrapped: the host runs the module where the request says.
+        self.assertEqual(self.start({"value": "v"}, "gui", render)["started"]["executor"], "gui")
+
+        # Closed, the dialog's handler returns, and the install goes through.
+        self.assertTrue(self.start({}, module=closer)["result"]["closed"])
+        # Its client receives events too; the answer is the message with its id.
+        while (answer := other.receive()).get("id") != "about":
+            pass
+        self.assertTrue(answer["ok"], answer)
+        self.assertTrue(self.start({}, module=check)["result"]["installed"])
+        self.refused("snippet.run", moduleId=render, executor="gui", request={})
 
     def test_with_a_patch_service_module_installed_first(self) -> None:
         bridge = self.load(BRIDGE, "bridge.so")
