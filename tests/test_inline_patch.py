@@ -1,0 +1,491 @@
+"""A printf in a function the compiler inlined, on every caller's path, put in
+and taken out of a running host (tools/inline_set.py, tools/inline_patch.py).
+
+Two hosts. inline_fixture_host holds tests/inline_fixture.cpp, built with the
+flags of every host unit, whose scaled() is inlined into alpha, beta and the
+static helper (always_inline makes that certain); gamma reaches helper. The
+cube's host holds QArrayDataPointer<QString>::detachAndGrow, which its manifest
+marks as inlined into RuntimeAgent::executorChoices,
+RuntimeAgent::parseEventPrefixes and runtime_agent::readCoverageManifest, and
+which keeps an out-of-line copy of its own.
+
+Each test reads what every caller answers before the change, while it is in
+and after it is out, and the lines the change printed, which name the function
+whose copy ran. The fixture's callers also show that the rebuilt code works on
+the host's own state: a global, a file-local static, a function-local static,
+another function's counter and a vtable.
+
+The refusals: a local holder whose address is taken, an entry whose first
+instruction is one byte long (the core's refusal, asked for with patch.check
+before building and given again at binding), a file-local thread_local, a
+function no build recorded, a unit whose code the build's context no longer
+reproduces, and a module loaded into a process it was not built for.
+
+Hosts are started with agentctl up, in child_environment's environment, and
+agentctl patch --inline is tested as the agent's command.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+
+from agentctl import AgentClient, ProtocolError  # noqa: E402
+from compile_snippet import derive_unit_command, load_database  # noqa: E402
+from private_display import OwnDisplay, can_draw, child_environment  # noqa: E402
+import inline_patch  # noqa: E402
+from inline_patch import Change, PatchRefused  # noqa: E402
+from inline_set import compute_set, host_evidence  # noqa: E402
+
+BUILD = Path(os.environ.get("RUNTIME_AGENT_TEST_BUILD_DIR", ROOT / "build" / "release"))
+FIXTURE_HOST = BUILD / "inline_fixture_host"
+CUBE_HOST = BUILD / "qt_runtime_cube"
+CALLER = BUILD / "test_inline_patch_caller.so"
+
+SCALED = "_ZN14inline_fixture6scaledEi"
+DOUBLED = "_ZN14inline_fixture7doubledEi"
+TRIPLED = "_ZN14inline_fixture7tripledEi"
+QUADRUPLED = "_ZN14inline_fixture10quadrupledEi"
+ALPHA = "_ZN14inline_fixture5alphaEi"
+BETA = "_ZN14inline_fixture4betaEiPPKv"
+GAMMA = "_ZN14inline_fixture5gammaEi"
+HELPER = "_ZN14inline_fixture12_GLOBAL__N_16helperEi"
+VIA_POINTER = "_ZN14inline_fixture12_GLOBAL__N_110viaPointerEi"
+ONE_BYTE = "_ZN14inline_fixture7oneByteEi"
+THREAD_LOCAL = "_ZN14inline_fixture11threadLocalEi"
+
+DETACH_AND_GROW = ("_ZN17QArrayDataPointerI7QStringE13detachAndGrowEN10QArrayData"
+                   "14GrowthPositionExPPKS0_PS1_")
+EXECUTOR_CHOICES = "_ZNK12RuntimeAgent15executorChoicesEv"
+PARSE_PREFIXES = "_ZN12RuntimeAgent18parseEventPrefixesERK10QJsonValueR5QListI7QStringERS4_"
+READ_MANIFEST = "_ZN13runtime_agent20readCoverageManifestERK7QStringS2_S2_"
+
+DISPLAY = OwnDisplay()
+
+
+def setUpModule() -> None:
+    missing = [str(p) for p in (FIXTURE_HOST,) if not p.exists()]
+    if missing:
+        raise unittest.SkipTest("this build did not produce " + ", ".join(missing))
+    # The fixture's host does not draw; it gets a display of its own all the
+    # same, so every host here starts from the one environment
+    # child_environment gives, freed memory poisoned.
+    if os.environ.get("RUNTIME_AGENT_TEST_DISPLAY") != "host" and DISPLAY.start() is None:
+        raise unittest.SkipTest("no display of our own could be started")
+
+
+def tearDownModule() -> None:
+    DISPLAY.stop()
+
+
+class Host:
+    """A host started with agentctl up on a socket of its own, its output kept
+    in a file."""
+
+    def __init__(self, binary: Path, name: str, directory: Path) -> None:
+        self.socket = directory / "agent.sock"
+        self.log = directory / "host.log"
+        pid_file = directory / "host.pid"
+        manifest = directory / "host.json"
+        manifest.write_text(json.dumps({"host": binary.name, "name": name, "modules": []}))
+        subprocess.run([sys.executable, str(ROOT / "tools" / "agentctl.py"),
+                        "--socket", str(self.socket), "--wait", "30",
+                        "up", str(manifest), "--build-dir", str(binary.parent),
+                        "--log", str(self.log), "--pid-file", str(pid_file)],
+                       env=child_environment(DISPLAY), check=True, capture_output=True,
+                       timeout=120)
+        self.pid = int(pid_file.read_text())
+        self.client = AgentClient(str(self.socket), timeout=60)
+        self.client.connect()
+        self.client.subscribe(["operation.", "patch."])
+
+    def output(self) -> str:
+        return self.log.read_text(errors="replace")
+
+    def lines(self) -> list[str]:
+        return [line for line in self.output().splitlines()
+                if line.startswith("[inline patch]")]
+
+    def close(self) -> None:
+        self.client.close()
+        try:
+            os.kill(self.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            return
+        deadline = time.monotonic() + 10
+        while Path(f"/proc/{self.pid}").exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        if Path(f"/proc/{self.pid}").exists():
+            os.kill(self.pid, signal.SIGKILL)
+
+    def entry(self, symbol: str) -> dict:
+        for item in self.client.request("patch.entries"):
+            if item["symbol"] == symbol:
+                return item
+        return {}
+
+
+def fixture_expectations(answer: dict, x: int) -> dict:
+    """What the fixture's functions return for x, given the state its own code
+    reported after the same request."""
+    calls, file_calls = answer["calls"], answer["fileCalls"]
+    return {
+        "alpha": 3 * x + 1 + 1000 * calls,
+        "beta": 3 * x + 1 + x * x + x + 100,
+        "gamma": (3 * x + 1) * 5 + file_calls + 7,
+        "delta": 2 * x + 1,
+        "oneByte": 4 * x + 100,
+        "threadLocal": 4 * x + calls,
+        "otherCalls": 2 * calls,
+        "betaVtable": answer["squareVtable"],
+    }
+
+
+class TheSet(unittest.TestCase):
+    """The set, from the inline graph the build recorded for the host's build,
+    found where the host says its coverage manifest is."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.directory = tempfile.TemporaryDirectory()
+        cls.host = Host(FIXTURE_HOST, "inline-fixture-host", Path(cls.directory.name))
+        cls.image, cls.graph, _manifest, _hello = host_evidence(cls.host.client)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.host.close()
+        cls.directory.cleanup()
+
+    def test_the_graph_records_every_copy(self) -> None:
+        record = self.graph["functions"][SCALED]
+        holders = {into for into, kind, _ in record["copies"] if kind == "inlining to"}
+        self.assertEqual(holders, {ALPHA, BETA, HELPER})
+        self.assertTrue(record["removed"], "always_inline left an out-of-line body")
+        self.assertEqual(record["at"][0], str(ROOT / "tests" / "inline_fixture.cpp"))
+
+    def test_holders_and_the_callers_of_a_local_holder(self) -> None:
+        found = compute_set(self.image, self.graph, SCALED)
+        self.assertTrue(found.ok, found.to_json())
+        roles = {m.name: m.role for m in found.members}
+        self.assertEqual(roles, {ALPHA: "entry", BETA: "entry", GAMMA: "entry",
+                                 HELPER: "rebuilt"})
+        self.assertIn(SCALED, found.dropped)
+        reasons = {m.name: m.reason for m in found.members}
+        self.assertIn(HELPER, reasons[GAMMA])
+
+    def test_a_local_holder_reached_through_a_pointer_refuses_the_set(self) -> None:
+        found = compute_set(self.image, self.graph, DOUBLED)
+        self.assertFalse(found.ok)
+        refusal = found.refusals[0]
+        self.assertEqual(refusal.name, VIA_POINTER)
+        self.assertIn("address is taken", refusal.reason)
+        self.assertIn(".symtab", refusal.remedy)
+
+    def test_the_build_context_reproduces_the_host_code_and_notices_a_change(self) -> None:
+        entries = load_database(BUILD / "compile_commands.json")
+        unit = next(e for e in entries if e.file.name == "inline_fixture.cpp"
+                    and e.output and "inline_fixture_host.dir" in e.output)
+        with tempfile.TemporaryDirectory() as raw:
+            directory = Path(raw)
+            changed = directory / "inline_fixture.cpp"
+            changed.write_text(unit.file.read_text().replace("x * 3 + 1;", "x * 3 + 2;"))
+            for source, differs in ((unit.file, False), (changed, True)):
+                built = directory / f"{source.parent.name}.o"
+                command = derive_unit_command(
+                    unit, "compile", built, source=source,
+                    extra=["-ffunction-sections", "-fdata-sections", "-g0",
+                           f"-I{unit.file.parent}"])
+                subprocess.run(command, cwd=unit.directory, check=True)
+                difference = inline_patch.reproduction_difference(
+                    self.image, self.image.function(ALPHA), built)
+                with self.subTest(source=str(source)):
+                    if differs:
+                        self.assertIsNotNone(difference)
+                        self.assertIn("0x2(%rdi,%rdi,2)", difference)
+                    else:
+                        self.assertIsNone(difference)
+
+    def test_a_function_no_build_recorded_refuses_the_set(self) -> None:
+        found = compute_set(self.image, self.graph, "_Z9nonesuchv")
+        self.assertFalse(found.ok)
+        self.assertIn("names this function", found.refusals[0].reason)
+
+
+class FixturePatch(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name)
+        self.host = Host(FIXTURE_HOST, "inline-fixture-host", self.directory)
+        self.addCleanup(self.host.close)
+
+    def call(self, x: int) -> dict:
+        answer = self.host.client.request("fixture.call", {"x": x})
+        expected = fixture_expectations(answer, x)
+        for key, value in expected.items():
+            self.assertEqual(answer[key], value, f"{key} for {x}: {answer}")
+        return answer
+
+    def build(self, change: Change, target: str = SCALED, ask: bool = True) -> inline_patch.Plan:
+        return inline_patch.build_patch(self.host.client, target=target, change=change,
+                                        workdir=self.directory / "patch", build_dir=BUILD,
+                                        check_entries=ask)
+
+    def test_the_core_answers_what_binding_would_do(self) -> None:
+        answers = {a["symbol"]: a for a in self.host.client.request(
+            "patch.check", {"symbols": [ALPHA, ONE_BYTE, "_Z9nonesuchv"]})}
+        self.assertEqual(answers[ALPHA]["code"], 0, answers[ALPHA])
+        self.assertEqual(answers[ALPHA]["redirect"], "relocated prologue")
+        self.assertEqual(answers[ALPHA]["write"], "spin-and-drain")
+        self.assertEqual(answers[ONE_BYTE]["code"], -3, answers[ONE_BYTE])
+        self.assertIn("one byte long", answers[ONE_BYTE]["error"])
+        self.assertIn("no dynamic symbol", answers["_Z9nonesuchv"]["error"])
+        self.assertEqual(self.host.client.request("patch.entries"), [],
+                         "checking wrote an entry")
+
+    def test_a_printf_reaches_every_copy_and_comes_out(self) -> None:
+        before = self.call(2)
+        plan = self.build(Change("printf", "scaled(%d)", ("x",)))
+
+        bound_to = {b.symbol: (b.kind, b.to) for b in plan.bindings}
+        self.assertEqual(bound_to["_ZN14inline_fixture7g_callsE"], ("global", "host"))
+        self.assertEqual(bound_to["_ZN14inline_fixture12_GLOBAL__N_112s_file_callsE"],
+                         ("file-local static", "host"))
+        self.assertEqual(bound_to["_ZZN14inline_fixture5alphaEiE5calls"],
+                         ("function-local static", "host"))
+        self.assertEqual(bound_to["_ZTVN14inline_fixture6SquareE"], ("vtable", "host"))
+        self.assertEqual(bound_to["_ZN14inline_fixture5otherEi"], ("function", "host"))
+        self.assertEqual(bound_to[HELPER], ("member", "module"))
+        self.assertEqual(bound_to["__stack_chk_fail"], ("library", "loader"))
+        self.assertEqual(self.host.lines(), [])
+
+        module_id, bound = inline_patch.bind(self.host.client, plan)
+        self.assertTrue(bound["bound"], bound)
+        self.assertEqual(len(bound["bindingIds"]), 3)
+        for symbol in (ALPHA, BETA, GAMMA):
+            self.assertEqual(self.host.entry(symbol)["state"], "replacement", symbol)
+
+        during = self.call(3)
+        self.assertEqual(during["calls"], before["calls"] + 1,
+                         "the rebuilt alpha counted in a static of its own")
+        self.assertEqual(during["fileCalls"], before["fileCalls"] + 1)
+        self.assertEqual(during["betaVtable"], before["squareVtable"])
+        lines = self.host.lines()
+        for holder in (ALPHA, BETA, HELPER):
+            self.assertIn(f"[inline patch] scaled(3) (in {holder})", lines)
+        self.assertEqual(len(lines), 3, lines)
+        counted = inline_patch.status(self.host.client, module_id)["probes"][0]["byFunction"]
+        self.assertEqual(counted, {ALPHA: 1, BETA: 1, HELPER: 1})
+
+        released = inline_patch.unbind(self.host.client, module_id)
+        self.assertEqual(released["code"], 0, released)
+        self.assertFalse(released["bound"])
+        for symbol in (ALPHA, BETA, GAMMA):
+            self.assertEqual(self.host.entry(symbol)["state"], "original", symbol)
+        after = self.call(4)
+        self.assertEqual(after["calls"], during["calls"] + 1)
+        self.assertEqual(len(self.host.lines()), 3, "a released set still printed")
+
+    def agentctl(self, *arguments: str) -> tuple[int, dict]:
+        result = subprocess.run([sys.executable, str(ROOT / "tools" / "agentctl.py"),
+                                 "--socket", str(self.host.socket), "--timeout", "60",
+                                 *arguments], capture_output=True, text=True, timeout=240)
+        return result.returncode, json.loads(result.stdout or "{}")
+
+    def test_agentctl_patches_an_inlined_function_and_run_takes_it_out(self) -> None:
+        code, answer = self.agentctl("patch", "--inline", SCALED, "--dry-run")
+        self.assertEqual(code, 0, answer)
+        self.assertEqual({m["name"] for m in answer["members"]}, {ALPHA, BETA, GAMMA, HELPER})
+        code, answer = self.agentctl("patch", "--inline", SCALED, "--printf", "scaled(%d)",
+                                     "--arg", "x", "--build-dir", str(BUILD),
+                                     "--workdir", str(self.directory / "agentctl"))
+        self.assertEqual(code, 0, answer)
+        self.assertTrue(answer["bound"]["bound"], answer)
+        self.call(8)
+        self.assertEqual(len(self.host.lines()), 3, self.host.lines())
+        code, released = self.agentctl("run", "--id", answer["moduleId"],
+                                       "--request", '{"action": "unbind"}')
+        self.assertEqual(code, 0, released)
+        self.call(9)
+        self.assertEqual(len(self.host.lines()), 3, "a released set still printed")
+        code, refused = self.agentctl("patch", "--inline", TRIPLED, "--printf", "tripled",
+                                      "--build-dir", str(BUILD))
+        self.assertEqual(code, 1, refused)
+        self.assertEqual([r["name"] for r in refused["refused"]], [ONE_BYTE])
+
+    def test_a_counter_and_a_timer(self) -> None:
+        for kind in ("counter", "timer"):
+            with self.subTest(kind=kind):
+                plan = inline_patch.build_patch(self.host.client, target=SCALED,
+                                                change=Change(kind),
+                                                workdir=self.directory / kind, build_dir=BUILD)
+                module_id, bound = inline_patch.bind(self.host.client, plan)
+                self.assertTrue(bound["bound"], bound)
+                self.call(5)
+                self.call(6)
+                probe = inline_patch.status(self.host.client, module_id)["probes"][0]
+                self.assertEqual(probe["byFunction"], {ALPHA: 2, BETA: 2, HELPER: 2}, probe)
+                if kind == "timer":
+                    self.assertGreater(probe["totalNs"], 0)
+                    self.assertGreaterEqual(probe["totalNs"], probe["maxNs"])
+                self.assertEqual(inline_patch.unbind(self.host.client, module_id)["code"], 0)
+                self.call(7)
+                again = inline_patch.status(self.host.client, module_id)["probes"][0]
+                self.assertEqual(again["calls"], 6, "a released set still counted")
+        self.assertEqual(self.host.lines(), [])
+
+    def test_a_file_local_thread_local_refuses_the_build(self) -> None:
+        with self.assertRaises(PatchRefused) as refused:
+            self.build(Change("printf", "quadrupled"), target=QUADRUPLED)
+        names = [reason["name"] for reason in refused.exception.reasons]
+        self.assertEqual(names, ["_ZN14inline_fixture12_GLOBAL__N_17t_callsE"])
+        self.assertIn("thread_local", refused.exception.reasons[0]["reason"])
+        self.assertIn("thread pointer", refused.exception.reasons[0]["remedy"])
+
+    def test_an_entry_the_core_refuses_refuses_the_set_before_building(self) -> None:
+        with self.assertRaises(PatchRefused) as refused:
+            self.build(Change("printf", "tripled"), target=TRIPLED)
+        self.assertEqual([r["name"] for r in refused.exception.reasons], [ONE_BYTE])
+        self.assertIn("one byte long", refused.exception.reasons[0]["reason"])
+        self.assertIn("-fpatchable-function-entry", refused.exception.reasons[0]["reason"])
+        self.assertFalse((self.directory / "patch").exists(), "it built before refusing")
+
+    def test_an_entry_the_core_refuses_binds_nothing(self) -> None:
+        plan = self.build(Change("printf", "tripled"), target=TRIPLED, ask=False)
+        module_id, bound = inline_patch.bind(self.host.client, plan)
+        self.assertFalse(bound["bound"], bound)
+        self.assertEqual(bound["failedMember"], ONE_BYTE)
+        self.assertEqual(bound["code"], -3)
+        events = self.host.client.request("event.history", {"prefixes": ["patch.bindRefused"]})
+        self.assertIn("one byte long", events[-1]["data"]["error"])
+        self.assertNotEqual(self.host.entry(ONE_BYTE).get("state"), "replacement")
+        self.call(2)
+        self.assertEqual(self.host.lines(), [])
+
+    def test_a_module_built_for_another_process_does_not_bind(self) -> None:
+        plan = self.build(Change("printf", "scaled(%d)", ("x",)))
+        self.host.close()
+        other_directory = self.directory / "other"
+        other_directory.mkdir()
+        other = Host(FIXTURE_HOST, "inline-fixture-host", other_directory)
+        self.addCleanup(other.close)
+        loaded = other.client.request("snippet.load", {"path": str(plan.module)})
+        started = other.client.request("snippet.run", {"moduleId": loaded["moduleId"],
+                                                       "executor": "gui",
+                                                       "request": {"action": "bind"}})
+        finished = other.client.wait_for_operation(started["operationId"], timeout=30)
+        data = finished["data"]
+        self.assertNotEqual(data.get("outcome"), "completed", data)
+        self.assertRegex(json.dumps(data), "built for another process|was linked for")
+        for symbol in (ALPHA, BETA, GAMMA):
+            self.assertEqual(other.entry(symbol), {}, "a refused module wrote an entry")
+        answer = other.client.request("fixture.call", {"x": 2})
+        self.assertEqual(answer["alpha"], 3 * 2 + 1 + 1000)
+        self.assertEqual(other.lines(), [])
+
+
+@unittest.skipUnless(CUBE_HOST.exists() and CALLER.exists(), "this build has no cube host")
+@unittest.skipUnless(can_draw(), "no display can be had on this machine")
+class RunningHostPatch(unittest.TestCase):
+    """A Qt function the cube's host really inlined: a printf on every path."""
+
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name)
+        self.host = Host(CUBE_HOST, "qt-runtime-cube", self.directory)
+        self.addCleanup(self.host.close)
+        self.caller = str(self.host.client.request("snippet.load",
+                                                   {"path": str(CALLER)})["moduleId"])
+        build_id = self.host.client.request("hello")["buildId"]
+        self.manifest = self.directory / "unknown.json"
+        self.manifest.write_text(json.dumps({"buildId": build_id, "targets": {
+            "example": {"target": "example", "coverage": "unknown",
+                        "unknown": ["first modality", "second modality"]}}}))
+        self.read_request = {"manifest": str(self.manifest), "buildId": build_id,
+                             "target": "example"}
+
+    def executor_path(self) -> str:
+        """snippet.run with an executor that does not exist: the refusal lists
+        the executors, which RuntimeAgent::executorChoices puts together."""
+        with self.assertRaises(ProtocolError) as refused:
+            self.host.client.request("snippet.run", {"moduleId": self.caller,
+                                                     "executor": "nowhere", "request": {}})
+        return str(refused.exception)
+
+    def prefix_path(self) -> int:
+        """event.history with prefixes, which RuntimeAgent::parseEventPrefixes
+        reads into a list."""
+        return len(self.host.client.request("event.history",
+                                            {"prefixes": ["patch.", "operation."]}))
+
+    def manifest_path(self) -> str:
+        """readCoverageManifest on a record with unanswered modalities, which it
+        collects into a list."""
+        return inline_patch.run_module(self.host.client, self.caller, self.read_request)["reason"]
+
+    def new_lines(self, path) -> tuple[object, list[str]]:
+        count = len(self.host.lines())
+        answer = path()
+        return answer, self.host.lines()[count:]
+
+    def test_a_printf_in_an_inlined_qt_function(self) -> None:
+        executors = self.executor_path()
+        self.assertIn("gui", executors)
+        reason = self.manifest_path()
+        self.assertIn("first modality, second modality", reason)
+        self.prefix_path()
+
+        plan = inline_patch.build_patch(
+            self.host.client, target=DETACH_AND_GROW,
+            change=Change("printf", "detachAndGrow n=%lld", ("(long long)n",)),
+            workdir=self.directory / "patch", build_dir=BUILD)
+        roles = {m.name: m.role for m in plan.found.members}
+        for member in (DETACH_AND_GROW, EXECUTOR_CHOICES, PARSE_PREFIXES, READ_MANIFEST):
+            self.assertEqual(roles.get(member), "entry", roles)
+        module_id, bound = inline_patch.bind(self.host.client, plan)
+        self.assertTrue(bound["bound"], bound)
+
+        # Each path prints, from the rebuilt function on it or from the
+        # module's own copy of the target, which the rebuilt functions call
+        # where the compiler did not inline it.
+        own_copy = f"(in {DETACH_AND_GROW})"
+        answer, lines = self.new_lines(self.executor_path)
+        self.assertEqual(answer, executors)
+        self.assertTrue(lines, "executorChoices printed nothing")
+        self.assertTrue(all(line.endswith((f"(in {EXECUTOR_CHOICES})", own_copy))
+                            for line in lines), lines)
+        # A list grows through detachAndGrow only when it is out of room, so
+        # how often depends on Qt's growth policy, and once is enough here.
+        answer, lines = self.new_lines(self.prefix_path)
+        self.assertTrue(lines, "parseEventPrefixes printed nothing")
+        self.assertTrue(all(line.endswith(f"(in {PARSE_PREFIXES})") for line in lines), lines)
+        answer, lines = self.new_lines(self.manifest_path)
+        self.assertEqual(answer, reason)
+        self.assertTrue(lines, "readCoverageManifest printed nothing")
+        self.assertTrue(all(line.endswith(f"(in {READ_MANIFEST})") for line in lines), lines)
+
+        released = inline_patch.unbind(self.host.client, module_id)
+        self.assertEqual(released["code"], 0, released)
+        for path, expected in ((self.executor_path, executors), (self.prefix_path, None),
+                               (self.manifest_path, reason)):
+            answer, lines = self.new_lines(path)
+            if expected is not None:
+                self.assertEqual(answer, expected)
+            self.assertEqual(lines, [], "a released set still printed")
+        for member in (DETACH_AND_GROW, EXECUTOR_CHOICES, PARSE_PREFIXES, READ_MANIFEST):
+            self.assertEqual(self.host.entry(member)["state"], "original", member)
+
+
+if __name__ == "__main__":
+    unittest.main()

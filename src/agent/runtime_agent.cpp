@@ -1738,6 +1738,11 @@ QJsonObject RuntimeAgent::coreHello()
         // The build a module has to have been compiled against for the loader
         // to accept it, readable without loading anything.
         {QStringLiteral("buildId"), runtime_agent::hostBuildId()},
+        // Where this process reads what its build decided about replacing each
+        // function, and beside it the build's inline graph: the one place
+        // tools learn it from.
+        {QStringLiteral("coverageManifest"),
+         runtime_agent::coverageManifestPath(runtime_agent::hostBuildId())},
         // The stash file stash.persist named, and the entries it held that
         // could not be read back.
         {QStringLiteral("stash"), QJsonObject{

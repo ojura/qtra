@@ -867,6 +867,60 @@ if(BUILD_TESTING)
         PREFIX "" OUTPUT_NAME "agent_patch_bind_bridge")
     limit_module_exports(agent_patch_bind_bridge)
 
+    # A host whose functions were certainly inlined, for patching an inlined
+    # function as a set (tests/test_inline_patch.py). Its fixture is compiled
+    # like every host translation unit, and after the link it is recorded and
+    # analysed the way the cube's host is, so it has an interface record, a
+    # coverage manifest and an inline graph of its own.
+    qt_add_executable(inline_fixture_host
+        tests/inline_fixture_host.cpp
+        tests/inline_fixture.cpp
+        tests/inline_fixture.h
+        src/agent/runtime_agent.cpp
+        src/agent/module_registry.cpp
+        src/agent/module_interface.cpp
+        src/agent/object_registry.cpp
+        src/agent/coverage_manifest.cpp
+        src/agent/build_id.cpp
+        src/agent/patch_service.cpp
+        src/agent/spin_drain.cpp
+        src/agent/patch_manager.cpp
+        src/agent/patch_registry.cpp
+        src/agent/prologue_relocation.cpp
+        src/agent/patch_site.cpp
+        src/agent/entry_hotpatch.cpp
+        src/agent/write_admission.cpp
+        src/agent/quiescence_providers.cpp
+    )
+    target_include_directories(inline_fixture_host
+        PRIVATE include src ${CMAKE_BINARY_DIR}/generated)
+    target_link_libraries(inline_fixture_host
+        PRIVATE Qt6::Core Qt6::Network Qt6::Gui Qt6::Widgets ${CMAKE_DL_LIBS})
+    target_compile_options(inline_fixture_host PRIVATE -Wall -Wextra -Wpedantic
+        $<$<CONFIG:Release>:-O3>)
+    target_link_options(inline_fixture_host PRIVATE -Wl,--export-dynamic)
+    record_module_interface(inline_fixture_host)
+    if(PATCH_READY AND RUNTIME_AGENT_CAN_RECORD)
+        set_property(TARGET inline_fixture_host APPEND PROPERTY LINK_DEPENDS
+                     ${CMAKE_SOURCE_DIR}/tools/analyze_coverage.py)
+        add_custom_command(TARGET inline_fixture_host POST_BUILD
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/analyze_coverage.py
+                    --binary $<TARGET_FILE:inline_fixture_host>
+                    --build-dir ${CMAKE_BINARY_DIR}
+                    --all
+                    --output-dir ${RUNTIME_AGENT_COVERAGE_DIR}
+            COMMENT "Recording what the compiler inlined in the inline fixture host"
+            VERBATIM)
+    endif()
+
+    # Calls a host function that holds an inlined copy, for the same test.
+    add_library(test_inline_patch_caller MODULE tests/inline_patch_caller_module.cpp)
+    target_include_directories(test_inline_patch_caller PRIVATE include src)
+    target_link_libraries(test_inline_patch_caller PRIVATE Qt6::Core)
+    set_target_properties(test_inline_patch_caller PROPERTIES
+        PREFIX "" OUTPUT_NAME "test_inline_patch_caller")
+    agent_module(test_inline_patch_caller)
+
     add_executable(coverage_admission_selftest
         tests/coverage_admission_selftest.cpp
         src/agent/coverage_manifest.cpp

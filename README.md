@@ -1738,6 +1738,31 @@ units, so there was nothing for them to inline and no inline instance to look
 for. A function without that preparation needs the evidence and is refused
 without it.
 
+### A printf in a function the compiler inlined
+
+A function the manifest marks as inlined is changed as a set: the change goes
+into its body, and every function holding a copy of it is compiled again from
+the host's own translation unit, with the build's own options, and bound
+together with it. `PATCH_READY` builds also keep the whole inline graph beside
+each manifest (`<build id>.inline-graph.json`), which the set is worked out
+from.
+
+```bash
+python3 tools/agentctl.py patch --inline <symbol> --dry-run
+python3 tools/agentctl.py patch --inline <symbol> --printf 'n=%lld' --arg '(long long)n'
+python3 tools/agentctl.py run --id <module> --request '{"action": "status"}'
+python3 tools/agentctl.py run --id <module> --request '{"action": "unbind"}'
+```
+
+`--counter` and `--timer` are the other two changes. Each printed line names
+the function whose copy ran. The rebuilt code works on the host's own globals,
+statics and vtables, at the host's addresses, so the module is built for one
+process and refuses to bind in another. A local function holding a copy is
+rebuilt inside its callers rather than redirected, because its callers may
+keep values in registers they know it leaves alone. `patch.check` says, before
+anything is built, which entries the core would refuse and why. The details
+and the refusals are in `tools/inline_set.py` and `tools/inline_patch.py`.
+
 ### Writing safely
 
 For the step function, the build declares that its only caller runs on the

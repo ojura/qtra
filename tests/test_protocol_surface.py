@@ -82,7 +82,9 @@ class ProtocolSurfaceTests(unittest.TestCase):
         forbidden = ("cube", "MainWindow", "ModuleManager", "DEMO_")
         for name in ("patch_service.h", "patch_service.cpp", "spin_drain.h", "spin_drain.cpp",
                      "patch_manager.h", "patch_manager.cpp", "patch_registry.h",
-                     "patch_registry.cpp", "coverage_manifest.h", "coverage_manifest.cpp"):
+                     "patch_registry.cpp", "coverage_manifest.h", "coverage_manifest.cpp",
+                     "inline_patch_module.cpp", "../../tools/inline_set.py",
+                     "../../tools/inline_patch.py"):
             source = (ROOT / "src" / "agent" / name).read_text(encoding="utf-8")
             with self.subTest(file=name):
                 named = [f"{name}:{number}: {line.strip()}"

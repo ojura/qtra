@@ -234,6 +234,63 @@ def derive_shared_object_command(
     return retained
 
 
+def derive_unit_command(
+    entry: CompileEntry,
+    mode: str,
+    output: Path,
+    *,
+    source: Path | None = None,
+    extra: Iterable[str] = (),
+) -> list[str]:
+    """One host translation unit's compile command as the build ran it, with
+    only what it reads, what it writes and when it stops replaced.
+
+    mode "preprocess" writes the unit preprocessed (-E), from its own source.
+    mode "assemble" compiles source, a preprocessed unit, to assembly (-S),
+    and mode "compile" to an object (-c), with every option the build gave the
+    unit, so the code is what the build would have produced from that text.
+    extra comes last, so it decides where it repeats an option.
+    """
+    flags = {"preprocess": "-E", "assemble": "-S", "compile": "-c"}
+    if mode not in flags:
+        raise BuildOracleError(f"unknown mode {mode!r}")
+    retained: list[str] = []
+    tokens = list(entry.arguments)
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token == "-c" or token in _DEPENDENCY_FLAGS:
+            index += 1
+            continue
+        if token in {"-o", *_DEPENDENCY_VALUE_FLAGS}:
+            index += 2
+            continue
+        if token.startswith("-o") and token != "-openmp" and len(token) > 2:
+            index += 1
+            continue
+        if any(token.startswith(flag) and token != flag for flag in _DEPENDENCY_VALUE_FLAGS):
+            index += 1
+            continue
+        if _same_file_argument(token, entry):
+            index += 1
+            continue
+        retained.append(token)
+        index += 1
+    retained.append(flags[mode])
+    retained.extend(str(value) for value in extra)
+    retained.extend([str((source or entry.file).resolve()), "-o", str(output.resolve())])
+    return retained
+
+
+def entry_for_output(entries: Sequence[CompileEntry], output: str) -> CompileEntry:
+    """The compilation that produced this object, named as the build names it."""
+    matches = [entry for entry in entries if entry.output == output]
+    if len(matches) != 1:
+        raise BuildOracleError(
+            f"{len(matches)} compilations in the database produced {output!r}")
+    return matches[0]
+
+
 def load_link_record(compile_db: Path, source: Path) -> dict[str, Any] | None:
     """The link record of the module target that builds `source`, written by
     the build beside the compile database, or None when no module target

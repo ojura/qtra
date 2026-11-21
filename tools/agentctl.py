@@ -327,6 +327,44 @@ def compile_source(args: argparse.Namespace, source: Path, output: Path | None =
                           dry_run=getattr(args, "dry_run", False))
 
 
+def inline_patch_command(client: AgentClient, args: argparse.Namespace) -> tuple[int, JsonObject]:
+    """agentctl patch --inline and --inline-survey (tools/inline_patch.py,
+    tools/inline_set.py)."""
+    import inline_patch
+    import inline_set
+
+    client.subscribe(["operation."])
+    if args.inline_survey:
+        image, graph, manifest, _hello = inline_set.host_evidence(client)
+        return 0, inline_set.survey(image, graph, manifest, client)
+    if not args.path:
+        raise ValueError("name the function to change, by its symbol")
+    if args.dry_run:
+        image, graph, _manifest, _hello = inline_set.host_evidence(client)
+        found = inline_set.compute_set(image, graph, args.path)
+        found.refusals.extend(inline_set.entry_refusals(client, found.members))
+        return (0 if found.ok else 1), found.to_json()
+    if args.printf is not None:
+        change = inline_patch.Change("printf", args.printf, tuple(args.arg))
+    elif args.timer:
+        change = inline_patch.Change("timer")
+    elif args.counter:
+        change = inline_patch.Change("counter")
+    else:
+        raise ValueError("name the change: --printf FORMAT, --counter or --timer")
+    build = Path(args.build_dir).expanduser().resolve()
+    workdir = (Path(args.workdir).expanduser().resolve() if args.workdir
+               else build / "runtime-snippets" / f"inline-{os.getpid()}-{int(time.time())}")
+    try:
+        plan = inline_patch.build_patch(client, target=args.path, change=change, workdir=workdir,
+                                        build_dir=build)
+    except inline_patch.PatchRefused as refused:
+        return 1, {"refused": refused.reasons}
+    module_id, bound = inline_patch.bind(client, plan)
+    return (0 if bound.get("bound") else 1), {"moduleId": module_id, "bound": bound,
+                                              "plan": plan.to_json()}
+
+
 def module_from(args: argparse.Namespace, path: str) -> tuple[Path, bool]:
     """The shared object `path` names, and whether it was compiled here. A
     source is compiled first: one a module target builds goes to that target's
@@ -1094,9 +1132,32 @@ def build_parser() -> argparse.ArgumentParser:
                              help="do not add GCC -fno-access-control")
     compile_cmd.add_argument("--dry-run", action="store_true", help="print the command without running it")
 
-    patch = subparsers.add_parser("patch", help="load a patch module, or build it from a source, and activate its replacement")
-    patch.add_argument("path")
+    patch = subparsers.add_parser(
+        "patch", help="load a patch module, or build it from a source, and activate its replacement; "
+                      "or, with --inline, put a printf, a counter or a timer into a host function "
+                      "the compiler may have inlined",
+        description="With --inline, PATH is a function of the host on --socket, by its symbol. The "
+                    "change goes into its body, every function holding a copy of it is rebuilt from the "
+                    "host's own translation units through the build oracle, and the set is bound as one "
+                    "(tools/inline_patch.py). The answer names the module; agentctl run --id <module> "
+                    "--request '{\"action\": \"unbind\"}' takes the change out, and "
+                    "'{\"action\": \"status\"}' reads the counts.")
+    patch.add_argument("path", nargs="?")
     build_options(patch)
+    patch.add_argument("--inline", action="store_true",
+                       help="PATH is a host function to change as the set of functions holding it")
+    patch.add_argument("--printf", metavar="FORMAT",
+                       help="with --inline: print FORMAT, a printf format, at the function's entry")
+    patch.add_argument("--arg", action="append", default=[], metavar="EXPR",
+                       help="with --printf: a C++ expression in the function's scope, such as a parameter")
+    patch.add_argument("--counter", action="store_true", help="with --inline: count the calls")
+    patch.add_argument("--timer", action="store_true", help="with --inline: time each call")
+    patch.add_argument("--dry-run", action="store_true",
+                       help="with --inline: print the set, with the core's answer for each entry, and build nothing")
+    patch.add_argument("--workdir", help="with --inline: where the rebuilt units and the module go")
+    patch.add_argument("--inline-survey", action="store_true",
+                       help="for every function the host's coverage manifest marks as inlined, whether its "
+                            "set can be patched, and what blocks it")
     # One way to replace a function: rewrite its entry. The application holds
     # no pointer to swap.
     patch.add_argument(
@@ -1298,7 +1359,14 @@ def main(argv: list[str] | None = None) -> int:
                 print_json(result, args.compact)
                 return 0
 
+            if args.subcommand == "patch" and (args.inline or args.inline_survey):
+                code, answer = inline_patch_command(client, args)
+                print_json(answer, args.compact)
+                return code
+
             if args.subcommand == "patch":
+                if not args.path:
+                    raise ValueError("name the patch module or its source")
                 path, compiled = module_from(args, args.path)
                 if compiled:
                     # The build output's path may be loaded already; dlopen()

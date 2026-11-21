@@ -1,0 +1,48 @@
+// Calls runtime_agent::readCoverageManifest in the host, for
+// tests/test_inline_patch.py: the one member of the set it patches in the
+// running host that no request reaches on the path where the copy runs.
+//
+// Request: {"manifest": path, "buildId": id, "target": name}. Answers the
+// reason the host's function gives.
+
+#include "agent/agent_abi.h"
+#include "agent/coverage_manifest.h"
+
+#include <QJsonDocument>
+#include <QJsonObject>
+
+namespace {
+
+using Read = runtime_agent::CoverageDecision (*)(const QString&, const QString&, const QString&);
+
+void run(const RuntimeAgentHost* host)
+{
+    const QJsonObject request =
+        QJsonDocument::fromJson(QByteArray(host->request_json(host->invocation_context)))
+            .object();
+    auto read = reinterpret_cast<Read>(host->find_symbol(
+        host->agent_context, "_ZN13runtime_agent20readCoverageManifestERK7QStringS2_S2_"));
+    if (read == nullptr) {
+        host->fail(host->invocation_context, "the host has no readCoverageManifest");
+        return;
+    }
+    const runtime_agent::CoverageDecision decision =
+        read(request.value(QStringLiteral("manifest")).toString(),
+             request.value(QStringLiteral("buildId")).toString(),
+             request.value(QStringLiteral("target")).toString());
+    const QJsonObject result{{QStringLiteral("reason"), decision.reason},
+                             {QStringLiteral("allow"), decision.allow}};
+    host->complete_json(host->invocation_context,
+                        QJsonDocument(result).toJson(QJsonDocument::Compact).constData());
+}
+
+const RuntimeAgentSnippet descriptor{
+    RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnippet), "inline patch caller", &run, nullptr,
+};
+
+} // namespace
+
+extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet_init()
+{
+    return &descriptor;
+}
