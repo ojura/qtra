@@ -144,7 +144,11 @@ without a record is refused unless `snippet.load` is given
 `acceptedHeaders` for every module; `stamped` is true for one admitted by its
 interface, with or without accepted headers, and `targetBuildId`, where a
 module reports one, is information only. `hello` reports the running
-`buildId`.
+`buildId`. In a host built before the module check, the patch_bind bridge
+(`src/agent/patch_bind_bridge.cpp`) adds the same three fields to `module.list`
+for the modules whose admission it knows; a module that host's own check let
+in has `admittedBy` `stamp` when its build id was compared with the host's, or
+`unchecked` when it reported none, with no headers compared.
 
 `module.list` reports `declaresRelease`, `hadSuccessfulRun`, `hadAttemptedRun`,
 and the recorded `lastExecutor`/`lastTarget` for each snippet module. A module

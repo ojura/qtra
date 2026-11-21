@@ -243,20 +243,23 @@ bool PatchManager::installRelocatedGateway(const ProloguePlan& plan,
 namespace {
 
 // One counter for every entry, so an id names one binding in the whole process
-// and a release needs nothing else to find it. A copy of this code compiled
-// into a module that patches beside an older host's own patcher
-// (patch_bind_bridge.cpp) starts elsewhere, so the two sets of ids are apart.
-#ifndef RUNTIME_AGENT_FIRST_BINDING_ID
-#define RUNTIME_AGENT_FIRST_BINDING_ID 1ULL
-#endif
+// and a release needs nothing else to find it.
+std::atomic<std::uint64_t> nextBinding{1};
 
 std::uint64_t nextBindingId() noexcept
 {
-    static std::atomic<std::uint64_t> next{RUNTIME_AGENT_FIRST_BINDING_ID};
-    return next.fetch_add(1, std::memory_order_relaxed);
+    return nextBinding.fetch_add(1, std::memory_order_relaxed);
 }
 
 } // namespace
+
+void PatchManager::startBindingIdsAt(const std::uint64_t first) noexcept
+{
+    std::uint64_t current = nextBinding.load(std::memory_order_relaxed);
+    while (current < first
+           && !nextBinding.compare_exchange_weak(current, first, std::memory_order_relaxed)) {
+    }
+}
 
 bool PatchManager::prepareBinding(void* replacement,
                                   PatchBinding& binding,

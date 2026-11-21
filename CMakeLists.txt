@@ -878,10 +878,9 @@ if(BUILD_TESTING)
     target_include_directories(agent_patch_bind_bridge
         PRIVATE include src ${CMAKE_BINARY_DIR}/generated)
     target_link_libraries(agent_patch_bind_bridge PRIVATE Qt6::Core ${CMAKE_DL_LIBS})
-    # Each generation of the bridge hands out ids from a range of its own, so a
-    # successor and the bridge it took over from never hand out the same id.
+    # Each bridge takes its range of binding ids when it is installed, above
+    # the range of the bridge it comes in on top of (see the file).
     target_compile_definitions(agent_patch_bind_bridge PRIVATE
-        "RUNTIME_AGENT_FIRST_BINDING_ID=(2ULL << 48)"
         "RUNTIME_AGENT_BRIDGE_HOST_RECORD=\"${BRIDGE_HOST_RECORD}\"")
     set_target_properties(agent_patch_bind_bridge PROPERTIES
         PREFIX "" OUTPUT_NAME "agent_patch_bind_bridge")

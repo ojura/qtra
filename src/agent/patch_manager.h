@@ -204,6 +204,12 @@ public:
     // entry in the process, so the id alone finds its entry.
     [[nodiscard]] bool holds(std::uint64_t id) const noexcept;
 
+    // Moves the next id handed out by this copy of the code up to first, when
+    // it is below. A copy compiled into a module that patches beside another
+    // patcher (patch_bind_bridge.cpp) calls this before its first binding, so
+    // its ids are apart from the other's.
+    static void startBindingIdsAt(std::uint64_t first) noexcept;
+
     // Releases one binding.
     //
     // Bindings form a stack, and releasing out of order is safe: a binding that

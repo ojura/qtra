@@ -116,6 +116,12 @@ public:
                                             std::vector<std::uint64_t>& released,
                                             QString& error);
 
+    // Whether this service handed out the binding id, released or not.
+    [[nodiscard]] bool handedOut(std::uint64_t bindingId) const
+    {
+        return managerHolding(bindingId) != nullptr;
+    }
+
     // What the build decided about replacing one target, for status.
     [[nodiscard]] CoverageDecision coverageFor(void* target);
 
