@@ -480,6 +480,40 @@ int main(int argc, char** argv)
               QStringLiteral("released, and its own bytes are back: %1").arg(error));
     }
 
+    std::printf("a function the jump redirect refuses is redirected by a trap gateway\n");
+    {
+        auto* const target = reinterpret_cast<void*>(&one_byte_first);
+        unsigned char before[16];
+        std::memcpy(before, target, sizeof before);
+        runtime_agent::PatchBinding bound;
+        QString error;
+        const std::uint64_t trapsBefore = runtime_agent::trapsTaken();
+        const std::int32_t code = service.bindTrap(
+            target, reinterpret_cast<void*>(&oneByteReplacement), 17, true, bound, error,
+            [](const runtime_agent::PatchBinding& prepared) {
+                oneByteOriginal.store(reinterpret_cast<Function>(prepared.original));
+            });
+        check(code == RUNTIME_AGENT_PATCH_OK && static_cast<unsigned char*>(target)[0] == 0xCC,
+              QStringLiteral("bound by one INT3 over its one-byte first instruction: %1").arg(error));
+        check(one_byte_first(2) == 7 + shift && runtime_agent::trapsTaken() > trapsBefore,
+              QStringLiteral("a call traps, runs the replacement, and the replacement reaches the "
+                             "original through the moved push"));
+        bool listed = false;
+        for (const QJsonValue& item : service.entries()) {
+            listed = listed
+                || (item.toObject().value(QStringLiteral("kind")) == QStringLiteral("trap")
+                    && item.toObject().value(QStringLiteral("selectedBinding")).toString()
+                           == QString::number(bound.id));
+        }
+        check(listed, QStringLiteral("the trap is listed with its binding"));
+        std::vector<std::uint64_t> released;
+        error.clear();
+        check(service.release({bound.id}, true, released, error) == RUNTIME_AGENT_PATCH_OK
+                  && std::memcmp(before, target, sizeof before) == 0 && one_byte_first(2) == 7,
+              QStringLiteral("released with its byte put back, and the function answers as before: %1")
+                  .arg(error));
+    }
+
     std::printf("a slot of the global offset table is redirected by one store and released\n");
     {
         runtime_agent::PatchBinding bound;

@@ -32,21 +32,6 @@ void storeHead(void* address, const std::uint16_t word) noexcept
     asm volatile("movw %w1, (%0)" : : "r"(address), "r"(word) : "memory");
 }
 
-// Makes every processor running a thread of this process execute a
-// serializing instruction, which is what the processor manuals require before
-// another processor runs code that was modified. Registered once; where the
-// kernel lacks the command the stores are still coherent, and only the
-// instruction stream another processor already fetched can lag.
-bool syncCores() noexcept
-{
-    static const bool registered =
-        ::syscall(SYS_membarrier, MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED_SYNC_CORE, 0, 0)
-        == 0;
-    if (!registered) {
-        return false;
-    }
-    return ::syscall(SYS_membarrier, MEMBARRIER_CMD_PRIVATE_EXPEDITED_SYNC_CORE, 0, 0) == 0;
-}
 
 std::string readSmall(const std::string& path, bool& exists)
 {
@@ -128,6 +113,23 @@ Seen standing(const int tid, const std::uintptr_t from, const std::uintptr_t to,
 }
 
 } // namespace
+
+// Makes every processor running a thread of this process execute a
+// serializing instruction, which is what the processor manuals require before
+// another processor runs code that was modified. Registered once; where the
+// kernel lacks the command the stores are still coherent, and only the
+// instruction stream another processor already fetched can lag.
+bool syncCores() noexcept
+{
+    static const bool registered =
+        ::syscall(SYS_membarrier, MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED_SYNC_CORE, 0, 0)
+        == 0;
+    if (!registered) {
+        return false;
+    }
+    return ::syscall(SYS_membarrier, MEMBARRIER_CMD_PRIVATE_EXPEDITED_SYNC_CORE, 0, 0) == 0;
+}
+
 
 SpinAndDrain::SpinAndDrain(const std::chrono::milliseconds deadline,
                            const std::chrono::microseconds runtimeThatClears) noexcept

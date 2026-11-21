@@ -375,6 +375,20 @@ struct RuntimeAgentHost {
                                     const char* symbol_utf8,
                                     void* replacement,
                                     RuntimeAgentPatchBinding* out);
+
+    // Redirects a function by one INT3 over its first instruction, where the
+    // jump redirect refuses it: a one-byte first instruction, an indirect jump
+    // in its body, a branch into the bytes a jump would take. Every call then
+    // goes through the kernel (a SIGTRAP the host handles), a few
+    // microseconds, so it suits a counter or a printf and not a function on
+    // every frame. flags and the codes are patch_bind's; released with
+    // patch_unbind; listed in patch.entries with kind "trap". Present when
+    // struct_size covers it.
+    std::int32_t (*patch_bind_trap)(void* agent_context,
+                                    void* target,
+                                    void* replacement,
+                                    std::uint32_t flags,
+                                    RuntimeAgentPatchBinding* out);
 };
 
 inline constexpr int RUNTIME_AGENT_STASH_WRITE_INTERVAL_MS = 250;

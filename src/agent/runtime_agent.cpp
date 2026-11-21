@@ -2030,6 +2030,7 @@ void RuntimeAgent::runSnippet(RuntimeAgent::LoadedModule* module,
         &RuntimeAgent::hostCommandAnswer,
         &RuntimeAgent::hostCommandContinue,
         &RuntimeAgent::hostPatchBindSlot,
+        &RuntimeAgent::hostPatchBindTrap,
     };
 
     m_operationsInProgress[operationId] = OperationInProgress{
@@ -2491,6 +2492,34 @@ std::int32_t RuntimeAgent::hostPatchBind(void* agentContext,
     const RuntimeAgentPatchRequest request{target, replacement};
     std::uint32_t failedIndex = 0;
     return hostPatchBindSet(agentContext, &request, 1, flags, out, &failedIndex);
+}
+
+std::int32_t RuntimeAgent::hostPatchBindTrap(void* agentContext,
+                                             void* target,
+                                             void* replacement,
+                                             const std::uint32_t flags,
+                                             RuntimeAgentPatchBinding* out)
+{
+    auto* context = static_cast<ModuleContext*>(agentContext);
+    CallbackLease lease = agentOf(agentContext);
+    if (!lease || context == nullptr || context->module == nullptr || out == nullptr) {
+        return RUNTIME_AGENT_PATCH_BIND_REFUSED;
+    }
+    runtime_agent::PatchBinding binding;
+    QString error;
+    const std::int32_t result = runtime_agent::PatchService::instance().bindTrap(
+        target, replacement, context->module->id, (flags & RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE) != 0,
+        binding, error, [out](const runtime_agent::PatchBinding& prepared) {
+            *out = RuntimeAgentPatchBinding{prepared.id, prepared.original, prepared.previous};
+        });
+    if (result != RUNTIME_AGENT_PATCH_OK) {
+        lease->publishEvent(QStringLiteral("patch.bindRefused"),
+                            QJsonObject{{QStringLiteral("moduleId"), QString::number(context->module->id)},
+                                        {QStringLiteral("target"), runtime_agent::addressText(target)},
+                                        {QStringLiteral("gateway"), QStringLiteral("trap")},
+                                        {QStringLiteral("reason"), error}});
+    }
+    return result;
 }
 
 std::int32_t RuntimeAgent::hostPatchBindSlot(void* agentContext,

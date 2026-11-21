@@ -46,6 +46,7 @@
 #include "agent/prologue_relocation.h"
 #include "agent/got_registry.h"
 #include "agent/spin_drain.h"
+#include "agent/trap_gateway.h"
 
 #include <QHash>
 #include <QJsonArray>
@@ -54,6 +55,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -125,7 +127,8 @@ public:
     // Whether this service handed out the binding id, released or not.
     [[nodiscard]] bool handedOut(std::uint64_t bindingId) const
     {
-        return managerHolding(bindingId) != nullptr || GotRegistry::instance().holds(bindingId);
+        return managerHolding(bindingId) != nullptr || GotRegistry::instance().holds(bindingId)
+            || trapHolding(bindingId) != nullptr;
     }
 
     // What the build decided about replacing one target, for status.
@@ -157,6 +160,24 @@ public:
     // out.original. The binding takes its id from the counter entries use, is
     // released by unbind or release like an entry's, and is listed in entries()
     // with kind "slot".
+    // Redirects a function by a trap gateway (trap_gateway.h): one INT3 over
+    // its first instruction, for a function the jump redirect refuses (a
+    // one-byte first instruction, an indirect jump or a branch into the bytes
+    // the jump would take). Every call then goes through the kernel, a few
+    // microseconds. The coverage decision applies as for bind. Bindings on one
+    // entry stack: each replacement reaches what it displaced through
+    // out.original. Released by unbind or release like an entry's; release
+    // with removeGateways puts the byte back once none is live; listed in
+    // entries() with kind "trap".
+    [[nodiscard]] std::int32_t bindTrap(void* target,
+                                        void* replacement,
+                                        std::uint64_t owner,
+                                        bool acceptIncompleteCoverage,
+                                        PatchBinding& out,
+                                        QString& error,
+                                        const std::function<void(const PatchBinding&)>&
+                                            beforeSelect = {});
+
     [[nodiscard]] std::int32_t bindSlot(const QString& caller,
                                         const QString& symbol,
                                         void* replacement,
@@ -222,6 +243,25 @@ private:
                                             QString& error);
     [[nodiscard]] PatchManager* managerHolding(std::uint64_t bindingId) const;
     [[nodiscard]] QJsonArray slotEntries();
+
+    // Trap gateways and their bindings, newest last.
+    struct TrapGeneration {
+        std::uint64_t id = 0;
+        std::uint64_t owner = 0;
+        void* replacement = nullptr;
+        bool released = false;
+    };
+    struct TrapEntry {
+        TrapGateway gateway;
+        bool installed = false;
+        std::vector<TrapGeneration> generations;
+        [[nodiscard]] const TrapGeneration* newestLive() const;
+    };
+    [[nodiscard]] TrapEntry* trapHolding(std::uint64_t bindingId) const;
+    [[nodiscard]] std::int32_t releaseTrap(std::uint64_t id, std::uint64_t owner, bool checkOwner,
+                                           bool removeGateways, QString& error);
+    [[nodiscard]] QJsonArray trapEntries();
+    QHash<void*, std::shared_ptr<TrapEntry>> m_traps;
 
     QThread* m_thread = nullptr;
     std::function<void(void*)> m_observer;

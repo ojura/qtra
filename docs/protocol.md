@@ -326,6 +326,15 @@ not follow them.
   layers in its release (`command_remove`). `help` with `{"detail": true}`
   lists each command with what it reads, whether the host handles it, and its
   layers, newest first, with their owners.
+- **A trap gateway:** `patch_bind_trap` (agent_abi.h) redirects a function
+  the jump redirect refuses (a one-byte first instruction, an indirect jump in
+  its body, a branch into the bytes a jump would take) by one INT3 over its
+  first instruction, which a SIGTRAP handler the host installs turns into a
+  resume at the replacement; the replacement reaches the original through a
+  copy of the moved first instruction. Every call goes through the kernel, a
+  few microseconds, so it suits a counter or a printf and not a function on
+  every frame. `patch.entries` lists it with `"kind": "trap"` and the count of
+  traps taken; a release with `removeGateways` puts the byte back.
 - **A slot of the global offset table:** `patch_bind_slot` (agent_abi.h)
   redirects the calls one loaded object, named by the end of its path, makes
   to a symbol through its slot: one aligned store, no code written, so the

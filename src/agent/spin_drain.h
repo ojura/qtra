@@ -49,6 +49,11 @@
 
 namespace runtime_agent {
 
+// Makes every processor running a thread of this process execute a serializing
+// instruction, which the processor manuals require before another processor
+// runs code that was modified. False where the kernel lacks the command.
+bool syncCores() noexcept;
+
 // Why a drain did not finish, per thread, for the caller to report.
 struct UndrainedThread {
     int tid = 0;

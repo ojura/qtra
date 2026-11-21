@@ -373,6 +373,11 @@ private:
                                   const char* errorCode,
                                   const char* errorMessage);
     static void hostCommandContinue(void* requestContext, const char* parametersJson);
+    static std::int32_t hostPatchBindTrap(void* agentContext,
+                                          void* target,
+                                          void* replacement,
+                                          std::uint32_t flags,
+                                          RuntimeAgentPatchBinding* out);
     static std::int32_t hostPatchBindSlot(void* agentContext,
                                           const char* caller,
                                           const char* symbol,
