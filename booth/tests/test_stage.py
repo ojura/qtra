@@ -220,6 +220,12 @@ class Service(BaseHTTPRequestHandler):
             if self.server.skip_reply_gate:
                 self.server.skip_reply_gate.wait(10)
             return self.reply(error if error else result)
+        if self.path == "/api/admin/karaoke" and data.get("command") == "stage":
+            # The stage's report of its karaoke panel, as the service takes it.
+            self.server.karaoke_reports.append(data)
+            if self.headers.get("Authorization") != "Bearer private-fixture-token":
+                return self.reply({"error": "DJ access required."}, 401)
+            return self.reply({"externalKaraoke": {}})
         if self.path == "/api/admin/playback":
             self.server.playback_requests.append(data)
             self.server.playback_operators.append(self.headers.get("X-DJ-Operator"))
@@ -432,6 +438,7 @@ void pa_simple_free(pa_simple *stream) { free(stream); }
         self.server.state_reads = 0
         self.server.state_snapshot = {}
         self.server.cover_requests, self.server.playback_requests, self.server.playback_commands, self.server.playback_operators = [], [], [], []
+        self.server.karaoke_reports = []
         self.server.covers = {}
         self.server.cover_reply_gate = self.server.playback_reply_gate = None
         self.server.state_reply_gate = None
@@ -871,7 +878,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.state["nowPlaying"]["title"] = "Uspavanka"
         self.state["revision"] += 1
         self.write_state()
-        self.eventually(lambda: des()["conditionsOff"] == ["awake"] and self.run_stage()["bookLoaded"], "the quiet scene did not reach the controller")
+        self.eventually(lambda: "awake" in des()["conditionsOff"] and self.run_stage()["bookLoaded"], "the quiet scene did not reach the controller")
         time.sleep(.6)
         self.assertFalse(shown(), "a photograph showed in the quiet scene")
         self.assertEqual(self.run_stage()["deliveries"], [], "the new song's delivery set off in the quiet scene")
@@ -1006,7 +1013,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
             self.state["scene"]["mode"] = mode
             self.state["revision"] += 1
             self.write_state()
-            self.eventually(lambda: self.run_stage()["des"]["conditionsOff"] == (["awake"] if mode == "quiet" else []),
+            self.eventually(lambda: ("awake" in self.run_stage()["des"]["conditionsOff"]) == (mode == "quiet"),
                             f"the {mode} scene did not reach the controller")
 
         caption = lambda: self.run_stage()["captionId"]
@@ -1133,12 +1140,77 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         fired = self.fired()
         self.assertEqual((fired["say.begin"], fired["say.end"]), (1, 1))
 
+    def test_external_karaoke_holds_transport_and_the_stage_reports_its_panel(self):
+        (self.folder / "admin-token").write_text("private-fixture-token")
+        rasputin = "spotify:track:" + "r" * 22
+        stamp = int(time.time() * 1000)
+        self.state["spotify"] = {"connected": True, "observedAt": stamp}
+        self.state["playbackState"] = {"paused": True, "buffering": False, "device": {"id": "fixture-device"}}
+        self.state["nowPlaying"].update(uid="rasputin-now", uri=rasputin, title="Rasputin", paused=True, playing=False,
+                                        clockValid=True, observedAt=stamp)
+        self.state["queue"] = [{"uid": "rasputin-next", "uri": rasputin, "title": "Rasputin"}]
+        held = {"uri": rasputin, "title": "Rasputin", "external": True, "ready": False, "missing": ["timing", "stage"]}
+        self.state["externalKaraoke"] = {"next": dict(held, uid="rasputin-next"), "current": dict(held, uid="rasputin-now"),
+                                         "previous": {"uri": None, "external": False, "ready": True, "missing": []},
+                                         "tracks": [held], "stage": {"active": False, "trackUri": None, "fresh": False}}
+        self.write_state()
+        self.run_stage(stateFile=str(self.state_file), fullscreen=False)
+        self.eventually(lambda: self.run_stage()["playbackControl"]["enabled"], "fresh playback did not become ready")
+        # A held next and a held resume are refused at once, with the missing
+        # condition named, and nothing goes to the service.
+        for line, condition in (("/dalje", "karaoke sljedeće pjesme spreman"), ("/pauza", "karaoke ove pjesme spreman")):
+            self.run_stage(runCommand=line, sender="test")
+            refused = self.console_job(line, "failed")
+            self.assertIn({"kind": "missing", "text": condition}, refused["output"], line)
+        self.assertEqual((self.server.skip_requests, self.server.playback_requests), ([], []))
+        # A pause is never held: while the song plays, /pauza pauses it.
+        self.state["playbackState"]["paused"] = False
+        self.state["nowPlaying"].update(paused=False, playing=True)
+        self.state["revision"] += 1
+        self.write_state()
+        self.eventually(lambda: not self.run_stage()["playbackControl"]["paused"], "the playing state did not arrive")
+        self.run_stage(runCommand="/pauza", sender="test")
+        self.console_job("/pauza", "ok")
+        self.assertEqual([request["paused"] for request in self.server.playback_requests], [True])
+        # A service without the field holds nothing back.
+        self.state = copy.deepcopy(self.server.state_snapshot)
+        self.state.pop("externalKaraoke", None)
+        self.state["revision"] += 1
+        self.write_state()
+        self.server.state_snapshot = copy.deepcopy(self.state)
+        self.eventually(lambda: "spotify" not in self.run_stage()["des"]["held"]
+                        and "karaoke.next" not in self.run_stage()["des"]["conditionsOff"],
+                        "the state without the gate did not reach the controller")
+        self.run_stage(runCommand="/dalje", sender="test")
+        self.console_job("/dalje", "ok")
+        self.assertEqual(len(self.server.skip_requests), 1)
+        self.assert_one_request_per_transport_job()
+
+        # The report: active with the recording while the panel shows a
+        # prepared timing file, and inactive once it stops.
+        self.assertEqual(self.server.karaoke_reports, [])
+        self.state["karaoke"] = {"enabled": True, "source": "spotify", "trackUri": rasputin, "trackUid": "",
+                                 "title": "Rasputin", "durationMs": 9000,
+                                 "lines": [{"text": "Ra Ra", "startMs": 1000, "endMs": 2000,
+                                            "syllables": [{"text": "Ra ", "startMs": 1000, "endMs": 1500},
+                                                          {"text": "Ra", "startMs": 1500, "endMs": 2000}]}]}
+        self.state["revision"] += 1
+        self.write_state()
+        self.run_stage(lyricsMode=True)
+        self.eventually(lambda: self.server.karaoke_reports[-1:] == [{"command": "stage", "active": True, "trackUri": rasputin}],
+                        "the stage did not report its karaoke panel")
+        self.eventually(lambda: self.run_stage()["karaokeReport"].get("answer") == "accepted", "the report's answer is not shown")
+        self.run_stage(lyricsMode=False)
+        self.eventually(lambda: self.server.karaoke_reports[-1:] == [{"command": "stage", "active": False}],
+                        "the stage did not report that its panel stopped")
+        self.assertEqual(self.run_stage()["karaokeReport"]["active"], False)
+
     def assert_one_request_per_transport_job(self):
         """Each transport job sends one request to the service, and each
         request comes from one job: a refused command does not send a request,
         and an uncertain one is not sent again."""
         fired = self.fired()
-        self.assertEqual(fired["pause.begin"], len(self.server.playback_requests), fired)
+        self.assertEqual(fired["pause.begin"] + fired["resume.begin"], len(self.server.playback_requests), fired)
         self.assertEqual(fired["next.begin"] + fired["previous.begin"], len(self.server.skip_requests), fired)
 
     def test_rules_change_through_the_request_and_the_file(self):

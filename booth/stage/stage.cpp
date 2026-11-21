@@ -3101,6 +3101,8 @@ public:
         registerCommands();
         connect(&commandsWatcher_, &QFileSystemWatcher::fileChanged, this, [this] { scheduleCommandsReload(); });
         connect(&commandsWatcher_, &QFileSystemWatcher::directoryChanged, this, [this] { scheduleCommandsReload(); });
+        karaokeReport_.setInterval(10000);
+        connect(&karaokeReport_, &QTimer::timeout, this, [this] { reportKaraoke(true); });
         commandsReload_.setSingleShot(true); commandsReload_.setInterval(150);
         connect(&commandsReload_, &QTimer::timeout, this, [this] { loadCommandsFile(); });
         setStateFile(stateFile);
@@ -3113,6 +3115,7 @@ public:
     }
     ~PartyStage() override
     {
+        karaokeReport_.stop();
         if (des_) des_->removeOwner(this);
         if (scene_) scene_->removeOwner(this);
         delete cursorScope_;
@@ -3161,6 +3164,10 @@ public:
         // state's events are posted, and dropping it asks the photograph and
         // the aside that started under it to finish.
         reportScene();
+        // So are the transport conditions: what next, resume and previous
+        // would start, and whether Spotify plays.
+        reportTransport();
+        reportKaraoke();
         const auto caption = state.value(QStringLiteral("caption")).toObject();
         const QString id = text(caption, "id");
         const QString words = text(caption, "text");
@@ -3298,6 +3305,7 @@ public:
             singing.insert(QStringLiteral("nextText"), text(source.next, "text"));
         }
         result.insert(QStringLiteral("karaoke"), singing);
+        result.insert(QStringLiteral("karaokeReport"), karaokeReportStatus_);
         result.insert(QStringLiteral("sourceLyrics"), sourceLyricsStatus());
         result.insert(QStringLiteral("magicCommands"), commandsStatus());
         result.insert(QStringLiteral("countdown"), QJsonObject{{QStringLiteral("active"), countdownActive()},
@@ -3399,6 +3407,7 @@ public:
         lyricsMode_ = enabled;
         lyricsAction_->setChecked(enabled);
         karaokeGeometry_ = {};
+        reportKaraoke();
         updatePlaybackControl(); update();
     }
     void showRequests(bool visible)
@@ -3776,12 +3785,17 @@ private:
         } else { trackClockPosition_ = held; trackClockPlaying_ = false; }
     }
     // A transport command: its binding, the job that sends it, the job's
-    // label, and the direction the service's request names (none for pause).
-    struct Transport { party_scene::DesCommand command; QString job, label, direction; };
-    static const std::array<Transport, 3>& transports()
+    // label, the direction the service's request names (none for pause and
+    // resume) and whether the request pauses. /pauza is one input with two
+    // jobs: the rules start the pausing job while Spotify plays and the
+    // resuming job while it is paused, and each sends an explicit pause or
+    // resume, never a toggle.
+    struct Transport { party_scene::DesCommand command; QString job, label, direction; bool pauses = false; };
+    static const std::array<Transport, 4>& transports()
     {
-        static const std::array<Transport, 3> all{{
-            {{QStringLiteral("pauza"), QStringLiteral("pause")}, QStringLiteral("pausing"), QStringLiteral("pauza ili nastavak"), QString()},
+        static const std::array<Transport, 4> all{{
+            {{QStringLiteral("pauza"), QStringLiteral("pause")}, QStringLiteral("pausing"), QStringLiteral("pauza"), QString(), true},
+            {{QStringLiteral("pauza"), QStringLiteral("pause")}, QStringLiteral("resuming"), QStringLiteral("nastavak"), QString(), false},
             {{QStringLiteral("dalje"), QStringLiteral("next")}, QStringLiteral("skipping"), QStringLiteral("sljedeća pjesma"), QStringLiteral("next")},
             {{QStringLiteral("natrag"), QStringLiteral("previous")}, QStringLiteral("returning"), QStringLiteral("prethodna pjesma"), QStringLiteral("previous")}}};
         return all;
@@ -3949,7 +3963,7 @@ private:
                          {QStringLiteral("source"), QStringLiteral("native")}};
         const bool navigation = !direction.isEmpty();
         if (navigation) data.insert(QStringLiteral("direction"), direction);
-        else data.insert(QStringLiteral("paused"), !control.paused);
+        else data.insert(QStringLiteral("paused"), transport.pauses);
         QNetworkRequest request(QUrl(requestUrl()).resolved(QUrl(navigation ? QStringLiteral("/api/admin/skip") : QStringLiteral("/api/admin/playback"))));
         request.setRawHeader("Authorization", "Bearer " + token); request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
         request.setRawHeader("X-DJ-Operator", "qtra-native");
@@ -3957,7 +3971,7 @@ private:
         transportJob_ = job; transportToken_ = part.id;
         const qint64 started = QDateTime::currentMSecsSinceEpoch(); updatePlaybackControl();
         auto* reply = controlNetwork_.post(request, QJsonDocument(data).toJson(QJsonDocument::Compact));
-        connect(reply, &QNetworkReply::finished, this, [this, reply, started, direction, done, desired = !control.paused, uid = control.uid, device = control.device] {
+        connect(reply, &QNetworkReply::finished, this, [this, reply, started, direction, done, desired = transport.pauses, uid = control.uid, device = control.device] {
             const auto document = QJsonDocument::fromJson(reply->readAll()); const auto result = document.object();
             const auto observed = result.value(QStringLiteral("status")).toObject();
             const auto actual = observed.value(QStringLiteral("playbackState")).toObject();
@@ -5486,10 +5500,23 @@ private:
         const QString transport = u"reprodukcija"_s;
         des_->addResource(this, {u"spotify"_s, u"Spotify"_s, transport, 1});
         des_->addOutput(this, {u"transport"_s, u"potvrđeno"_s, transport, {}});
+        QSet<QString> declared;
         for (const auto& each : transports()) {
-            each.command.declare(des_, this, transport, DesInput::Now);
+            if (!declared.contains(each.command.input())) each.command.declare(des_, this, transport, DesInput::Now);
+            declared.insert(each.command.input());
             des_->addJob(this, {each.job, each.label, transport, [this, &each](const DesToken& part) { sendTransport(each, part); }, {}});
         }
+        // What a transport command may start. The service decides whether an
+        // external karaoke track is ready (state.externalKaraoke); a service
+        // without that field holds nothing back. playing and paused come from
+        // its playback state, and both drop while it is unknown, when Spotify
+        // itself is out of service.
+        des_->addInput(this, {u"playing"_s, u"svira"_s, transport, DesInput::Condition});
+        des_->addInput(this, {u"paused"_s, u"pauzirano"_s, transport, DesInput::Condition});
+        des_->addInput(this, {u"karaoke.next"_s, u"karaoke sljedeće pjesme spreman"_s, transport, DesInput::Condition});
+        des_->addInput(this, {u"karaoke.current"_s, u"karaoke ove pjesme spreman"_s, transport, DesInput::Condition});
+        des_->addInput(this, {u"karaoke.previous"_s, u"karaoke prethodne pjesme spreman"_s, transport, DesInput::Condition});
+        reportTransport();
         reportSpotify();
 
         // The voice is out of service until the service says speech is on.
@@ -5528,11 +5555,13 @@ private:
             count.cut:      counting ⊗ cut → dial
             count.end:      finale → dial, countdowns
 
-            pause.begin:    pause ⊗ spotify → pausing
+            pause.begin:    pause ⊗ spotify ⊗ playing → pausing
             pause.end:      pausing → spotify, transport
-            next.begin:     next ⊗ spotify → skipping
+            resume.begin:   pause ⊗ spotify ⊗ paused ⊗ karaoke.current → resuming
+            resume.end:     resuming → spotify, transport
+            next.begin:     next ⊗ spotify ⊗ karaoke.next → skipping
             next.end:       skipping → spotify, transport
-            previous.begin: previous ⊗ spotify → returning
+            previous.begin: previous ⊗ spotify ⊗ karaoke.previous → returning
             previous.end:   returning → spotify, transport
 
             say.begin:      say ⊗ voice → speaking
@@ -5570,6 +5599,62 @@ private:
     // The scene's condition, the voice and Spotify as the controller sees
     // them, from the service's state.
     void reportScene() { if (des_) des_->setLevel(QStringLiteral("awake"), sceneMode() != QStringLiteral("quiet")); }
+    void reportTransport()
+    {
+        if (!des_) return;
+        const auto paused = state_.value(QStringLiteral("playbackState")).toObject().value(QStringLiteral("paused"));
+        des_->setLevel(QStringLiteral("playing"), paused.isBool() && !paused.toBool());
+        des_->setLevel(QStringLiteral("paused"), paused.isBool() && paused.toBool());
+        const auto gate = state_.value(QStringLiteral("externalKaraoke"));
+        for (const char* which : {"next", "current", "previous"}) {
+            const auto entry = gate.toObject().value(QLatin1String(which)).toObject();
+            des_->setLevel(QStringLiteral("karaoke.") + QLatin1String(which),
+                           !gate.isObject() || entry.value(QStringLiteral("ready")).toBool(true));
+        }
+    }
+    // The stage tells the service whether its karaoke panel shows a prepared
+    // timing file and for which recording: at once when that changes, and
+    // every 10 s while it shows one, because the service counts a report for
+    // 30 s. The report is a fact the stage owns, so it is a plain timer and
+    // not a job; it does not hold Spotify.
+    QString shownKaraokeTrack() const
+    {
+        const auto sheet = state_.value(QStringLiteral("karaoke")).toObject();
+        if (!lyricsMode_ || !sheet.value(QStringLiteral("enabled")).toBool() || text(sheet, "source") != QStringLiteral("spotify")
+            || sheet.value(QStringLiteral("lines")).toArray().isEmpty()) return {};
+        return text(sheet, "trackUri");
+    }
+    void reportKaraoke(bool repeat = false)
+    {
+        const QString track = shownKaraokeTrack();
+        const bool changed = track != karaokeReported_;
+        if (!changed && (!repeat || track.isEmpty())) return;
+        karaokeReported_ = track;
+        if (track.isEmpty()) karaokeReport_.stop(); else if (!karaokeReport_.isActive()) karaokeReport_.start();
+        QFile file(QFileInfo(stateFile_).dir().filePath(QStringLiteral("admin-token")));
+        const QByteArray token = file.open(QIODevice::ReadOnly) ? file.read(4097).trimmed() : QByteArray();
+        QJsonObject body{{QStringLiteral("command"), QStringLiteral("stage")}, {QStringLiteral("active"), !track.isEmpty()}};
+        if (!track.isEmpty()) body.insert(QStringLiteral("trackUri"), track);
+        karaokeReportStatus_ = {{QStringLiteral("sentAt"), double(QDateTime::currentMSecsSinceEpoch())},
+                                {QStringLiteral("active"), !track.isEmpty()}, {QStringLiteral("trackUri"), track},
+                                {QStringLiteral("answer"), QStringLiteral("waiting")}};
+        if (token.isEmpty() || token.size() > 4096 || token.contains('\n') || token.contains('\r')) {
+            karaokeReportStatus_.insert(QStringLiteral("answer"), QStringLiteral("no admin token")); return;
+        }
+        QNetworkRequest request(QUrl(requestUrl()).resolved(QUrl(QStringLiteral("/api/admin/karaoke"))));
+        request.setRawHeader("Authorization", "Bearer " + token); request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+        request.setRawHeader("X-DJ-Operator", "qtra-native");
+        request.setTransferTimeout(8000); request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+        auto* reply = controlNetwork_.post(request, QJsonDocument(body).toJson(QJsonDocument::Compact));
+        const double sent = number(karaokeReportStatus_, "sentAt", 0);
+        connect(reply, &QNetworkReply::finished, this, [this, reply, sent] {
+            reply->deleteLater();
+            if (number(karaokeReportStatus_, "sentAt", 0) != sent) return;
+            const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            karaokeReportStatus_.insert(QStringLiteral("answer"), reply->error() == QNetworkReply::NoError
+                ? QStringLiteral("accepted") : QStringLiteral("HTTP %1: %2").arg(status).arg(reply->errorString()));
+        });
+    }
     void reportVoice()
     {
         if (!des_) return;
@@ -5995,7 +6080,8 @@ private:
                     call.say(started, party_scene::Output::Progress);
             };
         };
-        const auto& [pause, next, previous] = transports();
+        const auto& [pause, resume, next, previous] = transports();
+        Q_UNUSED(resume); // the /pauza row posts the one input both jobs share
         // Playback rows name the transition they cause, and say why when
         // Spotify cannot take it now. The blocked hook reads Spotify's state
         // as the controller has it; the stage reports it first.
@@ -6215,7 +6301,9 @@ private:
     QPointer<party_scene::Commands> commands_;
     QPointer<QObject> fileCommands_, agentCommands_;   // owners of declared commands
     QFileSystemWatcher commandsWatcher_;
-    QTimer commandsReload_;
+    QTimer commandsReload_, karaokeReport_;
+    QString karaokeReported_;
+    QJsonObject karaokeReportStatus_;
     QString commandsFile_, commandsError_, rulesFile_;
     int commandsDeclared_ = 0;
     QPointer<qtra::Des> des_;

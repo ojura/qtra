@@ -392,6 +392,19 @@ raw command observations cannot replace request/dedication metadata. HTTP refres
 older than the current file observation or revision are ignored. The server owns
 the fresh occurrence/device check and single explicit transport operation.
 
+`/pauza`, Ctrl+P and the playback button send an explicit pause while Spotify
+plays and an explicit resume while it is paused, never a toggle. The stage's
+controller reads five conditions it sets from the published state before that
+state's events: `playing` and `paused` from `playbackState`, and `karaoke.next`,
+`karaoke.current` and `karaoke.previous` from `externalKaraoke` (the service's
+gate for tracks sung from a prepared timing file; when the field is absent all
+three hold). A next, resume or previous whose condition does not hold is refused
+at once with the condition named, and no request is sent; a pause is never held.
+While the lyrics mode shows a prepared Spotify timing file, the stage reports it
+to the service (`/api/admin/karaoke`, `command:"stage"`) at once and every 10
+seconds, and reports `active:false` when it stops; status `karaokeReport` shows the
+last report and the service's answer.
+
 Artwork uses `nowPlaying.artUrl` (or a supplied `image` URL), one asynchronous
 request, an eight-image cache, a 2MiB response cap, a 4096-pixel source-side limit,
 and a 320-pixel decoded image. Late replies from an older URL are discarded.
