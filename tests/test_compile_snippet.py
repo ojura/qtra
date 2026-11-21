@@ -185,6 +185,27 @@ class CompileSnippetTests(unittest.TestCase):
             with self.assertRaisesRegex(BuildOracleError, "older than .*CMakeLists.txt.*configure the build again"):
                 compile_snippet.compile_module(source, database, output=build / "m.so", configure=False)
 
+    def test_a_stale_build_without_a_host_binary_to_guard_is_not_configured(self) -> None:
+        import os
+        import compile_snippet
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Path(tmp)
+            lists = build / "CMakeLists.txt"
+            lists.write_text("project(x)\n")
+            (build / "build.ninja").write_text(f"build build.ninja: RERUN_CMAKE | {lists}\n")
+            database = build / "compile_commands.json"
+            database.write_text("[]")
+            os.utime(lists, ns=(database.stat().st_mtime_ns + 10**9,) * 2)
+            source = build / "module.cpp"
+            source.write_text("int x;\n")
+            with self.assertRaisesRegex(BuildOracleError, "no link record names a host binary"):
+                compile_snippet.compile_module(source, database, output=build / "m.so")
+            self.assertEqual(compile_snippet.host_binaries(build, None), [])
+            (build / "module-links").mkdir()
+            (build / "module-links" / "m.json").write_text(json.dumps({"hostBinary": str(build / "host")}))
+            self.assertEqual(compile_snippet.host_binaries(build, None), [build / "host"])
+            self.assertEqual(compile_snippet.binary_reading(build / "host"), {"missing": True})
+
     def test_the_files_a_compile_read_come_from_its_dependency_listing(self) -> None:
         import compile_snippet
         with tempfile.TemporaryDirectory() as tmp:

@@ -458,6 +458,32 @@ def stale_inputs(compile_db: Path) -> list[Path]:
     return [path for path in cmake_inputs(compile_db.parent) if path.exists() and path.stat().st_mtime_ns > written]
 
 
+def host_binaries(build_dir: Path, explicit: Path | None) -> list[Path]:
+    """The host binaries a configure of `build_dir` must leave alone: every
+    one the build's link records name, and `explicit`."""
+    found = {Path(explicit).resolve()} if explicit else set()
+    for record in sorted((build_dir / "module-links").glob("*.json")):
+        try:
+            host = json.loads(record.read_text(encoding="utf-8")).get("hostBinary")
+        except (OSError, ValueError):
+            continue
+        if host:
+            found.add(Path(host).resolve())
+    return sorted(found)
+
+
+def binary_reading(path: Path) -> dict[str, Any]:
+    """A host binary's modification time, size and build id."""
+    if not path.is_file():
+        return {"missing": True}
+    status = path.stat()
+    try:
+        build_id = read_build_id(path)
+    except BuildIdError:
+        build_id = None
+    return {"mtimeNs": status.st_mtime_ns, "size": status.st_size, "buildId": build_id}
+
+
 def source_revision(directory: Path) -> str | None:
     """The commit checked out where the source is, or None outside git."""
     done = subprocess.run(["git", "-C", str(directory), "rev-parse", "HEAD"], capture_output=True, text=True, check=False)
@@ -495,7 +521,11 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
     The compile database and the records beside it are written when CMake
     configures the build. When a CMake input is newer than the database, the
     build is configured again first (`configure`, a configure-only cmake run
-    that builds nothing), or the call refuses and names the input. A header
+    that builds nothing), or the call refuses and names the input. The host
+    binaries the link records name, and `host_binary`, are read before and
+    after that configure (time, size and build id, under "configured"); a
+    change stops the build, and with no host binary to read the oracle does
+    not configure. A header
     or the source that changes while the compiler reads it, as when another
     checkout lands in the same tree, makes the call refuse: the module could
     hold two commits' sources. The result names the commit checked out at the
@@ -521,17 +551,32 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
     source = source.resolve()
     if not source.is_file():
         raise BuildOracleError(f"source is not a regular file: {source}")
-    configured: list[str] = []
+    configured: dict[str, Any] = {}
     if compile_db.is_file():
         stale = stale_inputs(compile_db)
         if stale and (dry_run or not configure):
             raise BuildOracleError(f"{compile_db} is older than {stale[0]}" + (f" and {len(stale) - 1} more CMake inputs" if len(stale) > 1 else "")
                                    + f"; configure the build again (cmake {compile_db.parent}), which builds nothing")
         if stale:
+            # A configure builds nothing; the host binaries it must leave alone
+            # are read before and after, and a change stops the build. Without
+            # a host binary to read, the oracle does not configure.
+            guarded = host_binaries(compile_db.parent, host_binary)
+            if not guarded:
+                raise BuildOracleError(f"{compile_db} is older than {stale[0]}, and no link record names a host binary "
+                                       "that configuring must leave alone; name it with --host-binary, or configure "
+                                       f"by hand (cmake {compile_db.parent}) and compare it yourself")
+            before = {str(path): binary_reading(path) for path in guarded}
             done = subprocess.run(["cmake", str(compile_db.parent)], capture_output=True, text=True, check=False)
             if done.returncode != 0:
                 raise BuildOracleError(f"configuring {compile_db.parent} again failed: {done.stderr.strip()[-2000:]}")
-            configured = [str(path) for path in stale]
+            after = {str(path): binary_reading(path) for path in guarded}
+            configured = {"because": [str(path) for path in stale],
+                          "hostBinaries": {name: {"before": before[name], "after": after[name]} for name in before}}
+            changed = [name for name in before if before[name] != after[name]]
+            if changed:
+                raise BuildOracleError(f"configuring {compile_db.parent} changed the host binary {changed[0]} "
+                                       f"(before {before[changed[0]]}, after {after[changed[0]]}); nothing was built")
     entry = select_entry(load_database(compile_db), context or str(source))
     record = load_link_record(compile_db, entry.file)
     if output is None:
