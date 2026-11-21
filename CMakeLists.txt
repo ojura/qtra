@@ -383,6 +383,16 @@ stamp_with_host_build_id(agent_snippet_render_probe)
 # CubeWidget::frameRendered and accepts {"restore": true} to take itself
 # back off. They read private CubeWidget state for the frame's angle,
 # scale, tint, elapsed time and projection, hence -fno-access-control.
+# The discrete-event controller's endpoint (include/agent/discrete_events.h):
+# a program on the agent socket gets every verb a module has, and hears its
+# jobs and outputs as events.
+add_library(agent_snippet_des MODULE src/agent/modules/des_endpoint.cpp)
+target_include_directories(agent_snippet_des PRIVATE include)
+target_link_libraries(agent_snippet_des PRIVATE Qt6::Core)
+set_target_properties(agent_snippet_des PROPERTIES
+    PREFIX "" OUTPUT_NAME "agent_snippet_des")
+stamp_with_host_build_id(agent_snippet_des)
+
 add_library(agent_snippet_orbit_sphere MODULE snippets/orbit_sphere.cpp)
 target_include_directories(agent_snippet_orbit_sphere PRIVATE include src)
 target_link_libraries(agent_snippet_orbit_sphere PRIVATE
@@ -689,6 +699,17 @@ if(BUILD_TESTING)
     target_include_directories(tesseract_selftest PRIVATE snippets)
     target_compile_options(tesseract_selftest PRIVATE -Wall -Wextra -Wpedantic)
     add_test(NAME tesseract-maths COMMAND tesseract_selftest)
+
+    # The discrete-event controller: the or/and algebra, rule firing against
+    # the marking equation, conflicts, circular waits, problems, guards and
+    # module lifetime, without a display. It compares the verbs with the table
+    # in docs/discrete-events.md when that file is in the checkout.
+    add_executable(discrete_events_selftest tests/discrete_events_selftest.cpp)
+    target_include_directories(discrete_events_selftest PRIVATE include)
+    target_link_libraries(discrete_events_selftest PRIVATE Qt6::Core)
+    target_compile_options(discrete_events_selftest PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_definitions(discrete_events_selftest PRIVATE QTRA_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    add_test(NAME discrete-events COMMAND discrete_events_selftest)
 
     add_executable(coverage_admission_selftest
         tests/coverage_admission_selftest.cpp
