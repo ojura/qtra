@@ -49,9 +49,10 @@ inline constexpr std::uint32_t RUNTIME_AGENT_ABI = 0x0001'0000u;
 // struct_size first.
 //
 // A module may also report the build id of a host it was compiled for, which
-// RUNTIME_AGENT_TARGET_BUILD_ID supplies when tools/compile_snippet.py is given
-// --host-binary. Hosts built before the interface record decide by it; a host
-// with the record reports it and nothing more.
+// RUNTIME_AGENT_TARGET_BUILD_ID supplies when the build oracle (agentctl.py
+// compile) stamps it, from --host-binary, the link record's host or the running
+// host --host names. Hosts built before the interface record decide by it; a
+// host with the record reports it and nothing more.
 //
 // used, because an inline function the module never calls is one the compiler
 // is free not to emit, and it would then be missing from .dynsym.

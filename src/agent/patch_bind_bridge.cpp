@@ -317,8 +317,8 @@ void* checkedOpen(void* self, const QString& path, QString& buildId, bool& stamp
             error = QStringLiteral(
                         "this module carries the build id of another build and no record of "
                         "the host interface it was compiled against. Rebuild it with "
-                        "tools/compile_snippet.py, which records that, and it loads into "
-                        "this running process when its headers match");
+                        "python3 tools/agentctl.py compile <source> --host <pid>, which records "
+                        "that, and it loads into this running process when its headers match");
         }
         // A module loaded afresh was decided by the host's own check; one
         // already loaded keeps the verdict it was let in by.

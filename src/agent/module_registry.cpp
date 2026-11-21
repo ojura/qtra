@@ -105,9 +105,10 @@ void* ModuleRegistry::open(const QString& path,
                   .arg(own.absence)
             : QStringLiteral(
                   "%1, so nothing says which host interface it was compiled against. Build "
-                  "it with a CMake module target or tools/compile_snippet.py, which record "
-                  "that, and it loads into this running process when its headers match. Load "
-                  "it with acceptUnchecked to take it without the comparison")
+                  "it with a CMake module target or python3 tools/agentctl.py compile <source> "
+                  "--host <pid>, which record that, and it loads into this running process when "
+                  "its headers match. Load it with acceptUnchecked to take it without the "
+                  "comparison")
                   .arg(record.absence);
         return nullptr;
     } else {
