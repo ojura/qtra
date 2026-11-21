@@ -1550,9 +1550,10 @@ snippets when the header changes; a stale `.so` under `runtime-snippets/` is
 rejected at load.
 
 A null `release` declares that the module has nothing to undo. Of the
-snippets here, `inspect_cube`, `install_observer` and `render_probe` install
-nothing that outlives the call, and `install_observer` says as much in its own
-result.
+snippets here, `inspect_cube` and `render_probe` install nothing that outlives
+the call and declare no release; `install_observer` connects a frame observer
+that stays, writes its installed entry, and its release disconnects the
+observer, so a reload replaces it.
 
 ```bash
 python3 tools/agentctl.py call snippet.release --params '{"moduleId":1}'

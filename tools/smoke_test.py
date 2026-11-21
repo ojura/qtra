@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from agentctl import AgentClient  # noqa: E402
+from agentctl import AgentClient, run_generation  # noqa: E402
 from compile_snippet import preset_tree  # noqa: E402
 from private_display import OwnDisplay, child_environment  # noqa: E402
 
@@ -131,50 +131,16 @@ def main(argv: list[str] | None = None) -> int:
             )
             transcript["entryRollback"] = client.request("patch.rollback")
 
-            loaded_inspect = client.request(
-                "snippet.load", {"path": str(required["inspect"])}
-            )
-            started = client.request(
-                "snippet.run",
-                {
-                    "moduleId": module_id(loaded_inspect),
-                    "executor": "gui",
-                    "request": {"nudgeAngle": 7.5, "setSpeed": 110.0},
-                },
-            )
-            transcript["inspectSnippet"] = completed(
-                client.wait_for_operation(started["operationId"], timeout=args.timeout),
-                "the inspect snippet")
-
-            loaded_observer = client.request(
-                "snippet.load", {"path": str(required["observer"])}
-            )
-            started = client.request(
-                "snippet.run",
-                {
-                    "moduleId": module_id(loaded_observer),
-                    "executor": "gui",
-                    "request": {},
-                },
-            )
-            transcript["observerSnippet"] = completed(
-                client.wait_for_operation(started["operationId"], timeout=args.timeout),
-                "the observer snippet")
-
-            loaded_render = client.request(
-                "snippet.load", {"path": str(required["render"])}
-            )
-            started = client.request(
-                "snippet.run",
-                {
-                    "moduleId": module_id(loaded_render),
-                    "executor": "render",
-                    "request": {},
-                },
-            )
-            transcript["renderSnippet"] = completed(
-                client.wait_for_operation(started["operationId"], timeout=args.timeout),
-                "the render snippet")
+            # Each snippet runs under the executor it declares, found the way
+            # agentctl finds any module's (run_generation): the descriptor's
+            # on a host that reports it, else the module's describe answer.
+            for part, request in (("inspect", {"nudgeAngle": 7.5, "setSpeed": 110.0}),
+                                  ("observer", {}), ("render", {})):
+                name, key = f"the {part} snippet", f"{part}Snippet"
+                loaded = client.request("snippet.load", {"path": str(required[part])})
+                ran = run_generation(client, module_id(loaded), None, None, None, request, args.timeout)
+                transcript[key] = completed(ran.get("finished") or {}, name)
+                transcript[key + "Executor"] = ran["executor"]
 
             transcript["capture"] = client.request(
                 "cube.capture", {"path": str(capture_path)}
