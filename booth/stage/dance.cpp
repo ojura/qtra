@@ -45,6 +45,10 @@
 #include <vector>
 
 namespace {
+using party_scene::lapSeconds;
+using party_scene::msPerSecond;
+using party_scene::nsPerMs;
+using party_text::rectJson;
 constexpr double pi = 3.14159265358979323846;
 // QPainter's arcs measure angles in sixteenths of a degree.
 constexpr int arcUnits = 16;
@@ -317,7 +321,7 @@ public:
         setAutoFillBackground(false); setGeometry(cube->rect()); cube->installEventFilter(this);
         cycle_ = std::max(0, resume.value(QStringLiteral("cycle")).toInt()) % danceActs().size();
         const qint64 storedInterval = resume.value(QStringLiteral("formIntervalMs")).toInteger();
-        if (storedInterval >= 1000 && storedInterval <= 600000) formIntervalMs_ = storedInterval;
+        if (storedInterval >= Pace::shortestFormMs && storedInterval <= Pace::longestFormMs) formIntervalMs_ = storedInterval;
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
         formStartedAt_ = resume.value(QStringLiteral("formStartedAt")).toInteger();
         if (formStartedAt_ <= 0 || formStartedAt_ > now) formStartedAt_ = now;
@@ -354,7 +358,7 @@ public:
         connect(&socket_, &QLocalSocket::errorOccurred, this, [this](QLocalSocket::LocalSocketError) {
             audioError_ = socket_.errorString();
         });
-        poll_.setInterval(500);
+        poll_.setInterval(Pace::pollMs);
         connect(&poll_, &QTimer::timeout, this, [this] {
             rotateForms(); readState(); connectAudio();
             // The controller's board is drawn ahead of its act, when the model
@@ -405,9 +409,9 @@ public:
             if (act_ != QStringLiteral("auto")) callAct(act_);
         }
         if (request.contains(QStringLiteral("startAct"))) callAct(request.value(QStringLiteral("startAct")).toString());
-        if (request.contains(QStringLiteral("formSeconds"))) formIntervalMs_ = qRound64(request.value(QStringLiteral("formSeconds")).toDouble() * 1000);
+        if (request.contains(QStringLiteral("formSeconds"))) formIntervalMs_ = qRound64(request.value(QStringLiteral("formSeconds")).toDouble() * msPerSecond);
         if (request.contains(QStringLiteral("clockSeconds")))
-            clockOffset_ = request.value(QStringLiteral("clockSeconds")).toDouble() - clock_.elapsed() / 1000.0;
+            clockOffset_ = request.value(QStringLiteral("clockSeconds")).toDouble() - clock_.elapsed() / double(msPerSecond);
         if (request.contains(QStringLiteral("lensZoom"))) setLensZoom(request.value(QStringLiteral("lensZoom")).toBool(true));
         if (request.contains(QStringLiteral("act")) || request.contains(QStringLiteral("startAct")) || request.contains(QStringLiteral("formSeconds"))) {
             formStartedAt_ = QDateTime::currentMSecsSinceEpoch(); saveFormCycle();
@@ -430,18 +434,18 @@ public:
                 {QStringLiteral("audioError"), audioError_}, {QStringLiteral("stateError"), stateError_},
                 {QStringLiteral("width"), width()}, {QStringLiteral("height"), height()},
                 {QStringLiteral("parentWidth"), cube_ ? cube_->width() : 0},
-                {QStringLiteral("particleLimit"), 24},
+                {QStringLiteral("particleLimit"), Confetti::pieces},
                 {QStringLiteral("theme"), theme_}, {QStringLiteral("songKey"), songKey_},
                 {QStringLiteral("themeSource"), themeSource_}, {QStringLiteral("automaticTheme"), automaticTheme_},
                 {QStringLiteral("songRevision"), songRevision_}, {QStringLiteral("bursts"), bursts_},
-                {QStringLiteral("burstActive"), seconds() - burstStart_ < 4.6},
+                {QStringLiteral("burstActive"), seconds() - burstStart_ < Burst::life},
                 {QStringLiteral("clockSeconds"), seconds()},
                 {QStringLiteral("props"), propReport_}, {QStringLiteral("propThemes"), propThemeReport()},
                 {QStringLiteral("lensZoom"), lensZoom_},
                 {QStringLiteral("lensButton"), QJsonObject{
                     {QStringLiteral("visible"), lensButton_ && lensButton_->isVisible()},
                     {QStringLiteral("checked"), lensButton_ && lensButton_->isChecked()},
-                    {QStringLiteral("bounds"), lensButton_ ? QJsonArray{lensButton_->x(), lensButton_->y(), lensButton_->width(), lensButton_->height()} : QJsonArray()}}},
+                    {QStringLiteral("bounds"), lensButton_ ? rectJson(lensButton_->geometry()) : QJsonArray()}}},
                 {QStringLiteral("keepClear"), regionReport_}, {QStringLiteral("motion"), party_motion::report(width())},
                 {QStringLiteral("matrix"), view_.status()}};
     }
@@ -488,11 +492,22 @@ private:
     struct PropMotion { QString theme; party_motion::Follower grip; party_motion::Scale scale; };
     // A held prop is drawn at the largest of these scales that finds free space.
     static constexpr std::array<double, 7> heldScales{1.35, 1.2, 1.05, .9, .75, .6, .45};
+    // The dance's pace: how often it polls the state file and the act
+    // rotation; the rotation's interval by default and the intervals it
+    // accepts; how fast the beat's pulse decays, the strongest beat and the
+    // fastest tempo it reads, the longest audio event it buffers, and the
+    // scene's energy where the state does not give it.
+    struct Pace {
+        static constexpr int pollMs = 500;
+        static constexpr qint64 formMs = 60000, shortestFormMs = 1000, longestFormMs = 600000;
+        static constexpr double pulseDecay = .55, strongestBeat = 1.5, fastestBpm = 240, energy = .7;
+        static constexpr qsizetype longestEvent = 65536;
+    };
     void invalidateScene() { if (scene_) scene_->invalidate(); }
     // Beats raise the pulse; it decays with elapsed time between frames.
     void decayPulse()
     {
-        pulse_ *= std::exp(-std::max(0.0, frameClock_.restart() / 1000.0) / .55);
+        pulse_ *= std::exp(-std::max(0.0, frameClock_.restart() / double(msPerSecond)) / Pace::pulseDecay);
     }
     void submit(party_scene::Frame& frame)
     {
@@ -534,7 +549,7 @@ private:
         submitConfetti(frame, w, h, u, t);
         placeLensButton();
         submitBurst(frame, w, h, u, t);
-        ++frames_; drawMs_ = work.nsecsElapsed() / 1000000.0;
+        ++frames_; drawMs_ = work.nsecsElapsed() / nsPerMs;
     }
     // The act on the floor: the one the controller started last.
     QString currentAct() const { return onStage_; }
@@ -581,37 +596,48 @@ private:
         if (lensButton_->isVisible() != shown) { lensButton_->setVisible(shown); if (shown) lensButton_->raise(); }
     }
     // A play triangle with a magnifying glass over its corner, in the board's
-    // colour; the button's own state says whether it is on.
-    static constexpr double lensIconShare = .72;
+    // colour; the button's own state says whether it is on. The icon takes
+    // lensIconShare of the button, at least smallestIcon pixels; off, it is
+    // faint and struck through. Its paths are its outline in shares of its
+    // size; its strokes are lensStroke and strikeStroke of it.
+    static constexpr double lensIconShare = .72, offInk = .45, lensStroke = .09, strikeStroke = .07;
+    static constexpr int smallestIcon = 16;
     static QIcon lensIcon(int side)
     {
         QIcon icon;
         for (const bool on : {true, false}) {
-            const int size = std::max(16, qRound(side * lensIconShare));
+            const int size = std::max(smallestIcon, qRound(side * lensIconShare));
             QPixmap pixmap(size, size); pixmap.fill(Qt::transparent);
             QPainter p(&pixmap); p.setRenderHint(QPainter::Antialiasing);
-            QColor ink = party_scene::DesBoard::Ink::board(); ink.setAlphaF(on ? 1.0 : .45);
+            QColor ink = party_scene::DesBoard::Ink::board(); ink.setAlphaF(on ? 1.0 : offInk);
             const double s = size;
             QPainterPath play;
             play.moveTo(s * .10, s * .12); play.lineTo(s * .62, s * .42); play.lineTo(s * .10, s * .72); play.closeSubpath();
             p.setPen(Qt::NoPen); p.setBrush(ink); p.drawPath(play);
-            p.setPen(QPen(ink, s * .09, Qt::SolidLine, Qt::RoundCap)); p.setBrush(QColor(0, 0, 0, 0));
+            p.setPen(QPen(ink, s * lensStroke, Qt::SolidLine, Qt::RoundCap)); p.setBrush(Qt::NoBrush);
             const QPointF glass(s * .64, s * .60);
             p.drawEllipse(glass, s * .17, s * .17);
             p.drawLine(glass + QPointF(s * .12, s * .12), QPointF(s * .92, s * .92));
-            if (!on) { p.setPen(QPen(ink, s * .07, Qt::SolidLine, Qt::RoundCap)); p.drawLine(QPointF(s * .08, s * .92), QPointF(s * .92, s * .08)); }
+            if (!on) { p.setPen(QPen(ink, s * strikeStroke, Qt::SolidLine, Qt::RoundCap)); p.drawLine(QPointF(s * .08, s * .92), QPointF(s * .92, s * .08)); }
             p.end();
             icon.addPixmap(pixmap, QIcon::Normal, on ? QIcon::On : QIcon::Off);
         }
         return icon;
     }
+    // The lens button: the board's paper at `ground` (hoverGround under the
+    // pointer), its edge in the board's colour at `edge`, wider and at
+    // checkedEdge while on, its corners a quarter of its side.
+    struct LensButton { static constexpr int ground = 200, hoverGround = 235, edge = 90, checkedEdge = 220, edgeWidth = 1, checkedWidth = 2, cornerShare = 4; };
     static QString lensButtonStyle(int side)
     {
+        using L = LensButton;
         const QColor edge = party_scene::DesBoard::Ink::board(), ground = party_scene::DesBoard::Ink::paper();
-        return QStringLiteral("QPushButton { background: rgba(%1,%2,%3,200); border: 1px solid rgba(%4,%5,%6,90); border-radius: %7px; }"
-                              "QPushButton:checked { border: 2px solid rgba(%4,%5,%6,220); }"
-                              "QPushButton:hover { background: rgba(%1,%2,%3,235); }")
-            .arg(ground.red()).arg(ground.green()).arg(ground.blue()).arg(edge.red()).arg(edge.green()).arg(edge.blue()).arg(side / 4);
+        const auto rgba = [](const QColor& c, int alpha) { return QStringLiteral("rgba(%1,%2,%3,%4)").arg(c.red()).arg(c.green()).arg(c.blue()).arg(alpha); };
+        return QStringLiteral("QPushButton { background: %1; border: %2px solid %3; border-radius: %4px; }"
+                              "QPushButton:checked { border: %5px solid %6; }"
+                              "QPushButton:hover { background: %7; }")
+            .arg(rgba(ground, L::ground)).arg(L::edgeWidth).arg(rgba(edge, L::edge)).arg(side / L::cornerShare)
+            .arg(L::checkedWidth).arg(rgba(edge, L::checkedEdge)).arg(rgba(ground, L::hoverGround));
     }
     // Asks for an act, or for the next one in turn when none is named. The act
     // on the floor gives way, its rule releases the floor, and the dispatcher
@@ -723,7 +749,7 @@ private:
     void readBeats()
     {
         buffer_ += socket_.readAll();
-        if (buffer_.size() > 65536) { buffer_.clear(); audioError_ = QStringLiteral("Oversized audio event"); return; }
+        if (buffer_.size() > Pace::longestEvent) { buffer_.clear(); audioError_ = QStringLiteral("Oversized audio event"); return; }
         qsizetype newline;
         while ((newline = buffer_.indexOf('\n')) >= 0) {
             const auto message = QJsonDocument::fromJson(buffer_.left(newline)).object(); buffer_.remove(0, newline + 1);
@@ -734,9 +760,9 @@ private:
             beats_ = count;
             const double strength = data.value(QStringLiteral("strength")).toDouble();
             decayPulse();
-            if (std::isfinite(strength)) pulse_ = std::max(pulse_, std::clamp(strength, 0.0, 1.5));
+            if (std::isfinite(strength)) pulse_ = std::max(pulse_, std::clamp(strength, 0.0, Pace::strongestBeat));
             const double bpm = data.value(QStringLiteral("bpm")).toDouble();
-            if (std::isfinite(bpm)) bpm_ = std::clamp(bpm, 0.0, 240.0);
+            if (std::isfinite(bpm)) bpm_ = std::clamp(bpm, 0.0, Pace::fastestBpm);
         }
     }
     void readState()
@@ -751,7 +777,7 @@ private:
         if (error.error != QJsonParseError::NoError || !document.isObject()) { stateError_ = QStringLiteral("Invalid party state"); return; }
         bytes_ = bytes; stateError_.clear();
         const auto scene = document.object().value(QStringLiteral("scene")).toObject();
-        energy_ = std::clamp(scene.value(QStringLiteral("energy")).toDouble(.7), 0.0, 1.0);
+        energy_ = std::clamp(scene.value(QStringLiteral("energy")).toDouble(Pace::energy), 0.0, 1.0);
         cool_ = scene.value(QStringLiteral("palette")).toString() == QStringLiteral("ice");
         const auto track = document.object().value(QStringLiteral("nowPlaying")).toObject();
         const QString title = track.value(QStringLiteral("title")).toString();
@@ -820,7 +846,7 @@ private:
                     act_ = QStringLiteral("auto"); formStartedAt_ = now;
                     const auto offer = callAct(act, &call);
                     if (!offer.accepted) { reply(false, QStringLiteral("Ples nije promijenjen: ") + party_scene::DesCommand::refusal(offer) + QLatin1Char('.')); return; }
-                    reply(true, QStringLiteral("Ples: %1. Sljedeća promjena za %2 s.").arg(word.simplified()).arg(formIntervalMs_ / 1000));
+                    reply(true, QStringLiteral("Ples: %1. Sljedeća promjena za %2 s.").arg(word.simplified()).arg(formIntervalMs_ / msPerSecond));
                 } else if (folded == QStringLiteral("auto")) {
                     act_ = QStringLiteral("auto"); formStartedAt_ = now;
                     reply(true, QStringLiteral("Plesovi se opet izmjenjuju."));
@@ -927,7 +953,7 @@ private:
         for (const auto& region : reported) {
             const QRectF& b = region.box;
             regionReport_.append(QJsonObject{{QStringLiteral("name"), region.name}, {QStringLiteral("kind"), region.kind},
-                {QStringLiteral("shown"), region.shown}, {QStringLiteral("box"), QJsonArray{b.x(), b.y(), b.width(), b.height()}}});
+                {QStringLiteral("shown"), region.shown}, {QStringLiteral("box"), rectJson(b)}});
         }
     }
     const PropPlacement* placementOf(const Performer& performer) const
@@ -935,33 +961,48 @@ private:
         const auto found = placements_.constFind(performer.name);
         return found == placements_.constEnd() ? nullptr : &*found;
     }
+    // A volley of the confetti cannons: `pieces` pieces shot from the two
+    // bottom corners (cannonX from each side, cannonRow down) over `life`
+    // seconds, fading over the last `fade`. Each piece draws three spreads
+    // from the fractional parts of i times an irrational number: its angle
+    // (angle to angle + angleSpread degrees), its speed (in pane heights a
+    // second) and its delay; it slows by `drag` and falls by `gravity` pane
+    // heights per second squared, flips and spins.
+    struct Burst {
+        static constexpr int pieces = 120;
+        static constexpr double life = 4.6, fade = 1.1, firstSpread = .6180340, secondSpread = .4142136, secondFrom = .3, thirdSpread = .7320508, thirdFrom = .7;
+        static constexpr double delay = .35, angle = 60, angleSpread = 24, speed = 1.5, speedSpread = .7, drag = 1.4, gravity = .45;
+        static constexpr double cannonX = .02, cannonRow = 1.02, flip = 6, flipSpread = 7, spin = 220, spinSpread = 300, ink = .92;
+        static constexpr double pieceWidth = 10, pieceHeight = 18;
+    };
     void submitBurst(party_scene::Frame& frame, double w, double h, double u, double t)
     {
-        const double age = t - burstStart_, life = 4.6;
-        if (age < 0 || age > life) return;
-        const double fade = std::clamp((life - age) / 1.1, 0.0, 1.0);
-        for (int i = 0; i < 120; ++i) {
-            const double r1 = fraction(i * .6180340), r2 = fraction(i * .4142136 + .3), r3 = fraction(i * .7320508 + .7);
-            const double flight = age - r3 * .35;
+        using B = Burst;
+        const double age = t - burstStart_;
+        if (age < 0 || age > B::life) return;
+        const double fade = std::clamp((B::life - age) / B::fade, 0.0, 1.0);
+        for (int i = 0; i < B::pieces; ++i) {
+            const double r1 = fraction(i * B::firstSpread), r2 = fraction(i * B::secondSpread + B::secondFrom), r3 = fraction(i * B::thirdSpread + B::thirdFrom);
+            const double flight = age - r3 * B::delay;
             if (flight < 0) continue;
             const int side = i % 2 ? 1 : -1;
-            const double angle = (60 + 24 * r1) * pi / 180, speed = h * (1.5 + .7 * r2), drag = 1.4;
+            const double angle = (B::angle + B::angleSpread * r1) * pi / 180, speed = h * (B::speed + B::speedSpread * r2), drag = B::drag;
             const double travelled = speed * (1 - std::exp(-drag * flight)) / drag;
-            const QPointF cannon(side < 0 ? w * .02 : w * .98, h * 1.02);
+            const QPointF cannon(side < 0 ? w * B::cannonX : w * (1 - B::cannonX), h * B::cannonRow);
             const QPointF at = cannon + QPointF(-side * std::cos(angle) * travelled,
-                                                -std::sin(angle) * travelled + .5 * h * .45 * flight * flight);
-            const double flip = std::abs(std::sin(flight * (6 + 7 * r2) + i));
+                                                -std::sin(angle) * travelled + .5 * h * B::gravity * flight * flight);
+            const double flip = std::abs(std::sin(flight * (B::flip + B::flipSpread * r2) + i));
             frame.front(QStringLiteral("dance.confetti.burst.%1").arg(i), [&](QPainter& p) {
                 p.setPen(Qt::NoPen);
-                p.translate(at); p.rotate(flight * (220 + 300 * r1) * (i % 3 ? 1 : -1));
-                p.setBrush(opacity(color(i), .92 * fade));
-                p.drawRect(QRectF(-5 * u, -9 * u * flip, 10 * u, 18 * u * flip + 1));
+                p.translate(at); p.rotate(flight * (B::spin + B::spinSpread * r1) * (i % 3 ? 1 : -1));
+                p.setBrush(opacity(color(i), B::ink * fade));
+                p.drawRect(QRectF(-B::pieceWidth / 2 * u, -B::pieceHeight / 2 * u * flip, B::pieceWidth * u, B::pieceHeight * u * flip + 1));
             });
         }
     }
     // The act's clock in seconds. A test can set it (clockSeconds) to reach a
     // moment of an act, such as the stadium card.
-    double seconds() const { return clock_.elapsed() / 1000.0 + clockOffset_; }
+    double seconds() const { return clock_.elapsed() / double(msPerSecond) + clockOffset_; }
     KoloSet koloSet(double w, double h) const
     {
         using K = KoloAct;
@@ -1249,16 +1290,26 @@ private:
     // The headphones, fitted to a head box: a cup over each side of the head
     // and the band over its top. Drawing and placement both read this.
     struct WornShape { QRectF left, right, box; QPainterPath band; double bandPen = 0, cupPen = 0; };
+    // The headphones' measures as shares of the head: a cup's width and
+    // height (at least cupAspect times its width), how far each cup reaches
+    // past its side of the head, the band's crown above the head, the band's
+    // and the cups' strokes, the cups' corners, and how much wider than the
+    // head the whole may be and still fit.
+    struct Headphones {
+        static constexpr double cupWidth = .34, cupHeight = .95, cupAspect = 1.5, leftOut = .55, rightOut = .45, crown = .9;
+        static constexpr double bandPen = .13, cupPen = .05, cupCorner = .3, widest = 2;
+    };
     static WornShape headphonesAround(const QRectF& head)
     {
+        using H = Headphones;
         WornShape shape;
-        const double w = head.width() * .34, h = std::max(head.height() * .95, w * 1.5);
-        shape.left = QRectF(head.left() - w * .55, head.center().y() - h / 2, w, h);
-        shape.right = QRectF(head.right() - w * .45, head.center().y() - h / 2, w, h);
-        const double crown = head.top() - head.height() * .9;
+        const double w = head.width() * H::cupWidth, h = std::max(head.height() * H::cupHeight, w * H::cupAspect);
+        shape.left = QRectF(head.left() - w * H::leftOut, head.center().y() - h / 2, w, h);
+        shape.right = QRectF(head.right() - w * H::rightOut, head.center().y() - h / 2, w, h);
+        const double crown = head.top() - head.height() * H::crown;
         shape.band.moveTo(shape.left.center().x(), shape.left.top());
         shape.band.cubicTo(shape.left.center().x(), crown, shape.right.center().x(), crown, shape.right.center().x(), shape.right.top());
-        shape.bandPen = head.width() * .13; shape.cupPen = head.width() * .05;
+        shape.bandPen = head.width() * H::bandPen; shape.cupPen = head.width() * H::cupPen;
         const double b = shape.bandPen / 2, c = shape.cupPen / 2;
         shape.box = shape.band.boundingRect().adjusted(-b, -b, b, b) | shape.left.adjusted(-c, -c, c, c)
             | shape.right.adjusted(-c, -c, c, c);
@@ -1272,7 +1323,7 @@ private:
             return cup.left() < edge && cup.right() > edge && cup.center().y() > head.top() && cup.center().y() < head.bottom();
         };
         return covers(shape.left, head.left()) && covers(shape.right, head.right()) && shape.box.top() < head.top()
-            && shape.box.width() < head.width() * 2;
+            && shape.box.width() < head.width() * Headphones::widest;
     }
     // Where a prop goes on its carrier, clear of the carrier's own head and
     // body and of every obstacle: the act's other performers, its scenery,
@@ -1347,20 +1398,18 @@ private:
     {
         if (place.worn) {
             const WornShape shape = headphonesAround(carrier.head);
-            const QColor accent = color(0), ink("#0a1423"), white("#f2fbff");
+            const QColor accent = color(0);
             p.save();
             p.setBrush(Qt::NoBrush); p.setPen(QPen(accent, shape.bandPen, Qt::SolidLine, Qt::RoundCap)); p.drawPath(shape.band);
-            p.setBrush(ink); p.setPen(QPen(white, shape.cupPen));
-            const double round = shape.left.width() * .3;
+            p.setBrush(DanceInk::propInk()); p.setPen(QPen(DanceInk::propWhite(), shape.cupPen));
+            const double round = shape.left.width() * Headphones::cupCorner;
             p.drawRoundedRect(shape.left, round, round); p.drawRoundedRect(shape.right, round, round);
             p.restore();
         } else {
             p.save(); p.translate(place.grip); p.scale(place.scale, place.scale); drawHeld(p, place.theme, t); p.restore();
         }
         const QTransform map = p.worldTransform();
-        const auto rect = [&](const QRectF& r) {
-            const QRectF d = map.mapRect(r); return QJsonArray{d.x(), d.y(), d.width(), d.height()};
-        };
+        const auto rect = [&](const QRectF& r) { return rectJson(map.mapRect(r)); };
         const QPointF grip = map.map(place.grip);
         propReport_.append(QJsonObject{{QStringLiteral("carrier"), carrier.name}, {QStringLiteral("theme"), place.theme},
             {QStringLiteral("carry"), place.worn ? QStringLiteral("worn") : QStringLiteral("held")},
@@ -1374,14 +1423,31 @@ private:
             {QStringLiteral("collisions"), QJsonArray::fromStringList(place.collisions)},
             {place.worn ? QStringLiteral("fits") : QStringLiteral("clear"), place.ok}});
     }
+    // A held prop sways by `sway` degrees at swaySpeed, drawn with `stroke`
+    // wide edges; each theme's own colours are named here, its shape stays
+    // written in drawHeld() as its outline in prop units.
+    struct HeldProp {
+        static constexpr double sway = 3, swaySpeed = .6, stroke = 5;
+        static QColor bottle() { return QColor("#087c68"); }
+        static QColor olive() { return QColor("#53933a"); }
+        static QColor oliveEdge() { return QColor("#a7ff85"); }
+        static QColor north() { return QColor("#ff795e"); }
+        static QColor south() { return QColor("#75e7ff"); }
+        static QColor stem() { return QColor("#88d88b"); }
+        static QColor seedHead() { return QColor("#ffe797"); }
+        static QColor flame() { return QColor("#ec5b38"); }
+        static QColor flameEdge() { return QColor("#ffc575"); }
+        static QColor flameCore() { return QColor("#ffde72"); }
+    };
     // A held prop at its grip, in prop units: it rises from (0, 0).
     void drawHeld(QPainter& p, const QString& theme, double t)
     {
-        p.save(); p.rotate(3 * std::sin(t * .6));
-        const QColor accent = color(0), ink("#0a1423"), white("#f2fbff");
-        p.setPen(QPen(accent, 5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin)); p.setBrush(ink);
+        using H = HeldProp;
+        p.save(); p.rotate(H::sway * std::sin(t * H::swaySpeed));
+        const QColor accent = color(0), ink = DanceInk::propInk(), white = DanceInk::propWhite();
+        p.setPen(QPen(accent, H::stroke, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin)); p.setBrush(ink);
         if (theme == QStringLiteral("bottles")) {
-            p.setBrush(QColor("#087c68")); p.drawRoundedRect(QRectF(-29, -98, 58, 98), 13, 13);
+            p.setBrush(H::bottle()); p.drawRoundedRect(QRectF(-29, -98, 58, 98), 13, 13);
             p.drawRoundedRect(QRectF(-12, -139, 24, 48), 5, 5);
             p.setBrush(accent); p.drawRoundedRect(QRectF(-16, -148, 32, 13), 4, 4);
             p.setPen(Qt::NoPen); p.setBrush(white); p.drawRoundedRect(QRectF(-22, -72, 44, 38), 5, 5);
@@ -1390,19 +1456,19 @@ private:
             p.setBrush(opacity(accent, .65)); p.drawPolygon(QPolygonF{QPointF(-60, -123), QPointF(60, -123), QPointF(0, -56)});
             p.drawLine(QPointF(0, -56), QPointF(0, -8)); p.drawLine(QPointF(-35, -8), QPointF(35, -8));
             p.setPen(QPen(white, 7, Qt::SolidLine, Qt::RoundCap)); p.drawLine(QPointF(22, -92), QPointF(47, -162));
-            p.setPen(QPen(QColor("#a7ff85"), 5)); p.setBrush(QColor("#53933a")); p.drawEllipse(QPointF(-44, -123), 20, 20);
+            p.setPen(QPen(H::oliveEdge(), H::stroke)); p.setBrush(H::olive()); p.drawEllipse(QPointF(-44, -123), 20, 20);
         } else if (theme == QStringLiteral("compass")) {
             p.drawEllipse(QPointF(0, -76), 64, 64);
-            p.setPen(QPen(white, 5));
+            p.setPen(QPen(white, H::stroke));
             for (int direction = 0; direction < 4; ++direction) {
                 const double angle = direction * pi / 2;
                 p.drawLine(QPointF(std::sin(angle) * 45, -76 + std::cos(angle) * 45), QPointF(std::sin(angle) * 55, -76 + std::cos(angle) * 55));
             }
-            p.setPen(Qt::NoPen); p.setBrush(QColor("#ff795e")); p.drawPolygon(QPolygonF{QPointF(0, -129), QPointF(-16, -70), QPointF(15, -76)});
-            p.setBrush(QColor("#75e7ff")); p.drawPolygon(QPolygonF{QPointF(0, -25), QPointF(-16, -70), QPointF(15, -76)});
+            p.setPen(Qt::NoPen); p.setBrush(H::north()); p.drawPolygon(QPolygonF{QPointF(0, -129), QPointF(-16, -70), QPointF(15, -76)});
+            p.setBrush(H::south()); p.drawPolygon(QPolygonF{QPointF(0, -25), QPointF(-16, -70), QPointF(15, -76)});
         } else if (theme == QStringLiteral("dandelion")) {
-            p.setPen(QPen(QColor("#88d88b"), 7, Qt::SolidLine, Qt::RoundCap)); p.drawLine(QPointF(0, 0), QPointF(0, -140));
-            p.setBrush(QColor("#88d88b")); p.drawEllipse(QRectF(-42, -68, 40, 18)); p.drawEllipse(QRectF(2, -93, 40, 18));
+            p.setPen(QPen(H::stem(), 7, Qt::SolidLine, Qt::RoundCap)); p.drawLine(QPointF(0, 0), QPointF(0, -140));
+            p.setBrush(H::stem()); p.drawEllipse(QRectF(-42, -68, 40, 18)); p.drawEllipse(QRectF(2, -93, 40, 18));
             p.setPen(QPen(white, 4, Qt::SolidLine, Qt::RoundCap));
             for (int seed = 0; seed < 12; ++seed) {
                 const double a = seed * 2 * pi / 12;
@@ -1410,19 +1476,19 @@ private:
                 p.drawLine(QPointF(0, -143), end); p.drawLine(end + QPointF(-8, -5), end + QPointF(8, 5));
                 p.drawLine(end + QPointF(5, -8), end + QPointF(-5, 8));
             }
-            p.setPen(Qt::NoPen); p.setBrush(QColor("#ffe797")); p.drawEllipse(QPointF(0, -143), 10, 10);
+            p.setPen(Qt::NoPen); p.setBrush(H::seedHead()); p.drawEllipse(QPointF(0, -143), 10, 10);
         } else if (theme == QStringLiteral("embers")) {
             QPainterPath flame; flame.moveTo(0, 0); flame.cubicTo(-73, -32, -55, -91, -28, -143);
             flame.cubicTo(-20, -100, 8, -103, 12, -162); flame.cubicTo(80, -91, 76, -22, 0, 0);
-            p.setPen(QPen(QColor("#ffc575"), 5)); p.setBrush(QColor("#ec5b38")); p.drawPath(flame);
-            p.scale(.48, .65); p.setPen(Qt::NoPen); p.setBrush(QColor("#ffde72")); p.drawPath(flame);
+            p.setPen(QPen(H::flameEdge(), H::stroke)); p.setBrush(H::flame()); p.drawPath(flame);
+            p.scale(.48, .65); p.setPen(Qt::NoPen); p.setBrush(H::flameCore()); p.drawPath(flame);
         } else if (theme == QStringLiteral("speaker")) {
             p.drawRoundedRect(QRectF(-48, -144, 96, 144), 11, 11);
             p.setBrush(opacity(accent, .4)); p.drawEllipse(QPointF(0, -99), 28, 28); p.drawEllipse(QPointF(0, -37), 31, 31);
             p.setBrush(accent); p.drawEllipse(QPointF(0, -37), 11, 11);
         } else if (theme == QStringLiteral("microphone")) {
             p.setPen(QPen(accent, 20, Qt::SolidLine, Qt::RoundCap)); p.drawLine(QPointF(0, -5), QPointF(20, -93));
-            p.setPen(QPen(white, 5)); p.setBrush(ink); p.drawEllipse(QRectF(-15, -165, 70, 86));
+            p.setPen(QPen(white, H::stroke)); p.setBrush(ink); p.drawEllipse(QRectF(-15, -165, 70, 86));
             p.drawLine(QPointF(-7, -127), QPointF(47, -127)); p.drawLine(QPointF(-6, -111), QPointF(45, -111));
         } else {
             p.drawEllipse(QPointF(0, -74), 64, 64); p.setPen(QPen(white, 3)); p.drawEllipse(QPointF(0, -74), 45, 45);
@@ -1695,18 +1761,29 @@ private:
     }
     // The act's confetti drift over the whole stage, photographs and captions
     // included, so each piece is a front actor rather than part of scene depth.
+    // The drifting confetti: `pieces` pieces rising from below the pane
+    // (from `bottom` across `rise` of its height), each at its own speed,
+    // spread across the width by the fractional parts of i times irrational
+    // numbers and swaying; they spin, and glow with the energy and the beat.
+    struct Confetti {
+        static constexpr int pieces = 24, speeds = 5, spins = 9, lengths = 6;
+        static constexpr double ageSpread = .61803398875, speed = .025, speedStep = .002, xSpread = .754877666, sway = .027, swaySpeed = .3;
+        static constexpr double bottom = 1.08, rise = .88, spin = 12, turn = 37, ink = .24, energyInk = .17, pulseInk = .12;
+        static constexpr double width = 9, length = 18, lift = 12, corner = 1;
+    };
     void submitConfetti(party_scene::Frame& frame, double w, double h, double u, double t)
     {
-        for (int i = 0; i < 24; ++i) {
-            const double age = fraction(i * .61803398875 + t * (.025 + (i % 5) * .002));
+        using C = Confetti;
+        for (int i = 0; i < C::pieces; ++i) {
+            const double age = fraction(i * C::ageSpread + t * (C::speed + (i % C::speeds) * C::speedStep));
             const double fade = std::sin(age * pi);
-            const double x = w * fraction(i * .754877666 + .027 * std::sin(t * .3 + i));
-            const double y = h * (1.08 - age * .88);
+            const double x = w * fraction(i * C::xSpread + C::sway * std::sin(t * C::swaySpeed + i));
+            const double y = h * (C::bottom - age * C::rise);
             frame.front(QStringLiteral("dance.confetti.%1").arg(i), [&](QPainter& p) {
                 p.setPen(Qt::NoPen);
-                p.translate(x, y); p.rotate(t * (12 + i % 9) + i * 37);
-                p.setBrush(opacity(color(i), fade * (.24 + .17 * energy_ + .12 * pulse_)));
-                p.drawRoundedRect(QRectF(-4.5 * u, -12 * u, 9 * u, (18 + i % 6) * u), u, u);
+                p.translate(x, y); p.rotate(t * (C::spin + i % C::spins) + i * C::turn);
+                p.setBrush(opacity(color(i), fade * (C::ink + C::energyInk * energy_ + C::pulseInk * pulse_)));
+                p.drawRoundedRect(QRectF(-C::width / 2 * u, -C::lift * u, C::width * u, (C::length + i % C::lengths) * u), C::corner * u, C::corner * u);
             });
         }
     }
@@ -1729,11 +1806,11 @@ private:
     double clockOffset_ = 0;
     QByteArray buffer_, bytes_; QString stateFile_, socketPath_, audioError_, stateError_, act_, songKey_;
     QString theme_ = QStringLiteral("record"), automaticTheme_ = QStringLiteral("record"), themeSource_ = QStringLiteral("automatic");
-    quint64 frames_ = 0, beats_ = 0; qint64 formStartedAt_ = 0, formIntervalMs_ = 60000;
+    quint64 frames_ = 0, beats_ = 0; qint64 formStartedAt_ = 0, formIntervalMs_ = Pace::formMs;
     QHash<QString, QRectF> propBounds_; QJsonArray propReport_, regionReport_;
     std::vector<Performer> cast_; std::vector<party_scene::KeepClear> regions_, propRegions_; QHash<QString, PropPlacement> placements_;
     QHash<QString, PropMotion> propMotion_;
-    int cycle_ = 0, songRevision_ = 0; double pulse_ = 0, bpm_ = 0, drawMs_ = 0, energy_ = .7; bool cool_ = true;
+    int cycle_ = 0, songRevision_ = 0; double pulse_ = 0, bpm_ = 0, drawMs_ = 0, energy_ = Pace::energy; bool cool_ = true;
 };
 
 QPointer<PartyDance> dance;
@@ -1750,7 +1827,7 @@ QJsonObject handover(const PartyDance& d)
     return {{QStringLiteral("stateFile"), d.stateFile_}, {QStringLiteral("agentSocket"), d.socketPath_},
             {QStringLiteral("act"), d.act_},
             {QStringLiteral("startAct"), danceActs().value(d.cycle_)},
-            {QStringLiteral("formSeconds"), double(d.formIntervalMs_ / 1000)},
+            {QStringLiteral("formSeconds"), double(d.formIntervalMs_ / msPerSecond)},
             {QStringLiteral("resume"), QJsonObject{
                 {QStringLiteral("act"), d.act_}, {QStringLiteral("cycle"), d.cycle_},
                 {QStringLiteral("formStartedAt"), d.formStartedAt_}, {QStringLiteral("formIntervalMs"), d.formIntervalMs_},

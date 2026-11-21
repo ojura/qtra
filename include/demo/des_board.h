@@ -771,9 +771,7 @@ public:
     static double smooth(double x) { x = std::clamp(x, 0.0, 1.0); return x * x * (3 - 2 * x); }
     // A sine wave between 0 and 1.
     static double wave(double phase) { return .5 + .5 * std::sin(phase); }
-    static constexpr double msPerSecond = 1000;
     static double seconds(qint64 ms) { return double(ms) / msPerSecond; }
-    static constexpr double nsPerMs = 1e6;
     static double milliseconds(const QElapsedTimer& clock) { return double(clock.nsecsElapsed()) / nsPerMs; }
     // How bright the matrices' last step is, since the rule fired: rising to
     // half while its dots gather, full when it fires, then fading.

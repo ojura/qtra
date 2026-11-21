@@ -54,6 +54,12 @@ namespace party_scene {
 // 8: a sprite has an opacity and a fade group, and the scene fades groups (Fade).
 enum : int { sceneLayout = 8 + PARTY_REGISTRY_ABI_SHIFT };
 
+// Time units: the party's clocks count milliseconds or nanoseconds.
+inline constexpr int msPerSecond = 1000;
+inline constexpr double nsPerMs = 1e6;
+// Seconds since the clock's last lap, starting it on the first; restarts it.
+inline double lapSeconds(QElapsedTimer& clock) { return clock.isValid() ? clock.restart() / double(msPerSecond) : (clock.start(), 0.0); }
+
 // How things come onto the party screen and leave it: one rule for every fade
 // there, whether the scene composites it (a fade group, Frame::group) or the
 // stage paints it over the scene (Fade::Level). A fade takes `seconds` from
@@ -1276,7 +1282,7 @@ void main() {
             if (callback) { GlState state(gl_); callback(); }
         };
         QElapsedTimer phase; phase.start();
-        const auto lap = [&phase] { const double ms = double(phase.nsecsElapsed()) / 1e6; phase.restart(); return ms; };
+        const auto lap = [&phase] { const double ms = double(phase.nsecsElapsed()) / nsPerMs; phase.restart(); return ms; };
         const auto average = [](double& value, double sample) { value = value * (1 - timingWeight) + sample * timingWeight; };
         // All providers participate in the same ordered passes, independently
         // of which retained module connected/was reloaded first.
@@ -1433,7 +1439,7 @@ void main() {
     // gone. The groups' pace is the scene's own record clock.
     void fadeGroups(std::vector<Sprite>& sprites)
     {
-        const double elapsed = fadeClock_.isValid() ? fadeClock_.restart() / 1000.0 : (fadeClock_.start(), 0.0);
+        const double elapsed = lapSeconds(fadeClock_);
         for (auto& [name, group] : groups_) group.present = false;
         for (const auto& sprite : sprites) if (!sprite.group.isEmpty()) groups_[sprite.group].present = true;
         std::vector<Sprite> leaving;

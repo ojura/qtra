@@ -98,11 +98,9 @@
 namespace {
 using party_text::rectJson;
 constexpr double pi = 3.14159265358979323846;
-// Time units: the stage's clocks count milliseconds or nanoseconds.
-constexpr int msPerSecond = 1000;
-constexpr double nsPerMs = 1e6;
-// Seconds since the clock's last lap, starting it on the first; restarts it.
-double lapSeconds(QElapsedTimer& clock) { return clock.isValid() ? clock.restart() / double(msPerSecond) : (clock.start(), 0.0); }
+using party_scene::lapSeconds;
+using party_scene::msPerSecond;
+using party_scene::nsPerMs;
 double unit(double x) { return std::clamp(x, 0.0, 1.0); }
 // QPainter's arcs measure angles in sixteenths of a degree.
 constexpr int arcUnits = 16;
