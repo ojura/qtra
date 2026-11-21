@@ -669,6 +669,7 @@ void RuntimeAgent::registerCoreCommands()
     add("patch.entries", {}, &RuntimeAgent::handlePatchEntries);
     add("patch.release", {"bindingIds", "entry", "removeGateways"},
         &RuntimeAgent::handlePatchRelease);
+    add("patch.check", {"symbols"}, &RuntimeAgent::handlePatchCheck);
     add("snippet.load", {"path", "acceptUnchecked", "acceptHeaders"}, &RuntimeAgent::handleSnippetLoad);
     add("snippet.run", {"moduleId", "executor", "target", "request"}, &RuntimeAgent::handleSnippetRun);
     add("snippet.release", {"moduleId", "executor", "target", "request"}, &RuntimeAgent::handleSnippetRelease);
@@ -1119,6 +1120,34 @@ void RuntimeAgent::handlePatchRelease(QLocalSocket* socket,
         result.insert(QStringLiteral("note"), error);
     }
     publishEvent(QStringLiteral("patch.released"), result);
+    sendSuccess(socket, requestId, result);
+}
+
+void RuntimeAgent::handlePatchCheck(QLocalSocket* socket,
+                                    const QJsonValue& requestId,
+                                    const QJsonObject& parameters)
+{
+    const QJsonValue symbols = parameters.value(QStringLiteral("symbols"));
+    if (!symbols.isArray()) {
+        sendError(socket, requestId, QStringLiteral("invalid_params"),
+                  QStringLiteral("symbols must be an array of dynamic symbol names"));
+        return;
+    }
+    QJsonArray result;
+    for (const QJsonValue& value : symbols.toArray()) {
+        const QByteArray name = value.toString().toUtf8();
+        void* address = name.isEmpty() ? nullptr : ::dlsym(RTLD_DEFAULT, name.constData());
+        if (address == nullptr) {
+            result.append(QJsonObject{
+                {QStringLiteral("symbol"), value.toString()},
+                {QStringLiteral("code"), RUNTIME_AGENT_PATCH_BIND_TARGET_UNPATCHABLE},
+                {QStringLiteral("error"),
+                 QStringLiteral("no dynamic symbol of this name is loaded")},
+            });
+            continue;
+        }
+        result.append(runtime_agent::PatchService::instance().check(address));
+    }
     sendSuccess(socket, requestId, result);
 }
 

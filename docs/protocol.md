@@ -293,6 +293,13 @@ passes `RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE`.
   dynamic symbol or `0x` address): every one, or none if any is not live.
   `removeGateways: true` also puts the function's own opening bytes back at each
   relocated entry left with nothing bound. Published as `patch.released`.
+- `patch.check {symbols}` answers, for each dynamic symbol, what binding a
+  replacement for it would do at its entry, decided the way `patch_bind`
+  decides it and without writing anything: `redirect` (`prepared area`,
+  `relocated prologue`, or `installed` for an entry that already has a
+  gateway) and `write` (`spin-and-drain` or `same-thread-request-boundary`),
+  or the `code` and `error` `patch_bind` would refuse with. Tools ask it before
+  building a replacement the host would refuse.
 
 ### Explicitly unsafe operations
 

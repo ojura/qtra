@@ -258,6 +258,9 @@ private:
     void handleEventHistory(QLocalSocket* socket,
                            const QJsonValue& requestId,
                            const QJsonObject& parameters);
+    void handlePatchCheck(QLocalSocket* socket,
+                          const QJsonValue& requestId,
+                          const QJsonObject& parameters);
     void handlePatchEntries(QLocalSocket* socket,
                             const QJsonValue& requestId,
                             const QJsonObject& parameters);

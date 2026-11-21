@@ -54,6 +54,57 @@ private:
     QThread* m_thread;
 };
 
+} // namespace
+
+// How one write at an entry is made safe, decided here for installing a
+// gateway, for checking an entry and for removing a gateway: at a request
+// boundary when the build's manifest declares or proves that every caller of
+// the target runs on the patching thread, which is then the only one that
+// could be inside the entry, and otherwise by spin-and-drain, which needs no
+// claim about callers and stops no thread.
+class EntryWrite final {
+public:
+    EntryWrite(QThread* thread, const CoverageDecision& decision)
+        : m_boundary(thread)
+        , m_atBoundary(authorizesLiveTextWrite(decision, m_boundaryWhy))
+    {
+    }
+
+    [[nodiscard]] bool atBoundary() const noexcept { return m_atBoundary; }
+
+    // Whether writing `bytes` at `address` can be made safe this way.
+    [[nodiscard]] bool usableAt(void* address, const std::size_t bytes, const QString& name,
+                                QString& error) const
+    {
+        std::string drainWhy;
+        if (m_atBoundary || SpinAndDrain::usableAt(address, bytes, drainWhy)) {
+            return true;
+        }
+        error = QStringLiteral("%1's entry cannot be written safely while the process runs. "
+                               "Spin-and-drain: %2. Request boundary: %3")
+                    .arg(name, QString::fromStdString(drainWhy), m_boundaryWhy);
+        return false;
+    }
+
+    [[nodiscard]] Quiescer& quiescer() noexcept
+    {
+        return m_atBoundary ? static_cast<Quiescer&>(m_boundary) : static_cast<Quiescer&>(m_drain);
+    }
+
+    // The writer to use, or none for the one the entry's manager keeps.
+    [[nodiscard]] TextWriter* writer() noexcept { return m_atBoundary ? nullptr : &m_drain; }
+
+    [[nodiscard]] const SpinAndDrain& drain() const noexcept { return m_drain; }
+
+private:
+    PatchingThreadBoundary m_boundary;
+    SpinAndDrain m_drain;
+    QString m_boundaryWhy;
+    bool m_atBoundary;
+};
+
+namespace {
+
 QJsonObject describeAdmission(const LiveTextWriteAdmission& admitted)
 {
     return QJsonObject{
@@ -85,13 +136,18 @@ QString PatchService::symbolAt(const void* address)
     return QString::fromLatin1(info.dli_sname);
 }
 
+QThread* PatchService::patchingThread() const
+{
+    if (m_thread != nullptr) {
+        return m_thread;
+    }
+    return QCoreApplication::instance() != nullptr ? QCoreApplication::instance()->thread()
+                                                   : nullptr;
+}
+
 bool PatchService::onPatchingThread(QString& error) const
 {
-    QThread* thread = m_thread;
-    if (thread == nullptr && QCoreApplication::instance() != nullptr) {
-        thread = QCoreApplication::instance()->thread();
-    }
-    if (QThread::currentThread() == thread) {
+    if (QThread::currentThread() == patchingThread()) {
         return true;
     }
     error = QStringLiteral(
@@ -109,6 +165,70 @@ CoverageDecision PatchService::coverageFor(void* target)
         key, readCoverageManifest(coverageManifestPath(buildId), buildId, key));
 }
 
+std::int32_t PatchService::routeEntry(void* target,
+                                      const QString& name,
+                                      const EntryWrite& write,
+                                      EntryRoute& route,
+                                      QString& error) const
+{
+    std::string preparedWhy;
+    std::string relocationWhy;
+    route.prepared = resolvePatchSite(target, patchAreaBytes, route.site, preparedWhy);
+    const bool relocatable =
+        !route.prepared && planPrologueRelocation(target, route.plan, relocationWhy);
+    if (!route.prepared && !relocatable) {
+        error = QStringLiteral(
+                    "%1 cannot be redirected at its entry. It has no prepared area (%2), and "
+                    "its opening instructions cannot be moved (%3). Compiling its translation "
+                    "unit with -fpatchable-function-entry gives it a prepared area; calls into "
+                    "it from another loaded object can be redirected through that object's "
+                    "GOT slot instead")
+                    .arg(name, QString::fromStdString(preparedWhy),
+                         QString::fromStdString(relocationWhy));
+        return RUNTIME_AGENT_PATCH_BIND_TARGET_UNPATCHABLE;
+    }
+    route.patchAddress = route.prepared ? route.site.patchAddress : route.plan.patchAddress;
+    route.writtenBytes = route.prepared ? route.site.availableBytes : route.plan.takenBytes;
+
+    if (!write.usableAt(route.patchAddress, route.writtenBytes, name, error)) {
+        return RUNTIME_AGENT_PATCH_BIND_REFUSED;
+    }
+    return RUNTIME_AGENT_PATCH_OK;
+}
+
+QJsonObject PatchService::check(void* target)
+{
+    const QString symbol = symbolAt(target);
+    const QString name = symbol.isEmpty() ? pointerString(target) : symbol;
+    QJsonObject result{{QStringLiteral("entry"), pointerString(target)},
+                       {QStringLiteral("symbol"), symbol}};
+    // Asked without making a manager for an entry nothing was bound at.
+    PatchRegistry& registry = PatchRegistry::instance();
+    for (void* entry : registry.entries()) {
+        if (entry == target && registry.forEntry(entry).state() != PatchState::NoGateway) {
+            result.insert(QStringLiteral("code"), RUNTIME_AGENT_PATCH_OK);
+            result.insert(QStringLiteral("redirect"), QStringLiteral("installed"));
+            return result;
+        }
+    }
+    EntryRoute route;
+    QString error;
+    const EntryWrite write(patchingThread(), coverageFor(target));
+    const std::int32_t code = routeEntry(target, name, write, route, error);
+    result.insert(QStringLiteral("code"), code);
+    if (code != RUNTIME_AGENT_PATCH_OK) {
+        result.insert(QStringLiteral("error"), error);
+        return result;
+    }
+    result.insert(QStringLiteral("redirect"), route.prepared ? QStringLiteral("prepared area")
+                                                             : QStringLiteral("relocated prologue"));
+    result.insert(QStringLiteral("write"), write.atBoundary()
+                      ? QStringLiteral("same-thread-request-boundary")
+                      : QStringLiteral("spin-and-drain"));
+    result.insert(QStringLiteral("bytesWritten"), static_cast<qint64>(route.writtenBytes));
+    return result;
+}
+
 std::int32_t PatchService::prepareEntry(void* target,
                                         const QString& symbol,
                                         const CoverageDecision& decision,
@@ -121,52 +241,23 @@ std::int32_t PatchService::prepareEntry(void* target,
     }
 
     const QString name = symbol.isEmpty() ? pointerString(target) : symbol;
-    std::string preparedWhy;
-    std::string relocationWhy;
-    PatchSite site;
-    ProloguePlan plan;
-    const bool prepared = resolvePatchSite(target, patchAreaBytes, site, preparedWhy);
-    const bool relocatable = !prepared && planPrologueRelocation(target, plan, relocationWhy);
-    if (!prepared && !relocatable) {
-        error = QStringLiteral(
-                    "%1 cannot be redirected at its entry. It has no prepared area (%2), and "
-                    "its opening instructions cannot be moved (%3). Compiling its translation "
-                    "unit with -fpatchable-function-entry gives it a prepared area; calls into "
-                    "it from another loaded object can be redirected through that object's "
-                    "GOT slot instead")
-                    .arg(name, QString::fromStdString(preparedWhy),
-                         QString::fromStdString(relocationWhy));
-        return RUNTIME_AGENT_PATCH_BIND_TARGET_UNPATCHABLE;
+    EntryRoute route;
+    EntryWrite write(patchingThread(), decision);
+    if (const std::int32_t code = routeEntry(target, name, write, route, error);
+        code != RUNTIME_AGENT_PATCH_OK) {
+        return code;
     }
 
     std::string nativeError;
-    if (prepared && !replacementIsReachable(site, replacement, nativeError)) {
+    if (route.prepared && !replacementIsReachable(route.site, replacement, nativeError)) {
         error = QString::fromStdString(nativeError);
         return RUNTIME_AGENT_PATCH_BIND_REPLACEMENT_UNREACHABLE;
     }
 
-    void* const patchAddress = prepared ? site.patchAddress : plan.patchAddress;
-    const std::size_t writtenBytes = prepared ? site.availableBytes : plan.takenBytes;
     const std::string buildId = hostBuildId().toStdString();
-
-    // At a request boundary where the manifest allows it, otherwise drained.
-    QString boundaryWhy;
-    QThread* thread = m_thread != nullptr ? m_thread
-        : QCoreApplication::instance() != nullptr ? QCoreApplication::instance()->thread()
-                                                  : nullptr;
-    PatchingThreadBoundary boundary(thread);
-    SpinAndDrain drain;
-    const bool atBoundary = authorizesLiveTextWrite(decision, boundaryWhy);
-    std::string drainWhy;
-    if (!atBoundary && !SpinAndDrain::usableAt(patchAddress, writtenBytes, drainWhy)) {
-        error = QStringLiteral("%1's entry cannot be written safely while the process runs. "
-                               "Spin-and-drain: %2. Request boundary: %3")
-                    .arg(name, QString::fromStdString(drainWhy), boundaryWhy);
-        return RUNTIME_AGENT_PATCH_BIND_REFUSED;
-    }
-    Quiescer& quiescer = atBoundary ? static_cast<Quiescer&>(boundary)
-                                    : static_cast<Quiescer&>(drain);
-    TextWriter* writer = atBoundary ? nullptr : &drain;
+    const bool atBoundary = write.atBoundary();
+    Quiescer& quiescer = write.quiescer();
+    TextWriter* writer = write.writer();
     const LiveTextWriteAdmission admission = atBoundary
         ? LiveTextWriteAdmission(
               WriteAdmissionBasis::RequestBoundary, quiescer.name(), name.toStdString(),
@@ -179,16 +270,14 @@ std::int32_t PatchService::prepareEntry(void* target,
                                  "shown to be outside the bytes written",
                                  buildId);
 
-    const bool installed = prepared
-        ? patches.installGateway(site, admission, quiescer, nativeError, writer)
-        : patches.installRelocatedGateway(plan, admission, quiescer, nativeError, writer);
+    const bool installed = route.prepared
+        ? patches.installGateway(route.site, admission, quiescer, nativeError, writer)
+        : patches.installRelocatedGateway(route.plan, admission, quiescer, nativeError, writer);
     if (!atBoundary) {
-        m_writes.insert(target, WriteRecord{
-            std::chrono::duration_cast<std::chrono::microseconds>(drain.held()).count(),
-            std::chrono::duration_cast<std::chrono::microseconds>(drain.drained()).count(),
-            static_cast<qint64>(drain.threadsObserved())});
+        recordWrite(target, write);
     }
     if (!installed) {
+        const SpinAndDrain& drain = write.drain();
         error = QStringLiteral("installing a gateway at %1 failed: %2")
                     .arg(name, QString::fromStdString(!drain.refusal().empty() ? drain.refusal()
                                                                                : nativeError));
@@ -380,13 +469,10 @@ std::int32_t PatchService::release(const std::vector<std::uint64_t>& bindingIds,
             if (member.manager->state() != PatchState::GatewayOriginal) {
                 continue;
             }
-            SpinAndDrain drain;
             std::string why;
-            if (!member.manager->removeGateway(drain, &drain, why)) {
+            if (!removeGateway(member.entry, why)) {
                 kept.append(QStringLiteral("%1: %2").arg(symbolAt(member.entry),
                                                          QString::fromStdString(why)));
-            } else {
-                m_writes.remove(member.entry);
             }
         }
     }
@@ -423,20 +509,37 @@ std::int32_t PatchService::releaseEntry(void* entry,
     if (!onPatchingThread(error)) {
         return RUNTIME_AGENT_PATCH_UNBIND_REFUSED;
     }
-    SpinAndDrain drain;
     std::string why;
-    if (!PatchRegistry::instance().knows(entry)
-        || !PatchRegistry::instance().forEntry(entry).removeGateway(drain, &drain, why)) {
+    if (!PatchRegistry::instance().knows(entry) || !removeGateway(entry, why)) {
         error = QStringLiteral("the gateway at %1 stays: %2")
                     .arg(pointerString(entry),
                          why.empty() ? QStringLiteral("it has none") : QString::fromStdString(why));
         return RUNTIME_AGENT_PATCH_UNBIND_REFUSED;
     }
-    m_writes.remove(entry);
     if (m_observer) {
         m_observer(entry);
     }
     return RUNTIME_AGENT_PATCH_OK;
+}
+
+bool PatchService::removeGateway(void* entry, std::string& why)
+{
+    EntryWrite write(patchingThread(), coverageFor(entry));
+    if (!PatchRegistry::instance().forEntry(entry).removeGateway(write.quiescer(), write.writer(),
+                                                                 why)) {
+        return false;
+    }
+    m_writes.remove(entry);
+    return true;
+}
+
+void PatchService::recordWrite(void* entry, const EntryWrite& write)
+{
+    const SpinAndDrain& drain = write.drain();
+    m_writes.insert(entry, WriteRecord{
+        std::chrono::duration_cast<std::chrono::microseconds>(drain.held()).count(),
+        std::chrono::duration_cast<std::chrono::microseconds>(drain.drained()).count(),
+        static_cast<qint64>(drain.threadsObserved())});
 }
 
 QJsonArray PatchService::entries()

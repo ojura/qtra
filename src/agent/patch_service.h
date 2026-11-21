@@ -38,6 +38,8 @@
 #include "agent/agent_abi.h"
 #include "agent/coverage_manifest.h"
 #include "agent/patch_manager.h"
+#include "agent/patch_site.h"
+#include "agent/prologue_relocation.h"
 
 #include <QHash>
 #include <QJsonArray>
@@ -46,11 +48,14 @@
 
 #include <cstdint>
 #include <functional>
+#include <string>
 #include <vector>
 
 class QThread;
 
 namespace runtime_agent {
+
+class EntryWrite;
 
 struct PatchRequest {
     void* target = nullptr;
@@ -114,6 +119,13 @@ public:
     // What the build decided about replacing one target, for status.
     [[nodiscard]] CoverageDecision coverageFor(void* target);
 
+    // What binding a replacement for target would do at its entry, decided
+    // the way bind decides it and without writing anything: how the entry
+    // would be redirected and how the write made safe, or the refusal bind
+    // would give (code and error). Whether a replacement can be reached from
+    // a prepared area depends on the replacement, so it is left to bind.
+    [[nodiscard]] QJsonObject check(void* target);
+
     // Every entry with a gateway: its symbol, how it was redirected and under
     // what, and the bindings live on it.
     [[nodiscard]] QJsonArray entries();
@@ -124,7 +136,29 @@ public:
 private:
     PatchService() = default;
 
+    [[nodiscard]] QThread* patchingThread() const;
     [[nodiscard]] bool onPatchingThread(QString& error) const;
+
+    // How an entry would be redirected, and whether the write can be made
+    // safe the way `write` makes it (EntryWrite, in patch_service.cpp, which
+    // decides that for every write at an entry: installing, checking,
+    // removing).
+    struct EntryRoute {
+        bool prepared = false;
+        PatchSite site;
+        ProloguePlan plan;
+        void* patchAddress = nullptr;
+        std::size_t writtenBytes = 0;
+    };
+    [[nodiscard]] std::int32_t routeEntry(void* target,
+                                          const QString& name,
+                                          const EntryWrite& write,
+                                          EntryRoute& route,
+                                          QString& error) const;
+    // Puts a relocated entry's own bytes back, written the way EntryWrite
+    // decides for that entry.
+    [[nodiscard]] bool removeGateway(void* entry, std::string& why);
+    void recordWrite(void* entry, const EntryWrite& write);
     [[nodiscard]] std::int32_t prepareEntry(void* target,
                                             const QString& symbol,
                                             const CoverageDecision& decision,
