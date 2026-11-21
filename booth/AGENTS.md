@@ -50,8 +50,10 @@ act:
   connection into an object; call it first in the destructor of any party
   object whose children's signals reach its members.
 - **Shared registries:** the scene, command and formation registries are named
-  children of the host cube, one object per layout version
-  (`include/demo/party_registry.h`). A layout change raises its layout number.
+  children of the host cube, one object per identity of their code
+  (`include/demo/party_registry.h`, `include/agent/shared_object.h`). Change
+  them as freely as any other code: agentctl's reload and up bring every module
+  that joins a changed registry in together.
 - **Shared headers:** each header in `booth/stage` and `include/demo` includes
   the Qt headers for the types it uses, so it compiles as the first include of
   any module. `booth/tests/test_headers.py` compiles each one alone.
