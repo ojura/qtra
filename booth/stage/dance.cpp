@@ -212,12 +212,9 @@ struct CongaAct {
     static QColor head() { return QColor(13, 22, 36, 245); }
     static QColor leaderHead() { return QColor(8, 13, 25, 245); }
     static QColor eyes() { return QColor("#ccfbff"); }
-    // The marks: the walkers join the end of the line; the flyer leads it,
-    // flyerAhead of the leader along the path and flyerAltitude above it.
-    // Its floor point runs flyerFront in front of the path's front edge
-    // (pathRow + pathWave), so it is nearer than every robot of the line.
+    // The marks: the walkers join the end of the line; the flyer leads it.
     static constexpr int firstWalker = robots;
-    static constexpr double flyerAhead = .07, flyerAltitude = .24, flyerFront = .01, laneRow = .80, laneAltitude = .40;
+    static constexpr double flyerAhead = .07, flyerAltitude = .24, laneRow = .80, laneAltitude = .40;
 };
 
 // The kolo: eight dancers hold hands in a ring on an oval floor.
@@ -1165,16 +1162,7 @@ private:
             using C = CongaAct;
             for (int k = 0; k < 2; ++k)
                 result.walkers.push_back({congaPoint(w, h, t, congaProgress(t, C::firstWalker + k)), 0, 1, false});
-            // The flyer is drawn over the path, but a depth taken from the path
-            // would follow its wave: the leader's floor point and the flyer's
-            // swap which is nearer twice in every wave while the flyer hovers
-            // over the leader's raised prop, and the flyer would jump through
-            // the prop. Its floor point therefore runs on one row in front of
-            // the whole line, and its height makes up the difference, so it is
-            // drawn where the path puts it and always passes in front.
-            const QPointF over = congaPoint(w, h, t, fraction(C::start + t * C::speed + C::flyerAhead));
-            const double front = h * (C::pathRow + C::pathWave + C::flyerFront);
-            result.flyers.push_back({QPointF(over.x(), front), front - over.y() + h * C::flyerAltitude, 1, true});
+            result.flyers.push_back({congaPoint(w, h, t, fraction(C::start + t * C::speed + C::flyerAhead)), h * C::flyerAltitude, 1, true});
             result.laneY = h * C::laneRow; result.laneAltitude = h * C::laneAltitude;
         } else if (act == QStringLiteral("stadium")) {
             // Walkers stand in the aisle between the rows; the flyer films the crowd.

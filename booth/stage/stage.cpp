@@ -4531,6 +4531,9 @@ public:
             }
             result.insert(QStringLiteral("keepClear"), QJsonObject{{QStringLiteral("regions"), regions}, {QStringLiteral("shifts"), shifts},
                                                                    {QStringLiteral("avoids"), avoids}});
+            // Per flyer, the actors whose side it holds and the changes of side
+            // it refused (FlyerSides).
+            result.insert(QStringLiteral("flyerSides"), flyerSides_.status());
             // The motion rule and what moves by it now: each move out of the
             // way in pixels per second, each delivery's size in its fraction
             // per second.
@@ -6100,6 +6103,11 @@ private:
         }
         if (layerDirty_) { update(); QMetaObject::invokeMethod(this, [this] { applyControlCover(); }, Qt::QueuedConnection); }
         const QRectF stageArea(0, 0, w, h);
+        // The scene's actors of the frame before, which every flyer keeps its
+        // side of while it overlaps them (FlyerSides).
+        static const std::vector<party_scene::Sprite> none;
+        const auto& composed = scene_ ? scene_->composed() : none;
+        flyerSides_.beginFrame();
         if (mode == QStringLiteral("robots")) {
             using S = FleetScene;
             const auto fleet = frame.group(QStringLiteral("stage.fleet"));
@@ -6115,10 +6123,12 @@ private:
                 const QRectF drawn = frame.measure([&](QPainter& p) {
                     robot(p, kind, raw.at, raw.scale, t + kind, t * S::rollSpeed, raw.facing, pulse, raw.carrying);
                 });
-                const auto pose = moved(raw, clearShift(id, [&](QPointF shift) { return drawn.translated(shift); },
-                                                        std::max(drawn.width() * S::approachShare, S::approach * u), stageArea, raw.flying, t), h);
+                auto pose = moved(raw, clearShift(id, [&](QPointF shift) { return drawn.translated(shift); },
+                                                  std::max(drawn.width() * S::approachShare, S::approach * u), stageArea, raw.flying, t), h);
+                if (pose.flying) pose.depth = flyerSides_.hold(id, pose.depth, drawn.translated(pose.at - raw.at), composed, id);
                 if (pose.flying) frame.ground(id + QStringLiteral("-shadow"), [&](QPainter& p) {
-                    // A flyer's shadow marks the floor point that sets its depth.
+                    // A flyer's shadow marks the floor point its depth comes
+                    // from, apart from the sides it holds (FlyerSides).
                     p.setPen(Qt::NoPen); p.setBrush(QColor(0, 0, 0, int(S::shadowAlpha * present)));
                     p.drawEllipse(pose.floor, S::shadowWidth * pose.scale, S::shadowHeight * pose.scale);
                 });
@@ -6144,10 +6154,12 @@ private:
             const QRectF drawn = frame.measure([&](QPainter& p) {
                 robot(p, delivery.kind, raw.at, raw.scale, t, raw.at.x(), 1, pulse, raw.carrying);
             });
-            const auto pose = moved(raw, clearShift(id, [&](QPointF shift) {
+            auto pose = moved(raw, clearShift(id, [&](QPointF shift) {
                 const QRectF robotBox = drawn.translated(shift);
                 return talking ? robotBox.united(bubbleAt(w, h, u, delivery, t, moved(raw, shift, h)).box) : robotBox;
             }, S::deliveryApproach * u, stageArea, raw.flying, t), h);
+            const float floorDepth = pose.depth;
+            if (pose.flying) pose.depth = flyerSides_.hold(id, pose.depth, drawn.translated(pose.at - raw.at), composed, id);
             frame.add(id, pose.depth, [&](QPainter& p) {
                 robot(p, delivery.kind, pose.at, pose.scale, t, pose.at.x(), 1, pulse, pose.carrying);
             });
@@ -6169,7 +6181,10 @@ private:
                 const QPointF flying = at - deck;
                 at += clearShift(id + QStringLiteral("-record-flight"), [&](QPointF shift) { return record.translated(flying + shift); },
                                  0, stageArea, true, t, QPointF(0, pickup.y() - at.y()));
-                frame.add(id + QStringLiteral("-record"), pose.depth, [&](QPainter& p) {
+                // The record flies too, from its robot's floor point.
+                const float recordDepth = flyerSides_.hold(id + QStringLiteral("-record"), floorDepth,
+                                                           record.translated(at - deck), composed, id);
+                frame.add(id + QStringLiteral("-record"), recordDepth, [&](QPainter& p) {
                     p.save(); p.setOpacity(fade); disc(p, at, radius, orange, turn); p.restore();
                 });
             }
@@ -8000,6 +8015,9 @@ private:
     bool marksActive_ = false;
     struct Clearing { QPointF offset; party_motion::Follower motion; bool flies = false; };
     mutable std::map<QString, Clearing> clearings_;
+    // Every flying actor's depth goes through it: a flyer changes sides of an
+    // actor it overlaps only beside it (party_scene::FlyerSides).
+    party_scene::FlyerSides flyerSides_;
     QPointer<party_scene::Commands> commands_;
     QPointer<QObject> fileCommands_, agentCommands_;   // owners of declared commands
     QFileSystemWatcher commandsWatcher_;
