@@ -924,6 +924,11 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
     def test_deliveries_queue_for_the_centre_and_follow_the_dispatcher(self):
         (self.folder / "admin-token").write_text("private-fixture-token")
         self.run_stage(stateFile=str(self.state_file))
+        # The fleet in the order the stage declares its robots; the dispatcher
+        # takes them in turn in that order.
+        fleet = [r["key"].split(".", 1)[1] for r in self.des_model()["resources"] if r["key"].startswith("robot.")]
+        self.assertEqual(len(fleet), 4)
+        first, second, third, fourth = fleet
         lane = lambda: [(d["kind"], d["phase"], d["text"]) for d in self.run_stage()["deliveries"]]
         told = []
 
@@ -943,49 +948,49 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
                 time.sleep(.1)
             self.fail(message)
 
-        # The first song's delivery takes MORUS, the first in turn. Three
-        # commands follow at once: /robot names EagleRed, /dostava takes the
-        # next free robot after MORUS, which is VIV since EagleRed is out, and
-        # /posveta prefers EagleRed but takes the next free one in turn while
-        # EagleRed is out, which is Navines.
-        self.eventually(lambda: [kind for kind, _, _ in lane()] == ["MORUS"], "the first song did not send MORUS")
-        for line in ("/robot EagleRed Prva poruka", "/dostava Druga poruka", "/posveta Treća poruka"):
+        # The first song's delivery takes the fourth robot, the first in turn.
+        # Three commands follow at once: /robot asks for the first robot,
+        # /dostava takes the next free robot after the fourth, which is the
+        # second since the first is out, and /posveta prefers the first but
+        # takes the next free one in turn while it is out, the third.
+        self.eventually(lambda: [kind for kind, _, _ in lane()] == [fourth], "the first song did not send the fourth robot")
+        for line in (f"/robot {first} Prva poruka", "/dostava Druga poruka", "/posveta Treća poruka"):
             self.run_stage(runCommand=line, sender="test")
-        sent = [("MORUS", "Posebna dostava: Atomic Song"), ("EagleRed", "Prva poruka"), ("VIV", "Druga poruka"), ("Navines", "Treća poruka")]
+        sent = [(fourth, "Posebna dostava: Atomic Song"), (first, "Prva poruka"), (second, "Druga poruka"), (third, "Treća poruka")]
         self.assertEqual([(kind, words) for kind, _, words in lane()], sent, "the robots did not set off as the dispatcher chose")
-        self.assertEqual(self.console_job("/dostava Druga poruka", "ok")["notice"], "VIV dostavlja.")
+        self.assertEqual(self.console_job("/dostava Druga poruka", "ok")["notice"], f"{second} dostavlja.")
 
         # With every robot out, a delivery that names none waits for any of
         # them, one that names its robot waits for that robot, and of a burst
         # of song changes only the newest waits.
         self.run_stage(runCommand="/dostava Četvrta poruka", sender="test")
-        self.run_stage(runCommand="/robot VIV Peta poruka", sender="test")
-        self.assertIn({"kind": "progress", "text": "čeka: EagleRed ili VIV ili Navines ili MORUS"},
+        self.run_stage(runCommand=f"/robot {second} Peta poruka", sender="test")
+        self.assertIn({"kind": "progress", "text": "čeka: " + " ili ".join(fleet)},
                       self.console_job("/dostava Četvrta poruka", "running")["output"])
-        self.assertIn({"kind": "progress", "text": "čeka: VIV"}, self.console_job("/robot VIV Peta poruka", "running")["output"])
+        self.assertIn({"kind": "progress", "text": f"čeka: {second}"}, self.console_job(f"/robot {second} Peta poruka", "running")["output"])
         for number in (1, 2, 3):
             self.state["nowPlaying"].update(title=f"Pjesma {number}", uid=f"burst-{number}")
             self.state["revision"] += 1
             self.write_state()
             self.eventually(lambda: self.run_stage()["trackTitle"] == f"Pjesma {number}", "the song change did not arrive")
-            self.assertEqual(self.run_stage()["des"]["waiting"], {"delivery": 1, "call.VIV": 1, "news": 1},
+            self.assertEqual(self.run_stage()["des"]["waiting"], {"delivery": 1, f"call.{second}": 1, "news": 1},
                              "a song change did not replace the waiting one")
         self.assert_des_consistent("while three deliveries wait for robots")
 
         # Each robot tells its own words at the centre, one at a time, in the
-        # order the robots set off. MORUS is back first and takes the waiting
-        # /dostava, which came before the song; EagleRed then takes the song;
-        # VIV, named by /robot, takes its own run although free robots came
-        # back before it.
+        # order the robots set off. The fourth robot is back first and takes
+        # the waiting /dostava, which came before the song; the first then
+        # takes the song; the second, asked for by /robot, takes its own run
+        # although free robots came back before it.
         watch(lambda current: not current and not self.run_stage()["des"]["waiting"], "the deliveries did not finish", 150)
-        self.assertEqual(told, sent + [("MORUS", "Četvrta poruka"), ("EagleRed", "Posebna dostava: Pjesma 3"), ("VIV", "Peta poruka")])
-        self.assertEqual(self.console_job("/dostava Četvrta poruka", "ok")["notice"], "MORUS dostavlja.")
-        self.assertEqual(self.console_job("/robot VIV Peta poruka", "ok")["notice"], "VIV je krenuo.")
+        self.assertEqual(told, sent + [(fourth, "Četvrta poruka"), (first, "Posebna dostava: Pjesma 3"), (second, "Peta poruka")])
+        self.assertEqual(self.console_job("/dostava Četvrta poruka", "ok")["notice"], f"{fourth} dostavlja.")
+        self.assertEqual(self.console_job(f"/robot {second} Peta poruka", "ok")["notice"], f"{second} je krenuo.")
         fired = self.fired()
-        for name in ("EagleRed", "VIV", "Navines", "MORUS"):
+        for name in fleet:
             started = fired[f"carry.{name}"] + fired[f"brings.{name}"] + fired[f"called.{name}"]
             self.assertEqual((fired[f"tells.{name}"], fired[f"leaves.{name}"], fired[f"home.{name}"]), (started, started, started), name)
-        self.assertEqual(sum(fired[f"brings.{name}"] for name in ("EagleRed", "VIV", "Navines", "MORUS")), 2)
+        self.assertEqual(sum(fired[f"brings.{name}"] for name in fleet), 2)
         self.assertEqual(self.run_stage()["des"]["held"], [])
 
     def test_captions_queue_for_the_band_and_asides_follow_the_scene(self):

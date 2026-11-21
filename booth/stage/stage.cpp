@@ -4747,6 +4747,7 @@ private:
                 const QRectF drawn = frame.measure([&](QPainter& p) {
                     robot(p, kind, raw.at, raw.scale, t + kind, t * 18, raw.facing, pulse, raw.carrying);
                 });
+                publishFootprint(kind, drawn.width(), w);
                 const auto pose = moved(raw, clearShift(id, [&](QPointF shift) { return drawn.translated(shift); },
                                                         std::max(drawn.width() * .5, 120 * u), stageArea, t), h);
                 if (pose.flying) frame.ground(id + QStringLiteral("-shadow"), [&](QPainter& p) {
@@ -4775,6 +4776,7 @@ private:
             const QRectF drawn = frame.measure([&](QPainter& p) {
                 robot(p, delivery.kind, raw.at, raw.scale, t, raw.at.x(), 1, pulse, raw.carrying);
             });
+            publishFootprint(delivery.kind, drawn.width(), w);
             const auto pose = moved(raw, clearShift(id, [&](QPointF shift) {
                 const QRectF robotBox = drawn.translated(shift);
                 return talking ? robotBox.united(bubbleAt(w, h, u, delivery, t, moved(raw, shift, h)).box) : robotBox;
@@ -4791,7 +4793,7 @@ private:
                 const double radius = 28 * u * graphicsScale(), turn = t * 36;
                 const QPointF pickup(pose.at.x() + (delivery.kind == 2 ? 47 * pose.scale : 0),
                                      pose.at.y() + (robotFlies(delivery.kind) ? 54 : delivery.kind == 2 ? -12 : -39) * pose.scale);
-                const QPointF deck(w * .5, h * .57);
+                const QPointF deck(w * centreX, h * .57);
                 const QRectF record = frame.measure([&](QPainter& p) { disc(p, deck, radius, orange, turn); });
                 const QPointF landing = deck + clearShift(id + QStringLiteral("-record"),
                     [&](QPointF shift) { return record.translated(shift); }, 0, stageArea, t, QPointF(0, pickup.y() - deck.y()));
@@ -4872,6 +4874,9 @@ private:
         double phaseStart = 0, handover = 1e12;
     };
     static constexpr double tellSeconds = 6.5, handoverAfter = 3.0;
+    // Where the stage centre is, as a fraction of the pane's width: the
+    // robots tell their messages there, and the centre resource says so.
+    static constexpr double centreX = .5;
     double lanePlace(const Delivery& delivery, double t) const
     {
         return delivery.from + (delivery.to - delivery.from) * smooth((t - delivery.moveStart) / std::max(.05, delivery.moveSeconds));
@@ -5033,7 +5038,7 @@ private:
         pose.scale = std::min({(delivery.kind == 3 ? 3.3 : 1.45) * u * graphicsScale(),
                                std::max(smallestDelivery, (bottom - top - 36) / (flies ? 112 : 90)), delivery.fit.scale});
         const double offscreen = 78 * pose.scale, place = lanePlace(delivery, t);
-        const double x = place <= 1 ? -offscreen + place * (w * .5 + offscreen) : w * .5 + (place - 1) * (w * .5 + offscreen);
+        const double x = place <= 1 ? -offscreen + place * (w * centreX + offscreen) : w * centreX + (place - 1) * (w * (1 - centreX) + offscreen);
         const double hop = flies ? std::sin(std::clamp(place, 0.0, 1.0) * pi) * 32 * u : 0;
         pose.facing = 1; pose.carrying = t < handoverAt(delivery); pose.flying = flies;
         if (formation.laneY >= 0) {
@@ -5198,7 +5203,7 @@ private:
         // Screen UI that moves does so on whole pixels: the raster engine puts
         // text on whole pixels, so a box moving by fractions would slide under
         // its own words.
-        const QRectF box(std::round(w * .5 - width / 2), std::round(std::max(contentTop(u), pose.at.y() - bubbleRise(pose, height, u))),
+        const QRectF box(std::round(w * centreX - width / 2), std::round(std::max(contentTop(u), pose.at.y() - bubbleRise(pose, height, u))),
                          std::round(width), std::round(height));
         return {box, QPointF(std::clamp(pose.at.x(), box.left() + 12, box.right() - 12), box.bottom()),
                 QPointF(pose.at.x(), pose.at.y() - 28 * pose.scale)};
@@ -5435,16 +5440,13 @@ private:
         // What a view needs to know about an element and the model does not
         // say is declared with it: a tint, the kind of mark a fleet robot
         // stands on, and which resource is the stage centre on the floor.
-        des_->addResource(this, {u"centre"_s, u"sredina pozornice"_s, fleet, 1, {{u"floor"_s, u"centre"_s}}});
+        des_->addResource(this, {u"centre"_s, u"sredina pozornice"_s, fleet, 1, {{u"floor"_s, u"centre"_s}, {u"x"_s, centreX}}});
         deliveryCommand_.declare(des_, this, fleet, DesInput::Queue);
         des_->addInput(this, {u"news"_s, u"nova pjesma ili želja"_s, fleet, DesInput::Latest});
         des_->addOutput(this, {u"deliveries"_s, u"dostavljeno"_s, fleet, {}});
         for (int kind = 0; kind < fleetSize; ++kind) {
             const QString name = robotName(kind);
-            QJsonObject about{{u"tint"_s, robotTint(kind).name()}};
-            // The three robots the stage stands on an act's marks; MORUS only delivers.
-            if (kind < 3) about.insert(u"mark"_s, robotFlies(kind) ? u"flyer"_s : u"walker"_s);
-            des_->addResource(this, {robotResource(kind), name, fleet, 1, about});
+            des_->addResource(this, {robotResource(kind), name, fleet, 1, robotAttrs(kind)});
             robotCommand(kind).declare(des_, this, fleet, DesInput::Queue);
             des_->addJob(this, {deliveryJob("arrive", kind), name + u" dolazi"_s, fleet, [this, kind](const DesToken& part) { deliveryArrives(kind, part); }, {}});
             des_->addJob(this, {deliveryJob("tell", kind), name + u" javlja"_s, fleet, [this](const DesToken& part) { deliveryTells(part); }, {}});
@@ -5544,6 +5546,27 @@ private:
             reportRuleEdit(file.isEmpty() ? ruleFileName() : file, edit);
         });
     }
+    // What a view needs to know about a robot and the model does not say: its
+    // tint, the kind of mark it stands on (MORUS only delivers and has none),
+    // and its footprint, the fraction of the pane's width it takes as drawn.
+    QJsonObject robotAttrs(int kind) const
+    {
+        QJsonObject about{{QStringLiteral("tint"), robotTint(kind).name()}};
+        if (kind < 3) about.insert(QStringLiteral("mark"), robotFlies(kind) ? QStringLiteral("flyer") : QStringLiteral("walker"));
+        if (footprints_[std::size_t(kind)] > 0) about.insert(QStringLiteral("footprint"), footprints_[std::size_t(kind)]);
+        return about;
+    }
+    // A robot's footprint follows the window and graphicsScale: each frame
+    // measures it as drawn, and the robot's attributes change when it moved
+    // by more than the drawing's own movement.
+    void publishFootprint(int kind, double drawnWidth, double w)
+    {
+        if (!des_ || w <= 0) return;
+        const double footprint = std::round(drawnWidth / w * 1000) / 1000;
+        if (std::abs(footprint - footprints_[std::size_t(kind)]) < .004) return;
+        footprints_[std::size_t(kind)] = footprint;
+        des_->setAttrs(this, robotResource(kind), robotAttrs(kind));
+    }
     // The scene's condition, the voice and Spotify as the controller sees
     // them, from the service's state.
     void reportScene() { if (des_) des_->setLevel(QStringLiteral("awake"), sceneMode() != QStringLiteral("quiet")); }
@@ -5556,6 +5579,9 @@ private:
                     voiceLabel() + (available ? QStringLiteral(" je isključen.") : QStringLiteral(" nije dostupan.")));
     }
     static QString voiceLabel() { return QStringLiteral("govor"); }
+    // Whether a line asked for now would be spoken, as the controller answers
+    // for /reci's input: the voice is in service and free.
+    bool voiceTakesLine() { return des_ && !party_scene::DesCommand::blocks(des_->lack(sayCommand_.input())); }
     // The overlay's file name when the request names none.
     static QString ruleFileName() { return QStringLiteral("des-rules.json"); }
     // The Magic box commands whose runs are events for the controller, each
@@ -5710,11 +5736,7 @@ private:
             for (const auto& [stored, shown] : names) if (stored == value) return shown;
             return QString();
         };
-        const auto aloud = [this] {
-            const auto speech = state_.value(QStringLiteral("speech")).toObject();
-            return speech.value(QStringLiteral("enabled")).toBool() && speech.value(QStringLiteral("available")).toBool()
-                ? QStringLiteral("naglas") : QStringLiteral("samo natpis");
-        };
+        const auto aloud = [this] { return voiceTakesLine() ? QStringLiteral("naglas") : QStringLiteral("samo natpis"); };
         const QString speech = QStringLiteral("Govor"), stage = QStringLiteral("Prizor"), look = QStringLiteral("Izgled"), playback = QStringLiteral("Reprodukcija");
 
         add(QStringLiteral("posveta"), {QStringLiteral("dedication")}, QStringLiteral("<tekst>"),
@@ -5759,7 +5781,7 @@ private:
             [this](const CommandCall&, CommandReply reply) {
                 const auto& jokes = commandJokes();
                 const QString words = jokes[jokeIndex_++ % jokes.size()];
-                if (state_.value(QStringLiteral("speech")).toObject().value(QStringLiteral("enabled")).toBool()) speakLine(words, reply);
+                if (voiceTakesLine()) speakLine(words, reply);
                 else caption(words, std::max(7.0, words.size() / 15.0), reply);
             }, aloud);
 
@@ -6202,6 +6224,7 @@ private:
     qint64 runIds_ = 0;
     std::vector<Delivery> deliveries_;
     std::array<double, fleetSize> awaySince_{-1, -1, -1, -1}, backSince_{-100, -100, -100, -100};
+    std::array<double, fleetSize> footprints_{};   // as published in each robot's attributes
     int lastCarrier_ = 2, lastDeliveryKind_ = -1;   // MORUS, the cargo drone, takes the first delivery
     QString lastDeliveryText_;
     double lastDeliveryStart_ = -100, lastAnnounced_ = -100;
