@@ -121,7 +121,11 @@ public:
     };
     // A resource with a "mark" attribute: where its track runs on the board,
     // in window pixels, and its colour.
-    struct Marked { int resource = -1; QString key, mark; QColor colour; QPointF at; };
+    // A resource with a "mark" attribute: where its track runs on the board,
+    // in window pixels, its colour, and its "footprint" attribute, the
+    // fraction of the window's width its performer takes (0 while its owner
+    // has not said).
+    struct Marked { int resource = -1; QString key, mark; QColor colour; QPointF at; double footprint = 0; };
 
     void setName(const QString& name) { name_ = name; }
     void setWords(const Words& words)
@@ -282,7 +286,7 @@ public:
         for (const int i : nodeOf_[ResourceNode]) {
             const Node& node = nodes_[std::size_t(i)];
             const QString mark = node.attrs.value(QStringLiteral("mark")).toString();
-            if (!mark.isEmpty()) all.push_back({node.index, node.key, mark, node.colour, area_.board.topLeft() + node.at});
+            if (!mark.isEmpty()) all.push_back({node.index, node.key, mark, node.colour, area_.board.topLeft() + node.at, node.attrs.value(QStringLiteral("footprint")).toDouble()});
         }
         return all;
     }

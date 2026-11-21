@@ -8,10 +8,12 @@
 //
 // The floor follows what the model's owners declared: a resource with a
 // "mark" attribute is a performer that the stage stands on the act's marks
-// ("flyer" or "walker", formation.h), and gets a dock below the flow
-// its track runs in, in the order the model lists them; the resource whose
-// "floor" attribute is "centre" is the stage centre, a ring on the lane where
-// deliveries tell their messages.
+// ("flyer" or "walker", formation.h), and gets a dock below the flow its
+// track runs in, in the order the model lists them, as far from its
+// neighbours as their "footprint" attributes (the fraction of the pane's
+// width each takes as drawn) need; the resource whose "floor" attribute is
+// "centre" is the stage centre, a ring on the lane at the fraction "x" of the
+// pane's width, where deliveries tell their messages.
 #include "agent/discrete_events.h"
 #include "demo/des_board.h"
 #include "demo/party_scene.h"
@@ -54,6 +56,10 @@ public:
     {
         board_.prepare(des, geometry(w, h).area, ratio);
         placeDocks(w);
+        centreX_ = -1;
+        for (const auto& resource : des.resources())
+            if (resource.attrs.value(QStringLiteral("floor")).toString() == QStringLiteral("centre"))
+                centreX_ = resource.attrs.value(QStringLiteral("x")).toDouble(-1);
     }
     // The fleet stands on its docks, and deliveries cross below them.
     Formation formation(double w, double h, double t) const
@@ -61,7 +67,7 @@ public:
         const Geometry g = geometry(w, h);
         Formation marks;
         for (const auto& dock : docks_) {
-            const double facing = dock.x < w / 2 ? 1 : -1;   // towards the stage centre
+            const double facing = dock.x < w * (centreX_ < 0 ? .5 : centreX_) ? 1 : -1;   // towards the stage centre
             if (dock.mark == QStringLiteral("flyer")) marks.flyers.push_back({QPointF(dock.x, g.dockY), h * (.060 + .005 * std::sin(t * 1.3)), facing, false});
             else if (dock.mark == QStringLiteral("walker")) marks.walkers.push_back({QPointF(dock.x, g.dockY), 0, facing, false});
         }
@@ -124,12 +130,13 @@ public:
             p.drawRect(QRectF(0, g.laneY - 11 * k, w, 22 * k));
             p.setPen(QPen(QColor(125, 228, 237, int(64 * lane)), 1.3 * k));
             p.drawLine(QPointF(0, g.laneY - 11 * k), QPointF(w, g.laneY - 11 * k)); p.drawLine(QPointF(0, g.laneY + 11 * k), QPointF(w, g.laneY + 11 * k));
-            if (centre >= 0) {
+            if (centre >= 0 && centreX_ >= 0) {
+                const double cx = w * centreX_;
                 const auto& resource = des.resources()[std::size_t(centre)];
                 const bool idle = resource.up && resource.idle > 0;
                 const int holder = fresh ? board_.holderOf(centre) : -1;
                 const QColor colour = !idle && holder >= 0 ? board_.colourOf(DesBoard::JobNode, holder) : white;
-                const QPointF middle(w / 2, g.laneY);
+                const QPointF middle(cx, g.laneY);
                 const double swing = .5 + .5 * std::sin(t * 4);
                 ellipse(middle, 78 * k, 14 * k, colour, idle ? .85 : .6 + .35 * swing, idle ? .10 : .16 + .08 * swing, idle ? 2.0 : 2.8);
                 ellipse(middle, 62 * k, 11 * k, colour, idle ? .30 : .45, 0, 1.2);
@@ -141,13 +148,13 @@ public:
                 }
                 ripples(middle, 78 * k, 14 * k, colour, resource);
                 const auto& name = board_.words(resource.label, 19 * k, white, ratio);
-                p.drawImage(QRectF(QPointF(w / 2 + 86 * k, g.laneY + 6 * k), name.size), name.image);
+                p.drawImage(QRectF(QPointF(cx + 86 * k, g.laneY + 6 * k), name.size), name.image);
                 // The parts that wait for the centre, in their own colours.
                 const std::vector<QColor> waiting = fresh ? board_.waitingFor(centre) : std::vector<QColor>();
                 for (std::size_t i = 0; i < waiting.size(); ++i) {
                     QColor dot = waiting[i]; dot.setAlphaF(.65 + .3 * std::sin(t * 5 + double(i)));
                     p.setPen(Qt::NoPen); p.setBrush(dot);
-                    p.drawEllipse(QPointF(w / 2 - (96 + 22 * double(i)) * k, g.laneY), 7 * k, 7 * k);
+                    p.drawEllipse(QPointF(cx - (96 + 22 * double(i)) * k, g.laneY), 7 * k, 7 * k);
                 }
             }
             for (const auto& dock : docks_) {
@@ -173,6 +180,7 @@ public:
             docks.append(QJsonObject{{QStringLiteral("key"), dock.key}, {QStringLiteral("mark"), dock.mark}, {QStringLiteral("x"), dock.x}});
         result.insert(QStringLiteral("docks"), docks);
         result.insert(QStringLiteral("centre"), centre_);
+        result.insert(QStringLiteral("centreX"), centreX_);
         return result;
     }
 
@@ -185,25 +193,31 @@ private:
         if constexpr (requires { marks.keepClear; }) marks.keepClear.push_back({name, box, true});
     }
     struct Dock { int resource = -1; QString key, mark; QColor colour; double x = 0; };
-    // The docks spread evenly under the flow of the marked resources, at
-    // least a robot's width apart.
+    // The docks spread evenly under the flow of the marked resources, and
+    // two neighbours stand at least half of each one's footprint apart, with a
+    // gap; a row wider than the flow is centred on it and kept on the pane.
     void placeDocks(double w)
     {
         docks_.clear();
         const auto marked = board_.marked();
         if (marked.empty()) return;
-        auto [x0, x1] = board_.markedSpan();
-        const double n = double(marked.size()), least = w * .14;
-        if ((x1 - x0) / n < least) {
-            const double middle = (x0 + x1) / 2, half = least * n / 2;
-            x0 = std::max(w * .02, middle - half); x1 = std::min(w * .98, x0 + 2 * half);
-        }
-        for (std::size_t i = 0; i < marked.size(); ++i)
-            docks_.push_back({marked[i].resource, marked[i].key, marked[i].mark, marked[i].colour, x0 + (x1 - x0) * (double(i) + .5) / n});
+        const auto [x0, x1] = board_.markedSpan();
+        const std::size_t n = marked.size();
+        const double even = (x1 - x0) / double(n), gap = w * .02;
+        std::vector<double> xs(n, 0);
+        for (std::size_t i = 1; i < n; ++i)
+            xs[i] = xs[i - 1] + std::max(even, w * (marked[i - 1].footprint + marked[i].footprint) / 2 + gap);
+        const double first = w * marked.front().footprint / 2, last = w * marked.back().footprint / 2;
+        double start = (x0 + x1) / 2 - xs.back() / 2;
+        start = std::min(start, w - last - w * .01 - xs.back());
+        start = std::max(start, first + w * .01);
+        for (std::size_t i = 0; i < n; ++i)
+            docks_.push_back({marked[i].resource, marked[i].key, marked[i].mark, marked[i].colour, start + xs[i]});
     }
 
     DesBoard board_;
     std::vector<Dock> docks_;
+    double centreX_ = -1;   // the stage centre's "x", or -1 while its owner has not said
     int centre_ = -1;
 };
 

@@ -478,6 +478,17 @@ class PartyDance(unittest.TestCase):
         # them, below the board and in front of it.
         marked = [r for r in model["resources"] if r["attrs"].get("mark")]
         self.assertEqual([(d["key"], d["mark"]) for d in shown["docks"]], [(r["key"], r["attrs"]["mark"]) for r in marked])
+        # The docks stand as far apart as the robots' published footprints
+        # need, and the stage centre's ring stands where the stage says it is.
+        self.stage.eventually(lambda: all(r["attrs"].get("footprint") for r in self.board_model()[0]["resources"] if r["attrs"].get("mark")),
+                              "the stage did not publish its robots' footprints")
+        model, _ = self.board_model()
+        footprints = {r["key"]: r["attrs"]["footprint"] for r in model["resources"] if r["attrs"].get("mark")}
+        self.stage.eventually(lambda: board()["docks"] and all(
+            b["x"] - a["x"] + 1 >= self.run_dance()["width"] * (footprints[a["key"]] + footprints[b["key"]]) / 2
+            for a, b in zip(board()["docks"], board()["docks"][1:])), "the docks stand closer than the robots' footprints")
+        centre = next(r for r in model["resources"] if r["attrs"].get("floor") == "centre")
+        self.assertEqual(board()["centreX"], centre["attrs"]["x"])
         self.stage.eventually(lambda: not self.stage.run_stage()["deliveries"], "the first delivery did not finish", seconds=30)
         self.stage.eventually(lambda: {"fleet-EagleRed", "fleet-VIV", "fleet-Navines"} <= actors().keys(), "the fleet did not return to its docks")
         scene = actors()
