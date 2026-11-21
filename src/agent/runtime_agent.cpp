@@ -657,7 +657,7 @@ void RuntimeAgent::registerCoreCommands()
     };
 
     add("hello", {}, &RuntimeAgent::handleHello);
-    add("help", {}, &RuntimeAgent::handleHelp);
+    add("help", {"detail"}, &RuntimeAgent::handleHelp);
     add("object.tree", {"objectName", "id", "maxDepth"}, &RuntimeAgent::handleObjectTree);
     add("object.list", {}, &RuntimeAgent::handleObjectList);
     add("object.describe", {"objectName", "id", "includeValues"}, &RuntimeAgent::handleObjectDescribe);
@@ -760,6 +760,56 @@ void RuntimeAgent::dispatchRequest(QLocalSocket* socket,
                                    const QString& command,
                                    const QJsonObject& parameters)
 {
+    // Modules' layers on this command (command_install), asked before the
+    // host's own handler. What a command reads is its host entry's list, or,
+    // for a command a module added, the list of the layer that added it.
+    std::vector<CommandLayer> layers;
+    const CommandLayer* adding = nullptr;
+    for (const CommandLayer& layer : m_commandLayers) {
+        if (layer.name == command) {
+            layers.push_back(layer);
+            if (layer.adds && adding == nullptr) {
+                adding = &layer;
+            }
+        }
+    }
+    if (!layers.empty()) {
+        const auto entry = std::find_if(m_commands.begin(), m_commands.end(),
+                                        [&command](const CommandEntry& each) {
+                                            return each.name == command;
+                                        });
+        if (entry == m_commands.end() && adding == nullptr) {
+            sendError(socket, requestId, QStringLiteral("unknown_command"), command);
+            return;
+        }
+        const QStringList reads = entry != m_commands.end() ? entry->parameters : adding->parameters;
+        for (auto it = parameters.begin(); it != parameters.end(); ++it) {
+            if (!reads.contains(it.key())) {
+                sendError(socket, requestId, QStringLiteral("unknown_parameter"),
+                          QStringLiteral("%1 does not read %2; it reads %3")
+                              .arg(command, it.key(),
+                                   reads.isEmpty() ? QStringLiteral("nothing")
+                                                   : reads.join(QStringLiteral(", "))));
+                return;
+            }
+        }
+        LayeredRequest request;
+        request.agent = this;
+        request.client = Client(this, socket);
+        request.requestId = requestId;
+        request.name = command;
+        request.parameters = parameters;
+        request.layers = std::move(layers);
+        request.next = request.layers.size();
+        dispatchToLayers(request, parameters);
+        if (!request.answered) {
+            sendError(request.client, requestId, QStringLiteral("command_unanswered"),
+                      QStringLiteral("a module's handler on %1 returned without answering or "
+                                     "handing the request on")
+                          .arg(command));
+        }
+        return;
+    }
     for (const CommandEntry& entry : m_commands) {
         if (command != entry.name) {
             continue;
@@ -785,6 +835,28 @@ void RuntimeAgent::dispatchRequest(QLocalSocket* socket,
     sendError(socket, requestId, QStringLiteral("unknown_command"), command);
 }
 
+void RuntimeAgent::dispatchToLayers(LayeredRequest& request, const QJsonObject& parameters)
+{
+    if (request.next == 0) {
+        // Below every layer: the host's own handler, which answers itself,
+        // now or later, or nothing when a module added the command.
+        request.answered = true;
+        for (const CommandEntry& entry : m_commands) {
+            if (entry.name == request.name) {
+                entry.handler(request.client, request.requestId, parameters);
+                return;
+            }
+        }
+        sendError(request.client, request.requestId, QStringLiteral("command_unanswered"),
+                  QStringLiteral("%1 has no handler below the layer that handed it on")
+                      .arg(request.name));
+        return;
+    }
+    const CommandLayer layer = request.layers[--request.next];
+    const QByteArray json = QJsonDocument(parameters).toJson(QJsonDocument::Compact);
+    layer.handler(layer.user, &request, json.constData());
+}
+
 void RuntimeAgent::handleHello(QLocalSocket* socket,
                                  const QJsonValue& requestId,
                                  const QJsonObject&)
@@ -795,9 +867,13 @@ void RuntimeAgent::handleHello(QLocalSocket* socket,
 
 void RuntimeAgent::handleHelp(QLocalSocket* socket,
                                  const QJsonValue& requestId,
-                                 const QJsonObject&)
+                                 const QJsonObject& parameters)
 {
-    sendSuccess(socket, requestId, commandList());
+    // The names, or with detail each command with what it reads, whether the
+    // host handles it, and every module's layer on it with its owner.
+    sendSuccess(socket, requestId,
+                parameters.value(QStringLiteral("detail")).toBool() ? commandDetail()
+                                                                    : commandList());
     return;
 }
 
@@ -1831,6 +1907,45 @@ QJsonArray RuntimeAgent::commandList() const
     for (const CommandEntry& entry : m_commands) {
         result.append(entry.name);
     }
+    for (const CommandLayer& layer : m_commandLayers) {
+        if (layer.adds && !result.contains(layer.name)) {
+            result.append(layer.name);
+        }
+    }
+    return result;
+}
+
+QJsonArray RuntimeAgent::commandDetail() const
+{
+    QJsonArray result;
+    for (const QJsonValue& name : commandList()) {
+        const QString command = name.toString();
+        QStringList reads;
+        bool host = false;
+        for (const CommandEntry& entry : m_commands) {
+            if (entry.name == command) {
+                reads = entry.parameters;
+                host = true;
+            }
+        }
+        QJsonArray layers;
+        for (auto it = m_commandLayers.rbegin(); it != m_commandLayers.rend(); ++it) {
+            if (it->name != command) {
+                continue;
+            }
+            if (!host && it->adds) {
+                reads = it->parameters;
+            }
+            layers.append(QJsonObject{{QStringLiteral("id"), QString::number(it->id)},
+                                      {QStringLiteral("moduleId"), QString::number(it->moduleId)},
+                                      {QStringLiteral("module"), it->moduleName},
+                                      {QStringLiteral("adds"), it->adds}});
+        }
+        result.append(QJsonObject{{QStringLiteral("name"), command},
+                                  {QStringLiteral("parameters"), QJsonArray::fromStringList(reads)},
+                                  {QStringLiteral("host"), host},
+                                  {QStringLiteral("layers"), layers}});
+    }
     return result;
 }
 
@@ -1910,6 +2025,10 @@ void RuntimeAgent::runSnippet(RuntimeAgent::LoadedModule* module,
         &RuntimeAgent::hostPatchBindSet,
         &RuntimeAgent::hostPatchUnbindSet,
         &RuntimeAgent::hostInvocationExecutor,
+        &RuntimeAgent::hostCommandInstall,
+        &RuntimeAgent::hostCommandRemove,
+        &RuntimeAgent::hostCommandAnswer,
+        &RuntimeAgent::hostCommandContinue,
     };
 
     m_operationsInProgress[operationId] = OperationInProgress{
@@ -2172,6 +2291,136 @@ const char* RuntimeAgent::hostRequestJson(void* invocationContext)
     }
     auto* invocation = static_cast<SnippetInvocation*>(invocationContext);
     return invocation->requestJson.constData();
+}
+
+std::int32_t RuntimeAgent::hostCommandInstall(void* agentContext,
+                                              const char* name,
+                                              const char* parametersJson,
+                                              void (*handler)(void*, void*, const char*),
+                                              void* user,
+                                              std::uint64_t* layerId)
+{
+    auto* context = static_cast<ModuleContext*>(agentContext);
+    CallbackLease lease = agentOf(agentContext);
+    if (!lease || context == nullptr || context->module == nullptr) {
+        return -2;
+    }
+    RuntimeAgent* const agent = lease.get();
+    // Layers are read by dispatch on the agent's thread, so they change there.
+    if (QThread::currentThread() != agent->thread()) {
+        return -2;
+    }
+    if (name == nullptr || *name == '\0' || handler == nullptr || layerId == nullptr) {
+        return -1;
+    }
+    const QString command = QString::fromUtf8(name);
+    const bool exists =
+        std::any_of(agent->m_commands.begin(), agent->m_commands.end(),
+                    [&command](const CommandEntry& entry) { return entry.name == command; })
+        || std::any_of(agent->m_commandLayers.begin(), agent->m_commandLayers.end(),
+                       [&command](const CommandLayer& layer) {
+                           return layer.name == command && layer.adds;
+                       });
+    CommandLayer layer;
+    if (!exists) {
+        if (parametersJson == nullptr) {
+            return -4;
+        }
+        const QJsonDocument document = QJsonDocument::fromJson(QByteArray(parametersJson));
+        if (!document.isArray()) {
+            return -3;
+        }
+        for (const QJsonValue& each : document.array()) {
+            if (!each.isString() || each.toString().isEmpty()) {
+                return -3;
+            }
+            layer.parameters.append(each.toString());
+        }
+        layer.adds = true;
+    }
+    layer.id = agent->m_nextCommandLayer++;
+    layer.name = command;
+    layer.moduleId = context->module->id;
+    layer.moduleName = context->module->name;
+    layer.handler = handler;
+    layer.user = user;
+    agent->m_commandLayers.push_back(std::move(layer));
+    *layerId = agent->m_commandLayers.back().id;
+    return 0;
+}
+
+std::int32_t RuntimeAgent::hostCommandRemove(void* agentContext, const std::uint64_t layerId)
+{
+    auto* context = static_cast<ModuleContext*>(agentContext);
+    CallbackLease lease = agentOf(agentContext);
+    if (!lease || context == nullptr || context->module == nullptr) {
+        return -1;
+    }
+    RuntimeAgent* const agent = lease.get();
+    if (QThread::currentThread() != agent->thread()) {
+        return -1;
+    }
+    // A request on its way down holds its own copy of the layers, so taking
+    // one away here does not change a request already dispatched.
+    const auto found = std::find_if(agent->m_commandLayers.begin(), agent->m_commandLayers.end(),
+                                    [&](const CommandLayer& layer) {
+                                        return layer.id == layerId
+                                            && layer.moduleId == context->module->id;
+                                    });
+    if (found == agent->m_commandLayers.end()) {
+        return -1;
+    }
+    agent->m_commandLayers.erase(found);
+    return 0;
+}
+
+void RuntimeAgent::hostCommandAnswer(void* requestContext,
+                                     const char* resultJson,
+                                     const char* errorCode,
+                                     const char* errorMessage)
+{
+    auto* request = static_cast<LayeredRequest*>(requestContext);
+    if (request == nullptr || request->answered) {
+        return;
+    }
+    request->answered = true;
+    if (errorCode != nullptr) {
+        request->agent->sendError(request->client, request->requestId,
+                                  QString::fromUtf8(errorCode),
+                                  errorMessage != nullptr ? QString::fromUtf8(errorMessage)
+                                                          : QString());
+        return;
+    }
+    const QJsonDocument document = resultJson != nullptr
+        ? QJsonDocument::fromJson(QByteArray(resultJson))
+        : QJsonDocument();
+    request->agent->sendSuccess(request->client, request->requestId,
+                                document.isObject() ? QJsonValue(document.object())
+                                : document.isArray() ? QJsonValue(document.array())
+                                                     : QJsonValue());
+}
+
+void RuntimeAgent::hostCommandContinue(void* requestContext, const char* parametersJson)
+{
+    auto* request = static_cast<LayeredRequest*>(requestContext);
+    if (request == nullptr || request->answered) {
+        return;
+    }
+    QJsonObject parameters = request->parameters;
+    if (parametersJson != nullptr) {
+        const QJsonDocument document = QJsonDocument::fromJson(QByteArray(parametersJson));
+        if (!document.isObject()) {
+            request->answered = true;
+            request->agent->sendError(request->client, request->requestId,
+                                      QStringLiteral("bad_parameters"),
+                                      QStringLiteral("a module's handler on %1 handed it on with "
+                                                     "parameters that are not an object")
+                                          .arg(request->name));
+            return;
+        }
+        parameters = document.object();
+    }
+    request->agent->dispatchToLayers(*request, parameters);
 }
 
 const char* RuntimeAgent::hostInvocationExecutor(void* invocationContext)

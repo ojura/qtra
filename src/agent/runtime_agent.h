@@ -361,6 +361,46 @@ private:
     static void* hostFindSymbol(void* agentContext, const char* symbolName);
     static const char* hostRequestJson(void* invocationContext);
     static const char* hostInvocationExecutor(void* invocationContext);
+    static std::int32_t hostCommandInstall(void* agentContext,
+                                           const char* name,
+                                           const char* parametersJson,
+                                           void (*handler)(void*, void*, const char*),
+                                           void* user,
+                                           std::uint64_t* layerId);
+    static std::int32_t hostCommandRemove(void* agentContext, std::uint64_t layerId);
+    static void hostCommandAnswer(void* requestContext,
+                                  const char* resultJson,
+                                  const char* errorCode,
+                                  const char* errorMessage);
+    static void hostCommandContinue(void* requestContext, const char* parametersJson);
+
+    // A module's handler on a protocol command (command_install): asked before
+    // the layers below it and the host's own handler, in the order installed,
+    // the newest first.
+    struct CommandLayer {
+        quint64 id = 0;
+        QString name;
+        quint64 moduleId = 0;
+        QString moduleName;
+        void (*handler)(void*, void*, const char*) = nullptr;
+        void* user = nullptr;
+        // For a command the layer adds: what it reads.
+        QStringList parameters;
+        bool adds = false;
+    };
+    // One request on its way down a command's layers.
+    struct LayeredRequest {
+        RuntimeAgent* agent = nullptr;
+        Client client;
+        QJsonValue requestId;
+        QString name;
+        std::vector<CommandLayer> layers;   // bottom first, as installed
+        QJsonObject parameters;             // as the request named them
+        std::size_t next = 0;               // layers still to ask: [0, next)
+        bool answered = false;
+    };
+    void dispatchToLayers(LayeredRequest& request, const QJsonObject& parameters);
+    [[nodiscard]] QJsonArray commandDetail() const;
     static void hostCompleteJson(void* invocationContext, const char* resultJson);
     static void hostFail(void* invocationContext, const char* error);
     static std::uint64_t hostMonotonicTimeNs(void* agentContext);
@@ -424,6 +464,8 @@ private:
     int m_dispatchDepth = 0;
     QList<QPointer<QLocalSocket>> m_closedWhileDispatching;
     std::vector<CommandEntry> m_commands;
+    std::vector<CommandLayer> m_commandLayers;   // in the order installed
+    quint64 m_nextCommandLayer = 1;
     QMap<QString, SnippetExecutor> m_executors;
     QMap<QString, std::function<QJsonValue()>> m_helloFields;
     ObjectRegistry m_registry;

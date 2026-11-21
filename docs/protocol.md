@@ -317,6 +317,15 @@ not follow them.
   `agentctl up` gives the new generation the manifest's request.
   `module_handover::Keeper` persists the entry, so on a host that has
   `stash_persist` it survives a crash of the host (the stash file, below).
+- **Protocol commands:** `command_install` (agent_abi.h) puts a module's
+  handler on a command: on one the host or another module has, it is asked
+  first and answers (`command_answer`) or hands the request to the handler
+  below (`command_continue`); on a name nothing has, it adds the command with
+  the parameters it lists. The handler answers before it returns; one that
+  does not is answered for with `command_unanswered`. A module removes its
+  layers in its release (`command_remove`). `help` with `{"detail": true}`
+  lists each command with what it reads, whether the host handles it, and its
+  layers, newest first, with their owners.
 - **Executor of an invocation:** `invocation_executor` (agent_abi.h) names the
   executor the host runs this invocation under, read through
   `module_handover::invocationExecutor`, which answers null on a host built

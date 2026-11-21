@@ -323,6 +323,43 @@ struct RuntimeAgentHost {
     // struct_size covers it; module_handover.h's invocationExecutor reads it
     // and answers null for a host built before it.
     const char* (*invocation_executor)(void* invocation_context);
+
+    // Protocol commands a module adds or wraps. command_install puts a
+    // handler on top of the command `name`: on a command the host or another
+    // module already has, it is asked first and may hand the request on to
+    // the handler below it (command_continue); on a name nothing has, it adds
+    // the command, reading the parameters parameters_json lists (a JSON array
+    // of names; null for none). The handler is called on the agent's thread
+    // with the request's parameters as JSON, and answers before it returns,
+    // through command_answer or command_continue; a handler that returns
+    // without either is answered for with command_unanswered. help with
+    // {"detail": true} lists every command with its layers and their owners.
+    // Returns 0 and the layer's id, -1 for a missing argument, -2 when called
+    // off the agent's thread or outside a module, -3 when parameters_json is
+    // not an array of names, -4 when a name nothing has is given no
+    // parameters_json and so cannot be a new command (pass "[]" for one that
+    // reads nothing). command_remove takes a layer away (0, or -1 for an id
+    // that is not this module's); a module removes its layers in its release.
+    // Present when struct_size covers them.
+    std::int32_t (*command_install)(void* agent_context,
+                                    const char* name_utf8,
+                                    const char* parameters_json_utf8,
+                                    void (*handler)(void* user,
+                                                    void* request_context,
+                                                    const char* parameters_json_utf8),
+                                    void* user,
+                                    std::uint64_t* layer_id);
+    std::int32_t (*command_remove)(void* agent_context, std::uint64_t layer_id);
+    // Answers the request a handler was given: with result_json (an object,
+    // or null for none) when error_code is null, or as a failure with
+    // error_code and error_message.
+    void (*command_answer)(void* request_context,
+                           const char* result_json_utf8,
+                           const char* error_code_utf8,
+                           const char* error_message_utf8);
+    // Hands the request to the handler below this layer, with the parameters
+    // given (null keeps the request's own).
+    void (*command_continue)(void* request_context, const char* parameters_json_utf8);
 };
 
 inline constexpr int RUNTIME_AGENT_STASH_WRITE_INTERVAL_MS = 250;
