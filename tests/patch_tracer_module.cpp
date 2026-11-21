@@ -13,17 +13,85 @@
 // "withRefused": bool, "oneByOne": bool}. oneByOne binds and releases through
 // patch_bind and patch_unbind, one target at a time, which is what a host
 // built before patch_bind_set offers.
+//
+// Counting any function, local ones included:
+//   {"action": "count", "slot": 0 or 1, "symbol": name or "0x<address>",
+//    "object": path the object was loaded from (empty: the whole process,
+//    then the main program), "offset": which of several local functions of
+//    that name, "acceptIncomplete": bool}
+//   {"action": "uncount", "slot": 0 or 1}
+// The name is resolved by resolveFunction (src/agent/elf_object.cpp, compiled
+// into this module), so a host built before PatchService read the .symtab is
+// asked only for patch_bind of an address. The replacement is a thunk that
+// adds one to the slot's count and jumps to the original, leaving every
+// register the caller set, so it fits a function of any parameters.
 
 #include "agent/agent_abi.h"
+#include "agent/elf_object.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 
 #include <atomic>
+#include <cstddef>
 #include <cstdio>
 
+// The counting slots, named for the thunks below. Hidden, so the thunks reach
+// them by a PC-relative address.
+extern "C" {
+__attribute__((visibility("hidden"))) std::uint64_t tracer_slot_calls[2];
+__attribute__((visibility("hidden"))) RuntimeAgentPatchBinding tracer_slot_binding[2];
+}
+
+// Each thunk counts the call and jumps to the original. A host that fills the
+// binding only after the replacement is selected (one built before the
+// general patch_bind, answering through a bridge) leaves a moment in which
+// original is still zero; a call arriving then waits for it in r11, which no
+// call passes an argument in.
+asm(R"(
+    .text
+    .p2align 4
+    .type tracer_count_slot0, @function
+tracer_count_slot0:
+    endbr64
+    lock incq tracer_slot_calls(%rip)
+1:  movq tracer_slot_binding+8(%rip), %r11
+    testq %r11, %r11
+    jnz 2f
+    pause
+    jmp 1b
+2:  jmp *%r11
+    .size tracer_count_slot0, .-tracer_count_slot0
+
+    .p2align 4
+    .type tracer_count_slot1, @function
+tracer_count_slot1:
+    endbr64
+    lock incq tracer_slot_calls+8(%rip)
+1:  movq tracer_slot_binding+32(%rip), %r11
+    testq %r11, %r11
+    jnz 2f
+    pause
+    jmp 1b
+2:  jmp *%r11
+    .size tracer_count_slot1, .-tracer_count_slot1
+)");
+
+extern "C" void tracer_count_slot0();
+extern "C" void tracer_count_slot1();
+
 namespace {
+
+static_assert(sizeof(RuntimeAgentPatchBinding) == 24 && offsetof(RuntimeAgentPatchBinding, original) == 8,
+              "the thunks read original at these offsets");
+
+// What each slot was bound to, for status.
+struct Slot {
+    bool bound = false;
+    QJsonObject target;
+};
+Slot countSlots[2];
 
 constexpr const char* parseSymbol = "_ZN12RuntimeAgent20parseUnsignedIntegerERK10QJsonValueRy";
 constexpr const char* nextIdSymbol = "_ZN13runtime_agent14ModuleRegistry6nextIdEv";
@@ -78,11 +146,77 @@ std::uint64_t tracedClock(void* context)
 
 QJsonObject counts()
 {
+    QJsonArray counted;
+    for (int index = 0; index < 2; ++index) {
+        QJsonObject slot = countSlots[index].target;
+        slot.insert(QStringLiteral("calls"),
+                    QString::number(__atomic_load_n(&tracer_slot_calls[index], __ATOMIC_RELAXED)));
+        slot.insert(QStringLiteral("bound"), countSlots[index].bound);
+        slot.insert(QStringLiteral("bindingId"), QString::number(tracer_slot_binding[index].id));
+        counted.append(slot);
+    }
     return QJsonObject{{QStringLiteral("parseCalls"), parseCalls.load()},
                        {QStringLiteral("nextIdCalls"), nextIdCalls.load()},
                        {QStringLiteral("bound"), static_cast<int>(boundCount)},
                        {QStringLiteral("logCalls"), logCalls.load()},
-                       {QStringLiteral("logBinding"), QString::number(logBound.id)}};
+                       {QStringLiteral("logBinding"), QString::number(logBound.id)},
+                       {QStringLiteral("slots"), counted}};
+}
+
+// Binds slot's thunk at the function the request names.
+QJsonObject count(const RuntimeAgentHost* host, const QJsonObject& request)
+{
+    const int index = request.value(QStringLiteral("slot")).toInt(-1);
+    QJsonObject result = counts();
+    if (index < 0 || index > 1 || countSlots[index].bound) {
+        result.insert(QStringLiteral("code"), RUNTIME_AGENT_PATCH_BIND_REFUSED);
+        result.insert(QStringLiteral("error"), QStringLiteral("name a free slot, 0 or 1"));
+        return result;
+    }
+    const QString symbol = request.value(QStringLiteral("symbol")).toString();
+    runtime_agent::FunctionSymbol function;
+    std::string why;
+    bool resolved = false;
+    if (symbol.startsWith(QStringLiteral("0x"))) {
+        bool ok = false;
+        const auto address = reinterpret_cast<void*>(symbol.mid(2).toULongLong(&ok, 16));
+        resolved = ok && runtime_agent::functionAt(address, function, why);
+    } else {
+        runtime_agent::FunctionQuery query;
+        query.name = symbol.toStdString();
+        query.path = request.value(QStringLiteral("object")).toString().toStdString();
+        const QJsonValue offset = request.value(QStringLiteral("offset"));
+        if (offset.isString()) {
+            bool ok = false;
+            query.offset = offset.toString().mid(2).toULongLong(&ok, 16);
+        } else if (offset.isDouble()) {
+            query.offset = static_cast<std::uint64_t>(offset.toDouble());
+        }
+        resolved = runtime_agent::resolveFunction(query, function, why);
+    }
+    if (!resolved) {
+        result.insert(QStringLiteral("code"), RUNTIME_AGENT_PATCH_BIND_TARGET_UNPATCHABLE);
+        result.insert(QStringLiteral("error"), QString::fromStdString(why));
+        return result;
+    }
+    void* const thunks[2]{reinterpret_cast<void*>(&tracer_count_slot0),
+                          reinterpret_cast<void*>(&tracer_count_slot1)};
+    __atomic_store_n(&tracer_slot_calls[index], 0, __ATOMIC_RELAXED);
+    const std::uint32_t flags = request.value(QStringLiteral("acceptIncomplete")).toBool()
+        ? RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE
+        : 0U;
+    const std::int32_t code = host->patch_bind(host->agent_context, const_cast<void*>(function.entry),
+                                               thunks[index], flags, &tracer_slot_binding[index]);
+    countSlots[index].target = QJsonObject{
+        {QStringLiteral("symbol"), QString::fromStdString(function.name)},
+        {QStringLiteral("symbolTable"), QString::fromStdString(function.table)},
+        {QStringLiteral("offset"), QStringLiteral("0x%1").arg(function.offset, 0, 16)},
+        {QStringLiteral("entry"), QStringLiteral("0x%1").arg(reinterpret_cast<quintptr>(function.entry), 0, 16)},
+    };
+    countSlots[index].bound = code == RUNTIME_AGENT_PATCH_OK;
+    result = counts();
+    result.insert(QStringLiteral("code"), code);
+    return result;
 }
 
 void finish(const RuntimeAgentHost* host, QJsonObject result)
@@ -104,6 +238,22 @@ void run(const RuntimeAgentHost* host)
         return;
     }
 
+    if (action == QStringLiteral("count")) {
+        finish(host, count(host, request));
+        return;
+    }
+    if (action == QStringLiteral("uncount")) {
+        const int index = request.value(QStringLiteral("slot")).toInt(-1);
+        std::int32_t code = RUNTIME_AGENT_PATCH_UNBIND_NOT_LIVE;
+        if (index >= 0 && index <= 1 && countSlots[index].bound) {
+            code = host->patch_unbind(host->agent_context, tracer_slot_binding[index].id);
+            countSlots[index].bound = code != RUNTIME_AGENT_PATCH_OK;
+        }
+        QJsonObject result = counts();
+        result.insert(QStringLiteral("code"), code);
+        finish(host, result);
+        return;
+    }
     if (action == QStringLiteral("bindLog")) {
         // RuntimeAgent::hostLog, which every module's host->log reaches.
         const std::int32_t code = host->patch_bind(

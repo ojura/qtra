@@ -17,6 +17,8 @@ spin-and-drain, which delivers no signal.
 from __future__ import annotations
 
 import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -33,6 +35,7 @@ from private_display import OwnDisplay, can_draw, child_environment
 BUILD = Path(os.environ.get("RUNTIME_AGENT_TEST_BUILD_DIR", ROOT / "build" / "release"))
 BINARY = BUILD / "qt_runtime_cube"
 TRACER = BUILD / "test_patch_tracer.so"
+LOCAL_TARGET = BUILD / "test_local_target.so"
 OTHER_MODULE = BUILD / "agent_snippet_protocol_probe.so"
 PARSE = "_ZN12RuntimeAgent20parseUnsignedIntegerERK10QJsonValueRy"
 NEXT_ID = "_ZN13runtime_agent14ModuleRegistry6nextIdEv"
@@ -231,6 +234,119 @@ class PatchAnyFunction(unittest.TestCase):
         self.host.ok("snippet.load", path=str(OTHER_MODULE))
         time.sleep(0.3)
         self.assertEqual(self.host.traced_lines(), [])
+
+
+
+@unittest.skipUnless(CAN_DRAW, "no display can be had on this machine")
+class LocalFunctions(unittest.TestCase):
+    """Functions that no dynamic symbol names: static ones in a loaded module,
+    found in its .symtab by name and offset, bound, counted and released."""
+
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name)
+        self.host = Host(self.directory)
+        self.addCleanup(self.host.close)
+        self.tracer = self.host.ok("snippet.load", path=str(TRACER))["moduleId"]
+        self.target = self.host.ok("snippet.load", path=str(LOCAL_TARGET))["moduleId"]
+
+    def count(self, slot: int, symbol: str, **where: object) -> dict:
+        return self.host.run(self.tracer, {"action": "count", "slot": slot, "symbol": symbol,
+                                           "object": str(LOCAL_TARGET), "acceptIncomplete": True, **where})
+
+    def calls(self, slot: int) -> int:
+        return int(self.host.run(self.tracer, {"action": "status"})["slots"][slot]["calls"])
+
+    def test_a_static_function_of_a_module_is_bound_counted_and_released(self) -> None:
+        checked = self.host.ok("patch.check", symbols=[{"symbol": "local_hidden_step",
+                                                        "object": str(LOCAL_TARGET)}])[0]
+        self.assertEqual((checked["code"], checked["symbolTable"]), (0, ".symtab"), checked)
+        self.assertEqual(checked["object"], str(LOCAL_TARGET.resolve()), checked)
+        self.assertIn(checked["symbolsReadBy"], ("map_files", "path"), checked)
+
+        bound = self.count(0, "local_hidden_step")
+        self.assertEqual(bound["code"], 0, bound)
+        self.assertEqual(bound["slots"][0]["symbolTable"], ".symtab", bound)
+        entry = self.host.entry("local_hidden_step")
+        self.assertEqual((entry["state"], entry["symbolTable"]), ("replacement", ".symtab"), entry)
+        self.assertEqual(entry["installedUnder"]["provider"], "spin-and-drain", entry)
+        # The module has no coverage manifest of its own build id.
+        self.assertIn(entry["objectBuildId"], entry["coverage"]["reason"], entry["coverage"])
+
+        steps = sum((x * 37 + 11) // 5 * 3 + 1 for x in range(4))
+        answered = self.host.run(self.target, {"calls": 4})
+        self.assertEqual(answered["steps"], steps, answered)
+        self.assertEqual(self.calls(0), 4)
+
+        released = self.host.ok("patch.release", entry="local_hidden_step", object=str(LOCAL_TARGET),
+                                removeGateways=True)
+        self.assertEqual(released["released"], [bound["slots"][0]["bindingId"]], released)
+        self.assertEqual(self.host.entry("local_hidden_step"), {})
+        self.assertEqual(self.host.run(self.target, {"calls": 4})["steps"], steps)
+        self.assertEqual(self.calls(0), 4, "a released replacement still counted")
+
+    def test_a_local_name_two_units_use_is_bound_by_its_offset(self) -> None:
+        refused = self.count(1, "local_twin")
+        self.assertEqual(refused["code"], -1, refused)
+        self.assertIn("2 functions are called local_twin", refused["error"])
+        offsets = re.findall(r"local_twin at offset (0x[0-9a-f]+)", refused["error"])
+        self.assertEqual(len(offsets), 2, refused["error"])
+
+        # One of the two answers 104, the other 204; bind each in turn and see
+        # that only its own unit's calls are counted.
+        answered = {}
+        for offset in offsets:
+            bound = self.count(1, "local_twin", offset=offset)
+            self.assertEqual(bound["code"], 0, bound)
+            self.assertEqual(bound["slots"][1]["offset"], offset, bound)
+            ran = self.host.run(self.target, {"calls": 0})
+            self.assertEqual((ran["twin"], ran["secondTwin"]), (104, 204), ran)
+            answered[offset] = self.calls(1)
+            self.assertEqual(self.host.run(self.tracer, {"action": "uncount", "slot": 1})["code"], 0)
+            self.host.ok("patch.release", entry="local_twin", object=str(LOCAL_TARGET), offset=offset,
+                         removeGateways=True)
+        self.assertEqual(sorted(answered.values()), [1, 1], answered)
+
+    def test_an_address_inside_a_function_is_refused(self) -> None:
+        checked = self.host.ok("patch.check", symbols=[{"symbol": "local_hidden_step",
+                                                        "object": str(LOCAL_TARGET)}])[0]
+        middle = hex(int(checked["entry"], 16) + 1)
+        refused = self.host.run(self.tracer, {"action": "count", "slot": 0, "symbol": middle})
+        self.assertEqual(refused["code"], -1, refused)
+        self.assertIn("inside 'local_hidden_step'", refused["error"])
+        self.assertIn("0x1 bytes past its entry", refused["error"])
+        self.assertEqual(self.host.entry("local_hidden_step"), {})
+
+    def test_a_stripped_module_is_refused_with_the_reason(self) -> None:
+        stripped = self.directory / "stripped-local-target.so"
+        shutil.copyfile(LOCAL_TARGET, stripped)
+        subprocess.run(["objcopy", "--strip-all", str(stripped)], check=True)
+        # Stripping took the interface record too, so the host checks nothing.
+        self.host.ok("snippet.load", path=str(stripped), acceptUnchecked=True)
+        refused = self.host.run(self.tracer, {"action": "count", "slot": 0, "symbol": "local_hidden_step",
+                                              "object": str(stripped)})
+        self.assertEqual(refused["code"], -1, refused)
+        self.assertIn("has no .symtab", refused["error"])
+        self.assertIn("without stripping", refused["error"])
+        checked = self.host.ok("patch.check", symbols=[{"symbol": "local_hidden_step",
+                                                        "object": str(stripped)}])[0]
+        self.assertIn("has no .symtab", checked["error"], checked)
+
+    def test_a_local_name_the_host_has_twice_is_named_by_offset(self) -> None:
+        """The host's own .symtab: the anonymous-namespace pointerString is
+        defined in more than one of its translation units."""
+        name = "_ZN12_GLOBAL__N_113pointerStringEPKv"
+        refused = self.host.ok("patch.check", symbols=[name])[0]
+        self.assertEqual(refused["code"], -1, refused)
+        offsets = re.findall(r"at offset (0x[0-9a-f]+)", refused["error"])
+        self.assertGreaterEqual(len(offsets), 2, refused["error"])
+        checked = self.host.ok("patch.check", symbols=[{"symbol": name, "offset": offsets[0]}])[0]
+        self.assertEqual((checked["symbol"], checked["symbolTable"], checked["offset"]),
+                         (name, ".symtab", offsets[0]), checked)
+        self.assertEqual(checked["symbolsReadBy"] in ("map_files", "exe"), True, checked)
+        resolved = self.host.ok("symbol.resolve", name=name, offset=offsets[0])
+        self.assertEqual(resolved["address"], checked["entry"], resolved)
 
 
 if __name__ == "__main__":

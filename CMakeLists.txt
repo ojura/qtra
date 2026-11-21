@@ -818,12 +818,22 @@ if(BUILD_TESTING)
     add_test(NAME patch-service COMMAND patch_service_selftest)
 
     # A module that puts a printf and a counter into host functions the cube
-    # does not own, for tests/test_patch_any_function.py.
-    add_library(test_patch_tracer MODULE tests/patch_tracer_module.cpp)
-    target_include_directories(test_patch_tracer PRIVATE include)
+    # does not own, and counts the calls of any function, local ones included,
+    # which it resolves with elf_object.cpp, for tests/test_patch_any_function.py
+    # and tests/test_patch_bind_bridge.py.
+    add_library(test_patch_tracer MODULE tests/patch_tracer_module.cpp src/agent/elf_object.cpp)
+    target_include_directories(test_patch_tracer PRIVATE include src)
     target_link_libraries(test_patch_tracer PRIVATE Qt6::Core)
     set_target_properties(test_patch_tracer PROPERTIES PREFIX "" OUTPUT_NAME "test_patch_tracer")
     agent_module(test_patch_tracer)
+
+    # A module of two translation units whose functions have local binding,
+    # one name in both, for binding functions known only to a .symtab.
+    add_library(test_local_target MODULE tests/local_target_module.cpp tests/local_target_twin.cpp)
+    target_include_directories(test_local_target PRIVATE include)
+    target_link_libraries(test_local_target PRIVATE Qt6::Core)
+    set_target_properties(test_local_target PROPERTIES PREFIX "" OUTPUT_NAME "test_local_target")
+    agent_module(test_local_target)
 
     # The general patch_bind, the operator's release and the module check, for a
     # host built before them: see the file. It contains the interface record of
