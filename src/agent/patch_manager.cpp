@@ -311,6 +311,44 @@ PatchUnbindCheck PatchManager::checkUnbind(const std::uint64_t id,
     return PatchUnbindCheck::NotLive;
 }
 
+std::vector<std::pair<std::uint64_t, std::uint64_t>> PatchManager::liveBindings() const
+{
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> live;
+    for (const Generation& generation : m_generations) {
+        if (!generation.released) {
+            live.emplace_back(generation.id, generation.owner);
+        }
+    }
+    return live;
+}
+
+bool PatchManager::removeGateway(Quiescer& quiescer, TextWriter* const writer, std::string& error)
+{
+    error.clear();
+    if (m_state != PatchState::GatewayOriginal) {
+        error = m_state == PatchState::NoGateway
+            ? "this entry has no gateway"
+            : "a replacement is still selected through this entry; release it first";
+        return false;
+    }
+    if (!m_relocated.has_value()) {
+        error = "this entry's gateway is in an area the build prepared, whose NOPs no write "
+                "that keeps other threads out can cover, so it stays";
+        return false;
+    }
+    if (!restoreRelocatedPrologue(*m_relocated, quiescer, writer != nullptr ? *writer : *m_write,
+                                  error)) {
+        return false;
+    }
+    // The record stays allocated: a thread can still be between loading the
+    // word and jumping, and a replacement may hold the copy's address.
+    (void)m_record.release();
+    m_relocated.reset();
+    m_installedUnder.reset();
+    m_state = PatchState::NoGateway;
+    return true;
+}
+
 bool PatchManager::holds(const std::uint64_t id) const noexcept
 {
     return std::any_of(m_generations.begin(), m_generations.end(),

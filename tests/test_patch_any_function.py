@@ -185,6 +185,36 @@ class PatchAnyFunction(unittest.TestCase):
         self.assertEqual(len(self.host.traced_lines()), lines,
                          "a released replacement still printed")
 
+    def test_an_operator_releases_bindings_their_module_keeps(self) -> None:
+        """patch.release, by binding id and by entry, without the module's help."""
+        bound = self.host.run(self.tracer, {"action": "bind"})
+        self.assertEqual(bound["code"], 0, bound)
+        listed = self.host.entry(PARSE)
+        self.assertEqual([b["id"] for b in listed["bindings"]], [bound["bindingIds"][0]])
+
+        released = self.host.ok("patch.release", bindingIds=bound["bindingIds"])
+        self.assertEqual(sorted(released["released"]), sorted(bound["bindingIds"]))
+        for symbol in (PARSE, NEXT_ID):
+            self.assertEqual(self.host.entry(symbol)["state"], "original")
+        counted = self.host.run(self.tracer, {"action": "status"})["parseCalls"]
+        self.assertEqual(self.host.run(self.tracer, {"action": "status"})["parseCalls"], counted)
+
+        # Every member checked first: one id that is not live releases none.
+        again = self.host.run(self.tracer, {"action": "bind"})
+        with self.assertRaises(ProtocolError):
+            self.host.ok("patch.release", bindingIds=[again["bindingIds"][0], "999999"])
+        self.assertEqual(self.host.entry(PARSE)["state"], "replacement")
+
+        # By entry, taking the gateway out as well: the function's own bytes are
+        # back and it answers as before.
+        self.host.ok("patch.release", entry=PARSE, removeGateways=True)
+        self.assertEqual(self.host.entry(PARSE), {})
+        with self.assertRaises(ProtocolError):
+            self.host.ok("snippet.run", moduleId="not a number", executor="gui", request={})
+        self.host.run(self.tracer, {"action": "status"})
+        self.assertEqual(self.host.ok("event.history", prefixes=["patch.released"])[-1]["event"],
+                         "patch.released")
+
     def test_a_set_with_a_refused_member_binds_nothing(self) -> None:
         refused = self.host.run(self.tracer, {"action": "bind", "withRefused": True})
         self.assertEqual(refused["code"], -3, refused)

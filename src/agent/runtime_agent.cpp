@@ -667,7 +667,9 @@ void RuntimeAgent::registerCoreCommands()
     add("event.history", {"afterSequence", "limit", "prefixes"}, &RuntimeAgent::handleEventHistory);
     add("module.list", {}, &RuntimeAgent::handleModuleList);
     add("patch.entries", {}, &RuntimeAgent::handlePatchEntries);
-    add("snippet.load", {"path"}, &RuntimeAgent::handleSnippetLoad);
+    add("patch.release", {"bindingIds", "entry", "removeGateways"},
+        &RuntimeAgent::handlePatchRelease);
+    add("snippet.load", {"path", "acceptUnchecked"}, &RuntimeAgent::handleSnippetLoad);
     add("snippet.run", {"moduleId", "executor", "target", "request"}, &RuntimeAgent::handleSnippetRun);
     add("snippet.release", {"moduleId", "executor", "target", "request"}, &RuntimeAgent::handleSnippetRelease);
     add("stash.list", {}, &RuntimeAgent::handleStashList);
@@ -1062,6 +1064,64 @@ void RuntimeAgent::handlePatchEntries(QLocalSocket* socket,
     sendSuccess(socket, requestId, runtime_agent::PatchService::instance().entries());
 }
 
+// An operator releasing bindings without their modules' help: by id, or every
+// binding on one entry, named by its dynamic symbol or its address.
+void RuntimeAgent::handlePatchRelease(QLocalSocket* socket,
+                                      const QJsonValue& requestId,
+                                      const QJsonObject& parameters)
+{
+    runtime_agent::PatchService& service = runtime_agent::PatchService::instance();
+    const bool removeGateways = parameters.value(QStringLiteral("removeGateways")).toBool(false);
+    std::vector<std::uint64_t> released;
+    QString error;
+    std::int32_t code = RUNTIME_AGENT_PATCH_UNBIND_REFUSED;
+    if (parameters.contains(QStringLiteral("entry"))) {
+        const QString name = parameters.value(QStringLiteral("entry")).toString();
+        bool isAddress = false;
+        void* entry = name.startsWith(QStringLiteral("0x"))
+            ? reinterpret_cast<void*>(name.mid(2).toULongLong(&isAddress, 16))
+            : ::dlsym(RTLD_DEFAULT, name.toUtf8().constData());
+        if (entry == nullptr) {
+            sendError(socket, requestId, QStringLiteral("unknown_entry"),
+                      QStringLiteral("%1 names no function of this process").arg(name));
+            return;
+        }
+        code = service.releaseEntry(entry, removeGateways, released, error);
+    } else {
+        std::vector<std::uint64_t> ids;
+        for (const QJsonValue& value : parameters.value(QStringLiteral("bindingIds")).toArray()) {
+            quint64 id = 0;
+            if (!parseUnsignedInteger(value, id)) {
+                sendError(socket, requestId, QStringLiteral("invalid_binding_id"),
+                          QStringLiteral("binding ids are unsigned integers"));
+                return;
+            }
+            ids.push_back(id);
+        }
+        if (ids.empty()) {
+            sendError(socket, requestId, QStringLiteral("missing_parameter"),
+                      QStringLiteral("name bindingIds or an entry"));
+            return;
+        }
+        code = service.release(ids, removeGateways, released, error);
+    }
+    if (code != RUNTIME_AGENT_PATCH_OK) {
+        sendError(socket, requestId, QStringLiteral("release_refused"), error);
+        return;
+    }
+    QJsonArray ids;
+    for (const std::uint64_t id : released) {
+        ids.append(QString::number(id));
+    }
+    QJsonObject result{{QStringLiteral("released"), ids},
+                       {QStringLiteral("entries"), service.entries()}};
+    if (!error.isEmpty()) {
+        result.insert(QStringLiteral("note"), error);
+    }
+    publishEvent(QStringLiteral("patch.released"), result);
+    sendSuccess(socket, requestId, result);
+}
+
 void RuntimeAgent::handleModuleList(QLocalSocket* socket,
                                  const QJsonValue& requestId,
                                  const QJsonObject&)
@@ -1076,7 +1136,8 @@ void RuntimeAgent::handleSnippetLoad(QLocalSocket* socket,
 {
     QString error;
     RuntimeAgent::LoadedModule* module = m_modules.loadSnippet(
-        parameters.value(QStringLiteral("path")).toString(), error);
+        parameters.value(QStringLiteral("path")).toString(), error,
+        parameters.value(QStringLiteral("acceptUnchecked")).toBool(false));
     if (module == nullptr) {
         sendError(socket, requestId, QStringLiteral("load_failed"), error);
         return;
@@ -1086,21 +1147,11 @@ void RuntimeAgent::handleSnippetLoad(QLocalSocket* socket,
         {QStringLiteral("name"), module->name},
         {QStringLiteral("path"), module->path},
         {QStringLiteral("stamped"), module->stamped},
+        {QStringLiteral("admittedBy"), module->admittedBy},
+        {QStringLiteral("interfaceHeadersCompared"), module->interfaceCompared},
     };
     if (!module->targetBuildId.isEmpty()) {
         result.insert(QStringLiteral("targetBuildId"), module->targetBuildId);
-    }
-    if (!module->stamped) {
-        // A stamped module was compared with this process. Say which side made
-        // that comparison impossible so callers do not mistake reported data for
-        // verified agreement.
-        result.insert(
-            QStringLiteral("note"),
-            module->targetBuildId.isEmpty()
-                ? QStringLiteral("this module reports no host build id, so whether its offsets "
-                                 "into application types describe this process is unchecked")
-                : QStringLiteral("this process reports no host build id, so the module's "
-                                 "reported target build could not be checked"));
     }
     publishEvent(QStringLiteral("snippet.loaded"), result);
     sendSuccess(socket, requestId, result);

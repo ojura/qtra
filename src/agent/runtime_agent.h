@@ -261,6 +261,9 @@ private:
     void handlePatchEntries(QLocalSocket* socket,
                             const QJsonValue& requestId,
                             const QJsonObject& parameters);
+    void handlePatchRelease(QLocalSocket* socket,
+                            const QJsonValue& requestId,
+                            const QJsonObject& parameters);
     void handleModuleList(QLocalSocket* socket,
                          const QJsonValue& requestId,
                          const QJsonObject& parameters);

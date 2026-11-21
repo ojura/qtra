@@ -115,7 +115,7 @@ int main(int argc, char** argv)
     check(agent->start(error), error.isEmpty() ? "the agent is listening" : qPrintable(error));
 
     runtime_agent::ModuleRegistry::LoadedModule* module =
-        runtime_agent::ModuleRegistry::instance().loadSnippet(modulePath, error);
+        runtime_agent::ModuleRegistry::instance().loadSnippet(modulePath, error, true);
     check(module != nullptr,
           module != nullptr ? "the lifetime module loads" : qPrintable(error));
     if (module == nullptr) {

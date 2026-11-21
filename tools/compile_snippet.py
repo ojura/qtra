@@ -6,9 +6,11 @@ working directory, include order, preprocessor state, language mode,
 optimisation level and architecture/ABI flags, replaces the input, output and
 dependency flags, and builds a PIC shared object for ``snippet.load`` or
 ``patch.load``. The compile database records compile options only; for a
-module target, the build also writes a link record (stamp_with_host_build_id
+module target, the build also writes a link record (write_module_link_record
 in CMakeLists.txt) that names the target's output, its link libraries and the
 host binary whose build id stamps it, and the oracle reads those from there.
+Every module it builds gets the interface record a host admits it by
+(tools/module_interface.py).
 
 ``agentctl compile`` is its command line.
 """
@@ -277,13 +279,42 @@ def find_host_binary(explicit: Path | None, record: dict[str, Any] | None) -> Pa
 
 
 def build_id_definition(host_binary: Path | None) -> str | None:
-    """The define that makes the module report the build it was compiled for."""
+    """The define that makes the module report a host's build id.
+
+    For a host that checks build ids, which hosts built before the interface
+    record do. A host with the record decides by the record, and reports this
+    only."""
     if host_binary is None:
         return None
+    if not host_binary.is_file():
+        raise BuildOracleError(f"host binary is not a regular file: {host_binary}")
     try:
         return f'-DRUNTIME_AGENT_TARGET_BUILD_ID="{read_build_id(host_binary)}"'
     except BuildIdError as exc:
         raise BuildOracleError(str(exc)) from exc
+
+
+def record_interface(entry: CompileEntry, command: Sequence[str], source: Path, output: Path) -> dict:
+    """Writes the module's interface record into `output`, the file the
+    compile made. The record (tools/module_interface.py) is what a host decides
+    by whether the module may load. Returns the record."""
+    import module_interface
+    try:
+        interface = module_interface.record_for(
+            [(list(command), entry.directory, source)],
+            module_interface.trees(find_build_dir(entry)))
+        module_interface.embed(output, interface)
+    except (RuntimeError, OSError, subprocess.CalledProcessError) as exc:
+        raise BuildOracleError(f"recording the module's interface failed: {exc}") from exc
+    return interface
+
+
+def find_build_dir(entry: CompileEntry) -> Path:
+    """The build directory a compile entry belongs to, which holds CMakeCache.txt."""
+    for directory in (entry.directory, *entry.directory.parents):
+        if (directory / "CMakeCache.txt").is_file():
+            return directory
+    raise BuildOracleError(f"no CMakeCache.txt above {entry.directory}")
 
 
 def command_record(entry: CompileEntry, command: Sequence[str], output: Path) -> dict[str, Any]:
@@ -298,7 +329,8 @@ def command_record(entry: CompileEntry, command: Sequence[str], output: Path) ->
 
 def compile_module(source: Path, compile_db: Path, *, context: str | None = None, output: Path | None = None,
                    optimization: str | None = None, extra: Iterable[str] = (), host_binary: Path | None = None,
-                   stamp: bool = True, respect_access_control: bool = False, dry_run: bool = False) -> dict[str, Any]:
+                   stamp: bool = True, interface: bool = True, respect_access_control: bool = False,
+                   dry_run: bool = False) -> dict[str, Any]:
     """Builds `source` with the flags of `context` (by default the source's own
     compilation) and returns the command record.
 
@@ -306,6 +338,9 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
     with its libraries and stamped for its host, so the call needs no flags.
     Any other source needs `output`. The object is written beside its output
     and renamed onto it, so a host that has the previous file mapped keeps it.
+    Every module gets the interface record a host decides by (record_interface)
+    unless `interface` is false; the build-id stamp is for a host built before
+    records existed.
     """
     compile_db = compile_db.resolve()
     source = source.resolve()
@@ -345,6 +380,8 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
         raise BuildOracleError(f"compiler exited with status {completed.returncode}")
     if not staging.is_file():
         raise BuildOracleError(f"compiler succeeded but did not create {staging}")
+    if interface:
+        result["interfaceHeaders"] = len(record_interface(entry, command, source, staging)["headers"])
     os.replace(staging, output)
     return result
 

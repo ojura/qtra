@@ -95,6 +95,10 @@ public:
         // established in that case.
         QString targetBuildId;
         bool stamped = false;
+        // How the module was let in: "interface" when its record agreed with
+        // this process's, "unchecked" when the load accepted it without one.
+        QString admittedBy;
+        int interfaceCompared = 0;
 
         // Whether the module carries a release entry point. The loader refuses
         // any descriptor whose layout does not match this host exactly, so the
@@ -125,7 +129,9 @@ public:
     ~ModuleRegistry() = default;
 
     // Loads a module carrying the generic host ABI's descriptor.
-    [[nodiscard]] LoadedModule* loadSnippet(const QString& path, QString& error);
+    [[nodiscard]] LoadedModule* loadSnippet(const QString& path,
+                                            QString& error,
+                                            bool acceptUnchecked = false);
 
     // Opens a module and checks it was built against the running host, leaving
     // what its descriptor means to the caller. buildId is what the module
@@ -136,10 +142,20 @@ public:
     // module holding it or gives it back through closeUnadopted. A caller that
     // resolves no usable descriptor must do the latter, because a handle
     // nothing refers to is the one case where closing is right.
+    struct Admission {
+        QString by;
+        int compared = 0;
+    };
+
+    // Opens a module after checking, from its file, that it was compiled
+    // against the interface this process was built from (module_interface.h).
+    // A module without a record is refused unless acceptUnchecked.
     [[nodiscard]] void* open(const QString& path,
                              QString& buildId,
                              bool& stamped,
-                             QString& error);
+                             QString& error,
+                             bool acceptUnchecked = false,
+                             Admission* admission = nullptr);
     static void closeUnadopted(void* handle);
 
     // Takes ownership of a module the caller has finished describing. If the

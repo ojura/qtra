@@ -41,30 +41,27 @@ int main(int argc, char** argv)
         return 2;
     }
 
-    std::printf("a module with a build id, in a host without one\n");
-
+    std::printf("a recorded module, in a host without a build id or a record\n");
     check(runtime_agent::hostBuildId().isEmpty(),
-          "this binary reports no build id, which is what makes the case reachable");
-
+          "this binary reports no build id");
+    QString refusal;
+    check(runtime_agent::ModuleRegistry::instance().loadSnippet(
+              QString::fromLocal8Bit(argv[1]), refusal) == nullptr,
+          "without acceptUnchecked the module is refused, since nothing here can be compared");
     QString error;
     runtime_agent::ModuleRegistry::LoadedModule* module =
         runtime_agent::ModuleRegistry::instance().loadSnippet(
-            QString::fromLocal8Bit(argv[1]), error);
+            QString::fromLocal8Bit(argv[1]), error, true);
     check(module != nullptr,
-          module != nullptr ? "the module loads" : qPrintable(error));
+          module != nullptr ? "with it, the module loads" : qPrintable(error));
     if (module == nullptr) {
         return 1;
     }
-
-    check(!module->targetBuildId.isEmpty(),
-          "it reports the build it was compiled against");
-    check(!module->stamped,
-          "and is not stamped, because nothing here could agree with that id");
-
+    check(!module->stamped && module->admittedBy == QStringLiteral("unchecked"),
+          "and is reported as admitted unchecked, not stamped");
     const QJsonObject described = runtime_agent::ModuleRegistry::describe(*module);
-    check(!described.value(QStringLiteral("stamped")).toBool(),
+    check(described.value(QStringLiteral("admittedBy")).toString() == QStringLiteral("unchecked"),
           "which is what the wire says too");
-
     std::printf("%s\n", failures == 0 ? "all unstamped-host checks passed"
                                       : "unstamped-host checks failed");
     return failures == 0 ? 0 : 1;

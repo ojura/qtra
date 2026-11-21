@@ -322,6 +322,7 @@ def compile_source(args: argparse.Namespace, source: Path, output: Path | None =
     return compile_module(source, database, context=args.context, output=output, optimization=args.optimization,
                           extra=args.extra, host_binary=getattr(args, "host_binary", None),
                           stamp=not getattr(args, "no_build_id", False),
+                          interface=not getattr(args, "no_record", False),
                           respect_access_control=getattr(args, "respect_access_control", False),
                           dry_run=getattr(args, "dry_run", False))
 
@@ -1031,7 +1032,11 @@ def build_parser() -> argparse.ArgumentParser:
     compile_cmd.add_argument("--host-binary", help="the executable whose build id stamps the module; defaults to "
                                                    "the host the link record names")
     compile_cmd.add_argument("--no-build-id", action="store_true",
-                             help="do not stamp the module, which the agent then reports as unstamped")
+                             help="do not stamp the module with the host's build id, which a host built before "
+                                  "interface records then loads unchecked")
+    compile_cmd.add_argument("--no-record", action="store_true",
+                             help="do not write the interface record; a host that checks records then loads the "
+                                  "module only when asked to take it unchecked")
     compile_cmd.add_argument("--respect-access-control", action="store_true",
                              help="do not add GCC -fno-access-control")
     compile_cmd.add_argument("--dry-run", action="store_true", help="print the command without running it")

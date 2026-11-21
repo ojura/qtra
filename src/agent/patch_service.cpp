@@ -9,6 +9,7 @@
 #include "agent/write_admission.h"
 
 #include <QCoreApplication>
+#include <QStringList>
 #include <QThread>
 
 #include <chrono>
@@ -332,6 +333,112 @@ std::int32_t PatchService::unbind(const std::vector<std::uint64_t>& bindingIds,
     return RUNTIME_AGENT_PATCH_OK;
 }
 
+std::int32_t PatchService::release(const std::vector<std::uint64_t>& bindingIds,
+                                   const bool removeGateways,
+                                   std::vector<std::uint64_t>& released,
+                                   QString& error)
+{
+    released.clear();
+    if (!onPatchingThread(error)) {
+        return RUNTIME_AGENT_PATCH_UNBIND_REFUSED;
+    }
+    struct Member {
+        PatchManager* manager;
+        void* entry;
+        std::uint64_t id;
+        std::uint64_t owner;
+    };
+    std::vector<Member> members;
+    for (const std::uint64_t id : bindingIds) {
+        PatchManager* manager = managerHolding(id);
+        std::uint64_t owner = 0;
+        bool live = false;
+        if (manager != nullptr) {
+            for (const auto& [liveId, liveOwner] : manager->liveBindings()) {
+                if (liveId == id) {
+                    live = true;
+                    owner = liveOwner;
+                }
+            }
+        }
+        if (!live) {
+            error = QStringLiteral("binding %1 is not live").arg(id);
+            return RUNTIME_AGENT_PATCH_UNBIND_NOT_LIVE;
+        }
+        const PatchStatus status = manager->status();
+        members.push_back(Member{manager, status.site.has_value() ? status.site->entry : nullptr,
+                                 id, owner});
+    }
+    for (const Member& member : members) {
+        std::string ignored;
+        (void)member.manager->unbindWithResult(member.id, member.owner, ignored);
+        released.push_back(member.id);
+    }
+    QStringList kept;
+    if (removeGateways) {
+        for (const Member& member : members) {
+            if (member.manager->state() != PatchState::GatewayOriginal) {
+                continue;
+            }
+            SpinAndDrain drain;
+            std::string why;
+            if (!member.manager->removeGateway(drain, &drain, why)) {
+                kept.append(QStringLiteral("%1: %2").arg(symbolAt(member.entry),
+                                                         QString::fromStdString(why)));
+            } else {
+                m_writes.remove(member.entry);
+            }
+        }
+    }
+    if (m_observer) {
+        for (const Member& member : members) {
+            m_observer(member.entry);
+        }
+    }
+    if (!kept.isEmpty()) {
+        error = QStringLiteral("released; these gateways stay: %1").arg(kept.join(QStringLiteral("; ")));
+    }
+    return RUNTIME_AGENT_PATCH_OK;
+}
+
+std::int32_t PatchService::releaseEntry(void* entry,
+                                        const bool removeGateways,
+                                        std::vector<std::uint64_t>& released,
+                                        QString& error)
+{
+    std::vector<std::uint64_t> ids;
+    if (PatchRegistry::instance().knows(entry)) {
+        for (const auto& [id, owner] : PatchRegistry::instance().forEntry(entry).liveBindings()) {
+            ids.push_back(id);
+        }
+    }
+    if (ids.empty() && !removeGateways) {
+        error = QStringLiteral("nothing is bound at %1").arg(pointerString(entry));
+        return RUNTIME_AGENT_PATCH_UNBIND_NOT_LIVE;
+    }
+    if (!ids.empty()) {
+        return release(ids, removeGateways, released, error);
+    }
+    released.clear();
+    if (!onPatchingThread(error)) {
+        return RUNTIME_AGENT_PATCH_UNBIND_REFUSED;
+    }
+    SpinAndDrain drain;
+    std::string why;
+    if (!PatchRegistry::instance().knows(entry)
+        || !PatchRegistry::instance().forEntry(entry).removeGateway(drain, &drain, why)) {
+        error = QStringLiteral("the gateway at %1 stays: %2")
+                    .arg(pointerString(entry),
+                         why.empty() ? QStringLiteral("it has none") : QString::fromStdString(why));
+        return RUNTIME_AGENT_PATCH_UNBIND_REFUSED;
+    }
+    m_writes.remove(entry);
+    if (m_observer) {
+        m_observer(entry);
+    }
+    return RUNTIME_AGENT_PATCH_OK;
+}
+
 QJsonArray PatchService::entries()
 {
     QJsonArray result;
@@ -360,6 +467,12 @@ QJsonArray PatchService::entries()
             item.insert(QStringLiteral("threadsAtInstall"),
                         static_cast<qint64>(*status.threadsAtInstall));
         }
+        QJsonArray bindings;
+        for (const auto& [id, owner] : registry.forEntry(entry).liveBindings()) {
+            bindings.append(QJsonObject{{QStringLiteral("id"), QString::number(id)},
+                                        {QStringLiteral("owner"), QString::number(owner)}});
+        }
+        item.insert(QStringLiteral("bindings"), bindings);
         if (const auto write = m_writes.constFind(entry); write != m_writes.constEnd()) {
             item.insert(QStringLiteral("write"),
                         QJsonObject{{QStringLiteral("heldMicroseconds"), write->heldMicroseconds},

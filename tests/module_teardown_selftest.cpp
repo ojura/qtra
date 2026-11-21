@@ -60,7 +60,7 @@ int main(int argc, char** argv)
     {
         auto first = std::make_unique<CubePatches>(nullptr);
         QString error;
-        runtime_agent::ModuleRegistry::LoadedModule* module = registry.loadSnippet(modulePath, error);
+        runtime_agent::ModuleRegistry::LoadedModule* module = registry.loadSnippet(modulePath, error, true);
         check(module != nullptr, qPrintable(QStringLiteral("loaded %1: %2")
                                                 .arg(modulePath, error)));
         if (module == nullptr) {
@@ -85,50 +85,37 @@ int main(int argc, char** argv)
         check(!registry.list().isEmpty(), "and the process registry lists it");
     }
 
-    std::printf("what stamped claims\n");
+    std::printf("how a module was let in\n");
     {
-        // stamped says a module's build id was compared with this process's and
-        // agreed. It is not "the module mentioned a build", and it is not "no
-        // objection was raised": a module reporting an id into a host that
-        // reports none establishes no agreement, and neither does the reverse.
-        //
-        // The module this test loads carries no id, so the value here is false
-        // and the id is empty. What holds whatever a build produces is the
-        // implication: stamped only where an id is present, since an agreement
-        // with nothing to compare against cannot have happened.
+        // The module this test loads has no interface record, by design, so it
+        // loads only when the load says to take it unchecked, and says so.
         runtime_agent::ModuleRegistry::LoadedModule* record = registry.module(loadedId);
         check(record != nullptr, "the module is still registered");
         if (record != nullptr) {
-            check(!record->stamped || !record->targetBuildId.isEmpty(),
-                  "stamped is claimed only where the module reports a build id");
-            if (record->targetBuildId.isEmpty()) {
-                check(!record->stamped,
-                      "and a module reporting no build id is not stamped, whatever the "
-                      "host reports");
-            }
+            check(record->admittedBy == QStringLiteral("unchecked") && !record->stamped,
+                  "it was admitted unchecked, and is not called stamped");
             const QJsonObject described = registry.describe(*record);
-            check(described.value(QStringLiteral("stamped")).toBool() == record->stamped,
+            check(described.value(QStringLiteral("admittedBy")).toString()
+                      == QStringLiteral("unchecked"),
                   "with the wire saying the same as the record");
         }
+        QString refusal;
+        check(registry.loadSnippet(QStringLiteral(STAMPED_MODULE_PATH) + QStringLiteral(".absent"),
+                                   refusal) == nullptr,
+              "a path that is not a file is refused");
     }
 
-    std::printf("a module built against a different host\n");
+    std::printf("a recorded module in a process that has no record of its own\n");
     {
-        // The other side of the comparison. This binary carries its own build
-        // id and the module carries the application's, so two ids are present
-        // and disagree, which is the case the check exists for: the offsets the
-        // module holds describe a different executable.
-        //
-        // Refusing is the whole point, so nothing here is registered and the
-        // reason has to name both builds rather than say the load failed.
-        QString mismatchError;
+        // This test binary is linked without the post-link step that records
+        // the host's interface, so a module's record has nothing to be compared
+        // with: it is refused, and the reason says what is missing.
+        QString missingError;
         runtime_agent::ModuleRegistry::LoadedModule* refused =
-            registry.loadSnippet(QStringLiteral(STAMPED_MODULE_PATH), mismatchError);
-        check(refused == nullptr, "a module stamped for another build is refused");
-        check(mismatchError.contains(QLatin1String("was compiled against host build")),
-              mismatchError.isEmpty() ? "with a reason" : "and the reason names both builds");
-        check(mismatchError.contains(runtime_agent::hostBuildId()),
-              "including this process's own");
+            registry.loadSnippet(QStringLiteral(STAMPED_MODULE_PATH), missingError);
+        check(refused == nullptr, "it is refused without acceptUnchecked");
+        check(missingError.contains(QLatin1String("contains no record of the interface")),
+              qPrintable(missingError));
     }
 
     std::printf("one loaded object has one identity\n");
@@ -138,7 +125,7 @@ int main(int argc, char** argv)
         // registry identities in front of one instance: one set of globals, one
         // descriptor, and a release runnable once per id against shared state.
         QString error;
-        runtime_agent::ModuleRegistry::LoadedModule* again = registry.loadSnippet(modulePath, error);
+        runtime_agent::ModuleRegistry::LoadedModule* again = registry.loadSnippet(modulePath, error, true);
         check(again != nullptr, "loading the same file again succeeds");
         if (again != nullptr) {
             check(again->id == loadedId,
@@ -163,7 +150,7 @@ int main(int argc, char** argv)
 
         auto owner = std::make_unique<CubePatches>(nullptr);
         QString error;
-        runtime_agent::ModuleRegistry::LoadedModule* binder = registry.loadSnippet(modulePath, error);
+        runtime_agent::ModuleRegistry::LoadedModule* binder = registry.loadSnippet(modulePath, error, true);
         check(binder != nullptr, "loaded a module to own the binding");
         if (binder == nullptr) {
             return 1;

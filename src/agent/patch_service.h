@@ -96,6 +96,21 @@ public:
                                       std::uint64_t owner,
                                       QString& error);
 
+    // Releases bindings whoever owns them, for an operator: every one or none,
+    // since all are checked for being live first. removeGateways also puts the
+    // function's own bytes back at each relocated entry left with nothing
+    // bound. released lists what was released.
+    [[nodiscard]] std::int32_t release(const std::vector<std::uint64_t>& bindingIds,
+                                       bool removeGateways,
+                                       std::vector<std::uint64_t>& released,
+                                       QString& error);
+
+    // Every live binding on one entry, released the same way.
+    [[nodiscard]] std::int32_t releaseEntry(void* entry,
+                                            bool removeGateways,
+                                            std::vector<std::uint64_t>& released,
+                                            QString& error);
+
     // What the build decided about replacing one target, for status.
     [[nodiscard]] CoverageDecision coverageFor(void* target);
 

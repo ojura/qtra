@@ -1,6 +1,6 @@
 #include "agent/module_registry.h"
 
-#include "agent/build_id.h"
+#include "agent/module_interface.h"
 
 #include <QDebug>
 #include <QFile>
@@ -26,52 +26,17 @@ QString pointerString(const void* pointer)
     return QStringLiteral("0x%1").arg(reinterpret_cast<quintptr>(pointer), 0, 16);
 }
 
-// Whether the module was compiled against the build of the host that is running.
-//
-// A module compiled with -fno-access-control addresses application members at
-// offsets fixed when it was compiled. Those offsets describe the source it saw,
-// so a module built from different source describes a different object than the
-// one it is handed. The build id is the coarsest possible answer to that
-// question and the right one: any change to any translation unit produces a new
-// id, and any such change can move a member.
-//
-// A module that reports nothing is accepted. The host cannot tell one built
-// outside this build system from a stale one, and refusing both would rule out
-// toolchains without answering the question, so the caller reports it instead.
-bool targetBuildMatches(void* handle,
-                        QString& moduleBuildId,
-                        bool& stamped,
-                        QString& error)
+QString refusalFor(const QString& reason)
 {
-    stamped = false;
-    ::dlerror();
-    auto reportBuildId = reinterpret_cast<const char* (*)()>(
-        ::dlsym(handle, "runtime_agent_target_build_id"));
-    if (reportBuildId == nullptr) {
-        moduleBuildId.clear();
-        return true;
-    }
-
-    const char* reported = reportBuildId();
-    moduleBuildId = reported != nullptr ? QString::fromLatin1(reported) : QString();
-
-    const QString host = hostBuildId();
-    if (host.isEmpty() || moduleBuildId.isEmpty()) {
-        return true;
-    }
-    if (moduleBuildId == host) {
-        stamped = true;
-        return true;
-    }
-
-    error = QStringLiteral(
-                "module was compiled against host build %1, and this process is build %2. "
-                "A module reads application types at offsets fixed when it was compiled, so "
-                "the offsets it holds do not describe this process. Rebuild the module "
-                "against this build, or restart the application from the build the module "
-                "was compiled against.")
-                .arg(moduleBuildId, host);
-    return false;
+    return QStringLiteral(
+               "this module was compiled against a host interface that differs from the one "
+               "this process was built from: %1. A module reads the host's types at offsets "
+               "fixed when it was compiled, so it would read this process's objects at the "
+               "wrong places. Rebuild it from the headers this process was built from, and it "
+               "loads into this process as it runs, whatever else has been rebuilt since; "
+               "using changed declarations needs the objects of those types in this process "
+               "replaced together with the code that uses them")
+        .arg(reason);
 }
 
 } // namespace
@@ -100,47 +65,83 @@ void ModuleRegistry::closeUnadopted(void* const handle)
 void* ModuleRegistry::open(const QString& path,
                            QString& buildId,
                            bool& stamped,
-                           QString& error)
+                           QString& error,
+                           const bool acceptUnchecked,
+                           Admission* admission)
 {
+    buildId.clear();
+    stamped = false;
     const QString absolutePath = QFileInfo(path).absoluteFilePath();
     if (path.isEmpty() || !QFileInfo(absolutePath).isFile()) {
         error = QStringLiteral("module is not a regular file: %1").arg(absolutePath);
         return nullptr;
     }
-
     const QByteArray encodedPath = QFile::encodeName(absolutePath);
+
+    // An object already registered is answered from its record. The extra
+    // reference this takes is the caller's to close.
+    if (void* loaded = ::dlopen(encodedPath.constData(), RTLD_NOW | RTLD_LOCAL | RTLD_NOLOAD)) {
+        if (LoadedModule* existing = moduleForHandle(loaded); existing != nullptr) {
+            buildId = existing->targetBuildId;
+            stamped = existing->stamped;
+            if (admission != nullptr) {
+                *admission = Admission{existing->admittedBy, existing->interfaceCompared};
+            }
+            return loaded;
+        }
+        ::dlclose(loaded);
+    }
+
+    // Decided from the file, before dlopen runs anything in the module: a
+    // refused module's static constructors never run in this process.
+    const InterfaceRecord record = readInterfaceRecord(absolutePath);
+    const InterfaceRecord& own = hostInterface();
+    Admission decided;
+    if (record.present && own.present) {
+        const InterfaceVerdict verdict = compareInterfaces(record, own);
+        if (!verdict.agrees) {
+            error = refusalFor(verdict.reason);
+            return nullptr;
+        }
+        decided = Admission{QStringLiteral("interface"), verdict.compared};
+    } else if (!acceptUnchecked) {
+        error = record.present
+            ? QStringLiteral(
+                  "this process contains no record of the interface it was built from (%1), "
+                  "so the module's record cannot be compared with it. Load it with "
+                  "acceptUnchecked to take it without the comparison")
+                  .arg(own.absence)
+            : QStringLiteral(
+                  "%1, so nothing says which host interface it was compiled against. Build "
+                  "it with a CMake module target or tools/compile_snippet.py, which record "
+                  "that, and it loads into this running process when its headers match. Load "
+                  "it with acceptUnchecked to take it without the comparison")
+                  .arg(record.absence);
+        return nullptr;
+    } else {
+        decided = Admission{QStringLiteral("unchecked"), 0};
+    }
+
     ::dlerror();
     void* handle = ::dlopen(encodedPath.constData(), RTLD_NOW | RTLD_LOCAL);
     if (handle == nullptr) {
         error = dynamicLoaderError(QStringLiteral("dlopen(%1) failed").arg(absolutePath));
         return nullptr;
     }
-    if (LoadedModule* existing = moduleForHandle(handle); existing != nullptr) {
-        buildId = existing->targetBuildId;
-        stamped = existing->stamped;
-        return handle;
+    // Reported, never decisive: the build a module was compiled in says
+    // nothing the interface does not.
+    if (auto report = reinterpret_cast<const char* (*)()>(
+            ::dlsym(handle, "runtime_agent_target_build_id"));
+        report != nullptr && report() != nullptr) {
+        buildId = QString::fromLatin1(report());
     }
-
-    // Checked before any descriptor, because a module whose offsets do not
-    // describe this process should be refused on that ground and told so.
-    if (!targetBuildMatches(handle, buildId, stamped, error)) {
-        closeUnadopted(handle);
-        return nullptr;
-    }
-
-    // Said here, so every kind of module receives the same diagnosis.
+    stamped = decided.by == QLatin1String("interface");
     if (!stamped) {
-        if (buildId.isEmpty()) {
-            qWarning().noquote()
-                << "runtime-agent: loaded unstamped module" << absolutePath
-                << "which reports no host build id, so its offsets into application types are"
-                << "unchecked against this process";
-        } else {
-            qWarning().noquote()
-                << "runtime-agent: loaded unstamped module" << absolutePath
-                << "which reports host build" << buildId
-                << "because this process reports no build id to compare with it";
-        }
+        qWarning().noquote() << "runtime-agent: loaded" << absolutePath
+                             << "without comparing its interface with this process, as asked";
+    }
+    if (admission != nullptr) {
+        *admission = decided;
     }
     return handle;
 }
@@ -161,11 +162,14 @@ ModuleRegistry::LoadedModule* ModuleRegistry::adopt(std::unique_ptr<LoadedModule
     return stored;
 }
 
-ModuleRegistry::LoadedModule* ModuleRegistry::loadSnippet(const QString& path, QString& error)
+ModuleRegistry::LoadedModule* ModuleRegistry::loadSnippet(const QString& path,
+                                                           QString& error,
+                                                           const bool acceptUnchecked)
 {
     QString buildId;
     bool stamped = false;
-    void* handle = open(path, buildId, stamped, error);
+    Admission admission;
+    void* handle = open(path, buildId, stamped, error, acceptUnchecked, &admission);
     if (handle == nullptr) {
         return nullptr;
     }
@@ -211,6 +215,8 @@ ModuleRegistry::LoadedModule* ModuleRegistry::loadSnippet(const QString& path, Q
     module->descriptor = descriptor;
     module->targetBuildId = buildId;
     module->stamped = stamped;
+    module->admittedBy = admission.by;
+    module->interfaceCompared = admission.compared;
     return adopt(std::move(module));
 }
 
@@ -234,10 +240,11 @@ QJsonObject ModuleRegistry::describe(const LoadedModule& module)
         {QStringLiteral("path"), module.path},
         {QStringLiteral("kind"), module.kind},
         {QStringLiteral("handle"), pointerString(module.handle)},
-        // A stamped module agrees with the running executable, because one that
-        // reported a different build was refused at load. An unstamped one was
-        // never checked.
+        // A stamped module's interface agrees with the running executable's;
+        // admittedBy says how it was let in.
         {QStringLiteral("stamped"), module.stamped},
+        {QStringLiteral("admittedBy"), module.admittedBy},
+        {QStringLiteral("interfaceHeadersCompared"), module.interfaceCompared},
         {QStringLiteral("declaresRelease"), module.declaresRelease()},
         {QStringLiteral("hadSuccessfulRun"), module.hadSuccessfulRun},
         {QStringLiteral("hadAttemptedRun"), module.hadAttemptedRun},

@@ -32,6 +32,8 @@ import test_patch_any_function as fixture  # noqa: E402
 from test_patch_any_function import BUILD, ROOT, Host  # noqa: E402
 
 UNMODIFIED = os.environ.get("RUNTIME_AGENT_UNMODIFIED_HOST")
+# A bridge of an earlier generation, installed first in the successor test.
+PREDECESSOR = os.environ.get("RUNTIME_AGENT_PREDECESSOR_BRIDGE")
 BRIDGE = BUILD / "agent_patch_bind_bridge.so"
 WOBBLE = BUILD / "cube_patch_wobble.so"
 
@@ -56,11 +58,11 @@ class BridgeIntoAnOlderHost(unittest.TestCase):
         self.directory = Path(directory.name)
         tracer = self.directory / "tracer-for-this-host.so"
         subprocess.run(
-            [sys.executable, str(ROOT / "tools" / "compile_snippet.py"),
+            [sys.executable, str(ROOT / "tools" / "agentctl.py"), "--compact", "compile",
+             str(ROOT / "tests" / "patch_tracer_module.cpp"),
              "--compile-db", str(BUILD / "compile_commands.json"),
              "--context", "test_patch_tracer.dir/tests/patch_tracer_module.cpp.o",
-             "--source", str(ROOT / "tests" / "patch_tracer_module.cpp"),
-             "--output", str(tracer), "--host-binary", UNMODIFIED, "--compact"],
+             "--output", str(tracer), "--host-binary", UNMODIFIED],
             check=True, stdout=subprocess.DEVNULL)
         self.copy_of_tracer = self.directory / "another-module-for-this-host.so"
         self.copy_of_tracer.write_bytes(tracer.read_bytes())
@@ -123,6 +125,57 @@ class BridgeIntoAnOlderHost(unittest.TestCase):
         time.sleep(0.5)
         again = self.bind()
         self.assertEqual(again["code"], -1, again)
+
+    @unittest.skipUnless(PREDECESSOR, "RUNTIME_AGENT_PREDECESSOR_BRIDGE names no earlier bridge")
+    def test_a_successor_takes_over_from_an_installed_bridge(self) -> None:
+        earlier = self.host.ok("snippet.load", path=PREDECESSOR)["moduleId"]
+        self.assertTrue(self.host.run(earlier, {})["redirected"])
+        before = self.bind()
+        self.assertEqual(before["code"], 0, before)
+        self.assertLess(int(before["bindingIds"][0]), 2 << 48)
+
+        successor = self.host.ok("snippet.load", path=str(BRIDGE))["moduleId"]
+        installed = self.host.run(successor, {})
+        self.assertTrue(installed["tookOverBind"] and installed["tookOverRelease"], installed)
+        self.assertTrue(installed["stillSelected"])
+
+        # A binding made through the earlier bridge is released through it.
+        released = self.host.run(self.tracer, {"action": "unbind", "oneByOne": True})
+        self.assertEqual(released["code"], 0, released)
+        # Entries the earlier bridge redirected stay its own.
+        again = self.bind()
+        self.assertEqual(again["code"], 0, again)
+        self.assertLess(int(again["bindingIds"][0]), 2 << 48)
+        self.assertEqual(self.host.run(self.tracer, {"action": "unbind", "oneByOne": True})["code"], 0)
+
+        # A function nobody redirected yet goes to the successor.
+        logged = self.host.run(self.tracer, {"action": "bindLog"})
+        self.assertEqual(logged["code"], 0, logged)
+        self.assertGreaterEqual(int(logged["logBinding"]), 2 << 48)
+        counted = self.host.run(self.tracer, {"action": "log"})["logCalls"]
+        self.assertGreater(counted, 0)
+
+        # The operator releases it without the tracer's help.
+        let_go = self.host.run(successor, {"action": "release",
+                                           "bindingIds": [logged["logBinding"]],
+                                           "removeGateways": True})
+        self.assertEqual(let_go["released"], [logged["logBinding"]])
+        self.assertEqual(self.host.run(self.tracer, {"action": "log"})["logCalls"], counted)
+
+        # The module check, when the bridge was built with this host's record.
+        if installed.get("moduleCheck"):
+            checked = self.directory / "checked-copy.so"
+            checked.write_bytes(self.copy_of_tracer.read_bytes())
+            self.host.ok("snippet.load", path=str(checked))
+            self.assertGreaterEqual(
+                self.host.run(successor, {"action": "status"})["admittedByInterface"], 1)
+
+        # Releasing the successor hands the redirects back to the earlier bridge.
+        self.host.ok("snippet.release", moduleId=successor, executor="gui", request={})
+        time.sleep(0.5)
+        third = self.bind()
+        self.assertEqual(third["code"], 0, third)
+        self.assertEqual(self.host.run(self.tracer, {"action": "unbind", "oneByOne": True})["code"], 0)
 
 
 if __name__ == "__main__":

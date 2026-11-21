@@ -77,7 +77,7 @@ python3 tools/agentctl.py history --after 200 --limit 128 --prefix operation.
 ### Native modules and snippets
 
 - `module.list`
-- `snippet.load {path}`
+- `snippet.load {path, acceptUnchecked?}`
 - `snippet.run {moduleId, executor, target?, request}`
 - `snippet.release {moduleId, executor?, target?, request?}`
 
@@ -119,10 +119,17 @@ Errors worth handling separately:
 | `no_recorded_executor` | it has never been run at all, so it installed nothing |
 | `recorded_target_gone` | the object it last ran on no longer exists |
 
-`module.list` reports `stamped` for every module, and `targetBuildId` for a
-stamped one. A module compiled against a different build of the host is refused
-at load, so a stamped module here agrees with the running executable and an
-unstamped one was never checked. `hello` reports the running `buildId`.
+A module is let in when the record of the host interface it was compiled
+against agrees with the host's own record: every header both were compiled with
+has the same declarations, and the options that decide type layout are equal.
+The records are written into both binaries by `tools/module_interface.py`,
+which CMake's module targets and the build oracle (`agentctl.py compile`) call, and the host
+reads a module's from its file before loading it, so a refused module runs no
+code. A module without a record is refused unless `snippet.load` is given
+`acceptUnchecked: true`. `module.list` reports `admittedBy` (`interface` or
+`unchecked`) and `interfaceHeadersCompared` for every module; `stamped` is true
+for one admitted by its interface, and `targetBuildId`, where a module reports
+one, is information only. `hello` reports the running `buildId`.
 
 `module.list` reports `declaresRelease`, `hadSuccessfulRun`, `hadAttemptedRun`,
 and the recorded `lastExecutor`/`lastTarget` for each snippet module. A module
@@ -268,9 +275,14 @@ including one the manifest says nothing about, is refused unless the module
 passes `RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE`.
 
 - `patch.entries` lists every entry the host has redirected: its symbol, its
-  state (`original` or `replacement`), the live bindings and the module that
-  owns the selected one, what admitted the write (`installedUnder`), and the
-  coverage decision.
+  state (`original` or `replacement`), the live `bindings` with the module that
+  owns each, what admitted the write (`installedUnder`), how long the write held
+  threads arriving at the entry (`write`), and the coverage decision.
+- `patch.release {bindingIds}` or `patch.release {entry}` releases bindings
+  without their modules' help, by id or every binding on one entry (named by its
+  dynamic symbol or `0x` address): every one, or none if any is not live.
+  `removeGateways: true` also puts the function's own opening bytes back at each
+  relocated entry left with nothing bound. Published as `patch.released`.
 
 ### Explicitly unsafe operations
 

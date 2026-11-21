@@ -232,7 +232,9 @@ qt_add_executable(qt_runtime_cube
     src/agent/object_registry.h
     src/agent/object_registry.cpp
     src/agent/module_registry.h
+    src/agent/module_interface.h
     src/agent/module_registry.cpp
+    src/agent/module_interface.cpp
     src/agent/patch_service.h
     src/agent/patch_service.cpp
     src/agent/spin_drain.h
@@ -272,32 +274,34 @@ target_compile_definitions(qt_runtime_cube PRIVATE
     DEMO_BUILD_TYPE="$<CONFIG>"
 )
 
-# Stamping modules with the build they were compiled against.
+# Recording the host interface each binary was compiled against.
 #
-# The build id is a property of the linked executable, so the header that
-# carries it is written after the link and the modules are compiled with it
-# force-included, never named in a source, so a module is stamped whatever order
-# its own includes are in and without any snippet source mentioning it.
+# tools/module_interface.py writes it into the binary after it links, from the
+# headers its translation units read (asked of the compiler again with -M) and
+# the options that decide type layout: into the host, so a running host reads
+# its own from /proc/self/exe, and into each module, so the host compares the
+# two from the module's file before loading it (src/agent/module_interface.h).
 #
-# The dependency runs one way. Modules depend on the executable, and the
-# executable depends on no module.
+# A module's record depends on its headers and options only, so building a
+# module does not need the host: the two are built independently, and relinking
+# the host leaves every module's record as it was.
 find_package(Python3 COMPONENTS Interpreter QUIET)
-set(RUNTIME_AGENT_BUILD_ID_HEADER "${CMAKE_BINARY_DIR}/generated/runtime_agent_build_id.h")
 if(Python3_Interpreter_FOUND)
-    add_custom_command(
-        OUTPUT ${RUNTIME_AGENT_BUILD_ID_HEADER}
-        COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/read_build_id.py
-                $<TARGET_FILE:qt_runtime_cube>
-                --header ${RUNTIME_AGENT_BUILD_ID_HEADER}
-        DEPENDS qt_runtime_cube ${CMAKE_SOURCE_DIR}/tools/read_build_id.py
-        COMMENT "Reading the host build id that modules are stamped with"
-        VERBATIM
-    )
-    add_custom_target(runtime_agent_build_id DEPENDS ${RUNTIME_AGENT_BUILD_ID_HEADER})
+    set_property(TARGET qt_runtime_cube APPEND PROPERTY LINK_DEPENDS
+                 ${CMAKE_SOURCE_DIR}/tools/module_interface.py)
+    add_custom_command(TARGET qt_runtime_cube POST_BUILD
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/module_interface.py target
+                --build-dir ${CMAKE_BINARY_DIR} --target qt_runtime_cube
+                --binary $<TARGET_FILE:qt_runtime_cube>
+        COMMENT "Recording the interface the host was built from"
+        VERBATIM)
 
     if(PATCH_READY)
-        add_custom_command(
-            OUTPUT ${RUNTIME_AGENT_COVERAGE_MANIFEST}
+        # After the link, as part of it, so a host is never built without the
+        # manifest of its own build id.
+        set_property(TARGET qt_runtime_cube APPEND PROPERTY LINK_DEPENDS
+                     ${CMAKE_SOURCE_DIR}/tools/analyze_coverage.py)
+        add_custom_command(TARGET qt_runtime_cube POST_BUILD
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/analyze_coverage.py
                     --binary $<TARGET_FILE:qt_runtime_cube>
                     --build-dir ${CMAKE_BINARY_DIR}
@@ -313,18 +317,15 @@ if(Python3_Interpreter_FOUND)
  target is arithmetic that returns before any modal path runs, so a dialog does not\
  reach it; a target that pumps events would need this restated"
                     --output ${RUNTIME_AGENT_COVERAGE_MANIFEST}
-            DEPENDS qt_runtime_cube ${CMAKE_SOURCE_DIR}/tools/analyze_coverage.py
             COMMENT "Deciding, for every function, whether replacing it can be complete"
             VERBATIM)
-        add_custom_target(runtime_agent_coverage ALL
-            DEPENDS ${RUNTIME_AGENT_COVERAGE_MANIFEST})
     endif()
-    set(RUNTIME_AGENT_CAN_STAMP TRUE)
+    set(RUNTIME_AGENT_CAN_RECORD TRUE)
 else()
     message(STATUS
-        "Python3 interpreter not found; modules will be built without a host build id "
-        "and the agent will report them as unstamped")
-    set(RUNTIME_AGENT_CAN_STAMP FALSE)
+        "Python3 interpreter not found; binaries will be built without an interface record, "
+        "and the agent loads a module only when asked to take it unchecked")
+    set(RUNTIME_AGENT_CAN_RECORD FALSE)
 endif()
 
 # A module the agent loads exports the agent's two entry points and nothing
@@ -351,38 +352,47 @@ endfunction()
 
 # What the build oracle (tools/compile_snippet.py, agentctl compile) needs to
 # build a module target outside the build: the target's output, its sources,
-# its link libraries and the host binary whose build id stamps it.
-# compile_commands.json records compile options only, so the build writes the
-# rest here, one file per module target.
+# its link libraries and the host binary whose build id it stamps an oracle
+# module with, for a host that checks build ids. compile_commands.json records
+# compile options only, so the build writes the rest here, one file per module
+# target.
 function(write_module_link_record target)
-    if(RUNTIME_AGENT_CAN_STAMP)
-        set(host "$<TARGET_FILE:qt_runtime_cube>")
-    else()
-        set(host "")
-    endif()
     file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/module-links/${target}.json" CONTENT
 "{\"target\": \"${target}\", \"output\": \"$<TARGET_FILE:${target}>\",
  \"sourceDir\": \"$<TARGET_PROPERTY:${target},SOURCE_DIR>\",
  \"sources\": [\"$<JOIN:$<TARGET_PROPERTY:${target},SOURCES>,\", \">\"],
  \"linkLibraries\": [\"$<JOIN:$<TARGET_PROPERTY:${target},LINK_LIBRARIES>,\", \">\"],
- \"hostBinary\": \"${host}\"}
+ \"hostBinary\": \"$<TARGET_FILE:qt_runtime_cube>\"}
 ")
 endfunction()
 
-# Modules that reach into application types need this. A module built
-# without it loads and is reported as unstamped. Every module stamped here
-# also limits its exports to the agent's entry points (limit_module_exports)
-# and has a link record for the build oracle (write_module_link_record).
-function(stamp_with_host_build_id target)
+# The interface record a module is admitted by (see above).
+function(record_module_interface target)
+    if(RUNTIME_AGENT_CAN_RECORD)
+        # Relinked when the tool changes, so every record is made the same way.
+        set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS
+                     ${CMAKE_SOURCE_DIR}/tools/module_interface.py)
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/module_interface.py target
+                    --build-dir ${CMAKE_BINARY_DIR} --target ${target}
+                    --binary $<TARGET_FILE:${target}>
+            VERBATIM)
+    endif()
+endfunction()
+
+# A module the agent loads: its exports limited to the agent's entry points,
+# its interface recorded, and a link record for the build oracle.
+function(agent_module target)
     limit_module_exports(${target})
     write_module_link_record(${target})
-    if(NOT RUNTIME_AGENT_CAN_STAMP)
-        return()
-    endif()
-    add_dependencies(${target} runtime_agent_build_id)
-    target_include_directories(${target} PRIVATE ${CMAKE_BINARY_DIR}/generated)
-    target_compile_options(${target} PRIVATE -include runtime_agent_build_id.h)
+    record_module_interface(${target})
 endfunction()
+
+# The step-function patches read CubeStepInput and CubeStepOutput, so they are
+# admitted by their interface too. Their entry point is cube_step_patch_init,
+# which limit_module_exports would hide.
+record_module_interface(cube_patch_wobble)
+record_module_interface(cube_patch_reverse)
 
 add_library(agent_snippet_inspect MODULE snippets/inspect_cube.cpp)
 target_include_directories(agent_snippet_inspect PRIVATE include src)
@@ -391,7 +401,7 @@ target_link_libraries(agent_snippet_inspect PRIVATE
 target_compile_options(agent_snippet_inspect PRIVATE -fno-access-control)
 set_target_properties(agent_snippet_inspect PROPERTIES
     PREFIX "" OUTPUT_NAME "agent_snippet_inspect")
-stamp_with_host_build_id(agent_snippet_inspect)
+agent_module(agent_snippet_inspect)
 
 add_library(agent_snippet_observer MODULE snippets/install_observer.cpp)
 target_include_directories(agent_snippet_observer PRIVATE include src)
@@ -400,7 +410,7 @@ target_link_libraries(agent_snippet_observer PRIVATE
 target_compile_options(agent_snippet_observer PRIVATE -fno-access-control)
 set_target_properties(agent_snippet_observer PROPERTIES
     PREFIX "" OUTPUT_NAME "agent_snippet_observer")
-stamp_with_host_build_id(agent_snippet_observer)
+agent_module(agent_snippet_observer)
 
 add_library(agent_snippet_render_probe MODULE snippets/render_probe.cpp)
 target_include_directories(agent_snippet_render_probe PRIVATE include src)
@@ -409,7 +419,7 @@ target_link_libraries(agent_snippet_render_probe PRIVATE
 target_compile_options(agent_snippet_render_probe PRIVATE -fno-access-control)
 set_target_properties(agent_snippet_render_probe PROPERTIES
     PREFIX "" OUTPUT_NAME "agent_snippet_render_probe")
-stamp_with_host_build_id(agent_snippet_render_probe)
+agent_module(agent_snippet_render_probe)
 
 # Scene modifications. Each one installs a persistent draw hook on
 # CubeWidget::frameRendered and accepts {"restore": true} to take itself
@@ -423,7 +433,7 @@ target_include_directories(agent_snippet_des PRIVATE include)
 target_link_libraries(agent_snippet_des PRIVATE Qt6::Core)
 set_target_properties(agent_snippet_des PROPERTIES
     PREFIX "" OUTPUT_NAME "agent_snippet_des")
-stamp_with_host_build_id(agent_snippet_des)
+agent_module(agent_snippet_des)
 
 # Captures a top-level window of the application to a file or as PNG bytes.
 add_library(agent_snippet_window_capture MODULE src/agent/modules/window_capture.cpp)
@@ -431,7 +441,7 @@ target_include_directories(agent_snippet_window_capture PRIVATE include)
 target_link_libraries(agent_snippet_window_capture PRIVATE Qt6::Widgets Qt6::OpenGLWidgets)
 set_target_properties(agent_snippet_window_capture PROPERTIES
     PREFIX "" OUTPUT_NAME "agent_snippet_window_capture")
-stamp_with_host_build_id(agent_snippet_window_capture)
+agent_module(agent_snippet_window_capture)
 
 add_library(agent_snippet_orbit_sphere MODULE snippets/orbit_sphere.cpp)
 target_include_directories(agent_snippet_orbit_sphere PRIVATE include src)
@@ -440,7 +450,7 @@ target_link_libraries(agent_snippet_orbit_sphere PRIVATE
 target_compile_options(agent_snippet_orbit_sphere PRIVATE -fno-access-control)
 set_target_properties(agent_snippet_orbit_sphere PROPERTIES
     PREFIX "" OUTPUT_NAME "agent_snippet_orbit_sphere")
-stamp_with_host_build_id(agent_snippet_orbit_sphere)
+agent_module(agent_snippet_orbit_sphere)
 
 add_library(agent_snippet_catmull_clark MODULE snippets/catmull_clark_cube.cpp)
 target_include_directories(agent_snippet_catmull_clark PRIVATE include src)
@@ -449,7 +459,7 @@ target_link_libraries(agent_snippet_catmull_clark PRIVATE
 target_compile_options(agent_snippet_catmull_clark PRIVATE -fno-access-control)
 set_target_properties(agent_snippet_catmull_clark PROPERTIES
     PREFIX "" OUTPUT_NAME "agent_snippet_catmull_clark")
-stamp_with_host_build_id(agent_snippet_catmull_clark)
+agent_module(agent_snippet_catmull_clark)
 
 add_library(agent_snippet_mobius_ring MODULE snippets/mobius_ring.cpp)
 target_include_directories(agent_snippet_mobius_ring PRIVATE include src)
@@ -458,7 +468,7 @@ target_link_libraries(agent_snippet_mobius_ring PRIVATE
 target_compile_options(agent_snippet_mobius_ring PRIVATE -fno-access-control)
 set_target_properties(agent_snippet_mobius_ring PROPERTIES
     PREFIX "" OUTPUT_NAME "agent_snippet_mobius_ring")
-stamp_with_host_build_id(agent_snippet_mobius_ring)
+agent_module(agent_snippet_mobius_ring)
 
 add_library(agent_snippet_pillow_cube MODULE snippets/pillow_cube.cpp)
 target_include_directories(agent_snippet_pillow_cube PRIVATE include src)
@@ -467,7 +477,7 @@ target_link_libraries(agent_snippet_pillow_cube PRIVATE
 target_compile_options(agent_snippet_pillow_cube PRIVATE -fno-access-control)
 set_target_properties(agent_snippet_pillow_cube PROPERTIES
     PREFIX "" OUTPUT_NAME "agent_snippet_pillow_cube")
-stamp_with_host_build_id(agent_snippet_pillow_cube)
+agent_module(agent_snippet_pillow_cube)
 
 # Reads the system output mix through PulseAudio, so it is built only where
 # that library is present. Everything else here needs no audio stack, and a
@@ -486,7 +496,7 @@ if(PULSE_SIMPLE_FOUND)
     target_compile_options(agent_snippet_audio_pulse PRIVATE -fno-access-control)
     set_target_properties(agent_snippet_audio_pulse PROPERTIES
         PREFIX "" OUTPUT_NAME "agent_snippet_audio_pulse")
-    stamp_with_host_build_id(agent_snippet_audio_pulse)
+    agent_module(agent_snippet_audio_pulse)
 else()
     message(STATUS "libpulse-simple not found; skipping agent_snippet_audio_pulse")
 endif()
@@ -500,14 +510,14 @@ target_include_directories(agent_snippet_protocol_probe PRIVATE include src)
 target_link_libraries(agent_snippet_protocol_probe PRIVATE Qt6::Core)
 set_target_properties(agent_snippet_protocol_probe PROPERTIES
     PREFIX "" OUTPUT_NAME "agent_snippet_protocol_probe")
-stamp_with_host_build_id(agent_snippet_protocol_probe)
+agent_module(agent_snippet_protocol_probe)
 
 add_library(agent_snippet_bind_probe MODULE snippets/bind_probe.cpp)
 target_include_directories(agent_snippet_bind_probe PRIVATE include src)
 target_link_libraries(agent_snippet_bind_probe PRIVATE Qt6::Core)
 set_target_properties(agent_snippet_bind_probe PROPERTIES
     PREFIX "" OUTPUT_NAME "agent_snippet_bind_probe")
-stamp_with_host_build_id(agent_snippet_bind_probe)
+agent_module(agent_snippet_bind_probe)
 
 add_library(agent_snippet_about_signature MODULE snippets/about_signature.cpp)
 target_include_directories(agent_snippet_about_signature PRIVATE include src)
@@ -516,7 +526,7 @@ target_link_libraries(agent_snippet_about_signature PRIVATE
 target_compile_options(agent_snippet_about_signature PRIVATE -fno-access-control)
 set_target_properties(agent_snippet_about_signature PROPERTIES
     PREFIX "" OUTPUT_NAME "agent_snippet_about_signature")
-stamp_with_host_build_id(agent_snippet_about_signature)
+agent_module(agent_snippet_about_signature)
 
 # Captions over the cube: soliloquies, intermissions and an epilogue with a
 # curtain. Widgets only; it reads the cube's private frame count and clock for
@@ -528,7 +538,7 @@ target_link_libraries(agent_snippet_soliloquy_intermission PRIVATE
 target_compile_options(agent_snippet_soliloquy_intermission PRIVATE -fno-access-control)
 set_target_properties(agent_snippet_soliloquy_intermission PROPERTIES
     PREFIX "" OUTPUT_NAME "agent_snippet_soliloquy_intermission")
-stamp_with_host_build_id(agent_snippet_soliloquy_intermission)
+agent_module(agent_snippet_soliloquy_intermission)
 
 # The party stage's shared text-fitting rule (include/demo/party_text.h), on its own.
 add_executable(party_text_selftest tests/party_text_selftest.cpp)
@@ -545,7 +555,7 @@ target_link_libraries(agent_snippet_jack_in_the_box PRIVATE
 target_compile_options(agent_snippet_jack_in_the_box PRIVATE -fno-access-control)
 set_target_properties(agent_snippet_jack_in_the_box PROPERTIES
     PREFIX "" OUTPUT_NAME "agent_snippet_jack_in_the_box")
-stamp_with_host_build_id(agent_snippet_jack_in_the_box)
+agent_module(agent_snippet_jack_in_the_box)
 
 # The cube as a planet with a mob of kangaroos on it. It displaces the
 # widget's mesh, draws from frameRendered, and binds the step function so the
@@ -558,7 +568,7 @@ target_link_libraries(agent_snippet_kangaroo_planet PRIVATE
 target_compile_options(agent_snippet_kangaroo_planet PRIVATE -fno-access-control)
 set_target_properties(agent_snippet_kangaroo_planet PROPERTIES
     PREFIX "" OUTPUT_NAME "agent_snippet_kangaroo_planet")
-stamp_with_host_build_id(agent_snippet_kangaroo_planet)
+agent_module(agent_snippet_kangaroo_planet)
 
 # The cube as a tesseract turning through the fourth dimension, shown in
 # perspective, stereographically or sliced. It displaces the widget's mesh like
@@ -571,7 +581,7 @@ target_link_libraries(agent_snippet_tesseract PRIVATE
 target_compile_options(agent_snippet_tesseract PRIVATE -fno-access-control)
 set_target_properties(agent_snippet_tesseract PROPERTIES
     PREFIX "" OUTPUT_NAME "agent_snippet_tesseract")
-stamp_with_host_build_id(agent_snippet_tesseract)
+agent_module(agent_snippet_tesseract)
 
 if(BUILD_TESTING)
     # The admission rule reads a manifest and answers a question about it, so it
@@ -598,6 +608,7 @@ if(BUILD_TESTING)
         src/agent/quiescence_providers.cpp
         src/agent/stop_the_world.cpp
         src/agent/module_registry.cpp
+        src/agent/module_interface.cpp
         src/agent/patch_service.cpp
         src/agent/spin_drain.cpp
         src/cube_patches.cpp
@@ -634,6 +645,7 @@ if(BUILD_TESTING)
         src/agent/runtime_agent.cpp
         src/agent/module_registry.h
         src/agent/module_registry.cpp
+        src/agent/module_interface.cpp
         src/agent/object_registry.h
         src/agent/object_registry.cpp
         src/agent/coverage_manifest.h
@@ -665,6 +677,7 @@ if(BUILD_TESTING)
     add_executable(unstamped_host_selftest
         tests/unstamped_host_selftest.cpp
         src/agent/module_registry.cpp
+        src/agent/module_interface.cpp
         src/agent/build_id.cpp
     )
     target_include_directories(unstamped_host_selftest PRIVATE include src)
@@ -677,7 +690,7 @@ if(BUILD_TESTING)
     add_library(stamped_module MODULE tests/teardown_module.cpp)
     target_include_directories(stamped_module PRIVATE include src)
     set_target_properties(stamped_module PROPERTIES PREFIX "" OUTPUT_NAME "stamped_module")
-    stamp_with_host_build_id(stamped_module)
+    agent_module(stamped_module)
 
     add_test(NAME unstamped-host
              COMMAND unstamped_host_selftest $<TARGET_FILE:stamped_module>)
@@ -792,13 +805,35 @@ if(BUILD_TESTING)
     target_include_directories(test_patch_tracer PRIVATE include)
     target_link_libraries(test_patch_tracer PRIVATE Qt6::Core)
     set_target_properties(test_patch_tracer PROPERTIES PREFIX "" OUTPUT_NAME "test_patch_tracer")
-    stamp_with_host_build_id(test_patch_tracer)
+    agent_module(test_patch_tracer)
 
-    # The general patch_bind for a host built before it: see the file. It is
-    # tested against such a host by tests/test_patch_bind_bridge.py when
-    # RUNTIME_AGENT_UNMODIFIED_HOST names one.
+    # The general patch_bind, the operator's release and the module check, for a
+    # host built before them: see the file. It contains the interface record of
+    # the host it is meant for, built from that host's build directory, which
+    # it only reads. tests/test_patch_bind_bridge.py drives it against such a
+    # host when RUNTIME_AGENT_UNMODIFIED_HOST names one.
+    set(RUNTIME_AGENT_BRIDGE_HOST_BUILD_DIR "" CACHE PATH
+        "build directory of the host the bridge is meant for; empty builds it without a module check")
+    set(BRIDGE_HOST_RECORD "${CMAKE_BINARY_DIR}/generated/bridge_host_record.h")
+    if(RUNTIME_AGENT_BRIDGE_HOST_BUILD_DIR)
+        add_custom_command(OUTPUT ${BRIDGE_HOST_RECORD}
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/module_interface.py target
+                    --build-dir ${RUNTIME_AGENT_BRIDGE_HOST_BUILD_DIR} --target qt_runtime_cube
+                    --header ${BRIDGE_HOST_RECORD}
+                    --build-id-of ${RUNTIME_AGENT_BRIDGE_HOST_BUILD_DIR}/qt_runtime_cube
+            DEPENDS ${CMAKE_SOURCE_DIR}/tools/module_interface.py
+                    ${RUNTIME_AGENT_BRIDGE_HOST_BUILD_DIR}/qt_runtime_cube
+            COMMENT "Recording the interface of the host the bridge is meant for"
+            VERBATIM)
+    else()
+        file(WRITE ${BRIDGE_HOST_RECORD}
+             "#pragma once\nstatic const char hostInterfaceRecord[] = \"{}\";\n"
+             "#define RUNTIME_AGENT_BRIDGE_HOST_BUILD_ID \"\"\n")
+    endif()
     add_library(agent_patch_bind_bridge MODULE
+        ${BRIDGE_HOST_RECORD}
         src/agent/patch_bind_bridge.cpp
+        src/agent/module_interface.cpp
         src/agent/patch_service.cpp
         src/agent/spin_drain.cpp
         src/agent/patch_manager.cpp
@@ -814,8 +849,11 @@ if(BUILD_TESTING)
     target_include_directories(agent_patch_bind_bridge
         PRIVATE include src ${CMAKE_BINARY_DIR}/generated)
     target_link_libraries(agent_patch_bind_bridge PRIVATE Qt6::Core ${CMAKE_DL_LIBS})
+    # Each generation of the bridge hands out ids from a range of its own, so a
+    # successor and the bridge it took over from never hand out the same id.
     target_compile_definitions(agent_patch_bind_bridge PRIVATE
-        "RUNTIME_AGENT_FIRST_BINDING_ID=(1ULL << 48)")
+        "RUNTIME_AGENT_FIRST_BINDING_ID=(2ULL << 48)"
+        "RUNTIME_AGENT_BRIDGE_HOST_RECORD=\"${BRIDGE_HOST_RECORD}\"")
     set_target_properties(agent_patch_bind_bridge PROPERTIES
         PREFIX "" OUTPUT_NAME "agent_patch_bind_bridge")
     limit_module_exports(agent_patch_bind_bridge)

@@ -29,7 +29,7 @@ target_link_libraries(agent_snippet_party_stage PRIVATE
 target_compile_options(agent_snippet_party_stage PRIVATE -fno-access-control)
 set_target_properties(agent_snippet_party_stage PROPERTIES
     PREFIX "" OUTPUT_NAME "agent_snippet_party_stage")
-stamp_with_host_build_id(agent_snippet_party_stage)
+agent_module(agent_snippet_party_stage)
 
 add_library(agent_snippet_party_dance MODULE stage/dance.cpp)
 target_include_directories(agent_snippet_party_dance PRIVATE ${BOOTH_STAGE_INCLUDES})
@@ -38,7 +38,7 @@ target_link_libraries(agent_snippet_party_dance PRIVATE
 target_compile_options(agent_snippet_party_dance PRIVATE -fno-access-control)
 set_target_properties(agent_snippet_party_dance PROPERTIES
     PREFIX "" OUTPUT_NAME "agent_snippet_party_dance")
-stamp_with_host_build_id(agent_snippet_party_dance)
+agent_module(agent_snippet_party_dance)
 
 # A test build of the dance whose party registries have the next layout number
 # (PARTY_REGISTRY_ABI_SHIFT in include/demo/party_registry.h), so that
@@ -51,7 +51,7 @@ target_link_libraries(test_party_dance_layout_shift PRIVATE
 target_compile_options(test_party_dance_layout_shift PRIVATE -fno-access-control)
 set_target_properties(test_party_dance_layout_shift PROPERTIES
     PREFIX "" OUTPUT_NAME "test_party_dance_layout_shift")
-stamp_with_host_build_id(test_party_dance_layout_shift)
+agent_module(test_party_dance_layout_shift)
 # tests/test_dance.py requires the variant to be newer than the dance it is
 # built from, so it links after the dance.
 add_dependencies(test_party_dance_layout_shift agent_snippet_party_dance)

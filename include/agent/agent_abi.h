@@ -41,16 +41,17 @@ inline constexpr std::uint32_t RUNTIME_AGENT_ABI = 0x0001'0000u;
 // a process built before the move, passes every check above, and writes to
 // whatever now lives at the offsets it remembers.
 //
-// So a module also carries the build id of the host it was compiled against.
-// The agent compares it with the running executable's own and refuses a module
-// that disagrees. The identity is the GNU build id, which the linker emits
-// without the application asking for it, so this costs the target nothing.
+// So every module records the host interface it was compiled against, and the
+// host compares that with its own record before loading it
+// (tools/module_interface.py, src/agent/module_interface.h). This header is
+// left out of that comparison: its structures are versioned by struct_size, so
+// a module using a field appended after the oldest host it targets checks
+// struct_size first.
 //
-// The build supplies RUNTIME_AGENT_TARGET_BUILD_ID after the executable links.
-// A module compiled without it exports no such symbol and is loaded and
-// reported as unstamped: the host cannot tell one built by other means from a
-// stale one, and refusing both would make this a rule about which toolchain may
-// be used when the question is whether the offsets are right.
+// A module may also report the build id of a host it was compiled for, which
+// RUNTIME_AGENT_TARGET_BUILD_ID supplies when tools/compile_snippet.py is given
+// --host-binary. Hosts built before the interface record decide by it; a host
+// with the record reports it and nothing more.
 //
 // used, because an inline function the module never calls is one the compiler
 // is free not to emit, and it would then be missing from .dynsym.

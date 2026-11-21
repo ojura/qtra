@@ -190,6 +190,16 @@ public:
     [[nodiscard]] PatchUnbindCheck checkUnbind(std::uint64_t id,
                                                std::uint64_t owner) const noexcept;
 
+    // The bindings still live, oldest first, with the module that owns each.
+    [[nodiscard]] std::vector<std::pair<std::uint64_t, std::uint64_t>> liveBindings() const;
+
+    // Takes a relocated gateway out again, putting the function's own opening
+    // bytes back, when nothing is bound through it. The copy and the word stay
+    // mapped, since a thread can still be inside them; the entry is then
+    // pristine, and a later bind installs afresh. A prepared entry's gateway
+    // stays: its area is NOPs, which no write that keeps threads out can cover.
+    [[nodiscard]] bool removeGateway(Quiescer& quiescer, TextWriter* writer, std::string& error);
+
     // Whether this binding id was handed out here. Ids are unique across every
     // entry in the process, so the id alone finds its entry.
     [[nodiscard]] bool holds(std::uint64_t id) const noexcept;

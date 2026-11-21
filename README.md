@@ -171,7 +171,7 @@ clean exit. A process killed with `SIGKILL` leaves a stale
 |---|---|
 | `patch.activate` refused with "no coverage manifest" | the build did not record whether replacing the function reaches every call. Use a preset with `PATCH_READY` on, which the three GUI presets are. |
 | `patch.activate` refused naming two build ids | the manifest beside the binary describes a different build. Rebuild, or run the binary its manifest describes. |
-| a module refused naming two build ids | the module was compiled against a different build of the application. Rebuild the module. |
+| a module refused naming headers that differ | the module was compiled against declarations the running host was not built from. Rebuild it from the headers the host was built from; it then loads into the running host. |
 | `snippet.run` succeeded and nothing changed | the value you wrote is recomputed every tick by its owner. See [Writing through the seam that owns the value](#writing-through-the-seam-that-owns-the-value). |
 | a rebuilt snippet runs its old code | `dlopen()` keys objects by pathname and returned the resident handle. Use `agentctl.py reload`. |
 | queued `render` work never runs | the window is hidden and the compositor has stopped sending frame callbacks. A 100 ms watchdog drains the queue through `grabFramebuffer()`, so this resolves itself. |
@@ -1332,51 +1332,48 @@ unserved when it fires is drained through `grabFramebuffer()`, which renders
 whatever the compositor is doing. A visible window never reaches it. This lives
 in the widget, so every caller gets it.
 
-### Refusing a module built against a different host
+### Refusing a module built against a different host interface
 
 A module compiled with `-fno-access-control` reads application members
 directly, and `cube->m_angleDegrees` becomes a byte offset when that module is
-compiled. The offset describes the source the module saw. Load it into a process
-built from source where that member moved, and it reads and writes whatever now
-lives at that offset. `RUNTIME_AGENT_ABI` says nothing about this, because
-the agent's own interface is what it covers and the application's types are what
-moved.
+compiled. The offset describes the declarations the module saw. Load it into a
+process built from declarations where that member moved, and it reads and
+writes whatever now lives at that offset.
 
-So each module is stamped with the GNU build id of the executable it was
-compiled against, and the agent compares that with the build id of the running
-executable before the module runs:
+So every binary records the host interface it was compiled against:
+`tools/module_interface.py` writes, after each link, every header the
+compiler read with a digest of its declarations (comments and whitespace do
+not count), and a digest of the options that decide type layout, into a
+section the loader never maps. CMake does this for the host and for every
+module target, and `agentctl.py compile` (the build oracle,
+`tools/compile_snippet.py`) does it for what it builds. Before loading a module the host
+reads the module's record from its file and compares it with its own, read
+from `/proc/self/exe`:
 
-| the module reports | what happens |
+| the module's record | what happens |
 |---|---|
-| the running build id | it loads |
-| a different build id | it is refused and closed, and the error names both ids |
-| nothing | it loads, and the result reports that its offsets are unchecked |
+| every header both read has the same declarations, and the layout options agree | it loads, `admittedBy: interface` |
+| a header both read differs, or the layout options do | it is refused before `dlopen`, so none of its code runs, and the error names the headers |
+| absent | it is refused, unless `snippet.load` says `acceptUnchecked`; then it loads, `admittedBy: unchecked` |
 
-An unstamped module loads because the host cannot tell one built outside this
-build system from one built before the last change to the application. Refusing
-both would decide which toolchains may produce a module, and the question here
-is whether the offsets are right. `module.list` reports `stamped` for every
-module, `snippet.load` says so in its result, and the agent logs a warning.
+The record does not depend on the host binary, so building a module does not
+build the host, and a module built after the host was relinked with no header
+changed, after a reconfigure for instance, loads into the host that is still
+running. `module.list` reports `admittedBy` for every module.
 
-The identity is the note the linker already writes, so the application carries
-no code for this. CMake reads it after the executable links, writes it into a
-generated header, and force-includes that header into every snippet target,
-which is why no snippet source mentions it. The two `cube_patch_*` targets do
-not get it, so they load as unstamped modules and `module.list` says so. `agentctl.py compile` stamps the same
-value, read from the host binary the target's link record names or from
-`--host-binary`, so the modules it builds are stamped too. Pass `--no-build-id`
-for one that is deliberately unstamped.
+A module built by `agentctl.py compile` also carries the build id of the host
+binary its target's link record names, or of `--host-binary`, because a host
+built before interface records decides by that stamp; `--no-build-id` leaves it
+out. CMake's module targets carry no stamp, so building one does not build the
+host. A host with a record reports a module's stamp as `targetBuildId` and
+decides by the record.
 
-The check is as coarse as the build id, which changes whenever any translation
-unit does. A module is therefore refused after a change that moved nothing it
-reads. Rebuilding it is the answer, and an edit that is reverted produces the
-original id again, so the modules built before it are accepted once more.
+A module whose declarations differ from the running host's is rebuilt from the
+headers the host was built from. Using changed declarations in a running host
+means replacing the objects of those types together with the code that uses
+them.
 
-`hello` reports the running `buildId`, which is what a module has to match:
-
-```bash
-python3 tools/agentctl.py call hello
-```
+`hello` reports the running `buildId`, which is information: no check uses it.
 
 ### Declaring how a module lets go
 

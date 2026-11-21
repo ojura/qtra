@@ -28,6 +28,7 @@ namespace {
 constexpr const char* parseSymbol = "_ZN12RuntimeAgent20parseUnsignedIntegerERK10QJsonValueRy";
 constexpr const char* nextIdSymbol = "_ZN13runtime_agent14ModuleRegistry6nextIdEv";
 constexpr const char* clockSymbol = "_ZN12RuntimeAgent19hostMonotonicTimeNsEPv";
+constexpr const char* logSymbol = "_ZN12RuntimeAgent7hostLogEPviPKc";
 
 // The host fills these before any replacement is selected, so each
 // replacement finds its original here from its first call.
@@ -35,6 +36,16 @@ RuntimeAgentPatchBinding bound[3]{};
 std::uint32_t boundCount = 0;
 
 std::atomic<int> parseCalls{0};
+std::atomic<int> logCalls{0};
+RuntimeAgentPatchBinding logBound{};
+
+using Log = void (*)(void*, std::int32_t, const char*);
+
+void tracedLog(void* context, const std::int32_t level, const char* message)
+{
+    logCalls.fetch_add(1);
+    reinterpret_cast<Log>(logBound.original)(context, level, message);
+}
 std::atomic<int> nextIdCalls{0};
 
 using Parse = bool (*)(const void* value, unsigned long long& result);
@@ -69,7 +80,9 @@ QJsonObject counts()
 {
     return QJsonObject{{QStringLiteral("parseCalls"), parseCalls.load()},
                        {QStringLiteral("nextIdCalls"), nextIdCalls.load()},
-                       {QStringLiteral("bound"), static_cast<int>(boundCount)}};
+                       {QStringLiteral("bound"), static_cast<int>(boundCount)},
+                       {QStringLiteral("logCalls"), logCalls.load()},
+                       {QStringLiteral("logBinding"), QString::number(logBound.id)}};
 }
 
 void finish(const RuntimeAgentHost* host, QJsonObject result)
@@ -91,6 +104,21 @@ void run(const RuntimeAgentHost* host)
         return;
     }
 
+    if (action == QStringLiteral("bindLog")) {
+        // RuntimeAgent::hostLog, which every module's host->log reaches.
+        const std::int32_t code = host->patch_bind(
+            host->agent_context, host->find_symbol(host->agent_context, logSymbol),
+            reinterpret_cast<void*>(&tracedLog), RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE, &logBound);
+        QJsonObject result = counts();
+        result.insert(QStringLiteral("code"), code);
+        finish(host, result);
+        return;
+    }
+    if (action == QStringLiteral("log")) {
+        host->log(host->agent_context, RUNTIME_AGENT_LOG_DEBUG, "patch tracer logging");
+        finish(host, counts());
+        return;
+    }
     if (action == QStringLiteral("bind")) {
         RuntimeAgentPatchRequest requests[3]{
             {host->find_symbol(host->agent_context, parseSymbol),
