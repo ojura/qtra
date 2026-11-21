@@ -72,6 +72,17 @@ struct Formation {
     double laneY = -1;                   // floor line for performers crossing the set; negative keeps the cast's own path
     double laneAltitude = 0;             // height above laneY for crossing flyers
     std::vector<KeepClear> keepClear;    // what performers and props keep clear of
+    // Where the act's drawing stands in front of the stage's own panels: the
+    // stage leaves out every panel that meets one of these regions (its
+    // header, the card of the song playing, the request card and its QR
+    // code), and shows its control buttons faintly there until the pointer
+    // is over one. The act's set covers the panels; its performers and props
+    // stay in front of the set by depth.
+    std::vector<QRectF> covers;
+    // Where the stage shows the card of the song playing while the act
+    // covers its usual place. The stage fits the card into this box, and
+    // nothing keeps clear of it there. Empty: the card stays in its place.
+    QRectF songCard;
 };
 
 // The shortest move that takes `box` at least `gap` pixels clear of every
@@ -165,7 +176,9 @@ public:
     // 2: Formation holds the act's keep-clear regions.
     // 3: each keep-clear region has a kind.
     // 4: the stage publishes its panels for the act's props.
-    enum : int { abi = 4 + PARTY_REGISTRY_ABI_SHIFT };
+    // 5: Formation holds the regions where the act covers the stage's panels,
+    //    and the place for the song card.
+    enum : int { abi = 5 + PARTY_REGISTRY_ABI_SHIFT };
     using Provider = std::function<Formation()>;
     // The host's registry of this module's layout, created when there is none.
     static Formations* acquire(QObject* host)

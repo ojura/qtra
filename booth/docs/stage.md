@@ -785,6 +785,25 @@ either: a performer whose own path leaves the stage, as EagleRed's does in the
 conga and a delivery robot's does as it arrives and leaves, follows it off and
 back. An act that adds text or scenery publishes it the same way.
 
+An act can also stand in front of the stage's own panels. Its Formation lists
+the regions it covers (`Formation::covers`): there the stage leaves out its
+header and the shade behind it, the card of the song playing and the request
+card with its QR code, and shows its control buttons (the playback button,
+its status line and the shortcut row) at 22% opacity until the pointer is on
+one. An act that covers the song card's place can keep another place for it
+(`Formation::songCard`): the stage draws the card there, as wide as the place
+and as tall as the place allows, and does not publish it as a panel, so
+nothing keeps clear of it. The matrix act does both. Its board takes the pane
+from the top down to the docks and is drawn just behind the robots on the
+docks, so the set is behind it and the robots and their props are in front.
+At its lower left, between the flow of the robots' resources and their heads,
+the board keeps a box free for the song card (`DesBoard::Area::keep`): no flow
+and no enlarged flow reaches into it, and the board's outline is cut around
+it. Stage status reports `actCovers`, `songCardPlace` and `faintControls`; the
+dance's `matrix` status reports the board's `area`, the `songCard` box, its
+`depth`, and the board's `kept` box with whatever reaches into it as
+`keptCrossed`.
+
 The act does not know how large the cast draws its performers, so the stage
 places them. Every frame it measures what each robot draws, carried record
 included, and the regions repel it through a potential field
@@ -813,7 +832,9 @@ performer's move, under `keepClear.regions` and `keepClear.shifts`;
 `delivery.bubble` is the speech bubble's box while it shows. `marks` reports the
 marks the last scene frame read: whether an act provides them, the registry
 layout, the walkers' and flyers' marks and the lane. Formation holds
-the regions with their kinds, so the marks registry has layout 3 (`Formations::abi`). A dance and
+the regions with their kinds, the regions where the act covers the stage's
+panels and the song card's place, so the marks registry has layout 5
+(`Formations::abi`). A dance and
 a stage of different layouts do not see each other's marks (see
 [Registry layouts](#registry-layouts)), so they are reloaded together.
 
@@ -830,6 +851,7 @@ python3 -m unittest discover -s booth/tests -p test_dance.py -k fleet_tags -v
 python3 -m unittest discover -s booth/tests -p test_dance.py -k registry_layouts -v
 python3 -m unittest discover -s booth/tests -p test_dance.py -k registry_leaves -v
 python3 -m unittest discover -s booth/tests -p test_dance.py -k keep_clear -v
+python3 -m unittest discover -s booth/tests -p test_dance.py -k covers_the_stages_panels -v
 python3 -m unittest discover -s booth/tests -p test_stage.py -k fleet_robots_move_out -v
 ```
 

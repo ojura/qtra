@@ -6,6 +6,17 @@
 // actor's name and the words it writes in Croatian, and stands the fleet on
 // the floor below it.
 //
+// The board takes the pane from its top down to the docks. It covers the
+// stage's own header and cards, the request card's QR code included: the act
+// tells the stage so (Formation::covers), and the stage leaves those panels
+// out and shows its control buttons faintly over the board until the pointer
+// is on one. The board is drawn just behind the performers on the docks, so
+// everything of the set is behind it and the robots and their props are in
+// front. At the board's lower left, between the flow of the marked resources
+// and the robots' heads, the board leaves a box for the card of the song
+// playing (Area::keep); the stage shows its card there (Formation::songCard),
+// and nothing keeps clear of it.
+//
 // The floor follows what the model's owners declared: a resource with a
 // "mark" attribute is a performer that the stage stands on the act's marks
 // ("flyer" or "walker", formation.h), and gets a dock below the flow its
@@ -40,23 +51,32 @@ public:
         board_.setName(QStringLiteral("dance.matrix.board"));
         board_.setWords({QStringLiteral("korak"), QStringLiteral("ne prolazi"), QStringLiteral("nedostaje"), QStringLiteral("slobodno")});
     }
-    // Where the act puts the board, the docks and the lane. The header and
-    // the song card end at .26 of the height and the queue starts at .93.
-    struct Geometry { DesBoard::Area area; double dockY = 0, laneY = 0; };
+    // Where the act puts the board, the song card, the docks and the lane.
+    // The stage's queue starts at .93 of the height, below the lane.
+    struct Geometry { DesBoard::Area area; QRectF song; double dockY = 0, laneY = 0; };
     static Geometry geometry(double w, double h)
     {
         Geometry g;
-        g.area.board = QRectF(w * .012, h * .262, w * .976, h * .488);
-        // The fleet's robots stand on docks below their flow, so that flow
-        // ends above their heads.
-        g.area.dockedBottom = h * .655;
+        g.area.board = QRectF(w * .012, h * .012, w * .976, h * .738);
         g.area.unit = std::max(.3, std::min(h / 1600.0, w / 1960.0));
-        g.area.depth = groundDepth(g.area.board.bottom() / h);
+        const double u = g.area.unit;
         g.dockY = h * .775; g.laneY = h * .83;
+        // The fleet's robots stand on docks below their flow, their heads up
+        // to about .655 of the height. Above their heads the song card, and
+        // above the card the flow ends. The card's box starts where the
+        // board's flows start (16 units in).
+        const double cardBottom = h * .645, cardHeight = h * .085;
+        g.song = QRectF(g.area.board.left() + 16 * u, cardBottom - cardHeight, w * .34, cardHeight);
+        g.area.keep = g.song;
+        g.area.dockedBottom = g.song.top() - 14 * u;
+        // Just behind the performers on the docks: the set is behind the
+        // board, and the robots and their props in front of it.
+        g.area.depth = groundDepth((g.dockY - h * .01) / h);
         return g;
     }
     void prepare(const DesMirror& des, double w, double h, double ratio)
     {
+        height_ = h;
         board_.prepare(des, geometry(w, h).area, ratio);
         placeDocks(w);
         centreX_ = -1;
@@ -80,6 +100,9 @@ public:
         // shows large; the rest of the board is theirs to cross.
         keepClear(marks, QStringLiteral("dance.matrix.reading"), board_.readingArea());
         if (const QRectF focus = board_.focusBox(); !focus.isEmpty()) keepClear(marks, QStringLiteral("dance.matrix.focus"), focus);
+        // The board covers the stage's panels, and the song card goes into
+        // the box the board keeps for it.
+        cover(marks, g.area.board, g.song);
         return marks;
     }
     void submit(Frame& frame, const DesMirror& des, double w, double h, double t, double pulse, double ratio)
@@ -189,6 +212,11 @@ public:
         result.insert(QStringLiteral("docks"), docks);
         result.insert(QStringLiteral("centre"), centre_);
         result.insert(QStringLiteral("centreX"), centreX_);
+        const Geometry g = geometry(width_, height_);
+        const auto bounds = [](const QRectF& r) { return QJsonArray{qRound(r.x()), qRound(r.y()), qRound(r.width()), qRound(r.height())}; };
+        result.insert(QStringLiteral("area"), bounds(g.area.board));
+        result.insert(QStringLiteral("songCard"), bounds(g.song));
+        result.insert(QStringLiteral("depth"), double(g.area.depth));
         return result;
     }
 
@@ -199,6 +227,13 @@ private:
     static void keepClear(Marks& marks, const QString& name, const QRectF& box)
     {
         if constexpr (requires { marks.keepClear; }) marks.keepClear.push_back({name, box, true});
+    }
+    // Tells the stage that the board covers its panels and where its song
+    // card goes, on a stage whose Formation says so.
+    template <typename Marks>
+    static void cover(Marks& marks, const QRectF& board, const QRectF& song)
+    {
+        if constexpr (requires { marks.covers; marks.songCard; }) { marks.covers.push_back(board); marks.songCard = song; }
     }
     // Where a dock stands (at) and where it goes (target), as fractions of
     // the pane's width.
@@ -244,7 +279,7 @@ private:
     DesBoard board_;
     std::vector<Dock> docks_;
     double centreX_ = -1;   // the stage centre's "x", or -1 while its owner has not said
-    double width_ = 1, lastEase_ = -1;
+    double width_ = 1, height_ = 1, lastEase_ = -1;
     int centre_ = -1;
 };
 
