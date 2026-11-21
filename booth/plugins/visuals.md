@@ -100,10 +100,12 @@ the same test command then runs without creating previews.
 ## Reuse and extend
 
 Start with a runtime cue for an existing prop. For a new silhouette, add it to
-`drawProp` and to the supported theme list, then extend the service validator and
-CLI documentation together. Add a fixture that exercises its intended state
-transition and inspect its private render. The gesture is anchored to the
-robot's transformed hand, so it moves with the arm instead of floating nearby.
+the theme table `propThemes()` in `booth/stage/dance.cpp`, marked held or worn.
+Draw a held prop in `drawHeld`, rising from its grip at (0, 0); its carrier
+places the grip from the prop's measured drawing. A worn prop is drawn from the
+carrier's head box, as `headphonesAround` does. Then extend the service
+validator and CLI documentation together, and inspect the prop's private render;
+the dance test already draws every theme in the table on every carrier.
 
 For a new act, preserve the event connection and release path. Extend the
 bounded drawing function and shared `danceActs()` list. The existing cycle is

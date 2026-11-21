@@ -10,6 +10,7 @@
 #include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QHash>
 #include <QEvent>
 #include <QFile>
 #include <QFont>
@@ -28,6 +29,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <vector>
 
 namespace {
 constexpr double pi = 3.14159265358979323846;
@@ -39,12 +41,26 @@ const QStringList& danceActs()
         QStringLiteral("stadium"), QStringLiteral("kolo"), QStringLiteral("tram")};
     return acts;
 }
+// The song props, and how each is carried. A held prop is drawn upward from a
+// grip at its base and stands beside its carrier's body; a worn prop is drawn
+// around the head its carrier drew. This table is the one list of themes.
+struct PropTheme { const char* name; bool worn; };
+const std::vector<PropTheme>& propThemes()
+{
+    static const std::vector<PropTheme> themes{{"record", false}, {"speaker", false}, {"headphones", true},
+        {"microphone", false}, {"bottles", false}, {"cocktail", false}, {"compass", false},
+        {"dandelion", false}, {"embers", false}};
+    return themes;
+}
 bool supportedTheme(const QString& theme)
 {
-    static const QStringList themes{QStringLiteral("record"), QStringLiteral("speaker"), QStringLiteral("headphones"),
-        QStringLiteral("microphone"), QStringLiteral("bottles"), QStringLiteral("cocktail"), QStringLiteral("compass"),
-        QStringLiteral("dandelion"), QStringLiteral("embers")};
-    return themes.contains(theme);
+    for (const auto& prop : propThemes()) if (theme == QLatin1String(prop.name)) return true;
+    return false;
+}
+bool wornTheme(const QString& theme)
+{
+    for (const auto& prop : propThemes()) if (theme == QLatin1String(prop.name)) return prop.worn;
+    return false;
 }
 
 // Set geometry shared by an act's drawing and the marks it offers visitors.
@@ -151,7 +167,8 @@ public:
                 {QStringLiteral("themeSource"), themeSource_}, {QStringLiteral("automaticTheme"), automaticTheme_},
                 {QStringLiteral("songRevision"), songRevision_}, {QStringLiteral("bursts"), bursts_},
                 {QStringLiteral("burstActive"), seconds() - burstStart_ < 4.6},
-                {QStringLiteral("clockSeconds"), seconds()}};
+                {QStringLiteral("clockSeconds"), seconds()},
+                {QStringLiteral("props"), propReport_}, {QStringLiteral("propThemes"), propThemeReport()}};
     }
 protected:
     bool eventFilter(QObject* object, QEvent* event) override
@@ -179,6 +196,13 @@ private:
         const double w = width(), h = height(), u = std::min(w / 1440.0, h / 1000.0);
         const double t = seconds();
         if (w < 2 || h < 2) return;
+        // A held prop's extent comes from its own drawing. It is measured here,
+        // before any actor is recorded, because measuring inside an actor's
+        // callback would end that actor's recording.
+        propReport_ = {}; propBounds_.clear();
+        for (const QString& theme : {theme_, QStringLiteral("cocktail")})
+            if (!wornTheme(theme) && !propBounds_.contains(theme))
+                propBounds_.insert(theme, frame.measure([&](QPainter& p) { drawHeld(p, theme, t); }));
         // Frame::add executes each painter callback immediately and records its drawing.
         if (currentAct() == QStringLiteral("kolo")) submitKolo(frame, w, h, u, t);
         else if (currentAct() == QStringLiteral("tram")) submitTram(frame, w, h, u, t);
@@ -188,8 +212,9 @@ private:
         else submitDisco(frame, w, h, u, t);
         if (currentAct() == QStringLiteral("disco") || currentAct() == QStringLiteral("streamers")) {
             for (int fan = 0; fan < 2; ++fan) {
-                frame.add(QStringLiteral("dance.fan.%1").arg(fan), party_scene::groundDepth(.69), [&](QPainter& p) {
-                    drawFan(p, w * (fan ? .75 : .25), h * .69, u * 1.6,
+                const QString name = QStringLiteral("dance.fan.%1").arg(fan);
+                frame.add(name, party_scene::groundDepth(.69), [&](QPainter& p) {
+                    drawFan(p, name, w * (fan ? .75 : .25), h * .69, u * 1.6,
                             .45 + .12 * std::sin(t * .7 + fan), fan, true, fan ? -1 : 1, t);
                 });
             }
@@ -544,10 +569,110 @@ private:
             });
         }
     }
-    void drawProp(QPainter& p, QPointF hand, double scale, double t, bool toast = false)
+    // A carrier states what it drew, in its own units: the head box a worn prop
+    // fits, the body a held prop stands beside, the side of its carrying hand,
+    // how far that hand reaches out naturally and at most, and the hand's height.
+    struct Carrier { QString name; QRectF head, body; int side = 1; double reach = 0, maxReach = 0, handY = 0; };
+    struct PropPlacement { QString theme; bool worn = false, ok = false; double scale = 1; QPointF grip; QRectF box; };
+    static constexpr double heldScale = 1.35, propMargin = 6, smallestHeldScale = .4;
+    QString propTheme(bool toast) const { return toast ? QStringLiteral("cocktail") : theme_; }
+    QJsonArray propThemeReport() const
     {
-        p.save(); p.translate(hand); p.scale(scale, scale); p.rotate(3 * std::sin(t * .6));
-        const QString theme = toast ? QStringLiteral("cocktail") : theme_;
+        QJsonArray themes;
+        for (const auto& prop : propThemes())
+            themes.append(QJsonObject{{QStringLiteral("name"), QLatin1String(prop.name)},
+                                      {QStringLiteral("carry"), prop.worn ? QStringLiteral("worn") : QStringLiteral("held")}});
+        return themes;
+    }
+    // The headphones, fitted to a head box: a cup over each side of the head
+    // and the band over its top. Drawing and placement both read this.
+    struct WornShape { QRectF left, right, box; QPainterPath band; double bandPen = 0, cupPen = 0; };
+    static WornShape headphonesAround(const QRectF& head)
+    {
+        WornShape shape;
+        const double w = head.width() * .34, h = std::max(head.height() * .95, w * 1.5);
+        shape.left = QRectF(head.left() - w * .55, head.center().y() - h / 2, w, h);
+        shape.right = QRectF(head.right() - w * .45, head.center().y() - h / 2, w, h);
+        const double crown = head.top() - head.height() * .9;
+        shape.band.moveTo(shape.left.center().x(), shape.left.top());
+        shape.band.cubicTo(shape.left.center().x(), crown, shape.right.center().x(), crown, shape.right.center().x(), shape.right.top());
+        shape.bandPen = head.width() * .13; shape.cupPen = head.width() * .05;
+        const double b = shape.bandPen / 2, c = shape.cupPen / 2;
+        shape.box = shape.band.boundingRect().adjusted(-b, -b, b, b) | shape.left.adjusted(-c, -c, c, c)
+            | shape.right.adjusted(-c, -c, c, c);
+        return shape;
+    }
+    // Each cup covers its side of the head at the head's height, and the band
+    // rises above the head.
+    static bool wornFits(const WornShape& shape, const QRectF& head)
+    {
+        const auto covers = [&](const QRectF& cup, double edge) {
+            return cup.left() < edge && cup.right() > edge && cup.center().y() > head.top() && cup.center().y() < head.bottom();
+        };
+        return covers(shape.left, head.left()) && covers(shape.right, head.right()) && shape.box.top() < head.top()
+            && shape.box.width() < head.width() * 2;
+    }
+    // Where a prop goes on this carrier. A worn prop takes the carrier's head
+    // box. A held prop's grip goes out on the hand's side just far enough that
+    // the prop clears the head and the body; when the arm's reach is not enough
+    // at full size, the prop is drawn smaller.
+    PropPlacement placeProp(const Carrier& carrier, const QString& theme) const
+    {
+        PropPlacement place; place.theme = theme; place.worn = wornTheme(theme);
+        if (place.worn) {
+            const WornShape shape = headphonesAround(carrier.head);
+            place.box = shape.box; place.ok = wornFits(shape, carrier.head);
+            return place;
+        }
+        const QRectF shape = propBounds_.value(theme);
+        const int side = carrier.side;
+        const double clear = side > 0 ? std::max(carrier.head.right(), carrier.body.right()) + propMargin
+                                      : std::min(carrier.head.left(), carrier.body.left()) - propMargin;
+        // How far the prop extends from its grip toward the body, per unit of scale.
+        const double inward = side > 0 ? -shape.left() : shape.right();
+        double scale = heldScale;
+        double out = std::max(carrier.reach, side * clear + scale * inward);
+        if (out > carrier.maxReach && inward > 0) {
+            scale = std::max(smallestHeldScale, (carrier.maxReach - side * clear) / inward);
+            out = std::max(carrier.reach, side * clear + scale * inward);
+        }
+        place.scale = scale; place.grip = QPointF(side * out, carrier.handY);
+        place.box = QRectF(place.grip + scale * shape.topLeft(), scale * shape.size());
+        place.ok = !place.box.intersects(carrier.head) && !place.box.intersects(carrier.body);
+        return place;
+    }
+    // Draws a placed prop on its carrier and reports the placement in the
+    // dance's status, in device pixels.
+    void drawPlacedProp(QPainter& p, const Carrier& carrier, const PropPlacement& place, double t)
+    {
+        if (place.worn) {
+            const WornShape shape = headphonesAround(carrier.head);
+            const QColor accent = color(0), ink("#0a1423"), white("#f2fbff");
+            p.save();
+            p.setBrush(Qt::NoBrush); p.setPen(QPen(accent, shape.bandPen, Qt::SolidLine, Qt::RoundCap)); p.drawPath(shape.band);
+            p.setBrush(ink); p.setPen(QPen(white, shape.cupPen));
+            const double round = shape.left.width() * .3;
+            p.drawRoundedRect(shape.left, round, round); p.drawRoundedRect(shape.right, round, round);
+            p.restore();
+        } else {
+            p.save(); p.translate(place.grip); p.scale(place.scale, place.scale); drawHeld(p, place.theme, t); p.restore();
+        }
+        const QTransform map = p.worldTransform();
+        const auto rect = [&](const QRectF& r) {
+            const QRectF d = map.mapRect(r); return QJsonArray{d.x(), d.y(), d.width(), d.height()};
+        };
+        const QPointF grip = map.map(place.grip);
+        propReport_.append(QJsonObject{{QStringLiteral("carrier"), carrier.name}, {QStringLiteral("theme"), place.theme},
+            {QStringLiteral("carry"), place.worn ? QStringLiteral("worn") : QStringLiteral("held")},
+            {QStringLiteral("scale"), place.scale}, {QStringLiteral("grip"), QJsonArray{grip.x(), grip.y()}},
+            {QStringLiteral("box"), rect(place.box)}, {QStringLiteral("head"), rect(carrier.head)},
+            {QStringLiteral("body"), rect(carrier.body)},
+            {place.worn ? QStringLiteral("fits") : QStringLiteral("clear"), place.ok}});
+    }
+    // A held prop at its grip, in prop units: it rises from (0, 0).
+    void drawHeld(QPainter& p, const QString& theme, double t)
+    {
+        p.save(); p.rotate(3 * std::sin(t * .6));
         const QColor accent = color(0), ink("#0a1423"), white("#f2fbff");
         p.setPen(QPen(accent, 5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin)); p.setBrush(ink);
         if (theme == QStringLiteral("bottles")) {
@@ -590,10 +715,6 @@ private:
             p.drawRoundedRect(QRectF(-48, -144, 96, 144), 11, 11);
             p.setBrush(opacity(accent, .4)); p.drawEllipse(QPointF(0, -99), 28, 28); p.drawEllipse(QPointF(0, -37), 31, 31);
             p.setBrush(accent); p.drawEllipse(QPointF(0, -37), 11, 11);
-        } else if (theme == QStringLiteral("headphones")) {
-            QPainterPath band; band.moveTo(-55, -30); band.cubicTo(-84, -167, 84, -167, 55, -30);
-            p.setBrush(Qt::NoBrush); p.setPen(QPen(accent, 13, Qt::SolidLine, Qt::RoundCap)); p.drawPath(band);
-            p.setBrush(ink); p.setPen(QPen(white, 5)); p.drawRoundedRect(QRectF(-72, -66, 33, 66), 10, 10); p.drawRoundedRect(QRectF(39, -66, 33, 66), 10, 10);
         } else if (theme == QStringLiteral("microphone")) {
             p.setPen(QPen(accent, 20, Qt::SolidLine, Qt::RoundCap)); p.drawLine(QPointF(0, -5), QPointF(20, -93));
             p.setPen(QPen(white, 5)); p.setBrush(ink); p.drawEllipse(QRectF(-15, -165, 70, 86));
@@ -605,24 +726,31 @@ private:
         }
         p.restore();
     }
-    void drawFan(QPainter& p, double x, double y, double scale, double lift, int id, bool prop, int handSide, double t)
+    static QRectF fanHead() { return QRectF(-33, -121, 66, 35); }
+    static QRectF fanBody() { return QRectF(-27, -80, 54, 49); }
+    void drawFan(QPainter& p, const QString& name, double x, double y, double scale, double lift, int id, bool prop, int handSide, double t)
     {
         p.save(); p.translate(x, y); p.scale(scale, scale);
         const QColor accent = color(id + 1); const double bounce = 10 * lift + pulse_;
+        // In the fan's units with its upper body raised by the bounce, where the prop is drawn.
+        const Carrier carrier{name, fanHead(), fanBody(), handSide, 78, 112, -61 - 43 * lift};
+        const PropPlacement place = prop ? placeProp(carrier, propTheme(handSide < 0)) : PropPlacement{};
+        const bool holding = prop && !place.worn;
         p.setPen(QPen(accent, 5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         for (int side : {-1, 1}) {
             p.drawPolyline(QPolygonF{QPointF(side * 13, -31 - bounce), QPointF(side * 21, -13), QPointF(side * 27, 0)});
             p.drawLine(QPointF(side * 27 - 9, 0), QPointF(side * 27 + 9, 0));
-            const QPointF hand(side * (prop && side == handSide ? 78 : 43), -61 - 43 * lift - bounce);
+            const QPointF hand = holding && side == handSide ? place.grip - QPointF(0, bounce)
+                                                             : QPointF(side * 43, -61 - 43 * lift - bounce);
             p.drawPolyline(QPolygonF{QPointF(side * 24, -67 - bounce), QPointF(side * 37, -56 - 24 * lift - bounce), hand});
             p.setBrush(accent); p.drawEllipse(hand, 5, 5);
         }
         p.translate(0, -bounce); p.setBrush(QColor("#0b1829")); p.setPen(QPen(accent, 3.5));
-        p.drawRoundedRect(QRectF(-27, -80, 54, 49), 8, 8); p.drawRoundedRect(QRectF(-33, -121, 66, 35), 10, 10);
+        p.drawRoundedRect(fanBody(), 8, 8); p.drawRoundedRect(fanHead(), 10, 10);
         p.setBrush(opacity(accent, .45)); p.drawEllipse(QPointF(0, -56), 16, 16);
         p.setPen(Qt::NoPen); p.setBrush(QColor("#e4fcff")); p.drawEllipse(QPointF(-12, -105), 4.5, 6); p.drawEllipse(QPointF(12, -105), 4.5, 6);
         p.setPen(QPen(QColor("#e4fcff"), 3, Qt::SolidLine, Qt::RoundCap)); p.drawArc(QRectF(-9, -105, 18, 15), 205 * 16, 130 * 16);
-        if (prop) drawProp(p, QPointF(handSide * 78, -61 - 43 * lift), 1.35, t, handSide < 0);
+        if (prop) drawPlacedProp(p, carrier, place, t);
         p.restore();
     }
     void submitStadium(party_scene::Frame& frame, double w, double h, double u, double t)
@@ -630,9 +758,9 @@ private:
         for (int row = 0; row < 2; ++row) for (int col = 0; col < 4; ++col) {
             const double lift = std::pow(std::max(0.0, std::cos(t * .65 - col * .8 - row * .35)), 3);
             const bool prop = row == 1 && (col == 1 || col == 2);
-            frame.add(QStringLiteral("dance.stadium.fan.%1").arg(row * 4 + col),
-                      party_scene::groundDepth(.51 + row * .24), [&](QPainter& p) {
-                drawFan(p, w * (.17 + col * .22), h * (.51 + row * .24), u * (1.05 + row * .25), lift, row * 4 + col,
+            const QString name = QStringLiteral("dance.stadium.fan.%1").arg(row * 4 + col);
+            frame.add(name, party_scene::groundDepth(.51 + row * .24), [&](QPainter& p) {
+                drawFan(p, name, w * (.17 + col * .22), h * (.51 + row * .24), u * (1.05 + row * .25), lift, row * 4 + col,
                         prop, col < 2 ? 1 : -1, t);
             });
         }
@@ -651,6 +779,9 @@ private:
             });
         }
     }
+    // The conga leader's head is a disc; the others' heads are rounded boxes.
+    static QRectF congaHead(int robot) { return robot == 0 ? QRectF(-34, -147, 68, 68) : QRectF(-30, -132, 60, 39); }
+    static QRectF congaBody() { return QRectF(-25, -88, 50, 53); }
     void submitConga(party_scene::Frame& frame, double w, double h, double u, double t)
     {
         QPainterPath trail;
@@ -672,8 +803,13 @@ private:
                 p.setPen(Qt::NoPen); p.setBrush(QColor(0, 0, 0, 70)); p.drawEllipse(QRectF(-38, -1, 76, 10));
                 p.restore();
             });
-            frame.add(QStringLiteral("dance.conga.robot.%1").arg(robot), party_scene::groundDepth(y / h), [&](QPainter& p) {
+            const QString name = QStringLiteral("dance.conga.robot.%1").arg(robot);
+            frame.add(name, party_scene::groundDepth(y / h), [&](QPainter& p) {
                 p.save(); p.translate(x, y); p.scale(u * 1.45, u * 1.45);
+                // In the robot's units with its upper body raised by the bounce, where the prop is drawn.
+                const bool carries = robot == 0 || robot == 3;
+                const Carrier carrier{name, congaHead(robot), congaBody(), 1, 80, 116, -82 + 5 * gait};
+                const PropPlacement place = carries ? placeProp(carrier, propTheme(robot == 3)) : PropPlacement{};
                 p.setPen(QPen(opacity(accent, .88), 6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
                 for (int side : {-1, 1}) {
                     const double step = side * gait;
@@ -685,25 +821,26 @@ private:
                     const QPointF shoulder(side * 24, -75 - bounce);
                     const QPointF elbow(side * 41, -69 - bounce + 9 * step);
                     const bool waving = robot % 3 == 1 && side == -1;
-                    const bool holding = (robot == 0 || robot == 3) && side == 1;
-                    const QPointF hand(side * (holding ? 80 : 59), (waving ? -116 : -82) - bounce + 5 * step);
+                    const bool holding = carries && !place.worn && side == 1;
+                    const QPointF hand = holding ? place.grip - QPointF(0, bounce)
+                                                 : QPointF(side * 59, (waving ? -116 : -82) - bounce + 5 * step);
                     p.drawPolyline(QPolygonF{shoulder, elbow, hand});
                     p.setBrush(opacity(accent, .95)); p.drawEllipse(hand, 5, 5);
                 }
                 p.translate(0, -bounce);
                 p.setPen(QPen(opacity(accent, .9), 2.5)); p.setBrush(QColor(13, 22, 36, 235));
-                p.drawRoundedRect(QRectF(-25, -88, 50, 53), 9, 9);
+                p.drawRoundedRect(congaBody(), 9, 9);
                 p.setBrush(opacity(accent, .15)); p.drawEllipse(QPointF(0, -61), 16, 16);
                 p.setBrush(opacity(accent, .65)); p.drawEllipse(QPointF(0, -61), 6 + 2 * pulse_, 6 + 2 * pulse_);
                 if (robot == 0) {
-                    p.setBrush(QColor(8, 13, 25, 245)); p.drawEllipse(QPointF(0, -113), 34, 34);
+                    p.setBrush(QColor(8, 13, 25, 245)); p.drawEllipse(congaHead(robot));
                     p.setBrush(Qt::NoBrush); p.setPen(QPen(opacity(accent, .35), 1));
                     for (int ring = 0; ring < 3; ++ring) p.drawEllipse(QPointF(0, -113), 20 + ring * 4, 20 + ring * 4);
                     p.setPen(Qt::NoPen); p.setBrush(color(1)); p.drawEllipse(QPointF(0, -113), 14, 14);
                     p.setBrush(color(2)); p.drawPolygon(QPolygonF{QPointF(-13, -146), QPointF(0, -169), QPointF(13, -146)});
                 } else {
                     p.setPen(QPen(opacity(accent, .9), 2.5)); p.setBrush(QColor(13, 22, 36, 245));
-                    p.drawRoundedRect(QRectF(-30, -132, 60, 39), 10, 10);
+                    p.drawRoundedRect(congaHead(robot), 10, 10);
                     p.drawLine(QPointF(0, -132), QPointF(5 * gait, -145));
                     p.setBrush(accent); p.drawEllipse(QPointF(5 * gait, -148), 4, 4);
                 }
@@ -711,7 +848,7 @@ private:
                 p.drawEllipse(QPointF(-11, -115), 4, 6); p.drawEllipse(QPointF(11, -115), 4, 6);
                 p.setBrush(Qt::NoBrush); p.setPen(QPen(QColor("#ccfbff"), 2));
                 p.drawArc(QRectF(-8, -115, 16, 16), 205 * 16, 130 * 16);
-                if (robot == 0 || robot == 3) drawProp(p, QPointF(80, -82 + 5 * gait), 1.35, t, robot == 3);
+                if (carries) drawPlacedProp(p, carrier, place, t);
                 p.restore();
             });
         }
@@ -837,7 +974,7 @@ private:
                 const QRectF window(x + 19 * u + passenger * (windowWidth + windowGap), y + 43 * u, windowWidth, 147 * u);
                 p.setPen(QPen(QColor("#c6edff"), 3 * u)); p.setBrush(QColor("#0b243d")); p.drawRoundedRect(window, 10 * u, 10 * u);
                 p.save(); p.setClipRect(window.adjusted(2 * u, 2 * u, -2 * u, -2 * u));
-                drawFan(p, window.center().x(), window.bottom() + 25 * u, u * 1.13,
+                drawFan(p, QStringLiteral("dance.tram.passenger.%1").arg(passenger), window.center().x(), window.bottom() + 25 * u, u * 1.13,
                         .6 + .35 * std::sin(t * 2.6 + passenger * .8), passenger, false, 1, t);
                 p.restore();
             }
@@ -877,6 +1014,7 @@ private:
     QByteArray buffer_, bytes_; QString stateFile_, socketPath_, audioError_, stateError_, act_, songKey_;
     QString theme_ = QStringLiteral("record"), automaticTheme_ = QStringLiteral("record"), themeSource_ = QStringLiteral("automatic");
     quint64 frames_ = 0, beats_ = 0; qint64 formStartedAt_ = 0, formIntervalMs_ = 60000;
+    QHash<QString, QRectF> propBounds_; QJsonArray propReport_;
     int cycle_ = 0, songRevision_ = 0; double pulse_ = 0, bpm_ = 0, drawMs_ = 0, energy_ = .7; bool cool_ = true;
 };
 

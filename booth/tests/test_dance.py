@@ -382,6 +382,59 @@ class PartyDance(unittest.TestCase):
         self.assertNotIn("partyStage", names)
         self.assertEqual(self.client.request("hello", {})["pid"], self.stage.process.pid, "the host did not survive the release")
 
+    def test_every_carrier_holds_or_wears_every_prop_theme(self):
+        # A held prop stands beside its carrier, clear of the head and the body
+        # the carrier drew; a worn prop sits on the carrier's head box, a cup on
+        # each side and the band above. Every theme the dance lists, on every
+        # act, over several frames. The toasting performers hold a cocktail
+        # whatever the song's theme.
+        carriers = {
+            "disco": {"dance.fan.0", "dance.fan.1"},
+            "streamers": {"dance.fan.0", "dance.fan.1"},
+            "stadium": {"dance.stadium.fan.5", "dance.stadium.fan.6"},
+            "conga": {"dance.conga.robot.0", "dance.conga.robot.3"},
+            "kolo": set(),
+            "tram": set(),
+        }
+        self.stage.state["nowPlaying"].update(uid="current", uri="spotify:track:props", title="An original fixture tune")
+        self.stage.write_state()
+        status = self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path)
+        carry = {theme["name"]: theme["carry"] for theme in status["propThemes"]}
+        self.assertEqual(carry["headphones"], "worn")
+        self.assertEqual(set(status["availableActs"]), set(carriers))
+
+        def overlap(a, b):
+            return a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]
+
+        for theme in carry:
+            self.stage.state["scene"]["songVisual"] = {"trackUid": "current", "theme": theme}
+            self.stage.write_state()
+            self.stage.eventually(lambda: self.run_dance()["theme"] == theme, f"the dance did not take the theme {theme}")
+            for act, expected in carriers.items():
+                self.run_dance(act=act)
+                self.stage.eventually(lambda: {prop["carrier"] for prop in self.run_dance()["props"]} == expected
+                                      and all(prop["theme"] in (theme, "cocktail") for prop in self.run_dance()["props"]),
+                                      f"{act} {theme}: the carriers did not report {sorted(expected)}")
+                for _ in range(3):
+                    for prop in self.run_dance()["props"]:
+                        label = f"{act} {theme}: {prop['carrier']} {prop['carry']} {prop['theme']}"
+                        self.assertEqual(prop["carry"], carry[prop["theme"]], label)
+                        box, head, body = prop["box"], prop["head"], prop["body"]
+                        if prop["carry"] == "held":
+                            self.assertTrue(prop["clear"], label)
+                            self.assertFalse(overlap(box, head), f"{label}: {box} covers the head {head}")
+                            self.assertFalse(overlap(box, body), f"{label}: {box} covers the body {body}")
+                        else:
+                            self.assertTrue(prop["fits"], label)
+                            self.assertLess(box[0], head[0], f"{label}: no cup over the head's left side")
+                            self.assertGreater(box[0] + box[2], head[0] + head[2], f"{label}: no cup over the head's right side")
+                            self.assertLess(box[1], head[1], f"{label}: the band is not above the head")
+                            self.assertLess(box[2], 2 * head[2], f"{label}: wider than the head it is worn on")
+                    time.sleep(.15)
+        self.stage.state["scene"].pop("songVisual")
+        self.stage.write_state()
+        self.run_dance(restore=True)
+
     def test_fleet_tags_sit_against_their_own_robots_in_every_act(self):
         # A tag must read as its robot's: it touches what that robot drew this
         # frame, a flyer's tag sits above (a carried record hangs below), and

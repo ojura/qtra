@@ -499,10 +499,24 @@ The song key and revision survive a module reload. Native status exposes
 `theme`, `automaticTheme`, `themeSource`, `songKey` and `songRevision` for the DJ
 to coordinate captions. `themeSource` is `automatic` or `cue`.
 
+Each theme is either held or worn, and the dance's one theme table
+(`propThemes()` in `booth/stage/dance.cpp`) says which; status lists it as
+`propThemes`. A held prop is drawn upward from a grip at its base. Its carrier
+puts the grip out on the hand's side just far enough that the prop, measured
+from its own drawing that frame, clears the head and the body the carrier drew,
+and draws it smaller when the arm cannot reach that far at full size. A worn
+prop, the headphones, is drawn around the carrier's head box: a cup over each
+side of the head and the band above it. The carriers are the disco and
+streamers fans, the stadium's two back-row fans in the middle and conga robots
+0 and 3; the tram's passengers carry nothing. The fans and robots that toast
+hold a cocktail whatever the song's theme. Status reports every placement of
+the last frame under `props`: the carrier, theme, `carry`, scale, grip and the
+prop, head and body boxes in pixels, with `clear` for a held prop and `fits`
+for a worn one. The dance test draws every theme on every act and checks both.
+
 An optional `scene.songVisual` selects an existing prop without rebuilding:
-`{"trackUid":"the-current-occurrence-uid","theme":"compass"}`. The supported
-themes are `record`, `speaker`, `headphones`, `microphone`, `bottles`, `cocktail`,
-`compass`, `dandelion` and `embers`. The UID must match the actual current
+`{"trackUid":"the-current-occurrence-uid","theme":"compass"}`, naming one of
+the themes in `propThemes`. The UID must match the actual current
 occurrence; a prepared cue for another queued occurrence waits without changing
 the current art. Clear with `null` or omit the field to restore automatic art.
 Unknown themes also fall back to automatic art in the renderer. Cue changes leave
