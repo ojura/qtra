@@ -108,6 +108,20 @@ local_sizeless:
     addq $1, %rax
     ret
 
+    .globl branch_first
+    .type branch_first, @function
+    .p2align 4
+branch_first:
+    testq %rdi, %rdi
+    js 1f
+    movq %rdi, %rax
+    addq $9, %rax
+    ret
+1:
+    movq $-1, %rax
+    ret
+    .size branch_first, .-branch_first
+
     .type local_twin, @function
     .p2align 4
 local_twin:
@@ -124,6 +138,7 @@ extern "C" long drained_partner(long x);  // 5x + 32
 extern "C" long one_byte_first(long x);   // x + 5
 extern "C" long local_target(long x);     // 2x + 21, local binding
 extern "C" long local_twin(long x);       // x + 100, local binding
+extern "C" long branch_first(long x);     // x + 9, or -1 for a negative x; a short js in its opening
 extern "C" long twin_in_second(long x);   // its namesake's x + 200, called from the other file
 
 namespace {
@@ -422,6 +437,36 @@ int main(int argc, char** argv)
               QStringLiteral("and its own bytes are back"));
         check(local_target(1) == 23 && localCalls.load() == 2,
               QStringLiteral("so a call no longer passes through the replacement"));
+    }
+
+    std::printf("a direct jump in the opening bytes is re-encoded in the copy\n");
+    {
+        auto* const target = reinterpret_cast<void*>(&branch_first);
+        unsigned char before[16];
+        std::memcpy(before, target, sizeof before);
+        runtime_agent::ProloguePlan plan;
+        std::string why;
+        check(runtime_agent::planPrologueRelocation(target, plan, why) && plan.rewroteBranches,
+              QStringLiteral("the planner takes the short js and marks it rewritten: %1")
+                  .arg(QString::fromStdString(why)));
+        localCalls.store(0);
+        std::vector<runtime_agent::PatchBinding> out;
+        std::size_t failed = 0;
+        QString error;
+        const std::int32_t code = service.bind(
+            {{target, reinterpret_cast<void*>(&localReplacement)}}, 11, true, out, failed, error,
+            [](const std::vector<runtime_agent::PatchBinding>& prepared) {
+                localOriginal.store(reinterpret_cast<Function>(prepared[0].original));
+            });
+        check(code == RUNTIME_AGENT_PATCH_OK, QStringLiteral("bound: %1 %2").arg(code).arg(error));
+        check(branch_first(5) == 14 && branch_first(-3) == -1 && localCalls.load() == 2,
+              QStringLiteral("both ways of the branch answer as before through the copy (%1 calls)")
+                  .arg(localCalls.load()));
+        std::vector<std::uint64_t> released;
+        error.clear();
+        check(service.release({out.front().id}, true, released, error) == RUNTIME_AGENT_PATCH_OK
+                  && std::memcmp(before, target, sizeof before) == 0,
+              QStringLiteral("released, and its own bytes are back: %1").arg(error));
     }
 
     std::printf("an address that is not a function's entry is refused, and why\n");

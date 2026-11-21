@@ -721,6 +721,61 @@ void* allocateNear(const std::uint8_t* const target, const std::size_t bytes)
 
 } // namespace
 
+namespace {
+
+// A direct jump in the bytes taken, re-encoded for its new place: the four
+// forms with a rel32 encoding (Jcc rel8 and rel32, JMP rel8 and rel32), each
+// written as its rel32 form, which reaches the same destination from the copy
+// when the copy is within reach of it. Everything else that branches by a
+// distance (a call, LOOP and JCXZ, which have no rel32 form, a prefixed branch)
+// is not re-encoded. delta is the distance the original names, from its end.
+struct RelocatedBranch {
+    std::uint8_t opcode[2] = {0, 0};
+    std::size_t opcodeBytes = 0;
+    std::int64_t delta = 0;
+    [[nodiscard]] std::size_t length() const noexcept { return opcodeBytes + 4U; }
+};
+
+bool relocatableBranch(const std::uint8_t* const at, const std::size_t length,
+                       RelocatedBranch& branch, std::string& why)
+{
+    if (length == 2U && at[0] >= 0x70U && at[0] <= 0x7FU) {   // Jcc rel8
+        branch.opcode[0] = 0x0FU;
+        branch.opcode[1] = static_cast<std::uint8_t>(0x80U + (at[0] - 0x70U));
+        branch.opcodeBytes = 2U;
+        branch.delta = static_cast<std::int8_t>(at[1]);
+        return true;
+    }
+    if (length == 2U && at[0] == 0xEBU) {                      // JMP rel8
+        branch.opcode[0] = 0xE9U;
+        branch.opcodeBytes = 1U;
+        branch.delta = static_cast<std::int8_t>(at[1]);
+        return true;
+    }
+    if (length == 5U && at[0] == 0xE9U) {                      // JMP rel32
+        branch.opcode[0] = 0xE9U;
+        branch.opcodeBytes = 1U;
+        std::int32_t wide = 0;
+        std::memcpy(&wide, at + 1, sizeof(wide));
+        branch.delta = wide;
+        return true;
+    }
+    if (length == 6U && at[0] == 0x0FU && at[1] >= 0x80U && at[1] <= 0x8FU) {   // Jcc rel32
+        branch.opcode[0] = 0x0FU;
+        branch.opcode[1] = at[1];
+        branch.opcodeBytes = 2U;
+        std::int32_t wide = 0;
+        std::memcpy(&wide, at + 2, sizeof(wide));
+        branch.delta = wide;
+        return true;
+    }
+    why = "it is a branch by a distance in a form this relocator does not re-encode (a "
+          "call, LOOP or JCXZ, which have no four-byte form, or a branch with a prefix)";
+    return false;
+}
+
+} // namespace
+
 bool planPrologueRelocation(void* const function, ProloguePlan& plan, std::string& error)
 {
     plan = ProloguePlan{};
@@ -766,12 +821,22 @@ bool planPrologueRelocation(void* const function, ProloguePlan& plan, std::strin
                   "entry patcher or a call through the table may still reach this function";
             return false;
         }
-        if (decoded.relativeBranch) {
-            error = "the instruction at offset " + std::to_string(taken)
-                + " of this function's opening bytes branches somewhere named as a distance "
-                  "from itself, so moving it would change where it goes. This decoder does "
-                  "not rewrite branches, so the site is refused";
-            return false;
+        // A direct jump is re-encoded in the copy to reach the same place
+        // (relocatableBranch). One whose destination is strictly inside the
+        // bytes taken is refused by the sweep below, like any branch there.
+        if (decoded.relativeBranch && decoded.transfer != DecodedInstruction::Transfer::Call
+            && !decoded.unprovableTarget) {
+            RelocatedBranch branch;
+            std::string branchWhy;
+            if (!relocatableBranch(patchAt + taken, decoded.length, branch, branchWhy)) {
+                error = "the instruction at offset " + std::to_string(taken)
+                    + " of this function's opening bytes branches somewhere named as a distance "
+                      "from itself, and " + branchWhy + ", so the site is refused";
+                return false;
+            }
+            plan.rewroteBranches = true;
+            taken += decoded.length;
+            continue;
         }
         if (decoded.transfersControl) {
             error = "the instruction at offset " + std::to_string(taken)
@@ -906,8 +971,25 @@ bool installRelocatedPrologue(const ProloguePlan& plan,
     // share a page: a page that is both executable and writable is one this
     // does not need and should not ask for.
     const std::size_t page = runtime_agent::pageSize();
+    // The copy's length: a re-encoded branch grows to its four-byte form.
+    std::size_t relocatedBytes = 0;
+    for (std::size_t at = 0; at < plan.takenBytes;) {
+        DecodedInstruction decoded;
+        std::string why;
+        if (!decodeInstruction(plan.expectedBytes.data() + at, plan.takenBytes - at, decoded, why)) {
+            error = "the recorded prologue cannot be decoded while sizing its copy: " + why;
+            return false;
+        }
+        RelocatedBranch branch;
+        std::string branchWhy;
+        relocatedBytes += decoded.relativeBranch
+                && relocatableBranch(plan.expectedBytes.data() + at, decoded.length, branch, branchWhy)
+            ? branch.length()
+            : decoded.length;
+        at += decoded.length;
+    }
     const std::size_t trampolineBytes =
-        sizeof(landingPad) + plan.takenBytes + relativeJumpBytes;
+        sizeof(landingPad) + relocatedBytes + relativeJumpBytes;
     std::size_t codeBytes = 0;
     if (page == 0 || !runtime_agent::roundUpToPages(trampolineBytes, page, codeBytes)) {
         error = "the system page size could not be determined, so the copy cannot be given "
@@ -936,11 +1018,13 @@ bool installRelocatedPrologue(const ProloguePlan& plan,
     // back before the comparison below leaves a trampoline holding half of each
     // while the check finds nothing wrong. The plan already owns the bytes it
     // decided about, and those are the ones being moved.
-    std::memcpy(copy + sizeof(landingPad), plan.expectedBytes.data(), plan.takenBytes);
-
+    // Copied instruction by instruction, since a re-encoded branch is longer
+    // than the original: offset is where it sat, emitted where it now sits.
+    //
     // Every operand naming an address as a distance from where it sat has to
     // name the same address from where it now sits.
     std::size_t offset = 0;
+    std::size_t emitted = 0;
     while (offset < plan.takenBytes) {
         const std::uint8_t* const plannedAt = plan.expectedBytes.data() + offset;
         DecodedInstruction decoded;
@@ -950,14 +1034,40 @@ bool installRelocatedPrologue(const ProloguePlan& plan,
             error = "the recorded prologue cannot be decoded while building its copy: " + why;
             return false;
         }
+        std::uint8_t* const copiedAt = copy + sizeof(landingPad) + emitted;
+        RelocatedBranch branch;
+        std::string branchWhy;
+        if (decoded.relativeBranch
+            && relocatableBranch(plannedAt, decoded.length, branch, branchWhy)) {
+            // The destination the original names, as an integer like the
+            // planner's target, and the same destination from the copy.
+            const auto destination = static_cast<std::intptr_t>(
+                reinterpret_cast<std::uintptr_t>(patchAt) + offset + decoded.length
+                + static_cast<std::uintptr_t>(branch.delta));
+            const auto copiedEnd = reinterpret_cast<std::intptr_t>(copiedAt + branch.length());
+            const std::intptr_t distance = destination - copiedEnd;
+            if (distance > std::numeric_limits<std::int32_t>::max()
+                || distance < std::numeric_limits<std::int32_t>::min()) {
+                (void)::munmap(trampoline, mappedBytes);
+                error = "the copy landed too far from a branch's destination for its four-byte "
+                        "form to reach it";
+                return false;
+            }
+            const auto narrowed = static_cast<std::int32_t>(distance);
+            std::memcpy(copiedAt, branch.opcode, branch.opcodeBytes);
+            std::memcpy(copiedAt + branch.opcodeBytes, &narrowed, sizeof(narrowed));
+            offset += decoded.length;
+            emitted += branch.length();
+            continue;
+        }
         if (!decoded.movable) {
             (void)::munmap(trampoline, mappedBytes);
             error = "the recorded prologue contains an instruction that is not approved for "
                     "relocation";
             return false;
         }
+        std::memcpy(copiedAt, plannedAt, decoded.length);
         if (decoded.ripRelative) {
-            std::uint8_t* const copiedAt = copy + sizeof(landingPad) + offset;
             std::int32_t displacement = 0;
             std::memcpy(&displacement, plannedAt + decoded.displacementOffset,
                         sizeof(displacement));
@@ -982,9 +1092,10 @@ bool installRelocatedPrologue(const ProloguePlan& plan,
             std::memcpy(copiedAt + decoded.displacementOffset, &narrowed, sizeof(narrowed));
         }
         offset += decoded.length;
+        emitted += decoded.length;
     }
 
-    if (!writeRelativeJump(copy + sizeof(landingPad) + plan.takenBytes,
+    if (!writeRelativeJump(copy + sizeof(landingPad) + emitted,
                            patchAt + plan.takenBytes, error)) {
         (void)::munmap(trampoline, mappedBytes);
         return false;

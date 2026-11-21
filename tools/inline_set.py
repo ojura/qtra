@@ -487,7 +487,7 @@ def refusal_class(refusal: Refusal) -> str:
     if "one byte long" in reason:
         return "an entry's first instruction is one byte long"
     if "branches somewhere named as a distance" in reason:
-        return "an entry's opening instructions include a relative branch"
+        return "an entry's opening instructions include a relative branch with no four-byte form"
     if "cannot be moved" in reason:
         match = re.search(r"cannot be moved \((.*?)\)\. Compiling", reason)
         return "an entry's opening instructions cannot be moved: " + (

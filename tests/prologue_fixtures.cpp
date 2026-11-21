@@ -95,8 +95,9 @@ asm(".text\n"
 .size fixtureKnownButUnapproved, .-fixtureKnownButUnapproved
 )");
 
-// Opens with a jump, which names where it goes as a distance from itself, so
-// moving it would send it somewhere else.
+// Opens with a jump over three bytes into the bytes that would be taken. The
+// copy would re-encode the jump, but its destination is strictly inside the
+// range the entry's jump overwrites, which the body sweep refuses.
 asm(".text\n"
     ".globl fixtureOpensWithABranch\n"
     ".type fixtureOpensWithABranch, @function\n"
@@ -110,6 +111,30 @@ asm(".text\n"
     mov  $9, %eax
     ret
 .size fixtureOpensWithABranch, .-fixtureOpensWithABranch
+)");
+
+// Opens with JRCXZ, a branch by a distance that has no four-byte form, so the
+// copy could not re-encode it to reach the same place.
+asm(".text\n"
+    ".globl fixtureOpensWithJrcxz\n"
+    ".type fixtureOpensWithJrcxz, @function\n"
+    "fixtureOpensWithJrcxz:\n"
+    FIXTURE_LANDING_PAD
+    R"(    jrcxz 1f
+    mov  $7, %eax
+    mov  $8, %edx
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+1:
+    mov  $9, %eax
+    ret
+.size fixtureOpensWithJrcxz, .-fixtureOpensWithJrcxz
 )");
 
 // Something later in the body jumps back into the middle of the bytes a jump

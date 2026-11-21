@@ -420,12 +420,25 @@ int main(int argc, char** argv)
             return 79;
         }
 
+        // A direct jump in the opening is re-encoded, so what refuses this one
+        // is where it goes: strictly inside the bytes taken.
         why.clear();
         if (runtime_agent::planPrologueRelocation(
                 reinterpret_cast<void*>(&fixtureOpensWithABranch), plan, why)
-            || why.find("branches somewhere named as a distance") == std::string::npos) {
-            std::cerr << "a prologue opening with a branch was planned anyway: " << why << '\n';
+            || why.find("inside the") == std::string::npos) {
+            std::cerr << "a prologue opening with a jump into its own opening bytes was planned "
+                         "anyway: " << why << '\n';
             return 51;
+        }
+
+        why.clear();
+        if (runtime_agent::planPrologueRelocation(
+                reinterpret_cast<void*>(&fixtureOpensWithJrcxz), plan, why)
+            || why.find("branches somewhere named as a distance") == std::string::npos
+            || why.find("four-byte form") == std::string::npos) {
+            std::cerr << "a prologue opening with JRCXZ, which has no four-byte form, was "
+                         "planned anyway: " << why << '\n';
+            return 128;
         }
 
         why.clear();

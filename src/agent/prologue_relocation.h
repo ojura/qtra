@@ -27,9 +27,11 @@
 // Position dependence. An instruction that names an address relative to where
 // it sits means something different once moved. RIP-relative operands are
 // adjusted, since the copy's address is known and the correction is arithmetic.
-// Relative branches are refused: a branch out of a prologue is rare, and one
-// whose destination is inside the range being taken is refused by the sweep
-// below in any case.
+// A direct jump (Jcc or JMP, short or near) is re-encoded in its four-byte form
+// to reach the same destination from the copy; one whose destination is inside
+// the range being taken is refused by the sweep below, like any branch there. A
+// relative call stays refused, for the return address it leaves (below), and so
+// do LOOP and JCXZ, which have no four-byte form, and a branch with a prefix.
 //
 // Something jumping back into the bytes taken. A loop later in the function
 // whose target is inside the overwritten range lands in the middle of the
@@ -192,6 +194,8 @@ struct ProloguePlan {
 
     bool keepsLandingPad = false;
     bool adjustedRipRelative = false;
+    // A direct jump in the bytes taken, re-encoded in the copy.
+    bool rewroteBranches = false;
 
     // The bytes the planner is about to move, kept so installing can check
     // they are still the ones it decided about.

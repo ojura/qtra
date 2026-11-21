@@ -30,6 +30,7 @@ int fixtureUndecodable(void);
 
 // Opens with a jump, which names where it goes as a distance from itself.
 int fixtureOpensWithABranch(void);
+int fixtureOpensWithJrcxz(void);
 
 // Loops back to a place inside the bytes a jump would be written over.
 int fixtureBranchesIntoItsPrologue(void);
