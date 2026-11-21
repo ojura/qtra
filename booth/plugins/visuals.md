@@ -100,8 +100,13 @@ Rebuild the stage and dance modules, and inspect the prop's private render; the
 dance test already draws every prop in the file on every carrier.
 
 For a new act, preserve the event connection and release path. Extend the
-bounded drawing function and shared `danceActs()` list. The existing cycle is
-disco → streamers → conga → stadium → kolo → tram. `act:"auto"` advances every
+bounded drawing function and add the act with its Croatian name to the dance's
+act table, `danceActTable()` in `booth/stage/dance.cpp`. The rotation, the act's
+job and rules in the [discrete-event controller](../docs/controller.md), its
+`/ples` choice and its direct jump such as `/kolo` are built from that table,
+and the controller's board places the new job from the model. The cycle follows
+the table's order, disco → streamers → conga → stadium → kolo → tram → matrix,
+which status reports as `availableActs`. `act:"auto"` advances every
 60 seconds, independently of state-file updates and the background scene anchor.
 Explicit `act` requests hold a form; `{"act":"auto","startAct":"kolo"}` begins
 automatic rotation at the circle. `formSeconds` accepts whole seconds from 1 to

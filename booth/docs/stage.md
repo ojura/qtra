@@ -7,6 +7,9 @@ its spectrum ring, beat shells, shockwaves and particles.
 
 The stage supplies track metadata, a phone request QR, a queue footer, readable
 caption cues, photographs from the LARICS Spomenar, and robot record deliveries.
+The stage and the dance route their shared actions through qtra's
+discrete-event controller; [controller.md](controller.md) describes the
+party's model, its commands' bindings and the board the matrix act draws.
 Its orange, cyan and indigo presentation follows the book's LARICS identity and
 the printed-page-34 anecdote, “Did you mean LYRICS?”
 
@@ -1164,8 +1167,8 @@ and the card on screen. `/robot` and `/posveta` start a
 delivery that keeps its words for the whole bubble, which widens and wraps up to
 three lines. `/odbrojavanje` draws a large number with a sweeping ring in the
 time-driven overlay and, at zero, its finale word; each second is a console
-line, and the finale runs `/konfeti` through the registry as a run nested under
-the countdown, so it fires whichever module owns that command. `/pauza`,
+line, and the finale's rule feeds the confetti cannons' input, which the dance
+module owns ([The countdown and the confetti](controller.md#the-countdown-and-the-confetti)). `/pauza`,
 `/dalje` and `/natrag` use the shortcuts' guarded dispatch, and their run stays
 open until Spotify confirms or refuses. The
 confetti cannons fire 120 pieces from both bottom corners with drag, gravity

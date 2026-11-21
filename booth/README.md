@@ -52,7 +52,7 @@ commands.
 | Group | Commands |
 | --- | --- |
 | Govor | `/posveta <tekst>`: a robot brings the dedication and the DJ speaks it over the song. `/reci <tekst>` (`/say`): speech. `/govor uključi\|isključi\|stanje`. `/vic`: a lab joke, spoken when speech is on; `/vic uključeno\|isključeno` switches the stage's own jokes when it has been quiet (the service's `autoJokes`) |
-| Prizor | `/natpis <tekst>`, `/robot <ime> [poruka]`, `/dostava [poruka]`, `/odbrojavanje [sekunde] [završni tekst]` (confetti at zero), `/slika [iduća\|prethodna\|uključi\|isključi\|stanje]` (`/foto`), `/stihovi` |
+| Prizor | `/natpis <tekst>`, `/robot <ime> [poruka]`, `/dostava [poruka]`, `/odbrojavanje [sekunde] [završni tekst]` (confetti at zero), `/slika [iduća\|prethodna\|uključi\|isključi\|stanje]` (`/foto`), `/stihovi`, `/pravila [tekst]` (the controller's rules) |
 | Izgled | `/scena roboti\|laseri\|orbita\|tiho\|auto`, `/stil grad\|slap\|prsten`, `/motiv <rekvizit>\|auto` (for the current song), `/energija 0–100`, `/paleta narančasta\|led`, `/veličina 75–200`, `/efekt ništa\|sfera\|möbius\|mreža` |
 | Ples | `/ples <ples>\|auto\|zadrži`, the direct jumps `/disko`, `/trake`, `/konga`, `/stadion`, `/kolo`, `/tramvaj`, `/matrica`, `/matrica zumiraj uključeno\|isključeno` (the matrix board's enlarging), and `/konfeti` |
 | Reprodukcija | `/pauza`, `/dalje`, `/natrag`, with the same guards as Ctrl+P, Ctrl+N and Ctrl+B |
@@ -65,7 +65,9 @@ only against the service on this laptop. The show macros (`/fešta`,
 `/rođendan <ime>`, `/refren`, `/val`, `/laku-noć`, `/dron-show`) come from
 `booth/plugins/magic-commands.json`; editing that file changes them
 immediately. See [the native stage reference](docs/stage.md#magic-box-commands)
-for the registry and the file format.
+for the registry and the file format. The stage's shared actions go through its
+discrete-event controller, whose rules change while the stage runs when
+`booth/plugins/des-rules.json` is saved ([the party's controller](docs/controller.md)).
 
 Speech is disabled on new installs until deliberately configured for a session.
 When enabled, a nonempty dedication must be prepared before its exact requested

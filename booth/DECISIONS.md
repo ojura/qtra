@@ -159,6 +159,24 @@ Request 341 identified a structural cursor boundary: fixed widget lists missed t
 
 The four-path release was committed and pushed, then hot-loaded from stage 21 to 22 in the unchanged PID 399021. Original deployment session 29673 returned all seven preservation flags true: draft, name, widget focus, window state, X11 focus, lyrics mode and other modules. The actual window stayed visible, active and windowed; the empty draft and closed lyrics mode stayed as found. q173 remained playing on the same native device, with no file/effect errors and a 48-pixel cursor. Work 338 completed at 1794936752336 and 341 at 1794936752426; app 343 / dj-release-8fc9113-338-341 reported the outcome once at 1794936780868. The temporary cursor index, probe builds and test directories were cleaned; resident modules remain in use.
 
+### Discrete-event controller
+
+The user's request to the engineering session:
+
+> screw it, why not model the entire DJing and visualizer system built on top of qtra as a discrete event system? and not just model, but actually route the control flow through the model. then its live, real visualization can be flashed as one of the visualizers that entertains the crowd.
+
+and, on how it is built:
+
+> restarts are against everything qtra stands for.
+
+> the qtra agent can recompile and deploy stuff live. this allows for a potent combination of loading (re)compiled code live along with the runtime control through the endpoint.
+
+> the architectural goal is to escalate the qtra agent's capabilities to truly _ridiculous_ heights.
+
+The formalism is the matrix-based discrete-event control of Lewis, Bogdan and their colleagues; Stjepan Bogdan heads LARICS. The stage's and the dance's shared actions start and end through one controller that evaluates that rule base; [the party's controller](docs/controller.md) lists them. The engine is part of qtra's core and sits behind a port that outlives every module, so modules built at different times share it, and a module with a newer engine installs it in the running host, where it takes the old engine's state over ([the controller's reference](../docs/discrete-events.md)). The rules are text that a watched file or the agent changes while the stage runs, and the agent's endpoint gives a program on the socket every verb a module has. The party service does not depend on the controller and stays the only path to Spotify; its own decisions reach the controller as events in the state file. The controller's live board is the seventh dance act, matrica.
+
+Outcome: live. The stage and the dance route these actions through engine version 4 in the party's host, and the board is in the act rotation.
+
 ## Actual reply latency
 
 Request 222 remains open. The original measured baseline was 108.829 seconds. Subsequent guest creation to first acknowledgement times are preserved together:

@@ -10,7 +10,8 @@ controller's endpoint everything a module can.
 
 This document is written for any application. The party's stage and dance
 (`booth/`) are the first application that uses the controller;
-`booth/docs/stage.md` describes what they show, and [Example: the
+`booth/docs/stage.md` describes what they show, `booth/docs/controller.md` how
+they use the controller, and [Example: the
 captions](#example-the-captions) works one of the party's subsystems through two
 steps of the equations below.
 
