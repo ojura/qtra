@@ -84,6 +84,37 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
 """
 
 
+# A module that joins a shared class whose header includes a header the host
+# read and one it did not.
+IDENTITY_PROBE_HEADER = r"""#pragma once
+#include "agent/shared_object.h"
+#include "cube_widget.h"
+#include "demo/party_text.h"
+class IdentityProbe final : public QObject {
+    QTRA_SHARED_OBJECT("identityProbe");
+public:
+    explicit IdentityProbe(QObject* host) : QObject(host) {}
+    static IdentityProbe* acquire(QObject* host, QObject* keeper)
+    {
+        return qtra::join<IdentityProbe>(host, keeper, [host](const QList<QObject*>&) { return new IdentityProbe(host); });
+    }
+};
+"""
+IDENTITY_PROBE = r"""#include "agent/agent_abi.h"
+#include "identity_probe.h"
+namespace {
+void run(const RuntimeAgentHost* host)
+{
+    QObject keeper;
+    IdentityProbe::acquire(QCoreApplication::instance(), &keeper);
+    host->complete_json(host->invocation_context, "{}");
+}
+const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnippet), "identity probe", &run, nullptr};
+} // namespace
+extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet_init() { return &descriptor; }
+"""
+
+
 def setUpModule() -> None:
     fixture.setUpModule()
 
@@ -216,7 +247,7 @@ def qt_compile_arguments() -> list[str]:
 
 SHARED_HEADER = """#pragma once
 #include "agent/shared_object.h"
-#include "shape_part.h"
+#include <shape_part.h>
 class Shape final : public QObject {
     QTRA_SHARED_OBJECT("scratchShape");
 public:
@@ -295,6 +326,34 @@ class SharedIdentities(unittest.TestCase):
         # Another standard is among the options that decide type layout.
         standard = self.build(extra=("-std=gnu++23",))[1]["shares"][0]["identity"]
         self.assertEqual(len({normal, variant, standard}), 3)
+
+    def test_a_header_from_a_hosts_overlay_gives_the_identity_of_the_source_trees_copy(self) -> None:
+        # Built against a host, the headers the host read come from an overlay
+        # inside the build tree, named as the source tree's. Here the included
+        # header is in the overlay and the defining one is not, so ordering
+        # the headers by path would put them in another order than a plain
+        # build does.
+        plain = self.build()[1]["shares"][0]["identity"]
+        build = self.tree / "build"
+        overlay = build / "host-interface" / "0123456789abcdef"
+        (overlay / "include").mkdir(parents=True)
+        shutil.copy2(self.tree / "include" / "shape_part.h", overlay / "include" / "shape_part.h")
+        source = self.tree / "join.cpp"
+        binary = self.tree / "against-host.so"
+        arguments = [*qt_compile_arguments(), "-I", str(overlay / "include"), "-I", str(self.tree / "include")]
+        subprocess.run([*arguments, "-fPIC", "-shared", str(source), "-o", str(binary)], cwd=self.tree, check=True)
+        places = [("source", overlay), ("build", build), ("source", self.tree)]
+        written = module_interface.write_record(binary, [([*arguments, "-fPIC", "-c", str(source)], self.tree, source)],
+                                                places)
+        self.assertIn("source:include/shape_part.h", written["headers"])
+        self.assertEqual(written["shares"][0]["identity"], plain)
+        # A host whose version of that header declares something else gives
+        # another identity.
+        (overlay / "include" / "shape_part.h").write_text("#pragma once\nstruct Part { int side = 0; int depth = 0; };\n")
+        subprocess.run([*arguments, "-fPIC", "-shared", str(source), "-o", str(binary)], cwd=self.tree, check=True)
+        other = module_interface.write_record(binary, [([*arguments, "-fPIC", "-c", str(source)], self.tree, source)],
+                                              places)
+        self.assertNotEqual(other["shares"][0]["identity"], plain)
 
     def test_units_of_one_module_that_compile_the_class_differently_are_refused(self) -> None:
         binary = self.tree / "both.so"
@@ -390,6 +449,37 @@ class ModuleCheck(unittest.TestCase):
                         "--context", CONTEXT, "--output", str(output), *options],
                        check=True, stdout=subprocess.DEVNULL)
         return output, marker
+
+    def test_a_module_built_against_the_host_shares_at_the_identity_of_a_plain_build(self) -> None:
+        # The shared class's header includes one header the host read
+        # (cube_widget.h), which a build against the host takes from its
+        # overlay inside the build tree, and one it did not (party_text.h),
+        # which comes from the source tree either way.
+        host_headers_record = module_interface.read(BUILD / "qt_runtime_cube")
+        host_headers = host_headers_record["headers"]
+        self.assertIn("source:src/cube_widget.h", host_headers)
+        self.assertNotIn("source:include/demo/party_text.h", host_headers)
+        (self.folder / "identity_probe.h").write_text(IDENTITY_PROBE_HEADER)
+        source = self.folder / "identity_probe.cpp"
+        source.write_text(IDENTITY_PROBE)
+        shares = []
+        for name, against in (("plain", []), ("against-host", ["--host", str(self.host.socket)])):
+            output = self.folder / f"identity-{name}.so"
+            built = subprocess.run([sys.executable, str(ROOT / "tools" / "agentctl.py"), "--compact", "compile",
+                                    str(source), "--compile-db", str(BUILD / "compile_commands.json"),
+                                    "--context", CONTEXT, "--output", str(output), *against],
+                                   capture_output=True, text=True)
+            self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+            if against:
+                self.assertIn("hostInterface", json.loads(built.stdout))
+            shares.append(module_interface.read(output)["shares"])
+            if not against:
+                # The identities may agree only if the host was built from
+                # this checkout's declarations of the headers both read.
+                self.assertEqual(module_interface.header_differences(module_interface.read(output), host_headers_record), [],
+                                 "the test host was built from other headers than this checkout's")
+        self.assertEqual([s["object"] for s in shares[0]], ["identityProbe"])
+        self.assertEqual(shares[1], shares[0])
 
     def mapped(self, path: Path) -> bool:
         return str(path) in Path(f"/proc/{self.host.process.pid}/maps").read_text()

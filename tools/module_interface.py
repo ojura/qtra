@@ -314,30 +314,41 @@ def join_records(data: bytes) -> list[dict]:
     return found
 
 
-def shared_identity(header: Path, compilation: tuple[Sequence[str], Path, Path], places: Places,
-                    layout: str) -> str:
+def shared_identity(header: Path, compilation: tuple[Sequence[str], Path, Path], record: Mapping[str, Any],
+                    keys: Mapping[Path, str]) -> str:
     """The identity of the code a shared object is made from, as one module's
-    compilation read it: the digests of the defining header and of every project
-    header it includes, with their places, and the layout digest of the options
-    that decide type layout. One -M run on the header with the compilation's own
-    command finds the headers, so under --host they are the host's. A
-    compilation that defines QTRA_SHARED_IDENTITY_VARIANT on its command line
-    adds that name, for a test build of a second identity from the same code."""
+    compilation read it: the layout digest of the options that decide type
+    layout, and the key and declarations digest of the defining header and of
+    every project header it includes, taken from the interface record the same
+    step has just made (`record`, with `keys` from record_and_keys), sorted by
+    key. One -M run on the header with the compilation's own command finds the
+    headers. The record names a header read from a host's overlay by its
+    source name, as admission compares it, so the identity depends on the
+    layout options and on what the headers declare, not on the folder a header
+    was read from: a build against a host and a plain build of the same
+    declarations agree. A compilation that defines
+    QTRA_SHARED_IDENTITY_VARIANT on its command line adds that name, for a test
+    build of a second identity from the same code."""
     arguments, directory, source = compilation
     unit = compile_snippet.CompileEntry(directory, source, None, ())
     own = [token for token in arguments if not compile_snippet._same_file_argument(token, unit)]
     read = headers_read([*own, "-x", "c++"], directory, header)
-    parts = [layout]
+    parts = [record["layout"]]
     variant = next((token.partition("=")[2] for token in arguments if token.startswith(f"-D{IDENTITY_VARIANT}=")), "")
     if variant:
         parts.append(f"variant:{variant}")
     # The defining header counts wherever it is; of the headers it includes,
     # those of the project's trees, as the record's comparison does.
     defining = Path(header).resolve()
-    for path in sorted({defining, *(Path(p).resolve() for p in read)}):
-        name = place_name(path, places)
-        if path == defining or name.startswith(("source:", "build:")):
-            parts.append(f"{name}:{declarations_digest(path.read_text(errors='replace'))}")
+    named: dict[str, str] = {}
+    for path in {defining, *(Path(p).resolve() for p in read)}:
+        key = keys.get(path)
+        if key is None:
+            raise RuntimeError(f"{path}, which {defining} includes, is not among the headers the module's "
+                               "compilations read, so the record holds no digest for it")
+        if path == defining or key.startswith(("source:", "build:")):
+            named[key] = record["headers"][key]["digest"]
+    parts += [f"{key}:{digest}" for key, digest in sorted(named.items())]
     return hashlib.sha256("\n".join(parts).encode()).hexdigest()[:IDENTITY_LENGTH]
 
 
@@ -371,7 +382,7 @@ def write_record(binary: Path, compilations: Sequence[tuple[Sequence[str], Path,
     (record_for), the identity of each shared object it joins written into the
     join record's placeholder in the file and listed under "shares", and the
     record embedded. The file is rewritten by copy and rename, never in place."""
-    record = record_for(compilations, places, build_dir)
+    record, keys = record_and_keys(compilations, places, build_dir)
     record.update(extra or {})
     data = bytearray(binary.read_bytes())
     joins = join_records(bytes(data))
@@ -384,7 +395,7 @@ def write_record(binary: Path, compilations: Sequence[tuple[Sequence[str], Path,
             header = header.resolve()
             readers = compilations if len(compilations) == 1 else [
                 c for c in compilations if header in {Path(p).resolve() for p in headers_read(*c)}]
-            identities = {shared_identity(header, c, places, record["layout"]): c for c in readers or compilations[:1]}
+            identities = {shared_identity(header, c, record, keys): c for c in readers or compilations[:1]}
             if len(identities) > 1:
                 raise RuntimeError(f"the units of one module read {place_name(header, places)} as different code, "
                                    "so one shared class would have two definitions in it: "
@@ -444,8 +455,16 @@ def record_for(compilations: Sequence[tuple[Sequence[str], Path, Path]], places:
     directory that holds a copy of the source tree's headers, such as the
     overlay a module is built against a host's interface with, is named
     "source" too, so its files are recorded as the source tree's files."""
+    return record_and_keys(compilations, places, build_dir)[0]
+
+
+def record_and_keys(compilations: Sequence[tuple[Sequence[str], Path, Path]], places: Places,
+                    build_dir: Path | None = None) -> tuple[dict, dict[Path, str]]:
+    """record_for's record, and for each header file the compilations read, by
+    its resolved path, the key the record names it by."""
     headers: dict[str, dict[str, Any]] = {}
     files: dict[str, Path] = {}
+    keys: dict[Path, str] = {}
     layouts: set[str] = set()
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         found = list(pool.map(lambda c: headers_read(*c), compilations))
@@ -461,6 +480,7 @@ def record_for(compilations: Sequence[tuple[Sequence[str], Path, Path]], places:
                                    "binary: from the source tree and from a copy of it, or edited "
                                    "during the build")
             files.setdefault(name, Path(path).resolve())
+            keys[Path(path).resolve()] = name
             spelled = spelled_name(path, searched)
             if spelled is not None and spelled not in entry.setdefault("as", []):
                 entry["as"].append(spelled)
@@ -497,7 +517,7 @@ def record_for(compilations: Sequence[tuple[Sequence[str], Path, Path]], places:
                                            **source_blobs})
         if revision is not None:
             record["revision"] = revision
-    return record
+    return record, keys
 
 
 def compilations_of(build_dir: Path, target: str) -> list[tuple[list[str], Path, Path]]:
