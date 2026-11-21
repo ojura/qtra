@@ -595,7 +595,7 @@ class ScriptedClient:
         return {"data": self.answers[module](executor, request)}
 
 
-def describes(executor: str):
+def describes(executor: str | None):
     """A module that answers describe with `executor` and completes any other run."""
     def answer(ran_under: str, request: dict) -> dict:
         if request.get("describe"):
@@ -686,6 +686,25 @@ class RunGenerationTests(unittest.TestCase):
     # A module that declares no executor, as each host lists it.
     DECLARING_NONE = {"before the field": BEFORE_THE_FIELD,
                       "with the field": {**BEFORE_THE_FIELD, "declaredExecutor": None}}
+
+    def test_a_module_that_answers_describe_and_declares_none_runs_where_its_predecessor_ran(self) -> None:
+        # It answers {"executor": null}: an answer, not a module without describe.
+        for host, entry in self.DECLARING_NONE.items():
+            with self.subTest(host=host):
+                client = ScriptedClient([entry], answers={"12": describes(None)})
+                ran = run_generation(client, "12", {"id": "9", "hadSuccessfulRun": True, "lastExecutor": "render"},
+                                     None, None, {"x": 1}, 5)
+                self.assertEqual((ran["executor"]["executor"], ran["executor"]["source"]), ("render", "recorded"))
+                self.assertIn("declares no executor", ran["executor"]["note"])
+                self.assertEqual(client.runs, [("12", "render", {"describe": True}), ("12", "render", {"x": 1})])
+
+    def test_without_a_predecessor_it_runs_where_the_host_runs_a_request_that_names_none(self) -> None:
+        for host, entry in self.DECLARING_NONE.items():
+            with self.subTest(host=host):
+                client = ScriptedClient([entry], answers={"12": describes(None)})
+                ran = run_generation(client, "12", None, None, None, {"x": 1}, 5)
+                self.assertEqual((ran["executor"]["executor"], ran["executor"]["source"]), ("gui", "default"))
+                self.assertEqual(client.runs, [("12", "gui", {"describe": True}), ("12", "gui", {"x": 1})])
 
     def test_a_module_without_describe_runs_where_the_outgoing_generation_ran(self) -> None:
         for host, entry in self.DECLARING_NONE.items():

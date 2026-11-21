@@ -1238,7 +1238,10 @@ declares a release entry point and the agent knows where it ran. The new
 generation runs under the executor it declares: every module answers a request
 `{"describe": true}` with `{"name", "executor", "installed"}` before it does
 anything else, under any executor, and `reload` asks the freshly loaded
-generation before it runs it. A module built before that request existed runs
+generation before it runs it. A module that declares no executor answers with
+`executor` null; it runs where the generation it replaces ran, or without such a
+record under `gui`, where the host runs a request that names none (`default`).
+A module built before that request existed runs
 the question as an ordinary run, under the executor the agent recorded for the
 generation it replaces (`lastExecutor` in `module.list`, or else
 `lastAttemptedExecutor`); with no such record nothing names its executor, and

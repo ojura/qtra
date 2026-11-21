@@ -697,11 +697,13 @@ def describe_generation(client: "AgentClient", module_id: str, executor: str, ta
                         timeout: float, on_event: EventHandler | None = None) -> tuple[JsonObject | None, JsonObject]:
     """Asks a generation {"describe": true}. Returns its answer, or None when
     it does not answer that request, together with the run's record. A module
-    built before the request existed runs it as an ordinary run."""
+    that declares no executor answers with executor null, which is an answer.
+    A module built before the request existed runs it as an ordinary run."""
     ran = run_snippet(client, module_id, executor, {"describe": True}, target, timeout, on_event)
     data = (ran.get("finished") or {}).get("data") or {}
     answer = data.get("result") if data.get("outcome") == "completed" else None
-    if isinstance(answer, dict) and set(answer) == {"name", "executor", "installed"} and answer["executor"] in EXECUTORS:
+    if (isinstance(answer, dict) and set(answer) == {"name", "executor", "installed"}
+            and (answer["executor"] in EXECUTORS or answer["executor"] is None)):
         return answer, ran
     return None, ran
 
@@ -715,10 +717,13 @@ def run_generation(client: "AgentClient", module_id: str, outgoing: JsonObject |
     declares, which a host that reads the descriptor reports in module.list
     (and then refuses any other), else the one the module declares when asked
     {"describe": true}, which every module answers before it does anything
-    else. A module that does not answer it ran the question as an ordinary run;
-    it then counts as run under the executor of that run, which is the one the
-    agent recorded for the generation it replaces. Without such a record
-    nothing names an executor, and the caller has to.
+    else. A module that answers it and declares no executor (null) runs where
+    the generation it replaces ran, or without such a record under gui, where
+    the host runs a request that names no executor ("default"). A module that
+    does not answer it ran the question as an ordinary run; it then counts as
+    run under the executor of that run, which is the one the agent recorded for
+    the generation it replaces. Without such a record nothing names an
+    executor, and the caller has to.
     """
     declared = next((m.get("declaredExecutor") for m in loaded_snippet_modules(client)
                      if str(m.get("id")) == str(module_id)), None)
@@ -733,8 +738,17 @@ def run_generation(client: "AgentClient", module_id: str, outgoing: JsonObject |
             raise ValueError("the generation being replaced ran under the object executor, and module.list "
                              "does not report the object it ran on; pass --target-name or --target-id")
         answer, probed = describe_generation(client, module_id, probe, target, timeout, on_event)
-        if answer is not None:
+        if answer is not None and answer["executor"] is not None:
             executor = {"executor": answer["executor"], "source": "describe"}
+        elif answer is not None:
+            executor = ({"executor": recorded, "source": "recorded",
+                         "note": "the module answers describe and declares no executor, so it runs under the "
+                                 "executor recorded for the generation it replaces"}
+                        if recorded is not None else
+                        {"executor": "gui", "source": "default",
+                         "note": "the module answers describe and declares no executor, and the generation it "
+                                 "replaces has no recorded run, so it runs under gui, where the host runs a "
+                                 "request that names no executor"})
         elif recorded is not None:
             executor = {"executor": recorded, "source": "recorded",
                         "note": "the module does not answer describe, so that request ran as an ordinary run "
