@@ -44,6 +44,7 @@
 #include "agent/patch_manager.h"
 #include "agent/patch_site.h"
 #include "agent/prologue_relocation.h"
+#include "agent/got_registry.h"
 #include "agent/spin_drain.h"
 
 #include <QHash>
@@ -124,7 +125,7 @@ public:
     // Whether this service handed out the binding id, released or not.
     [[nodiscard]] bool handedOut(std::uint64_t bindingId) const
     {
-        return managerHolding(bindingId) != nullptr;
+        return managerHolding(bindingId) != nullptr || GotRegistry::instance().holds(bindingId);
     }
 
     // What the build decided about replacing one target, for status.
@@ -147,6 +148,23 @@ public:
     // Every entry with a gateway: its symbol, how it was redirected and under
     // what, and the bindings live on it.
     [[nodiscard]] QJsonArray entries();
+
+    // Redirects one slot of the global offset table: the word through which
+    // the loaded object whose path ends in caller calls symbol in another
+    // object. One aligned store, no code written, so no rule about the
+    // target's first instructions applies; every call the caller makes through
+    // that slot goes to replacement, which reaches what it displaced through
+    // out.original. The binding takes its id from the counter entries use, is
+    // released by unbind or release like an entry's, and is listed in entries()
+    // with kind "slot".
+    [[nodiscard]] std::int32_t bindSlot(const QString& caller,
+                                        const QString& symbol,
+                                        void* replacement,
+                                        std::uint64_t owner,
+                                        PatchBinding& out,
+                                        QString& error,
+                                        const std::function<void(const PatchBinding&)>&
+                                            beforeSelect = {});
 
     // The name of the function whose entry is at this address, from the
     // dynamic symbol table or the containing object's .symtab
@@ -203,6 +221,7 @@ private:
                                             void* replacement,
                                             QString& error);
     [[nodiscard]] PatchManager* managerHolding(std::uint64_t bindingId) const;
+    [[nodiscard]] QJsonArray slotEntries();
 
     QThread* m_thread = nullptr;
     std::function<void(void*)> m_observer;

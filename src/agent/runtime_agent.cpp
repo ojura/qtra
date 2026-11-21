@@ -2029,6 +2029,7 @@ void RuntimeAgent::runSnippet(RuntimeAgent::LoadedModule* module,
         &RuntimeAgent::hostCommandRemove,
         &RuntimeAgent::hostCommandAnswer,
         &RuntimeAgent::hostCommandContinue,
+        &RuntimeAgent::hostPatchBindSlot,
     };
 
     m_operationsInProgress[operationId] = OperationInProgress{
@@ -2490,6 +2491,35 @@ std::int32_t RuntimeAgent::hostPatchBind(void* agentContext,
     const RuntimeAgentPatchRequest request{target, replacement};
     std::uint32_t failedIndex = 0;
     return hostPatchBindSet(agentContext, &request, 1, flags, out, &failedIndex);
+}
+
+std::int32_t RuntimeAgent::hostPatchBindSlot(void* agentContext,
+                                             const char* caller,
+                                             const char* symbol,
+                                             void* replacement,
+                                             RuntimeAgentPatchBinding* out)
+{
+    auto* context = static_cast<ModuleContext*>(agentContext);
+    CallbackLease lease = agentOf(agentContext);
+    if (!lease || context == nullptr || context->module == nullptr || out == nullptr
+        || caller == nullptr || symbol == nullptr || replacement == nullptr) {
+        return RUNTIME_AGENT_PATCH_BIND_REFUSED;
+    }
+    runtime_agent::PatchBinding binding;
+    QString error;
+    const std::int32_t result = runtime_agent::PatchService::instance().bindSlot(
+        QString::fromUtf8(caller), QString::fromUtf8(symbol), replacement, context->module->id,
+        binding, error, [out](const runtime_agent::PatchBinding& prepared) {
+            *out = RuntimeAgentPatchBinding{prepared.id, prepared.original, prepared.original};
+        });
+    if (result != RUNTIME_AGENT_PATCH_OK) {
+        lease->publishEvent(QStringLiteral("patch.bindRefused"),
+                            QJsonObject{{QStringLiteral("moduleId"), QString::number(context->module->id)},
+                                        {QStringLiteral("slot"), QStringLiteral("%1 in %2").arg(
+                                             QString::fromUtf8(symbol), QString::fromUtf8(caller))},
+                                        {QStringLiteral("reason"), error}});
+    }
+    return result;
 }
 
 std::int32_t RuntimeAgent::hostPatchBindSet(void* agentContext,

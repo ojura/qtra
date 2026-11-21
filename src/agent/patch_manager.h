@@ -209,6 +209,10 @@ public:
     // patcher (patch_bind_bridge.cpp) calls this before its first binding, so
     // its ids are apart from the other's.
     static void startBindingIdsAt(std::uint64_t first) noexcept;
+    // The next id from the one counter every binding takes its id from, an
+    // entry's or a slot's (GotRegistry, through PatchService), so an id names
+    // one binding in the whole process.
+    [[nodiscard]] static std::uint64_t takeBindingId() noexcept;
 
     // Releases one binding.
     //

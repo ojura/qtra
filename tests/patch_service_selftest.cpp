@@ -24,6 +24,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 
+#include <QByteArray>
 #include <QJsonDocument>
 
 #include <algorithm>
@@ -173,6 +174,16 @@ long partnerReplacement(const long x)
 long oneByteReplacement(const long x)
 {
     return oneByteOriginal.load(std::memory_order_acquire)(x) + shift;
+}
+
+// QtCore's malloc slot, redirected through PatchService::bindSlot.
+using Allocator = void* (*)(std::size_t);
+std::atomic<Allocator> slotOriginal{nullptr};
+std::atomic<long> slotCalls{0};
+void* slotMalloc(const std::size_t size)
+{
+    slotCalls.fetch_add(1);
+    return slotOriginal.load(std::memory_order_acquire)(size);
 }
 
 // Counts its calls and continues into the original.
@@ -467,6 +478,49 @@ int main(int argc, char** argv)
         check(service.release({out.front().id}, true, released, error) == RUNTIME_AGENT_PATCH_OK
                   && std::memcmp(before, target, sizeof before) == 0,
               QStringLiteral("released, and its own bytes are back: %1").arg(error));
+    }
+
+    std::printf("a slot of the global offset table is redirected by one store and released\n");
+    {
+        runtime_agent::PatchBinding bound;
+        QString error;
+        const std::int32_t code = service.bindSlot(
+            QStringLiteral("libQt6Core.so"), QStringLiteral("malloc"),
+            reinterpret_cast<void*>(&slotMalloc), 13, bound, error,
+            [](const runtime_agent::PatchBinding& prepared) {
+                slotOriginal.store(reinterpret_cast<Allocator>(prepared.original));
+            });
+        check(code == RUNTIME_AGENT_PATCH_OK && slotOriginal.load() != nullptr,
+              QStringLiteral("bound QtCore's malloc slot, with its original handed over first: %1")
+                  .arg(error));
+        const long before = slotCalls.load();
+        {
+            QByteArray block(1 << 20, 'x');
+            block[0] = 'y';
+            check(block.at(0) == 'y', QStringLiteral("QtCore allocated through the slot"));
+        }
+        check(slotCalls.load() > before, QStringLiteral("QtCore's allocation passed through the replacement"));
+        bool listed = false;
+        for (const QJsonValue& item : service.entries()) {
+            const QJsonObject entry = item.toObject();
+            listed = listed
+                || (entry.value(QStringLiteral("kind")) == QStringLiteral("slot")
+                    && entry.value(QStringLiteral("symbol")) == QStringLiteral("malloc")
+                    && entry.value(QStringLiteral("selectedBinding")).toString()
+                           == QString::number(bound.id));
+        }
+        check(listed, QStringLiteral("the slot is listed beside the entries, with its binding"));
+        std::vector<std::uint64_t> released;
+        error.clear();
+        check(service.release({bound.id}, false, released, error) == RUNTIME_AGENT_PATCH_OK
+                  && released == std::vector<std::uint64_t>{bound.id},
+              QStringLiteral("released by its id like an entry's binding: %1").arg(error));
+        const long after = slotCalls.load();
+        {
+            QByteArray block(1 << 20, 'x');
+            block[0] = 'z';
+        }
+        check(slotCalls.load() == after, QStringLiteral("and QtCore allocates without it again"));
     }
 
     std::printf("an address that is not a function's entry is refused, and why\n");

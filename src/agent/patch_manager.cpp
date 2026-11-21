@@ -253,6 +253,11 @@ std::uint64_t nextBindingId() noexcept
 
 } // namespace
 
+std::uint64_t PatchManager::takeBindingId() noexcept
+{
+    return nextBindingId();
+}
+
 void PatchManager::startBindingIdsAt(const std::uint64_t first) noexcept
 {
     std::uint64_t current = nextBinding.load(std::memory_order_relaxed);

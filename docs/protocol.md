@@ -326,6 +326,14 @@ not follow them.
   layers in its release (`command_remove`). `help` with `{"detail": true}`
   lists each command with what it reads, whether the host handles it, and its
   layers, newest first, with their owners.
+- **A slot of the global offset table:** `patch_bind_slot` (agent_abi.h)
+  redirects the calls one loaded object, named by the end of its path, makes
+  to a symbol through its slot: one aligned store, no code written, so the
+  rules about a function's first instructions do not apply, and only that
+  object's calls are reached. Its binding takes an id from the counter entries
+  use and is released with `patch_unbind` or `patch.release`; `patch.entries`
+  lists the slot with `"kind": "slot"`, the caller, the symbol, what it names
+  now and which binding chose it.
 - **Executor of an invocation:** `invocation_executor` (agent_abi.h) names the
   executor the host runs this invocation under, read through
   `module_handover::invocationExecutor`, which answers null on a host built

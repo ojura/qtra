@@ -8,6 +8,7 @@
 #include "agent/patch_registry.h"
 #include "agent/patch_site.h"
 #include "agent/prologue_relocation.h"
+#include "agent/got_registry.h"
 #include "agent/spin_drain.h"
 #include "agent/write_admission.h"
 
@@ -525,12 +526,19 @@ std::int32_t PatchService::unbind(const std::vector<std::uint64_t>& bindingIds,
     // refuses the set.
     std::vector<PatchManager*> managers;
     std::vector<void*> entries;
+    std::vector<std::uint64_t> entryIds;
+    std::vector<std::uint64_t> slotIds;
     for (const std::uint64_t id : bindingIds) {
         PatchManager* manager = managerHolding(id);
+        if (manager == nullptr && GotRegistry::instance().holds(id)) {
+            slotIds.push_back(id);   // a slot binding (bindSlot), released below
+            continue;
+        }
         if (manager == nullptr) {
             error = QStringLiteral("binding %1 was never handed out").arg(id);
             return RUNTIME_AGENT_PATCH_UNBIND_NOT_LIVE;
         }
+        entryIds.push_back(id);
         const PatchUnbindCheck check = manager->checkUnbind(id, owner);
         if (check != PatchUnbindCheck::Releasable) {
             error = check == PatchUnbindCheck::WrongOwner
@@ -543,15 +551,70 @@ std::int32_t PatchService::unbind(const std::vector<std::uint64_t>& bindingIds,
         managers.push_back(manager);
         entries.push_back(status.site.has_value() ? status.site->entry : nullptr);
     }
-    for (std::size_t index = 0; index < bindingIds.size(); ++index) {
+    for (std::size_t index = 0; index < entryIds.size(); ++index) {
         std::string ignored;
-        (void)managers[index]->unbindWithResult(bindingIds[index], owner, ignored);
+        (void)managers[index]->unbindWithResult(entryIds[index], owner, ignored);
     }
     if (m_observer) {
         for (void* entry : entries) {
             m_observer(entry);
         }
     }
+    for (const std::uint64_t id : slotIds) {
+        std::string why;
+        if (!GotRegistry::instance().unbind(id, owner, why)) {
+            error = QStringLiteral("binding %1: %2").arg(id).arg(QString::fromStdString(why));
+            return why.find("another owner") != std::string::npos
+                ? RUNTIME_AGENT_PATCH_UNBIND_WRONG_OWNER
+                : RUNTIME_AGENT_PATCH_UNBIND_REFUSED;
+        }
+    }
+    return RUNTIME_AGENT_PATCH_OK;
+}
+
+std::int32_t PatchService::bindSlot(const QString& caller,
+                                    const QString& symbol,
+                                    void* const replacement,
+                                    const std::uint64_t owner,
+                                    PatchBinding& out,
+                                    QString& error,
+                                    const std::function<void(const PatchBinding&)>& beforeSelect)
+{
+    out = PatchBinding{};
+    if (!onPatchingThread(error)) {
+        return RUNTIME_AGENT_PATCH_BIND_REFUSED;
+    }
+    // One slot of the global offset table: the word through which the object
+    // `caller` (a suffix of its path) calls `symbol` in another object. One
+    // aligned store redirects every call the caller makes through it, with no
+    // code written and no rule about the target's first instructions.
+    GotSite site;
+    std::string why;
+    if (!resolveGotSlot(CallerQuery::byName(caller.toStdString()), symbol.toStdString(), site,
+                        why)) {
+        error = QString::fromStdString(why);
+        return RUNTIME_AGENT_PATCH_BIND_TARGET_UNPATCHABLE;
+    }
+    // Ids from the counter entries take theirs from, so an id names one
+    // binding in the process whichever kind it is.
+    GotRegistry::instance().setIdSource(&PatchManager::takeBindingId);
+    GotBinding binding;
+    // The replacement is reached by an indirect branch, as an entry's
+    // replacement is through its gateway's word, and checked the same way.
+    if (!GotRegistry::instance().bind(site, replacement, owner, LandingPadRule::NotChecked,
+                                      binding, why, [&](const GotBinding& prepared) {
+                                          PatchBinding handed;
+                                          handed.id = prepared.id;
+                                          handed.original = prepared.previous;
+                                          if (beforeSelect) {
+                                              beforeSelect(handed);
+                                          }
+                                      })) {
+        error = QString::fromStdString(why);
+        return RUNTIME_AGENT_PATCH_BIND_REFUSED;
+    }
+    out.id = binding.id;
+    out.original = binding.previous;
     return RUNTIME_AGENT_PATCH_OK;
 }
 
@@ -571,8 +634,13 @@ std::int32_t PatchService::release(const std::vector<std::uint64_t>& bindingIds,
         std::uint64_t owner;
     };
     std::vector<Member> members;
+    std::vector<std::uint64_t> slotIds;
     for (const std::uint64_t id : bindingIds) {
         PatchManager* manager = managerHolding(id);
+        if (manager == nullptr && GotRegistry::instance().holds(id)) {
+            slotIds.push_back(id);
+            continue;
+        }
         std::uint64_t owner = 0;
         bool live = false;
         if (manager != nullptr) {
@@ -595,6 +663,14 @@ std::int32_t PatchService::release(const std::vector<std::uint64_t>& bindingIds,
         std::string ignored;
         (void)member.manager->unbindWithResult(member.id, member.owner, ignored);
         released.push_back(member.id);
+    }
+    for (const std::uint64_t id : slotIds) {
+        std::string why;
+        if (!GotRegistry::instance().release(id, why)) {
+            error = QStringLiteral("binding %1: %2").arg(id).arg(QString::fromStdString(why));
+            return RUNTIME_AGENT_PATCH_UNBIND_REFUSED;
+        }
+        released.push_back(id);
     }
     QStringList kept;
     if (removeGateways) {
@@ -693,9 +769,30 @@ void PatchService::recordWrite(void* entry, const EntryWrite& write)
         drain.lastCleared()});
 }
 
+QJsonArray PatchService::slotEntries()
+{
+    // Each slot a module redirected (bindSlot), as one line beside the
+    // entries: whose call it is, to what, what it names now and who chose it.
+    QJsonArray result;
+    for (const GotSlotStatus& slot : GotRegistry::instance().status()) {
+        result.append(QJsonObject{
+            {QStringLiteral("kind"), QStringLiteral("slot")},
+            {QStringLiteral("caller"), QString::fromStdString(slot.caller.name)},
+            {QStringLiteral("symbol"), QString::fromStdString(slot.symbol)},
+            {QStringLiteral("callKind"), QString::fromLatin1(describe(slot.kind))},
+            {QStringLiteral("original"), addressText(slot.original)},
+            {QStringLiteral("selected"), addressText(slot.selected)},
+            {QStringLiteral("selectedBinding"), QString::number(slot.selectedBinding)},
+            {QStringLiteral("selectedOwner"), QString::number(slot.selectedOwner)},
+            {QStringLiteral("liveBindings"), static_cast<qint64>(slot.liveBindings)},
+            {QStringLiteral("mappingLeftWritable"), slot.mappingLeftWritable}});
+    }
+    return result;
+}
+
 QJsonArray PatchService::entries()
 {
-    QJsonArray result;
+    QJsonArray result = slotEntries();
     PatchRegistry& registry = PatchRegistry::instance();
     for (void* entry : registry.entries()) {
         const PatchStatus status = registry.forEntry(entry).status();

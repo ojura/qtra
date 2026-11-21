@@ -360,6 +360,21 @@ struct RuntimeAgentHost {
     // Hands the request to the handler below this layer, with the parameters
     // given (null keeps the request's own).
     void (*command_continue)(void* request_context, const char* parameters_json_utf8);
+
+    // Redirects one slot of the global offset table: every call the loaded
+    // object whose path ends in caller_utf8 makes to symbol_utf8 through that
+    // slot goes to replacement. One aligned store and no code written, so the
+    // rules about a function's first instructions do not apply; it reaches the
+    // calls of that one object, not every caller of the function. out is filled
+    // before the slot names the replacement; out->original is what it
+    // displaced. Released with patch_unbind; listed in patch.entries with kind
+    // "slot". Returns the codes patch_bind does. Present when struct_size
+    // covers it.
+    std::int32_t (*patch_bind_slot)(void* agent_context,
+                                    const char* caller_utf8,
+                                    const char* symbol_utf8,
+                                    void* replacement,
+                                    RuntimeAgentPatchBinding* out);
 };
 
 inline constexpr int RUNTIME_AGENT_STASH_WRITE_INTERVAL_MS = 250;

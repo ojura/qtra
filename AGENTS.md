@@ -41,9 +41,10 @@ dynamic symbol table or its `.symtab` names, local ones included
 (`src/agent/patch_service.h`, `src/agent/elf_object.h`), and `patch.entries`
 shows what is redirected.
 A function the host cannot redirect is refused with what is missing for it and
-what would supply it; the GOT redirect for calls into another loaded object
-(`tests/got_reach_selftest.cpp`) is not offered to modules yet. When you need a
-function that is refused, close the gap in the core.
+what would supply it. The calls one loaded object makes to another through a
+slot of its global offset table are redirected by `patch_bind_slot`, one store
+with no code written, which reaches that object's calls and not every caller's.
+When you need a function that is refused, close the gap in the core.
 
 ## One source of truth for every fact
 

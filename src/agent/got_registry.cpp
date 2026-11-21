@@ -49,7 +49,8 @@ bool GotRegistry::bind(const GotSite& site,
                        const std::uint64_t owner,
                        const LandingPadRule rule,
                        GotBinding& binding,
-                       std::string& error)
+                       std::string& error,
+                       const std::function<void(const GotBinding&)>& beforePublish)
 {
     binding = GotBinding{};
     error.clear();
@@ -84,9 +85,12 @@ bool GotRegistry::bind(const GotSite& site,
     const Generation* displaced = slot->newestLive();
     binding.original = slot->original;
     binding.previous = displaced != nullptr ? displaced->replacement : slot->original;
-    binding.id = m_nextBinding++;
+    binding.id = m_ids != nullptr ? m_ids() : m_nextBinding++;
 
     slot->generations.push_back(Generation{binding.id, owner, replacement, false});
+    if (beforePublish) {
+        beforePublish(binding);
+    }
 
     if (!publish(*slot, error)) {
         // Nothing was written, so this generation never took effect and is not
@@ -96,6 +100,35 @@ bool GotRegistry::bind(const GotSite& site,
         return false;
     }
     return true;
+}
+
+bool GotRegistry::holds(const std::uint64_t id) const
+{
+    const std::lock_guard<std::mutex> held(m_mutex);
+    for (const auto& [address, slot] : m_slots) {
+        for (const Generation& generation : slot->generations) {
+            if (generation.id == id && !generation.released) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool GotRegistry::release(const std::uint64_t id, std::string& error)
+{
+    std::uint64_t owner = 0;
+    {
+        const std::lock_guard<std::mutex> held(m_mutex);
+        for (const auto& [address, slot] : m_slots) {
+            for (const Generation& generation : slot->generations) {
+                if (generation.id == id) {
+                    owner = generation.owner;
+                }
+            }
+        }
+    }
+    return unbind(id, owner, error);
 }
 
 bool GotRegistry::unbind(const std::uint64_t id, const std::uint64_t owner, std::string& error)

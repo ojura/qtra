@@ -33,6 +33,7 @@
 #include "agent/got_site.h"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -120,7 +121,11 @@ public:
                             std::uint64_t owner,
                             LandingPadRule rule,
                             GotBinding& binding,
-                            std::string& error);
+                            std::string& error,
+                            // Given the binding before the slot names the
+                            // replacement, so a caller can hand the module
+                            // its original before its first call arrives.
+                            const std::function<void(const GotBinding&)>& beforePublish = {});
 
     // Releases one binding.
     //
@@ -131,6 +136,16 @@ public:
 
     // What every slot this has bound currently holds.
     [[nodiscard]] std::vector<GotSlotStatus> status() const;
+
+    // Where binding ids come from: by default this registry's own counter; a
+    // process that also binds entries gives it the counter those take theirs
+    // from (PatchManager::takeBindingId), so an id names one binding.
+    void setIdSource(std::uint64_t (*ids)()) noexcept { m_ids = ids; }
+
+    // Whether this registry handed out the id, and releasing one regardless
+    // of its owner, for the operator's release (patch.release).
+    [[nodiscard]] bool holds(std::uint64_t id) const;
+    [[nodiscard]] bool release(std::uint64_t id, std::string& error);
 
     // What one slot holds, or nothing where this has never bound it.
     [[nodiscard]] bool statusOf(void** slot, GotSlotStatus& into) const;
@@ -158,6 +173,7 @@ private:
     mutable std::mutex m_mutex;
     std::unordered_map<void**, std::unique_ptr<Slot>> m_slots;
     std::uint64_t m_nextBinding = 1;
+    std::uint64_t (*m_ids)() = nullptr;
 };
 
 } // namespace runtime_agent

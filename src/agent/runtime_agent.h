@@ -373,6 +373,11 @@ private:
                                   const char* errorCode,
                                   const char* errorMessage);
     static void hostCommandContinue(void* requestContext, const char* parametersJson);
+    static std::int32_t hostPatchBindSlot(void* agentContext,
+                                          const char* caller,
+                                          const char* symbol,
+                                          void* replacement,
+                                          RuntimeAgentPatchBinding* out);
 
     // A module's handler on a protocol command (command_install): asked before
     // the layers below it and the host's own handler, in the order installed,
