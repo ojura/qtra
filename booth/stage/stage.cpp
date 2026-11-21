@@ -144,9 +144,10 @@ QString shortcutKey(GuestShortcut kind)
 {
     return QKeySequence(QString::fromUtf8(shortcutSpec(kind).key)).toString(QKeySequence::NativeText);
 }
+QString tooltipStyle(int pixels);
 QString controlStyle(double scale, int pixels = UiMetrics::body)
 {
-    return QStringLiteral("QPushButton { font:600 %1px 'DejaVu Sans'; color:#ddfff4; background:#1b4a44; border:1px solid #6bc6ab; border-radius:%2px; padding:%3px; } QPushButton:disabled { color:#aab5c5; background:#263141; border-color:#536174; } QPushButton:hover:enabled { background:#276258; } QPushButton:checked { color:#fff1d9; background:#654a29; border-color:#ffd089; }")
+    return tooltipStyle(uiFont(scale, UiMetrics::secondary).pixelSize()) + QStringLiteral("QPushButton { font:600 %1px 'DejaVu Sans'; color:#ddfff4; background:#1b4a44; border:1px solid #6bc6ab; border-radius:%2px; padding:%3px; } QPushButton:disabled { color:#aab5c5; background:#263141; border-color:#536174; } QPushButton:hover:enabled { background:#276258; } QPushButton:checked { color:#fff1d9; background:#654a29; border-color:#ffd089; }")
         .arg(uiFont(scale, pixels).pixelSize()).arg(std::max(3, qRound(6 * scale))).arg(std::max(1, qRound(2 * scale)));
 }
 double requestCardWidth(double width, double scale)
@@ -678,6 +679,19 @@ struct DeskPalette {
     QColor consoleText{216, 227, 242}, ok{142, 216, 189}, error{255, 154, 138}, warning{242, 196, 118};
 };
 const DeskPalette& deskPalette() { static const DeskPalette palette; return palette; }
+// Every tooltip the booth's widgets show, as a style sheet rule. A tooltip
+// takes it from the style sheet of the widget it explains or that widget's
+// ancestors, and without it Qt draws its small default on a yellow ground.
+// The cube's widgets are not the booth's, so each booth style sheet that can
+// show a tooltip includes this rule: the desk's, controlStyle and the lyrics.
+QString tooltipStyle(int pixels)
+{
+    const auto& palette = deskPalette();
+    return QStringLiteral("QToolTip { font:%1px 'DejaVu Sans'; color:%2; background:%3; border:1px solid rgba(%4,%5,%6,110);"
+                          " border-radius:8px; padding:10px 14px; }")
+        .arg(pixels).arg(palette.text.name(), palette.surface.name())
+        .arg(palette.accent.red()).arg(palette.accent.green()).arg(palette.accent.blue());
+}
 
 enum MagicRole {
     MagicKindRole = Qt::UserRole + 20,  // MagicKind
@@ -1204,7 +1218,8 @@ public:
             "QPushButton#partyDescribeButton,QPushButton#partyDraftButton { background:#234250; color:#ddf8ff; font-size:%2px; }"
             "QPushButton:disabled { background:#364258; color:#9ba9be; }"
             "QPushButton#partyDescribeButton:disabled,QPushButton#partyDraftButton:disabled { background:#263545; color:#91a0b5; }"
-            "QPushButton:hover { background:#ffad72; }").arg(UiMetrics::body).arg(UiMetrics::secondary));
+            "QPushButton:hover { background:#ffad72; }").arg(UiMetrics::body).arg(UiMetrics::secondary)
+            + tooltipStyle(UiMetrics::secondary));
         auto* titleBar = new QWidget(this); titleBar->setObjectName(QStringLiteral("partyDeskTitleBar"));
         titleBar->setStyleSheet(QStringLiteral("QWidget#partyDeskTitleBar { background:#202a3c; }"));
         auto* titleLayout = new QHBoxLayout(titleBar); titleLayout->setContentsMargins(21, 13, 21, 13);
@@ -3110,7 +3125,7 @@ public:
             "QTextBrowser { color:#f7f2ea; background:transparent; border:0; padding:0; }"
             "QScrollBar:vertical { background:#13243a; width:9px; border:0; }"
             "QScrollBar::handle:vertical { background:#9bb5d1; border-radius:4px; min-height:30px; }"
-            "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical { height:0; }"));
+            "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical { height:0; }") + tooltipStyle(UiMetrics::secondary));
         sourceLyricsText_->verticalScrollBar()->setObjectName(QStringLiteral("partySourceLyricsScroll"));
         for (QWidget* widget : {static_cast<QWidget*>(sourceLyricsText_.data()), sourceLyricsText_->viewport(),
                                static_cast<QWidget*>(sourceLyricsText_->verticalScrollBar())}) {
