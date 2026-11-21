@@ -428,6 +428,14 @@ class PartyDance(unittest.TestCase):
         self.assertNotIn("floor", {r["key"] for r in self.stage.des_model()["resources"]})
         self.assertEqual(self.run_dance(stateFile=str(self.stage.state_file))["act"], "disco")
 
+    def board_model(self):
+        """The controller's model as the stage reads it, and the key of each
+        element as the board names it."""
+        model = self.stage.run_stage(desModel=True)["desModel"]
+        kinds = {"jobs": "job", "resources": "resource", "inputs": "input", "outputs": "output", "rules": "rule"}
+        keys = {f"{kind}:{element['key']}" for plural, kind in kinds.items() for element in model[plural]}
+        return model, keys
+
     def test_matrix_act_draws_the_live_controller(self):
         self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path, act="matrix")
 
@@ -439,45 +447,95 @@ class PartyDance(unittest.TestCase):
 
         self.stage.eventually(lambda: {"dance.matrix.board", "dance.matrix.floor", "fleet-VIV"} <= actors().keys(),
                               "the controller's board did not render")
-        # Every element of the model has its place on the board, and the
-        # matrices have a column for each rule and a row for each place.
-        model = self.stage.run_stage(desModel=True)["desModel"]
+        # The board lays every element of the model out, and its labels cover
+        # neither each other nor a place. The matrices have a column for each
+        # rule and a row for each place of each block, F_D's dispatched places
+        # and S_u's fed inputs included.
+        model, keys = self.board_model()
         counts = {kind: len(model[kind]) for kind in ("jobs", "resources", "inputs", "outputs", "rules")}
         shown = board()
         self.assertEqual(shown["unplaced"], [])
         self.assertEqual(shown["placed"], sum(counts.values()))
-        self.assertEqual(shown["matrix"], [counts["rules"], 2 * counts["jobs"] + 2 * counts["resources"] + counts["inputs"] + counts["outputs"] + 1])
+        self.assertEqual(set(shown["positions"]), keys)
+        self.assertEqual(shown["overlaps"], [])
+        panel = actors()["dance.matrix.board"]["bounds"]
+        for key, (x, y) in shown["positions"].items():
+            self.assertTrue(panel[0] <= x <= panel[0] + panel[2] and panel[1] <= y <= panel[1] + panel[3], key)
+        dispatched = model["matrices"]["FD"]["columns"]
+        self.assertEqual(shown["matrix"], [counts["rules"], 2 * (counts["jobs"] + counts["resources"] + counts["inputs"])
+                                           + dispatched + 1 + counts["outputs"]])
         self.assertEqual(model["circularWaits"], [])
-        # The act on the floor is itself a job of the controller it draws.
-        self.assertIn("job:act.matrix", shown["lit"])
-        self.assertIn("resource:band", shown["lit"])
-        self.assertNotIn("resource:floor", shown["lit"])
-        # The fleet stands on its docks below the board, in front of it.
+        # A family of rules is laid out as tracks, one for each value of its set.
+        tracks = [flow["tracks"] for flow in shown["flows"] if flow["tracks"]]
+        self.assertIn(["EagleRed", "VIV", "Navines", "MORUS"], tracks)
+        self.assertIn(["disco", "streamers", "conga", "stadium", "kolo", "tram", "matrix"], tracks)
+        # The act on the floor is itself a job of the controller it draws; its
+        # place lights once the dot of the rule that started it has arrived.
+        self.stage.eventually(lambda: "job:act.matrix" in board()["lit"], "the act's own job did not light")
+        self.assertIn("resource:band", board()["lit"])
+        self.assertNotIn("resource:floor", board()["lit"])
+        # The robots with a "mark" stand on docks in the order the model lists
+        # them, below the board and in front of it.
+        marked = [r for r in model["resources"] if r["attrs"].get("mark")]
+        self.assertEqual([(d["key"], d["mark"]) for d in shown["docks"]], [(r["key"], r["attrs"]["mark"]) for r in marked])
         self.stage.eventually(lambda: not self.stage.run_stage()["deliveries"], "the first delivery did not finish", seconds=30)
         self.stage.eventually(lambda: {"fleet-EagleRed", "fleet-VIV", "fleet-Navines"} <= actors().keys(), "the fleet did not return to its docks")
         scene = actors()
         panel = scene["dance.matrix.board"]
         width = self.run_dance()["width"]
-        for name, dock in (("EagleRed", .12), ("VIV", .70), ("Navines", .82)):
-            robot = scene[f"fleet-{name}"]
-            self.assertAlmostEqual((robot["bounds"][0] + robot["bounds"][2] / 2) / width, dock, delta=.035, msg=name)
-            self.assertGreaterEqual(robot["bounds"][1], panel["bounds"][1] + panel["bounds"][3] - 8, name)
-            self.assertLess(robot["depth"], panel["depth"], name)
-        # A rule that fires is read out as its row of F and column of S, and
-        # its job's place is lit while the job runs.
+        for dock in board()["docks"]:
+            robot = scene["fleet-" + dock["key"].split(".", 1)[1]]
+            self.assertAlmostEqual(robot["bounds"][0] + robot["bounds"][2] / 2, dock["x"], delta=width * .035, msg=dock["key"])
+            self.assertGreaterEqual(robot["bounds"][1], panel["bounds"][1] + panel["bounds"][3] * .5, dock["key"])
+            self.assertLess(robot["depth"], panel["depth"], dock["key"])
+        # A rule that fires sends dots along its arcs, is read out as its row
+        # of F and its column of S, and its job's place is lit while the job
+        # runs.
         builds = shown["builds"]
+        rules = [rule["key"] for rule in model["rules"]]
+        number = lambda key: "".join(chr(0x2080 + int(digit)) for digit in str(1 + rules.index(key)))
         self.stage.magic("/konfeti")
+        self.stage.eventually(lambda: board()["flying"] > 0, "no dots ran along the fired rule's arcs", seconds=2)
         self.stage.eventually(lambda: board()["readingRule"] == "fire", "the fired rule was not read out")
-        self.assertEqual(board()["reading"], "x%s = /konfeti ⊗ topovi konfeta   →   salva" % "".join(
-            chr(0x2080 + int(digit)) for digit in str(1 + [rule["key"] for rule in model["rules"]].index("fire"))))
-        self.stage.eventually(lambda: "job:volley" in board()["lit"], "the volley's place did not light")
+        self.assertEqual(board()["reading"], "x%s = /konfeti ⊗ topovi konfeta   →   salva" % number("fire"))
+        # The flow where it fired lifts out of the map with its labels large
+        # enough to read from across a room, while the volley's place lights.
+        seen = {"lens": None, "volley": False}
+
+        def watch():
+            shown = board()
+            if shown["focus"]["rule"] == "fire" and shown["focus"]["lens"] > .9:
+                seen["lens"] = shown["focus"]
+            seen["volley"] = seen["volley"] or "job:volley" in shown["lit"]
+            return seen["lens"] is not None and seen["volley"]
+
+        self.stage.eventually(watch, "the fired rule's flow was not shown large, or the volley's place did not light")
+        self.assertEqual(seen["lens"]["kind"], "fired")
+        self.assertGreaterEqual(seen["lens"]["labelPixels"], 28)
+        self.assertGreaterEqual(board()["lensImages"], 1)
         self.stage.eventually(lambda: board()["readingRule"] == "reload" and "resource:cannons" in board()["lit"],
                               "the cannons did not return to the board", seconds=6)
-        # A robot the controller sends out leaves its dock for the lane.
+        # A rule that feeds an input reads it out with what else it starts.
+        self.stage.magic("/odbrojavanje 1")
+        readings = lambda: {entry["rule"]: entry["text"] for entry in board()["readings"]}
+        # The countdown's end and the volley it feeds fire in one step; each
+        # gets the top line and the lens in turn.
+        shown = set()
+        self.stage.eventually(lambda: shown.add(board()["focus"]["rule"]) or {"count.zero", "fire"} <= shown,
+                              "the rules that fired in one step were not shown in turn", seconds=12)
+        self.stage.eventually(lambda: "count.zero" in readings(), "the countdown's end was not read out", seconds=6)
+        # count.zero competes with count.cut for the counting job, so the
+        # dispatcher's grant is one of its conditions.
+        self.assertEqual(readings()["count.zero"], "x%s = odbrojavanje ⊗ nula ⊗ uD   →   finale, /konfeti" % number("count.zero"))
+        # A robot the controller sends out leaves its dock for the lane, and a
+        # second one waits for the stage centre the first one holds.
         self.stage.magic("/robot VIV Na matrici sam.")
         self.stage.eventually(lambda: "job:arrive.VIV" in board()["lit"] and "fleet-VIV" not in actors() and "fleet-delivery-VIV" in actors(),
                               "VIV did not leave its dock for the lane")
         self.assertNotIn("resource:robot.VIV", board()["lit"])
+        self.stage.magic("/robot Navines I ja.")
+        self.stage.eventually(lambda: any(w["rule"] == "tells.Navines" and "resource:centre" in w["lacks"] for w in board()["waiting"]),
+                              "Navines did not wait for the stage centre", seconds=20)
         # The scene's condition is a lamp: the quiet scene switches it off.
         self.stage.state["scene"]["mode"] = "quiet"
         self.stage.write_state()
@@ -485,12 +543,93 @@ class PartyDance(unittest.TestCase):
         self.stage.state["scene"]["mode"] = "robots"
         self.stage.write_state()
         self.stage.eventually(lambda: "input:awake" in board()["lit"], "the lamp did not return")
+        # While nothing happens the board goes through its flows, reading one
+        # rule of each family with its flow shown large, and then through the
+        # terms of the rule base.
+        self.stage.eventually(lambda: not self.stage.run_stage()["deliveries"], "the deliveries did not finish", seconds=40)
+        self.stage.eventually(lambda: board()["focus"]["kind"] == "tourRule" and board()["focus"]["lens"] > .5,
+                              "the idle board did not show its flows in turn", seconds=30)
         # The board's two images are drawn once for a model and a window
         # size; frames only copy from them.
         frames = self.run_dance()["frames"]
         self.stage.eventually(lambda: self.run_dance()["frames"] > frames + 20, "the board stopped drawing")
         self.assertEqual(board()["builds"], builds)
         self.assertEqual(self.stage.run_stage()["sceneDepth"]["error"], "")
+        self.run_dance(restore=True)
+
+    def test_board_lays_out_what_is_added_while_it_runs(self):
+        self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path, act="matrix")
+
+        def board():
+            return self.run_dance()["matrix"]
+
+        self.stage.eventually(lambda: board()["placed"] > 0, "the controller's board did not render")
+        builds = board()["builds"]
+        # A program on the agent's socket declares elements of its own through
+        # the controller's endpoint, with a rule that feeds the dance's
+        # confetti, and the stage's overlay adds a family the board has not
+        # seen: MORUS brings the playlist's news in the quiet scene too.
+        endpoint = self.stage.load_endpoint()
+
+        def des(verb, **arguments):
+            reply = endpoint(verb=verb, arguments=arguments, client="zdravica")
+            self.assertNotIn("error", reply, reply)
+            return reply
+
+        des("declare", kind="input", key="toast", label="/zdravica", group="gosti")
+        des("declare", kind="resource", key="glasses", label="čaše", group="gosti")
+        des("declare", kind="job", key="cheers", label="nazdravlja", group="gosti", leaseMs=20000)
+        des("declare", kind="output", key="toasts", label="nazdravljeno", group="gosti")
+        self.assertEqual(des("rules", text="raise: toast ⊗ glasses → cheers\ndrink: cheers → glasses, toasts, confetti", group="gosti")["problems"], [])
+        edit = self.stage.run_stage(rules={"brings.quiet.{R}": "news ⊗ robot.{R} → arrive.{R}"}, sets={"R": ["MORUS"]})["rulesEdit"]
+        self.assertEqual(edit, {"applied": True, "errors": [], "notes": []})
+
+        def settled():
+            model, keys = self.board_model()
+            shown = board()
+            return shown["placed"] == len(keys) and set(shown["positions"]) == keys and shown["unplaced"] == []
+
+        self.stage.eventually(settled, "the board did not lay out what was added", seconds=6)
+        shown = board()
+        self.assertEqual(shown["overlaps"], [])
+        for key in ("input:toast", "resource:glasses", "job:cheers", "output:toasts", "rule:raise", "rule:drink", "rule:brings.quiet.MORUS"):
+            self.assertIn(key, shown["positions"])
+        self.assertGreater(shown["builds"], builds)
+        # The new family joins MORUS's track, beside its other ways to arrive,
+        # and each family keeps its column in every track.
+        positions = shown["positions"]
+        self.assertIn("/robot", shown["headers"])
+        self.assertEqual(positions["input:call.MORUS"][0], positions["input:call.VIV"][0])
+        self.assertEqual(positions["rule:carry.MORUS"][1] - positions["job:arrive.MORUS"][1],
+                         positions["rule:carry.VIV"][1] - positions["job:arrive.VIV"][1])
+        self.assertEqual(positions["rule:brings.quiet.MORUS"][0], positions["rule:brings.MORUS"][0])
+        self.assertLess(abs(positions["rule:brings.quiet.MORUS"][1] - positions["job:arrive.MORUS"][1]),
+                        abs(positions["job:arrive.MORUS"][1] - positions["job:arrive.Navines"][1]))
+        # A fed input of another flow is reached by an arc between flows: the
+        # countdown's finale and the client's drink both feed the confetti.
+        self.assertEqual(shown["crossFlowArcs"], 2)
+        # The new rules fire like the party's own.
+        model, _ = self.board_model()
+        rules = [rule["key"] for rule in model["rules"]]
+        number = lambda key: "".join(chr(0x2080 + int(digit)) for digit in str(1 + rules.index(key)))
+        readings = lambda: {entry["rule"]: entry["text"] for entry in board()["readings"]}
+        offer = des("post", key="toast", data={})
+        self.assertTrue(offer["started"], offer)
+        self.stage.eventually(lambda: "raise" in readings() and "job:cheers" in board()["lit"], "the new rule did not fire on the board")
+        self.assertEqual(readings()["raise"], "x%s = /zdravica ⊗ čaše   →   nazdravlja" % number("raise"))
+        des("complete", key="cheers", token=offer["token"])
+        self.stage.eventually(lambda: "drink" in readings(), "the client's completion did not fire its rule")
+        self.assertEqual(readings()["drink"], "x%s = nazdravlja   →   nazdravljeno, /konfeti, slobodno: čaše" % number("drink"))
+        # When the client leaves, its elements leave the board.
+        built = board()["builds"]
+        des("forget")
+        self.stage.eventually(settled, "the board kept what the client took away", seconds=6)
+        self.assertNotIn("input:toast", board()["positions"])
+        self.assertGreater(board()["builds"], built)
+        self.assertEqual(self.stage.run_stage(rules={})["rulesEdit"]["applied"], True)
+        self.stage.eventually(settled, "the board kept the rule the overlay took away", seconds=6)
+        self.assertNotIn("rule:brings.quiet.MORUS", board()["positions"])
+        self.stage.release_endpoint(endpoint)
         self.run_dance(restore=True)
 
     def test_confetti_cover_a_photograph_on_screen(self):
