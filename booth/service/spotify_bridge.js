@@ -1,5 +1,8 @@
 (async () => {
-  if (window.__laricsDJ?.version === 17) return {ready: true};
+  // A page keeps the bridge it has while its version matches, so a change to
+  // this file takes effect in a running Spotify only with a new number here.
+  const bridgeVersion = 18;
+  if (window.__laricsDJ?.version === bridgeVersion) return {ready: true};
   if (!/spotify\.com$/.test(location.hostname) && !location.hostname.includes('xpui')) {
     return {ready: false, error: 'Waiting for the Spotify client.'};
   }
@@ -281,12 +284,22 @@
   const operations = window.__laricsDJ?.operations || new Map();
   let searchJob = null;
   let legacySearchSequence = 0;
-  const sameSearchRoute = destination => {
-    try { return decodeURIComponent(location.pathname) === decodeURIComponent(destination); }
-    catch { return false; }
+  // The route the player shows now. The desktop app routes inside one page
+  // whose address stays /index.html, so its router's location is the route; a
+  // browser tab's address follows the router, and is read when the router
+  // gives no location. The router keeps the path decoded and the address keeps
+  // it encoded, so both sides are compared decoded, and a path that does not
+  // decode (a literal "%") is compared as it is.
+  const currentRoute = () => {
+    const routed = platform.getHistory?.()?.location?.pathname;
+    return typeof routed === 'string' ? routed : location.pathname;
   };
+  const decodedRoute = route => {
+    try { return decodeURIComponent(route); } catch { return route; }
+  };
+  const sameSearchRoute = destination => decodedRoute(currentRoute()) === decodedRoute(destination);
   const bridge = {
-    version: 17,
+    version: bridgeVersion,
     operations,
     async status() {
       if (browserController) ensureActualState();

@@ -123,16 +123,27 @@ async function fixture(options = {}) {
   const connect = {getActiveDevice: () => options.observedDevice || devices.find(device => device.is_active)};
   const map = new Map([[Symbol('PlayerAPI'), api], [Symbol('ConnectDevicesAPI'), connect]]);
   const registry = {_map: map, resolve: symbol => map.get(symbol)};
-  const location = {hostname: options.hostname || 'open.spotify.com', pathname: options.path || '/search/previous/tracks'};
+  // options.desktop: the desktop app, whose address stays /index.html while its
+  // router moves. options.routerLocation: a browser tab whose router also gives
+  // its location. Otherwise the router gives none and the address follows it.
+  const location = {hostname: options.hostname || (options.desktop ? 'xpui.app.spotify.com' : 'open.spotify.com'),
+    pathname: options.desktop ? '/index.html' : options.path || '/search/previous/tracks'};
   const catalogue = {query: 'previous', requestId: 'previous-response', tracks: [], mainText: '', visible: true, pushes: []};
   const showSearch = (query, tracks, requestId = 'response-' + query) => {
     catalogue.query = query; catalogue.tracks = tracks; catalogue.requestId = requestId; catalogue.mainText = '';
   };
+  // Spotify's router keeps the path decoded, as the history library does.
+  const router = {push: destination => {
+    catalogue.pushes.push(destination);
+    if (router.location) router.location = {pathname: decodeURI(destination)};
+    if (!options.desktop) location.pathname = destination;
+    if (options.onNavigate) options.onNavigate({destination, catalogue, showSearch, location, router});
+  }};
+  if (options.desktop || options.routerLocation) {
+    router.location = {pathname: decodeURI(options.desktop ? options.path || '/search/previous/tracks' : location.pathname)};
+  }
   const platform = {getRegistry: () => registry, getSession: async () => ({isAnonymous: false}),
-    getHistory: () => ({push: destination => {
-      catalogue.pushes.push(destination); location.pathname = destination;
-      if (options.onNavigate) options.onNavigate({destination, catalogue, showSearch, location});
-    }})};
+    getHistory: () => router};
   const element = {'__reactFiber$fixture': {memoizedProps: {value: platform}}};
   const page = {'__reactFiber$search': {get memoizedProps() {
     return {results: {requestId: catalogue.topRequestId ?? catalogue.requestId,
@@ -165,7 +176,7 @@ async function fixture(options = {}) {
   assert.equal(ready.ready, true);
   return {bridge: window.__laricsDJ, calls, raw, state, devices, harmony, api, manager, queue, internal, syncQueue,
     lastQueuePayload: () => lastQueuePayload,
-    advance: milliseconds => { clock += milliseconds; }, catalogue, showSearch, location, timerCalls, skipCalls,
+    advance: milliseconds => { clock += milliseconds; }, catalogue, showSearch, location, router, timerCalls, skipCalls,
     enqueueRunnerCalls, wrapperAddCalls: () => wrapperAddCalls, localActivations: () => localActivations};
 }
 '''
@@ -239,6 +250,38 @@ class BridgeTransportTests(unittest.TestCase):
           assert.equal(f.location.pathname, '/album/user-selected');
           assert.equal(f.catalogue.pushes.length, 2);
           assert.deepEqual(f.calls, []); assert.deepEqual(f.timerCalls, []);
+        ''')
+
+    def test_a_search_route_is_the_routers_in_the_desktop_app_and_the_address_in_a_browser_tab(self):
+        # The desktop app keeps its address at /index.html and moves only its
+        # router; a browser tab's address follows the router. In each, a
+        # search's own route counts as the same, and another route as changed.
+        self.run_js(r'''
+          for (const kind of [{desktop: true}, {routerLocation: true}, {}]) {
+            const label = JSON.stringify(kind);
+            const f = await fixture(kind);
+            f.bridge.beginSearch('Bijelo Dugme', 'route-same');
+            assert.deepEqual(f.catalogue.pushes, ['/search/Bijelo%20Dugme/tracks'], label);
+            if (kind.desktop) {
+              assert.equal(f.location.pathname, '/index.html', label);
+              assert.equal(f.router.location.pathname, '/search/Bijelo Dugme/tracks', label);
+            } else {
+              assert.equal(f.location.pathname, '/search/Bijelo%20Dugme/tracks', label);
+            }
+            assert.equal(f.bridge.pollSearch('route-same').state, 'pending', label);
+            f.showSearch('Bijelo Dugme', [queuedTrack('found', 'b')]);
+            const found = f.bridge.pollSearch('route-same');
+            assert.equal(found.state, 'complete', label);
+            assert.deepEqual(plain(found.tracks.map(t => t.uid)), ['found'], label);
+            // A literal "%" leaves the router's decoded path undecodable.
+            f.bridge.beginSearch('100% pure', 'route-percent');
+            assert.equal(f.bridge.pollSearch('route-percent').state, 'pending', label);
+            f.bridge.beginSearch('drugi put', 'route-changed');
+            if (f.router.location) f.router.location = {pathname: '/album/user-selected'};
+            if (!kind.desktop) f.location.pathname = '/album/user-selected';
+            assert.equal(f.bridge.pollSearch('route-changed').state, 'cancelled', label);
+            assert.deepEqual(f.calls, [], label); assert.deepEqual(f.timerCalls, [], label);
+          }
         ''')
 
     def test_catalogue_deadline_and_no_results_release_the_single_job(self):
