@@ -75,9 +75,7 @@ inline bool answerDescribe(const RuntimeAgentHost* host, const QJsonObject& requ
 // this first, and falls back on its own test only when it is null.
 inline const char* invocationExecutor(const RuntimeAgentHost* host)
 {
-    if (host == nullptr
-        || host->struct_size < offsetof(RuntimeAgentHost, invocation_executor)
-                                   + sizeof host->invocation_executor
+    if (host == nullptr || !RUNTIME_AGENT_HOST_HAS(host, invocation_executor)
         || host->invocation_executor == nullptr) {
         return nullptr;
     }
@@ -128,8 +126,7 @@ public:
         last_ = bytes;
         const QByteArray name = key(descriptor_, "handover");
         host_.stash_put(host_.agent_context, name.constData(), bytes.constData(), bytes.size(), 1);
-        if (!persisted_ && host_.struct_size >= offsetof(RuntimeAgentHost, stash_persist) + sizeof host_.stash_persist
-            && host_.stash_persist != nullptr)
+        if (!persisted_ && RUNTIME_AGENT_HOST_HAS(&host_, stash_persist) && host_.stash_persist != nullptr)
             persisted_ = host_.stash_persist(host_.agent_context, name.constData(), 1) == 0;
     }
     // The release's write, after which this generation writes nothing more.

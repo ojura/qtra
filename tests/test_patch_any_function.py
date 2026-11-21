@@ -30,7 +30,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
 from agentctl import AgentClient, ProtocolError
-import module_interface  # noqa: E402
 from private_display import OwnDisplay, can_draw, child_environment
 
 from compile_snippet import preset_tree  # noqa: E402
@@ -39,10 +38,6 @@ BINARY = BUILD / "qt_runtime_cube"
 TRACER = BUILD / "test_patch_tracer.so"
 LOCAL_TARGET = BUILD / "test_local_target.so"
 OTHER_MODULE = BUILD / "agent_snippet_protocol_probe.so"
-# The function the admission report binds, as the core names it for the
-# modules that reach it by name.
-DESCRIBE = module_interface.core_constant("src/agent/host_symbols.h", "registryDescribe",
-                                          "for the function the admission report binds")
 # A host whose main program defines a local function in two of its
 # translation units on purpose: host_twin, in tests/inline_fixture_host.cpp and
 # tests/host_twin.cpp. The example does not depend on how the core's own
@@ -254,7 +249,6 @@ class PatchAnyFunction(unittest.TestCase):
         self.assertEqual(self.host.traced_lines(), [])
 
 
-
 @unittest.skipUnless(CAN_DRAW, "no display can be had on this machine")
 class LocalFunctions(unittest.TestCase):
     """Functions that no dynamic symbol names: static ones in a loaded module,
@@ -368,8 +362,7 @@ class LocalFunctions(unittest.TestCase):
         inside = resolved["address"]
         checked = self.host.ok("patch.check", symbols=[{"symbol": "local_hidden_step", "object": inside}])[0]
         self.assertEqual((checked["code"], checked["entry"]), (0, inside), checked)
-        # The host's patch.check answers the coverage decision, as the
-        # patch-service module's check action does.
+        # patch.check answers the build's coverage decision beside the planner's.
         self.assertIn("reason", checked["coverage"], checked)
 
         bound = self.count(0, "local_hidden_step", object=inside)
@@ -418,24 +411,6 @@ class MainProgramLocalNames(unittest.TestCase):
             self.assertIn(checked["symbolsReadBy"], ("map_files", "exe"), checked)
             resolved = self.host.ok("symbol.resolve", name=name, offset=offset)
             self.assertEqual(resolved["address"], checked["entry"], resolved)
-
-
-@unittest.skipUnless(CAN_DRAW, "no display can be had on this machine")
-class AdmissionReportOnThisHost(unittest.TestCase):
-    """A host with the module check reports admission in module.list itself,
-    so the admission-report module installs nothing there."""
-
-    def test_the_report_installs_nothing_where_the_host_reports_itself(self) -> None:
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        host = Host(Path(directory.name))
-        self.addCleanup(host.close)
-        report = host.ok("snippet.load", path=str(BUILD / "agent_snippet_admission_report.so"))
-        self.assertEqual(report["admittedBy"], "interface", report)
-        answered = host.run(report["moduleId"], {"acceptIncompleteCoverage": True})
-        self.assertFalse(answered["installed"], answered)
-        self.assertIn("itself", answered["note"])
-        self.assertEqual(host.entry(DESCRIBE), {})
 
 
 if __name__ == "__main__":

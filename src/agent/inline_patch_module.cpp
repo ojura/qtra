@@ -112,14 +112,12 @@ bool boundOneAtATime = false;
 
 bool hasSets(const RuntimeAgentHost* host) noexcept
 {
-    return host->struct_size >= offsetof(RuntimeAgentHost, patch_unbind_set)
-                                    + sizeof(host->patch_unbind_set);
+    return RUNTIME_AGENT_HOST_HAS(host, patch_unbind_set);
 }
 
 bool hasSingles(const RuntimeAgentHost* host) noexcept
 {
-    return host->struct_size >= offsetof(RuntimeAgentHost, patch_unbind)
-                                    + sizeof(host->patch_unbind);
+    return RUNTIME_AGENT_HOST_HAS(host, patch_unbind);
 }
 
 std::size_t slotOf(const void* site) noexcept

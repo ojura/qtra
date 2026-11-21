@@ -10,11 +10,10 @@
 //     ({"withRefused": true} adds it, to show a refused member binds nothing).
 //
 // Requests: {"action": "bind" | "unbind" | "status", "acceptIncomplete": bool,
-// "withRefused": bool, "oneByOne": bool}. oneByOne binds and releases through
-// patch_bind and patch_unbind, one target at a time, which is what a host
-// built before patch_bind_set offers. The status answer names the targets'
-// symbols under "targets" ("parse", "nextId", "clock", and "log" for bindLog),
-// so a test reads them from this module instead of writing them again.
+// "withRefused": bool}, bound and released as one set through patch_bind_set
+// and patch_unbind_set. The status answer names the targets' symbols under
+// "targets" ("parse", "nextId", "clock"), so a test reads them from this
+// module instead of writing them again.
 //
 // Counting any function, local ones included:
 //   {"action": "count", "slot": 0 or 1, "symbol", "object", "offset": how
@@ -24,13 +23,12 @@
 //   {"action": "bytes", "symbol": ..., "object": ..., "offset": ..., "count": n}
 //     the first n bytes at the function's entry as they are in memory, as hex,
 //     so a caller can compare them with the file's after a gateway is removed
-//   {"action": "stashPut", "key": ..., "base64": ...} writes the bytes under
-//     the key in the host's stash, answering stash_put's result as "code"
-// The name is resolved by resolveFunction (src/agent/elf_object.cpp, compiled
-// into this module), so a host built before PatchService read the .symtab is
-// asked only for patch_bind of an address. The replacement is a thunk that
-// adds one to the slot's count and jumps to the original, leaving every
-// register the caller set, so it fits a function of any parameters.
+// The name is resolved in this module by resolveFunction
+// (src/agent/elf_object.cpp, compiled in), by the rule the host's patch.check
+// uses, and the host is asked for patch_bind of the address it finds. The
+// replacement is a thunk that adds one to the slot's count and jumps to the
+// original, leaving every register the caller set, so it fits a function of
+// any parameters.
 
 #include "agent/address_text.h"
 #include "agent/agent_abi.h"
@@ -45,6 +43,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdio>
+#include <string>
 
 // The counting slots, named for the thunks below. Hidden, so the thunks reach
 // them by a PC-relative address.
@@ -53,16 +52,9 @@ __attribute__((visibility("hidden"))) std::uint64_t tracer_slot_calls[2];
 __attribute__((visibility("hidden"))) RuntimeAgentPatchBinding tracer_slot_binding[2];
 }
 
-// Each thunk counts the call and jumps to the original. It waits out one
-// window. A host built before the general patch_bind (build 1b010c0c, whose
-// patch_bind the patch_bind bridge answers) copies the binding into this
-// module's struct only after the bridge has selected the replacement: its
-// hostPatchBind copies it once the patch provider returns, and the provider
-// (ModuleManager::bindReplacement, which the bridge redirects) never receives
-// the module's struct. A call from another thread between the selection and
-// that copy finds original still zero, so the thunk waits for it in r11, which
-// no call passes an argument in. A host built from master fills the binding
-// before it selects the replacement.
+// Each thunk counts the call and jumps to the original. The host fills the
+// slot's binding before it selects the replacement (patch_bind,
+// include/agent/agent_abi.h), so original is set from the first call.
 asm(R"(
     .text
     .p2align 4
@@ -70,12 +62,7 @@ asm(R"(
 tracer_count_slot0:
     endbr64
     lock incq tracer_slot_calls(%rip)
-1:  movq tracer_slot_binding+8(%rip), %r11
-    testq %r11, %r11
-    jnz 2f
-    pause
-    jmp 1b
-2:  jmp *%r11
+    jmp *tracer_slot_binding+8(%rip)
     .size tracer_count_slot0, .-tracer_count_slot0
 
     .p2align 4
@@ -83,12 +70,7 @@ tracer_count_slot0:
 tracer_count_slot1:
     endbr64
     lock incq tracer_slot_calls+8(%rip)
-1:  movq tracer_slot_binding+32(%rip), %r11
-    testq %r11, %r11
-    jnz 2f
-    pause
-    jmp 1b
-2:  jmp *%r11
+    jmp *tracer_slot_binding+32(%rip)
     .size tracer_count_slot1, .-tracer_count_slot1
 )");
 
@@ -110,7 +92,6 @@ Slot countSlots[2];
 constexpr const char* parseSymbol = "_ZN12RuntimeAgent20parseUnsignedIntegerERK10QJsonValueRy";
 constexpr const char* nextIdSymbol = "_ZN13runtime_agent14ModuleRegistry6nextIdEv";
 constexpr const char* clockSymbol = "_ZN12RuntimeAgent19hostMonotonicTimeNsEPv";
-constexpr const char* logSymbol = "_ZN12RuntimeAgent7hostLogEPviPKc";
 
 // The host fills these before any replacement is selected, so each
 // replacement finds its original here from its first call.
@@ -118,16 +99,6 @@ RuntimeAgentPatchBinding bound[3]{};
 std::uint32_t boundCount = 0;
 
 std::atomic<int> parseCalls{0};
-std::atomic<int> logCalls{0};
-RuntimeAgentPatchBinding logBound{};
-
-using Log = void (*)(void*, std::int32_t, const char*);
-
-void tracedLog(void* context, const std::int32_t level, const char* message)
-{
-    logCalls.fetch_add(1);
-    reinterpret_cast<Log>(logBound.original)(context, level, message);
-}
 std::atomic<int> nextIdCalls{0};
 
 using Parse = bool (*)(const void* value, unsigned long long& result);
@@ -172,14 +143,11 @@ QJsonObject counts()
     return QJsonObject{{QStringLiteral("parseCalls"), parseCalls.load()},
                        {QStringLiteral("nextIdCalls"), nextIdCalls.load()},
                        {QStringLiteral("bound"), static_cast<int>(boundCount)},
-                       {QStringLiteral("logCalls"), logCalls.load()},
-                       {QStringLiteral("logBinding"), QString::number(logBound.id)},
                        {QStringLiteral("slots"), counted},
                        {QStringLiteral("targets"),
                         QJsonObject{{QStringLiteral("parse"), QString::fromLatin1(parseSymbol)},
                                     {QStringLiteral("nextId"), QString::fromLatin1(nextIdSymbol)},
-                                    {QStringLiteral("clock"), QString::fromLatin1(clockSymbol)},
-                                    {QStringLiteral("log"), QString::fromLatin1(logSymbol)}}}};
+                                    {QStringLiteral("clock"), QString::fromLatin1(clockSymbol)}}}};
 }
 
 // The function a request's symbol, object and offset name, by the one rule
@@ -245,14 +213,18 @@ void run(const RuntimeAgentHost* host)
         QJsonDocument::fromJson(QByteArray(host->request_json(host->invocation_context)))
             .object();
     const QString action = request.value(QStringLiteral("action")).toString();
-    const bool oneByOne = request.value(QStringLiteral("oneByOne")).toBool();
-    const bool changes = action == QStringLiteral("bind") || action == QStringLiteral("unbind");
-    if (changes && !oneByOne && host->struct_size < sizeof(RuntimeAgentHost)) {
-        host->fail(host->invocation_context, "this host has no patch_bind_set");
-        return;
-    }
+    // The host may be built from an older commit than this module, so each
+    // call appended after the first release is checked before it is used.
+    const auto lacks = [host](const bool has, const char* call) {
+        if (!has) {
+            host->fail(host->invocation_context,
+                       (std::string("this host's struct does not reach ") + call).c_str());
+        }
+        return !has;
+    };
 
     if (action == QStringLiteral("count")) {
+        if (lacks(RUNTIME_AGENT_HOST_HAS(host, patch_bind), "patch_bind")) return;
         finish(host, count(host, request));
         return;
     }
@@ -274,6 +246,7 @@ void run(const RuntimeAgentHost* host)
         return;
     }
     if (action == QStringLiteral("uncount")) {
+        if (lacks(RUNTIME_AGENT_HOST_HAS(host, patch_unbind), "patch_unbind")) return;
         const int index = request.value(QStringLiteral("slot")).toInt(-1);
         std::int32_t code = RUNTIME_AGENT_PATCH_UNBIND_NOT_LIVE;
         if (index >= 0 && index <= 1 && countSlots[index].bound) {
@@ -285,35 +258,8 @@ void run(const RuntimeAgentHost* host)
         finish(host, result);
         return;
     }
-    if (action == QStringLiteral("bindLog")) {
-        // RuntimeAgent::hostLog, which every module's host->log reaches.
-        const std::int32_t code = host->patch_bind(
-            host->agent_context, host->find_symbol(host->agent_context, logSymbol),
-            reinterpret_cast<void*>(&tracedLog), RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE, &logBound);
-        QJsonObject result = counts();
-        result.insert(QStringLiteral("code"), code);
-        finish(host, result);
-        return;
-    }
-    if (action == QStringLiteral("stashPut")) {
-        // Writes base64 bytes under a stash key, as a module that keeps state
-        // does, for tests that need an entry another module would read.
-        const QByteArray key = request.value(QStringLiteral("key")).toString().toUtf8();
-        const QByteArray bytes =
-            QByteArray::fromBase64(request.value(QStringLiteral("base64")).toString().toLatin1());
-        QJsonObject result = counts();
-        result.insert(QStringLiteral("code"),
-                      static_cast<qint64>(host->stash_put(host->agent_context, key.constData(), bytes.constData(),
-                                                          static_cast<std::uint64_t>(bytes.size()), 1)));
-        finish(host, result);
-        return;
-    }
-    if (action == QStringLiteral("log")) {
-        host->log(host->agent_context, RUNTIME_AGENT_LOG_DEBUG, "patch tracer logging");
-        finish(host, counts());
-        return;
-    }
     if (action == QStringLiteral("bind")) {
+        if (lacks(RUNTIME_AGENT_HOST_HAS(host, patch_bind_set), "patch_bind_set")) return;
         RuntimeAgentPatchRequest requests[3]{
             {host->find_symbol(host->agent_context, parseSymbol),
              reinterpret_cast<void*>(&tracedParse)},
@@ -328,18 +274,8 @@ void run(const RuntimeAgentHost* host)
             ? RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE
             : 0U;
         std::uint32_t failed = 0;
-        std::int32_t code = RUNTIME_AGENT_PATCH_OK;
-        if (oneByOne) {
-            for (std::uint32_t index = 0; index < count && code == RUNTIME_AGENT_PATCH_OK;
-                 ++index) {
-                failed = index;
-                code = host->patch_bind(host->agent_context, requests[index].target,
-                                        requests[index].replacement, flags, &bound[index]);
-            }
-        } else {
-            code = host->patch_bind_set(host->agent_context, requests, count, flags, bound,
-                                        &failed);
-        }
+        const std::int32_t code =
+            host->patch_bind_set(host->agent_context, requests, count, flags, bound, &failed);
         QJsonObject result = counts();
         result.insert(QStringLiteral("code"), code);
         if (code == RUNTIME_AGENT_PATCH_OK) {
@@ -357,20 +293,14 @@ void run(const RuntimeAgentHost* host)
         return;
     }
     if (action == QStringLiteral("unbind")) {
+        if (lacks(RUNTIME_AGENT_HOST_HAS(host, patch_unbind_set), "patch_unbind_set")) return;
         std::uint64_t ids[3]{};
         for (std::uint32_t index = 0; index < boundCount; ++index) {
             ids[index] = bound[index].id;
         }
-        std::int32_t code = boundCount == 0 ? RUNTIME_AGENT_PATCH_UNBIND_NOT_LIVE
-                                            : RUNTIME_AGENT_PATCH_OK;
-        if (code == RUNTIME_AGENT_PATCH_OK && oneByOne) {
-            for (std::uint32_t index = 0; index < boundCount && code == RUNTIME_AGENT_PATCH_OK;
-                 ++index) {
-                code = host->patch_unbind(host->agent_context, ids[index]);
-            }
-        } else if (code == RUNTIME_AGENT_PATCH_OK) {
-            code = host->patch_unbind_set(host->agent_context, ids, boundCount);
-        }
+        const std::int32_t code = boundCount == 0
+            ? RUNTIME_AGENT_PATCH_UNBIND_NOT_LIVE
+            : host->patch_unbind_set(host->agent_context, ids, boundCount);
         if (code == RUNTIME_AGENT_PATCH_OK) {
             boundCount = 0;
         }

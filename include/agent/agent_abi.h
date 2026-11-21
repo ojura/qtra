@@ -407,6 +407,15 @@ struct RuntimeAgentHost {
                                     RuntimeAgentPatchBinding* out);
 };
 
+// Whether the RuntimeAgentHost a module was handed has the field. The host
+// keeps running while its modules are rebuilt from newer sources and reloaded,
+// so it is usually built from an older commit than they are, and a field
+// appended to this struct after the host was built lies past its struct_size.
+// A module checks this before it reads or calls a field appended after the
+// first release; host is a pointer to the struct.
+#define RUNTIME_AGENT_HOST_HAS(host, field) \
+    ((host)->struct_size >= offsetof(RuntimeAgentHost, field) + sizeof((host)->field))
+
 inline constexpr int RUNTIME_AGENT_STASH_WRITE_INTERVAL_MS = 250;
 
 using RuntimeAgentSnippetRun = void (*)(const RuntimeAgentHost* host);

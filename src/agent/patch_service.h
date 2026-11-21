@@ -124,13 +124,6 @@ public:
                                             std::vector<std::uint64_t>& released,
                                             QString& error);
 
-    // Whether this service handed out the binding id, released or not.
-    [[nodiscard]] bool handedOut(std::uint64_t bindingId) const
-    {
-        return managerHolding(bindingId) != nullptr || GotRegistry::instance().holds(bindingId)
-            || trapHolding(bindingId) != nullptr;
-    }
-
     // What the build decided about replacing one target, for status.
     [[nodiscard]] CoverageDecision coverageFor(void* target);
 
@@ -144,8 +137,8 @@ public:
     // patch.check's answer for one item, which names a function on its own
     // (functionRequestFrom, function_json.h): check's answer with the coverage
     // decision added (coverage, allow, reason), or the item's symbol with the
-    // code and error when it names no function. The host's patch.check and
-    // the patch-service module's check action both answer with this.
+    // code and error when it names no function. The host's patch.check
+    // answers with this.
     [[nodiscard]] QJsonObject checkNamed(const QJsonValue& named);
 
     // Every entry with a gateway: its symbol, how it was redirected and under
