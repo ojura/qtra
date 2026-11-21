@@ -115,6 +115,7 @@
 
 #include "agent/agent_abi.h"
 #include "agent/build_id.h"
+#include "agent/host_symbols.h"
 #include "agent/module_admission.h"
 #include "agent/module_interface.h"
 #include "agent/patch_manager.h"
@@ -144,14 +145,13 @@
 namespace {
 
 constexpr const char* bridgeName = runtime_agent::module_admission::checkModuleName;
-constexpr const char* bindSymbol =
-    "_ZN13ModuleManager15bindReplacementEPvS0_ybRN13runtime_agent12PatchBindingER7QString";
-constexpr const char* releaseSymbol = "_ZN13ModuleManager14releaseBindingEmyR7QString";
-constexpr const char* openSymbol = "_ZN13runtime_agent14ModuleRegistry4openERK7QStringRS1_RbS4_";
-constexpr const char* registrySymbol = "_ZN13runtime_agent14ModuleRegistry8instanceEv";
-constexpr const char* listSymbol = "_ZNK13runtime_agent14ModuleRegistry4listEv";
-constexpr const char* hostRegistrySymbol = "_ZN13runtime_agent13PatchRegistry8instanceEv";
-constexpr const char* hostKnowsSymbol = "_ZNK13runtime_agent13PatchRegistry5knowsEPv";
+constexpr const char* bindSymbol = runtime_agent::host_symbols::managerBindReplacement;
+constexpr const char* releaseSymbol = runtime_agent::host_symbols::managerReleaseBinding;
+constexpr const char* openSymbol = runtime_agent::host_symbols::registryOpen;
+constexpr const char* registrySymbol = runtime_agent::host_symbols::registryInstance;
+constexpr const char* listSymbol = runtime_agent::host_symbols::registryList;
+constexpr const char* hostRegistrySymbol = runtime_agent::host_symbols::patchRegistryInstance;
+constexpr const char* hostKnowsSymbol = runtime_agent::host_symbols::patchRegistryKnows;
 constexpr std::uint64_t bridgeOwner = 0x7ffffffffULL;
 // The size of each generation's range of binding ids.
 constexpr std::uint64_t bindingIdRange = 1ULL << 48;

@@ -64,8 +64,12 @@ CHECKING_PREDECESSOR = os.environ.get("RUNTIME_AGENT_CHECKING_PREDECESSOR_BRIDGE
 BRIDGE = BUILD / "agent_patch_bind_bridge.so"
 REPORT = BUILD / "agent_snippet_admission_report.so"
 WOBBLE = BUILD / "cube_patch_wobble.so"
-DESCRIBE = "_ZN13runtime_agent14ModuleRegistry8describeERKNS0_12LoadedModuleE"
-POINTER_STRING = "_ZN12_GLOBAL__N_113pointerStringEPKv"
+DESCRIBE = fixture.DESCRIBE
+# The function the module check redirects, as the core names it for the
+# patch-service module.
+OPEN = module_interface.core_constant("src/agent/host_symbols.h", "registryOpen",
+                                      "for the function the module check redirects")
+POINTER_STRING = fixture.POINTER_STRING
 ADMISSION = ("admittedBy", "interfaceHeadersCompared", "acceptedHeaders")
 WORDS = ("bindReplacement", "releaseBinding", "open")
 RANGE = 1 << 48
@@ -106,6 +110,7 @@ class BridgeIntoAnOlderHost(unittest.TestCase):
         self.host = Host(self.directory, Path(UNMODIFIED))
         self.addCleanup(self.host.close)
         self.tracer = self.host.ok("snippet.load", path=str(tracer))["moduleId"]
+        self.parse, self.next_id = fixture.tracer_targets(self.host, self.tracer)
 
     def bind(self) -> dict:
         return self.host.run(self.tracer, {"action": "bind", "oneByOne": True,
@@ -215,7 +220,7 @@ class BridgeIntoAnOlderHost(unittest.TestCase):
         self.assertTrue(self.all_ours(installed), installed["selected"])
         self.assertEqual(installed["withoutAdmission"], [])
         opened = next(e for e in installed["entries"]
-                      if e["symbol"] == "_ZN13runtime_agent14ModuleRegistry4openERK7QStringRS1_RbS4_")
+                      if e["symbol"] == OPEN)
         self.assertEqual(opened["installedUnder"]["provider"], "spin-and-drain", opened)
 
         # Loaded before the bridge: the host's own check let them in, the
@@ -385,8 +390,8 @@ class BridgeIntoAnOlderHost(unittest.TestCase):
         self.assertEqual(bound["code"], 0, bound)
         self.assertTrue(all(2 * RANGE <= int(i) < 3 * RANGE for i in bound["bindingIds"]), bound)
         self.assertEqual(self.host.run(self.tracer, {"action": "unbind", "oneByOne": True})["code"], 0)
-        self.host.run(later, {"action": "release", "entry": fixture.PARSE, "removeGateways": True})
-        self.host.run(later, {"action": "release", "entry": fixture.NEXT_ID, "removeGateways": True})
+        self.host.run(later, {"action": "release", "entry": self.parse, "removeGateways": True})
+        self.host.run(later, {"action": "release", "entry": self.next_id, "removeGateways": True})
 
         # Released, the earlier bridge's functions are selected again and it
         # decides loads with the record, which stays; every admission entry
@@ -462,8 +467,8 @@ class BridgeIntoAnOlderHost(unittest.TestCase):
         self.assertTrue(all(below_first + RANGE <= int(i) < below_first + 2 * RANGE
                             for i in bound["bindingIds"]), bound)
         self.assertEqual(self.host.run(self.tracer, {"action": "unbind", "oneByOne": True})["code"], 0)
-        self.host.run(bridge, {"action": "release", "entry": fixture.PARSE, "removeGateways": True})
-        self.host.run(bridge, {"action": "release", "entry": fixture.NEXT_ID, "removeGateways": True})
+        self.host.run(bridge, {"action": "release", "entry": self.parse, "removeGateways": True})
+        self.host.run(bridge, {"action": "release", "entry": self.next_id, "removeGateways": True})
 
         # Released: the checking bridge decides again, the host's record stays
         # in the stash as it was, and the earliest bridge answers as before.

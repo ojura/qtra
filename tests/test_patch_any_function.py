@@ -30,6 +30,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
 from agentctl import AgentClient, ProtocolError
+import module_interface  # noqa: E402
 from private_display import OwnDisplay, can_draw, child_environment
 
 BUILD = Path(os.environ.get("RUNTIME_AGENT_TEST_BUILD_DIR", ROOT / "build" / "release"))
@@ -37,8 +38,14 @@ BINARY = BUILD / "qt_runtime_cube"
 TRACER = BUILD / "test_patch_tracer.so"
 LOCAL_TARGET = BUILD / "test_local_target.so"
 OTHER_MODULE = BUILD / "agent_snippet_protocol_probe.so"
-PARSE = "_ZN12RuntimeAgent20parseUnsignedIntegerERK10QJsonValueRy"
-NEXT_ID = "_ZN13runtime_agent14ModuleRegistry6nextIdEv"
+# The function the admission report binds, as the core names it for the
+# modules that reach it by name.
+DESCRIBE = module_interface.core_constant("src/agent/host_symbols.h", "registryDescribe",
+                                          "for the function the admission report binds")
+# A local name the host has in more than one of its translation units: the
+# anonymous-namespace pointerString, in the hosts built from 7141818 and from
+# master alike.
+POINTER_STRING = "_ZN12_GLOBAL__N_113pointerStringEPKv"
 
 CAN_DRAW = can_draw()
 DISPLAY = OwnDisplay()
@@ -120,6 +127,13 @@ class Host:
         self._log.close()
 
 
+def tracer_targets(host: Host, tracer: str) -> tuple[str, str]:
+    """The symbols of the two functions the tracer's "bind" traces
+    (parseUnsignedInteger and ModuleRegistry::nextId), as the tracer names them."""
+    targets = host.run(tracer, {"action": "status"})["targets"]
+    return targets["parse"], targets["nextId"]
+
+
 @unittest.skipUnless(CAN_DRAW, "no display can be had on this machine")
 class PatchAnyFunction(unittest.TestCase):
     def setUp(self) -> None:
@@ -128,6 +142,7 @@ class PatchAnyFunction(unittest.TestCase):
         self.host = Host(Path(directory.name))
         self.addCleanup(self.host.close)
         self.tracer = self.host.ok("snippet.load", path=str(TRACER))["moduleId"]
+        self.parse, self.next_id = tracer_targets(self.host, self.tracer)
 
     def wait_for_lines(self, more_than: int, pattern: str) -> list[str]:
         deadline = time.monotonic() + 5
@@ -147,7 +162,7 @@ class PatchAnyFunction(unittest.TestCase):
         self.assertEqual(bound["code"], 0, bound)
         self.assertEqual(len(bound["bindingIds"]), 2)
 
-        for symbol in (PARSE, NEXT_ID):
+        for symbol in (self.parse, self.next_id):
             entry = self.host.entry(symbol)
             self.assertEqual(entry["state"], "replacement", entry)
             self.assertEqual(entry["installedUnder"]["provider"], "spin-and-drain")
@@ -171,7 +186,7 @@ class PatchAnyFunction(unittest.TestCase):
 
         released = self.host.run(self.tracer, {"action": "unbind"})
         self.assertEqual(released["code"], 0, released)
-        for symbol in (PARSE, NEXT_ID):
+        for symbol in (self.parse, self.next_id):
             entry = self.host.entry(symbol)
             self.assertEqual(entry["state"], "original", entry)
             self.assertEqual(entry["liveBindings"], 0)
@@ -192,12 +207,12 @@ class PatchAnyFunction(unittest.TestCase):
         """patch.release, by binding id and by entry, without the module's help."""
         bound = self.host.run(self.tracer, {"action": "bind"})
         self.assertEqual(bound["code"], 0, bound)
-        listed = self.host.entry(PARSE)
+        listed = self.host.entry(self.parse)
         self.assertEqual([b["id"] for b in listed["bindings"]], [bound["bindingIds"][0]])
 
         released = self.host.ok("patch.release", bindingIds=bound["bindingIds"])
         self.assertEqual(sorted(released["released"]), sorted(bound["bindingIds"]))
-        for symbol in (PARSE, NEXT_ID):
+        for symbol in (self.parse, self.next_id):
             self.assertEqual(self.host.entry(symbol)["state"], "original")
         counted = self.host.run(self.tracer, {"action": "status"})["parseCalls"]
         self.assertEqual(self.host.run(self.tracer, {"action": "status"})["parseCalls"], counted)
@@ -206,12 +221,12 @@ class PatchAnyFunction(unittest.TestCase):
         again = self.host.run(self.tracer, {"action": "bind"})
         with self.assertRaises(ProtocolError):
             self.host.ok("patch.release", bindingIds=[again["bindingIds"][0], "999999"])
-        self.assertEqual(self.host.entry(PARSE)["state"], "replacement")
+        self.assertEqual(self.host.entry(self.parse)["state"], "replacement")
 
         # By entry, taking the gateway out as well: the function's own bytes are
         # back and it answers as before.
-        self.host.ok("patch.release", entry=PARSE, removeGateways=True)
-        self.assertEqual(self.host.entry(PARSE), {})
+        self.host.ok("patch.release", entry=self.parse, removeGateways=True)
+        self.assertEqual(self.host.entry(self.parse), {})
         with self.assertRaises(ProtocolError):
             self.host.ok("snippet.run", moduleId="not a number", executor="gui", request={})
         self.host.run(self.tracer, {"action": "status"})
@@ -225,7 +240,7 @@ class PatchAnyFunction(unittest.TestCase):
         events = self.host.ok("event.history", prefixes=["patch.bindRefused"])
         self.assertIn("one byte long", events[-1]["data"]["error"])
 
-        for symbol in (PARSE, NEXT_ID):
+        for symbol in (self.parse, self.next_id):
             entry = self.host.entry(symbol)
             # A gateway may have been installed for an earlier member; it selects
             # the original.
@@ -344,7 +359,7 @@ class LocalFunctions(unittest.TestCase):
     def test_a_local_name_the_host_has_twice_is_named_by_offset(self) -> None:
         """The host's own .symtab: the anonymous-namespace pointerString is
         defined in more than one of its translation units."""
-        name = "_ZN12_GLOBAL__N_113pointerStringEPKv"
+        name = POINTER_STRING
         refused = self.host.ok("patch.check", symbols=[name])[0]
         self.assertEqual(refused["code"], -1, refused)
         offsets = re.findall(r"at offset (0x[0-9a-f]+)", refused["error"])
@@ -373,7 +388,7 @@ class AdmissionReportOnThisHost(unittest.TestCase):
         answered = host.run(report["moduleId"], {"acceptIncompleteCoverage": True})
         self.assertFalse(answered["installed"], answered)
         self.assertIn("itself", answered["note"])
-        self.assertEqual(host.entry("_ZN13runtime_agent14ModuleRegistry8describeERKNS0_12LoadedModuleE"), {})
+        self.assertEqual(host.entry(DESCRIBE), {})
 
 
 if __name__ == "__main__":

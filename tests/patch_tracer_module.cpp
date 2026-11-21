@@ -12,7 +12,9 @@
 // Requests: {"action": "bind" | "unbind" | "status", "acceptIncomplete": bool,
 // "withRefused": bool, "oneByOne": bool}. oneByOne binds and releases through
 // patch_bind and patch_unbind, one target at a time, which is what a host
-// built before patch_bind_set offers.
+// built before patch_bind_set offers. The status answer names the targets'
+// symbols under "targets" ("parse", "nextId", "clock", and "log" for bindLog),
+// so a test reads them from this module instead of writing them again.
 //
 // Counting any function, local ones included:
 //   {"action": "count", "slot": 0 or 1, "symbol": name or "0x<address>",
@@ -169,7 +171,12 @@ QJsonObject counts()
                        {QStringLiteral("bound"), static_cast<int>(boundCount)},
                        {QStringLiteral("logCalls"), logCalls.load()},
                        {QStringLiteral("logBinding"), QString::number(logBound.id)},
-                       {QStringLiteral("slots"), counted}};
+                       {QStringLiteral("slots"), counted},
+                       {QStringLiteral("targets"),
+                        QJsonObject{{QStringLiteral("parse"), QString::fromLatin1(parseSymbol)},
+                                    {QStringLiteral("nextId"), QString::fromLatin1(nextIdSymbol)},
+                                    {QStringLiteral("clock"), QString::fromLatin1(clockSymbol)},
+                                    {QStringLiteral("log"), QString::fromLatin1(logSymbol)}}}};
 }
 
 // The function a request names: by "0x" address, or by name in an object.

@@ -1948,6 +1948,7 @@ src/agent/module_admission.h    how a module was let in, the one definition of i
 src/agent/spin_drain.*          writing an entry while other threads may call it
 src/agent/patch_bind_bridge.cpp the patch service and module check for a host built before them
 src/agent/modules/admission_report.cpp  module.list's admission fields for such a host
+src/agent/host_symbols.h        the mangled names those two modules reach in such a host
 src/cube_patches.*              the cube's patch commands for its step function
 src/agent/build_id.*            the running executable's GNU build id
 src/agent/entry_hotpatch.*      writing mapped text, and encoding the gateway

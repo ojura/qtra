@@ -68,7 +68,6 @@ DETACH_AND_GROW = ("_ZN17QArrayDataPointerI7QStringE13detachAndGrowEN10QArrayDat
                    "14GrowthPositionExPPKS0_PS1_")
 EXECUTOR_CHOICES = "_ZNK12RuntimeAgent15executorChoicesEv"
 PARSE_PREFIXES = "_ZN12RuntimeAgent18parseEventPrefixesERK10QJsonValueR5QListI7QStringERS4_"
-READ_MANIFEST = "_ZN13runtime_agent20readCoverageManifestERK7QStringS2_S2_"
 
 DISPLAY = OwnDisplay()
 
@@ -442,7 +441,10 @@ class RunningHostPatch(unittest.TestCase):
     def test_a_printf_in_an_inlined_qt_function(self) -> None:
         executors = self.executor_path()
         self.assertIn("gui", executors)
-        reason = self.manifest_path()
+        first = inline_patch.run_module(self.host.client, self.caller, self.read_request)
+        reason = first["reason"]
+        # readCoverageManifest, as the caller module names the function it calls.
+        read_manifest = first["function"]
         self.assertIn("first modality, second modality", reason)
         self.prefix_path()
 
@@ -451,7 +453,7 @@ class RunningHostPatch(unittest.TestCase):
             change=Change("printf", "detachAndGrow n=%lld", ("(long long)n",)),
             workdir=self.directory / "patch", build_dir=BUILD)
         roles = {m.name: m.role for m in plan.found.members}
-        for member in (DETACH_AND_GROW, EXECUTOR_CHOICES, PARSE_PREFIXES, READ_MANIFEST):
+        for member in (DETACH_AND_GROW, EXECUTOR_CHOICES, PARSE_PREFIXES, read_manifest):
             self.assertEqual(roles.get(member), "entry", roles)
         module_id, bound = inline_patch.bind(self.host.client, plan)
         self.assertTrue(bound["bound"], bound)
@@ -473,7 +475,7 @@ class RunningHostPatch(unittest.TestCase):
         answer, lines = self.new_lines(self.manifest_path)
         self.assertEqual(answer, reason)
         self.assertTrue(lines, "readCoverageManifest printed nothing")
-        self.assertTrue(all(line.endswith(f"(in {READ_MANIFEST})") for line in lines), lines)
+        self.assertTrue(all(line.endswith(f"(in {read_manifest})") for line in lines), lines)
 
         released = inline_patch.unbind(self.host.client, module_id)
         self.assertEqual(released["code"], 0, released)
@@ -483,7 +485,7 @@ class RunningHostPatch(unittest.TestCase):
             if expected is not None:
                 self.assertEqual(answer, expected)
             self.assertEqual(lines, [], "a released set still printed")
-        for member in (DETACH_AND_GROW, EXECUTOR_CHOICES, PARSE_PREFIXES, READ_MANIFEST):
+        for member in (DETACH_AND_GROW, EXECUTOR_CHOICES, PARSE_PREFIXES, read_manifest):
             self.assertEqual(self.host.entry(member)["state"], "original", member)
 
 

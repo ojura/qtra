@@ -85,22 +85,43 @@ DIGEST_METHOD = "declarations without comments, whitespace collapsed"
 NOT_COMPARED = frozenset({"source:include/agent/agent_abi.h"})
 
 
-def _bridge_name() -> str:
-    """The descriptor name of the patch-service module that brings the module
-    check into a host built before it (src/agent/patch_bind_bridge.cpp), as
-    src/agent/module_admission.h defines it for that module and the admission
-    report (checkModuleName)."""
-    header = Path(__file__).resolve().parents[1] / "src" / "agent" / "module_admission.h"
-    found = re.search(r'checkModuleName\s*=\s*"([^"]+)"', header.read_text(encoding="utf-8"))
-    if found is None:
-        raise RuntimeError(f"{header} defines no checkModuleName")
-    return found.group(1)
+_CONSTANT = re.compile(r'inline\s+constexpr\s+const\s+char\s*\*\s*(\w+)\s*=\s*"([^"\\]*)"\s*;')
 
 
-# The patch-service module's name, by which tools find its generations in
-# module.list, and where it puts the record of a host built before records
-# existed, by the stash's <module name>/<what> convention.
-BRIDGE_NAME = _bridge_name()
+def header_constants(header: Path) -> dict[str, str]:
+    """The string constants a C++ header defines in the form
+    `inline constexpr const char* name = "text";`, by name. Tools and tests read
+    a name the core defines this way from its header instead of writing it a
+    second time."""
+    return dict(_CONSTANT.findall(header.read_text(encoding="utf-8")))
+
+
+def core_constant(header: str, name: str, purpose: str) -> str:
+    """The constant `name` that `header` (a path in this checkout, such as
+    "src/agent/module_admission.h", or an absolute path) defines, for a reader that needs it
+    `purpose`. A header that moved, or a constant written in another form,
+    fails with the header, the constant and the purpose named, at the import
+    of whatever reads it, instead of as an unrelated error later."""
+    path = Path(__file__).resolve().parents[1] / header
+    try:
+        constants = header_constants(path)
+    except OSError as error:
+        raise RuntimeError(f"reading {path} failed ({error.strerror}); the tools read the constant {name} "
+                           f"there {purpose}") from error
+    if name not in constants:
+        raise RuntimeError(f'{path} does not define {name} in the form `inline constexpr const char* {name} '
+                           f'= "...";`; the tools read it there {purpose}')
+    return constants[name]
+
+
+# The patch-service module's name (src/agent/patch_bind_bridge.cpp and the
+# admission report take it from the same constant), by which tools find its
+# generations in module.list, and where it puts the record of a host built
+# before records existed, by the stash's <module name>/<what> convention.
+BRIDGE_NAME = core_constant(
+    "src/agent/module_admission.h", "checkModuleName",
+    "to find the patch-service module's generations in module.list and to name the stash key of a "
+    "host's interface record")
 BRIDGE_RECORD_KEY = f"{BRIDGE_NAME}/interface"
 LAYOUT_FLAG_PREFIXES = (
     "-std=", "-m", "-fabi-version", "-fpack-struct", "-fshort-enums", "-fshort-wchar",

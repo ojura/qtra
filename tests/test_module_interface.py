@@ -148,6 +148,36 @@ class Digest(unittest.TestCase):
                             module_interface.declarations_digest('auto s = "a // b";'))
 
 
+class CoreConstants(unittest.TestCase):
+    """The tools read a name the core defines from its header, and a header
+    that moved or a constant written in another form stops them with what is
+    missing and what it was needed for. No host runs."""
+
+    def test_the_patch_service_modules_name_comes_from_its_header(self) -> None:
+        defined = module_interface.header_constants(ROOT / "src" / "agent" / "module_admission.h")
+        self.assertEqual(module_interface.BRIDGE_NAME, defined["checkModuleName"])
+        self.assertEqual(module_interface.BRIDGE_RECORD_KEY, f"{defined['checkModuleName']}/interface")
+
+    def test_a_missing_header_names_the_header_the_constant_and_the_purpose(self) -> None:
+        with self.assertRaises(RuntimeError) as raised:
+            module_interface.core_constant("src/agent/no_such_header.h", "someName", "for this test")
+        message = str(raised.exception)
+        for part in ("src/agent/no_such_header.h", "someName", "for this test"):
+            self.assertIn(part, message)
+
+    def test_a_constant_written_another_way_names_the_header_the_constant_and_the_purpose(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            header = Path(directory) / "moved.h"
+            header.write_text('static const char* checkModuleName = "general patch_bind bridge";\n')
+            self.assertEqual(module_interface.header_constants(header), {})
+            with self.assertRaises(RuntimeError) as raised:
+                # An absolute path is taken as it is.
+                module_interface.core_constant(str(header), "checkModuleName", "for this test")
+        message = str(raised.exception)
+        for part in (str(header), "checkModuleName", "for this test", "inline constexpr const char*"):
+            self.assertIn(part, message)
+
+
 SCRATCH_PROJECT = {
     ".gitignore": "build/\n",
     "CMakeLists.txt": "cmake_minimum_required(VERSION 3.21)\nproject(scratch CXX)\n"

@@ -29,6 +29,7 @@
 // function's own bytes back.
 
 #include "agent/agent_abi.h"
+#include "agent/host_symbols.h"
 #include "agent/module_admission.h"
 #include "agent/module_handover.h"
 
@@ -52,10 +53,9 @@ constexpr const char* descriptorName = "admission report";
 // Defined below; run answers describe from it.
 extern const RuntimeAgentSnippet descriptor;
 
-constexpr const char* describeSymbol =
-    "_ZN13runtime_agent14ModuleRegistry8describeERKNS0_12LoadedModuleE";
-constexpr const char* registrySymbol = "_ZN13runtime_agent14ModuleRegistry8instanceEv";
-constexpr const char* listSymbol = "_ZNK13runtime_agent14ModuleRegistry4listEv";
+constexpr const char* describeSymbol = runtime_agent::host_symbols::registryDescribe;
+constexpr const char* registrySymbol = runtime_agent::host_symbols::registryInstance;
+constexpr const char* listSymbol = runtime_agent::host_symbols::registryList;
 
 // ModuleRegistry::describe(const LoadedModule&), static: the entry is returned
 // through the hidden pointer, as for any function returning a QJsonObject.
