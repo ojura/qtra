@@ -15,11 +15,11 @@ import urllib.error
 import urllib.request
 
 import deps
+from state_dir import DEFAULT_DATA
 from stage_host import MANIFEST
 
 ROOT = Path(__file__).resolve().parent
 REPO = ROOT.parents[1]
-DEFAULT_DATA = Path.home() / '.local/state/larics-dj'
 
 
 def health(port):

@@ -8,6 +8,8 @@ import urllib.error
 import urllib.request
 import urllib.parse
 
+from state_dir import DEFAULT_DATA
+
 
 def main():
     p = argparse.ArgumentParser()
@@ -19,7 +21,7 @@ def main():
     p.add_argument('--after', type=int, default=0)
     p.add_argument('--wait', type=int, default=0)
     p.add_argument('--url', default='http://127.0.0.1:8787')
-    p.add_argument('--data', type=Path, default=Path.home()/'.local/state/larics-dj')
+    p.add_argument('--data', type=Path, default=DEFAULT_DATA)
     p.add_argument('--operator', default=os.environ.get('QTRA_DJ_OPERATOR', 'djctl'))
     args = p.parse_args()
     headers = {'Content-Type':'application/json'}

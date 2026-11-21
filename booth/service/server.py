@@ -29,9 +29,9 @@ from spotify_native import SpotifyClient, SpotifyError, SpotifySearchCancelled
 from speech import DedicationAudio
 from karaoke import Karaoke
 from lyrics import LyricsReader, LyricsReadError, validate_result
+from state_dir import DEFAULT_DATA
 
 ROOT = Path(__file__).resolve().parent
-DEFAULT_DATA = Path.home() / '.local/state/larics-dj'
 MOODS = {'chill': ('Lagano', .22), 'groove': ('Groove', .48),
          'dance': ('Plešemo', .74), 'chaos': ('Kaos', .95),
          'singalong': ('Pjevamo', .64)}

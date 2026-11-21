@@ -17,9 +17,10 @@ import urllib.request
 import unicodedata
 import uuid
 
+from state_dir import DEFAULT_DATA
+
 
 REPO = Path(__file__).resolve().parents[2]
-DEFAULT_DATA = Path.home() / '.local/state/larics-dj'
 # The guest listener's cursor, in the state directory: the last event the
 # listener delivered to the live DJ.
 GUEST_LISTENER_CURSOR = 'guest-listener-cursor.json'

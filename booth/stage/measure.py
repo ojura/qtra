@@ -35,7 +35,7 @@ sys.path.insert(0, str(BOOTH.parent / 'tools'))
 sys.path.insert(0, str(BOOTH / 'service'))
 
 from agentctl import AgentClient, current_generation, loaded_snippet_modules, recorded_executor, run_snippet  # noqa: E402
-from launch import DEFAULT_DATA  # noqa: E402
+from state_dir import DEFAULT_DATA  # noqa: E402
 
 MANIFEST = BOOTH / 'stage' / 'modules.json'
 TICK = os.sysconf('SC_CLK_TCK')

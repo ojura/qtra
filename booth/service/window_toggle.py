@@ -15,6 +15,7 @@ import sys
 import time
 
 import deps
+from state_dir import DEFAULT_DATA
 from stage_host import host_name
 
 REPO = Path(__file__).resolve().parents[2]
@@ -355,7 +356,7 @@ def serve(data, agent_socket):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=('start', 'serve', 'status', 'stop', 'spotify', 'qtra'))
-    parser.add_argument('--data', type=Path, default=Path.home() / '.local/state/larics-dj')
+    parser.add_argument('--data', type=Path, default=DEFAULT_DATA)
     parser.add_argument('--socket', type=Path, default=Path(os.environ.get('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}')) / 'larics-dj-qtra.sock')
     args = parser.parse_args()
     data = args.data.expanduser().resolve()

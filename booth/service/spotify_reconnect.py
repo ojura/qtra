@@ -22,6 +22,7 @@ import urllib.request
 from urllib.parse import urlsplit
 
 import deps
+from state_dir import DEFAULT_DATA
 
 deps.use()
 
@@ -346,7 +347,7 @@ def ensure(system, timeout=180, emit=lambda phase, detail: None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['ensure', 'inspect'], nargs='?', default='ensure')
-    parser.add_argument('--data', type=Path, default=Path.home() / '.local/state/larics-dj')
+    parser.add_argument('--data', type=Path, default=DEFAULT_DATA)
     parser.add_argument('--skill-root', type=Path, default=Path.home() / '.claude/skills/cdp-daemon')
     parser.add_argument('--timeout', type=float, default=180)
     args = parser.parse_args()
