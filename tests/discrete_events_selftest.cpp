@@ -486,6 +486,37 @@ void engineHandover()
     check(s.des->has(q("more")) && s.see().inputs().size() == 3, "modules register with the new engine through the same port");
 }
 
+// An engine of version 4: it states no digest, and its install, like engine
+// 4's, sets the port's engine and version and leaves every other property.
+class OlderEngine final : public qtra::DesEngine {
+public:
+    QJsonObject call(const QString& verb, const QJsonObject&, const qtra::DesHooks*) override
+    {
+        if (verb == q("version")) return {{q("engine"), 4}, {q("verbs"), QJsonArray()}};
+        if (verb == q("export")) return {};
+        return {};
+    }
+    void hooksInto(QHash<QString, qtra::DesHooks>&) const override {}
+};
+
+void engineDigestAfterAnOlderEngine()
+{
+    Rig s;
+    check(s.des->engineDigest() == QLatin1String(qtra::DesMachine::codeDigest()) && !s.des->engineDigest().isEmpty(),
+          "the installed engine states its digest");
+    // The way back to engine 4 through the endpoint's install request: engine
+    // 4's install replaces the engine and its version, and knows nothing of a
+    // digest the newer engine's install wrote on the port.
+    static OlderEngine older;
+    s.des->setProperty("qtraDesEngine", QVariant::fromValue<void*>(static_cast<qtra::DesEngine*>(&older)));
+    s.des->setProperty("qtraDesEngineVersion", 4);
+    check(s.des->engineVersion() == 4 && s.des->engineDigest().isEmpty(),
+          "after an older engine replaced it, the port states no digest: it asks the installed engine");
+    check(Des::acquire(&s.host) == s.des && s.des->engineVersion() == qtra::DesMachine::version
+              && s.des->engineDigest() == QLatin1String(qtra::DesMachine::codeDigest()) && s.des->engineMismatches().isEmpty(),
+          "a module carrying the newer engine installs it again, with no mismatch reported");
+}
+
 // Random walks over a small net: every step that fires obeys
 // m(k+1) = m(k) + (Sᵀ − F)ᵀ x for jobs and resources.
 void markingEquation()
@@ -1221,6 +1252,7 @@ int main(int argc, char** argv)
     ruleFile();
     moduleLifetime();
     engineHandover();
+    engineDigestAfterAnOlderEngine();
     markingEquation();
     statusView();
     registrationProblems();

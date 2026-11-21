@@ -2339,14 +2339,14 @@ public:
         if (installed < DesMachine::version) {
             DesMachine::install(port);
         } else if (installed == DesMachine::version
-                   && port->property("qtraDesEngineDigest").toString() != QLatin1String(DesMachine::codeDigest())) {
+                   && port->engineDigest() != QLatin1String(DesMachine::codeDigest())) {
             // Same number, different code: this module runs against the
             // installed engine, not its own. Said where the port's state is
             // read (engineMismatches), not left silent.
             QStringList mismatches = port->property("qtraDesEngineMismatches").toStringList();
             const QString text = QStringLiteral("a module carries engine %1 with digest %2, the installed engine %1 has digest %3, "
                                                 "and the module runs against the installed one; a changed engine needs a new version")
-                                     .arg(installed).arg(QLatin1String(DesMachine::codeDigest()), port->property("qtraDesEngineDigest").toString());
+                                     .arg(installed).arg(QLatin1String(DesMachine::codeDigest()), port->engineDigest());
             if (!mismatches.contains(text)) port->setProperty("qtraDesEngineMismatches", mismatches << text);
         }
         return port;
@@ -2367,7 +2367,12 @@ public:
     // The installed engine's code digest (DesMachine::codeDigest; empty for an
     // engine of version 4 or older), and what acquire() found: modules whose
     // engine has the installed version and another digest.
-    QString engineDigest() const { return property("qtraDesEngineDigest").toString(); }
+    // Asked of the installed engine (its version verb), the one owner of what
+    // it is: an engine of version 4 or older answers no digest, so after a way
+    // back to one this is empty, whatever an engine installed before it wrote.
+    // The port property qtraDesEngineDigest that engine 5's install writes is
+    // read by nothing; its write goes with the next engine version.
+    QString engineDigest() { return call(QStringLiteral("version")).value(QStringLiteral("digest")).toString(); }
     QStringList engineMismatches() const { return property("qtraDesEngineMismatches").toStringList(); }
 
     // Registration. What a module registers leaves with the owner object.

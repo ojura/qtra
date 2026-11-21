@@ -636,12 +636,14 @@ only the engine depends on the engine's memory layout.
   `qtraDes`, whose only state is two properties. `Des::acquire()` finds it or
   creates it, and installs its own engine when that is newer; `Des::find()`
   only finds it, for a caller that reads and must not install an engine. Its property `qtraDesEngine` holds the installed engine and
-  `qtraDesEngineVersion` that engine's version, and `qtraDesEngineDigest` a
-  digest of its code (`DesMachine::codeDigest`, which
-  tests/test_engine_identity.py checks against the header, so a changed engine
-  cannot keep its number). A module whose engine has the installed version and
-  another digest runs against the installed engine, and acquire() records that
-  in `qtraDesEngineMismatches`, which the endpoint reports. Every module, whichever version
+  `qtraDesEngineVersion` that engine's version. The engine's code has a
+  digest (`DesMachine::codeDigest`, which tests/test_engine_identity.py checks
+  against the header, so a changed engine cannot keep its number), and the
+  engine states it in its `version` verb; `Des::engineDigest()` asks the
+  installed engine there, so an engine of version 4 or older answers none. A
+  module whose engine has the installed version and another digest runs
+  against the installed engine, and acquire() records that in
+  `qtraDesEngineMismatches`, which the endpoint reports. Every module, whichever version
   of the header it was built from, sees the same object, and the port outlives
   every module and every window.
 - **The engine.** `DesMachine` is the engine. It is reached only through
