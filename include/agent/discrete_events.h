@@ -1415,11 +1415,14 @@ private:
         QJsonArray jobs = desList<DesDeclared>(jobs_, desJobFields()), rules, overlays, waitArcs;
         const QJsonArray resources = desList<DesDeclared>(resources_, desResourceFields()), inputs = desList<DesDeclared>(inputs_, desInputFields()),
                          outputs = desList<DesDeclared>(outputs_, desOutputFields());
-        // A job ends early when its module gave it a finish callback; it gives
-        // way to a rule that wants its part when it also says givesWay.
+        // A job ends early when its module gave it a finish callback. The
+        // model's givesWay keeps the meaning the verb has always had: the job
+        // gives way, so it has the callback and its registration said so. The
+        // export carries the registration's own value.
         for (std::size_t j = 0; j < jobs_.size(); ++j) {
             QJsonObject job = jobs.at(qsizetype(j)).toObject();
             job.insert(QStringLiteral("endsEarly"), bool(jobs_[j].hooks.finish));
+            job.insert(QStringLiteral("givesWay"), bool(jobs_[j].hooks.finish) && jobs_[j].givesWay);
             jobs.replace(qsizetype(j), job);
         }
         for (const auto& rule : rules_) {
@@ -2509,8 +2512,8 @@ public:
     enum : qint64 { never = DesMachine::never };
     struct Part { quint64 id = 0; QStringList holds; };
     // The engine's field tables fill these, so the members keep the engine's
-    // names. givesWay is what the job's registration said; endsEarly says its
-    // module gave it a finish callback, and a job gives way only with both.
+    // names. endsEarly says the job's module gave it a finish callback, and
+    // givesWay that it gives way, which needs that callback as well.
     struct Job {
         QString key, label, group;
         QJsonObject attrs;

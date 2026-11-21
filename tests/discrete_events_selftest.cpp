@@ -1189,7 +1189,7 @@ void takeoverKeepsEveryField()
     check(lost.isEmpty(), "a takeover keeps every field of every element and part (changed: " + lost.join(q(", ")).toStdString() + ")");
     const auto& seen = s.see();
     check(seen.inputs()[1].on && !seen.jobs()[0].active.empty() && seen.jobs()[0].active[0].holds == QStringList{q("band")}
-          && seen.resources()[0].attrs.value(q("x")).toDouble() == 0.5 && !seen.jobs()[1].givesWay,
+          && seen.resources()[0].attrs.value(q("x")).toDouble() == 0.5 && seen.jobs()[0].givesWay && !seen.jobs()[1].givesWay,
           "the mirror reads the same fields through the same tables");
 }
 
