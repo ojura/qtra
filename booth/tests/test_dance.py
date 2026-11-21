@@ -554,6 +554,11 @@ class PartyDance(unittest.TestCase):
         self.stage.magic("/konfeti")
         self.stage.eventually(lambda: board()["flying"] > 0, "no dots ran along the fired rule's arcs", seconds=2)
         self.stage.eventually(lambda: board()["readingRule"] == "fire", "the fired rule was not read out")
+        # The lens holds still on the fired rule before its dots run: 1.45 s
+        # after it rose (0.35 s rise and 1.1 s), 0.6 s when it was up already.
+        focus = board()["focus"]
+        if focus["kind"] == "fired":
+            self.assertIn(focus["leadMs"], (1450, 600), "the lens did not hold still on the fired rule before its dots ran")
         self.assertEqual(board()["reading"], "x%s = /konfeti ⊗ topovi konfeta   →   salva" % number("fire"))
         # The flow where it fired lifts out of the map with its labels large
         # enough to read from across a room, while the volley's place lights.

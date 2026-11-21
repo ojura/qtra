@@ -820,6 +820,15 @@ dance's `matrix` status reports the board's `area`, the `songCard` box, its
 `depth`, and the board's `kept` box with whatever reaches into it as
 `keptCrossed`.
 
+When a rule fires, the board shows its flow enlarged and holds still on the
+rule before its dots run: 1.1 seconds after the enlarged flow has risen
+(0.35 s), or 0.6 seconds when it is up already. Meanwhile a soft glow breathes
+along the rule's arcs, round its bar and round each place it is going to
+mark, and it fades as the dots arrive; the places and the rule's column in the
+matrices light when the dots get there. An entry of the queue therefore stays
+at least 3.75 seconds. The board's `focus` status reports the hold as
+`leadMs`.
+
 The act does not know how large the cast draws its performers, so the stage
 places them. Every frame it measures what each robot draws, carried record
 included, and the regions repel it through a potential field

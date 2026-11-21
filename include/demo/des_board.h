@@ -41,7 +41,13 @@
 // How it moves. When a rule fires, dots run from the places it read into its
 // bar, the bar flashes, and dots run on to what it starts, releases, feeds and
 // produces, lighting the arcs they ran along; its column lights in the
-// matrices and the top line writes the rule out. The flows where nothing fired
+// matrices and the top line writes the rule out. The flow of the rule in
+// focus is shown enlarged (the lens). There the board holds still on the rule
+// before its dots run, a little over a second after the lens has risen and
+// about half a second when it is up already, while a soft glow breathes along
+// the rule's arcs, round its bar and round each place it is going to mark; the
+// glow fades as the dots arrive, and the places and the column light when the
+// dots get there. The flows where nothing fired
 // step back under a veil for a moment. A part that waits shows what it waits
 // for: the rule that would take it is outlined, a dashed line runs along the
 // rail to each resource it lacks, and a lamp it lacks blinks red. An event the
@@ -418,7 +424,8 @@ public:
         for (const auto& lens : lenses_) if (lens.built) { lensBytes += lens.dim.sizeInBytes() + lens.lit.sizeInBytes(); ++lensImages; }
         QJsonObject focus{{QStringLiteral("kind"), QLatin1String(focusKinds[std::clamp(focus_.kind, 0, 5)])}, {QStringLiteral("rule"), focus_.key},
                           {QStringLiteral("flow"), focus_.flow}, {QStringLiteral("term"), focus_.term}, {QStringLiteral("queued"), focus_.queued},
-                          {QStringLiteral("lens"), focus_.lens}, {QStringLiteral("changes"), focusChanges_}};
+                          {QStringLiteral("lens"), focus_.lens}, {QStringLiteral("changes"), focusChanges_},
+                          {QStringLiteral("leadMs"), qint64(leadOf(focus_))}};
         if (focus_.flow >= 0 && std::size_t(focus_.flow) < lenses_.size()) {
             const QRectF box = focusBox();
             focus.insert(QStringLiteral("zoom"), lenses_[std::size_t(focus_.flow)].zoom);
@@ -555,6 +562,7 @@ private:
     // how long a refused event flashes; how long the tour stays on a term.
     static constexpr double gathers = .42, arrives = 1.0, glows = 2.2, columnSeconds = 2.8, readingSeconds = 6.5,
                             refusedSeconds = 1.8, termSeconds = 4.5, focusSeconds = 3.5, lensLabel = 32, fadeSeconds = .5, addedSeconds = 2.5, conditionSeconds = 4;
+
     static double smooth(double x) { x = std::clamp(x, 0.0, 1.0); return x * x * (3 - 2 * x); }
     static double flash(double since) { return std::clamp(since < gathers ? since / gathers * .5 : 1 - (since - gathers) / 1.4, 0.0, 1.0); }
     static QFont font(double pixels, bool bold = true)
@@ -608,10 +616,32 @@ private:
         ~Work() { ++*latest; }
     };
     struct TourStep { int kind = TourRule, rule = -1, flow = -1, term = -1; };
-    // How long an entry stays at least, how far the queue may fall behind a
-    // firing, how long the lens stays up for one entry, how long each step
-    // of the tour lasts.
-    static constexpr qint64 showMs = 2300, lagMs = 7000, lensMs = 3200, historyMs = 30000, tourRuleMs = 2600, tourTermMs = 3200, tourMapMs = 3200, tourAfterMs = 1200;
+    // How long the lens takes to rise and to sink; how long the lens holds
+    // still on a rule before its dots run, after rising (braceMs) or with the
+    // lens already up (hintMs), while a soft glow shows where the change is
+    // going to happen; how long an entry stays at least, how far the queue
+    // may fall behind a firing, how long the lens stays up for one entry, how
+    // long each step of the tour lasts.
+    static constexpr qint64 lensRiseMs = 350, lensSinkMs = 400, braceMs = 1100, hintMs = 600;
+    // The glow of a rule in focus starts this long before its dots run.
+    static constexpr double braceSeconds = double(braceMs) / 1000.0;
+    static constexpr qint64 showMs = 2300 + lensRiseMs + braceMs, lagMs = 7000, lensMs = 3200 + lensRiseMs + braceMs, historyMs = 30000,
+                            tourRuleMs = 2600, tourTermMs = 3200, tourMapMs = 3200, tourAfterMs = 1200;
+    // How long the rule in focus waits, from its entry's start, before its
+    // dots run: the lens's rise when this entry raised it, then the brace.
+    qint64 leadOf(const Focus& focus) const
+    {
+        if (focus.kind != FiredFocus) return 0;
+        return focus.lensFrom == focus.start ? lensRiseMs + braceMs : hintMs;
+    }
+    // Seconds since rule r's firing as the board shows it: for the rule in
+    // focus, from its entry's start less its lead, so it is negative while
+    // the lens holds still on it; for every other rule, since it fired.
+    double shownSince(const DesMirror& des, std::size_t r, qint64 now) const
+    {
+        if (focus_.kind == FiredFocus && int(r) == focus_.rule) return double(now - focus_.start - leadOf(focus_)) / 1000.0;
+        return double(now - des.rules()[r].lastFired) / 1000.0;
+    }
 
     // The queue: every rule that fired and every event that was refused, in
     // the order the controller logged them, each shown for at least showMs.
@@ -687,7 +717,7 @@ private:
             }
         }
         if (focus_.flow >= 0 && focus_.kind != TourTerm && focus_.kind != TourMap)
-            focus_.lens = smooth(double(now - focus_.lensFrom) / 350.0) * smooth(double(focus_.lensTo - now) / 400.0);
+            focus_.lens = smooth(double(now - focus_.lensFrom) / double(lensRiseMs)) * smooth(double(focus_.lensTo - now) / double(lensSinkMs));
         // A window moves to the rule in focus: at once when the lens rises,
         // in a short glide when the focus moves within the flow.
         if (focus_.flow >= 0 && std::size_t(focus_.flow) < lenses_.size() && lenses_[std::size_t(focus_.flow)].window) {
@@ -851,12 +881,12 @@ private:
                 else p.drawEllipse(node.at, node.size + 5 * u, node.size + 5 * u);
             }
         }
-        effects(p, des, t, -1, [&](std::size_t r) { return age(rules[r].lastFired); });
+        effects(p, des, t, -1, [&](std::size_t r) { return shownSince(des, r, now); });
         // The matrices. A fired rule's column lights from the top down:
         // its conditions while its dots gather, the row of x when it fires,
         // its consequences while the dots move on.
         for (std::size_t r = 0; r < rules.size() && r < grid_.columns.size(); ++r) {
-            const double since = age(rules[r].lastFired);
+            const double since = shownSince(des, r, now);
             if (since < 0 || since > columnSeconds) continue;
             const QRectF column = grid_.columns[r];
             const double fade = since < 1.8 ? 1.0 : 1 - (since - 1.8) / (columnSeconds - 1.8);
@@ -987,10 +1017,7 @@ private:
             p.drawRoundedRect(nodes_[std::size_t(bar)].glyph, 2 * unit_, 2 * unit_);
         }
         p.setOpacity(fade);
-        effects(p, des, t, focus_.flow, [&](std::size_t r) {
-            if (focus_.kind == FiredFocus && int(r) == focus_.rule) return double(now - focus_.start) / 1000.0;
-            return double(now - des.rules()[r].lastFired) / 1000.0;
-        });
+        effects(p, des, t, focus_.flow, [&](std::size_t r) { return shownSince(des, r, now); });
         p.restore();
         p.setOpacity(1);
     }
@@ -1118,10 +1145,32 @@ private:
         for (std::size_t r = 0; r < rules.size(); ++r) {
             const double since = sinceFired(r);
             const int ruleNode = nodeOf_[RuleNode][r];
-            if (since < 0 || since > glows || ruleNode < 0 || !in(ruleNode)) continue;
+            if (since < -braceSeconds - .5 || since > glows || ruleNode < 0 || !in(ruleNode)) continue;
             const Node& rule = nodes_[std::size_t(ruleNode)];
             const double fade = since < arrives + .5 ? 1.0 : 1 - (since - arrives - .5) / (glows - arrives - .5);
             const QColor bright = rule.colour.lighter(125);
+            // Before the dots run (since < 0, while the lens holds still on
+            // the rule) and while they run, a soft glow breathes where the
+            // change is going to happen: along the rule's arcs, round its bar
+            // and round each place it is going to mark. It fades as the dots
+            // arrive.
+            const double hint = since < 0 ? smooth((since + braceSeconds) / .45) * (.78 + .22 * std::sin(t * 4.5))
+                                          : 1 - smooth((since - gathers) / (arrives + .6 - gathers));
+            if (hint > .02) {
+                p.setOpacity(1); p.setBrush(Qt::NoBrush);
+                for (const int index : arcsOf_[std::size_t(ruleNode)]) {
+                    const Arc& arc = arcs_[std::size_t(index)];
+                    if (arc.path.size() < 2) continue;
+                    p.setPen(pen(rule.colour, .20 * hint, 7 * u)); p.drawPolyline(onBoard(arc.path));
+                    if (arc.into) continue;
+                    const Node& target = nodes_[std::size_t(arc.place)];
+                    p.setPen(pen(bright, .55 * hint, 2.2 * u));
+                    p.drawEllipse(at(target.at), target.size + 6 * u, target.size + 6 * u);
+                }
+                p.setPen(pen(bright, .6 * hint, 2 * u));
+                p.drawRoundedRect(QRectF(at(rule.glyph.topLeft()), rule.glyph.size()).adjusted(-3 * u, -3 * u, 3 * u, 3 * u), 3 * u, 3 * u);
+            }
+            if (since < 0) continue;
             for (const int index : arcsOf_[std::size_t(ruleNode)]) {
                 const Arc& arc = arcs_[std::size_t(index)];
                 if (arc.path.size() < 2) continue;
@@ -2531,8 +2580,26 @@ private:
                     lenses_[f].window = true;
                 }
                 // An enlarged flow stays out of the kept box: it rises above
-                // it as far as the space lets it.
-                if (!keep.isEmpty() && rect.intersects(keep)) rect.moveBottom(std::max(space.top() + rect.height(), keep.top() - 4 * U));
+                // it as far as the space lets it, then moves right of it, and
+                // when neither clears it, it is drawn smaller above it.
+                if (!keep.isEmpty() && rect.intersects(keep)) {
+                    const double above = keep.top() - 4 * U;
+                    rect.moveBottom(std::max(space.top() + rect.height(), above));
+                    if (rect.intersects(keep)) {
+                        QRectF beside = rect;
+                        beside.moveLeft(std::max(rect.left(), keep.right() + 4 * U));
+                        if (beside.right() <= space.right() + .5) rect = beside;
+                    }
+                    if (rect.intersects(keep) && above > space.top() + 1) {
+                        const double scale = std::min(1.0, (above - space.top()) / std::max(1.0, rect.height()));
+                        zoom *= scale;
+                        const QPointF centre = rect.center();
+                        rect = QRectF(QPointF(), rect.size() * scale);
+                        rect.moveCenter(centre);
+                        rect.moveBottom(above);
+                        rect.moveLeft(std::clamp(rect.left(), space.left(), std::max(space.left(), space.right() - rect.width())));
+                    }
+                }
                 lenses_[f].rect = rect; lenses_[f].zoom = zoom;
             }
             planTour(des);
@@ -2910,6 +2977,16 @@ private:
     void readState(const DesMirror& des, qint64 now, double t, double beat)
     {
         const auto age = [now](qint64 stamp) { return double(now - stamp) / 1000.0; };
+        // The places the rule in focus marks light when its dots arrive
+        // there, which the lens holds back by the rule's lead (shownSince).
+        std::vector<char> held(nodes_.size(), 0);
+        double lead = 0;
+        if (focus_.kind == FiredFocus && focus_.rule >= 0 && std::size_t(focus_.rule) < nodeOf_[RuleNode].size()) {
+            lead = double(leadOf(focus_)) / 1000.0;
+            for (const int index : arcsOf_[std::size_t(nodeOf_[RuleNode][std::size_t(focus_.rule)])])
+                if (!arcs_[std::size_t(index)].into) held[std::size_t(arcs_[std::size_t(index)].place)] = 1;
+        }
+        const auto shown = [&](std::size_t i, qint64 stamp) { return age(stamp) - (held[i] ? lead : 0); };
         levels_.assign(nodes_.size(), 0);
         for (std::size_t i = 0; i < nodes_.size(); ++i) {
             const Node& node = nodes_[i];
@@ -2919,13 +2996,13 @@ private:
                 const auto& job = des.jobs()[std::size_t(node.index)];
                 // A job in progress glows once its dot has arrived; a finished
                 // job whose next rule has not taken it blinks.
-                if (!job.active.empty()) level = smooth((age(job.lastStarted) - arrives) / .25) * (.86 + .14 * std::sin(t * 3.1 + double(i)));
+                if (!job.active.empty()) level = smooth((shown(i, job.lastStarted) - arrives) / .25) * (.86 + .14 * std::sin(t * 3.1 + double(i)));
                 else if (!job.done.empty()) level = .5 + .4 * (.5 + .5 * std::sin(t * 6));
                 break;
             }
             case ResourceNode: {
                 const auto& resource = des.resources()[std::size_t(node.index)];
-                if (resource.up && resource.idle > 0) level = .95 * smooth((age(resource.lastReleased) - arrives) / .25);
+                if (resource.up && resource.idle > 0) level = .95 * smooth((shown(i, resource.lastReleased) - arrives) / .25);
                 break;
             }
             case InputNode: {
@@ -2936,7 +3013,7 @@ private:
                 break;
             }
             case OutputNode: {
-                const double since = age(des.outputs()[std::size_t(node.index)].lastEmitted) - arrives;
+                const double since = shown(i, des.outputs()[std::size_t(node.index)].lastEmitted) - arrives;
                 level = since < 0 ? 0 : 1 - since / 1.8;
                 break;
             }
