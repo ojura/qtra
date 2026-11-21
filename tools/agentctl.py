@@ -420,10 +420,12 @@ BRIDGE_NAME = "general patch_bind bridge"
 
 def admission_of(client: "AgentClient", module_id: str, timeout: float = 10.0) -> JsonObject | None:
     """How the host let a loaded module in: by its interface record or by its
-    stamp, with the number of headers compared and any accepted by hand. A
-    host with the module check reports it in module.list; a host built before
-    it, into which the patch_bind bridge installed the check, has it only in
-    the newest bridge's status, by the path the module was loaded from."""
+    stamp, with the number of headers compared and any accepted by hand, as
+    module.list reports it. The fallback below serves a host whose module.list
+    does not report admission: a host built before the module check, into
+    which a patch_bind bridge installed the check before bridges reported
+    their verdicts in module.list. There it reads the newest bridge's status,
+    by the path the module was loaded from."""
     modules = loaded_snippet_modules(client)
     module = next((m for m in modules if str(m.get("id")) == str(module_id)), None)
     if module is None:
