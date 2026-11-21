@@ -1445,7 +1445,20 @@ private:
                     {QStringLiteral("Gw"), sr_.orAnd(fr_).json()}}},
                 {QStringLiteral("waits"), waitArcs}, {QStringLiteral("circularWaits"), circular_},
                 {QStringLiteral("problems"), DesProblem::json(problems())},
-                {QStringLiteral("overlays"), overlays}, {QStringLiteral("ruleFile"), ruleFile_}};
+                {QStringLiteral("overlays"), overlays}, {QStringLiteral("ruleFile"), ruleFile_}, {QStringLiteral("guards"), guardList()}};
+    }
+    // The registered guards in the order they are asked, each by its owner's
+    // object name (its class when it has none) and what it answers now.
+    QJsonArray guardList() const
+    {
+        QJsonArray all;
+        for (const auto& guard : guards_) {
+            if (!guard.owner) continue;
+            const QString name = guard.owner->objectName();
+            all.append(QJsonObject{{QStringLiteral("owner"), name.isEmpty() ? QString::fromLatin1(guard.owner->metaObject()->className()) : name},
+                                   {QStringLiteral("refuses"), guard.refuse ? guard.refuse() : QString()}});
+        }
+        return all;
     }
     // What the state is: each place's tokens and counters, in the order of the
     // model's elements, the last step's vectors, and the events after `since`.

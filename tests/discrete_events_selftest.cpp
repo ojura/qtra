@@ -1024,8 +1024,13 @@ void guards()
     m.rules(s.des, "begin: cue ⊗ band → show\nend: show → band\nquick: now ⊗ band → show\nside: hint ⊗ awake → aside\nside.end: aside →");
     check(s.des->refusal().isEmpty(), "without a guard everything is evaluated at once");
     s.des->guard(&painter->owner, [&] { return painting ? q("inside the application's paint") : QString(); });
+    painter->owner.setObjectName(q("painter"));
     painting = true;
     check(s.des->refusal() == q("inside the application's paint"), "a guard that refuses gives its reason");
+    const QJsonArray listed = s.status().value(q("guards")).toArray();
+    check(listed.size() == 1 && listed.at(0).toObject().value(q("owner")) == q("painter")
+          && listed.at(0).toObject().value(q("refuses")) == q("inside the application's paint"),
+          "the status lists each guard by its owner, with what it answers now");
     const auto waits = s.des->post(q("cue"));
     check(waits.accepted && !waits.started && waits.reason == q("inside the application's paint") && m.started.isEmpty(),
           "under the guard an event that may wait is accepted, not started, and no callback runs");
