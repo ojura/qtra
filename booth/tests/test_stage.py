@@ -566,6 +566,19 @@ void pa_simple_free(pa_simple *stream) { free(stream); }
         self.client.request("object.invoke", {"objectName": "partyMessage", "method": "setFocus"})
         subprocess.run(["xdotool", "key", "--clearmodifiers", combination], env=self.environment, check=True)
 
+    def popup_point(self, y=30):
+        """A point `y` pixels below the top of the Magic box popup's list, at its
+        middle, in the main window's coordinates."""
+        objects = self.client.request("object.list", {})
+        by_id = {item["id"]: item for item in objects}
+        item = next(item for item in objects if item.get("objectName") == "partyResults")
+        x = self.client.request("object.get", {"id": item["id"], "property": "width"}) // 2
+        while item.get("objectName") != "mainWindow":
+            x += self.client.request("object.get", {"id": item["id"], "property": "x"}) or 0
+            y += self.client.request("object.get", {"id": item["id"], "property": "y"}) or 0
+            item = by_id[item["parentId"]]
+        return x, y
+
     def cursor_image(self):
         # Read the server's actual displayed ARGB cursor, not QWidget's cached
         # cursor property. This connection is only to the fixture-owned Xvfb.
@@ -1828,6 +1841,66 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
                       result["magicCommands"]["commands"])
         self.assertIn("admin smije", self.run_stage(commands=[{"name": "x", "steps": [{"admin": "skip"}]}])["commandsError"])
 
+    def test_a_double_click_runs_a_row_that_leaves_a_whole_command(self):
+        # A row is whole when choosing it leaves no more to pick or type: a
+        # command that takes no argument, a choice that leads to no further
+        # choices, or a command typed with its argument. A double click on a
+        # whole row runs it; on any other row it stays two clicks.
+        declared = self.folder / "magic-commands.json"
+        declared.write_text(json.dumps({"commands": [
+            {"name": "cijela", "help": "Bez argumenta", "steps": [{"caption": "Cijela"}]},
+            {"name": "biraj", "help": "S izborom", "choices": ["prvi", "drugi"], "steps": [{"caption": "Izbor {args}"}]},
+            {"name": "upiši", "help": "S tekstom", "usage": "<tekst>", "steps": [{"caption": "Tekst {args}"}]}]}))
+        windows = subprocess.check_output(["xdotool", "search", "--onlyvisible", "--pid", str(self.process.pid)],
+                                          env=self.environment, text=True).splitlines()
+        window = windows[-1]
+        subprocess.run(["xdotool", "windowsize", "--sync", window, "2200", "1400"], env=self.environment, check=True)
+        self.run_stage(stateFile=str(self.state_file), commandsFile=str(declared), fullscreen=False)
+        subprocess.run(["xdotool", "windowfocus", window], env=self.environment, check=True)
+        commands = lambda words: self.magic(words, enter=False)["commands"]
+        self.assertEqual(commands("/cij")["whole"], ["/cijela"])
+        self.assertEqual(commands("/bir")["whole"], [], "a command that takes a choice was whole by its name alone")
+        self.assertEqual(commands("/upi")["whole"], [], "a command that takes a text was whole by its name alone")
+        self.assertEqual(commands("/biraj ")["whole"], ["/biraj prvi", "/biraj drugi"])
+        self.assertEqual(commands("/upiši ")["whole"], [], "a command was whole without the text it takes")
+        self.assertEqual(commands("/upiši bok")["whole"], ["/upiši bok"])
+        # /postavi offers a key and then its values: the key leads on, a value does not.
+        setting = next(entry for entry in self.run_stage()["commands"]["settings"] if entry["values"])
+        self.assertNotIn(f"/postavi {setting['key']}=", commands("/postavi ")["whole"], "a setting's key was whole before its value")
+        values = commands(f"/postavi {setting['key']}=")
+        self.assertTrue(values["suggestions"])
+        self.assertEqual(values["whole"], values["suggestions"])
+
+        runs = lambda: self.run_stage()["commands"]["runs"]
+        def double_click_first_row():
+            x, y = self.popup_point()
+            subprocess.run(["xdotool", "mousemove", "--sync", "--window", window, str(x), str(y)], env=self.environment, check=True)
+            subprocess.run(["xdotool", "click", "--repeat", "2", "--delay", "60", "1"], env=self.environment, check=True)
+
+        # A choice. The first click puts it into the box, which lists the rows
+        # again; the second runs the row the first press was on.
+        before = runs()
+        self.assertEqual(commands("/biraj ")["suggestions"][0], "/biraj prvi")
+        double_click_first_row()
+        self.eventually(lambda: runs() == before + 1, "a double click on a choice did not run it")
+        self.assertEqual(self.run_stage()["commands"]["last"]["line"], "/biraj prvi")
+        self.eventually(lambda: self.composer_text() == "", "the box kept a command that ran")
+
+        # A command that takes no argument, from part of its name.
+        before = runs()
+        self.assertEqual(commands("/cij")["suggestions"], ["/cijela"])
+        double_click_first_row()
+        self.eventually(lambda: runs() == before + 1, "a double click on a command without an argument did not run it")
+        self.assertEqual(self.run_stage()["commands"]["last"]["line"], "/cijela")
+
+        # A name that still takes a text: completed, and not run.
+        before = runs()
+        self.assertEqual(commands("/upi")["suggestions"], ["/upiši "])
+        double_click_first_row()
+        time.sleep(1)
+        self.assertEqual(runs(), before, "a double click ran a command without the text it takes")
+        self.assertTrue(self.composer_text().startswith("/upiši"), "the double click did not complete the name")
+
     def test_magic_box_rows_open_once_under_a_still_pointer(self):
         # Two commands whose help takes several lines: opening one moves the
         # rows under the pointer, which must not count as pointing at the other
@@ -1848,14 +1921,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         expanded = lambda: self.run_stage()["commands"].get("expanded") or {}
 
         # The pointer on the first row, then held still.
-        objects = self.client.request("object.list", {})
-        by_id = {item["id"]: item for item in objects}
-        item = next(item for item in objects if item.get("objectName") == "partyResults")
-        x, y = self.client.request("object.get", {"id": item["id"], "property": "width"}) // 2, 30
-        while item.get("objectName") != "mainWindow":
-            x += self.client.request("object.get", {"id": item["id"], "property": "x"}) or 0
-            y += self.client.request("object.get", {"id": item["id"], "property": "y"}) or 0
-            item = by_id[item["parentId"]]
+        x, y = self.popup_point()
         subprocess.run(["xdotool", "mousemove", "--sync", "--window", window, str(x), str(y)], env=self.environment, check=True)
         subprocess.run(["xdotool", "mousemove", "--sync", "--window", window, str(x + 2), str(y)], env=self.environment, check=True)
         self.eventually(lambda: expanded().get("by") == "pointer" and expanded().get("level") == 1 and not expanded().get("opening"),
@@ -2827,7 +2893,9 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertTrue(self.run_stage()["panelVisible"])
         self.assertEqual(self.client.request("object.get", {"objectName": "mainWindow", "property": "fullScreen"}), fullscreen)
         self.assertEqual(self.magic_bounds(), bounds, "recall state changed panel/composer geometry")
-        self.assertLessEqual(self.run_stage()["panelBottomGap"], 12, "an empty status footer still separates Send from the panel bottom")
+        self.assertLessEqual(bounds["partySendButton"]["y"] + bounds["partySendButton"]["height"], bounds["partyMagicHelp"]["y"],
+                             "the key legend is not below the send button")
+        self.assertLessEqual(self.run_stage()["panelBottomGap"], 12, "an empty status footer still separates the key legend from the panel bottom")
 
     def test_description_search_is_explicit_and_stale_results_are_ignored(self):
         self.run_stage(stateFile=str(self.state_file), fullscreen=False)

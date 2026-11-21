@@ -1054,7 +1054,8 @@ enum MagicRole {
     MagicTagRole,                        // "upravo svira" or "već u redu" on a song
     MagicLiveRole,                       // the tag belongs to the song playing now
     MagicBlockedRole,                    // why the command cannot take effect in this state
-    MagicMoreRole                        // what an open song row adds below its artist: how a description matched it
+    MagicMoreRole,                       // what an open song row adds below its artist: how a description matched it
+    MagicWholeRole                       // choosing the row leaves a whole command, with no more to pick or type
 };
 enum MagicKind { MagicSong = 1, MagicCommand, MagicChoice };
 int MagicRow::closedHeight(int kind) { return kind == MagicSong ? songHeight : kind == MagicChoice ? choiceHeight : commandHeight; }
@@ -2192,8 +2193,9 @@ public:
         alternate_ = new QPushButton(QStringLiteral("Vrati skicu"), actions); alternate_->setObjectName(QStringLiteral("partyDraftButton"));
         for (auto* button : {describe_, alternate_}) { button->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding); actionLayout->addWidget(button, 1); }
         layout->addWidget(actions);
-        // The Magic box's keys, each with what it does, in two columns: the
-        // key in the accent, the action in the label colour.
+        send_ = new QPushButton(QStringLiteral("Pošalji poruku (Enter)"), body); send_->setObjectName(QStringLiteral("partySendButton")); layout->addWidget(send_);
+        // The Magic box's keys, each with what it does, in two columns below
+        // the send button: the key in the accent, the action in the label colour.
         magicHelp_ = new QWidget(body); magicHelp_->setObjectName(QStringLiteral("partyMagicHelp"));
         magicHelp_->setFixedHeight(L::keysHeight); magicHelp_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         auto* keyGrid = new QGridLayout(magicHelp_); keyGrid->setContentsMargins(0, 0, 0, 0);
@@ -2206,7 +2208,6 @@ public:
         }
         keyGrid->setColumnStretch(0, L::keyShare); keyGrid->setColumnStretch(1, L::actionShare);
         layout->addWidget(magicHelp_);
-        send_ = new QPushButton(QStringLiteral("Pošalji poruku (Enter)"), body); send_->setObjectName(QStringLiteral("partySendButton")); layout->addWidget(send_);
         searchDelay_.setSingleShot(true); searchDelay_.setInterval(DeskPace::searchDelayMs);
         connect(message_, &QPlainTextEdit::textChanged, this, [this] { composerChanged(); });
         connect(&searchDelay_, &QTimer::timeout, this, [this] { search(); });
@@ -2337,7 +2338,7 @@ public:
                 {QStringLiteral("composerCursorPixels"), message_->viewport()->cursor().pixmap().width()},
                 {QStringLiteral("searchCount"), results_->count()}, {QStringLiteral("panelNotice"), notice_->shown()},
                 {QStringLiteral("panelNoticeVisible"), notice_->isVisible()},
-                {QStringLiteral("panelBottomGap"), widget()->height() - send_->geometry().bottom() - 1},
+                {QStringLiteral("panelBottomGap"), widget()->height() - magicHelp_->geometry().bottom() - 1},
                 {QStringLiteral("composerMode"), selectedTrack_.isEmpty() ? QStringLiteral("message") : QStringLiteral("dedication")},
                 {QStringLiteral("suggestionState"), suggestionState_}, {QStringLiteral("selectedTrack"), text(selectedTrack_, "title")},
                 {QStringLiteral("commands"), commandStatus()}, {QStringLiteral("console"), consoleStatus()}};
@@ -2446,6 +2447,21 @@ protected:
         }
         if ((watched == message_ || watched == chat_) && (event->type() == QEvent::Move || event->type() == QEvent::Resize))
             updateSuggestionOverlay();
+        // A double click on a row that leaves a whole command runs that
+        // command. The row is the one the first press was on: the first click
+        // puts its command into the box, which lists the rows again, so another
+        // row may stand under the pointer at the second press. A double click
+        // on any other row stays two clicks.
+        if (watched == results_->viewport()
+            && (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonDblClick)
+            && static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton) {
+            if (event->type() == QEvent::MouseButtonPress) {
+                const auto* row = results_->itemAt(static_cast<QMouseEvent*>(event)->position().toPoint());
+                pressedCommand_ = commandMode() && row && row->data(MagicWholeRole).toBool() ? row->data(commandRole).toString() : QString();
+            } else if (const QString line = std::exchange(pressedCommand_, QString()); !line.isEmpty()) {
+                runWholeCommand(line); return true;
+            }
+        }
         if (event->type() == QEvent::KeyPress) {
             auto* key = static_cast<QKeyEvent*>(event);
             auto* toggle = window()->findChild<QAction*>(QStringLiteral("partySpotifyAction"));
@@ -2791,11 +2807,13 @@ private:
     QJsonObject commandStatus() const
     {
         QJsonArray rows, names, words;
+        QJsonArray whole;      // the listed rows that leave a whole command, which a double click runs
         QJsonObject blocked;   // each listed row marked with ⊗, and the resource it names
         QJsonObject details;   // each listed row's help, as the row shows it when it opens
         for (int i = 0; i < results_->count() && suggestionState_ == QStringLiteral("commands"); ++i) {
             const auto* item = results_->item(i);
             rows.append(item->data(commandRole).toString());
+            if (item->data(MagicWholeRole).toBool()) whole.append(item->data(commandRole).toString());
             details.insert(item->data(commandRole).toString(), item->data(MagicDetailRole).toString());
             if (const QString missing = item->data(MagicBlockedRole).toString(); !missing.isEmpty())
                 blocked.insert(item->data(commandRole).toString(), missing);
@@ -2817,7 +2835,8 @@ private:
                         {QStringLiteral("by"), results_->expandedBy()}, {QStringLiteral("level"), results_->openLevel(open)},
                         {QStringLiteral("opening"), results_->opening()}};
         return {{QStringLiteral("mode"), commandMode()}, {QStringLiteral("busy"), commandBusy_}, {QStringLiteral("runs"), commandRuns_},
-                {QStringLiteral("suggestions"), rows}, {QStringLiteral("details"), details}, {QStringLiteral("blocked"), blocked},
+                {QStringLiteral("suggestions"), rows}, {QStringLiteral("whole"), whole}, {QStringLiteral("details"), details},
+                {QStringLiteral("blocked"), blocked},
                 {QStringLiteral("names"), names},
                 {QStringLiteral("words"), words}, {QStringLiteral("settings"), settings}, {QStringLiteral("expanded"), expanded},
                 {QStringLiteral("last"), lastCommand_}};
@@ -2835,7 +2854,13 @@ private:
         // the name, arguments and help from the item roles. The help is not a
         // tooltip: a row the selection or the pointer rests on opens to show
         // all of it inside the popup (MagicList::expandedRow).
-        struct Row { QString label, completion; int kind; QString name, usage, detail, group; int matched; QString now = {}, blocked = {}; };
+        // `whole` says that choosing the row leaves a whole command, with no
+        // more to pick or type: a double click on such a row runs it.
+        struct Row { QString label, completion; int kind; QString name, usage, detail, group; int matched; QString now = {}, blocked = {};
+                     bool whole = false; };
+        const auto takesArgument = [](const party_scene::Command* command) {
+            return !command->usage.isEmpty() || !command->choices.isEmpty() || bool(command->complete);
+        };
         const auto value = [](const std::function<QString()>& read) { return read ? read() : QString(); };
         std::vector<Row> rows;
         // "<tekst>" reads as "tekst", and "a|b|c" as "a, b ili c".
@@ -2850,30 +2875,48 @@ private:
             const QString typed = party_scene::foldCommand(call.arguments);
             // The choice that is already the state is a self-loop: picking it changes nothing.
             const QString current = party_scene::foldCommand(value(chosen->now));
-            for (const auto& [choice, help] : chosen->completions(call.arguments))
+            const auto offers = chosen->completions(call.arguments);
+            QStringList offered;
+            for (const auto& offer : offers) offered << party_scene::foldCommand(offer.text);
+            // A choice leads on when the command, asked with the choice as the
+            // typed text, offers something longer that it did not offer beside
+            // it, as /postavi offers "govor=uključeno" after "govor=".
+            const auto leadsOn = [&](const QString& choice) {
+                if (!chosen->complete) return false;
+                const QString folded = party_scene::foldCommand(choice);
+                for (const auto& next : chosen->completions(choice)) {
+                    const QString longer = party_scene::foldCommand(next.text);
+                    if (longer != folded && longer.startsWith(folded) && !offered.contains(longer)) return true;
+                }
+                return false;
+            };
+            for (const auto& [choice, help] : offers)
                 if (party_scene::foldCommand(choice).startsWith(typed))
                     rows.push_back({QStringLiteral("/%1 %2").arg(call.word, choice), QStringLiteral("/%1 %2").arg(call.word, choice),
                                     MagicChoice, choice, QStringLiteral("/") + call.word, help.isEmpty() ? chosen->help : help, chosen->group,
                                     int(typed.size()),
                                     !current.isEmpty() && party_scene::foldCommand(choice) == current ? QStringLiteral("sada ↺") : QString(),
-                                    chosen->blockedWith(choice)});
+                                    chosen->blockedWith(choice), !leadsOn(choice)});
+            // The command as typed, when no choice matches: whole once it has
+            // the argument it takes.
             if (rows.empty())
                 rows.push_back({QStringLiteral("/%1 %2").arg(call.word, chosen->usage).simplified() + QStringLiteral(": ") + chosen->help,
                                 message_->toPlainText().trimmed(), MagicCommand, QStringLiteral("/") + call.word,
                                 arguments(chosen->usage), chosen->help, chosen->group, int(call.word.size()) + 1,
-                                value(chosen->now), chosen->blockedWith(call.arguments)});
+                                value(chosen->now), chosen->blockedWith(call.arguments),
+                                !takesArgument(chosen) || !call.arguments.trimmed().isEmpty()});
         } else if (naming) {
             // A row for every word that starts with what was typed: "/" lists
             // every name and alias, and /ko offers /kolo as well as /konga.
             const QString typed = party_scene::foldCommand(call.word);
             for (const auto& [name, command, alias] : commands_->words()) {
                 if (!party_scene::foldCommand(name).startsWith(typed)) continue;
-                const bool argument = !command->usage.isEmpty() || !command->choices.isEmpty() || bool(command->complete);
+                const bool argument = takesArgument(command);
                 rows.push_back({QStringLiteral("/%1 %2").arg(name, alias ? QString() : command->usage).simplified() + QStringLiteral(": ") + command->help,
                                 QStringLiteral("/") + name + (argument && !alias ? QStringLiteral(" ") : QString()),
                                 MagicCommand, QStringLiteral("/") + name,
                                 alias ? QStringLiteral("= /") + command->name : arguments(command->usage), command->help, command->group,
-                                int(typed.size()) + 1, value(command->now), command->blockedWith()});
+                                int(typed.size()) + 1, value(command->now), command->blockedWith(), !argument});
             }
         }
         {
@@ -2884,6 +2927,7 @@ private:
                 item->setData(MagicKindRole, row.kind); item->setData(MagicNameRole, row.name); item->setData(MagicUsageRole, row.usage);
                 item->setData(MagicDetailRole, row.detail); item->setData(MagicGroupRole, row.group); item->setData(MagicMatchRole, row.matched);
                 item->setData(MagicNowRole, row.now); item->setData(MagicBlockedRole, row.blocked);
+                item->setData(MagicWholeRole, row.whole);
             }
         }
         results_->setCompletion(true);
@@ -2898,6 +2942,17 @@ private:
         if (completion.isEmpty() || completion == message_->toPlainText()) return;
         setComposerText(completion, int(completion.size()), int(completion.size()));
         composerChanged(); message_->setFocus();
+    }
+    // Runs `line`, a whole command a row left: puts it into the box when the
+    // box holds something else, and sends it as Enter does. The keyboard's
+    // highlight may rest on another row, and the clicked row is the one that
+    // runs.
+    void runWholeCommand(const QString& line)
+    {
+        if (requestBusy_ || messageBusy_ || recallBusy_ || commandBusy_) return;
+        if (message_->toPlainText().trimmed() != line.trimmed()) { setComposerText(line, int(line.size()), int(line.size())); composerChanged(); }
+        commandPick_ = -1;
+        sendMagic();
     }
     void runCommand()
     {
@@ -4080,6 +4135,7 @@ private:
     qint64 renderedAt_ = 0;
     static constexpr int commandRole = Qt::UserRole + 7;
     int commandPick_ = -1;
+    QString pressedCommand_;   // the whole command of the row the last press in the popup was on, or empty
     qint64 commandRuns_ = 0;
     bool commandBusy_ = false;
     QJsonObject lastCommand_;

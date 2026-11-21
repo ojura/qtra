@@ -176,7 +176,8 @@ showing its error; the client never retries that GET automatically.
   the box into an optional dedication. **Pošalji pjesmu** sends that song and
   dedication. **Odustani od pjesme** restores the original query and cursor.
 - **Shift+Enter** adds a new line. **Enter** and the Send button submit the current
-  message or selected song. The multiline composer wraps and displays about four
+  message or selected song. The Send button sits under the two action buttons,
+  and the key legend is the panel's last row. The multiline composer wraps and displays about four
   lines; the panel uses 29-pixel text, larger controls and proportional spacing.
   Incoming DJ replies stay in the transcript.
 - A grey check beside a guest message means the DJ has marked it read. Receipt
@@ -1269,7 +1270,13 @@ svira, as the console does. Each choice row asks for itself, so only the choices
 that need the missing resource are marked: while the scene keeps photographs
 away, `/slika` iduća and prethodna show ⊗ živa scena, and uključi, isključi and
 stanje, which only ask the service, stay clear. The row that Tab completes, the
-first one or the one the arrows picked, shows the key. A row that the selection
+first one or the one the arrows picked, shows the key. A click on a command
+row puts its text into the box. A double click also runs it when the row
+leaves a whole command, with no more to pick or type: a command that takes no
+argument, a choice that leads to no further choices (a value of `/postavi`,
+where a key leads on to its values), or a command typed with its argument. The
+row that runs is the one the first press was on, because the first click lists
+the rows again. The stage's status lists the whole rows in `commands.whole`. A row that the selection
 or the pointer rests on for 650 ms opens, wrapped over as many lines as it
 takes by `party_text::fit`: a command row to its whole help, a choice row to
 its command's help below the choice, and a song row to its whole title and
