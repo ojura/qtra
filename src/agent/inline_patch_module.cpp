@@ -25,9 +25,18 @@
 // refused unless oneAtATime asks for the members to be bound one after another
 // through patch_bind, which leaves longer stretches where some callers run the
 // change and others do not. release unbinds.
+//
+// It follows the module conventions (include/agent/module_handover.h): it
+// answers {"describe": true} before anything else, its descriptor declares the
+// gui executor, since it binds through the host's patch service on the
+// agent's thread, and the generation whose set is bound writes the installed
+// entry "inline patch: <target>/installed", which unbind and release drop. It
+// hands nothing over: the change is compiled into each generation, and the
+// set is bound by a request, not by configuration a successor would take.
 
 #include "agent/address_text.h"
 #include "agent/agent_abi.h"
+#include "agent/module_handover.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -331,18 +340,29 @@ std::int32_t unbindSet(const RuntimeAgentHost* host)
     return code;
 }
 
+extern const RuntimeAgentSnippet descriptor;
+
 void run(const RuntimeAgentHost* host)
 {
     const QJsonObject request =
         QJsonDocument::fromJson(QByteArray(host->request_json(host->invocation_context)))
             .object();
+    if (module_handover::answerDescribe(host, request, descriptor, boundCount > 0)) {
+        return;
+    }
     const QString action = request.value(QStringLiteral("action")).toString();
     if (action == QStringLiteral("bind")) {
         bindSet(host, request.value(QStringLiteral("oneAtATime")).toBool());
+        if (boundCount > 0) {
+            module_handover::markInstalled(host, descriptor.name_utf8);
+        }
         return;
     }
     if (action == QStringLiteral("unbind")) {
         const std::int32_t code = unbindSet(host);
+        if (boundCount == 0) {
+            module_handover::markReleased(host, descriptor.name_utf8);
+        }
         QJsonObject result = statusOf();
         result.insert(QStringLiteral("code"), code);
         finish(host, result);
@@ -358,12 +378,13 @@ void release(const RuntimeAgentHost* host)
         host->fail(host->invocation_context, "releasing the set's bindings was refused");
         return;
     }
+    module_handover::markReleased(host, descriptor.name_utf8);
     finish(host, statusOf());
 }
 
 const RuntimeAgentSnippet descriptor{
     RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnippet), "inline patch: " QTRA_INLINE_TARGET, &run,
-    &release,
+    &release, "gui",
 };
 
 } // namespace

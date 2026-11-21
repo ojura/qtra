@@ -271,6 +271,15 @@ class FixturePatch(unittest.TestCase):
         module_id, bound = inline_patch.bind(self.host.client, plan)
         self.assertTrue(bound["bound"], bound)
         self.assertEqual(len(bound["bindingIds"]), 3)
+        # The module follows the conventions: it declares gui, answers describe,
+        # and the generation whose set is bound writes the installed entry.
+        listed = next(m for m in self.host.client.request("module.list", {}) if str(m["id"]) == module_id)
+        self.assertEqual(listed["declaredExecutor"], "gui", listed)
+        self.assertEqual(inline_patch.run_module(self.host.client, module_id, {"describe": True}),
+                         {"name": listed["name"], "executor": "gui", "installed": True})
+        installed_key = f"{listed['name']}/installed"
+        self.assertEqual(str(self.host.client.request("stash.get", {"key": installed_key})["moduleId"]),
+                         module_id)
         for symbol in (ALPHA, BETA, GAMMA):
             self.assertEqual(self.host.entry(symbol)["state"], "replacement", symbol)
 
@@ -289,6 +298,8 @@ class FixturePatch(unittest.TestCase):
         released = inline_patch.unbind(self.host.client, module_id)
         self.assertEqual(released["code"], 0, released)
         self.assertFalse(released["bound"])
+        with self.assertRaises(ProtocolError):
+            self.host.client.request("stash.get", {"key": installed_key})
         for symbol in (ALPHA, BETA, GAMMA):
             self.assertEqual(self.host.entry(symbol)["state"], "original", symbol)
         after = self.call(4)

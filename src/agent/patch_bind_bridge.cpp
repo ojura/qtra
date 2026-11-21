@@ -99,6 +99,11 @@
 // it as an unstamped module.
 //
 // Requests:
+//   {"describe": true}                     answered with {name, executor,
+//                                          installed} before anything else, as
+//                                          every module answers it
+//                                          (include/agent/module_handover.h);
+//                                          nothing is installed by it
 //   {} or {"action": "install"}            installs what is not installed
 //   {"action": "status"}
 //   {"action": "check", "symbols": [...]}  the planner's answer for each target
@@ -117,13 +122,30 @@
 //                                          bindings made through this module;
 //                                          a symbol is resolved as the host's
 //                                          patch.release resolves it
+// Any other request, an unknown action or one that names none and is not
+// empty, is refused with the list of these.
 // release (snippet.release) takes this module's redirects out again.
+//
+// Of the module conventions, it follows these: it answers describe, and its
+// descriptor declares the gui executor, since its check and its patch service
+// work on the agent's thread. It writes no "<name>/installed" entry and no
+// "<name>/handover": those name one current generation that a reload replaces
+// and hands its configuration to, and generations of this module stack
+// instead. Several are installed at once, the newest selected; a release
+// gives the selection back to the generation below, which cannot write the
+// installed entry at that moment, so the entry's writer would name a released
+// generation. A new generation reads what it takes over (the range of binding
+// ids, the pending acceptances) from the installed one's status, which stays
+// installed below it, so there is nothing to hand over. agentctl finds the
+// generation whose check decides loads by asking each one's status
+// (deciding_bridge).
 
 #include "agent/address_text.h"
 #include "agent/agent_abi.h"
 #include "agent/build_id.h"
 #include "agent/host_symbols.h"
 #include "agent/module_admission.h"
+#include "agent/module_handover.h"
 #include "agent/module_interface.h"
 #include "agent/patch_manager.h"
 #include "agent/patch_registry.h"
@@ -941,12 +963,27 @@ void check(const RuntimeAgentHost* host, const QJsonObject& request)
     finish(host, QJsonObject{{QStringLiteral("symbols"), answers}});
 }
 
+extern const RuntimeAgentSnippet descriptor;
+
 void run(const RuntimeAgentHost* host)
 {
     const QJsonObject request =
         QJsonDocument::fromJson(QByteArray(host->request_json(host->invocation_context)))
             .object();
+    if (module_handover::answerDescribe(host, request, descriptor,
+                                                       previousBind.load() != nullptr || checkInstalled())) {
+        return;
+    }
     const QString action = request.value(QStringLiteral("action")).toString();
+    const QStringList actions{QStringLiteral("install"), QStringLiteral("status"), QStringLiteral("check"),
+                              QStringLiteral("release"), QStringLiteral("accept")};
+    if ((action.isEmpty() && !request.isEmpty()) || (!action.isEmpty() && !actions.contains(action))) {
+        fail(host, QStringLiteral("this module takes {} or {\"action\": %1}, or {\"describe\": true}; "
+                                  "this request names %2")
+                       .arg(actions.join(QStringLiteral(" | ")),
+                            action.isEmpty() ? QStringLiteral("no action") : QStringLiteral("the action %1").arg(action)));
+        return;
+    }
     if (action == QStringLiteral("status")) {
         finish(host, status());
         return;
@@ -1073,7 +1110,7 @@ void release(const RuntimeAgentHost* host)
 }
 
 const RuntimeAgentSnippet descriptor{
-    RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnippet), bridgeName, &run, &release,
+    RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnippet), bridgeName, &run, &release, "gui",
 };
 
 } // namespace

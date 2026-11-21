@@ -486,6 +486,28 @@ class BridgeIntoAnOlderHost(unittest.TestCase):
             self.assertEqual(self.decided_for(entry["handle"]), entry["path"], module)
             self.assertEqual(self.admission(entry["handle"]), verdicts[module], module)
 
+    def test_the_module_answers_describe_and_refuses_an_unknown_request(self) -> None:
+        """The module conventions: describe is answered before anything else and
+        installs nothing; a request that names an unknown action, or none and is
+        not empty, is refused with the list of actions, where it used to run as
+        an install."""
+        bridge = self.host.ok("snippet.load", path=str(BRIDGE))["moduleId"]
+        self.assertEqual(self.host.run(bridge, {"describe": True}),
+                         {"name": BRIDGE_NAME, "executor": "gui", "installed": False})
+        status = self.host.run(bridge, {"action": "status"})
+        self.assertEqual((status["redirected"], status["moduleCheck"]), (False, False), status)
+        for request in ({"action": "nonesuch"}, {"symbols": []}):
+            with self.subTest(request=request):
+                started = self.host.ok("snippet.run", moduleId=bridge, executor="gui", request=request)
+                refused = self.host.client.wait_for_operation(started["operationId"], timeout=20)["data"]
+                self.assertEqual(refused["outcome"], "failed", refused)
+                self.assertIn("install | status | check | release | accept", json.dumps(refused))
+        self.assertFalse(self.host.run(bridge, {"action": "status"})["redirected"])
+        # The install requests are as before, and describe then says installed.
+        self.assertTrue(self.host.run(bridge, {"action": "install"})["redirected"])
+        self.assertTrue(self.host.run(bridge, {"describe": True})["installed"])
+        self.assertTrue(self.host.run(bridge, {})["redirected"])
+
     def test_the_check_action_plans_without_writing(self) -> None:
         bridge, installed = self.install(BRIDGE)
         self.assertTrue(installed["redirected"], installed)

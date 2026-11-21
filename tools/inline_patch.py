@@ -1089,12 +1089,15 @@ def check_module_layout(module: pathlib.Path, base: int, host_base: int) -> None
 
 def run_module(client: Any, module_id: str, request: dict[str, Any],
                timeout: float = 30) -> dict[str, Any]:
-    """Runs the module on the gui executor. The client has to be subscribed to
-    operation events."""
-    started = client.request("snippet.run", {"moduleId": module_id, "executor": "gui",
-                                             "request": request})
-    finished = client.wait_for_operation(started["operationId"], timeout=timeout)
-    data = finished.get("data") or {}
+    """Runs the request on the module under the executor agentctl's rule gives
+    it (run_generation): the one its descriptor declares on a host that reports
+    it, the one its describe answer names on an older host, the executor of its
+    own last run, or none named, and the host decides. The client has to be
+    subscribed to operation events."""
+    from agentctl import loaded_snippet_modules, run_generation  # noqa: PLC0415
+    module = next((m for m in loaded_snippet_modules(client) if str(m.get("id")) == str(module_id)), None)
+    ran = run_generation(client, module_id, module, None, None, request, timeout)
+    data = (ran.get("finished") or {}).get("data") or {}
     if data.get("outcome") != "completed":
         raise RuntimeError(f"the module failed: {data}")
     return data["result"]

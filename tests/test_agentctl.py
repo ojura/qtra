@@ -867,6 +867,7 @@ class AcceptRoute(unittest.TestCase):
         def __init__(self, statuses: dict[str, dict]) -> None:
             import module_interface
             self.statuses, self.runs, self.loads, self.operations = statuses, [], [], {}
+            self.executors: list[tuple[str, str | None]] = []
             self.modules = [{"id": module, "kind": "snippet", "name": module_interface.BRIDGE_NAME}
                             for module in statuses] + [{"id": "50", "kind": "snippet", "name": "stage"}]
 
@@ -883,6 +884,7 @@ class AcceptRoute(unittest.TestCase):
                 return self.modules
             if command == "snippet.run":
                 self.runs.append((params["moduleId"], params["request"].get("action")))
+                self.executors.append((params["moduleId"], params.get("executor")))
                 operation = str(len(self.runs))
                 result = (self.statuses[params["moduleId"]] if params["request"].get("action") == "status"
                           else {"accepted": params["request"]["headers"]})
@@ -901,6 +903,20 @@ class AcceptRoute(unittest.TestCase):
         from agentctl import load_module
         with tempfile.NamedTemporaryFile(suffix=".so") as module:
             return load_module(host, Path(module.name), ["source:src/w.h"])
+
+    def test_each_generation_runs_under_the_executor_it_declares_or_gui(self) -> None:
+        # Generations built before the patch-service module declared its
+        # executor, on a host whose module.list reports no declaration, run
+        # under PATCH_SERVICE_EXECUTOR; one whose declaration module.list
+        # reports runs under that one, which the fake gives as render to tell
+        # the two sources apart.
+        host = self.Host({"16": self.D889348, "34": self.c3af3c4(False), "49": self.later(True)})
+        self.load(host)
+        self.assertEqual(host.executors, [("49", "gui"), ("49", "gui")])
+        declaring = self.Host({"34": self.c3af3c4(False), "49": self.later(True)})
+        next(m for m in declaring.modules if m["id"] == "49")["declaredExecutor"] = "render"
+        self.load(declaring)
+        self.assertEqual(declaring.executors, [("49", "render"), ("49", "render")])
 
     def test_the_newest_generation_that_decides_takes_the_accept(self) -> None:
         host = self.Host({"16": self.D889348, "34": self.c3af3c4(False), "49": self.later(True)})

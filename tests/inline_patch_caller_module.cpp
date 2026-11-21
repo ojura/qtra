@@ -8,6 +8,7 @@
 
 #include "agent/agent_abi.h"
 #include "agent/coverage_manifest.h"
+#include "agent/module_handover.h"
 
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -18,11 +19,18 @@ constexpr const char* readSymbol = "_ZN13runtime_agent20readCoverageManifestERK7
 
 using Read = runtime_agent::CoverageDecision (*)(const QString&, const QString&, const QString&);
 
+extern const RuntimeAgentSnippet descriptor;
+
 void run(const RuntimeAgentHost* host)
 {
     const QJsonObject request =
         QJsonDocument::fromJson(QByteArray(host->request_json(host->invocation_context)))
             .object();
+    // Asked by tools/inline_patch.py's run_module, which runs a module under
+    // the executor it declares.
+    if (module_handover::answerDescribe(host, request, descriptor, false)) {
+        return;
+    }
     auto read = reinterpret_cast<Read>(host->find_symbol(host->agent_context, readSymbol));
     if (read == nullptr) {
         host->fail(host->invocation_context, "the host has no readCoverageManifest");
@@ -40,7 +48,7 @@ void run(const RuntimeAgentHost* host)
 }
 
 const RuntimeAgentSnippet descriptor{
-    RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnippet), "inline patch caller", &run, nullptr,
+    RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnippet), "inline patch caller", &run, nullptr, "gui",
 };
 
 } // namespace

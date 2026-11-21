@@ -416,10 +416,23 @@ def module_from(args: argparse.Namespace, path: str) -> tuple[Path, bool]:
     return Path(built["output"]), True
 
 
-# Where agentctl runs the patch-service module's status and accept requests.
-# The module declares no executor; its check and its patch service work on the
-# agent's thread, the gui executor, where every generation has been run.
+# Where agentctl runs the status and accept requests of a patch-service
+# generation built before the module declared its executor (gui, in
+# src/agent/patch_bind_bridge.cpp's descriptor): such a generation's check and
+# patch service work on the agent's thread, and it runs {"describe": true} as an
+# install request, so agentctl does not ask it. A generation that declares its
+# executor is run there when module.list reports the declaration; on a host
+# built before the descriptor field nothing reports it without asking, and
+# every generation is run here, which is the executor a declaring one names.
+# This goes when no host runs a generation built before the declaration.
 PATCH_SERVICE_EXECUTOR = "gui"
+
+
+def patch_service_executor(generation: JsonObject | None) -> str:
+    """The executor of a patch-service generation's status and accept requests:
+    the one module.list reports it declares, or PATCH_SERVICE_EXECUTOR."""
+    declared = (generation or {}).get("declaredExecutor")
+    return declared if declared in EXECUTORS else PATCH_SERVICE_EXECUTOR
 
 
 def deciding_bridge(client: "AgentClient", timeout: float = 10.0,
@@ -438,17 +451,17 @@ def deciding_bridge(client: "AgentClient", timeout: float = 10.0,
     asked: list[JsonObject] = []
     for generation in generations:
         module_id = str(generation["id"])
-        data = (run_snippet(client, module_id, PATCH_SERVICE_EXECUTOR, {"action": "status"}, None, timeout,
-                            on_event)
+        executor = patch_service_executor(generation)
+        data = (run_snippet(client, module_id, executor, {"action": "status"}, None, timeout, on_event)
                 .get("finished") or {}).get("data") or {}
         status = data.get("result") if data.get("outcome") == "completed" else None
         if not isinstance(status, dict):
-            asked.append({"id": module_id, "answer": data.get("error") or data.get("outcome")})
+            asked.append({"id": module_id, "executor": executor, "answer": data.get("error") or data.get("outcome")})
             continue
         opened = (status.get("selected") or {}).get("open")
         decides = (opened.get("ours") is True if isinstance(opened, dict)
                    else status.get("stillSelected") is True and status.get("moduleCheck") is True)
-        asked.append({"id": module_id, "decides": decides})
+        asked.append({"id": module_id, "executor": executor, "decides": decides})
         if decides:
             return module_id, asked
     return None, asked
@@ -471,7 +484,8 @@ def load_module(client: "AgentClient", path: Path, accept: list[str] | None = No
                 raise ProtocolError(f"no generation of the {module_interface.BRIDGE_NAME} module decides loads in "
                                     f"this host, so nothing would read the accepted headers for {path}; asked: "
                                     f"{json.dumps(asked)}", "accept_refused")
-            ran = run_snippet(client, deciding, PATCH_SERVICE_EXECUTOR,
+            executor = next(answer["executor"] for answer in asked if answer["id"] == deciding)
+            ran = run_snippet(client, deciding, executor,
                               {"action": "accept", "path": str(path), "headers": list(accept)}, None, timeout,
                               on_event)
             data = (ran.get("finished") or {}).get("data") or {}
