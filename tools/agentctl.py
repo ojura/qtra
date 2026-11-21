@@ -782,7 +782,7 @@ def substitute(value: Any, variables: Mapping[str, Any]) -> Any:
 
 
 def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables: Mapping[str, Any], *,
-             reload: bool = True, force: bool = False, timeout: float = 30.0,
+             reload: bool = True, force: bool = False, timeout: float = 30.0, plan_only: bool = False,
              on_event: EventHandler | None = None) -> tuple[int, JsonObject]:
     """Brings a manifest's modules up in the host.
 
@@ -831,6 +831,24 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
     # loaded, so a refusal leaves every installed generation as it was. A
     # verdict the records do not settle is left to the host's own check.
     refused = [plan for plan in plans if (plan.get("admission") or {}).get("admitted") is False]
+    if plan_only:
+        # What this call would do, from the same decisions, without acting.
+        report["plan"] = True
+        report["hostRecord"] = host_found
+        for plan in plans:
+            entry = {"path": plan["spec"]["path"],
+                     "action": {"load": "would load", "replace": "would replace", "reuse": "would reuse"}[plan["action"]]}
+            if plan["current"] is not None:
+                entry["current"] = str(plan["current"]["id"])
+                entry["currentFrom"] = plan["found"]
+            if plan.get("admission"):
+                entry["admission"] = plan["admission"]
+            if plan["action"] == "load":
+                entry["request"] = plan["request"]
+            report["modules"].append(entry)
+        if refused:
+            report["note"] = f"the host would refuse {', '.join(p['spec']['path'] for p in refused)}"
+        return (1 if refused else 0), report
     if refused:
         report["hostRecord"] = host_found
         for plan in plans:
@@ -981,6 +999,11 @@ def host_up(args: argparse.Namespace) -> int:
     with os.fdopen(os.open(f"{socket_path}.launch.lock", os.O_CREAT | os.O_RDWR, 0o600), "a") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         client = attach_host(socket_path)
+        if client is None and args.plan:
+            print_json({"plan": True, "socket": str(socket_path), "started": False,
+                        "note": "no host listens on the socket; up would start one and load every module with its request"},
+                       args.compact)
+            return 0
         try:
             if client is None:
                 existing = host_process(binary, socket_path)
@@ -1006,10 +1029,10 @@ def host_up(args: argparse.Namespace) -> int:
                     client = attach_host(socket_path)
             hello = verify_host(client, manifest.get("name"))
             stash = None
-            if args.stash_file:
+            if args.stash_file and not args.plan:
                 stash = persist_stash(client, Path(args.stash_file).expanduser().resolve(), restore=process is not None)
             code, report = bring_up(client, manifest, build, variables, reload=not args.no_reload,
-                                    force=args.force, timeout=args.timeout)
+                                    force=args.force, timeout=args.timeout, plan_only=args.plan)
             if stash is not None:
                 report["stash"] = stash
         except BaseException:
@@ -1261,6 +1284,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="reuse every installed generation, whatever the build output holds")
     up.add_argument("--force", action="store_true",
                     help="run new generations even if an outgoing one failed to release")
+    up.add_argument("--plan", action="store_true",
+                    help="print what up would do with each module (load, replace or reuse, and the admission verdict) "
+                         "and do nothing; with no host listening, say that one would be started")
     up.add_argument("--log", help="the started host's output file")
     up.add_argument("--pid-file", help="where to write the started host's PID")
     up.add_argument("--stash-file",
