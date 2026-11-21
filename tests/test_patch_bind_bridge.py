@@ -101,6 +101,29 @@ def tearDownModule() -> None:
 
 
 
+# Reports which of the newer module-ABI calls host_extensions.h finds.
+EXTENSIONS_PROBE = r"""#include "agent/agent_abi.h"
+#include "agent/host_extensions.h"
+#include <QByteArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+namespace {
+void run(const RuntimeAgentHost* host)
+{
+    const QJsonObject found{{"patchBindSet", host_extensions::patchBindSet(host) != nullptr},
+                            {"patchUnbindSet", host_extensions::patchUnbindSet(host) != nullptr},
+                            {"patchBindSlot", host_extensions::patchBindSlot(host) != nullptr},
+                            {"patchBindTrap", host_extensions::patchBindTrap(host) != nullptr}};
+    const QByteArray json = QJsonDocument(found).toJson(QJsonDocument::Compact);
+    host->complete_json(host->invocation_context, json.constData());
+}
+const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnippet), "extensions probe", &run,
+                                     nullptr, "gui"};
+}
+extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet_init() { return &descriptor; }
+"""
+
+
 @unittest.skipUnless(fixture.CAN_DRAW, "no display can be had on this machine")
 class BridgeIntoAnOlderHost(unittest.TestCase):
     def setUp(self) -> None:
@@ -507,6 +530,30 @@ class BridgeIntoAnOlderHost(unittest.TestCase):
         self.assertTrue(self.host.run(bridge, {"action": "install"})["redirected"])
         self.assertTrue(self.host.run(bridge, {"describe": True})["installed"])
         self.assertTrue(self.host.run(bridge, {})["redirected"])
+
+    def test_the_module_offers_the_newer_calls_to_modules_of_this_host(self) -> None:
+        """host_extensions.h: a module of a host built before patch_bind_set,
+        patch_unbind_set, patch_bind_slot and patch_bind_trap gets them from the
+        table the installed patch-service module publishes in the stash, and
+        null again once that generation is released."""
+        probe_source = self.directory / "extensions_probe.cpp"
+        probe_source.write_text(EXTENSIONS_PROBE)
+        probe_file = self.directory / "extensions_probe.so"
+        subprocess.run(
+            [sys.executable, str(ROOT / "tools" / "agentctl.py"), "--compact", "compile",
+             str(probe_source), "--compile-db", str(BUILD / "compile_commands.json"),
+             "--context", "snippets/inspect_cube.cpp", "--output", str(probe_file),
+             "--host-binary", UNMODIFIED],
+            check=True, stdout=subprocess.DEVNULL)
+        probe = self.host.ok("snippet.load", path=str(probe_file))["moduleId"]
+        none = {"patchBindSet": False, "patchUnbindSet": False, "patchBindSlot": False,
+                "patchBindTrap": False}
+        self.assertEqual(self.host.run(probe, {}), none)
+        bridge = self.host.ok("snippet.load", path=str(BRIDGE))["moduleId"]
+        self.assertTrue(self.host.run(bridge, {"action": "install"})["redirected"])
+        self.assertEqual(self.host.run(probe, {}), {name: True for name in none})
+        self.release(bridge)
+        self.assertEqual(self.host.run(probe, {}), none)
 
     def test_the_check_action_plans_without_writing(self) -> None:
         bridge, installed = self.install(BRIDGE)

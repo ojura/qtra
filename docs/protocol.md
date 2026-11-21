@@ -326,6 +326,12 @@ not follow them.
   layers in its release (`command_remove`). `help` with `{"detail": true}`
   lists each command with what it reads, whether the host handles it, and its
   layers, newest first, with their owners.
+- **The newer calls on an older host:** `host_extensions.h` gives a module
+  `patch_bind_set`, `patch_unbind_set`, `patch_bind_slot` and `patch_bind_trap`
+  from the host's own struct when it has them, and otherwise from the table
+  the installed patch-service module publishes in the stash under
+  `agent host extensions/table` (in memory only, dropped when that generation
+  is released), so a module calls them the same way on either host.
 - **A trap gateway:** `patch_bind_trap` (agent_abi.h) redirects a function
   the jump redirect refuses (a one-byte first instruction, an indirect jump in
   its body, a branch into the bytes a jump would take) by one INT3 over its

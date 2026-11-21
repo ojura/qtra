@@ -962,6 +962,10 @@ if(BUILD_TESTING)
     # the range of the bridge it comes in on top of (see the file).
     target_compile_definitions(agent_patch_bind_bridge PRIVATE
         "RUNTIME_AGENT_BRIDGE_HOST_RECORD=\"${BRIDGE_HOST_RECORD}\"")
+    # Its table of the newer module-ABI calls (host_extensions.h) learns which
+    # module calls from the host's module context, a private type of the host's
+    # header, as the declared-executor check reads the command table.
+    target_compile_options(agent_patch_bind_bridge PRIVATE -fno-access-control)
     set_target_properties(agent_patch_bind_bridge PROPERTIES
         PREFIX "" OUTPUT_NAME "agent_patch_bind_bridge")
     limit_module_exports(agent_patch_bind_bridge)

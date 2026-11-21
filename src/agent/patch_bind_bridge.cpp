@@ -143,6 +143,7 @@
 #include "agent/address_text.h"
 #include "agent/agent_abi.h"
 #include "agent/build_id.h"
+#include "agent/host_extensions.h"
 #include "agent/host_symbols.h"
 #include "agent/module_admission.h"
 #include "agent/module_handover.h"
@@ -150,6 +151,7 @@
 #include "agent/patch_manager.h"
 #include "agent/patch_registry.h"
 #include "agent/patch_service.h"
+#include "agent/runtime_agent.h"
 
 #include RUNTIME_AGENT_BRIDGE_HOST_RECORD
 
@@ -332,6 +334,106 @@ int bridgedBind(void* self, void* target, void* replacement, const unsigned long
         binding = out.front();
     }
     return code;
+}
+
+// The newer module-ABI calls for modules of a host built before them
+// (host_extensions.h), answered by this module's patch service. The calling
+// module is the owner, read from the host's module context.
+std::uint64_t ownerOf(void* agentContext)
+{
+    const auto* context = static_cast<const RuntimeAgent::ModuleContext*>(agentContext);
+    return context != nullptr && context->module != nullptr ? context->module->id : 0;
+}
+
+std::int32_t extensionBindSet(void* agentContext, const RuntimeAgentPatchRequest* requests,
+                              const std::uint32_t count, const std::uint32_t flags,
+                              RuntimeAgentPatchBinding* out, std::uint32_t* failedIndex)
+{
+    const std::uint64_t owner = ownerOf(agentContext);
+    if (owner == 0 || requests == nullptr || out == nullptr || count == 0) {
+        return RUNTIME_AGENT_PATCH_BIND_REFUSED;
+    }
+    std::vector<runtime_agent::PatchRequest> set;
+    for (std::uint32_t index = 0; index < count; ++index) {
+        set.push_back(runtime_agent::PatchRequest{requests[index].target, requests[index].replacement});
+    }
+    std::vector<runtime_agent::PatchBinding> bindings;
+    std::size_t failed = 0;
+    QString error;
+    const std::int32_t code = runtime_agent::PatchService::instance().bind(
+        set, owner, (flags & RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE) != 0, bindings, failed, error,
+        [out, count](const std::vector<runtime_agent::PatchBinding>& prepared) {
+            for (std::uint32_t index = 0; index < count; ++index) {
+                out[index] = RuntimeAgentPatchBinding{prepared[index].id, prepared[index].original,
+                                                      prepared[index].previous};
+            }
+        });
+    if (failedIndex != nullptr) {
+        *failedIndex = static_cast<std::uint32_t>(failed);
+    }
+    return code;
+}
+
+std::int32_t extensionUnbindSet(void* agentContext, const std::uint64_t* ids, const std::uint32_t count)
+{
+    const std::uint64_t owner = ownerOf(agentContext);
+    if (owner == 0 || ids == nullptr || count == 0) {
+        return RUNTIME_AGENT_PATCH_UNBIND_REFUSED;
+    }
+    QString error;
+    return runtime_agent::PatchService::instance().unbind(
+        std::vector<std::uint64_t>(ids, ids + count), owner, error);
+}
+
+std::int32_t extensionBindSlot(void* agentContext, const char* caller, const char* symbol,
+                               void* replacement, RuntimeAgentPatchBinding* out)
+{
+    const std::uint64_t owner = ownerOf(agentContext);
+    if (owner == 0 || caller == nullptr || symbol == nullptr || out == nullptr) {
+        return RUNTIME_AGENT_PATCH_BIND_REFUSED;
+    }
+    runtime_agent::PatchBinding binding;
+    QString error;
+    return runtime_agent::PatchService::instance().bindSlot(
+        QString::fromUtf8(caller), QString::fromUtf8(symbol), replacement, owner, binding, error,
+        [out](const runtime_agent::PatchBinding& prepared) {
+            *out = RuntimeAgentPatchBinding{prepared.id, prepared.original, prepared.original};
+        });
+}
+
+std::int32_t extensionBindTrap(void* agentContext, void* target, void* replacement,
+                               const std::uint32_t flags, RuntimeAgentPatchBinding* out)
+{
+    const std::uint64_t owner = ownerOf(agentContext);
+    if (owner == 0 || out == nullptr) {
+        return RUNTIME_AGENT_PATCH_BIND_REFUSED;
+    }
+    runtime_agent::PatchBinding binding;
+    QString error;
+    return runtime_agent::PatchService::instance().bindTrap(
+        target, replacement, owner, (flags & RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE) != 0, binding,
+        error, [out](const runtime_agent::PatchBinding& prepared) {
+            *out = RuntimeAgentPatchBinding{prepared.id, prepared.original, prepared.previous};
+        });
+}
+
+const RuntimeAgentHostExtensions extensionTable{
+    sizeof(RuntimeAgentHostExtensions), &extensionBindSet, &extensionUnbindSet,
+    &extensionBindSlot, &extensionBindTrap};
+
+// Published while this generation answers bind and release, in memory only.
+void publishExtensions(const RuntimeAgentHost* host, const bool publish)
+{
+    if (host == nullptr || host->struct_size < offsetof(RuntimeAgentHost, stash_drop) + sizeof(void*)) {
+        return;
+    }
+    if (publish) {
+        const RuntimeAgentHostExtensions* pointer = &extensionTable;
+        (void)host->stash_put(host->agent_context, host_extensions::hostExtensionsKey, &pointer,
+                              sizeof pointer, 1);
+    } else if (host_extensions::table(host) == &extensionTable) {
+        (void)host->stash_drop(host->agent_context, host_extensions::hostExtensionsKey);
+    }
 }
 
 int bridgedRelease(void* self, const std::uint64_t bindingId, const unsigned long long owner,
@@ -1026,6 +1128,7 @@ void run(const RuntimeAgentHost* host)
     if (checked) {
         publishRecord(host, true);
     }
+    publishExtensions(host, true);
     QJsonObject result = status();
     if (!checked) {
         result.insert(QStringLiteral("moduleCheckRefused"), error);
@@ -1093,6 +1196,9 @@ void release(const RuntimeAgentHost* host)
     if (hadCheck && !checkBelow) {
         publishRecord(host, false);
     }
+    // The newer calls stop with this generation: the one below, if any, has
+    // its own table or none.
+    publishExtensions(host, false);
     ownRedirects.clear();
     checkBinding = 0;
     previousBind.store(nullptr);
