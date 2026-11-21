@@ -45,13 +45,12 @@
 #include <vector>
 
 namespace {
+using party_scene::arcUnits;
 using party_scene::lapSeconds;
 using party_scene::msPerSecond;
 using party_scene::nsPerMs;
 using party_text::rectJson;
 constexpr double pi = 3.14159265358979323846;
-// QPainter's arcs measure angles in sixteenths of a degree.
-constexpr int arcUnits = 16;
 double fraction(double value) { return value - std::floor(value); }
 QColor opacity(QColor color, double value) { color.setAlphaF(std::clamp(value, 0.0, 1.0)); return color; }
 // The acts in the order of the rotation, each with its Croatian name. The

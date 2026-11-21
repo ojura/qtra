@@ -98,12 +98,11 @@
 namespace {
 using party_text::rectJson;
 constexpr double pi = 3.14159265358979323846;
+using party_scene::arcUnits;
 using party_scene::lapSeconds;
 using party_scene::msPerSecond;
 using party_scene::nsPerMs;
 double unit(double x) { return std::clamp(x, 0.0, 1.0); }
-// QPainter's arcs measure angles in sixteenths of a degree.
-constexpr int arcUnits = 16;
 // The stage's layout unit: one unit is a pixel on a 1280 x 800 stage, kept
 // between smallestUnit and largestUnit pixels. The overlay's measures are in
 // it; `margin` is the space between its cards and the pane's edges.

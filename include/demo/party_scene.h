@@ -54,6 +54,8 @@ namespace party_scene {
 // 8: a sprite has an opacity and a fade group, and the scene fades groups (Fade).
 enum : int { sceneLayout = 8 + PARTY_REGISTRY_ABI_SHIFT };
 
+// QPainter's arcs measure angles in sixteenths of a degree.
+inline constexpr int arcUnits = 16;
 // Time units: the party's clocks count milliseconds or nanoseconds.
 inline constexpr int msPerSecond = 1000;
 inline constexpr double nsPerMs = 1e6;

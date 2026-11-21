@@ -1378,12 +1378,11 @@ private:
             if (!in(int(i))) continue;
             if (node.kind == JobNode && !jobs[std::size_t(node.index)].active.empty() && levels_[i] > Look::JobRing::lit) {
                 using J = Look::JobRing;
-                constexpr int sixteenths = 16;   // QPainter::drawArc measures angles in sixteenths of a degree
                 const double radius = node.size + J::gap * u;
                 p.setPen(stroke(node.colour.lighter(Ink::lighterRing), J::alpha, J::pen * u)); p.setBrush(Qt::NoBrush);
-                const int start = int(-t * Pulse::ringDegreesPerSecond * sixteenths + double(i) * J::phase) % (360 * sixteenths);
+                const int start = int(-t * Pulse::ringDegreesPerSecond * arcUnits + double(i) * J::phase) % (360 * arcUnits);
                 const QRectF box(node.at.x() - radius, node.at.y() - radius, 2 * radius, 2 * radius);
-                p.drawArc(box, start, int(J::sweep * sixteenths)); p.drawArc(box, start + 180 * sixteenths, int(J::sweep * sixteenths));
+                p.drawArc(box, start, int(J::sweep * arcUnits)); p.drawArc(box, start + 180 * arcUnits, int(J::sweep * arcUnits));
             } else if (node.kind == ResourceNode && !des.resources()[std::size_t(node.index)].up) {
                 using S = Look::Strike;
                 const double reach = node.size + S::reach * u;

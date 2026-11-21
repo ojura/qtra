@@ -221,10 +221,9 @@ public:
                     QColor mark = Ink::light(); mark.setAlpha(F::markAlpha);
                     p.setPen(Qt::NoPen); p.setBrush(mark); p.drawEllipse(middle, F::markRx * k, F::markRy * k);
                 } else {
-                    constexpr int sixteenths = 16;   // QPainter::drawArc measures angles in sixteenths of a degree
-                    p.setPen(QPen(DesBoard::withAlpha(colour, F::arcAlpha), F::arcPen * k, Qt::SolidLine, Qt::RoundCap)); p.setBrush(Qt::NoBrush);
+                    p.setPen(DesBoard::stroke(colour, F::arcAlpha, F::arcPen * k)); p.setBrush(Qt::NoBrush);
                     p.drawArc(QRectF(middle - QPointF(F::centreRx * k, F::centreRy * k), QSizeF(2 * F::centreRx * k, 2 * F::centreRy * k)),
-                              int(-t * F::arcDegreesPerSecond * sixteenths) % (360 * sixteenths), int(F::arcSweep * sixteenths));
+                              int(-t * F::arcDegreesPerSecond * arcUnits) % (360 * arcUnits), int(F::arcSweep * arcUnits));
                 }
                 ripples(middle, F::centreRx * k, F::centreRy * k, colour, resource);
                 const auto& name = board_.words(resource.label, F::namePixels * k, white, ratio, true);
