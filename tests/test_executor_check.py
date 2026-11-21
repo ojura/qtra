@@ -150,6 +150,8 @@ class OlderHost(Checked):
         installed = self.start({}, module=check)["result"]
         self.assertTrue(installed["installed"], installed)
         self.assertFalse(installed["hostKeepsItself"], installed)
+        # Run from the event loop, with no handler on the stack around it.
+        self.assertEqual(installed["dispatchDepth"], 0, installed)
         return check
 
     def status(self, check: str) -> dict:

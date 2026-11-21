@@ -14,8 +14,9 @@
 // Requests: {} installs, {"action": "status"} reports, {"describe": true}
 // answers from the descriptor; release puts the host's handlers back. Status
 // lists the last refusals (at most keptRefusals, the oldest dropped first) with
-// the total beside them, and how many requests were kept to a declaration. The
-// counters and the list are handed to the next generation.
+// the total beside them, how many requests were kept to a declaration, and the
+// host's dispatch depth (see below). The counters and the list are handed to
+// the next generation.
 //
 // How it works. The host answers protocol commands from a table,
 // RuntimeAgent::m_commands: a std::vector of CommandEntry, each a command name,
@@ -36,11 +37,14 @@
 //     that asked for them. handleSnippetRun and handleSnippetRelease answer the
 //     request and schedule the module's entry point (runSnippet: for gui,
 //     QMetaObject::invokeMethod on the root object with Qt::QueuedConnection;
-//     src/agent/runtime_agent.cpp at 7141818), so that handler has returned
-//     by the time the module runs. No handler in the host's source at 7141818
-//     runs a nested event loop (src/ has no QEventLoop or processEvents, and
-//     exec() only in main), so no handler is on the stack while queued calls
-//     run.
+//     src/agent/runtime_agent.cpp at 7141818), and return without running an
+//     event loop, so neither is on the stack when the module runs. Another
+//     handler can run a nested event loop (widget.click on a button that opens
+//     a modal dialog; readClient's comment says so), and queued calls, this
+//     module's run among them, then run inside it; that handler's entry is not
+//     one this module changes. status reports the host's dispatch depth
+//     (m_dispatchDepth), which is above 0 exactly while a handler is on the
+//     stack around this module's run.
 //   - Even so, a handler that may be executing is only ever moved: never
 //     destroyed, and never left empty at a moment a call could arrive. The
 //     entry's handler is exchanged with a std::function holding the wrapper
@@ -69,8 +73,8 @@
 // What it depends on in the host, all from src/agent/runtime_agent.h and
 // src/agent/module_registry.h:
 //   RuntimeAgent: a QObject child of the application object, found with
-//     qobject_cast (its staticMetaObject); its members m_commands and
-//     m_modules; RuntimeAgent::CommandEntry (name, handler);
+//     qobject_cast (its staticMetaObject); its members m_commands, m_modules
+//     and m_dispatchDepth; RuntimeAgent::CommandEntry (name, handler);
 //     RuntimeAgent::CommandHandler; RuntimeAgent::Client; sendError(Client,
 //     requestId, code, message) and parseUnsignedInteger.
 //   runtime_agent::ModuleRegistry: module(id), moduleForHandle(handle), list()
@@ -291,6 +295,9 @@ QJsonObject status(const RuntimeAgent* found)
     result.insert(QStringLiteral("installed"), installed);
     result.insert(QStringLiteral("keptRefusals"), static_cast<qint64>(keptRefusals));
     result.insert(QStringLiteral("hostKeepsItself"), found != nullptr && hostKeepsItself(found));
+    if (found != nullptr) {
+        result.insert(QStringLiteral("dispatchDepth"), found->m_dispatchDepth);
+    }
     return result;
 }
 
