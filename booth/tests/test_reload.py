@@ -18,6 +18,7 @@ import test_stage as fixture
 
 sys.path.insert(0, str(fixture.ROOT / "tests"))
 from test_module_reload import agentctl  # noqa: E402
+from agentctl import ProtocolError  # noqa: E402
 
 ROOT = fixture.ROOT
 BUILD = fixture.BUILD
@@ -94,14 +95,24 @@ class PartyReload(unittest.TestCase):
         again = self.up()
         self.assertEqual({path: again[path]["action"] for path in FILES}, {path: "reused" for path in FILES})
 
-    def test_every_party_module_declares_its_executor_under_either_executor(self) -> None:
+    def test_every_party_module_declares_its_executor_and_runs_only_under_it(self) -> None:
+        # The host reads each module's executor from its descriptor, the module
+        # answers describe with the same one, and the host refuses a run under
+        # the other executor, naming the declared one.
+        listed = lambda module: next(m for m in self.client.request("module.list", {}) if str(m["id"]) == module)
         for path in FILES:
             module = str(self.client.request("snippet.load", {"path": str(BUILD / path)})["moduleId"])
-            for executor in ("gui", "render"):
-                with self.subTest(path=path, executor=executor):
-                    answer = self.run_module(module, executor, describe=True)
-                    self.assertEqual(answer["executor"], DECLARED[path])
-                    self.assertEqual(set(answer), {"name", "executor", "installed"})
+            declared = DECLARED[path]
+            with self.subTest(path=path):
+                self.assertEqual(listed(module).get("declaredExecutor"), declared)
+                answer = self.run_module(module, declared, describe=True)
+                self.assertEqual(answer["executor"], declared)
+                self.assertEqual(set(answer), {"name", "executor", "installed"})
+                other = "render" if declared == "gui" else "gui"
+                with self.assertRaises(ProtocolError) as refused:
+                    self.client.request("snippet.run", {"moduleId": module, "executor": other, "request": {"describe": True}})
+                self.assertEqual(refused.exception.code, "wrong_executor")
+                self.assertIn(f"declares the {declared} executor", str(refused.exception))
 
     def test_each_party_module_comes_up_with_its_state_after_a_reload(self) -> None:
         ids = {path: module["id"] for path, module in self.up().items()}
@@ -124,7 +135,7 @@ class PartyReload(unittest.TestCase):
             with self.subTest(path=path):
                 report = self.reload(path)
                 self.assertEqual(report["supersedes"], ids[path])
-                self.assertEqual(report["executor"], {"executor": DECLARED[path], "source": "describe"})
+                self.assertEqual(report["executor"], {"executor": DECLARED[path], "source": "descriptor"})
                 new = str(report["loaded"]["moduleId"])
                 self.assertEqual(self.executors()[new], DECLARED[path])
                 checks[path](new)
@@ -140,7 +151,7 @@ class PartyReload(unittest.TestCase):
                 state = self.run_module(before, "render", handover=True)
                 self.assertTrue(state["installed"])
                 report = self.reload(path)
-                self.assertEqual(report["executor"], {"executor": "render", "source": "describe"})
+                self.assertEqual(report["executor"], {"executor": "render", "source": "descriptor"})
                 self.assertEqual(self.run_module(str(report["loaded"]["moduleId"]), "render", handover=True), state)
         self.assertEqual(state["radius"], 3.0)
 
@@ -176,7 +187,7 @@ class PartyReload(unittest.TestCase):
         stage = self.up()["agent_snippet_party_stage.so"]["id"]
         for _ in range(3):
             report = self.reload("agent_snippet_party_stage.so")
-            self.assertEqual(report["executor"], {"executor": "gui", "source": "describe"})
+            self.assertEqual(report["executor"], {"executor": "gui", "source": "descriptor"})
             stage = str(report["loaded"]["moduleId"])
             self.assertEqual(self.executors()[stage], "gui")
             time.sleep(3)
