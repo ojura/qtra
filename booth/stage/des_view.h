@@ -13,7 +13,10 @@
 // neighbours as their "footprint" attributes (the fraction of the pane's
 // width each takes as drawn) need; the resource whose "floor" attribute is
 // "centre" is the stage centre, a ring on the lane at the fraction "x" of the
-// pane's width, where deliveries tell their messages.
+// pane's width, where deliveries tell their messages. A dock whose place
+// changes, because a footprint did, moves there over a moment, and its robot
+// with it; the docks keep their places as fractions of the pane's width, so a
+// resize moves them all at once.
 #include "agent/discrete_events.h"
 #include "demo/des_board.h"
 #include "demo/party_scene.h"
@@ -67,9 +70,10 @@ public:
         const Geometry g = geometry(w, h);
         Formation marks;
         for (const auto& dock : docks_) {
-            const double facing = dock.x < w * (centreX_ < 0 ? .5 : centreX_) ? 1 : -1;   // towards the stage centre
-            if (dock.mark == QStringLiteral("flyer")) marks.flyers.push_back({QPointF(dock.x, g.dockY), h * (.060 + .005 * std::sin(t * 1.3)), facing, false});
-            else if (dock.mark == QStringLiteral("walker")) marks.walkers.push_back({QPointF(dock.x, g.dockY), 0, facing, false});
+            const double x = dock.at * w;
+            const double facing = x < w * (centreX_ < 0 ? .5 : centreX_) ? 1 : -1;   // towards the stage centre
+            if (dock.mark == QStringLiteral("flyer")) marks.flyers.push_back({QPointF(x, g.dockY), h * (.060 + .005 * std::sin(t * 1.3)), facing, false});
+            else if (dock.mark == QStringLiteral("walker")) marks.walkers.push_back({QPointF(x, g.dockY), 0, facing, false});
         }
         marks.laneY = g.laneY; marks.laneAltitude = h * .045;
         // Performers keep clear of the top line and of the flow the board
@@ -81,6 +85,7 @@ public:
     void submit(Frame& frame, const DesMirror& des, double w, double h, double t, double pulse, double ratio)
     {
         prepare(des, w, h, ratio);
+        ease(t);
         board_.submit(frame, des, t, pulse, ratio);
         const Geometry g = geometry(w, h);
         const double k = g.area.unit;
@@ -164,7 +169,7 @@ public:
                 if (index < 0) continue;
                 const auto& resource = des.resources()[std::size_t(index)];
                 const bool home = resource.up && resource.idle > 0;
-                const QPointF c(dock.x, g.dockY);
+                const QPointF c(dock.at * w, g.dockY);
                 ellipse(c, 50 * k, 10 * k, dock.colour, home ? .85 : .40, home ? .14 : .03, home ? 2.0 : 1.5, !home);
                 ripples(c, 50 * k, 10 * k, dock.colour, resource);
                 if (home) { p.setPen(Qt::NoPen); p.setBrush(QColor(248, 253, 255, 220)); p.drawEllipse(c, 8 * k, 2.6 * k); }
@@ -179,7 +184,8 @@ public:
         QJsonObject result = board_.status();
         QJsonArray docks;
         for (const auto& dock : docks_)
-            docks.append(QJsonObject{{QStringLiteral("key"), dock.key}, {QStringLiteral("mark"), dock.mark}, {QStringLiteral("x"), dock.x}});
+            docks.append(QJsonObject{{QStringLiteral("key"), dock.key}, {QStringLiteral("mark"), dock.mark}, {QStringLiteral("x"), dock.at * width_},
+                                     {QStringLiteral("target"), dock.target * width_}});
         result.insert(QStringLiteral("docks"), docks);
         result.insert(QStringLiteral("centre"), centre_);
         result.insert(QStringLiteral("centreX"), centreX_);
@@ -194,12 +200,18 @@ private:
     {
         if constexpr (requires { marks.keepClear; }) marks.keepClear.push_back({name, box, true});
     }
-    struct Dock { int resource = -1; QString key, mark; QColor colour; double x = 0; };
+    // Where a dock stands (at) and where it goes (target), as fractions of
+    // the pane's width.
+    struct Dock { int resource = -1; QString key, mark; QColor colour; double at = 0, target = 0; };
+    static constexpr double dockSeconds = .35;   // how long a dock takes to cover most of a move
     // The docks spread evenly under the flow of the marked resources, and
     // two neighbours stand at least half of each one's footprint apart, with a
-    // gap; a row wider than the flow is centred on it and kept on the pane.
+    // gap; a row wider than the flow is centred on it and kept on the pane. A
+    // dock that stood before keeps standing where it was until ease() moves it.
     void placeDocks(double w)
     {
+        width_ = w;
+        std::vector<Dock> before = std::move(docks_);
         docks_.clear();
         const auto marked = board_.marked();
         if (marked.empty()) return;
@@ -213,13 +225,26 @@ private:
         double start = (x0 + x1) / 2 - xs.back() / 2;
         start = std::min(start, w - last - w * .01 - xs.back());
         start = std::max(start, first + w * .01);
-        for (std::size_t i = 0; i < n; ++i)
-            docks_.push_back({marked[i].resource, marked[i].key, marked[i].mark, marked[i].colour, start + xs[i]});
+        for (std::size_t i = 0; i < n; ++i) {
+            const double target = (start + xs[i]) / w;
+            const auto old = std::find_if(before.begin(), before.end(), [&](const Dock& dock) { return dock.key == marked[i].key; });
+            docks_.push_back({marked[i].resource, marked[i].key, marked[i].mark, marked[i].colour, old != before.end() ? old->at : target, target});
+        }
+    }
+    // Moves each dock towards its place, the same share of the way in the
+    // same time whatever the frame rate.
+    void ease(double t)
+    {
+        const double step = lastEase_ < 0 || t < lastEase_ ? 1e9 : t - lastEase_;
+        lastEase_ = t;
+        const double share = 1 - std::exp(-step / dockSeconds);
+        for (auto& dock : docks_) dock.at += (dock.target - dock.at) * share;
     }
 
     DesBoard board_;
     std::vector<Dock> docks_;
     double centreX_ = -1;   // the stage centre's "x", or -1 while its owner has not said
+    double width_ = 1, lastEase_ = -1;
     int centre_ = -1;
 };
 

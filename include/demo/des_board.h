@@ -85,6 +85,8 @@
 #include <chrono>
 #include <climits>
 #include <cmath>
+#include <atomic>
+#include <functional>
 #include <future>
 #include <limits>
 #include <memory>
@@ -119,8 +121,16 @@ public:
         float depth = 10;
         bool operator==(const Area&) const = default;
     };
-    // A resource with a "mark" attribute: where its track runs on the board,
-    // in window pixels, and its colour.
+    // What a layout is for: the model's structure, the area, the attributes
+    // it draws and the words.
+    struct Wanted {
+        quint64 structure = 0;
+        Area area;
+        QSize pixels;
+        QString drawn;
+        Words words;
+        bool operator==(const Wanted&) const = default;
+    };
     // A resource with a "mark" attribute: where its track runs on the board,
     // in window pixels, its colour, and its "footprint" attribute, the
     // fraction of the window's width its performer takes (0 while its owner
@@ -134,24 +144,40 @@ public:
         words_ = words; built_ = false;
     }
 
-    // Lays the board out again when the model's structure, the area or the
-    // words changed. The layout and both images are made on a worker thread,
-    // from a copy of the mirror taken here; until the worker is done the board
-    // keeps drawing the layout it has. A finished layout is taken when it is
-    // for the structure and the area of the moment; one that a newer change
-    // overtook is dropped, and the newest is laid out next.
+    // Lays the board out again when the model's structure, the area, the
+    // words or an attribute the layout draws (drawnAttrs) changed. The layout
+    // and both images are made on a worker thread, from a copy of the mirror
+    // taken here; until the worker is done the board keeps drawing the layout
+    // it has. A change that arrives while a layout is under way replaces it:
+    // the newest is laid out at once, the replaced one stops at its next step
+    // and is dropped, and a finished layout is taken only when it is for the
+    // model and the area of the moment.
+    //
+    // A change of attributes alone lays nothing out: the board copies the new
+    // attributes into the layout on show, and what reads them (marked(), the
+    // application's docks) follows from there.
     void prepare(const DesMirror& des, const Area& area, double ratio)
     {
         QElapsedTimer clock; clock.start();
         const QSize pixels(std::max(1, qRound(area.board.width() * ratio)), std::max(1, qRound(area.board.height() * ratio)));
-        bool worked = collect(des, area, pixels);
-        const bool current = built_ && des.structure() == structure_ && area == area_ && pixels == dim_.size();
-        if (!current && !work_->layout.valid()) {
+        if (des.structure() != mirrorStructure_ || des.attrsRevision() != mirrorAttrs_) {
+            mirrorStructure_ = des.structure(); mirrorAttrs_ = des.attrsRevision(); mirrorDrawn_ = drawnAttrs(des);
+        }
+        const Wanted wanted{des.structure(), area, pixels, mirrorDrawn_, words_};
+        sweep();
+        bool worked = collect(wanted);
+        const bool current = built_ && laidOut_ == wanted;
+        if (current && attrsRevision_ != des.attrsRevision()) applyAttrs(des);
+        if (!current && !(work_->layout.valid() && work_->wanted == wanted)) {
+            if (work_->layout.valid()) work_->superseded.push_back(std::move(work_->layout));
+            const quint64 serial = ++*work_->latest;
             auto next = std::make_shared<DesBoard>();
             next->name_ = name_; next->words_ = words_; next->groupColours_ = groupColours_;
-            next->area_ = area; next->structure_ = des.structure(); next->work_.reset();
-            work_->layout = std::async(std::launch::async, [next, snapshot = des, pixels, ratio]() {
-                next->rebuild(snapshot, pixels, ratio);
+            next->area_ = area; next->structure_ = des.structure(); next->laidOut_ = wanted; next->attrsRevision_ = des.attrsRevision();
+            next->work_.reset();
+            work_->wanted = wanted;
+            work_->layout = std::async(std::launch::async, [next, snapshot = des, pixels, ratio, latest = work_->latest, serial]() {
+                next->rebuild(snapshot, pixels, ratio, [&latest, serial] { return latest->load() != serial; });
                 return next;
             });
             worked = true;
@@ -212,12 +238,15 @@ public:
         return lensRect().translated(area_.board.topLeft());
     }
 
-    // The layout and its images, on the worker thread.
-    void rebuild(const DesMirror& des, QSize pixels, double ratio)
+    // The layout and its images, on the worker thread. A layout that a newer
+    // one replaced stops before its next step and stays unbuilt.
+    void rebuild(const DesMirror& des, QSize pixels, double ratio, const std::function<bool()>& replaced)
     {
         QElapsedTimer clock; clock.start();
+        if (replaced()) return;
         layout(des);
         layoutMs_ = clock.nsecsElapsed() / 1e6;
+        if (replaced()) return;
         dim_ = QImage(pixels, QImage::Format_ARGB32_Premultiplied); lit_ = QImage(pixels, QImage::Format_ARGB32_Premultiplied);
         paint(des, dim_, false, ratio); paint(des, lit_, true, ratio);
         // The tour ends with the terms of the rule base the top line shows.
@@ -225,15 +254,53 @@ public:
         buildMs_ = clock.nsecsElapsed() / 1e6;
         built_ = true;
     }
-    // Takes a finished layout when it is for this structure and area; returns
-    // whether there was one.
-    bool collect(const DesMirror& des, const Area& area, QSize pixels)
+    // Takes a finished layout when it is for the model and the area of the
+    // moment; returns whether there was one.
+    bool collect(const Wanted& wanted)
     {
         if (!work_->layout.valid() || work_->layout.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
         const std::shared_ptr<DesBoard> next = work_->layout.get();
-        if (next->structure_ == des.structure() && next->area_ == area && next->dim_.size() == pixels) adopt(std::move(*next));
+        if (next->built_ && next->laidOut_ == wanted) adopt(std::move(*next));
         else ++dropped_;
         return true;
+    }
+    // Lets go of the replaced layouts whose workers are done.
+    void sweep()
+    {
+        auto& superseded = work_->superseded;
+        for (auto it = superseded.begin(); it != superseded.end();) {
+            if (it->wait_for(std::chrono::seconds(0)) != std::future_status::ready) { ++it; continue; }
+            it->get(); ++dropped_;
+            it = superseded.erase(it);
+        }
+    }
+    // The attributes the layout and its images draw: an element's "tint"
+    // colours it, and a resource's "mark" docks the flow it is in. A change
+    // of any other attribute (a footprint, a place on the floor) lays nothing
+    // out; it is copied into the layout on show (applyAttrs).
+    static QString drawnAttrs(const DesMirror& des)
+    {
+        QString drawn;
+        const auto add = [&drawn](const QJsonObject& attrs) {
+            drawn += attrs.value(QStringLiteral("tint")).toString() + QLatin1Char('\x1f') + attrs.value(QStringLiteral("mark")).toString() + QLatin1Char('\x1e');
+        };
+        for (const auto& e : des.jobs()) add(e.attrs);
+        for (const auto& e : des.resources()) add(e.attrs);
+        for (const auto& e : des.inputs()) add(e.attrs);
+        for (const auto& e : des.outputs()) add(e.attrs);
+        return drawn;
+    }
+    // Copies the mirror's attributes into the layout on show, whose elements
+    // are the mirror's.
+    void applyAttrs(const DesMirror& des)
+    {
+        const auto apply = [this](Kind kind, const auto& elements) {
+            const auto& indices = nodeOf_[kind];
+            for (std::size_t i = 0; i < elements.size() && i < indices.size(); ++i) nodes_[std::size_t(indices[i])].attrs = elements[i].attrs;
+        };
+        apply(JobNode, des.jobs()); apply(ResourceNode, des.resources()); apply(InputNode, des.inputs()); apply(OutputNode, des.outputs());
+        attrsRevision_ = des.attrsRevision();
+        ++repositions_;
     }
     // Puts a finished layout on show. What the frames count and keep stays;
     // the old unlit image fades out over the new one, and the elements the
@@ -249,11 +316,14 @@ public:
         auto recent = std::move(recent_);
         auto seen = std::move(conditionSeen_);
         const QString reading = lastReading_, readingKey = lastReadingKey_;
-        const int builds = builds_, focusChanges = focusChanges_, lensBuilds = lensBuilds_, dropped = dropped_;
+        const int builds = builds_, focusChanges = focusChanges_, lensBuilds = lensBuilds_, dropped = dropped_, repositions = repositions_;
+        const quint64 mirrorStructure = mirrorStructure_, mirrorAttrs = mirrorAttrs_;
+        const QString mirrorDrawn = mirrorDrawn_;
         const double lensMs = lensBuildMs_, structureMs = structureMs_, frameMax = frameMax_;
         *this = std::move(next);
         work_ = std::move(work); recent_ = std::move(recent); conditionSeen_ = std::move(seen); lastReading_ = reading; lastReadingKey_ = readingKey;
-        builds_ = builds + 1; focusChanges_ = focusChanges; lensBuilds_ = lensBuilds; dropped_ = dropped;
+        builds_ = builds + 1; focusChanges_ = focusChanges; lensBuilds_ = lensBuilds; dropped_ = dropped; repositions_ = repositions;
+        mirrorStructure_ = mirrorStructure; mirrorAttrs_ = mirrorAttrs; mirrorDrawn_ = mirrorDrawn;
         lensBuildMs_ = lensMs; structureMs_ = structureMs; frameMax_ = frameMax;
         patches_.clear(); focus_ = Focus();
         added_.clear();
@@ -385,6 +455,7 @@ public:
                 {QStringLiteral("reading"), lastReading_}, {QStringLiteral("readingRule"), lastReadingKey_}, {QStringLiteral("readings"), readings},
                 {QStringLiteral("focus"), focus}, {QStringLiteral("lensImages"), lensImages}, {QStringLiteral("lensBytes"), lensBytes},
                 {QStringLiteral("layoutPending"), work_ && work_->layout.valid()}, {QStringLiteral("structure"), qint64(structure_)},
+                {QStringLiteral("attrsRevision"), qint64(attrsRevision_)}, {QStringLiteral("repositions"), repositions_},
                 {QStringLiteral("droppedLayouts"), dropped_}, {QStringLiteral("structureMs"), structureMs_},
                 {QStringLiteral("frameMs"), std::exchange(frameMax_, 0.0)}, {QStringLiteral("added"), int(added_.size())},
                 {QStringLiteral("conditionsNamed"), QJsonArray::fromStringList(conditionsNamed_)}, {QStringLiteral("conditionsFit"), conditionsFit_},
@@ -510,7 +581,13 @@ private:
     // what they read and hold no pointer into the board.
     struct Work {
         std::future<std::shared_ptr<DesBoard>> layout;
+        Wanted wanted;                                                      // what the layout in progress is for
+        std::vector<std::future<std::shared_ptr<DesBoard>>> superseded;    // replaced layouts, until their workers stop
+        std::shared_ptr<std::atomic<quint64>> latest = std::make_shared<std::atomic<quint64>>(0);   // the newest layout asked for
         std::map<int, std::future<Lens>> lenses;   // by flow
+        // A board that goes away stops its layouts at their next step; the
+        // futures then wait for the workers.
+        ~Work() { ++*latest; }
     };
     struct TourStep { int kind = TourRule, rule = -1, flow = -1, term = -1; };
     // How long an entry stays at least, how far the queue may fall behind a
@@ -3126,6 +3203,11 @@ private:
     QString lastReading_, lastReadingKey_;
     std::vector<Recent> recent_;
     quint64 structure_ = 0;
+    Wanted laidOut_;                   // what the layout on show is for
+    quint64 attrsRevision_ = 0;        // the mirror's attributes revision the layout on show has
+    int repositions_ = 0;              // attribute changes taken without a layout
+    quint64 mirrorStructure_ = ~quint64(0), mirrorAttrs_ = ~quint64(0);   // the revisions mirrorDrawn_ was read at
+    QString mirrorDrawn_;              // drawnAttrs() of the mirror
     double unit_ = 1, scale_ = 1, headerHeight_ = 70, readingFont_ = 34, headerFont_ = 24, readingWidth_ = 800, readingLeft_ = 20, equationBaseline_ = 40, equationUnder_ = 50;
     double lastFiredAge_ = 1e9, layoutMs_ = 0, buildMs_ = 0;
     int docked_ = -1, builds_ = 0, flying_ = 0, labelPixels_ = 0, smallestLabel_ = 0, dockedLabel_ = 0;

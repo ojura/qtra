@@ -725,6 +725,52 @@ class PartyDance(unittest.TestCase):
         self.stage.release_endpoint(endpoint)
         self.run_dance(restore=True)
 
+    def test_board_takes_attribute_changes_without_laying_out(self):
+        # An element's attributes have a revision of their own. The board takes
+        # a change of attributes alone into the layout it shows, and the docks
+        # follow; it lays nothing out, starts no worker, fades nothing in and
+        # makes nothing glow. The stage republishes its robots' footprints while
+        # they move, and a client sets an attribute ten times a second.
+        self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path, act="matrix")
+
+        def board():
+            return self.run_dance()["matrix"]
+
+        self.stage.eventually(lambda: board()["placed"] > 0 and not board()["layoutPending"], "the controller's board did not render")
+        endpoint = self.stage.load_endpoint()
+
+        def des(verb, **arguments):
+            reply = endpoint(verb=verb, arguments=arguments, client="rasvjeta")
+            self.assertNotIn("error", reply, reply)
+            return reply
+
+        des("declare", kind="resource", key="spot", label="reflektor", group="rasvjeta", attrs={"level": 0})
+        self.stage.eventually(lambda: "resource:spot" in board()["positions"] and not board()["layoutPending"],
+                              "the board did not lay the client's resource out", seconds=6)
+        before = board()
+        for step in range(30):
+            des("attrs", key="spot", attrs={"level": step + 1})
+            time.sleep(.1)
+        after = board()
+        revision = endpoint(verb="revision")
+        self.assertEqual(after["builds"], before["builds"])
+        self.assertEqual(after["structure"], before["structure"])
+        self.assertFalse(after["layoutPending"])
+        self.assertEqual(after["added"], 0)
+        self.assertGreater(after["attrsRevision"], before["attrsRevision"])
+        self.assertLessEqual(after["attrsRevision"], revision["attrs"])
+        self.assertGreater(after["repositions"], before["repositions"])
+        self.assertEqual(after["overlaps"], [])
+        # The robots' published footprints change nothing that is laid out.
+        builds = board()["builds"]
+        until = time.monotonic() + 5
+        while time.monotonic() < until:
+            self.assertEqual(board()["builds"], builds)
+            time.sleep(.25)
+        des("forget")
+        self.stage.release_endpoint(endpoint)
+        self.run_dance(restore=True)
+
     def test_board_lays_changes_out_off_the_frame_path(self):
         # A change to the controller's structure is laid out on a worker
         # thread. The frames go on: the longest frame the board takes while the
