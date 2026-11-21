@@ -122,10 +122,76 @@ def patchable_addresses(binary: pathlib.Path) -> list[int]:
     return words
 
 
+# One copy GCC made of a function, with the position of the copied
+# function's name where it is defined.
 CLONE = re.compile(
-    r"^Callgraph clone;(?P<from>[^;]+);[^;]*;[^;]*;[^;]*;[^;]*;"
+    r"^Callgraph clone;(?P<from>[^;]+);[^;]*;(?P<file>[^;]*);(?P<line>\d+);(?P<col>\d+);"
     r"(?P<to>[^;]+);.*;(?P<what>[a-z ]+)$"
 )
+
+# A function whose out-of-line body the compiler dropped, because every call
+# to it was inlined or none was left.
+REMOVAL = re.compile(
+    r"^Callgraph removal;(?P<name>[^;]+);[^;]*;(?P<file>[^;]*);(?P<line>\d+);(?P<col>\d+)$"
+)
+
+
+def inline_graph(binary: pathlib.Path,
+                 objects: list[dict[str, object]],
+                 dumps: dict[str, pathlib.Path | None],
+                 defined_in: dict[str, list[str]]) -> dict[str, object]:
+    """Every copy the compiler made of every function, for the whole binary.
+
+    The coverage reports name the copies of the functions a host can name as a
+    target. Patching an inlined function means rebuilding every function that
+    holds a copy of it, and the functions those were inlined into in turn, so
+    the tooling needs the copies of every function, including the local ones
+    and the ones whose out-of-line body was dropped. The dumps are rewritten by
+    the next build, so this is kept per build id beside the manifest.
+
+    functions[name] gives where the function is defined (at), each copy as
+    [into, kind, object index] where kind is "inlining to" for an inlined copy
+    and the clone suffix (part, constprop, isra) otherwise, the objects whose
+    compilation dropped its out-of-line body (removed), and the objects that
+    define it out of line (definedIn), in the order of the objects list.
+    """
+    listed = []
+    functions: dict[str, dict[str, object]] = {}
+
+    def record(name: str, file: str, line: str, col: str) -> dict[str, object]:
+        entry = functions.setdefault(name, {"at": None, "copies": [], "removed": []})
+        if entry["at"] is None and file and file != "(null)":
+            entry["at"] = [file, int(line), int(col)]
+        return entry
+
+    for index, entry in enumerate(objects):
+        output = str(entry["output"])
+        dump = dumps.get(output)
+        listed.append({"output": output, "source": entry.get("file"),
+                       "dump": dump.name if dump is not None else None})
+        if dump is None:
+            continue
+        for line in dump.read_text(errors="replace").splitlines():
+            text = line.strip()
+            match = CLONE.match(text)
+            if match is not None:
+                record(match.group("from"), match.group("file"), match.group("line"),
+                       match.group("col"))["copies"].append(
+                    [match.group("to"), match.group("what").strip(), index])
+                continue
+            match = REMOVAL.match(text)
+            if match is not None:
+                removed = record(match.group("name"), match.group("file"),
+                                 match.group("line"), match.group("col"))["removed"]
+                if index not in removed:
+                    removed.append(index)
+    position = {str(entry["output"]): index for index, entry in enumerate(objects)}
+    for name, outputs in defined_in.items():
+        entry = functions.setdefault(name, {"at": None, "copies": [], "removed": []})
+        entry["definedIn"] = sorted({position[output] for output in outputs
+                                     if output in position})
+    return {"buildId": build_id(binary), "binary": str(binary), "objects": listed,
+            "functions": functions}
 
 
 def owning_object(compile_db: pathlib.Path,
@@ -361,6 +427,41 @@ def analyze(binary: pathlib.Path,
     }
 
 
+def objects_and_dumps(binary: pathlib.Path,
+                      build_dir: pathlib.Path,
+                      compile_db: pathlib.Path
+                      ) -> tuple[list[dict[str, object]], dict[str, pathlib.Path | None]]:
+    """The compile database entries this binary's objects came from, in the
+    database's order, and the clone dump GCC wrote beside each."""
+    marker = f"CMakeFiles/{binary.name}.dir/"
+    try:
+        database = json.loads(compile_db.read_text())
+    except (OSError, ValueError):
+        database = []
+    objects = [entry for entry in database if marker in entry.get("output", "")]
+    return objects, {str(entry["output"]): clone_dump_for(build_dir, str(entry["output"]))
+                     for entry in objects}
+
+
+def defined_functions(objects: list[dict[str, object]],
+                      build_dir: pathlib.Path) -> dict[str, list[str]]:
+    """Every function each object defines, local ones included, by name."""
+    defined_in: dict[str, list[str]] = {}
+    for entry in objects:
+        output = str(entry["output"])
+        path = pathlib.Path(str(entry.get("directory", build_dir))) / output
+        for line in run(["nm", "--defined-only", str(path)]).splitlines():
+            parts = line.split()
+            if len(parts) == 3 and parts[1] in "TtWw":
+                defined_in.setdefault(parts[2], []).append(output)
+    return defined_in
+
+
+def graph_path(output_dir: pathlib.Path, build: str) -> pathlib.Path:
+    """Where the inline graph of one build is kept, beside its manifest."""
+    return output_dir / f"{build}.inline-graph.json"
+
+
 def analyze_all(binary: pathlib.Path,
                 build_dir: pathlib.Path,
                 compile_db: pathlib.Path,
@@ -380,12 +481,7 @@ def analyze_all(binary: pathlib.Path,
     recorded as a fact; without one, the runtime relocates the prologue, which
     it checks against the live bytes.
     """
-    marker = f"CMakeFiles/{binary.name}.dir/"
-    try:
-        database = json.loads(compile_db.read_text())
-    except (OSError, ValueError):
-        database = []
-    objects = [entry for entry in database if marker in entry.get("output", "")]
+    objects, dumps = objects_and_dumps(binary, build_dir, compile_db)
 
     table = symbols(binary)
     functions = {name: address for address, kind, name in table if kind in "TtWwi"}
@@ -396,19 +492,12 @@ def analyze_all(binary: pathlib.Path,
                .splitlines() if len(line.split()) == 3 and line.split()[1] in "TWi"}
     prepared_addresses = set(patchable_addresses(binary))
 
-    defined_in: dict[str, list[str]] = {}
+    defined_in = defined_functions(objects, build_dir)
     flags_of: dict[str, list[str]] = {}
-    dumps: dict[str, pathlib.Path | None] = {}
     for entry in objects:
-        output = entry["output"]
-        path = pathlib.Path(entry.get("directory", build_dir)) / output
-        for line in run(["nm", "--defined-only", str(path)]).splitlines():
-            parts = line.split()
-            if len(parts) == 3 and parts[1] in "TtWw":
-                defined_in.setdefault(parts[2], []).append(output)
         command = entry.get("command") or " ".join(entry.get("arguments", []))
-        flags_of[output] = [f for f in command.split() if f.startswith(("-f", "-g"))]
-        dumps[output] = clone_dump_for(build_dir, output)
+        flags_of[str(entry["output"])] = [f for f in command.split()
+                                          if f.startswith(("-f", "-g"))]
 
     copies: dict[str, list[dict[str, str]]] = {}
     for dump in dumps.values():
@@ -529,11 +618,21 @@ def main() -> int:
         args.output_dir.mkdir(parents=True, exist_ok=True)
         (args.output_dir / f"{report['buildId']}.json").write_text(
             json.dumps(report, indent=1) + "\n")
+        objects, dumps = objects_and_dumps(args.binary, args.build_dir, compile_db)
+        graph_path(args.output_dir, str(report["buildId"])).write_text(
+            json.dumps(inline_graph(args.binary, objects, dumps,
+                                    defined_functions(objects, args.build_dir)),
+                       separators=(",", ":"))
+            + "\n")
         # A running host reads the manifest of its own build, which a rebuild
-        # leaves in place; only the oldest beyond --keep go.
-        manifests = sorted(args.output_dir.glob("*.json"), key=lambda p: p.stat().st_mtime)
+        # leaves in place; only the oldest beyond --keep go, each with its
+        # inline graph.
+        manifests = sorted((p for p in args.output_dir.glob("*.json")
+                            if not p.name.endswith(".inline-graph.json")),
+                           key=lambda p: p.stat().st_mtime)
         for old in manifests[:-args.keep] if args.keep > 0 else []:
             old.unlink()
+            graph_path(args.output_dir, old.stem).unlink(missing_ok=True)
         if args.output:
             args.output.write_text(report["buildId"] + "\n")
         return 0
