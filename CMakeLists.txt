@@ -448,10 +448,12 @@ set_target_properties(agent_snippet_window_capture PROPERTIES
 agent_module(agent_snippet_window_capture)
 
 # Keeps a host built before the descriptor's executor field to the executor a
-# module declares there, through patch_bind: see the file.
+# module declares there, by wrapping the handlers in the host's command table:
+# see the file. It reads the host's private types, so access control is off.
 add_library(agent_snippet_executor_check MODULE src/agent/modules/executor_check.cpp)
-target_include_directories(agent_snippet_executor_check PRIVATE include)
+target_include_directories(agent_snippet_executor_check PRIVATE include src)
 target_link_libraries(agent_snippet_executor_check PRIVATE Qt6::Core)
+target_compile_options(agent_snippet_executor_check PRIVATE -fno-access-control)
 set_target_properties(agent_snippet_executor_check PROPERTIES
     PREFIX "" OUTPUT_NAME "agent_snippet_executor_check")
 agent_module(agent_snippet_executor_check)

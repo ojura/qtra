@@ -255,7 +255,10 @@ not follow them.
   "installed": <bool>}` before the module does anything else, and changes
   nothing; it is how a host built before the field, and a tool talking to one,
   learn the executor. In such a host, `agent_snippet_executor_check.so` keeps to
-  the declaration through `patch_bind`. `reload` runs a new generation under
+  the declaration by wrapping the handlers of the host's `snippet.run` and
+  `snippet.release` commands in its command table (see the module's file), with
+  the same refusal (`src/agent/declared_executor.h`); its status
+  (`{"action": "status"}`) lists the last refusals with their total. `reload` runs a new generation under
   the executor `module.list` reports, or else the one it answers to describe. A
   module that does not answer runs the question as an ordinary run; `reload`
   then treats that run as the new generation's, under the executor recorded

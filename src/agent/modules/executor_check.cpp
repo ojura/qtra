@@ -2,251 +2,403 @@
 // executor_utf8), kept to by a host built before it read that field.
 //
 // Such a host runs a module wherever a request says, so a widget-building
-// module run under render corrupts its heap. This module binds replacements of
-// the host's snippet.run and snippet.release handlers through patch_bind (in a
-// host whose patch_bind reaches only one function, the patch_bind bridge
-// supplies it): a module whose descriptor declares an executor is run and
-// released there when the request names none, and a request naming another is
-// refused with wrong_executor, as a host that reads the field does itself. It
-// finds a module's descriptor from the host's own module record
-// (ModuleRegistry::describe gives its handle), so it reads no host type's
-// layout. A host that reports declaredExecutor in module.list keeps to it
-// itself, and there this module installs nothing.
+// module run under render corrupts its heap. This module wraps the host's
+// handlers of the snippet.run and snippet.release commands: a module whose
+// descriptor declares an executor is run and released there when the request
+// names none, and a request naming another is refused with wrong_executor, in
+// the words a host that reads the field uses (agent/declared_executor.h, the
+// one definition of the rule and the refusal). A host that reports
+// declaredExecutor in module.list keeps to it itself, and there this module
+// installs nothing.
 //
-// Requests: {} installs, {"action": "status"} reports; release takes the
-// replacements out again. The handlers run on the GUI thread only, where the
-// install runs too, so no call reaches a replacement before its original is
-// stored.
+// Requests: {} installs, {"action": "status"} reports, {"describe": true}
+// answers from the descriptor; release puts the host's handlers back. Status
+// lists the last refusals (at most keptRefusals, the oldest dropped first) with
+// the total beside them, and how many requests were kept to a declaration. The
+// counters and the list are handed to the next generation.
+//
+// How it works. The host answers protocol commands from a table,
+// RuntimeAgent::m_commands: a std::vector of CommandEntry, each a command name,
+// the parameters it reads and its handler, a CommandHandler (std::function).
+// dispatchRequest finds the request's command there by name and calls the
+// entry's handler. This module moves the handler of the "snippet.run" and of
+// the "snippet.release" entry into a static of its own (previousRun,
+// previousRelease) and puts a wrapper in its place, which keeps to the
+// declaration and then calls the moved handler. Release moves the handlers
+// back. Nothing is patched and no code is written.
+//
+// Why replacing a handler of a running host is safe:
+//   - Every handler runs on the agent's thread, the thread dispatchRequest
+//     runs on, and so do this module's run and release (it declares gui, which
+//     is the root object's thread, the agent's). So no call into a handler is in
+//     progress on another thread while this module replaces it.
+//   - This module's run and release are not called from inside the handler
+//     that asked for them. handleSnippetRun and handleSnippetRelease answer the
+//     request and schedule the module's entry point (runSnippet: for gui,
+//     QMetaObject::invokeMethod on the root object with Qt::QueuedConnection;
+//     src/agent/runtime_agent.cpp at 7141818), so that handler has returned
+//     by the time the module runs. No handler in the host's source at 7141818
+//     runs a nested event loop (src/ has no QEventLoop or processEvents, and
+//     exec() only in main), so no handler is on the stack while queued calls
+//     run.
+//   - Even so, a handler that may be executing is only ever moved: never
+//     destroyed, and never left empty at a moment a call could arrive. The
+//     entry's handler is exchanged with a std::function holding the wrapper
+//     (std::swap, on this thread), and the moved handler lives on in this
+//     module's static. Moving it does not disturb a call in progress:
+//     libstdc++'s std::function::operator() (bits/std_function.h:587-591 in
+//     GCC 13) passes _M_functor by reference to _M_invoker, and the invoker
+//     (_M_invoke, :288-292) takes the target's address through _M_get_pointer
+//     before the call into the target begins. The host's core commands keep
+//     their closure ({this, the handler's member pointer}, 24 bytes) on the
+//     heap; their invoker (0x70ce0 in build 1b010c0c) loads the closure pointer
+//     and from it the handler's address and the object before `call *%rax`,
+//     and after the call touches only its own stack. The closure itself moves
+//     with the std::function, so it stays alive in its new owner.
+//   - The wrapper is a plain function. A std::function stores a function
+//     pointer in its own buffer (it fits _Any_data, :117-127), so the wrapper
+//     has no closure to destroy and reads nothing of itself; what it needs is
+//     in this module's statics, and modules are never unloaded.
+//   - Entries are found by name each time. registerCommand can reallocate the
+//     vector, so no pointer or reference into it is kept across calls.
+//   - At release, each entry's handler must still be this generation's
+//     wrapper (its target is compared). When another module has wrapped the
+//     entry since, the release refuses and says that the later wrapper goes
+//     first, since moving this module's handler back would drop that one.
+//
+// What it depends on in the host, all from src/agent/runtime_agent.h and
+// src/agent/module_registry.h:
+//   RuntimeAgent: a QObject child of the application object, found with
+//     qobject_cast (its staticMetaObject); its members m_commands and
+//     m_modules; RuntimeAgent::CommandEntry (name, handler);
+//     RuntimeAgent::CommandHandler; RuntimeAgent::Client; sendError(Client,
+//     requestId, code, message) and parseUnsignedInteger.
+//   runtime_agent::ModuleRegistry: module(id), moduleForHandle(handle), list()
+//     and describe(module); LoadedModule's kind and snippet.
+// The module is compiled with access control off for the private ones. It
+// reads those types' layouts, so it must be compiled against the host's own
+// copies of those headers: `agentctl compile src/agent/modules/executor_check.cpp
+// --host <pid>`. The module check admits it only when its record of the
+// headers agrees with the host's. A load that accepted a difference in a
+// header by hand (admittedBy "accepted") gives no such guarantee for that
+// header, so the module reads its own admission at install, from its
+// module.list entry or else from the patch-service module's stash entry
+// (agent/module_admission.h), and refuses to install when any header was
+// accepted.
 
 #include "agent/agent_abi.h"
+#include "agent/declared_executor.h"
+#include "agent/module_admission.h"
 #include "agent/module_handover.h"
+#include "agent/module_registry.h"
+#include "agent/runtime_agent.h"
 
-#include <QByteArray>
+#include <QCoreApplication>
+#include <QDateTime>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonValue>
 #include <QString>
 
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <tuple>
+#include <utility>
+
 #include <dlfcn.h>
 
-class QLocalSocket;
-
 namespace {
+
+namespace declared = runtime_agent::declared_executor;
+namespace admission = runtime_agent::module_admission;
 
 constexpr const char* descriptorName = "declared executor check";
 // Defined below; run answers describe from it.
 extern const RuntimeAgentSnippet descriptor;
 
-constexpr const char* runSymbol =
-    "_ZN12RuntimeAgent16handleSnippetRunEP12QLocalSocketRK10QJsonValueRK11QJsonObject";
-constexpr const char* releaseSymbol =
-    "_ZN12RuntimeAgent20handleSnippetReleaseEP12QLocalSocketRK10QJsonValueRK11QJsonObject";
-constexpr const char* sendErrorSymbol =
-    "_ZN12RuntimeAgent9sendErrorEP12QLocalSocketRK10QJsonValueRK7QStringS7_";
-constexpr const char* registrySymbol = "_ZN13runtime_agent14ModuleRegistry8instanceEv";
-constexpr const char* moduleSymbol = "_ZNK13runtime_agent14ModuleRegistry6moduleEy";
-constexpr const char* describeSymbol =
-    "_ZN13runtime_agent14ModuleRegistry8describeERKNS0_12LoadedModuleE";
+constexpr const char* runCommand = "snippet.run";
+constexpr const char* releaseCommand = "snippet.release";
+// How many refusals status lists; the total is reported beside them.
+constexpr qsizetype keptRefusals = 32;
 
-using Handler = void (*)(void* self, QLocalSocket* socket, const QJsonValue& requestId,
-                         const QJsonObject& parameters);
-using SendError = void (*)(void* self, QLocalSocket* socket, const QJsonValue& requestId,
-                           const QString& code, const QString& message);
-using Registry = void* (*)();
-using ModuleOf = void* (*)(const void* registry, unsigned long long id);
-using Describe = QJsonObject (*)(const void* module);
-using SnippetInit = const RuntimeAgentSnippet* (*)();
+using Handler = RuntimeAgent::CommandHandler;
+using Wrapper = void (*)(RuntimeAgent::Client, const QJsonValue&, const QJsonObject&);
 
-std::atomic<Handler> originalRun{nullptr};
-std::atomic<Handler> originalRelease{nullptr};
-std::uint64_t runBinding = 0;
-std::uint64_t releaseBinding = 0;
-int completed = 0;
-int refused = 0;
+RuntimeAgent* agent = nullptr;
+Handler previousRun;
+Handler previousRelease;
+bool installed = false;
+long long keptToDeclared = 0;
+long long refusedTotal = 0;
+QJsonArray refusals;
+module_handover::Keeper keeper;
 
-template <typename T>
-T symbol(const char* name)
+// The agent of this process: the one RuntimeAgent among the application
+// object's children, or null with the reason.
+RuntimeAgent* findAgent(QString& error)
 {
-    return reinterpret_cast<T>(::dlsym(RTLD_DEFAULT, name));
+    QCoreApplication* application = QCoreApplication::instance();
+    const QList<RuntimeAgent*> found = application != nullptr
+        ? application->findChildren<RuntimeAgent*>(Qt::FindDirectChildrenOnly)
+        : QList<RuntimeAgent*>{};
+    if (found.size() != 1) {
+        error = QStringLiteral("the application object has %1 RuntimeAgent children, and this module "
+                               "wraps the command table of exactly one")
+                    .arg(found.size());
+        return nullptr;
+    }
+    return found.front();
 }
 
-// The host's record of a module, as module.list shows it, or {}.
-QJsonObject hostRecordOf(const QJsonValue& id)
+// The command table's entry for `name`, or null.
+RuntimeAgent::CommandEntry* entryOf(const char* name)
 {
-    // Module ids arrive as decimal strings, or as numbers from older clients.
-    bool ok = id.isDouble() && id.toDouble() >= 1;
-    const unsigned long long number = id.isString()
-        ? id.toString().toULongLong(&ok)
-        : static_cast<unsigned long long>(id.toDouble());
-    auto registry = symbol<Registry>(registrySymbol);
-    auto moduleOf = symbol<ModuleOf>(moduleSymbol);
-    auto describe = symbol<Describe>(describeSymbol);
-    if (!ok || registry == nullptr || moduleOf == nullptr || describe == nullptr) {
-        return {};
+    for (RuntimeAgent::CommandEntry& entry : agent->m_commands) {
+        if (entry.name == QLatin1String(name)) {
+            return &entry;
+        }
     }
-    const void* module = moduleOf(registry(), number);
-    return module != nullptr ? describe(module) : QJsonObject{};
+    return nullptr;
 }
 
-// The executor a module's descriptor declares, or an empty string.
-QString declaredOf(const QJsonObject& record)
+bool holds(const Handler& handler, const Wrapper wrapper)
 {
-    if (record.value(QStringLiteral("kind")).toString() != QStringLiteral("snippet")) {
+    const Wrapper* target = handler.target<Wrapper>();
+    return target != nullptr && *target == wrapper;
+}
+
+QJsonObject handover()
+{
+    return {{QStringLiteral("keptToDeclared"), keptToDeclared},
+            {QStringLiteral("refusedTotal"), refusedTotal},
+            {QStringLiteral("refusals"), refusals}};
+}
+
+// The executor the module a request names declares, or an empty string.
+QString declaredFor(const QJsonObject& parameters)
+{
+    quint64 id = 0;
+    if (!RuntimeAgent::parseUnsignedInteger(parameters.value(QStringLiteral("moduleId")), id)) {
         return {};
     }
-    bool ok = false;
-    const QString text = record.value(QStringLiteral("handle")).toString();
-    void* handle = reinterpret_cast<void*>(text.mid(2).toULongLong(&ok, 16));
-    if (!ok || handle == nullptr) {
+    const runtime_agent::ModuleRegistry::LoadedModule* module = agent->m_modules.module(id);
+    if (module == nullptr || module->kind != QLatin1String("snippet") || module->snippet == nullptr) {
         return {};
     }
-    auto init = reinterpret_cast<SnippetInit>(::dlsym(handle, "runtime_agent_snippet_init"));
-    const RuntimeAgentSnippet* snippet = init != nullptr ? init() : nullptr;
-    if (snippet == nullptr
-        || snippet->struct_size < offsetof(RuntimeAgentSnippet, executor_utf8) + sizeof(const char*)
+    const RuntimeAgentSnippet* snippet = module->snippet;
+    if (snippet->struct_size < offsetof(RuntimeAgentSnippet, executor_utf8) + sizeof(const char*)
         || snippet->executor_utf8 == nullptr) {
         return {};
     }
     return QString::fromUtf8(snippet->executor_utf8);
 }
 
-// Runs the host's handler with the declared executor, or refuses a request
+// Calls the host's handler with the declared executor, or refuses a request
 // naming another.
-void kept(Handler original, const char* verb, void* self, QLocalSocket* socket,
+void kept(const declared::Verb verb, const Handler& previous, RuntimeAgent::Client client,
           const QJsonValue& requestId, const QJsonObject& parameters)
 {
-    const QString declared = declaredOf(hostRecordOf(parameters.value(QStringLiteral("moduleId"))));
-    if (declared.isEmpty()) {
-        original(self, socket, requestId, parameters);
+    const QString executor = declaredFor(parameters);
+    if (executor.isEmpty()) {
+        previous(std::move(client), requestId, parameters);
         return;
     }
-    const QString asked = parameters.value(QStringLiteral("executor")).toString();
-    if (!asked.isEmpty() && asked != declared) {
-        ++refused;
-        if (auto sendError = symbol<SendError>(sendErrorSymbol); sendError != nullptr) {
-            sendError(self, socket, requestId, QStringLiteral("wrong_executor"),
-                      QStringLiteral("this module declares the %1 executor in its descriptor, so it "
-                                     "%2 only there; run it with executor %1, or leave the executor out")
-                          .arg(declared, QString::fromLatin1(verb)));
+    if (declared::namesAnother(parameters, executor, verb)) {
+        ++refusedTotal;
+        refusals.append(QJsonObject{
+            {QStringLiteral("moduleId"), parameters.value(QStringLiteral("moduleId"))},
+            {QStringLiteral("verb"), QString::fromLatin1(declared::verbName(verb))},
+            {QStringLiteral("asked"), parameters.value(QStringLiteral("executor"))},
+            {QStringLiteral("declared"), executor},
+            {QStringLiteral("at"), QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)},
+        });
+        while (refusals.size() > keptRefusals) {
+            refusals.removeFirst();
         }
+        keeper.write(handover());
+        agent->sendError(std::move(client), requestId, QString::fromLatin1(declared::refusalCode),
+                         declared::refusal(executor, verb));
         return;
     }
-    ++completed;
+    ++keptToDeclared;
     QJsonObject withExecutor = parameters;
-    withExecutor.insert(QStringLiteral("executor"), declared);
-    original(self, socket, requestId, withExecutor);
+    withExecutor.insert(QStringLiteral("executor"), executor);
+    previous(std::move(client), requestId, withExecutor);
 }
 
-void checkedRun(void* self, QLocalSocket* socket, const QJsonValue& requestId,
-                const QJsonObject& parameters)
+void wrappedRun(RuntimeAgent::Client client, const QJsonValue& requestId, const QJsonObject& parameters)
 {
-    kept(originalRun.load(), "runs", self, socket, requestId, parameters);
+    kept(declared::Verb::Run, previousRun, std::move(client), requestId, parameters);
 }
 
-void checkedRelease(void* self, QLocalSocket* socket, const QJsonValue& requestId,
+void wrappedRelease(RuntimeAgent::Client client, const QJsonValue& requestId,
                     const QJsonObject& parameters)
 {
-    kept(originalRelease.load(), "releases", self, socket, requestId, parameters);
+    kept(declared::Verb::Release, previousRelease, std::move(client), requestId, parameters);
 }
 
 // Whether the host keeps to declared executors itself: it then reports
-// declaredExecutor for every module, and module 1 exists once any has loaded.
-bool hostKeepsItself()
+// declaredExecutor for every module, this one included.
+bool hostKeepsItself(const RuntimeAgent* found)
 {
-    return hostRecordOf(QJsonValue(QStringLiteral("1"))).contains(QStringLiteral("declaredExecutor"));
+    const QJsonArray modules = found->m_modules.list();
+    return !modules.isEmpty() && modules.first().toObject().contains(QStringLiteral("declaredExecutor"));
 }
 
-QJsonObject status()
+// How this module was let in, from its module.list entry when that reports it,
+// else from the stash entry the patch-service module's check wrote for its
+// handle; false when neither says.
+bool ownAdmission(const RuntimeAgentHost* host, const RuntimeAgent* found,
+                  runtime_agent::ModuleAdmission& own)
 {
-    return {{QStringLiteral("installed"), runBinding != 0 && releaseBinding != 0},
-            {QStringLiteral("hostKeepsItself"), hostKeepsItself()},
-            {QStringLiteral("runBinding"), QString::number(runBinding)},
-            {QStringLiteral("releaseBinding"), QString::number(releaseBinding)},
-            {QStringLiteral("keptToDeclared"), completed},
-            {QStringLiteral("refused"), refused}};
+    Dl_info info{};
+    void* handle = ::dladdr(reinterpret_cast<const void*>(&descriptor), &info) != 0
+        ? ::dlopen(info.dli_fname, RTLD_NOW | RTLD_NOLOAD)
+        : nullptr;
+    if (handle == nullptr) {
+        return false;
+    }
+    const runtime_agent::ModuleRegistry::LoadedModule* module = found->m_modules.moduleForHandle(handle);
+    ::dlclose(handle);
+    if (module == nullptr) {
+        return false;
+    }
+    const QJsonObject entry = runtime_agent::ModuleRegistry::describe(*module);
+    if (admission::reported(entry)) {
+        own.by = entry.value(admission::admittedBy).toString();
+        own.accepted.clear();
+        for (const QJsonValue& header : entry.value(admission::acceptedHeaders).toArray()) {
+            own.accepted.append(header.toString());
+        }
+        return true;
+    }
+    const QByteArray key = admission::stashKey(QString::fromLatin1(admission::checkModuleName),
+                                               entry.value(QStringLiteral("handle")).toString())
+                               .toUtf8();
+    const std::int64_t size = host->stash_get(host->agent_context, key.constData(), nullptr, 0);
+    if (size <= 0) {
+        return false;
+    }
+    QByteArray bytes(static_cast<qsizetype>(size), Qt::Uninitialized);
+    host->stash_get(host->agent_context, key.constData(), bytes.data(), size);
+    return admission::fromEntry(bytes, own);
 }
 
-bool bind(const RuntimeAgentHost* host, const char* name, void* replacement,
-          std::atomic<Handler>& original, std::uint64_t& binding, QString& error)
+QJsonObject status(const RuntimeAgent* found)
 {
-    void* target = ::dlsym(RTLD_DEFAULT, name);
-    if (target == nullptr) {
-        error = QStringLiteral("this host has no %1").arg(QString::fromLatin1(name));
-        return false;
+    QJsonObject result = handover();
+    result.insert(QStringLiteral("installed"), installed);
+    result.insert(QStringLiteral("keptRefusals"), static_cast<qint64>(keptRefusals));
+    result.insert(QStringLiteral("hostKeepsItself"), found != nullptr && hostKeepsItself(found));
+    return result;
+}
+
+void install(const RuntimeAgentHost* host, RuntimeAgent* found, const QJsonObject& handed)
+{
+    runtime_agent::ModuleAdmission own;
+    if (ownAdmission(host, found, own) && !own.accepted.isEmpty()) {
+        host->fail(host->invocation_context,
+                   QStringLiteral("this module was loaded with accepted differences in %1, so its copy "
+                                  "of the host's headers may not describe the command table it would "
+                                  "change; build it against the host's interface (agentctl compile "
+                                  "src/agent/modules/executor_check.cpp --host <pid>) and load it "
+                                  "without accepted headers")
+                       .arg(own.accepted.join(QStringLiteral(", ")))
+                       .toUtf8()
+                       .constData());
+        return;
     }
-    RuntimeAgentPatchBinding out{};
-    const std::int32_t code = host->patch_bind(host->agent_context, target, replacement,
-                                               RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE, &out);
-    if (code != RUNTIME_AGENT_PATCH_OK) {
-        error = QStringLiteral("patch_bind refused %1 with code %2; the host's patch_bind reaches "
-                               "only the function it was written for unless the patch_bind bridge "
-                               "is installed")
-                    .arg(QString::fromLatin1(name))
-                    .arg(code);
-        return false;
+    agent = found;
+    RuntimeAgent::CommandEntry* runEntry = entryOf(runCommand);
+    RuntimeAgent::CommandEntry* releaseEntry = entryOf(releaseCommand);
+    if (runEntry == nullptr || releaseEntry == nullptr || !runEntry->handler || !releaseEntry->handler) {
+        host->fail(host->invocation_context,
+                   QStringLiteral("the host's command table has no handler for %1, so nothing was wrapped")
+                       .arg(QString::fromLatin1(runEntry == nullptr || !runEntry->handler ? runCommand
+                                                                                        : releaseCommand))
+                       .toUtf8()
+                       .constData());
+        return;
     }
-    original.store(reinterpret_cast<Handler>(out.original));
-    binding = out.id;
-    return true;
+    keptToDeclared = handed.value(QStringLiteral("keptToDeclared")).toInteger();
+    refusedTotal = handed.value(QStringLiteral("refusedTotal")).toInteger();
+    refusals = handed.value(QStringLiteral("refusals")).toArray();
+    // Each exchange leaves the entry holding a handler at every moment: the
+    // swap puts the wrapper in and takes the host's handler out in one step on
+    // this thread, and the host's handler is then moved into the static.
+    Handler releaseWrapper(static_cast<Wrapper>(&wrappedRelease));
+    std::swap(releaseEntry->handler, releaseWrapper);
+    previousRelease = std::move(releaseWrapper);
+    Handler runWrapper(static_cast<Wrapper>(&wrappedRun));
+    std::swap(runEntry->handler, runWrapper);
+    previousRun = std::move(runWrapper);
+    installed = true;
+    keeper.write(handover());
+    module_handover::markInstalled(host, descriptorName);
 }
 
 void run(const RuntimeAgentHost* host)
 {
-    const QJsonObject request = module_handover::request(host);
-    if (module_handover::answerDescribe(host, request, descriptor, runBinding != 0)) {
+    QJsonObject request = module_handover::request(host);
+    if (module_handover::answerDescribe(host, request, descriptor, installed)) {
         return;
     }
-    if (request.value(QStringLiteral("action")).toString() == QStringLiteral("status")) {
-        module_handover::complete(host, status());
+    keeper.attach(host, descriptorName);
+    QString error;
+    RuntimeAgent* found = agent != nullptr ? agent : findAgent(error);
+    if (request.value(QStringLiteral("action")).toString() == QStringLiteral("status") || installed) {
+        module_handover::complete(host, status(found));
         return;
     }
-    if (runBinding != 0) {
-        module_handover::complete(host, status());
+    if (found == nullptr) {
+        host->fail(host->invocation_context, error.toUtf8().constData());
         return;
     }
-    if (hostKeepsItself()) {
-        QJsonObject result = status();
+    if (hostKeepsItself(found)) {
+        QJsonObject result = status(found);
         result.insert(QStringLiteral("note"), QStringLiteral("this host keeps to declared executors "
                                                               "itself, so nothing was installed"));
         module_handover::complete(host, result);
         return;
     }
-    QString error;
-    if (!bind(host, releaseSymbol, reinterpret_cast<void*>(&checkedRelease), originalRelease,
-              releaseBinding, error)) {
-        host->fail(host->invocation_context, error.toUtf8().constData());
-        return;
+    install(host, found, module_handover::withHandover(module_handover::handed(host, descriptorName), request));
+    if (installed) {
+        module_handover::complete(host, status(found));
     }
-    if (!bind(host, runSymbol, reinterpret_cast<void*>(&checkedRun), originalRun, runBinding, error)) {
-        (void)host->patch_unbind(host->agent_context, releaseBinding);
-        releaseBinding = 0;
-        host->fail(host->invocation_context, error.toUtf8().constData());
-        return;
-    }
-    module_handover::complete(host, status());
 }
 
 void release(const RuntimeAgentHost* host)
 {
-    for (std::uint64_t* binding : {&runBinding, &releaseBinding}) {
-        if (*binding != 0) {
-            const std::int32_t code = host->patch_unbind(host->agent_context, *binding);
-            if (code != RUNTIME_AGENT_PATCH_OK) {
-                host->fail(host->invocation_context,
-                           QStringLiteral("patch_unbind refused binding %1 with code %2")
-                               .arg(*binding)
-                               .arg(code)
-                               .toUtf8()
-                               .constData());
-                return;
-            }
-            *binding = 0;
+    if (!installed) {
+        module_handover::complete(host, status(agent));
+        return;
+    }
+    RuntimeAgent::CommandEntry* runEntry = entryOf(runCommand);
+    RuntimeAgent::CommandEntry* releaseEntry = entryOf(releaseCommand);
+    for (const auto& [entry, wrapper, name] :
+         {std::tuple{runEntry, static_cast<Wrapper>(&wrappedRun), runCommand},
+          std::tuple{releaseEntry, static_cast<Wrapper>(&wrappedRelease), releaseCommand}}) {
+        if (entry == nullptr || !holds(entry->handler, wrapper)) {
+            host->fail(host->invocation_context,
+                       QStringLiteral("the %1 entry's handler is no longer this module's wrapper: a module "
+                                      "loaded later has wrapped it, so that module is released first, "
+                                      "and then this one")
+                           .arg(QString::fromLatin1(name))
+                           .toUtf8()
+                           .constData());
+            return;
         }
     }
-    module_handover::complete(host, status());
+    // The wrapper that comes out is a plain function pointer and owns nothing.
+    std::swap(releaseEntry->handler, previousRelease);
+    std::swap(runEntry->handler, previousRun);
+    previousRelease = Handler();
+    previousRun = Handler();
+    installed = false;
+    keeper.writeLast(handover());
+    module_handover::markReleased(host, descriptorName);
+    module_handover::complete(host, status(agent));
 }
 
 const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnippet), descriptorName,

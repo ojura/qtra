@@ -1507,9 +1507,15 @@ there when a request names no executor, refuses a request naming another with
 `wrong_executor`, and shows the declaration in `module.list` as
 `declaredExecutor`; `module_handover::answerDescribe` answers
 `{"describe": true}` from it, which is how a host built before the field learns
-it. In such a host, `agent_snippet_executor_check.so` keeps to the declaration
-by binding replacements of the host's `snippet.run` and `snippet.release`
-handlers through `patch_bind`.
+it. In such a host, `agent_snippet_executor_check.so` keeps to the declaration:
+it wraps the handlers of the `snippet.run` and `snippet.release` entries of the
+host's command table, moving each handler into the module and putting a wrapper
+in its place, and its release moves them back. It reads the host's own types for
+that, so it is built against the host's interface (`agentctl.py compile
+src/agent/modules/executor_check.cpp --host <pid>`), and it refuses to install
+when its load accepted a header difference by hand. Its status lists the last
+refusals. The refusal's code and words are those of the host that reads the
+field (`src/agent/declared_executor.h`).
 
 `RUNTIME_AGENT_ABI` is 1 and stays 1. It would earn its keep by refusing a
 module built against a header this host no longer has, and nothing is in that
