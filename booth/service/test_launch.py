@@ -28,10 +28,28 @@ class LaunchTests(unittest.TestCase):
         paths.start()
         self.addCleanup(paths.stop)
 
-    def record_process(self, data, port):
-        command = ['python3', str(launch.ROOT / 'server.py'), '--data', str(data), '--port', str(port)]
+    def record_process(self, data, port, script=None):
+        command = ['python3', str(script or launch.ROOT / 'server.py'), '--data', str(data), '--port', str(port)]
         (self.process / 'cmdline').write_bytes(b'\0'.join(part.encode() for part in command) + b'\0')
         (self.data / 'server.pid').write_text('12345')
+
+    def test_the_service_is_recognised_however_its_script_was_named(self):
+        link = self.root / 'linked-service'
+        link.symlink_to(launch.ROOT, target_is_directory=True)
+        relative = (launch.ROOT / 'server.py').relative_to(launch.REPO)
+        for script in (launch.ROOT / 'server.py', relative, link / 'server.py'):
+            with self.subTest(script=str(script)):
+                self.record_process(self.data, 8787, script)
+                self.assertEqual(launch.owned_server(self.data, 8787), 12345)
+
+    def test_another_server_script_is_not_the_service(self):
+        other = self.root / 'server.py'
+        other.write_text('')
+        self.record_process(self.data, 8787, other)
+        with patch.object(launch.os, 'kill') as kill:
+            with self.assertRaisesRegex(RuntimeError, 'another command'):
+                launch.stop_server(self.data, 8787)
+        kill.assert_not_called()
 
     def test_stop_rejects_a_pid_using_another_data_directory(self):
         self.record_process(self.root / 'another-party', 8787)

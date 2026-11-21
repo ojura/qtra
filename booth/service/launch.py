@@ -34,9 +34,11 @@ def owned_server(data, expected_port=None):
         if process.stat().st_uid != os.getuid():
             raise RuntimeError(f'PID {pid} belongs to another user; it will not be signalled.')
         command = (process / 'cmdline').read_bytes().split(b'\0')
-        script = str(ROOT / 'server.py').encode()
-        correct_script = script in command or (b'booth/service/server.py' in command and (process / 'cwd').resolve() == REPO)
-        if not correct_script:
+        # The process may name the script relative to its working directory or
+        # through a link; either way it has to be this folder's server.py.
+        cwd = (process / 'cwd').resolve()
+        script = (ROOT / 'server.py').resolve()
+        if not any(part and (cwd / os.fsdecode(part)).resolve() == script for part in command):
             raise RuntimeError(f'PID {pid} belongs to another command; it will not be signalled.')
         arguments = [part.decode() for part in command if part]
         def option(name, default):
