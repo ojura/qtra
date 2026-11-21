@@ -801,6 +801,29 @@ class PartyDance(unittest.TestCase):
                 self.assertLessEqual({"dance.tram.route", "dance.tram.sign"}, texts, "the tram's sign was not fitted")
         self.run_dance(restore=True)
 
+    def test_a_held_prop_eases_to_its_other_hand(self):
+        # When moving scenery takes a held prop's place, the prop changes
+        # hand or height. It moves there over a third of a second from where
+        # it was drawn: a change seen between two samples closer than that
+        # must find the prop still on its way.
+        self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path)
+        changes = 0
+        for act in ("disco", "streamers", "conga", "kolo", "tram", "stadium"):
+            self.run_dance(act=act)
+            previous, start = {}, time.monotonic()
+            while time.monotonic() - start < 12:
+                sampled = time.monotonic()
+                props = {p["carrier"]: p for p in self.run_dance()["props"] if p["carry"] == "held"}
+                for carrier, prop in props.items():
+                    before = previous.get(carrier)
+                    if before and (before[1]["side"], before[1]["pose"]) != (prop["side"], prop["pose"]):
+                        changes += 1
+                        if sampled - before[0] < .3:
+                            self.assertLess(prop["moveProgress"], 1, f"{act}: {carrier}'s prop jumped to its {prop['side']} hand")
+                    previous[carrier] = (sampled, prop)
+        self.assertGreater(changes, 0, "no held prop changed hand or height in any act, so nothing was checked")
+        self.run_dance(restore=True)
+
     def test_performers_keep_clear_of_the_acts_text(self):
         # An act's text (the tram's sign, the stadium's card) and the props its
         # performers carry are never covered by a visiting performer, its

@@ -230,10 +230,15 @@ private:
     };
     struct PropPlacement {
         QString theme; bool worn = false, ok = false, raised = false; double scale = 1; int side = 1;
+        double progress = 1;   // how far an eased change of hand or height has come
         QPointF grip; QRectF box; QStringList collisions;
     };
     struct Obstacle { QString name; QRectF box; };   // in the carrier's units
     static constexpr double propMargin = 6;
+    // A held prop that changes hand or height moves there over this long,
+    // from where it was drawn, instead of jumping.
+    static constexpr double propEaseSeconds = .35;
+    struct PropMove { QPointF from; double start = 0; };
     // A held prop is drawn at the largest of these scales that finds free space.
     static constexpr std::array<double, 7> heldScales{1.35, 1.2, 1.05, .9, .75, .6, .45};
     void invalidateScene() { if (scene_) scene_->invalidate(); }
@@ -261,7 +266,7 @@ private:
         // carried prop goes, decided once for the frame before anything is drawn.
         cast_ = cast(currentAct(), w, h, u, t);
         regions_ = actRegions(currentAct(), cast_, w, h, u, t);
-        placeProps();
+        placeProps(t);
         // Frame::add executes each painter callback immediately and records its drawing.
         // The controller itself is the seventh act.
         if (currentAct() == QStringLiteral("matrix") && des_) { mirror_.refresh(des_); view_.submit(frame, mirror_, w, h, t, pulse_, devicePixelRatioF()); }
@@ -510,8 +515,9 @@ private:
     // a slot of its own size.
     // Places every carried prop of the frame, in cast order: each prop keeps
     // clear of the regions except its own carrier's, and of the props placed
-    // before it.
-    void placeProps()
+    // before it. When moving scenery takes a held prop's place it changes hand
+    // or height, and the drawn prop eases to the new grip.
+    void placeProps(double t)
     {
         const QHash<QString, PropPlacement> previous = placements_;
         placements_.clear();
@@ -524,8 +530,21 @@ private:
                 if (region.name != performer.name) obstacles.push_back({region.name, toPerformer.mapRect(region.box)});
             for (const auto& prop : placed) obstacles.push_back({prop.name, toPerformer.mapRect(prop.box)});
             const auto last = previous.constFind(performer.name);
-            const PropPlacement place = placeProp(performer, propTheme(performer.toast), obstacles,
-                                                  last == previous.constEnd() ? nullptr : &*last);
+            PropPlacement place = placeProp(performer, propTheme(performer.toast), obstacles,
+                                            last == previous.constEnd() ? nullptr : &*last);
+            if (last != previous.constEnd() && !place.worn && !last->worn
+                && (last->side != place.side || last->raised != place.raised))
+                propMoves_.insert(performer.name, {last->grip, t});
+            if (const auto move = propMoves_.constFind(performer.name); move != propMoves_.constEnd()) {
+                const double k = std::clamp((t - move->start) / propEaseSeconds, 0.0, 1.0);
+                if (k >= 1 || place.worn) propMoves_.erase(move);
+                else {
+                    const QPointF grip = move->from + (place.grip - move->from) * (k * k * (3 - 2 * k));
+                    place.box.translate(grip - place.grip);
+                    place.grip = grip;
+                    place.progress = k;
+                }
+            }
             placements_.insert(performer.name, place);
             placed.push_back({QStringLiteral("prop.") + performer.name, performer.upper().mapRect(place.box)});
         }
@@ -935,6 +954,7 @@ private:
             {QStringLiteral("side"), place.side > 0 ? QStringLiteral("right") : QStringLiteral("left")},
             {QStringLiteral("pose"), place.worn ? QStringLiteral("on head") : place.raised ? QStringLiteral("raised") : QStringLiteral("beside")},
             {QStringLiteral("scale"), place.scale}, {QStringLiteral("grip"), QJsonArray{grip.x(), grip.y()}},
+            {QStringLiteral("moveProgress"), place.progress},
             {QStringLiteral("box"), rect(place.box)}, {QStringLiteral("head"), rect(carrier.head)},
             {QStringLiteral("body"), rect(carrier.body)}, {QStringLiteral("own"), rect(carrier.own())},
             {QStringLiteral("collisions"), QJsonArray::fromStringList(place.collisions)},
@@ -1282,6 +1302,7 @@ private:
     quint64 frames_ = 0, beats_ = 0; qint64 formStartedAt_ = 0, formIntervalMs_ = 60000;
     QHash<QString, QRectF> propBounds_; QJsonArray propReport_, regionReport_;
     std::vector<Performer> cast_; std::vector<party_scene::KeepClear> regions_, propRegions_; QHash<QString, PropPlacement> placements_;
+    QHash<QString, PropMove> propMoves_;
     int cycle_ = 0, songRevision_ = 0; double pulse_ = 0, bpm_ = 0, drawMs_ = 0, energy_ = .7; bool cool_ = true;
 };
 
