@@ -313,6 +313,19 @@ def watch(client, after=None, cursor=None, wait=25, once=False, raw=False):
             return
 
 
+def read_inbox(client, mark=True):
+    """The latest messages. Reading them is what a guest's read receipt
+    reports, so the guests' messages shown are marked read through the newest
+    one, unless mark is false."""
+    chat = client.call('/api/chat')
+    guests = [message['id'] for message in chat.get('messages', [])
+              if isinstance(message, dict) and message.get('role') == 'user' and type(message.get('id')) is int]
+    if mark and guests:
+        client.call('/api/admin/heartbeat', {'readThrough': max(guests)})
+        chat = {**chat, 'markedReadThrough': max(guests)}
+    return chat
+
+
 def listen(client, data, wait=25, once=False, raw=False, skip_backlog=False):
     """The guest listener: the one event loop the live DJ agent runs, resuming
     the cursor kept in the state directory. It holds an exclusive lock beside
@@ -419,7 +432,8 @@ def main(argv=None):
     sub = parser.add_subparsers(dest='command', required=True)
     sub.add_parser('status').add_argument('--cached', action='store_true')
     sub.add_parser('history')
-    sub.add_parser('inbox')
+    p = sub.add_parser('inbox', help='The latest messages; marks the guests\' messages shown as read.')
+    p.add_argument('--peek', action='store_true', help='Show without marking them read.')
     sub.add_parser('queue')
     sub.add_parser('message-info').add_argument('id', type=int)
     p = sub.add_parser('presence', help='Assert actual agent availability once; never runs a heartbeat loop.')
@@ -478,7 +492,7 @@ def main(argv=None):
                       'context': [item for item in synced['observation']['queue'] if item['source'] == 'context'],
                       'pending': concise_state(synced['state'])['pending']}
         elif args.command == 'inbox':
-            result = client.call('/api/chat')
+            result = read_inbox(client, mark=not args.peek)
         elif args.command == 'message-info':
             result = client.call('/api/admin/message-info?' + urllib.parse.urlencode({'id': args.id}))
         elif args.command == 'presence':

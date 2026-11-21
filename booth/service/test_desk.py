@@ -632,6 +632,21 @@ class DeskTests(unittest.TestCase):
         self.assertTrue(self.cursor.exists(), 'The delivered initial resume point was not persisted.')
         self.assertEqual(json.loads(self.cursor.read_text()), {'lastId': 40})
 
+    def test_reading_the_inbox_marks_the_guests_messages_read(self):
+        chat = {'messages': [{'id': 344, 'role': 'assistant', 'text': 'Odgovor'},
+                             {'id': 345, 'role': 'user', 'text': 'položaj tri robota'},
+                             {'id': 346, 'role': 'user', 'text': 'zašto im se ne vide nazivi?'}], 'dj': {}}
+        client = ScriptedClient(('/api/chat', chat), ('/api/admin/heartbeat', {'dj': {}}))
+        result = desk.read_inbox(client)
+        self.assertEqual(client.calls[1], ('/api/admin/heartbeat', {'readThrough': 346}))
+        self.assertEqual(result['markedReadThrough'], 346)
+        peek = ScriptedClient(('/api/chat', chat))
+        self.assertNotIn('markedReadThrough', desk.read_inbox(peek, mark=False))
+        self.assertEqual(len(peek.calls), 1)
+        quiet = ScriptedClient(('/api/chat', {'messages': [{'id': 344, 'role': 'assistant'}]}))
+        desk.read_inbox(quiet)
+        self.assertEqual(len(quiet.calls), 1)
+
     def test_the_guest_listener_resumes_the_cursor_in_the_state_directory(self):
         cursor = self.data / desk.GUEST_LISTENER_CURSOR
         cursor.write_text('{"lastId": 1262}')

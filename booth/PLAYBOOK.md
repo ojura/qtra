@@ -32,7 +32,7 @@ python3 booth/dj.py --operator 'live-dj' listen
 
 What the agent does with each event the listener delivers:
 
-- `chat`: a guest's message. Read it, mark the work it needs and answer it in the same minute; a song request inside it follows the next item.
+- `chat`: a guest's message. Read it, mark the work it needs and answer it in the same minute; a song request inside it follows the next item. `dj.py inbox` marks the guests' messages it shows as read, which is what the guest's read receipt reports (`--peek` looks without marking); nothing else marks them, so a message the agent has answered still shows "delivered" until the inbox is read.
 - `request`, `queued`, `queue_retry`, `queue_uncertain`, `queue_restored`, `removed`: a guest's song request and what became of it. Acknowledge a new request with its stable request ID, then fit it into the next two or three songs; an uncertain add is inspected, never sent again.
 - `search_description`: a guest asked the DJ to find a song from a description. Resolve it with exact catalogue tracks or a clarifying note.
 - `track`, `queue_changed`, `playback`: the music moved. Re-plan the front of the queue and check whether a dedication or a karaoke turn is due.
