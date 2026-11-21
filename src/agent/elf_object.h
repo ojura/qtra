@@ -108,7 +108,7 @@ struct LoadedObject {
 // The loaded object an address is in, with its .symtab read once and kept
 // (objects are never unloaded). Null with error set when the address is in
 // no loaded object. A file that could not be read gives an object whose
-// readError says why.
+// readError says why; that object is not kept, so the next lookup reads again.
 [[nodiscard]] std::shared_ptr<const LoadedObject> loadedObjectAt(const void* address,
                                                                 std::string& error);
 

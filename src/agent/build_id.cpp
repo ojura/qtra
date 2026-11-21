@@ -2,9 +2,10 @@
 
 #if defined(__linux__)
 
+#include "agent/elf_note.h"
+
 #include <link.h>
 
-#include <cstring>
 #include <string>
 
 namespace {
@@ -39,21 +40,11 @@ int visitObject(dl_phdr_info* info, std::size_t, void* data)
             continue;
         }
         const auto* cursor = reinterpret_cast<const char*>(info->dlpi_addr + header.p_vaddr);
-        const char* end = cursor + header.p_memsz;
-        while (cursor + sizeof(ElfW(Nhdr)) <= end) {
-            const auto* note = reinterpret_cast<const ElfW(Nhdr)*>(cursor);
-            const char* name = cursor + sizeof(ElfW(Nhdr));
-            const char* description = name + ((note->n_namesz + 3) & ~3u);
-            if (description + note->n_descsz > end) {
-                break;
-            }
-            if (note->n_type == NT_GNU_BUILD_ID
-                && note->n_namesz == 4
-                && std::memcmp(name, "GNU", 4) == 0) {
-                search->buildId = std::string(description, note->n_descsz);
-                return 1;
-            }
-            cursor = description + ((note->n_descsz + 3) & ~3u);
+        const unsigned char* id = nullptr;
+        std::size_t size = 0;
+        if (runtime_agent::findGnuBuildId(cursor, cursor + header.p_memsz, id, size)) {
+            search->buildId = std::string(reinterpret_cast<const char*>(id), size);
+            return 1;
         }
     }
     return 1;

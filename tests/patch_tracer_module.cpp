@@ -44,11 +44,16 @@ __attribute__((visibility("hidden"))) std::uint64_t tracer_slot_calls[2];
 __attribute__((visibility("hidden"))) RuntimeAgentPatchBinding tracer_slot_binding[2];
 }
 
-// Each thunk counts the call and jumps to the original. A host that fills the
-// binding only after the replacement is selected (one built before the
-// general patch_bind, answering through a bridge) leaves a moment in which
-// original is still zero; a call arriving then waits for it in r11, which no
-// call passes an argument in.
+// Each thunk counts the call and jumps to the original. It waits out one
+// window. A host built before the general patch_bind (build 1b010c0c, whose
+// patch_bind the patch_bind bridge answers) copies the binding into this
+// module's struct only after the bridge has selected the replacement: its
+// hostPatchBind copies it once the patch provider returns, and the provider
+// (ModuleManager::bindReplacement, which the bridge redirects) never receives
+// the module's struct. A call from another thread between the selection and
+// that copy finds original still zero, so the thunk waits for it in r11, which
+// no call passes an argument in. A host built from master fills the binding
+// before it selects the replacement.
 asm(R"(
     .text
     .p2align 4

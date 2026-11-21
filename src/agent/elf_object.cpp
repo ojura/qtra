@@ -1,5 +1,7 @@
 #include "agent/elf_object.h"
 
+#include "agent/elf_note.h"
+
 #include <algorithm>
 #include <cerrno>
 #include <cstdio>
@@ -40,20 +42,9 @@ std::string hexNumber(const std::uint64_t value)
 // The GNU build id in a run of note records, as hex, or empty.
 std::string buildIdInNotes(const char* cursor, const char* const end)
 {
-    while (cursor + sizeof(Elf64_Nhdr) <= end) {
-        Elf64_Nhdr note{};
-        std::memcpy(&note, cursor, sizeof note);
-        const char* name = cursor + sizeof note;
-        const char* description = name + ((note.n_namesz + 3U) & ~3U);
-        if (description + note.n_descsz > end) {
-            break;
-        }
-        if (note.n_type == NT_GNU_BUILD_ID && note.n_namesz == 4 && std::memcmp(name, "GNU", 4) == 0) {
-            return hex(reinterpret_cast<const unsigned char*>(description), note.n_descsz);
-        }
-        cursor = description + ((note.n_descsz + 3U) & ~3U);
-    }
-    return {};
+    const unsigned char* id = nullptr;
+    std::size_t size = 0;
+    return findGnuBuildId(cursor, end, id, size) ? hex(id, size) : std::string();
 }
 
 } // namespace
@@ -480,13 +471,18 @@ std::shared_ptr<const LoadedObject> loadedObjectAt(const void* address, std::str
         },
         &first);
     search.mainProgram = search.bias == first.bias && search.name.empty();
+    // Only an object whose file was read is kept: while a read fails, each
+    // lookup tries again, so supplying the file (or the capability) takes
+    // effect at the next request.
     const std::lock_guard<std::mutex> hold(objectsLock);
     const auto known = objects.find(search.bias);
     if (known != objects.end() && known->second->buildId == search.buildId) {
         return known->second;
     }
     auto object = readObject(search, search.address);
-    objects[search.bias] = object;
+    if (object->readError.empty()) {
+        objects[search.bias] = object;
+    }
     return object;
 }
 
@@ -685,7 +681,10 @@ bool resolveFunction(const FunctionQuery& query, FunctionSymbol& function, std::
     }
     if (candidates.empty()) {
         error = "neither the dynamic symbols nor the .symtab of " + objectName(*object)
-            + " have a function called " + query.name;
+            + " have a function called " + query.name
+            + (wholeProcess ? ". A local function of a loaded module is found by naming that module as "
+                              "the object: the path it was loaded from, its handle, or an address inside it"
+                            : "");
         return false;
     }
     const ElfSymbol* chosen = nullptr;
