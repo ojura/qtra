@@ -915,6 +915,22 @@ class ObjectFile:
     flags: dict[int, str]
     labels: dict[str, tuple[int, int]]
     relocations: dict[int, dict[int, tuple[str, str, int]]]
+    # The named objects and functions of each section, by where they start:
+    # (start, size, name). A relocation against a section, which a compiler
+    # writes for a local object, reaches the one covering its offset.
+    named: dict[int, list[tuple[int, int, str]]] = dataclasses.field(default_factory=dict)
+
+    def named_at(self, label: str, offset: int) -> tuple[str, int] | None:
+        """The named object a reference to label+offset reaches, and the
+        offset into it, or None."""
+        if label not in self.labels:
+            return None
+        index, value = self.labels[label]
+        at = value + offset
+        for start, size, name in self.named.get(index, []):
+            if not name.startswith(".L") and start <= at < start + max(size, 1):
+                return name, at - start
+        return None
 
 
 _OBJECTS: dict[str, ObjectFile] = {}
@@ -938,8 +954,11 @@ def object_file(path: pathlib.Path) -> ObjectFile:
         if found:
             flags[int(found.group(1))] = found.group(4)
     labels = {section.name: (section.index, 0) for section in sections if section.name}
+    named: dict[int, list[tuple[int, int, str]]] = {}
     for symbol in elf_file.symbols(data):
         labels.setdefault(symbol.name, (symbol.section, symbol.value))
+        if symbol.name:
+            named.setdefault(symbol.section, []).append((symbol.value, symbol.size, symbol.name))
     by_name = {section.name: section.index for section in sections}
     relocations: dict[int, dict[int, tuple[str, str, int]]] = {}
     current = None
@@ -955,7 +974,7 @@ def object_file(path: pathlib.Path) -> ObjectFile:
         sign = -1 if "-" in parts[-2:] else 1
         addend = sign * int(parts[-1], 16) if parts[-2] in ("+", "-") else 0
         relocations.setdefault(current, {})[int(parts[0], 16)] = (parts[2], parts[4], addend)
-    _OBJECTS[key] = ObjectFile(data, sections, flags, labels, relocations)
+    _OBJECTS[key] = ObjectFile(data, sections, flags, labels, relocations, named)
     return _OBJECTS[key]
 
 
@@ -988,11 +1007,88 @@ def object_constant(obj: ObjectFile, label: str, offset: int) -> tuple[str, Any]
     end = section.offset + section.size
     flags = obj.flags.get(index, "")
     if "S" in flags:
-        stop = obj.data.index(b"\0", start, end) + 1 if b"\0" in obj.data[start:end] else end
-        return ("string", obj.data[start:stop])
+        # Up to and with its terminator, a zero character of the section's
+        # character width (2 for the UTF-16 text of a QStringLiteral).
+        return ("string", _terminated(obj.data[start:end], max(section.entry_size, 1)))
     if "M" in flags and section.entry_size:
-        return ("bytes", obj.data[start:start + section.entry_size])
-    return ("bytes", obj.data[start:end])
+        # From where the reference points to the end of its entry: an access
+        # into the second half of a 16-byte constant reads only that half,
+        # and the linker may merge entries differently around it.
+        return ("bytes", obj.data[start:start + section.entry_size - at % section.entry_size])
+    # Other data, which no name of its own bounds: up to the next named object
+    # of the section, with each relocated field taken out of the bytes and
+    # compared by what it reaches.
+    following = [first for first, _size, name in obj.named.get(index, []) if first > at and not name.startswith(".L")]
+    stop = section.offset + min(following) if following else end
+    raw = bytearray(obj.data[start:stop])
+    fields = []
+    for position, (kind, target, addend) in sorted(relocated.items()):
+        if at <= position < at + len(raw):
+            width = 8 if kind in ("R_X86_64_64", "R_X86_64_PC64") else 4
+            raw[position - at:position - at + width] = bytes(width)
+            fields.append((position - at, width, kind, target, addend))
+    return ("data", bytes(raw), fields)
+
+
+def host_relocations(image: HostImage) -> dict[int, tuple[str, Any]]:
+    """The executable's dynamic relocations by the word they relocate: a
+    relative one by the address it adds the load base to, an absolute or GOT
+    one by the symbol it names."""
+    key = "relocations:" + str(image.binary)
+    if key not in _GOT_TARGETS:
+        found: dict[int, tuple[str, Any]] = {}
+        for line in subprocess.run(["readelf", "-rW", str(image.binary)], capture_output=True, text=True,
+                                   check=False).stdout.splitlines():
+            parts = line.split()
+            if len(parts) >= 4 and parts[2] == "R_X86_64_RELATIVE":
+                found[int(parts[0], 16)] = ("address", int(parts[3], 16))
+            elif len(parts) >= 5 and parts[2] in ("R_X86_64_GLOB_DAT", "R_X86_64_64"):
+                found[int(parts[0], 16)] = ("symbol", parts[4].split("@")[0])
+        _GOT_TARGETS[key] = found     # type: ignore[assignment]
+    return _GOT_TARGETS[key]          # type: ignore[return-value]
+
+
+def same_data(image: HostImage, obj: ObjectFile, at: int, raw: bytes,
+              fields: list[tuple[int, int, str, str, int]]) -> bool:
+    """Whether the host's file holds, at the link-time address at, the data an
+    object holds: the same bytes outside the relocated fields, and each field
+    relocated to the same place (the object's target, a named object or a
+    constant, at the address the host's relocation gives)."""
+    held = host_bytes(image, at, len(raw))
+    if held is None:
+        return False
+    plain = bytearray(held)
+    for offset, width, _kind, _target, _addend in fields:
+        plain[offset:offset + width] = bytes(width)
+    if bytes(plain) != raw:
+        return False
+    relocations = host_relocations(image)
+    for offset, width, kind, target, addend in fields:
+        if width != 8 or kind != "R_X86_64_64":
+            return False      # a relative field in data: not read here
+        found = relocations.get(at + offset)
+        if found is None:
+            return False
+        named = (target, addend) if not target.startswith(".") else obj.named_at(target, addend)
+        if found[0] == "symbol":
+            if named is None or found[1] != named[0] or named[1] != 0:
+                return False
+            continue
+        if named is not None and image.lookup(named[0]):
+            if found[1] not in {s.address + named[1] for s in image.lookup(named[0])}:
+                return False
+            continue
+        constant = object_constant(obj, target, addend)
+        if constant is None or constant[0] != "string" or host_string(
+                image, found[1], _string_width(obj, (target, addend))) != constant[1]:
+            return False
+    return True
+
+
+def _string_width(obj: ObjectFile, label: tuple[str, int]) -> int:
+    """The character width of the strings a label's section holds."""
+    index = obj.labels.get(label[0], (None, 0))[0]
+    return max(obj.sections[index].entry_size, 1) if index is not None else 1
 
 
 def host_bytes(image: HostImage, address: int, length: int) -> bytes | None:
@@ -1010,11 +1106,17 @@ def host_bytes(image: HostImage, address: int, length: int) -> bytes | None:
     return None
 
 
-def host_string(image: HostImage, address: int) -> bytes | None:
-    found = host_bytes(image, address, 4096)
-    if found is None or b"\0" not in found:
-        return found
-    return found[:found.index(b"\0") + 1]
+def _terminated(data: bytes, width: int) -> bytes:
+    """data up to and with its first zero character of width bytes."""
+    for at in range(0, len(data) - width + 1, width):
+        if data[at:at + width] == bytes(width):
+            return data[:at + width]
+    return data
+
+
+def host_string(image: HostImage, address: int, width: int = 1) -> bytes | None:
+    found = host_bytes(image, address, 1 << 16)
+    return None if found is None else _terminated(found, width)
 
 
 def _instructions(image: HostImage, text: str) -> list[Instruction]:
@@ -1070,14 +1172,21 @@ def compare_code(image: HostImage, host_text: str, object_text: str, what: str,
         at = pointed[index]
         if constant is None or at is None:
             return False
+        # A local object the relocation reaches through its section: the same
+        # when the host points at that object's address plus the offset.
+        named = obj.named_at(*constant)
+        if named is not None and image.lookup(named[0]):
+            return at in {s.address + named[1] for s in image.lookup(named[0])}
         found = object_constant(obj, *constant)
         if found is None:
             return False
-        kind, value = found
+        kind, value = found[0], found[1]
         if kind == "string":
-            return host_string(image, at) == value
+            return host_string(image, at, _string_width(obj, constant)) == value
         if kind == "bytes":
             return host_bytes(image, at, len(value)) == value if value else True
+        if kind == "data":
+            return same_data(image, obj, at, value, found[2])
         for number, (section, offset) in enumerate(value):
             raw = host_bytes(image, at + 4 * number, 4)
             if raw is None:
@@ -1142,6 +1251,12 @@ def compare_objects(image: HostImage, base_text: str, tree_text: str, base_objec
     for index, (a, b) in enumerate(zip(base.constants, tree.constants)):
         if a is None and b is None:
             continue
+        left_named = base_file.named_at(*a) if a else None
+        right_named = tree_file.named_at(*b) if b else None
+        if left_named is not None or right_named is not None:
+            if left_named != right_named:
+                return f"instruction {index} reaches {left_named} in the base and {right_named} in the tree"
+            continue
         left = object_constant(base_file, *a) if a else None
         right = object_constant(tree_file, *b) if b else None
         if left is None or right is None or left[0] != right[0]:
@@ -1151,6 +1266,16 @@ def compare_objects(image: HostImage, base_text: str, tree_text: str, base_objec
             reach_b = [tree.index_at.get(o) if s == tree_section else (s, o) for s, o in right[1]]
             if reach_a != reach_b:
                 return f"the jump table at instruction {index} reaches other instructions in the tree"
+        elif left[0] == "data":
+            def reached(obj: ObjectFile, fields: list) -> list:
+                result = []
+                for offset, width, kind, target, addend in fields:
+                    named = (target, addend) if not target.startswith(".") else obj.named_at(target, addend)
+                    result.append((offset, width, kind, named if named is not None
+                                   else repr(object_constant(obj, target, addend))))
+                return result
+            if left[1] != right[1] or reached(base_file, left[2]) != reached(tree_file, right[2]):
+                return f"the data instruction {index} refers to differs between the base and the tree"
         elif left[1] != right[1]:
             return f"the constant at instruction {index} is {left[1]!r} in the base and {right[1]!r} in the tree"
     return None

@@ -269,6 +269,100 @@ class Constants(unittest.TestCase):
         self.assertIsNotNone(self.between(obj, changed, FUNCTIONS["dispatch"]))
 
 
+def jump_table(order: list[int], ahead: int = 0) -> str:
+    """A function whose instructions are the same whatever the table: four
+    cases and a default, reached through a table of entries relative to it in
+    the given order, with `ahead` words of other data before the table."""
+    entries = "".join(f"    .long .Lcase{case}-.Ltable\n" for case in order)
+    return f"""
+    .section .text.jt,"ax",@progbits
+    .globl jt
+    .type jt, @function
+jt:
+    cmpl $3, %edi
+    ja .Ldefault
+    leaq .Ltable(%rip), %rdx
+    movslq (%rdx,%rdi,4), %rax
+    addq %rdx, %rax
+    jmp *%rax
+.Lcase0:
+    movl $10, %eax
+    ret
+.Lcase1:
+    movl $11, %eax
+    ret
+.Lcase2:
+    movl $12, %eax
+    ret
+.Lcase3:
+    movl $13, %eax
+    ret
+.Ldefault:
+    xorl %eax, %eax
+    ret
+    .size jt, .-jt
+    .section .rodata.jt,"a",@progbits
+    .p2align 2
+{"    .long 0x5a5a5a5a" + chr(10) if ahead else ""}{("    .long 0" + chr(10)) * max(ahead - 1, 0)}.Ltable:
+{entries}    .section .note.GNU-stack,"",@progbits
+"""
+
+
+class JumpTable(unittest.TestCase):
+    """The entry-by-entry comparison of a jump table alone: hand-written
+    assembly with the same instructions in every build, so only the table
+    differs."""
+
+    def setUp(self) -> None:
+        scratch = tempfile.TemporaryDirectory(prefix="qtra-jump-table-")
+        self.addCleanup(scratch.cleanup)
+        self.directory = Path(scratch.name)
+
+    def assemble(self, name: str, text: str) -> Path:
+        source = self.directory / f"{name}.s"
+        source.write_text(text)
+        obj = self.directory / f"{name}.o"
+        subprocess.run(["c++", "-c", str(source), "-o", str(obj)], check=True)
+        return obj
+
+    def listing(self, obj: Path) -> str:
+        return subprocess.run(["objdump", "-d", "-r", "-w", "--no-show-raw-insn", "-j", ".text.jt", str(obj)],
+                              capture_output=True, text=True, check=True).stdout
+
+    def between(self, base: Path, tree: Path) -> str | None:
+        image = HostImage.__new__(HostImage)
+        image.by_name = {}
+        return inline_patch.compare_objects(image, self.listing(base), self.listing(tree), base, tree,
+                                            ".text.jt", ".text.jt")
+
+    def test_the_instructions_are_the_same_in_every_build(self) -> None:
+        image = HostImage.__new__(HostImage)
+        image.by_name = {}
+        first = self.assemble("first", jump_table([0, 1, 2, 3]))
+        swapped = self.assemble("swapped", jump_table([1, 0, 2, 3]))
+        self.assertEqual(inline_patch._instructions(image, self.listing(first)),
+                         inline_patch._instructions(image, self.listing(swapped)),
+                         "only the table differs, so this test is about the table")
+
+    def test_a_table_whose_entries_reach_other_instructions_is_reported(self) -> None:
+        first = self.assemble("first", jump_table([0, 1, 2, 3]))
+        swapped = self.assemble("swapped", jump_table([1, 0, 2, 3]))
+        self.assertIsNotNone(self.between(first, swapped))
+        padding = self.directory / "padding.cpp"
+        padding.write_text('extern "C" const char ahead[4096] = {1};\n')
+        library = self.directory / "first.so"
+        subprocess.run(["c++", "-shared", str(padding), str(first), "-o", str(library)], check=True)
+        image = HostImage(library)
+        symbol = next(s for s in image.lookup("jt") if s.kind == "FUNC")
+        self.assertIsNone(inline_patch.reproduction_difference(image, symbol, first))
+        self.assertIsNotNone(inline_patch.reproduction_difference(image, symbol, swapped))
+
+    def test_the_same_table_at_another_address_is_accepted(self) -> None:
+        first = self.assemble("first", jump_table([0, 1, 2, 3]))
+        moved = self.assemble("moved", jump_table([0, 1, 2, 3], ahead=3))
+        self.assertIsNone(self.between(first, moved))
+
+
 @unittest.skipUnless((BUILD / "qt_runtime_cube").exists(), "this build tree has no host")
 class BuildReproducesItsHost(unittest.TestCase):
     """Every function of the units that the build's own host has reproduces."""
