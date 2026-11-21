@@ -57,7 +57,7 @@ printf '%s\n' 'Antonio, pozdrav cijeloj ekipi.' | python3 -B booth/render_voice.
 
 The command uses the service's `CroatianVoice` preparation algorithm. It normalizes the phrase, shortens whole words when required by the duration limit, synthesizes with the neural voice described below, or with Croatian espeak-ng when that fails, and converts the result with the existing ffmpeg filters. The report retains the supplied text, the actual last synthesized text and the voice that spoke it.
 
-The parent audit hook permits only the resolved Python (for edge_tts), espeak-ng and ffmpeg executables with the reviewed argument lists, private voice files, fixed working directory and minimal environment. Each permission belongs to one launching thread and one process. edge_tts and espeak-ng receive text on stdin; edge_tts writes an MP3 and is the only process given the dependency folder, and it reaches Microsoft's service over the network; ffmpeg receives closed stdin, uses the file protocol and emits mono PCM16 WAV. Every other process, network connection from the renderer itself, media-device open and nonprivate write is rejected. The logic command above keeps its blanket process denial.
+The parent audit hook permits only the resolved Python (for edge_tts), espeak-ng and ffmpeg executables with the reviewed argument lists, private voice files, fixed working directory and minimal environment. Each permission belongs to one launching thread and one process. edge_tts and espeak-ng receive text on stdin; edge_tts writes an MP3 and is the only process given the voice dependency folder, and it reaches Microsoft's service over the network; ffmpeg receives closed stdin, uses the file protocol and emits mono PCM16 WAV. Every other process, network connection from the renderer itself, media-device open and nonprivate write is rejected. The logic command above keeps its blanket process denial.
 
 Waveform measurements include duration, sample format, RMS and peak dBFS, nonzero samples, PCM endpoint counts and mixed-sample limiting. The original synthetic bed contains 220, 330 and 440 Hz tones. Raised-cosine gain changes duck it by 10 dB over 0.48 seconds and restore it over 0.88 seconds. The report measures gain over matching source-frame windows, the final restored gain, the largest envelope step and the voice-to-ducked-bed RMS ratio. It does not open Spotify or an audio player.
 
@@ -108,7 +108,8 @@ cancelled.
 The service's speech now prepares every line with this voice. `CroatianVoice`
 (`booth/service/speech.py`) runs `python3 -s -m edge_tts --voice
 hr-HR-GabrijelaNeural --file - --write-media neural.mp3` from the booth's
-dependency folder (`booth/service/deps.py`) with the text on stdin, decodes the
+voice dependency folder (`booth/service/deps.py`), alone on its import path,
+with the text on stdin, decodes the
 MP3 to a mono WAV with ffmpeg, shortens whole words while the line is longer than
 11.5 seconds and renders it again, and then applies the same ffmpeg filters and
 12-second limit as before. When edge_tts is missing or exits with an error or
@@ -120,7 +121,7 @@ admission checks and mixer below are unchanged.
 
 `booth/render_voice.py` rehearses the same path: its renderer admits the
 edge_tts command, the MP3 decoding and the conversion in exactly these forms, and
-only the edge_tts process gets the dependency folder and network access. Its
+only the edge_tts process gets the voice dependency folder and network access. Its
 report says which voice spoke in `spokenBy`. On 21 November, at load average 37,
 a 5.0-second line took 1.6 to 1.8 seconds in edge_tts once warm and 1.95 to 2.4
 seconds for the whole preparation; the first, cold render took 4.1 and 4.8

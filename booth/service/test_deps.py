@@ -57,6 +57,19 @@ class DependencyLocation(unittest.TestCase):
         os.environ['BOOTH_PYTHON_DEPS'] = str(self.root / 'elsewhere')
         self.assertEqual(deps.python_folder(), self.root / 'elsewhere')
 
+    def test_the_voice_folder_is_its_own_and_alone_on_the_edge_tts_path(self):
+        os.environ.pop('BOOTH_VOICE_DEPS', None)
+        with patch.object(deps, 'REPO', self.side):
+            self.assertEqual(deps.voice_folder(), self.main.resolve() / 'build' / 'party-voice-deps')
+        os.environ['BOOTH_VOICE_DEPS'] = voice = str(self.root / 'voice')
+        os.environ['BOOTH_PYTHON_DEPS'] = str(self.root / 'packages')
+        env = deps.voice_environment({'PYTHONPATH': str(self.root / 'packages'), 'KEEP': '1'})
+        self.assertEqual((env['PYTHONPATH'], env['KEEP']), (voice, '1'))
+        (self.root / 'voice' / 'edge_tts').mkdir(parents=True)
+        (self.root / 'voice' / 'edge_tts' / '__init__.py').write_text('')
+        self.assertTrue(deps.has_package('edge_tts', deps.voice_folder()))
+        self.assertFalse(deps.has_package('edge_tts'))
+
     def test_a_child_environment_starts_its_import_path_with_the_folder_once(self):
         os.environ['BOOTH_PYTHON_DEPS'] = folder = str(self.root / 'packages')
         env = deps.environment({'PYTHONPATH': os.pathsep.join(['/other', folder]), 'KEEP': '1'})

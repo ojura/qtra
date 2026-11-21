@@ -71,8 +71,8 @@ class CroatianVoice:
     """Renders a short Croatian line to a 48 kHz mono WAV of at most 12 s.
 
     Microsoft's neural voice hr-HR-GabrijelaNeural speaks it, through the
-    edge_tts package in the booth's dependency folder (deps.py), run as its
-    own process. edge_tts uses the online service behind Edge's Read Aloud,
+    edge_tts package in the voice dependency folder (deps.py), run as its own
+    process with only that folder on its import path. edge_tts uses the online service behind Edge's Read Aloud,
     which is not an official API, so the text goes to Microsoft. When edge_tts
     is not installed or the network or the service fails, espeak-ng speaks the
     line instead, and the prepared line says which voice spoke and why."""
@@ -83,7 +83,7 @@ class CroatianVoice:
         local = deps.audio_tool('espeak-ng')
         self.command = shutil.which('espeak-ng') or (str(local) if local.is_file() else None)
         self.ffmpeg = shutil.which('ffmpeg')
-        self.python = sys.executable if deps.has_package('edge_tts') else None
+        self.python = sys.executable if deps.has_package('edge_tts', deps.voice_folder()) else None
         self.available = bool(self.ffmpeg and (self.python or self.command))
 
     @property
@@ -99,7 +99,7 @@ class CroatianVoice:
         if not text:
             raise SpeechError('A dedication needs text.')
         if not self.python:
-            return self._prepare(text, neural=False, fallback='edge_tts is not installed in the booth dependencies.')
+            return self._prepare(text, neural=False, fallback='edge_tts is not installed in the voice dependencies.')
         try:
             return self._prepare(text, neural=True)
         except Exception as error:
@@ -120,7 +120,7 @@ class CroatianVoice:
                     self.run([self.python, '-s', '-m', 'edge_tts', '--voice', NEURAL_VOICE, '--file', '-',
                               '--write-media', str(media)],
                              input=text, text=True, capture_output=True, timeout=15, check=True,
-                             env=deps.environment())
+                             env=deps.voice_environment())
                     self.run([self.ffmpeg, '-nostdin', '-loglevel', 'error', '-y', '-i', str(media),
                               '-ac', '1', '-c:a', 'pcm_s16le', str(raw)],
                              capture_output=True, timeout=15, check=True)

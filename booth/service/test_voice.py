@@ -51,7 +51,7 @@ class CroatianVoiceProcesses(unittest.TestCase):
         (package / '__init__.py').write_text('')
         (package / '__main__.py').write_text(STAND_IN)
         self.record = self.root / 'record.jsonl'
-        environment = patch.dict(os.environ, {'BOOTH_PYTHON_DEPS': str(self.root / 'deps'),
+        environment = patch.dict(os.environ, {'BOOTH_VOICE_DEPS': str(self.root / 'deps'),
                                               'STAND_IN_RECORD': str(self.record)})
         environment.start()
         self.addCleanup(environment.stop)
@@ -96,6 +96,19 @@ class CroatianVoiceProcesses(unittest.TestCase):
         self.assertIn('Cannot connect to host', prepared.fallback)
         self.check_wave(prepared)
         self.assertEqual(len(self.requests()), 1)
+
+    def test_edge_tts_imports_only_from_the_voice_folder(self):
+        # The stand-in reports the import path it ran with.
+        (self.root / 'deps' / 'edge_tts' / '__main__.py').write_text(
+            'import json, os, sys\n'
+            'open(os.environ["STAND_IN_RECORD"], "w").write(json.dumps(os.environ.get("PYTHONPATH")))\n'
+            'sys.exit(1)\n')
+        os.environ['PYTHONPATH'] = os.pathsep.join(['/service/packages', os.environ.get('PYTHONPATH', '')])
+        try:
+            self.voice.prepare('Antonio, ovaj refren je za tebe.').close()
+        except Exception:
+            pass
+        self.assertEqual(json.loads(self.record.read_text()), str(self.root / 'deps'))
 
     def test_without_edge_tts_espeak_speaks_and_says_so(self):
         if not self.voice.command:

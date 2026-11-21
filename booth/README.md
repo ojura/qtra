@@ -73,7 +73,7 @@ remain complete on screen and are shortened at word boundaries for speech.
 Empty dedications stay silent.
 
 Speech is spoken by Microsoft's neural Croatian voice `hr-HR-GabrijelaNeural`,
-through the `edge_tts` package in the booth's Python dependencies. **Every
+through the `edge_tts` package in the voice dependency folder. **Every
 spoken text, guest dedications and `/reci` lines included, is sent to
 Microsoft's online text-to-speech service.** edge_tts reaches it through the
 service behind Edge's Read Aloud, which is not an official API, so Microsoft can
@@ -152,16 +152,21 @@ does not create a controller tab. Use the explicit setup procedure in
 [Spotify transport](docs/spotify-transport.md) when recovery needs one.
 
 Install the Python dependencies once per clone, into the ignored
-`build/party-deps` of its main checkout:
+`build/party-deps` and `build/party-voice-deps` of its main checkout:
 
 ```sh
 python3 -m pip install --target build/party-deps -r booth/service/requirements.txt
+python3 -m pip install --target build/party-voice-deps -r booth/service/voice-requirements.txt
 ```
 
-`booth/service/deps.py` names that folder, and every worktree of the clone uses
-it: `launch.py` puts it on the service's import path, the window toggle helper
+The second folder holds the neural voice's `edge_tts` and its packages. Only the
+edge_tts process gets it on its import path, so they never take the place of
+the system's packages or the service's own.
+
+`booth/service/deps.py` names both folders, and every worktree of the clone
+uses them: `launch.py` puts `build/party-deps` on the service's import path, the window toggle helper
 and the Spotify reconnect helper on their own, and the booth's ctest entries on
-their tests'. `BOOTH_PYTHON_DEPS` names another folder. To build
+their tests'. `BOOTH_PYTHON_DEPS` and `BOOTH_VOICE_DEPS` name other folders. To build
 the native modules, use the instructions in
 [booth/docs/stage.md](docs/stage.md). The show uses the existing
 system audio monitor and QtNetwork support.

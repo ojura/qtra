@@ -163,7 +163,7 @@ class VoiceRenderTests(unittest.TestCase):
         self.assertEqual(neural, [str(self.python), '-s', '-m', 'edge_tts', '--voice', NEURAL_VOICE,
                                   '--file', '-', '--write-media', str(folder / 'neural.mp3')])
         self.assertEqual(neural_options['input'], DEFAULT_TEXT)
-        self.assertEqual(neural_options['env']['PYTHONPATH'], str(deps.python_folder()))
+        self.assertEqual(neural_options['env']['PYTHONPATH'], str(deps.voice_folder()))
         self.assertNotIn('PYTHONPATH', conversion_env := self.executor.calls[2][1]['env'])
         self.assertEqual(set(conversion_env), {'LANG', 'LC_ALL', 'TMPDIR'})
         self.assertEqual(decoding, [str(self.ffmpeg), '-nostdin', '-loglevel', 'error', '-y', '-protocol_whitelist',

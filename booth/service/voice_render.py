@@ -189,9 +189,9 @@ class VoiceRenderer:
         if self.voice.python:
             self.voice.python = self._executables['python'] = self._executable(self.voice.python)
         self._environment = {'LANG': 'C.UTF-8', 'LC_ALL': 'C.UTF-8', 'TMPDIR': str(self.directory)}
-        # The neural voice runs edge_tts from the booth's dependency folder and
+        # The neural voice runs edge_tts from the voice dependency folder and
         # reaches Microsoft's service over the network; nothing else does.
-        self._neural_environment = {**self._environment, 'PYTHONPATH': str(deps.python_folder())}
+        self._neural_environment = {**self._environment, 'PYTHONPATH': str(deps.voice_folder())}
 
     @property
     def executables(self):
