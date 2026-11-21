@@ -1140,7 +1140,12 @@ python3 tools/agentctl.py compile booth/stage/stage.cpp
 
 A source is built with the build tree of the checkout it belongs to:
 `build/release` of that checkout unless `--build-dir` names another, configured
-with the `release` preset (`CMakePresets.json`) when it does not exist. A tree
+with the `release` preset (`CMakePresets.json`) when it does not exist. That
+configure uses the Qt the host was built against: `CMAKE_PREFIX_PATH` from the
+environment when it is set, otherwise the `CMAKE_PREFIX_PATH` or `Qt6_DIR` in
+the main worktree's `build/release/CMakeCache.txt`, which git finds from any
+worktree. The answer says which, under `configured`; without either, the
+oracle refuses and names both ways to supply it. A tree
 configured for another checkout is refused, because its include paths, its
 generated files and its records describe that checkout's sources, so a source
 in a worktree is built with the worktree's tree and never with the main

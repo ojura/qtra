@@ -616,23 +616,68 @@ def tree_for(source: Path, context: str | None, fallback: Path) -> Path:
     return fallback
 
 
+def main_worktree(checkout: Path) -> Path | None:
+    """The main worktree of the repository a checkout belongs to (the first
+    that `git worktree list` names), or None outside git."""
+    done = subprocess.run(["git", "-C", str(checkout), "worktree", "list", "--porcelain"],
+                          capture_output=True, text=True, check=False)
+    for line in done.stdout.splitlines() if done.returncode == 0 else []:
+        if line.startswith("worktree "):
+            return Path(line.partition(" ")[2]).resolve()
+    return None
+
+
+def qt_location(checkout: Path) -> tuple[list[str], dict[str, str]]:
+    """Where a tree the oracle configures finds Qt, as cmake options, and where
+    that was read. The environment's CMAKE_PREFIX_PATH when it is set, which
+    cmake reads itself; otherwise the main worktree's own tree (build/release
+    there, found through git), whose CMakeCache.txt holds the Qt the main
+    checkout's host was built against: its CMAKE_PREFIX_PATH, else its
+    Qt6_DIR. A module must be built against the host's Qt, so without either
+    the oracle does not configure."""
+    prefix = os.environ.get("CMAKE_PREFIX_PATH")
+    if prefix:
+        return [], {"from": "the environment", "variable": "CMAKE_PREFIX_PATH", "value": prefix}
+    main = main_worktree(checkout)
+    cache = main / PRESET_TREE / "CMakeCache.txt" if main is not None else None
+    if cache is not None and cache.is_file():
+        values: dict[str, str] = {}
+        for line in cache.read_text(encoding="utf-8", errors="replace").splitlines():
+            name, _, value = line.partition("=")
+            variable = name.partition(":")[0]
+            if variable in ("CMAKE_PREFIX_PATH", "Qt6_DIR") and value and not value.endswith("-NOTFOUND"):
+                values[variable] = value
+        for variable in ("CMAKE_PREFIX_PATH", "Qt6_DIR"):
+            if variable in values:
+                return [f"-D{variable}={values[variable]}"], {"from": str(cache), "variable": variable,
+                                                              "value": values[variable]}
+    where = (f"{cache}, which " + ("names neither CMAKE_PREFIX_PATH nor Qt6_DIR" if cache.is_file()
+                                   else "does not exist")) if cache is not None else \
+        f"the main worktree of {checkout}, which git does not name"
+    raise BuildOracleError(f"the oracle does not know which Qt to configure {checkout / PRESET_TREE} with: "
+                           f"CMAKE_PREFIX_PATH is not set, and the main worktree's tree gives none ({where}). "
+                           "Set CMAKE_PREFIX_PATH to the Qt installation the host was built against, or configure "
+                           "the main worktree's tree (cmake --preset release there, with Qt6_DIR or "
+                           "CMAKE_PREFIX_PATH), whose cache the oracle reads")
+
+
 def configure_tree(build_dir: Path, checkout: Path) -> dict[str, Any]:
     """Configures a tree that does not exist yet with the preset that owns the
     options. The preset writes one tree, build/release of the checkout; Qt is
-    found as the README says, through CMAKE_PREFIX_PATH when cmake does not
-    find it itself. Configuring builds nothing, and no host binary exists in a
-    tree that was never configured."""
+    the one qt_location names, which the answer reports. Configuring builds
+    nothing, and no host binary exists in a tree that was never configured."""
     if build_dir.resolve() != (checkout / PRESET_TREE).resolve():
         raise BuildOracleError(f"{build_dir} has no compile database, and the oracle configures only the tree the "
                                f"{CONFIGURE_PRESET!r} preset writes ({checkout / PRESET_TREE}); configure {build_dir} "
                                "yourself or name that tree")
-    done = subprocess.run(["cmake", "--preset", CONFIGURE_PRESET, "-S", str(checkout)], cwd=checkout,
+    options, qt = qt_location(checkout)
+    done = subprocess.run(["cmake", "--preset", CONFIGURE_PRESET, "-S", str(checkout), *options], cwd=checkout,
                           capture_output=True, text=True, check=False)
     if done.returncode != 0:
-        raise BuildOracleError(f"configuring {build_dir} with the {CONFIGURE_PRESET!r} preset failed: "
-                               f"{(done.stdout + done.stderr).strip()[-2000:]}. When cmake does not find Qt, set "
-                               "CMAKE_PREFIX_PATH to the Qt installation, as the README's build section says")
-    return {"preset": CONFIGURE_PRESET, "tree": str(build_dir), "created": True}
+        raise BuildOracleError(f"configuring {build_dir} with the {CONFIGURE_PRESET!r} preset and Qt from "
+                               f"{qt['variable']} in {qt['from']} ({qt['value']}) failed: "
+                               f"{(done.stdout + done.stderr).strip()[-2000:]}")
+    return {"preset": CONFIGURE_PRESET, "tree": str(build_dir), "created": True, "qt": qt}
 
 
 def source_revision(directory: Path) -> str | None:
@@ -704,7 +749,8 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
     generated files and records describe that checkout. A source outside any
     checkout takes its context's tree. A missing tree at the place the
     `release` preset writes (build/release of the checkout) is configured with
-    that preset. The reported revision is the source's checkout's commit, and
+    that preset and the Qt qt_location finds, reported under "configured". The
+    reported revision is the source's checkout's commit, and
     the module is linked with that checkout's version script. Under `host` the
     stamp is the running host's build id, so a tree without a host binary is
     enough.

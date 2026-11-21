@@ -289,15 +289,11 @@ BUILD = Path(__import__("os").environ.get("RUNTIME_AGENT_TEST_BUILD_DIR", ROOT /
 def configure_only(directory: Path) -> Path:
     """A build directory of this checkout that CMake has configured and nothing
     has built, which is the tree the oracle promises to work in: it runs its
-    own configure, and a tree under a freeze is never built. Qt is found as
-    the test build found it."""
+    own configure, and a tree under a freeze is never built. Qt is found by the
+    oracle's rule (qt_location)."""
     import subprocess
-    options = []
-    cache = BUILD / "CMakeCache.txt"
-    if cache.is_file():
-        for line in cache.read_text(errors="replace").splitlines():
-            if line.startswith("Qt6_DIR:"):
-                options.append(f"-DQt6_DIR={line.partition('=')[2]}")
+    import compile_snippet
+    options, _qt = compile_snippet.qt_location(ROOT)
     subprocess.run(["cmake", "-S", str(ROOT), "-B", str(directory), "-G", "Ninja",
                     "-DCMAKE_BUILD_TYPE=Release", *options], check=True, capture_output=True, timeout=240)
     return directory
@@ -363,20 +359,82 @@ class ConfiguredTree(unittest.TestCase):
 
 
 
-def qt_prefix() -> str | None:
-    """Where the test build found Qt, as CMAKE_PREFIX_PATH names it for a tree
-    the oracle configures with the preset."""
-    cache = BUILD / "CMakeCache.txt"
-    if cache.is_file():
-        for line in cache.read_text(errors="replace").splitlines():
-            if line.startswith("Qt6_DIR:"):
-                return str(Path(line.partition("=")[2]).parents[2])
-    return None
+def git_repository(root: Path) -> Path:
+    """A repository with one commit at root, its main worktree."""
+    import subprocess
+    root.mkdir(parents=True)
+    subprocess.run(["git", "-C", str(root), "init", "--quiet"], check=True)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=test", "-c", "user.email=test@invalid",
+                    "commit", "--quiet", "--allow-empty", "-m", "start"], check=True)
+    return root.resolve()
+
+
+class QtLocation(unittest.TestCase):
+    """Which Qt a tree the oracle configures is configured with, and where
+    that was read."""
+
+    def setUp(self) -> None:
+        import os
+        import subprocess
+        scratch = tempfile.TemporaryDirectory(prefix="qtra-qt-location-")
+        self.addCleanup(scratch.cleanup)
+        self.main = git_repository(Path(scratch.name) / "main")
+        self.worktree = Path(scratch.name) / "worktree"
+        subprocess.run(["git", "-C", str(self.main), "worktree", "add", "--detach", "--quiet", str(self.worktree)],
+                       check=True)
+        self.worktree = self.worktree.resolve()
+        saved = os.environ.pop("CMAKE_PREFIX_PATH", None)
+        if saved is not None:
+            self.addCleanup(os.environ.__setitem__, "CMAKE_PREFIX_PATH", saved)
+
+    def cache(self, *lines: str) -> Path:
+        cache = self.main / "build" / "release" / "CMakeCache.txt"
+        cache.parent.mkdir(parents=True)
+        cache.write_text("".join(line + "\n" for line in ("CMAKE_BUILD_TYPE:STRING=Release", *lines)))
+        return cache
+
+    def test_the_environment_comes_first(self) -> None:
+        import os
+        import compile_snippet
+        self.cache("Qt6_DIR:PATH=/from/the/cache/lib/cmake/Qt6")
+        os.environ["CMAKE_PREFIX_PATH"] = "/from/the/environment"
+        self.addCleanup(os.environ.pop, "CMAKE_PREFIX_PATH", None)
+        self.assertEqual(compile_snippet.qt_location(self.worktree),
+                         ([], {"from": "the environment", "variable": "CMAKE_PREFIX_PATH",
+                               "value": "/from/the/environment"}))
+
+    def test_the_main_worktrees_cache_gives_its_prefix_else_its_qt6_dir(self) -> None:
+        import compile_snippet
+        self.assertEqual(compile_snippet.main_worktree(self.worktree), self.main)
+        cache = self.cache("Qt6_DIR:PATH=/qt/lib/cmake/Qt6")
+        self.assertEqual(compile_snippet.qt_location(self.worktree),
+                         (["-DQt6_DIR=/qt/lib/cmake/Qt6"],
+                          {"from": str(cache), "variable": "Qt6_DIR", "value": "/qt/lib/cmake/Qt6"}))
+        cache.write_text("Qt6_DIR:PATH=/qt/lib/cmake/Qt6\nCMAKE_PREFIX_PATH:UNINITIALIZED=/qt\n")
+        self.assertEqual(compile_snippet.qt_location(self.worktree)[0], ["-DCMAKE_PREFIX_PATH=/qt"])
+
+    def test_without_either_the_tree_is_not_configured(self) -> None:
+        import compile_snippet
+        tree = self.worktree / "build" / "release"
+        with self.assertRaises(BuildOracleError) as refused:
+            compile_snippet.configure_tree(tree, self.worktree)
+        message = str(refused.exception)
+        self.assertIn(str(self.main / "build" / "release" / "CMakeCache.txt"), message)
+        self.assertIn("does not exist", message)
+        self.assertIn("Set CMAKE_PREFIX_PATH", message)
+        self.assertIn("configure the main worktree's tree", message)
+        self.assertFalse(tree.exists())
+        # A cache that names neither is refused the same way.
+        self.cache()
+        with self.assertRaisesRegex(BuildOracleError, "names neither CMAKE_PREFIX_PATH nor Qt6_DIR"):
+            compile_snippet.configure_tree(tree, self.worktree)
+        self.assertFalse(tree.exists())
 
 
 class SourceCheckout(unittest.TestCase):
     """A source is built with the tree of the checkout it belongs to: a git
-    worktree whose copy of a header differs from this checkout's."""
+    worktree whose copy of a header differs from this checkout's. CMAKE_PREFIX_PATH
+    is not set, so the oracle finds Qt in the main worktree's tree."""
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -390,16 +448,14 @@ class SourceCheckout(unittest.TestCase):
         header = cls.tree / "src" / "agent" / "elf_object.h"
         header.write_text(header.read_text() + f'\n__attribute__((used)) static const char worktreeMark[] = "{cls.mark}";\n')
         cls.header_text = header.read_text()
-        cls.prefix = os.environ.get("CMAKE_PREFIX_PATH")
-        if qt_prefix() is not None and not cls.prefix:
-            os.environ["CMAKE_PREFIX_PATH"] = qt_prefix()
+        cls.prefix = os.environ.pop("CMAKE_PREFIX_PATH", None)
 
     @classmethod
     def tearDownClass(cls) -> None:
         import os
         import subprocess
-        if cls.prefix is None:
-            os.environ.pop("CMAKE_PREFIX_PATH", None)
+        if cls.prefix is not None:
+            os.environ["CMAKE_PREFIX_PATH"] = cls.prefix
         subprocess.run(["git", "-C", str(ROOT), "worktree", "remove", "--force", str(cls.tree)], check=False)
         cls.scratch.cleanup()
 
@@ -414,6 +470,12 @@ class SourceCheckout(unittest.TestCase):
         output = Path(self.scratch.name) / "tracer.so"
         built = compile_module(source, own / "compile_commands.json", output=output, stamp=False)
         self.assertEqual(built["configured"]["preset"], "release", built["configured"])
+        # Qt from the main worktree's tree, found through git.
+        main_cache = compile_snippet.main_worktree(self.tree) / "build" / "release" / "CMakeCache.txt"
+        qt = built["configured"]["qt"]
+        self.assertEqual(qt["from"], str(main_cache), qt)
+        self.assertIn(f"{qt['variable']}:", main_cache.read_text(errors="replace"))
+        self.assertIn(f"={qt['value']}\n", main_cache.read_text(errors="replace"))
         self.assertIn(self.mark.encode(), output.read_bytes(), "the worktree's header is in the module")
         record = module_interface.read(output)
         self.assertEqual(record["headers"]["source:src/agent/elf_object.h"]["digest"],
