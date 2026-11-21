@@ -529,6 +529,10 @@ private:
             placements_.insert(performer.name, place);
             placed.push_back({QStringLiteral("prop.") + performer.name, performer.upper().mapRect(place.box)});
         }
+        // The visiting robots keep clear of the props as drawn in this frame;
+        // the stage reads them with the marks before the next frame is drawn.
+        propRegions_.clear();
+        for (const auto& prop : placed) propRegions_.push_back({prop.name, prop.box, true, QStringLiteral("prop")});
         regionReport_ = {};
         for (const auto& region : regions_) {
             const QRectF& b = region.box;
@@ -723,6 +727,7 @@ private:
             result.laneY = h * .80; result.laneAltitude = h * .40;
         }
         result.keepClear = actRegions(act, cast(act, w, h, u, t), w, h, u, t);
+        result.keepClear.insert(result.keepClear.end(), propRegions_.begin(), propRegions_.end());
         return result;
     }
     QColor color(int index) const
@@ -1276,7 +1281,7 @@ private:
     QString theme_ = QStringLiteral("record"), automaticTheme_ = QStringLiteral("record"), themeSource_ = QStringLiteral("automatic");
     quint64 frames_ = 0, beats_ = 0; qint64 formStartedAt_ = 0, formIntervalMs_ = 60000;
     QHash<QString, QRectF> propBounds_; QJsonArray propReport_, regionReport_;
-    std::vector<Performer> cast_; std::vector<party_scene::KeepClear> regions_; QHash<QString, PropPlacement> placements_;
+    std::vector<Performer> cast_; std::vector<party_scene::KeepClear> regions_, propRegions_; QHash<QString, PropPlacement> placements_;
     int cycle_ = 0, songRevision_ = 0; double pulse_ = 0, bpm_ = 0, drawMs_ = 0, energy_ = .7; bool cool_ = true;
 };
 

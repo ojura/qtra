@@ -52,8 +52,10 @@ struct Mark {
 //   with `shown` false until then, so performers move away in time.
 // - "performer": one of the act's own performers, its head and body.
 // - "scenery": a piece of the set, such as the disco ball.
+// - "prop": a prop the act's performers carry, where it was drawn in the
+//   act's last frame.
 // The act's props keep clear of every kind; visiting performers keep clear
-// of text.
+// of text and props.
 struct KeepClear {
     QString name;            // the text's or actor's name, as in the scene's reports
     QRectF box;

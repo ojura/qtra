@@ -3372,6 +3372,7 @@ public:
             QJsonArray regions;
             for (const auto& region : keepClear_)
                 regions.append(QJsonObject{{QStringLiteral("name"), region.name}, {QStringLiteral("shown"), region.shown},
+                    {QStringLiteral("kind"), region.kind},
                     {QStringLiteral("box"), QJsonArray{region.box.x(), region.box.y(), region.box.width(), region.box.height()}}});
             QJsonObject shifts;
             for (const auto& [key, clearing] : clearings_)
@@ -4742,10 +4743,12 @@ private:
 
         });
         const auto formation = formations_ ? formations_->current() : party_scene::Formation{};
-        // Visiting performers keep clear of the act's text; its performers and
-        // scenery are there for the act's own props.
+        // Visiting performers keep clear of the act's text and of the props its
+        // performers carry; its performers and scenery are there for the act's
+        // own props.
         keepClear_.clear();
-        for (const auto& region : formation.keepClear) if (region.kind == QStringLiteral("text")) keepClear_.push_back(region);
+        for (const auto& region : formation.keepClear)
+            if (region.kind == QStringLiteral("text") || region.kind == QStringLiteral("prop")) keepClear_.push_back(region);
         marksActive_ = formations_ && formations_->active();
         marks_ = formation;
         const QRectF stageArea(0, 0, w, h);

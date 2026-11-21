@@ -802,8 +802,9 @@ class PartyDance(unittest.TestCase):
         self.run_dance(restore=True)
 
     def test_performers_keep_clear_of_the_acts_text(self):
-        # An act's text (the tram's sign, the stadium's card) is never covered
-        # by a visiting performer, its record, its name tag or its bubble. A
+        # An act's text (the tram's sign, the stadium's card) and the props its
+        # performers carry are never covered by a visiting performer, its
+        # record, its name tag or its bubble. A
         # delivery crosses every act while the stage is sampled frame by frame;
         # in the stadium the act's clock is set so the card shows while the
         # delivery passes it. Every sample checks every fleet and delivery actor
@@ -820,7 +821,7 @@ class PartyDance(unittest.TestCase):
 
         plan = [("disco", "EagleRed", None), ("streamers", "VIV", None), ("conga", "Navines", None), ("kolo", "MORUS", None),
                 ("tram", "MORUS", None), ("tram", "VIV", None), ("stadium", "MORUS", 22 * 5 - 4.6)]
-        moved = {}
+        moved, props = {}, set()
         for act, kind, clock in plan:
             request = {"act": act}
             if clock is not None:
@@ -831,6 +832,7 @@ class PartyDance(unittest.TestCase):
             while time.monotonic() - start < 17.5:
                 status = self.stage.run_stage()
                 regions = [r for r in status["keepClear"]["regions"] if r["shown"]]
+                props.update(act for r in regions if r.get("kind") == "prop")
                 performers = {a["name"]: a["bounds"] for a in status["sceneDepth"]["actors"]
                               if a["name"].startswith("fleet-") and a["name"] != "fleet-ambience"}
                 if "bubble" in status["delivery"]:
@@ -862,6 +864,9 @@ class PartyDance(unittest.TestCase):
         self.assertTrue(robots("tram"), moved)
         self.assertTrue(records("tram"), moved)
         self.assertTrue(robots("stadium"), moved)
+        # The carried props were among the regions in the acts whose
+        # performers carry them, so the check covered them too.
+        self.assertIn("stadium", props, props)
         self.run_dance(restore=True)
 
     def test_shared_scene_budget_and_independent_generation_release(self):
