@@ -805,7 +805,7 @@ An act can also stand in front of the stage's own panels. Its Formation lists
 the regions it covers (`Formation::covers`): there the stage leaves out its
 header and the shade behind it, the card of the song playing and the request
 card with its QR code, and shows its control buttons (the playback button,
-its status line and the shortcut row) at 22% opacity until the pointer is on
+its status line and the shortcut row) at 8% opacity until the pointer is on
 one. An act that covers the song card's place can keep another place for it
 (`Formation::songCard`): the stage draws the card there, as wide as the place
 and as tall as the place allows, and does not publish it as a panel, so

@@ -7003,7 +7003,7 @@ private:
     std::vector<QRectF> covers_;       // where the act covers the stage's panels (Formation::covers)
     QRectF songCard_;                  // where the act keeps a place for the song card (Formation::songCard)
     QStringList faintControls_;        // the control buttons drawn faint over the act
-    static constexpr double faintControlOpacity = .22;
+    static constexpr double faintControlOpacity = .08;
     // Fitted text by name, as last drawn: the overlay's state layer and its
     // time-driven parts are painted at different times, so each keeps its own.
     QMap<QString, QJsonObject> layerText_, animatedText_;
