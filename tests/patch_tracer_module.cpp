@@ -20,6 +20,9 @@
 //    then the main program), "offset": which of several local functions of
 //    that name, "acceptIncomplete": bool}
 //   {"action": "uncount", "slot": 0 or 1}
+//   {"action": "bytes", "symbol": ..., "object": ..., "offset": ..., "count": n}
+//     the first n bytes at the function's entry as they are in memory, as hex,
+//     so a caller can compare them with the file's after a gateway is removed
 // The name is resolved by resolveFunction (src/agent/elf_object.cpp, compiled
 // into this module), so a host built before PatchService read the .symtab is
 // asked only for patch_bind of an address. The replacement is a thunk that
@@ -33,6 +36,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdio>
@@ -168,19 +172,10 @@ QJsonObject counts()
                        {QStringLiteral("slots"), counted}};
 }
 
-// Binds slot's thunk at the function the request names.
-QJsonObject count(const RuntimeAgentHost* host, const QJsonObject& request)
+// The function a request names: by "0x" address, or by name in an object.
+bool named(const QJsonObject& request, runtime_agent::FunctionSymbol& function, std::string& why)
 {
-    const int index = request.value(QStringLiteral("slot")).toInt(-1);
-    QJsonObject result = counts();
-    if (index < 0 || index > 1 || countSlots[index].bound) {
-        result.insert(QStringLiteral("code"), RUNTIME_AGENT_PATCH_BIND_REFUSED);
-        result.insert(QStringLiteral("error"), QStringLiteral("name a free slot, 0 or 1"));
-        return result;
-    }
     const QString symbol = request.value(QStringLiteral("symbol")).toString();
-    runtime_agent::FunctionSymbol function;
-    std::string why;
     bool resolved = false;
     if (symbol.startsWith(QStringLiteral("0x"))) {
         bool ok = false;
@@ -199,7 +194,22 @@ QJsonObject count(const RuntimeAgentHost* host, const QJsonObject& request)
         }
         resolved = runtime_agent::resolveFunction(query, function, why);
     }
-    if (!resolved) {
+    return resolved;
+}
+
+// Binds slot's thunk at the function the request names.
+QJsonObject count(const RuntimeAgentHost* host, const QJsonObject& request)
+{
+    const int index = request.value(QStringLiteral("slot")).toInt(-1);
+    QJsonObject result = counts();
+    if (index < 0 || index > 1 || countSlots[index].bound) {
+        result.insert(QStringLiteral("code"), RUNTIME_AGENT_PATCH_BIND_REFUSED);
+        result.insert(QStringLiteral("error"), QStringLiteral("name a free slot, 0 or 1"));
+        return result;
+    }
+    runtime_agent::FunctionSymbol function;
+    std::string why;
+    if (!named(request, function, why)) {
         result.insert(QStringLiteral("code"), RUNTIME_AGENT_PATCH_BIND_TARGET_UNPATCHABLE);
         result.insert(QStringLiteral("error"), QString::fromStdString(why));
         return result;
@@ -245,6 +255,23 @@ void run(const RuntimeAgentHost* host)
 
     if (action == QStringLiteral("count")) {
         finish(host, count(host, request));
+        return;
+    }
+    if (action == QStringLiteral("bytes")) {
+        runtime_agent::FunctionSymbol function;
+        std::string why;
+        QJsonObject result;
+        if (!named(request, function, why)) {
+            result.insert(QStringLiteral("error"), QString::fromStdString(why));
+        } else {
+            const int count = std::clamp(request.value(QStringLiteral("count")).toInt(16), 1, 64);
+            result.insert(QStringLiteral("entry"),
+                          QStringLiteral("0x%1").arg(reinterpret_cast<quintptr>(function.entry), 0, 16));
+            result.insert(QStringLiteral("offset"), QStringLiteral("0x%1").arg(function.offset, 0, 16));
+            result.insert(QStringLiteral("bytes"),
+                          QString::fromLatin1(QByteArray(static_cast<const char*>(function.entry), count).toHex()));
+        }
+        finish(host, result);
         return;
     }
     if (action == QStringLiteral("uncount")) {

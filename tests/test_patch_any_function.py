@@ -265,8 +265,13 @@ class LocalFunctions(unittest.TestCase):
         self.assertEqual(checked["object"], str(LOCAL_TARGET.resolve()), checked)
         self.assertIn(checked["symbolsReadBy"], ("map_files", "path"), checked)
 
+        own_bytes = self.host.run(self.tracer, {"action": "bytes", "symbol": "local_hidden_step",
+                                                "object": str(LOCAL_TARGET), "count": 16})["bytes"]
         bound = self.count(0, "local_hidden_step")
         self.assertEqual(bound["code"], 0, bound)
+        gateway = self.host.run(self.tracer, {"action": "bytes", "symbol": "local_hidden_step",
+                                              "object": str(LOCAL_TARGET), "count": 2})["bytes"]
+        self.assertEqual(gateway, "ff25", "the entry begins with the relocated gateway's jump")
         self.assertEqual(bound["slots"][0]["symbolTable"], ".symtab", bound)
         entry = self.host.entry("local_hidden_step")
         self.assertEqual((entry["state"], entry["symbolTable"]), ("replacement", ".symtab"), entry)
@@ -283,6 +288,9 @@ class LocalFunctions(unittest.TestCase):
                                 removeGateways=True)
         self.assertEqual(released["released"], [bound["slots"][0]["bindingId"]], released)
         self.assertEqual(self.host.entry("local_hidden_step"), {})
+        self.assertEqual(self.host.run(self.tracer, {"action": "bytes", "symbol": "local_hidden_step",
+                                                     "object": str(LOCAL_TARGET), "count": 16})["bytes"],
+                         own_bytes, "removeGateways put the function's own bytes back")
         self.assertEqual(self.host.run(self.target, {"calls": 4})["steps"], steps)
         self.assertEqual(self.calls(0), 4, "a released replacement still counted")
 
