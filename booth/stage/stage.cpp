@@ -912,6 +912,8 @@ struct CaptionTime {
     static constexpr int asideSteps = 4;
 };
 
+// The longest name a guest, a console run or a command line's sender keeps.
+constexpr int longestSender = 48;
 // The Magic box popup. Command completions and song results are rows of one
 // list, drawn by one delegate from one palette. The panel around them hugs its
 // rows; its height, the highlight and its appearance move with easing.
@@ -921,6 +923,15 @@ struct DeskPalette {
     QColor accent{125, 228, 237}, warm{255, 188, 117};
     // The console's transcript text and its outcome colours.
     QColor consoleText{216, 227, 242}, ok{142, 216, 189}, error{255, 154, 138}, warning{242, 196, 118};
+    // The desk itself: its ground and title bar, the ground of its fields
+    // (a mark in that colour is not seen), their edge and the labels' text.
+    QColor dock{16, 23, 39}, titleBar{32, 42, 60}, field{8, 15, 29}, fieldEdge{52, 65, 88}, label{193, 204, 224};
+    // The chat: the DJ's name, a message the DJ read, a message being worked
+    // on and one waiting, the recall mark, and the DJ's presence.
+    QColor dj{255, 154, 88}, read{137, 148, 166}, active{255, 177, 108}, waiting{168, 185, 203}, recall{179, 244, 250};
+    QColor online{152, 231, 200}, offline{177, 189, 207};
+    // A text area's scroll bar: its groove and its handle.
+    QColor scrollGroove{19, 36, 58}, scrollHandle{155, 181, 209};
 };
 const DeskPalette& deskPalette() { static const DeskPalette palette; return palette; }
 // A row of the Magic box popup, in pixels: its closed height by kind, its
@@ -1952,6 +1963,62 @@ struct ConsoleStyle {
     static inline const QString warning = deskPalette().warning.name();
 };
 
+// The request desk's layout, in pixels: its width; the title bar's and the
+// body's margins and the body's spacing; the fixed heights of the DJ's
+// presence, the composer, the action buttons and the key help, and the
+// transcript's least height; the key help's spacing and its columns' shares.
+// The Magic box popup is at most popupHeight high and ends where the
+// transcript ends; its content is inset by popupMargin under an activity
+// line activityHeight high, and its list scrolls resultStep pixels a step.
+// The hint over an empty popup has at most hintLines lines, and the rows'
+// height adds rowsSlack. The selected song's page has its margins and
+// spacing, smaller below compactBelow, its title's and artist's heights, and
+// the match text's most lines and smallest share. The notice keeps
+// noticeInset from the transcript's edges; the transcript counts as at its
+// end within atEnd pixels of it.
+struct DeskLayout {
+    static constexpr int width = 600, titleX = 21, titleY = 13, bodyX = 21, bodyTop = 19, bodyBottom = 10, spacing = 11;
+    static constexpr int presenceHeight = 73, chatLeast = 175, composerHeight = 178, actionsHeight = 62, keysHeight = 73;
+    static constexpr int keyColumnGap = 22, keyRowGap = 4, keyShare = 5, actionShare = 3;
+    static constexpr int popupHeight = 340, popupMargin = 3, activityHeight = 3, resultStep = 23, hintLines = 6, rowsSlack = 4;
+    static constexpr int pageX = 15, pageY = 13, compactPageY = 6, pageSpacing = 6, compactSpacing = 4, compactBelow = 230;
+    static constexpr int titleHeight = 73, compactTitleHeight = 36, artistHeight = 36, matchLines = 14;
+    static constexpr double matchShrink = .7;
+    static constexpr int noticeInset = 8, atEnd = 8;
+};
+// The request desk's pace: the search's wait after typing, how often it
+// polls a description search and the chat, how often its clocks tick, when
+// the transcript returns to its end after no input, how long its scrolls
+// take, and how many past scrolls its status keeps. A notice stays
+// noticeBase plus noticePerChar per character, from noticeShortest to
+// noticeLongest. A request to the party service gives up after
+// requestTimeoutMs, and the cancellation of a search after cancelTimeoutMs.
+struct DeskPace {
+    static constexpr int searchDelayMs = 330, descriptionPollMs = 1500, chatPollMs = 1500, tickMs = 250, idleReturnMs = 120000;
+    static constexpr int followMs = 450, layoutFollowMs = 220, idleScrollMs = 800, keptScrolls = 16;
+    static constexpr int noticeBase = 4000, noticePerChar = 45, noticeShortest = 6000, noticeLongest = 14000;
+    static constexpr int requestTimeoutMs = 12000, cancelTimeoutMs = 3000;
+};
+// What the request desk accepts and keeps: a name of at most longestSender
+// characters; a message or a search of shortestMessage to longestMessage
+// characters, and a dedication of at most longestDedication; up to
+// mostResults songs, downloading resultDownloads covers at a time and
+// keeping cachedResultCovers of them. A description search sends at most
+// longestQuery characters and shows at most longestRationale of its
+// reasoning, mostSources sources named in at most longestSourceLabel, and a
+// failure's detail of at most longestDetail. The console keeps a command
+// line of at most longestLine characters, output lines of at most
+// longestOutput, mostNotes notes, mostHistory commands, the last keptJobs
+// runs in its handover and statusHistory of the history in status; its
+// history command shows shownHistory lines unless asked for another count.
+// A draft with conversationSpaces spaces or more reads as a message to the
+// DJ, not a song search.
+struct DeskLimits {
+    static constexpr int shortestMessage = 3, longestMessage = 1500, longestDedication = 240, mostResults = 20, resultDownloads = 2, cachedResultCovers = 24;
+    static constexpr int longestQuery = 160, longestRationale = 1200, mostSources = 4, longestSourceLabel = 160, longestDetail = 800;
+    static constexpr int longestLine = 400, longestOutput = 600, mostNotes = 120, mostHistory = 200, keptJobs = 40, statusHistory = 20, shownHistory = 15;
+    static constexpr int conversationSpaces = 8;
+};
 class RequestDesk final : public QDockWidget {
 public:
     // The transcript's links that act when clicked. The click handler, the
@@ -1979,42 +2046,48 @@ public:
         setObjectName(QStringLiteral("partyRequestPanel"));
         setAllowedAreas(Qt::RightDockWidgetArea);
         setFeatures(QDockWidget::NoDockWidgetFeatures);
-        setFixedWidth(600);
+        setFixedWidth(DeskLayout::width);
         setStyleSheet(QStringLiteral(
             "QDockWidget,QLabel,QLineEdit,QPlainTextEdit,QListWidget,QTextBrowser,QPushButton { font:%1px 'DejaVu Sans'; }"
-            "QDockWidget { color:#f7f2ea; background:#101727; }"
-            "QDockWidget::title { background:#202a3c; padding:15px; }"
-            "QWidget#partyDeskBody { background:#101727; }"
-            "QLabel { color:#c1cce0; }"
-            "QLineEdit,QPlainTextEdit,QListWidget,QTextBrowser,QLabel#partySuggestionHint,QWidget#partySelectedSong { background:#080f1d; color:#f7f2ea; border:1px solid #344158; border-radius:10px; padding:11px; }"
+            "QDockWidget { color:%3; background:%4; }"
+            "QDockWidget::title { background:%5; padding:15px; }"
+            "QWidget#partyDeskBody { background:%4; }"
+            "QLabel { color:%6; }"
+            "QLineEdit,QPlainTextEdit,QListWidget,QTextBrowser,QLabel#partySuggestionHint,QWidget#partySelectedSong { background:%7; color:%3; border:1px solid %8; border-radius:10px; padding:11px; }"
             "QListWidget#partyResults,QLabel#partySuggestionHint,QWidget#partySelectedSong,QStackedWidget#partySuggestionPages { background:transparent; border:0; padding:0; }"
             "QLabel#partySuggestionHint { color:#aebcce; padding:14px 18px; }"
-            "QLabel#partySelectedTitle { color:#f0f2f7; font-weight:600; }"
-            "QLabel#partySelectedArtist { color:#8593a6; }"
-            "QLabel#partySelectedMatch { color:#7de4ed; }"
+            "QLabel#partySelectedTitle { color:%9; font-weight:600; }"
+            "QLabel#partySelectedArtist { color:%10; }"
+            "QLabel#partySelectedMatch { color:%11; }"
             "QPushButton#partyCancelSong { background:transparent; color:#d6e1ef; border:1px solid #3c4b63; font-weight:400; font-size:%2px; }"
-            "QPushButton#partyCancelSong:hover { border-color:#ffbc75; color:#ffffff; background:transparent; }"
-            "QLineEdit:focus,QPlainTextEdit:focus { border-color:#7de4ed; }"
-            "QScrollBar:vertical { background:#13243a; border:0; }"
-            "QScrollBar::handle:vertical { background:#9bb5d1; border-radius:4px; }"
+            "QPushButton#partyCancelSong:hover { border-color:%12; color:#ffffff; background:transparent; }"
+            "QLineEdit:focus,QPlainTextEdit:focus { border-color:%11; }"
+            "QScrollBar:vertical { background:%14; border:0; }"
+            "QScrollBar::handle:vertical { background:%15; border-radius:4px; }"
             "QScrollBar::handle:vertical:hover { background:#d4efff; }"
-            "QPushButton { background:#ff8a42; color:#121725; border:0; border-radius:10px; padding:14px; font-weight:600; }"
+            "QPushButton { background:%13; color:#121725; border:0; border-radius:10px; padding:14px; font-weight:600; }"
             "QPushButton#partyDescribeButton,QPushButton#partyDraftButton { background:#234250; color:#ddf8ff; font-size:%2px; }"
             "QPushButton:disabled { background:#364258; color:#9ba9be; }"
             "QPushButton#partyDescribeButton:disabled,QPushButton#partyDraftButton:disabled { background:#263545; color:#91a0b5; }"
-            "QPushButton:hover { background:#ffad72; }").arg(UiMetrics::body).arg(UiMetrics::secondary));
+            "QPushButton:hover { background:#ffad72; }")
+            .arg(UiMetrics::body).arg(UiMetrics::secondary)
+            .arg(StageInk::words().name(), deskPalette().dock.name(), deskPalette().titleBar.name(), deskPalette().label.name(),
+                 deskPalette().field.name(), deskPalette().fieldEdge.name(), deskPalette().text.name())
+            .arg(deskPalette().muted.name(), deskPalette().accent.name(), deskPalette().warm.name(), StageInk::warm(QString()).name())
+            .arg(deskPalette().scrollGroove.name(), deskPalette().scrollHandle.name()));
         auto* titleBar = new QWidget(this); titleBar->setObjectName(QStringLiteral("partyDeskTitleBar"));
-        titleBar->setStyleSheet(QStringLiteral("QWidget#partyDeskTitleBar { background:#202a3c; }"));
-        auto* titleLayout = new QHBoxLayout(titleBar); titleLayout->setContentsMargins(21, 13, 21, 13);
+        titleBar->setStyleSheet(QStringLiteral("QWidget#partyDeskTitleBar { background:%1; }").arg(deskPalette().titleBar.name()));
+        auto* titleLayout = new QHBoxLayout(titleBar); titleLayout->setContentsMargins(DeskLayout::titleX, DeskLayout::titleY, DeskLayout::titleX, DeskLayout::titleY);
         title_ = new FitLabel(titleBar); title_->setObjectName(QStringLiteral("partyDeskTitle"));
         title_->setText(QStringLiteral("Razgovor s DJ-em")); titleLayout->addWidget(title_, 1);
         onlineBadge_ = new FitLabel(titleBar); onlineBadge_->setObjectName(QStringLiteral("partyDjOnlineBadge"));
         onlineBadge_->setAlignment(Qt::AlignRight | Qt::AlignVCenter); titleLayout->addWidget(onlineBadge_);
         setTitleBarWidget(titleBar); presenceClock_.start(); updateDjPresence();
         auto* body = new QWidget(this); body->setObjectName(QStringLiteral("partyDeskBody"));
-        auto* layout = new QVBoxLayout(body); layout->setContentsMargins(21, 19, 21, 10); layout->setSpacing(11);
+        using L = DeskLayout;
+        auto* layout = new QVBoxLayout(body); layout->setContentsMargins(L::bodyX, L::bodyTop, L::bodyX, L::bodyBottom); layout->setSpacing(L::spacing);
         name_ = new QLineEdit(body); name_->setObjectName(QStringLiteral("partyName"));
-        name_->setPlaceholderText(QStringLiteral("Tvoje ime (po želji)")); name_->setMaxLength(48);
+        name_->setPlaceholderText(QStringLiteral("Tvoje ime (po želji)")); name_->setMaxLength(longestSender);
         QSettings settings(QStringLiteral("qtra"), QStringLiteral("party"));
         guestId_ = settings.value(QStringLiteral("guestId")).toString();
         if (guestId_.isEmpty()) { guestId_ = uuid(); settings.setValue(QStringLiteral("guestId"), guestId_); }
@@ -2026,7 +2099,7 @@ public:
         layout->addWidget(name_);
         presence_ = new FitLabel(body, 2); presence_->setText(QStringLiteral("Razgovor s DJ-em")); layout->addWidget(presence_);
         presence_->setObjectName(QStringLiteral("partyDjPresence"));
-        presence_->setFixedHeight(73); presence_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        presence_->setFixedHeight(L::presenceHeight); presence_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         chat_ = new QTextBrowser(body); chat_->setObjectName(QStringLiteral("partyChat"));
         chat_->setOpenLinks(false);
         chat_->setProperty("partyClickableLinkSchemes", clickableChatSchemes());
@@ -2038,7 +2111,7 @@ public:
             if (url.scheme() == QStringLiteral("job")) if (const auto* job = consoleJob(url.path().toULongLong())) putInComposer(job->line);
             if (url.scheme() == QStringLiteral("insert")) putInComposer(QUrl::fromPercentEncoding(url.path().toUtf8()));
         });
-        chat_->setOpenExternalLinks(false); chat_->setMinimumHeight(175); layout->addWidget(chat_, 1);
+        chat_->setOpenExternalLinks(false); chat_->setMinimumHeight(L::chatLeast); layout->addWidget(chat_, 1);
         chat_->verticalScrollBar()->setObjectName(QStringLiteral("partyChatScroll"));
         chatScroll_ = new QPropertyAnimation(chat_->verticalScrollBar(), QByteArrayLiteral("value"), this);
         chatScroll_->setObjectName(QStringLiteral("partyChatScrollAnimation"));
@@ -2053,16 +2126,16 @@ public:
         connect(chat_->verticalScrollBar(), &QScrollBar::rangeChanged, this, [this](int, int) {
             // QTextBrowser can finish laying out new paragraphs after setHtml.
             // Keep following that later extent until the reader interacts.
-            if (followingBottom_) animateChatToBottom(220, QStringLiteral("layout"));
+            if (followingBottom_) animateChatToBottom(DeskPace::layoutFollowMs, QStringLiteral("layout"));
         });
         suggestionArea_ = new MagicPanel(body); auto* suggestionArea = suggestionArea_;
         suggestionArea->setObjectName(QStringLiteral("partySuggestions"));
-        suggestionArea->setFixedHeight(340); suggestionArea->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-        auto* suggestionLayout = new QVBoxLayout(suggestionArea); suggestionLayout->setContentsMargins(3, 3, 3, 3); suggestionLayout->setSpacing(0);
+        suggestionArea->setFixedHeight(L::popupHeight); suggestionArea->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        auto* suggestionLayout = new QVBoxLayout(suggestionArea); suggestionLayout->setContentsMargins(L::popupMargin, L::popupMargin, L::popupMargin, L::popupMargin); suggestionLayout->setSpacing(0);
         searchActivity_ = new QProgressBar(suggestionArea); searchActivity_->setObjectName(QStringLiteral("partySearchActivity"));
-        searchActivity_->setTextVisible(false); searchActivity_->setFixedHeight(3); searchActivity_->setRange(0, 1); searchActivity_->setValue(0);
+        searchActivity_->setTextVisible(false); searchActivity_->setFixedHeight(L::activityHeight); searchActivity_->setRange(0, 1); searchActivity_->setValue(0);
         searchActivity_->setStyleSheet(QStringLiteral("QProgressBar { background:transparent; border:0; border-radius:1px; margin:0 14px; }"
-                                                      " QProgressBar::chunk { background:#7de4ed; border-radius:1px; }"));
+                                                      " QProgressBar::chunk { background:%1; border-radius:1px; }").arg(deskPalette().accent.name()));
         suggestionLayout->addWidget(searchActivity_);
         suggestions_ = new QStackedWidget(suggestionArea); suggestions_->setObjectName(QStringLiteral("partySuggestionPages"));
         suggestions_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding); suggestionLayout->addWidget(suggestions_, 1);
@@ -2072,33 +2145,33 @@ public:
         results_->setStyleSheet(QStringLiteral(
             "QScrollBar:vertical { background:transparent; width:9px; margin:6px 2px 6px 0; border:0; }"
             "QScrollBar::handle:vertical { background:#334259; border-radius:3px; min-height:36px; }"
-            "QScrollBar::handle:vertical:hover { background:#8593a6; }"
+            "QScrollBar::handle:vertical:hover { background:%1; }"
             "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical { height:0; border:0; background:transparent; }"
-            "QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical { background:transparent; }"));
+            "QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical { background:transparent; }").arg(deskPalette().muted.name()));
         results_->viewport()->setAutoFillBackground(false);
         results_->setWordWrap(false); results_->setTextElideMode(Qt::ElideRight);
         results_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         results_->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-        results_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel); results_->verticalScrollBar()->setSingleStep(23);
+        results_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel); results_->verticalScrollBar()->setSingleStep(L::resultStep);
         results_->setMouseTracking(true);
         // A row that opens changes the rows' height, which the panel follows.
         results_->layoutChanged = [this] { updateSuggestionOverlay(); };
         suggestions_->addWidget(results_);
-        suggestionHint_ = new FitLabel(suggestions_, 6); suggestionHint_->setObjectName(QStringLiteral("partySuggestionHint"));
+        suggestionHint_ = new FitLabel(suggestions_, L::hintLines); suggestionHint_->setObjectName(QStringLiteral("partySuggestionHint"));
         suggestionHint_->setAlignment(Qt::AlignCenter); suggestionHint_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
         suggestions_->addWidget(suggestionHint_);
         selectedPage_ = new QWidget(suggestions_); selectedPage_->setObjectName(QStringLiteral("partySelectedSong"));
-        auto* selectedLayout = new QVBoxLayout(selectedPage_); selectedLayout->setContentsMargins(15, 13, 15, 13); selectedLayout->setSpacing(6);
+        auto* selectedLayout = new QVBoxLayout(selectedPage_); selectedLayout->setContentsMargins(L::pageX, L::pageY, L::pageX, L::pageY); selectedLayout->setSpacing(L::pageSpacing);
         selectedTitle_ = new FitLabel(selectedPage_, 2); selectedTitle_->setObjectName(QStringLiteral("partySelectedTitle"));
-        selectedTitle_->setFixedHeight(73);
+        selectedTitle_->setFixedHeight(L::titleHeight);
         selectedTitle_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed); selectedLayout->addWidget(selectedTitle_);
         selectedArtist_ = new FitLabel(selectedPage_, 2); selectedArtist_->setObjectName(QStringLiteral("partySelectedArtist"));
-        selectedArtist_->setFixedHeight(36);
+        selectedArtist_->setFixedHeight(L::artistHeight);
         selectedArtist_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed); selectedLayout->addWidget(selectedArtist_);
         // How a description matched the selected song, in the page itself; it
         // takes the room between the artist and the button, and the fitting
         // rule shrinks it there before it cuts a word.
-        selectedMatch_ = new FitLabel(selectedPage_, 14, .7); selectedMatch_->setObjectName(QStringLiteral("partySelectedMatch"));
+        selectedMatch_ = new FitLabel(selectedPage_, L::matchLines, L::matchShrink); selectedMatch_->setObjectName(QStringLiteral("partySelectedMatch"));
         selectedMatch_->setAlignment(Qt::AlignLeft | Qt::AlignTop);
         selectedMatch_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored); selectedMatch_->hide();
         // The match text takes any extra room; without it the spacer does.
@@ -2111,9 +2184,9 @@ public:
         message_->setPlaceholderText(QStringLiteral("Magic box: pjesma, izvođač, poruka DJ-u ili /naredba…"));
         message_->setLineWrapMode(QPlainTextEdit::WidgetWidth); message_->setTabChangesFocus(true);
         message_->installEventFilter(this);
-        message_->setFixedHeight(178); layout->addWidget(message_);
-        auto* actions = new QWidget(body); actions->setObjectName(QStringLiteral("partyMessageActions")); actions->setFixedHeight(62);
-        auto* actionLayout = new QHBoxLayout(actions); actionLayout->setContentsMargins(0, 0, 0, 0); actionLayout->setSpacing(11);
+        message_->setFixedHeight(L::composerHeight); layout->addWidget(message_);
+        auto* actions = new QWidget(body); actions->setObjectName(QStringLiteral("partyMessageActions")); actions->setFixedHeight(L::actionsHeight);
+        auto* actionLayout = new QHBoxLayout(actions); actionLayout->setContentsMargins(0, 0, 0, 0); actionLayout->setSpacing(L::spacing);
         describe_ = new QPushButton(QStringLiteral("Traži po opisu"), actions); describe_->setObjectName(QStringLiteral("partyDescribeButton"));
         alternate_ = new QPushButton(QStringLiteral("Vrati skicu"), actions); alternate_->setObjectName(QStringLiteral("partyDraftButton"));
         for (auto* button : {describe_, alternate_}) { button->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding); actionLayout->addWidget(button, 1); }
@@ -2121,19 +2194,19 @@ public:
         // The Magic box's keys, each with what it does, in two columns: the
         // key in the accent, the action in the label colour.
         magicHelp_ = new QWidget(body); magicHelp_->setObjectName(QStringLiteral("partyMagicHelp"));
-        magicHelp_->setFixedHeight(73); magicHelp_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        magicHelp_->setFixedHeight(L::keysHeight); magicHelp_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         auto* keyGrid = new QGridLayout(magicHelp_); keyGrid->setContentsMargins(0, 0, 0, 0);
-        keyGrid->setHorizontalSpacing(22); keyGrid->setVerticalSpacing(4);
+        keyGrid->setHorizontalSpacing(L::keyColumnGap); keyGrid->setVerticalSpacing(L::keyRowGap);
         for (std::size_t i = 0; i < keys_.size(); ++i) {
             keys_[i] = new FitLabel(magicHelp_); keys_[i]->setObjectName(QStringLiteral("partyMagicKey%1").arg(i + 1));
             keys_[i]->setStyleSheet(QStringLiteral("font-size:%1px;").arg(UiMetrics::small));
             keys_[i]->setAlignment(Qt::AlignLeft | Qt::AlignVCenter); keys_[i]->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
             keyGrid->addWidget(keys_[i], int(i % 2), int(i / 2));
         }
-        keyGrid->setColumnStretch(0, 5); keyGrid->setColumnStretch(1, 3);
+        keyGrid->setColumnStretch(0, L::keyShare); keyGrid->setColumnStretch(1, L::actionShare);
         layout->addWidget(magicHelp_);
         send_ = new QPushButton(QStringLiteral("Pošalji poruku (Enter)"), body); send_->setObjectName(QStringLiteral("partySendButton")); layout->addWidget(send_);
-        searchDelay_.setSingleShot(true); searchDelay_.setInterval(330);
+        searchDelay_.setSingleShot(true); searchDelay_.setInterval(DeskPace::searchDelayMs);
         connect(message_, &QPlainTextEdit::textChanged, this, [this] { composerChanged(); });
         connect(&searchDelay_, &QTimer::timeout, this, [this] { search(); });
         connect(results_, &QListWidget::itemSelectionChanged, this, [this] { chooseSong(); });
@@ -2141,7 +2214,7 @@ public:
         connect(send_, &QPushButton::clicked, this, [this] { sendMagic(); });
         connect(describe_, &QPushButton::clicked, this, [this] { beginDescription(); });
         connect(alternate_, &QPushButton::clicked, this, [this] { restoreAlternateDraft(); });
-        descriptionPoll_.setInterval(1500);
+        descriptionPoll_.setInterval(DeskPace::descriptionPollMs);
         connect(&descriptionPoll_, &QTimer::timeout, this, [this] { pollDescription(); });
         // The notice shows its whole message at its own size; only a message
         // taller than the chat area is cut.
@@ -2149,19 +2222,19 @@ public:
         notice_->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
         notice_->setAttribute(Qt::WA_TransparentForMouseEvents);
         notice_->setStyleSheet(QStringLiteral("background:#1d3446; color:#e7f8ff; border:1px solid #6bafc6; border-radius:10px; padding:9px; font-size:%1px;").arg(UiMetrics::secondary));
-        notice_->hide(); noticeDismiss_.setSingleShot(true); noticeDismiss_.setInterval(6000);
+        notice_->hide(); noticeDismiss_.setSingleShot(true); noticeDismiss_.setInterval(DeskPace::noticeShortest);
         connect(&noticeDismiss_, &QTimer::timeout, notice_, &QWidget::hide);
         for (QWidget* control : std::array<QWidget*, 13>{name_, message_, message_->viewport(), chat_, chat_->viewport(),
                                 chat_->verticalScrollBar(), results_, results_->viewport(), results_->verticalScrollBar(), send_, cancelSong_, describe_, alternate_})
         {
             control->installEventFilter(this);
         }
-        idleClock_.start(); idleReturn_.setInterval(250);
+        idleClock_.start(); idleReturn_.setInterval(DeskPace::tickMs);
         connect(&idleReturn_, &QTimer::timeout, this, [this] {
             refreshWorkBadges(); updateDjPresence(); tickConsole();
-            if (isVisible() && idleClock_.elapsed() >= 120000 && QApplication::mouseButtons() == Qt::NoButton
+            if (isVisible() && idleClock_.elapsed() >= DeskPace::idleReturnMs && QApplication::mouseButtons() == Qt::NoButton
                 && !chat_->verticalScrollBar()->isSliderDown()) {
-                animateChatToBottom(800, QStringLiteral("idle")); restartQuiet(QStringLiteral("idle return"));
+                animateChatToBottom(DeskPace::idleScrollMs, QStringLiteral("idle")); restartQuiet(QStringLiteral("idle return"));
             }
         });
         idleReturn_.start();
@@ -2170,7 +2243,7 @@ public:
         consoleClock_.start(); restoreConsole(console); connectConsole();
         updateComposerMode(); composerChanged();
         setWidget(body);
-        chatPoll_.setInterval(1500);
+        chatPoll_.setInterval(DeskPace::chatPollMs);
         connect(&chatPoll_, &QTimer::timeout, this, [this] { fetchChat(); });
         connect(this, &QDockWidget::visibilityChanged, this, [this](bool visible) {
             if (visible) {
@@ -2231,7 +2304,7 @@ public:
                     {QStringLiteral("active"), resultArtReplies_.size()}, {QStringLiteral("cached"), resultArtCache_.size()}}},
                 {QStringLiteral("searchIntent"), searchIntent()}, {QStringLiteral("automaticSearchIntent"), automaticSearchIntent()},
                 {QStringLiteral("djPresence"), djPresence()},
-                {QStringLiteral("chatQuietMs"), idleClock_.elapsed()}, {QStringLiteral("chatIdleReturnMs"), 120000},
+                {QStringLiteral("chatQuietMs"), idleClock_.elapsed()}, {QStringLiteral("chatIdleReturnMs"), DeskPace::idleReturnMs},
                 {QStringLiteral("chatQuietCause"), quietCause_}, {QStringLiteral("chatQuietRestarts"), qint64(quietRestarts_)},
                 {QStringLiteral("chatScrolls"), chatScrollStatus()},
                 {QStringLiteral("composerCursorPixels"), message_->viewport()->cursor().pixmap().width()},
@@ -2425,8 +2498,9 @@ private:
         const auto state = djPresence(); const QString status = text(state, "status");
         const bool online = status == QStringLiteral("online");
         onlineBadge_->setText(online ? QStringLiteral("● DJ online") : status == QStringLiteral("offline") ? QStringLiteral("○ DJ offline") : QStringLiteral("○ DJ nedostupan"));
-        onlineBadge_->setStyleSheet(QStringLiteral("font:%1px 'DejaVu Sans'; color:%2;").arg(UiMetrics::secondary).arg(online ? QStringLiteral("#98e7c8") : QStringLiteral("#b1bdcf")));
-        onlineBadge_->setToolTip(online ? QStringLiteral("LLM DJ je potvrdio dostupnost. Potvrda vrijedi još %1 s.").arg(static_cast<int>(std::ceil(number(state, "remainingMs", 0) / 1000)))
+        onlineBadge_->setStyleSheet(QStringLiteral("font:%1px 'DejaVu Sans'; color:%2;").arg(UiMetrics::secondary)
+                                    .arg((online ? deskPalette().online : deskPalette().offline).name()));
+        onlineBadge_->setToolTip(online ? QStringLiteral("LLM DJ je potvrdio dostupnost. Potvrda vrijedi još %1 s.").arg(static_cast<int>(std::ceil(number(state, "remainingMs", 0) / msPerSecond)))
             : QStringLiteral("Nema važeće potvrde dostupnosti LLM DJ-a."));
     }
     void invalidateSearchIntent() { cancelSearch(); ++draftRevision_; searchOverride_.clear(); }
@@ -2443,7 +2517,7 @@ private:
         static const QRegularExpression music(QStringLiteral("\\b(?:pjesm\\p{L}*|song\\p{L}*|izvođa\\p{L}*|izvodja\\p{L}*|artist\\p{L}*|album\\p{L}*|refren\\p{L}*|stih\\p{L}*|lyrics|pusti|sviraj|play|karaoke)\\b"), QRegularExpression::UseUnicodePropertiesOption);
         if (music.match(words).hasMatch()) return QStringLiteral("music");
         static const QRegularExpression conversation(QStringLiteral("^(?:hvala|super|dobro|ok|zašto|zasto|kako|možeš|mozes|molim te|ovo je|ovo mi|nije mi|čini se|cini se|can you|please|why|thank)\\b"), QRegularExpression::UseUnicodePropertiesOption);
-        return conversation.match(words).hasMatch() || words.count(QChar(' ')) >= 8 || message_->toPlainText().contains(QChar('\n'))
+        return conversation.match(words).hasMatch() || words.count(QChar(' ')) >= DeskLimits::conversationSpaces || message_->toPlainText().contains(QChar('\n'))
             ? QStringLiteral("chat") : QStringLiteral("music");
     }
     QString searchIntent() const
@@ -2467,7 +2541,7 @@ private:
     QString name() const { return name_->text().trimmed().isEmpty() ? QStringLiteral("Gost") : name_->text().trimmed(); }
     // `reason` says what asked for the scroll: new content to follow, a later
     // layout of that content, or the return after two quiet minutes.
-    void animateChatToBottom(int duration = 450, const QString& reason = QStringLiteral("follow"))
+    void animateChatToBottom(int duration = DeskPace::followMs, const QString& reason = QStringLiteral("follow"))
     {
         auto* scroll = chat_->verticalScrollBar();
         stopChatScroll(QStringLiteral("replaced")); followingBottom_ = true;
@@ -2475,7 +2549,7 @@ private:
         chatScroll_->setDuration(duration); chatScroll_->setStartValue(scroll->value()); chatScroll_->setEndValue(scroll->maximum());
         chatScrollRuns_.push_back({++chatScrollCount_, reason, scroll->value(), scroll->maximum(), duration,
                                    idleClock_.elapsed(), quietRestarts_, consoleClock_.elapsed()});
-        while (chatScrollRuns_.size() > 16) chatScrollRuns_.pop_front();
+        while (chatScrollRuns_.size() > DeskPace::keptScrolls) chatScrollRuns_.pop_front();
         chatScroll_->start();
     }
     // Stopping a scroll records why it stopped before it reached its end.
@@ -2506,19 +2580,21 @@ private:
         // layout. Showing results or a selected song cannot move the composer.
         // Its panel lines up with the composer; the widget is wider and taller
         // by the panel's shadow, which also fills most of the gap below it.
+        using L = DeskLayout;
         const QRect composer = message_->geometry();
         const QRect chat = chat_->geometry();
-        const int height = std::max(1, std::min(340, chat.height()));
+        const int height = std::max(1, std::min(int(L::popupHeight), chat.height()));
         suggestionArea_->setFixedHeight(height);
-        suggestionArea_->setGeometry(composer.x() - MagicPanel::side, std::max(chat.y(), composer.y() - 11 + MagicPanel::below - height),
+        suggestionArea_->setGeometry(composer.x() - MagicPanel::side, std::max(chat.y(), composer.y() - L::spacing + MagicPanel::below - height),
                                      composer.width() + 2 * MagicPanel::side, height);
-        const bool compact = height < 230;
-        selectedTitle_->setFixedHeight(compact ? 36 : 73);
+        const bool compact = height < L::compactBelow;
+        selectedTitle_->setFixedHeight(compact ? L::compactTitleHeight : L::titleHeight);
         // The artist takes a second line when it needs one, as an open song row does.
-        selectedArtist_->setFixedHeight(std::max(36, selectedArtist_->heightForWidth(std::max(1, suggestions_->width() - 30))));
+        selectedArtist_->setFixedHeight(std::max(int(L::artistHeight), selectedArtist_->heightForWidth(std::max(1, suggestions_->width() - 2 * L::pageX))));
         auto* selectedLayout = selectedPage_->layout();
-        selectedLayout->setContentsMargins(15, compact ? 6 : 13, 15, compact ? 6 : 13);
-        selectedLayout->setSpacing(compact ? 4 : 6);
+        const int pageY = compact ? L::compactPageY : L::pageY;
+        selectedLayout->setContentsMargins(L::pageX, pageY, L::pageX, pageY);
+        selectedLayout->setSpacing(compact ? L::compactSpacing : L::pageSpacing);
         const bool selected = !selectedTrack_.isEmpty();
         const bool results = results_->count() > 0 && (suggestionState_ == QStringLiteral("results")
             || suggestionState_ == QStringLiteral("loading") || suggestionState_ == QStringLiteral("commands"));
@@ -2530,10 +2606,10 @@ private:
         if (shown) suggestionArea_->raise();
         // The bubble's height follows its wrapped text in the label's own
         // stylesheet font, up to the height of the chat area.
-        const int noticeWidth = std::max(1, chat.width() - 16);
+        const int noticeWidth = std::max(1, chat.width() - 2 * L::noticeInset);
         notice_->ensurePolished();
-        notice_->setGeometry(chat.x() + 8, chat.y() + 8, noticeWidth,
-                             std::clamp(notice_->heightForWidth(noticeWidth), 1, std::max(1, chat.height() - 16)));
+        notice_->setGeometry(chat.x() + L::noticeInset, chat.y() + L::noticeInset, noticeWidth,
+                             std::clamp(notice_->heightForWidth(noticeWidth), 1, std::max(1, chat.height() - 2 * L::noticeInset)));
         if (notice_->isVisible()) notice_->raise();
     }
     // What plays now and what waits in the queue, for the song rows' markers.
@@ -2549,13 +2625,14 @@ private:
         if (suggestions_->currentWidget() == results_) {
             int rows = 0;
             for (int i = 0; i < results_->count(); ++i) rows += results_->sizeHintForRow(i);
-            return rows + searchActivity_->height() + 4;
+            return rows + searchActivity_->height() + DeskLayout::rowsSlack;
         }
         if (suggestions_->currentWidget() == suggestionHint_)
             return suggestionHint_->heightForWidth(width) + searchActivity_->height();
         // The match text's label is left out of the layout's size hint
         // (Ignored); its natural height is added here.
-        const int match = selectedMatch_->isVisibleTo(selectedPage_) ? selectedMatch_->heightForWidth(std::max(1, width - 30)) + 6 : 0;
+        const int match = selectedMatch_->isVisibleTo(selectedPage_)
+            ? selectedMatch_->heightForWidth(std::max(1, width - 2 * DeskLayout::pageX)) + DeskLayout::pageSpacing : 0;
         return selectedPage_->sizeHint().height() + match + searchActivity_->height();
     }
     // The notice floats over the chat at the height its message takes there.
@@ -2568,7 +2645,8 @@ private:
         updateSuggestionOverlay();
         notice_->raise();
         // Longer messages stay up longer.
-        noticeDismiss_.start(std::clamp(int(4000 + words.size() * 45), 6000, 14000));
+        using P = DeskPace;
+        noticeDismiss_.start(std::clamp(int(P::noticeBase + words.size() * P::noticePerChar), P::noticeShortest, P::noticeLongest));
     }
     void suggestionHint(const QString& words, const QString& state)
     {
@@ -2606,7 +2684,7 @@ private:
         cancelSong_->setEnabled(!busy);
         describe_->setEnabled(!busy && !song && !command && !descriptionBusy_
             && !(descriptionActive_ && descriptionStatus_ == QStringLiteral("pending"))
-            && message_->toPlainText().trimmed().size() >= 3 && message_->toPlainText().trimmed().size() <= 1500);
+            && message_->toPlainText().trimmed().size() >= DeskLimits::shortestMessage && message_->toPlainText().trimmed().size() <= DeskLimits::longestMessage);
         alternate_->setEnabled(!busy && !alternateDraft_.isEmpty());
         alternate_->setText(alternateLabel_);
         if (song) {
@@ -2942,7 +3020,7 @@ private:
             QStringLiteral("Zadnje naredbe; ↑ u praznom Magic boxu ih vraća"), {QStringLiteral("10"), QStringLiteral("50")},
             [this](const CommandCall& call, CommandReply reply) {
                 bool number = false; const int wanted = call.arguments.toInt(&number);
-                const int count = std::clamp(number ? wanted : 15, 1, 200);
+                const int count = std::clamp(number ? wanted : DeskLimits::shownHistory, 1, DeskLimits::mostHistory);
                 const qsizetype first = std::max<qsizetype>(0, history_.size() - count);
                 for (qsizetype i = first; i < history_.size(); ++i) call.say(QStringLiteral("%1  %2").arg(i + 1, 3).arg(history_[i]));
                 reply(true, history_.isEmpty() ? QStringLiteral("Povijest je prazna.")
@@ -3067,8 +3145,8 @@ private:
         party_scene::CommandConsole console;
         console.started = [this](const party_scene::CommandCall& call, const QString& line, quint64 parent) {
             ConsoleJob job; job.id = nextJob_++; job.parent = parent; job.depth = call.depth; job.seq = ++consoleSeq_;
-            job.started = QDateTime::currentMSecsSinceEpoch(); job.line = line.left(400);
-            job.sender = call.sender.isEmpty() ? QStringLiteral("pozornica") : call.sender.left(48);
+            job.started = QDateTime::currentMSecsSinceEpoch(); job.line = line.left(DeskLimits::longestLine);
+            job.sender = call.sender.isEmpty() ? QStringLiteral("pozornica") : call.sender.left(longestSender);
             jobs_.push_back(std::move(job));
             const quint64 id = jobs_.back().id;
             while (int(jobs_.size()) > consoleJobLimit) jobs_.pop_front();
@@ -3078,12 +3156,12 @@ private:
         console.output = [this](quint64 id, party_scene::Output kind, const QString& line) {
             auto* job = consoleJob(id); if (!job) return;
             if (int(job->output.size()) >= consoleOutputLimit) { job->output.erase(job->output.begin()); ++job->omitted; }
-            job->output.push_back({QDateTime::currentMSecsSinceEpoch(), kind, line.left(600), ++consoleSeq_});
+            job->output.push_back({QDateTime::currentMSecsSinceEpoch(), kind, line.left(DeskLimits::longestOutput), ++consoleSeq_});
             consoleChanged();
         };
         console.finished = [this](quint64 id, bool ok, const QString& notice) {
             auto* job = consoleJob(id); if (!job) return;
-            job->state = ok ? JobDone : JobFailed; job->finished = QDateTime::currentMSecsSinceEpoch(); job->notice = notice.left(600);
+            job->state = ok ? JobDone : JobFailed; job->finished = QDateTime::currentMSecsSinceEpoch(); job->notice = notice.left(DeskLimits::longestOutput);
             consoleChanged();
         };
         commands_->setConsole(this, std::move(console));
@@ -3133,7 +3211,7 @@ private:
                 notes_.push_back({at, QStringLiteral("⊕ %1: %2 %3").arg(ownerLabel(i.key()), i.value().join(QStringLiteral(", ")), live)});
             for (auto i = removed.begin(); i != removed.end(); ++i)
                 notes_.push_back({at, QStringLiteral("⊖ %1: %2 %3").arg(ownerLabel(i.key()), i.value().join(QStringLiteral(", ")), live)});
-            while (notes_.size() > 120) notes_.erase(notes_.begin());
+            while (notes_.size() > DeskLimits::mostNotes) notes_.erase(notes_.begin());
             if (!added.isEmpty() || !removed.isEmpty()) consoleChanged();
         }
         commandOwners_ = now;
@@ -3161,19 +3239,33 @@ private:
     static QString duration(qint64 ms)
     {
         const QChar keep(0x00A0);
-        if (ms < 1000) return QString::number(ms) + keep + QStringLiteral("ms");
-        if (ms < 60000) return QString::number(ms / 1000.0, 'f', 1).replace(QLatin1Char('.'), QLatin1Char(',')) + keep + QStringLiteral("s");
-        return QString::number(ms / 60000) + keep + QStringLiteral("min") + keep + QString::number((ms % 60000) / 1000) + keep + QStringLiteral("s");
+        constexpr qint64 minute = 60 * msPerSecond;
+        if (ms < msPerSecond) return QString::number(ms) + keep + QStringLiteral("ms");
+        if (ms < minute) return QString::number(ms / double(msPerSecond), 'f', 1).replace(QLatin1Char('.'), QLatin1Char(',')) + keep + QStringLiteral("s");
+        return QString::number(ms / minute) + keep + QStringLiteral("min") + keep + QString::number((ms % minute) / msPerSecond) + keep + QStringLiteral("s");
     }
+    // The console's layout in pixels: a run nested `depth` deep is indented
+    // indent plus nestStep per level, at most deepest levels; a nested run's
+    // heading moves left by its mark's width; a top run's heading has
+    // headingTop above it and its last row lastGap below, a nested run's
+    // nestedGap; a note has noteTop above and noteBottom below. A run waiting
+    // longer than slowMs says it has no answer yet.
+    struct ConsoleLayout {
+        static constexpr int indent = 14, nestStep = 22, deepest = 6, markWidth = 18, headingTop = 9, lastGap = 10, nestedGap = 2, noteTop = 6, noteBottom = 8;
+        static constexpr qint64 slowMs = 60000;
+        static int left(int depth) { return indent + nestStep * depth; }
+        static int endGap(int depth) { return depth ? nestedGap : lastGap; }
+    };
     QString consoleRow(int depth, const QString& mark, const QString& colour, const QString& html, int top = 0, int bottom = 0) const
     {
         return QStringLiteral("<p style='margin:%1px 0 %2px %3px;font-family:\"DejaVu Sans Mono\",monospace;font-size:%4px;color:%5'>"
                               "<span style='color:%6'>%7</span> %8</p>")
-            .arg(top).arg(bottom).arg(14 + 22 * depth).arg(UiMetrics::small).arg(ConsoleStyle::text, colour, mark, html);
+            .arg(top).arg(bottom).arg(ConsoleLayout::left(depth)).arg(UiMetrics::small).arg(ConsoleStyle::text, colour, mark, html);
     }
     QString jobHtml(const ConsoleJob& job) const
     {
-        const int depth = std::min(job.depth, 6);
+        using C = ConsoleLayout;
+        const int depth = std::min(job.depth, C::deepest);
         party_scene::CommandCall parsed; party_scene::parseCommand(job.line, parsed);
         const QString arguments = parsed.arguments.isEmpty() ? QString()
             : QStringLiteral(" <span style='color:%1'>%2</span>").arg(ConsoleStyle::arguments, parsed.arguments.toHtmlEscaped());
@@ -3188,7 +3280,7 @@ private:
                                       (depth ? QStringLiteral("↳") : QStringLiteral("›")) + QStringLiteral(" /") + parsed.word.toHtmlEscaped());
         QString html = QStringLiteral("<p style='margin:%1px 0 2px %2px;font-family:\"DejaVu Sans Mono\",monospace;font-size:%3px'>%4%5"
                                       "<span style='color:%6;font-size:%7px'>&nbsp;&nbsp;%8</span></p>")
-            .arg(QString::number(depth ? 2 : 9), QString::number(depth ? 14 + 22 * depth - 18 : 0), QString::number(UiMetrics::secondary),
+            .arg(QString::number(depth ? C::nestedGap : C::headingTop), QString::number(depth ? C::left(depth) - C::markWidth : 0), QString::number(UiMetrics::secondary),
                  link, arguments, ConsoleStyle::muted, QString::number(UiMetrics::small), meta);
         // Output lines and the runs this run started, in the order they happened;
         // a step's announcement comes before the run it starts.
@@ -3213,24 +3305,25 @@ private:
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
         if (job.state == JobRunning) {
             const qint64 waited = now - job.started;
-            html += waited >= 60000
-                ? consoleRow(depth, QStringLiteral("⋯"), ConsoleStyle::warning, QStringLiteral("još bez odgovora nakon %1").arg(duration(waited)), 0, depth ? 2 : 10)
-                : consoleRow(depth, QStringLiteral("⋯"), ConsoleStyle::progress, QStringLiteral("radi već %1").arg(duration(waited)), 0, depth ? 2 : 10);
+            html += waited >= C::slowMs
+                ? consoleRow(depth, QStringLiteral("⋯"), ConsoleStyle::warning, QStringLiteral("još bez odgovora nakon %1").arg(duration(waited)), 0, C::endGap(depth))
+                : consoleRow(depth, QStringLiteral("⋯"), ConsoleStyle::progress, QStringLiteral("radi već %1").arg(duration(waited)), 0, C::endGap(depth));
         } else if (job.state == JobInterrupted) {
-            html += consoleRow(depth, QStringLiteral("⊘"), ConsoleStyle::warning, QStringLiteral("prekinuto: pozornica je ponovo učitana"), 0, depth ? 2 : 10);
+            html += consoleRow(depth, QStringLiteral("⊘"), ConsoleStyle::warning, QStringLiteral("prekinuto: pozornica je ponovo učitana"), 0, C::endGap(depth));
         } else {
             const bool ok = job.state == JobDone;
             const QString words = job.notice.isEmpty() ? (ok ? QStringLiteral("gotovo") : QStringLiteral("nije uspjelo")) : job.notice;
             html += consoleRow(depth, ok ? QStringLiteral("✓") : QStringLiteral("✗"), ok ? ConsoleStyle::ok : ConsoleStyle::error,
                                linkCommands(words) + QStringLiteral("&nbsp;&nbsp;<span style='color:%1'>%2</span>").arg(ConsoleStyle::muted, duration(job.finished - job.started)),
-                               0, depth ? 2 : 10);
+                               0, C::endGap(depth));
         }
         return html;
     }
     QString noteHtml(const ConsoleNote& note) const
     {
         return consoleRow(0, QStringLiteral("&nbsp;"), ConsoleStyle::muted, QStringLiteral("<span style='color:%1'>%2&nbsp;&nbsp;%3</span>")
-            .arg(ConsoleStyle::muted, QDateTime::fromMSecsSinceEpoch(note.at).toString(QStringLiteral("HH:mm:ss")), linkCommands(note.text)), 6, 8);
+            .arg(ConsoleStyle::muted, QDateTime::fromMSecsSinceEpoch(note.at).toString(QStringLiteral("HH:mm:ss")), linkCommands(note.text)),
+            ConsoleLayout::noteTop, ConsoleLayout::noteBottom);
     }
     bool consoleVisible() const { return commands_ && commands_->hasConsole() && consoleView_ != QStringLiteral("razgovor"); }
     void setConsoleView(const QString& view)
@@ -3257,7 +3350,7 @@ private:
     void remember(const QString& line)
     {
         if (history_.isEmpty() || history_.last() != line) history_.append(line);
-        while (history_.size() > 200) history_.removeFirst();
+        while (history_.size() > DeskLimits::mostHistory) history_.removeFirst();
         QSettings(QStringLiteral("qtra"), QStringLiteral("party")).setValue(QStringLiteral("commandHistory"), history_);
         historyIndex_ = -1;
     }
@@ -3330,7 +3423,7 @@ private:
         static const char* states[] = {"running", "ok", "failed", "interrupted"};
         static const char* kinds[] = {"info", "progress", "warning", "error", "missing"};
         QJsonArray jobs, notes;
-        for (auto job = jobs_.size() > 40 ? jobs_.end() - 40 : jobs_.begin(); job != jobs_.end(); ++job) {
+        for (auto job = jobs_.size() > DeskLimits::keptJobs ? jobs_.end() - DeskLimits::keptJobs : jobs_.begin(); job != jobs_.end(); ++job) {
             QJsonArray output;
             for (const auto& line : job->output) output.append(QJsonObject{{QStringLiteral("kind"), kinds[int(line.kind)]}, {QStringLiteral("text"), line.text}});
             jobs.append(QJsonObject{{QStringLiteral("id"), qint64(job->id)}, {QStringLiteral("parent"), qint64(job->parent)}, {QStringLiteral("depth"), job->depth},
@@ -3340,7 +3433,7 @@ private:
         for (const auto& note : notes_) notes.append(note.text);
         return {{QStringLiteral("view"), consoleView_}, {QStringLiteral("attached"), commands_ && commands_->hasConsole()},
                 {QStringLiteral("jobs"), jobs}, {QStringLiteral("notes"), notes}, {QStringLiteral("unseenMessages"), unseenMessages_},
-                {QStringLiteral("history"), QJsonArray::fromStringList(history_.mid(std::max<qsizetype>(0, history_.size() - 20)))},
+                {QStringLiteral("history"), QJsonArray::fromStringList(history_.mid(std::max<qsizetype>(0, history_.size() - DeskLimits::statusHistory)))},
                 {QStringLiteral("browsingHistory"), browsingHistory()}, {QStringLiteral("presence"), presence_->text()}};
     }
     quint64 nextJobId() const { return nextJob_; }
@@ -3348,7 +3441,7 @@ private:
     QNetworkReply* call(const QString& path, const QJsonObject* data, Done done)
     {
         const QUrl endpoint = base_.resolved(QUrl(path));
-        QNetworkRequest request(endpoint); request.setTransferTimeout(12000);
+        QNetworkRequest request(endpoint); request.setTransferTimeout(DeskPace::requestTimeoutMs);
         request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
         auto* reply = data ? network_.post(request, QJsonDocument(*data).toJson(QJsonDocument::Compact)) : network_.get(request);
         connect(reply, &QNetworkReply::finished, this, [reply, done = std::move(done)] {
@@ -3372,7 +3465,7 @@ private:
         // It carries only the already-dispatched opaque request ID, never a draft.
         auto* cancellation = new QNetworkAccessManager(QCoreApplication::instance());
         QNetworkRequest request(base.resolved(QUrl(QStringLiteral("/api/search/cancel"))));
-        request.setTransferTimeout(3000); request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+        request.setTransferTimeout(DeskPace::cancelTimeoutMs); request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
         const QJsonObject data{{QStringLiteral("searchId"), id}};
         auto* cancelled = cancellation->post(request, QJsonDocument(data).toJson(QJsonDocument::Compact));
         connect(cancelled, &QNetworkReply::finished, cancellation, &QObject::deleteLater);
@@ -3380,7 +3473,7 @@ private:
     void search()
     {
         if (!selectedTrack_.isEmpty() || searchIntent() == QStringLiteral("chat")) return;
-        const QString query = message_->toPlainText().simplified().left(160);
+        const QString query = message_->toPlainText().simplified().left(DeskLimits::longestQuery);
         if (query.size() < 2) return;
         cancelSearch();
         const quint64 version = searchVersion_; const QString id = uuid();
@@ -3429,18 +3522,19 @@ private:
         if (basis.isEmpty()) return {};
         const auto match = matchDetails(track);
         QString words = basis;
-        if (const QString rationale = text(match, "rationale").left(1200).trimmed(); !rationale.isEmpty())
+        if (const QString rationale = text(match, "rationale").left(DeskLimits::longestRationale).trimmed(); !rationale.isEmpty())
             words += QStringLiteral(": ") + rationale;
         const auto confidence = match.value(QStringLiteral("confidence"));
+        constexpr int percent = 100;
         if (confidence.isDouble() && std::isfinite(confidence.toDouble()) && confidence.toDouble() >= 0 && confidence.toDouble() <= 1)
-            words += QStringLiteral("\nProcjena podudaranja: %1%").arg(qRound(confidence.toDouble() * 100));
+            words += QStringLiteral("\nProcjena podudaranja: %1%").arg(qRound(confidence.toDouble() * percent));
         int shown = 0;
         for (const auto& value : match.value(QStringLiteral("sources")).toArray()) {
             const auto source = value.toObject(); const QUrl url(text(source, "url"), QUrl::StrictMode);
             if (!url.isValid() || url.host().isEmpty() || !url.userInfo().isEmpty()
                 || (url.scheme() != QStringLiteral("https") && url.scheme() != QStringLiteral("http"))) continue;
-            words += QStringLiteral("\n%1 %2").arg(text(source, "label", url.host()).left(160), url.toDisplayString(QUrl::FullyEncoded));
-            if (++shown == 4) break;
+            words += QStringLiteral("\n%1 %2").arg(text(source, "label", url.host()).left(DeskLimits::longestSourceLabel), url.toDisplayString(QUrl::FullyEncoded));
+            if (++shown == DeskLimits::mostSources) break;
         }
         return words;
     }
@@ -3448,17 +3542,23 @@ private:
     {
         cancelResultArtwork();
         const QSignalBlocker block(results_); results_->clear(); results_->setEnabled(true);
-        const QFontMetrics fm(stageFont(UiMetrics::body)); const int width = std::max(100, suggestions_->width() - 140);
+        // The items' own text, which the delegate does not draw, is elided to
+        // what would fit beside a cover.
+        constexpr int narrowest = 100, beside = 140;
+        const QFontMetrics fm(stageFont(UiMetrics::body)); const int width = std::max(narrowest, suggestions_->width() - beside);
         // A cover that has not arrived yet: a quiet gradient with a note.
-        QPixmap placeholder(124, 124); placeholder.fill(Qt::transparent);
+        constexpr int side = MagicRow::coverPixels;
+        QPixmap placeholder(side, side); placeholder.fill(Qt::transparent);
         {
+            constexpr int noteAlpha = 150, notePixels = 54;
             QPainter p(&placeholder); p.setRenderHint(QPainter::Antialiasing);
-            QLinearGradient shade(0, 0, 124, 124); shade.setColorAt(0, QColor("#2a4a63")); shade.setColorAt(1, QColor("#16263a"));
+            QLinearGradient shade(0, 0, side, side); shade.setColorAt(0, QColor("#2a4a63")); shade.setColorAt(1, QColor("#16263a"));
             p.fillRect(placeholder.rect(), shade);
-            p.setPen(QColor(125, 228, 237, 150)); p.setFont(stageFont(54)); p.drawText(placeholder.rect(), Qt::AlignCenter, QStringLiteral("♪"));
+            QColor note = deskPalette().accent; note.setAlpha(noteAlpha);
+            p.setPen(note); p.setFont(stageFont(notePixels)); p.drawText(placeholder.rect(), Qt::AlignCenter, QStringLiteral("♪"));
         }
         for (const auto& value : tracks) {
-            if (results_->count() >= 20) break;
+            if (results_->count() >= DeskLimits::mostResults) break;
             const QJsonObject track = value.toObject();
             if (text(track, "uri").isEmpty()) continue;
             const QString basis = matchBasis(track);
@@ -3480,7 +3580,7 @@ private:
             item->setData(MagicUsageRole, text(track, "artist")); item->setData(MagicDetailRole, basis.toLower());
             const double duration = number(track, "durationMs", 0);
             if (duration > 0) {
-                const int seconds = int(std::round(duration / 1000));
+                const int seconds = int(std::round(duration / msPerSecond));
                 item->setData(MagicTimeRole, QStringLiteral("%1:%2").arg(seconds / 60).arg(seconds % 60, 2, 10, QLatin1Char('0')));
             }
             if (!artwork.isEmpty() && !cached && !resultArtQueue_.contains(artwork)) resultArtQueue_.enqueue(artwork);
@@ -3501,7 +3601,7 @@ private:
     }
     void fetchResultArtwork()
     {
-        while (resultArtReplies_.size() < 2 && !resultArtQueue_.isEmpty()) {
+        while (resultArtReplies_.size() < DeskLimits::resultDownloads && !resultArtQueue_.isEmpty()) {
             const QString url = resultArtQueue_.dequeue(); const quint64 version = resultArtVersion_;
             QNetworkRequest request{QUrl(url)}; request.setTransferTimeout(Cover::downloadMs);
             request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
@@ -3564,7 +3664,7 @@ private:
     void beginDescription(bool restoring = false)
     {
         const QString words = message_->toPlainText().trimmed();
-        if (words.size() < 3 || words.size() > 1500 || !selectedTrack_.isEmpty() || requestBusy_ || messageBusy_ || recallBusy_ || descriptionBusy_) return;
+        if (words.size() < DeskLimits::shortestMessage || words.size() > DeskLimits::longestMessage || !selectedTrack_.isEmpty() || requestBusy_ || messageBusy_ || recallBusy_ || descriptionBusy_) return;
         searchOverride_ = QStringLiteral("music");
         if (!restoring && !(descriptionStatus_ == QStringLiteral("error") && descriptionText_ == words)) descriptionRequestId_ = uuid();
         if (descriptionRequestId_.isEmpty()) descriptionRequestId_ = uuid();
@@ -3597,7 +3697,9 @@ private:
         if (requestBusy_ || selectedTrack_.isEmpty()) return;
         const QString uri = text(selectedTrack_, "uri"); if (uri.isEmpty()) return;
         const QString words = message_->toPlainText().trimmed();
-        if (words.size() > 240) { setNotice(QStringLiteral("Posveta može imati do 240 znakova.")); return; }
+        if (words.size() > DeskLimits::longestDedication) {
+            setNotice(QStringLiteral("Posveta može imati do %1 znakova.").arg(DeskLimits::longestDedication)); return;
+        }
         const QString signature = uri + QChar('\n') + name() + QChar('\n') + words;
         if (signature != lastRequestSignature_) { requestId_ = uuid(); lastRequestSignature_ = signature; }
         QJsonObject data{{QStringLiteral("requestId"), requestId_}, {QStringLiteral("uri"), uri},
@@ -3648,7 +3750,7 @@ private:
     void renderTimeline(bool followBottom = false)
     {
         auto* scroll = chat_->verticalScrollBar();
-        const bool atBottom = followBottom || scroll->value() >= scroll->maximum() - 8 || followingBottom_;
+        const bool atBottom = followBottom || scroll->value() >= scroll->maximum() - DeskLayout::atEnd || followingBottom_;
         stopChatScroll(QStringLiteral("rendered")); followingBottom_ = false;
         const int oldScroll = scroll->value();
         struct Entry { qint64 at; quint64 order; QString html; };
@@ -3678,32 +3780,35 @@ private:
         const bool dj = text(message, "role") == QStringLiteral("assistant");
         const QString author = dj ? QStringLiteral("DJ") : text(message, "name", QStringLiteral("Gost"));
         const QString id = message.value(QStringLiteral("id")).toVariant().toString();
+        const auto& palette = deskPalette();
         const QString receipt = dj ? QString() : QStringLiteral(" <span style='font-family:monospace;color:%1'>%2</span>")
-            .arg(text(message, "status") == QStringLiteral("read") ? QStringLiteral("#8994a6") : QStringLiteral("#080f1d"),
+            .arg(text(message, "status") == QStringLiteral("read") ? palette.read.name() : palette.field.name(),
                  text(message, "status") == QStringLiteral("read") ? QStringLiteral("✓") : QStringLiteral("&nbsp;"));
         QString work;
         if (!dj) {
             const bool recorded = messageWork_.contains(id);
             const QString state = recorded ? effectiveWork(messageWork_.value(id).toObject())
                 : processingIds_.contains(id) ? QStringLiteral("active") : QString();
-            QString mark = QStringLiteral("&nbsp;"), colour = QStringLiteral("#080f1d");
-            if (state == QStringLiteral("active")) { mark = QStringLiteral("●"); colour = QStringLiteral("#ffb16c"); }
-            else if (state == QStringLiteral("waiting")) { mark = QStringLiteral("◷"); colour = QStringLiteral("#a8b9cb"); }
-            else if (state == QStringLiteral("blocked")) { mark = QStringLiteral("◇"); colour = QStringLiteral("#f2c476"); }
-            else if (state == QStringLiteral("unconfirmed")) { mark = QStringLiteral("?"); colour = QStringLiteral("#f2c476"); }
-            else if (state == QStringLiteral("completed")) { mark = QStringLiteral("◆"); colour = QStringLiteral("#8ed8bd"); }
-            else if (state == QStringLiteral("cancelled")) { mark = QStringLiteral("–"); colour = QStringLiteral("#8593a6"); }
+            // Each state of a message's work, its mark and its colour; a
+            // message without work gets a blank in the field's colour.
+            QString mark = QStringLiteral("&nbsp;"), colour = palette.field.name();
+            if (state == QStringLiteral("active")) { mark = QStringLiteral("●"); colour = palette.active.name(); }
+            else if (state == QStringLiteral("waiting")) { mark = QStringLiteral("◷"); colour = palette.waiting.name(); }
+            else if (state == QStringLiteral("blocked")) { mark = QStringLiteral("◇"); colour = palette.warning.name(); }
+            else if (state == QStringLiteral("unconfirmed")) { mark = QStringLiteral("?"); colour = palette.warning.name(); }
+            else if (state == QStringLiteral("completed")) { mark = QStringLiteral("◆"); colour = palette.ok.name(); }
+            else if (state == QStringLiteral("cancelled")) { mark = QStringLiteral("–"); colour = palette.muted.name(); }
             work = recorded ? QStringLiteral(" ") + chatLink(QStringLiteral("work"), id.toHtmlEscaped(), QStringLiteral("font-family:monospace;color:") + colour, mark)
                 : QStringLiteral(" <span style='font-family:monospace;color:%1'>%2</span>").arg(colour, mark);
         }
         const QString recall = dj ? QString() : canRecall(message)
             ? QStringLiteral(" ") + chatLink(QStringLiteral("recall"), QString::number(lastSentId_),
-                                             QStringLiteral("color:#b3f4fa;font-family:monospace;font-size:%1px;font-weight:bold").arg(UiMetrics::icon),
+                                             QStringLiteral("color:%1;font-family:monospace;font-size:%2px;font-weight:bold").arg(palette.recall.name()).arg(UiMetrics::icon),
                                              QStringLiteral("&nbsp;×&nbsp;"))
             : QStringLiteral(" <span style='font-family:monospace;font-size:%1px'>&nbsp;&nbsp;&nbsp;</span>").arg(UiMetrics::icon);
-        return QStringLiteral("<p style='margin:8px 0 13px'><b style='color:%1'>%2</b>%3%4%5<br><span style='color:#f0f2f7'>%6</span></p>")
-            .arg(dj ? QStringLiteral("#ff9a58") : QStringLiteral("#7de4ed"), author.toHtmlEscaped(), receipt,
-                 work, recall,
+        return QStringLiteral("<p style='margin:8px 0 13px'><b style='color:%1'>%2</b>%3%4%5<br><span style='color:%6'>%7</span></p>")
+            .arg((dj ? palette.dj : palette.accent).name(), author.toHtmlEscaped(), receipt,
+                 work, recall, palette.text.name(),
                  text(message, "text").toHtmlEscaped().replace(QChar('\n'), QStringLiteral("<br>")));
     }
     void fetchChat()
@@ -3739,7 +3844,7 @@ private:
     {
         QString words = message_->toPlainText().trimmed(); if (messageBusy_ || words.isEmpty()) return;
         if (words.startsWith(QStringLiteral("//"))) words.remove(0, 1);
-        if (words.size() > 1500) { setNotice(QStringLiteral("Poruka može imati do 1500 znakova.")); return; }
+        if (words.size() > DeskLimits::longestMessage) { setNotice(QStringLiteral("Poruka može imati do %1 znakova.").arg(DeskLimits::longestMessage)); return; }
         if (words != lastMessage_) { messageId_ = uuid(); lastMessage_ = words; }
         const QJsonObject data{{QStringLiteral("guestId"), guestId_}, {QStringLiteral("name"), name()},
                               {QStringLiteral("text"), words}, {QStringLiteral("requestId"), messageId_},
@@ -3852,7 +3957,7 @@ private:
             if (value.isString()) detail = value.toString();
             else if (value.isArray()) detail = QString::fromUtf8(QJsonDocument(value.toArray()).toJson(QJsonDocument::Compact));
             else if (value.isObject()) detail = QString::fromUtf8(QJsonDocument(value.toObject()).toJson(QJsonDocument::Compact));
-            if (!detail.isEmpty()) words += QChar('\n') + detail.left(800);
+            if (!detail.isEmpty()) words += QChar('\n') + detail.left(DeskLimits::longestDetail);
         }
         return words;
     }
@@ -3947,7 +4052,7 @@ private:
     std::array<FitLabel*, 4> keys_{};
     QTextBrowser* chat_;
     QNetworkAccessManager resultArtNetwork_{this};
-    QCache<QString, QImage> resultArtCache_{24};
+    QCache<QString, QImage> resultArtCache_{DeskLimits::cachedResultCovers};
     QHash<QString, QPointer<QNetworkReply>> resultArtReplies_;
     QQueue<QString> resultArtQueue_;
     quint64 resultArtVersion_ = 0;
@@ -4011,10 +4116,11 @@ public:
         sourceLyricsText_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         sourceLyricsText_->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
         sourceLyricsText_->setStyleSheet(QStringLiteral(
-            "QTextBrowser { color:#f7f2ea; background:transparent; border:0; padding:0; }"
-            "QScrollBar:vertical { background:#13243a; width:9px; border:0; }"
-            "QScrollBar::handle:vertical { background:#9bb5d1; border-radius:4px; min-height:30px; }"
-            "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical { height:0; }"));
+            "QTextBrowser { color:%1; background:transparent; border:0; padding:0; }"
+            "QScrollBar:vertical { background:%2; width:9px; border:0; }"
+            "QScrollBar::handle:vertical { background:%3; border-radius:4px; min-height:30px; }"
+            "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical { height:0; }")
+            .arg(StageInk::words().name(), deskPalette().scrollGroove.name(), deskPalette().scrollHandle.name()));
         sourceLyricsText_->verticalScrollBar()->setObjectName(QStringLiteral("partySourceLyricsScroll"));
         for (QWidget* widget : {static_cast<QWidget*>(sourceLyricsText_.data()), sourceLyricsText_->viewport(),
                                static_cast<QWidget*>(sourceLyricsText_->verticalScrollBar())}) {
@@ -4665,10 +4771,10 @@ protected:
     // it reads, the largest QR code and book photograph it loads, how often
     // it announces a request at most, how far a repainted region reaches
     // past what moved, how long before a bubble shows it is repainted, how
-    // long each automatic scene mode lasts, and the longest sender name a
-    // command line keeps. A time long ago starts a clock that has not run.
+    // long each automatic scene mode lasts. A time long ago starts a clock
+    // that has not run.
     struct Pace {
-        static constexpr int frameMs = 33, pollMs = 250, karaokeReportMs = 10000, commandsReloadMs = 150, repaintSlack = 4, longestSender = 48;
+        static constexpr int frameMs = 33, pollMs = 250, karaokeReportMs = 10000, commandsReloadMs = 150, repaintSlack = 4;
         // A declared command runs at most mostSteps steps, each delayed at
         // most longestDelay seconds.
         static constexpr int mostSteps = 24, longestDelay = 600;
@@ -7219,7 +7325,7 @@ private:
     {
         if (!commands_) return -1;
         const qint64 job = desk_ && commands_->hasConsole() ? qint64(desk_->nextJobId()) : 0;
-        commands_->run(line, sender.isEmpty() ? QStringLiteral("agent") : sender.left(Pace::longestSender), {});
+        commands_->run(line, sender.isEmpty() ? QStringLiteral("agent") : sender.left(longestSender), {});
         return job;
     }
     // Matches an argument against a choice table without case or diacritics.
