@@ -325,6 +325,10 @@ bool selectStyle(const QString& name)
     return true;
 }
 
+// Writes the handover again once this generation has come up; defined with the
+// handover below.
+void keepHandoverCurrent();
+
 void readVisualState()
 {
     if (visualStateFile.isEmpty()) return;
@@ -350,11 +354,15 @@ void readVisualState()
     for (const QString& part : visualStyleKey.split(QLatin1Char('.'), Qt::SkipEmptyParts))
         value = value.toObject().value(part);
     const QString requested = value.toString();
+    const VisualStyle before = visualStyle;
     if (!requested.isEmpty() && !selectStyle(requested)) {
         visualStateError = QStringLiteral("Unknown style at ") + visualStyleKey + QStringLiteral(": ") + requested;
         return;
     }
     visualStateError.clear();
+    // The handover names the style this generation draws, which the state
+    // file has just changed.
+    if (visualStyle != before) keepHandoverCurrent();
 }
 
 // ---------------------------------------------------------------------------
@@ -1327,13 +1335,18 @@ bool cameUp = false;
 module_handover::Keeper keeper;
 QJsonObject handover();
 
+void keepHandoverCurrent()
+{
+    if (cameUp) keeper.write(handover());
+}
+
 void syncToggleAction()
 {
     if (toggleAction != nullptr) {
         const QSignalBlocker blocker(toggleAction);
         toggleAction->setChecked(viz != nullptr);
     }
-    if (cameUp) keeper.write(handover());
+    keepHandoverCurrent();
 }
 
 bool setEnabled(CubeWidget* cube,
