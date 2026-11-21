@@ -1,6 +1,7 @@
 #include "cube_protocol.h"
 
 #include "cube_patches.h"
+#include "agent/address_text.h"
 #include "agent/runtime_agent.h"
 #include "cube_widget.h"
 #include "main_window.h"
@@ -37,7 +38,7 @@ QJsonObject cubeState(const CubeWidget& cube)
         {QStringLiteral("glRenderer"), cube.glRenderer()},
         {QStringLiteral("glVersion"), cube.glVersion()},
         {QStringLiteral("address"),
-         QStringLiteral("0x%1").arg(reinterpret_cast<quintptr>(&cube), 0, 16)},
+         runtime_agent::addressText(&cube)},
     };
 }
 

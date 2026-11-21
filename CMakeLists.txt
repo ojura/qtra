@@ -936,6 +936,7 @@ if(BUILD_TESTING)
     # coverage manifest and an inline graph of its own.
     qt_add_executable(inline_fixture_host
         tests/inline_fixture_host.cpp
+        tests/host_twin.cpp
         tests/inline_fixture.cpp
         tests/inline_fixture.h
         src/agent/runtime_agent.cpp

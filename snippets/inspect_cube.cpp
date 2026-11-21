@@ -1,3 +1,4 @@
+#include "agent/address_text.h"
 #include "agent/agent_abi.h"
 #include "cube_widget.h"
 
@@ -44,7 +45,7 @@ void run(const RuntimeAgentHost* host)
 
     const QJsonObject result{
         {QStringLiteral("cubeAddress"),
-         QStringLiteral("0x%1").arg(reinterpret_cast<quintptr>(cube), 0, 16)},
+         runtime_agent::addressText(cube)},
         {QStringLiteral("angleBefore"), angleBefore},
         {QStringLiteral("angleAfter"), cube->m_angleDegrees},
         {QStringLiteral("speedBefore"), speedBefore},

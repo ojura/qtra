@@ -1,5 +1,6 @@
 #include "cube_patches.h"
 
+#include "agent/address_text.h"
 #include "agent/patch_area.h"
 #include "agent/patch_registry.h"
 #include "agent/patch_service.h"
@@ -11,11 +12,6 @@
 #include <dlfcn.h>
 
 namespace {
-
-QString pointerString(const void* pointer)
-{
-    return QStringLiteral("0x%1").arg(reinterpret_cast<quintptr>(pointer), 0, 16);
-}
 
 void* stepEntry()
 {
@@ -189,9 +185,9 @@ QJsonObject CubePatches::patchStatus()
         {QStringLiteral("mode"), replacing ? QStringLiteral("entry") : QStringLiteral("builtin")},
         {QStringLiteral("moduleId"), moduleId == 0 ? QJsonValue()
                                                    : QJsonValue(QString::number(moduleId))},
-        {QStringLiteral("target"), pointerString(stepEntry())},
+        {QStringLiteral("target"), runtime_agent::addressText(stepEntry())},
         {QStringLiteral("patchAddress"), patch.site.has_value()
-            ? QJsonValue(pointerString(patch.site->patchAddress))
+            ? QJsonValue(runtime_agent::addressText(patch.site->patchAddress))
             : QJsonValue()},
         {QStringLiteral("reservedEntryBytes"),
          static_cast<qint64>(runtime_agent::patchAreaBytes)},
@@ -199,7 +195,7 @@ QJsonObject CubePatches::patchStatus()
         {QStringLiteral("entryState"),
          QString::fromLatin1(runtime_agent::describe(patch.state))},
         {QStringLiteral("gatewaySlot"), patch.slotAddress != nullptr
-            ? QJsonValue(pointerString(patch.slotAddress))
+            ? QJsonValue(runtime_agent::addressText(patch.slotAddress))
             : QJsonValue()},
         {QStringLiteral("quiescedBy"), patch.installedUnder.has_value()
             ? QJsonValue(QString::fromStdString(patch.installedUnder->provider()))

@@ -1,5 +1,6 @@
 #include "agent/patch_service.h"
 
+#include "agent/address_text.h"
 #include "agent/build_id.h"
 #include "agent/elf_object.h"
 #include "agent/function_json.h"
@@ -22,11 +23,6 @@
 
 namespace runtime_agent {
 namespace {
-
-QString pointerString(const void* pointer)
-{
-    return QStringLiteral("0x%1").arg(reinterpret_cast<quintptr>(pointer), 0, 16);
-}
 
 // The write happens on the patching thread, which is the only thread that
 // reaches the target according to the manifest. It stops nothing: holding this
@@ -191,7 +187,7 @@ QJsonObject PatchService::describeFunction(const void* address)
     QJsonObject described{
         {QStringLiteral("symbol"), QString::fromStdString(function.name)},
         {QStringLiteral("symbolTable"), QString::fromStdString(function.table)},
-        {QStringLiteral("offset"), QStringLiteral("0x%1").arg(function.offset, 0, 16)},
+        {QStringLiteral("offset"), hexText(function.offset)},
         {QStringLiteral("size"), static_cast<qint64>(function.size)},
     };
     if (function.object != nullptr) {
@@ -236,7 +232,7 @@ CoverageDecision PatchService::coverageFor(void* target)
     FunctionSymbol function;
     std::string ignored;
     const bool named = functionAt(target, function, ignored);
-    const QString key = named ? QString::fromStdString(function.name) : pointerString(target);
+    const QString key = named ? QString::fromStdString(function.name) : addressText(target);
     // The manifest of the object the target is in, found by that object's
     // build id: a module's function is not decided by the host's manifest.
     const QString buildId = named && function.object != nullptr && !function.object->buildId.empty()
@@ -316,9 +312,9 @@ QJsonObject PatchService::checkNamed(const QJsonValue& named)
 QJsonObject PatchService::check(void* target)
 {
     const QString symbol = symbolAt(target);
-    const QString name = symbol.isEmpty() ? pointerString(target) : symbol;
+    const QString name = symbol.isEmpty() ? addressText(target) : symbol;
     QJsonObject result = describeFunction(target);
-    result.insert(QStringLiteral("entry"), pointerString(target));
+    result.insert(QStringLiteral("entry"), addressText(target));
     // Asked without making a manager for an entry nothing was bound at.
     PatchRegistry& registry = PatchRegistry::instance();
     for (void* entry : registry.entries()) {
@@ -357,7 +353,7 @@ std::int32_t PatchService::prepareEntry(void* target,
         return RUNTIME_AGENT_PATCH_OK;
     }
 
-    const QString name = symbol.isEmpty() ? pointerString(target) : symbol;
+    const QString name = symbol.isEmpty() ? addressText(target) : symbol;
     EntryRoute route;
     EntryWrite write(patchingThread(), decision);
     if (const std::int32_t code = routeEntry(target, name, write, route, error);
@@ -435,13 +431,13 @@ std::int32_t PatchService::bind(const std::vector<PatchRequest>& requests,
         }
         if (!seen.insert(request.target).second) {
             error = QStringLiteral("%1 is named twice in one set")
-                        .arg(pointerString(request.target));
+                        .arg(addressText(request.target));
             return RUNTIME_AGENT_PATCH_BIND_REFUSED;
         }
         symbols[index] = symbolAt(request.target);
         decisions[index] = coverageFor(request.target);
         if (!admitsReplacementEffect(decisions[index], acceptIncompleteCoverage, error)) {
-            const QString name = symbols[index].isEmpty() ? pointerString(request.target)
+            const QString name = symbols[index].isEmpty() ? addressText(request.target)
                                                           : symbols[index];
             error = QStringLiteral("%1: %2").arg(name, error);
             return RUNTIME_AGENT_PATCH_BIND_REFUSED;
@@ -616,7 +612,7 @@ std::int32_t PatchService::releaseEntry(void* entry,
         }
     }
     if (ids.empty() && !removeGateways) {
-        error = QStringLiteral("nothing is bound at %1").arg(pointerString(entry));
+        error = QStringLiteral("nothing is bound at %1").arg(addressText(entry));
         return RUNTIME_AGENT_PATCH_UNBIND_NOT_LIVE;
     }
     if (!ids.empty()) {
@@ -629,7 +625,7 @@ std::int32_t PatchService::releaseEntry(void* entry,
     std::string why;
     if (!PatchRegistry::instance().knows(entry) || !removeGateway(entry, why)) {
         error = QStringLiteral("the gateway at %1 stays: %2")
-                    .arg(pointerString(entry),
+                    .arg(addressText(entry),
                          why.empty() ? QStringLiteral("it has none") : QString::fromStdString(why));
         return RUNTIME_AGENT_PATCH_UNBIND_REFUSED;
     }
@@ -670,7 +666,7 @@ QJsonArray PatchService::entries()
         }
         // The function's name and where it came from, then the entry's state.
         QJsonObject item = describeFunction(entry);
-        item.insert(QStringLiteral("entry"), pointerString(entry));
+        item.insert(QStringLiteral("entry"), addressText(entry));
         item.insert(QStringLiteral("state"), QString::fromLatin1(describe(status.state)));
         item.insert(QStringLiteral("liveBindings"), static_cast<qint64>(status.liveBindings));
         item.insert(QStringLiteral("selectedBinding"),

@@ -43,10 +43,12 @@ OTHER_MODULE = BUILD / "agent_snippet_protocol_probe.so"
 # modules that reach it by name.
 DESCRIBE = module_interface.core_constant("src/agent/host_symbols.h", "registryDescribe",
                                           "for the function the admission report binds")
-# A local name the host has in more than one of its translation units: the
-# anonymous-namespace pointerString, in the hosts built from 7141818 and from
-# master alike.
-POINTER_STRING = "_ZN12_GLOBAL__N_113pointerStringEPKv"
+# A host whose main program defines a local function in two of its
+# translation units on purpose: host_twin, in tests/inline_fixture_host.cpp and
+# tests/host_twin.cpp. The example does not depend on how the core's own
+# sources name their helpers.
+FIXTURE_HOST = BUILD / "inline_fixture_host"
+HOST_TWIN = "_ZN12_GLOBAL__N_19host_twinEi"
 
 CAN_DRAW = can_draw()
 DISPLAY = OwnDisplay()
@@ -374,35 +376,48 @@ class LocalFunctions(unittest.TestCase):
         self.assertEqual((bound["code"], bound["slots"][0]["entry"]), (0, inside), bound)
         self.assertEqual(self.host.run(self.tracer, {"action": "uncount", "slot": 0})["code"], 0)
 
+        # An offset that is not a number is refused before the name is looked
+        # up, so the name is the module's twice-defined local_twin in each.
         words = "offset 0xzz is not a number"
-        refused = self.host.ok("patch.check", symbols=[{"symbol": POINTER_STRING, "offset": "0xzz"}])[0]
+        refused = self.host.ok("patch.check", symbols=[{"symbol": "local_twin", "offset": "0xzz"}])[0]
         self.assertEqual(refused["code"], -1, refused)
         self.assertIn(words, refused["error"])
         with self.assertRaises(ProtocolError) as resolve:
-            self.host.ok("symbol.resolve", name=POINTER_STRING, offset="0xzz")
+            self.host.ok("symbol.resolve", name="local_twin", offset="0xzz")
         self.assertIn(words, str(resolve.exception))
         with self.assertRaises(ProtocolError) as release:
-            self.host.ok("patch.release", entry=POINTER_STRING, offset="0xzz")
+            self.host.ok("patch.release", entry="local_twin", offset="0xzz")
         self.assertIn(words, str(release.exception))
-        counted = self.count(1, POINTER_STRING, object="", offset="0xzz")
+        counted = self.count(1, "local_twin", offset="0xzz")
         self.assertEqual(counted["code"], -1, counted)
         self.assertIn(words, counted["error"])
 
-    def test_a_local_name_the_host_has_twice_is_named_by_offset(self) -> None:
-        """The host's own .symtab: the anonymous-namespace pointerString is
-        defined in more than one of its translation units."""
-        name = POINTER_STRING
+
+@unittest.skipUnless(CAN_DRAW, "no display can be had on this machine")
+class MainProgramLocalNames(unittest.TestCase):
+    """The main program's own .symtab, in the fixture host, which defines
+    host_twin in two translation units so a local name is ambiguous there on
+    purpose."""
+
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.host = Host(Path(directory.name), FIXTURE_HOST)
+        self.addCleanup(self.host.close)
+
+    def test_a_local_name_the_main_program_has_twice_is_named_by_offset(self) -> None:
+        name = HOST_TWIN
         refused = self.host.ok("patch.check", symbols=[name])[0]
         self.assertEqual(refused["code"], -1, refused)
         offsets = re.findall(r"at offset (0x[0-9a-f]+)", refused["error"])
-        self.assertGreaterEqual(len(offsets), 2, refused["error"])
-        checked = self.host.ok("patch.check", symbols=[{"symbol": name, "offset": offsets[0]}])[0]
-        self.assertEqual((checked["symbol"], checked["symbolTable"], checked["offset"]),
-                         (name, ".symtab", offsets[0]), checked)
-        self.assertEqual(checked["symbolsReadBy"] in ("map_files", "exe"), True, checked)
-        resolved = self.host.ok("symbol.resolve", name=name, offset=offsets[0])
-        self.assertEqual(resolved["address"], checked["entry"], resolved)
-
+        self.assertEqual(len(offsets), 2, refused["error"])
+        for offset in offsets:
+            checked = self.host.ok("patch.check", symbols=[{"symbol": name, "offset": offset}])[0]
+            self.assertEqual((checked["symbol"], checked["symbolTable"], checked["offset"]),
+                             (name, ".symtab", offset), checked)
+            self.assertIn(checked["symbolsReadBy"], ("map_files", "exe"), checked)
+            resolved = self.host.ok("symbol.resolve", name=name, offset=offset)
+            self.assertEqual(resolved["address"], checked["entry"], resolved)
 
 
 @unittest.skipUnless(CAN_DRAW, "no display can be had on this machine")

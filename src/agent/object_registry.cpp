@@ -1,5 +1,7 @@
 #include "agent/object_registry.h"
 
+#include "agent/address_text.h"
+
 #include <QCoreApplication>
 #include <QDebug>
 #include <QJsonDocument>
@@ -29,11 +31,6 @@ QString accessName(const QMetaMethod::Access access)
     case QMetaMethod::Public: return QStringLiteral("public");
     }
     return QStringLiteral("unknown");
-}
-
-QString pointerString(const void* pointer)
-{
-    return QStringLiteral("0x%1").arg(reinterpret_cast<quintptr>(pointer), 0, 16);
 }
 
 } // namespace
@@ -113,10 +110,10 @@ QJsonObject ObjectRegistry::summary(QObject* object)
 
     QJsonObject result{
         {QStringLiteral("id"), QString::number(idFor(object))},
-        {QStringLiteral("address"), pointerString(object)},
+        {QStringLiteral("address"), runtime_agent::addressText(object)},
         {QStringLiteral("class"), QString::fromLatin1(object->metaObject()->className())},
         {QStringLiteral("objectName"), object->objectName()},
-        {QStringLiteral("threadAddress"), pointerString(object->thread())},
+        {QStringLiteral("threadAddress"), runtime_agent::addressText(object->thread())},
         {QStringLiteral("childCount"), object->children().size()},
     };
     if (object->parent() != nullptr) {

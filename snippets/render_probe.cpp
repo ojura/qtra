@@ -1,3 +1,4 @@
+#include "agent/address_text.h"
 #include "agent/agent_abi.h"
 #include "cube_widget.h"
 
@@ -59,9 +60,9 @@ void run(const RuntimeAgentHost* host)
     const QSurfaceFormat format = context->format();
     const QJsonObject result{
         {QStringLiteral("contextAddress"),
-         QStringLiteral("0x%1").arg(reinterpret_cast<quintptr>(context), 0, 16)},
+         runtime_agent::addressText(context)},
         {QStringLiteral("threadAddress"),
-         QStringLiteral("0x%1").arg(reinterpret_cast<quintptr>(QThread::currentThread()), 0, 16)},
+         runtime_agent::addressText(QThread::currentThread())},
         {QStringLiteral("vendor"), glString(functions, GL_VENDOR)},
         {QStringLiteral("renderer"), glString(functions, GL_RENDERER)},
         {QStringLiteral("version"), glString(functions, GL_VERSION)},

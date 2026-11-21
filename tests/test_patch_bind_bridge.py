@@ -75,7 +75,12 @@ DESCRIBE = fixture.DESCRIBE
 # patch-service module.
 OPEN = module_interface.core_constant("src/agent/host_symbols.h", "registryOpen",
                                       "for the function the module check redirects")
-POINTER_STRING = fixture.POINTER_STRING
+# A local name the 1b010c0c host's .symtab holds in more than one of its
+# translation units: the anonymous-namespace pointerString of the core's
+# sources at 7141818. That binary never changes, so the example holds for it
+# whatever the core's source names now (master writes addresses through
+# src/agent/address_text.h, and no longer has this name twice).
+POINTER_STRING = "_ZN12_GLOBAL__N_113pointerStringEPKv"
 ADMISSION = ("admittedBy", "interfaceHeadersCompared", "acceptedHeaders")
 WORDS = ("bindReplacement", "releaseBinding", "open")
 RANGE = 1 << 48

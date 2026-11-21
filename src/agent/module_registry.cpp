@@ -1,5 +1,6 @@
 #include "agent/module_registry.h"
 
+#include "agent/address_text.h"
 #include "agent/module_interface.h"
 
 #include <QDebug>
@@ -21,11 +22,6 @@ QString dynamicLoaderError(const QString& prefix)
     return message != nullptr
         ? QStringLiteral("%1: %2").arg(prefix, QString::fromLocal8Bit(message))
         : prefix;
-}
-
-QString pointerString(const void* pointer)
-{
-    return QStringLiteral("0x%1").arg(reinterpret_cast<quintptr>(pointer), 0, 16);
 }
 
 } // namespace
@@ -240,7 +236,7 @@ QJsonObject ModuleRegistry::describe(const LoadedModule& module)
         {QStringLiteral("name"), module.name},
         {QStringLiteral("path"), module.path},
         {QStringLiteral("kind"), module.kind},
-        {QStringLiteral("handle"), pointerString(module.handle)},
+        {QStringLiteral("handle"), addressText(module.handle)},
         // A stamped module's interface agrees with the running executable's,
         // except for any acceptedHeaders; admittedBy says how it was let in.
         {QStringLiteral("stamped"), module.stamped},

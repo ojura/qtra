@@ -119,6 +119,7 @@
 //                                          patch.release resolves it
 // release (snippet.release) takes this module's redirects out again.
 
+#include "agent/address_text.h"
 #include "agent/agent_abi.h"
 #include "agent/build_id.h"
 #include "agent/host_symbols.h"
@@ -219,12 +220,6 @@ QJsonArray withoutAdmission;
 bool checkInstalled()
 {
     return checkBinding != 0 || openTakeover.word != nullptr;
-}
-
-QString pointerString(const void* pointer)
-{
-    // As the host's module registry writes a handle.
-    return QStringLiteral("0x%1").arg(reinterpret_cast<quintptr>(pointer), 0, 16);
 }
 
 const runtime_agent::InterfaceRecord& builtHostRecord()
@@ -352,7 +347,7 @@ void* checkedOpen(void* self, const QString& path, QString& buildId, bool& stamp
         // A module loaded afresh was decided by the host's own check; one
         // already loaded keeps the verdict it was let in by.
         if (handle != nullptr && !alreadyLoaded
-            && writeAdmission(pointerString(handle), absolutePath, hostVerdict(stamped))) {
+            && writeAdmission(runtime_agent::addressText(handle), absolutePath, hostVerdict(stamped))) {
             ++admissionsWritten;
         }
         return handle;
@@ -383,7 +378,7 @@ void* checkedOpen(void* self, const QString& path, QString& buildId, bool& stamp
     buildId = report != nullptr && report() != nullptr ? QString::fromLatin1(report()) : QString();
     stamped = true;
     ++admittedByInterface;
-    if (writeAdmission(pointerString(handle), absolutePath,
+    if (writeAdmission(runtime_agent::addressText(handle), absolutePath,
                        {verdict.accepted.isEmpty() ? QStringLiteral("interface") : QStringLiteral("accepted"),
                         verdict.compared, verdict.accepted})) {
         ++admissionsWritten;
@@ -453,20 +448,20 @@ QJsonObject moduleHolding(const void* function)
 {
     Dl_info info{};
     if (function == nullptr || ::dladdr(function, &info) == 0 || info.dli_fname == nullptr) {
-        return QJsonObject{{QStringLiteral("function"), pointerString(function)},
+        return QJsonObject{{QStringLiteral("function"), runtime_agent::addressText(function)},
                            {QStringLiteral("module"), QJsonValue()},
                            {QStringLiteral("note"),
                             QStringLiteral("in no loaded object: a relocated copy of the host's own "
                                            "first instructions, which is the original")}};
     }
-    QJsonObject held{{QStringLiteral("function"), pointerString(function)},
+    QJsonObject held{{QStringLiteral("function"), runtime_agent::addressText(function)},
                      {QStringLiteral("file"), QString::fromLocal8Bit(info.dli_fname)},
                      {QStringLiteral("module"), QJsonValue()}};
     void* handle = ::dlopen(info.dli_fname, RTLD_NOW | RTLD_NOLOAD);
     QJsonArray modules;
     if (handle != nullptr && hostModules(modules)) {
         for (const QJsonValue& module : modules) {
-            if (module.toObject().value(QStringLiteral("handle")).toString() == pointerString(handle)) {
+            if (module.toObject().value(QStringLiteral("handle")).toString() == runtime_agent::addressText(handle)) {
                 held.insert(QStringLiteral("module"), module.toObject().value(QStringLiteral("id")));
             }
         }
@@ -510,7 +505,7 @@ EarlierBridge bridgeHolding(void* function, const RuntimeAgentHost* host)
         bridge.why = QStringLiteral("%1 is not loaded by its name").arg(bridge.path);
         return bridge;
     }
-    bridge.handle = pointerString(handle);
+    bridge.handle = runtime_agent::addressText(handle);
     auto init = reinterpret_cast<RuntimeAgentSnippetInit>(
         ::dlsym(handle, "runtime_agent_snippet_init"));
     Dl_info initInfo{};

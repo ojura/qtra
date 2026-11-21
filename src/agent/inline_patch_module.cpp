@@ -26,6 +26,7 @@
 // through patch_bind, which leaves longer stretches where some callers run the
 // change and others do not. release unbinds.
 
+#include "agent/address_text.h"
 #include "agent/agent_abi.h"
 
 #include <QJsonArray>
@@ -187,9 +188,9 @@ QJsonObject statusOf()
             {QStringLiteral("name"), QString::fromLatin1(member.name)},
             {QStringLiteral("role"), member.entry ? QStringLiteral("entry")
                                                   : QStringLiteral("rebuilt")},
-            {QStringLiteral("host"), QStringLiteral("0x%1").arg(member.host, 0, 16)},
+            {QStringLiteral("host"), runtime_agent::hexText(member.host)},
             {QStringLiteral("replacement"),
-             QStringLiteral("0x%1").arg(reinterpret_cast<quintptr>(member.replacement), 0, 16)},
+             runtime_agent::addressText(member.replacement)},
         });
     }
     return QJsonObject{

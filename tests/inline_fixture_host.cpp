@@ -5,6 +5,7 @@
 // threadLocal return for x, the fixture's state as its own code reads it, and
 // the vtable pointer of a square beta built.
 
+#include "agent/address_text.h"
 #include "agent/runtime_agent.h"
 #include "inline_fixture.h"
 
@@ -12,6 +13,17 @@
 #include <QCommandLineParser>
 #include <QCoreApplication>
 #include <QJsonObject>
+
+namespace {
+
+// One of the two host_twin functions; the other is in tests/host_twin.cpp
+// (tests/test_patch_any_function.py, MainProgramLocalNames).
+__attribute__((used, noinline)) int host_twin(int x)
+{
+    return x * 5 + 1;
+}
+
+} // namespace
 
 int main(int argc, char** argv)
 {
@@ -41,9 +53,6 @@ int main(int argc, char** argv)
             const int oneByte = inline_fixture::oneByte(x);
             const int threadLocal = inline_fixture::threadLocal(x);
             const inline_fixture::State state = inline_fixture::state();
-            const auto address = [](const void* pointer) {
-                return QStringLiteral("0x%1").arg(reinterpret_cast<quintptr>(pointer), 0, 16);
-            };
             agent.sendSuccess(client, requestId, QJsonObject{
                 {QStringLiteral("alpha"), alpha},
                 {QStringLiteral("beta"), beta},
@@ -54,8 +63,8 @@ int main(int argc, char** argv)
                 {QStringLiteral("calls"), state.calls},
                 {QStringLiteral("fileCalls"), state.fileCalls},
                 {QStringLiteral("otherCalls"), state.otherCalls},
-                {QStringLiteral("betaVtable"), address(vtable)},
-                {QStringLiteral("squareVtable"), address(state.squareVtable)},
+                {QStringLiteral("betaVtable"), runtime_agent::addressText(vtable)},
+                {QStringLiteral("squareVtable"), runtime_agent::addressText(state.squareVtable)},
             });
         });
     if (!registered) {

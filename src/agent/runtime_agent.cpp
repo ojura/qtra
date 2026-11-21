@@ -1,5 +1,6 @@
 #include "agent/runtime_agent.h"
 
+#include "agent/address_text.h"
 #include "agent/build_id.h"
 #include "agent/declared_executor.h"
 #include "agent/errno_text.h"
@@ -47,11 +48,6 @@ constexpr qsizetype maximumUnsafeTransferBytes = 64 * 1024;
 // limit; a client reads the rest with afterSequence.
 constexpr int defaultHistoryPage = 256;
 constexpr double maximumExactJsonInteger = 9'007'199'254'740'991.0;
-
-QString pointerString(const void* pointer)
-{
-    return QStringLiteral("0x%1").arg(reinterpret_cast<quintptr>(pointer), 0, 16);
-}
 
 bool parseAddress(const QJsonValue& value, quintptr& address)
 {
@@ -1541,7 +1537,7 @@ void RuntimeAgent::handleSymbolResolve(QLocalSocket* socket,
     }
     sendSuccess(socket, requestId, QJsonObject{
         {QStringLiteral("name"), QString::fromUtf8(name)},
-        {QStringLiteral("address"), pointerString(address)},
+        {QStringLiteral("address"), runtime_agent::addressText(address)},
     });
     return;
 }
@@ -1587,7 +1583,7 @@ void RuntimeAgent::handleUnsafeMemoryRead(QLocalSocket* socket,
     }
     data.truncate(static_cast<qsizetype>(transferred));
     sendSuccess(socket, requestId, QJsonObject{
-        {QStringLiteral("address"), pointerString(reinterpret_cast<void*>(address))},
+        {QStringLiteral("address"), runtime_agent::addressText(reinterpret_cast<void*>(address))},
         {QStringLiteral("bytesRead"), static_cast<qint64>(transferred)},
         {QStringLiteral("base64"), QString::fromLatin1(data.toBase64())},
     });
@@ -1623,7 +1619,7 @@ void RuntimeAgent::handleUnsafeMemoryWrite(QLocalSocket* socket,
         return;
     }
     sendSuccess(socket, requestId, QJsonObject{
-        {QStringLiteral("address"), pointerString(reinterpret_cast<void*>(address))},
+        {QStringLiteral("address"), runtime_agent::addressText(reinterpret_cast<void*>(address))},
         {QStringLiteral("bytesWritten"), static_cast<qint64>(transferred)},
     });
     return;

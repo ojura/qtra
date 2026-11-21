@@ -32,6 +32,7 @@
 // adds one to the slot's count and jumps to the original, leaving every
 // register the caller set, so it fits a function of any parameters.
 
+#include "agent/address_text.h"
 #include "agent/agent_abi.h"
 #include "agent/elf_object.h"
 #include "agent/function_json.h"
@@ -223,8 +224,8 @@ QJsonObject count(const RuntimeAgentHost* host, const QJsonObject& request)
     countSlots[index].target = QJsonObject{
         {QStringLiteral("symbol"), QString::fromStdString(function.name)},
         {QStringLiteral("symbolTable"), QString::fromStdString(function.table)},
-        {QStringLiteral("offset"), QStringLiteral("0x%1").arg(function.offset, 0, 16)},
-        {QStringLiteral("entry"), QStringLiteral("0x%1").arg(reinterpret_cast<quintptr>(function.entry), 0, 16)},
+        {QStringLiteral("offset"), runtime_agent::hexText(function.offset)},
+        {QStringLiteral("entry"), runtime_agent::addressText(function.entry)},
     };
     countSlots[index].bound = code == RUNTIME_AGENT_PATCH_OK;
     result = counts();
@@ -264,8 +265,8 @@ void run(const RuntimeAgentHost* host)
         } else {
             const int count = std::clamp(request.value(QStringLiteral("count")).toInt(16), 1, 64);
             result.insert(QStringLiteral("entry"),
-                          QStringLiteral("0x%1").arg(reinterpret_cast<quintptr>(function.entry), 0, 16));
-            result.insert(QStringLiteral("offset"), QStringLiteral("0x%1").arg(function.offset, 0, 16));
+                          runtime_agent::addressText(function.entry));
+            result.insert(QStringLiteral("offset"), runtime_agent::hexText(function.offset));
             result.insert(QStringLiteral("bytes"),
                           QString::fromLatin1(QByteArray(static_cast<const char*>(function.entry), count).toHex()));
         }
