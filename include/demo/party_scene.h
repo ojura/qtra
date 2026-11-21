@@ -50,17 +50,26 @@ namespace party_scene {
 // 7: front actors are rasterized into the atlas and the front layer copies them out.
 enum : int { sceneLayout = 7 + PARTY_REGISTRY_ABI_SHIFT };
 
+// One tilted ground plane under the host's perspective camera. Its reciprocal
+// view depth is affine in screen y (a fraction of the height): at cubeRow it
+// is the cube's depth, it grows by slope per height, and it stays between
+// farthest and nearest. The fragment shaders' partyGroundDepth()
+// (withDepthSlice) and the scene's ground rows read these values too.
+struct GroundPlane { static constexpr double cubeRow = .65, slope = .40, farthest = 18, nearest = 2.5; };
 inline float groundDepth(double y)
 {
-    // One tilted ground plane under the host's perspective camera. Its
-    // reciprocal view depth is affine in screen y; 65% is the cube's depth.
-    return static_cast<float>(1.0 / std::clamp(1.0 / cubeViewDistance + (y - .65) * .40, 1.0 / 18.0, 1.0 / 2.5));
+    using G = GroundPlane;
+    return static_cast<float>(1.0 / std::clamp(1.0 / cubeViewDistance + (y - G::cubeRow) * G::slope, 1.0 / G::farthest, 1.0 / G::nearest));
 }
+// The row, as a fraction of the height, where the ground plane is at `depth`.
+inline double groundRow(double depth) { return GroundPlane::cubeRow + (1.0 / depth - 1.0 / cubeViewDistance) / GroundPlane::slope; }
+// The depths a scene actor may have: nearer or farther is refused.
+inline constexpr float nearestActorDepth = .1F, farthestActorDepth = 100.F;
 
 
 struct DepthSlice {
     enum Part { Whole = 0, FarOfGround = 1, NearOfGround = 2 };
-    float farDepth = 100.F, nearDepth = .1F;
+    float farDepth = farthestActorDepth, nearDepth = nearestActorDepth;
     Part part = Whole;
     QMatrix4x4 projection;
     QVector4D viewport;
@@ -90,7 +99,7 @@ uniform vec2 partyDepthRange;
 uniform float partyCameraDistance;
 float partyGroundDepth() {
     float y = 1.0 - (gl_FragCoord.y - partyViewport.y) / partyViewport.w;
-    return 1.0 / clamp(1.0 / partyCameraDistance + (y - 0.65) * 0.40, 1.0 / 18.0, 1.0 / 2.5);
+    return 1.0 / clamp(1.0 / partyCameraDistance + (y - PARTY_GROUND_ROW) * PARTY_GROUND_SLOPE, 1.0 / PARTY_GROUND_FARTHEST, 1.0 / PARTY_GROUND_NEAREST);
 }
 bool partyOutsideGroundInterval() {
     if (partyClipEnabled == 0) return false;
@@ -108,10 +117,15 @@ bool partyOutsideDepthSlice() {
     return !(d > n && d <= f);
 }
 )glsl";
+    // The ground plane's values come from GroundPlane, written as GLSL floats.
+    const auto glsl = [](double value) { return QByteArray::number(value, 'f', 6); };
+    QByteArray ground(declarations);
+    ground.replace("PARTY_GROUND_ROW", glsl(GroundPlane::cubeRow)).replace("PARTY_GROUND_SLOPE", glsl(GroundPlane::slope))
+          .replace("PARTY_GROUND_FARTHEST", glsl(GroundPlane::farthest)).replace("PARTY_GROUND_NEAREST", glsl(GroundPlane::nearest));
     QByteArray result(fragmentSource);
     const auto version = result.indexOf("#version");
     const auto end = version < 0 ? -1 : result.indexOf('\n', version);
-    result.insert(end < 0 ? 0 : end + 1, declarations);
+    result.insert(end < 0 ? 0 : end + 1, ground);
     return result;
 }
 
@@ -284,6 +298,7 @@ private:
 // A paint device for recording. Its metrics match QPicture's, whose logical
 // DPI is the application default that QOpenGLPaintDevice also uses, so text
 // keeps its size when replayed.
+inline constexpr double millimetresPerInch = 25.4;
 class RecordingDevice final : public QPaintDevice {
 public:
     explicit RecordingDevice(QSize size) : size_(size) {}
@@ -296,8 +311,8 @@ protected:
         switch (metric) {
         case PdmWidth: return size_.width();
         case PdmHeight: return size_.height();
-        case PdmWidthMM: return qRound(size_.width() * 25.4 / reference.logicalDpiX());
-        case PdmHeightMM: return qRound(size_.height() * 25.4 / reference.logicalDpiY());
+        case PdmWidthMM: return qRound(size_.width() * millimetresPerInch / reference.logicalDpiX());
+        case PdmHeightMM: return qRound(size_.height() * millimetresPerInch / reference.logicalDpiY());
         case PdmDpiX: case PdmPhysicalDpiX: return reference.logicalDpiX();
         case PdmDpiY: case PdmPhysicalDpiY: return reference.logicalDpiY();
         case PdmNumColors: return INT_MAX;
@@ -337,18 +352,21 @@ inline const TextImage* textImage(const QString& text, const QFont& font, const 
     const QString key = font.key() + QLatin1Char('\x1f') + QString::number(color.rgba(), 16) + QLatin1Char('\x1f')
         + QString::number(scaleX, 'g', 6) + QLatin1Char('\x1f') + QString::number(scaleY, 'g', 6) + QLatin1Char('\x1f') + text;
     if (const auto found = cache.constFind(key); found != cache.constEnd()) return &found.value();
-    if (cache.size() >= 256) cache.clear();
+    constexpr int cacheSize = 256;   // images kept; a full cache is emptied and fills again
+    if (cache.size() >= cacheSize) cache.clear();
     // Measure and paint at the recording device's DPI, so point-sized fonts
     // keep the size they were recorded with.
     static const QPicture reference;
-    const int dotsX = qRound(reference.logicalDpiX() / .0254), dotsY = qRound(reference.logicalDpiY() / .0254);
+    constexpr double metresPerInch = .0254;
+    const int dotsX = qRound(reference.logicalDpiX() / metresPerInch), dotsY = qRound(reference.logicalDpiY() / metresPerInch);
     QImage probe(1, 1, QImage::Format_ARGB32_Premultiplied); probe.setDotsPerMeterX(dotsX); probe.setDotsPerMeterY(dotsY);
     const QFontMetricsF metrics(font, &probe);
     const QRectF box = metrics.boundingRect(text)
         | QRectF(0, -metrics.ascent(), metrics.horizontalAdvance(text), metrics.ascent() + metrics.descent());
     const int pad = 2;
     const QSize size(int(std::ceil(box.width() * scaleX)) + 2 * pad, int(std::ceil(box.height() * scaleY)) + 2 * pad);
-    if (box.isEmpty() || size.width() > 4096 || size.height() > 4096) return nullptr;
+    constexpr int largestImage = 4096;   // pixels each way; larger text is not drawn as an image
+    if (box.isEmpty() || size.width() > largestImage || size.height() > largestImage) return nullptr;
     QImage image(size, QImage::Format_ARGB32_Premultiplied);
     image.setDotsPerMeterX(dotsX); image.setDotsPerMeterY(dotsY); image.fill(Qt::transparent);
     {
@@ -516,7 +534,7 @@ private:
     void record(const QString& name, float depth, const std::function<void(QPainter&)>& draw, bool ground, bool front)
     {
         const bool full = front ? fronts_ >= maxFrontSprites : int(sprites.size()) - fronts_ >= maxSprites;
-        if (full || !std::isfinite(depth) || depth <= .1F || depth >= 100.F) {
+        if (full || !std::isfinite(depth) || depth <= nearestActorDepth || depth >= farthestActorDepth) {
             error = QStringLiteral("Invalid or excessive scene submission"); return;
         }
         auto drawing = std::make_shared<detail::Recording>();
@@ -696,12 +714,18 @@ void main() {
 // any scene content. Its text follows the shared fitting rule
 // (include/demo/party_text.h), in one line no wider than maxWidth; the tag is
 // as wide as its fitted text.
-inline QSizeF tagSize(const QFont& font, const QString& text, double maxWidth = 1e6)
+// A tag is tagHeight of its font's height tall; its text shrinks to at least
+// tagSmallestShare of the font's size, never below tagSmallestPixels; the
+// text stands tagInset of the tag's height inside each end; its edge is
+// tagEdge of its height wide, at least one pixel.
+inline constexpr double tagHeight = 1.32, tagSmallestShare = .75, tagSmallestPixels = 10, tagInset = .35, tagEdge = .05, tagUnbounded = 1e6;
+inline QColor tagBacking() { return QColor(7, 12, 24, 216); }
+inline double tagSmallestText(const QFont& font) { return std::max(tagSmallestPixels, font.pixelSize() * tagSmallestShare); }
+inline QSizeF tagSize(const QFont& font, const QString& text, double maxWidth = tagUnbounded)
 {
     const QFontMetricsF metrics(font);
-    const auto words = party_text::fit(text, font, QRectF(0, 0, maxWidth, metrics.height() * 1.32), Qt::AlignCenter, 1,
-                                       std::max(10.0, font.pixelSize() * .75));
-    return {words.bounds.width() + metrics.height(), metrics.height() * 1.32};
+    const auto words = party_text::fit(text, font, QRectF(0, 0, maxWidth, metrics.height() * tagHeight), Qt::AlignCenter, 1, tagSmallestText(font));
+    return {words.bounds.width() + metrics.height(), metrics.height() * tagHeight};
 }
 
 // Places a tag against the bounds its owner drew this frame, as the recorder
@@ -748,15 +772,15 @@ inline TagPlacement placeTag(Frame& frame, const QString& name, const QString& o
     return placement;
 }
 inline void addTag(Frame& frame, const QString& name, float depth, QPointF topCenter, const QString& text,
-                   const QFont& font, const QColor& ink, const QColor& edge, double maxWidth = 1e6)
+                   const QFont& font, const QColor& ink, const QColor& edge, double maxWidth = tagUnbounded)
 {
     const QSizeF size = tagSize(font, text, maxWidth);
     const QRectF box(topCenter.x() - size.width() / 2, topCenter.y(), size.width(), size.height());
-    const auto words = party_text::fit(text, font, box.adjusted(size.height() * .35, 0, -size.height() * .35, 0), Qt::AlignCenter, 1,
-                                       std::max(10.0, font.pixelSize() * .75));
+    const auto words = party_text::fit(text, font, box.adjusted(size.height() * tagInset, 0, -size.height() * tagInset, 0), Qt::AlignCenter, 1,
+                                       tagSmallestText(font));
     const auto recorded = frame.sprites.size();
     frame.add(name, depth, [&](QPainter& p) {
-        p.setPen(QPen(edge, std::max(1.0, size.height() * .05))); p.setBrush(QColor(7, 12, 24, 216));
+        p.setPen(QPen(edge, std::max(1.0, size.height() * tagEdge))); p.setBrush(tagBacking());
         p.drawRoundedRect(box, size.height() / 2, size.height() / 2);
         p.setPen(ink); party_text::draw(p, words);
     });
@@ -861,6 +885,15 @@ private:
     struct Owner { QPointer<QObject> object; Provider paint; GeometryPasses geometry; QMetaObject::Connection destroyed; };
     // At most four window-sized atlas pages; the scale shrinks before that is exceeded.
     static constexpr int pageLimit = 4;
+    // A sprite is drawn in at most three bands of the ground plane, two
+    // triangles each: position (x, y, z) and texture coordinate per vertex.
+    static constexpr int positionFloats = 3, uvFloats = 2, vertexFloats = positionFloats + uvFloats, bandVertices = 3 * 6;
+    static constexpr int spriteFloats = bandVertices * vertexFloats;
+    static constexpr int mostSamples = 4, leastTextureSize = 1024;
+    static constexpr int packAttempts = 16;       // when the actors do not fit the atlas, they are drawn smaller this often,
+    static constexpr double packShrink = .85;     // by this factor each time
+    static constexpr double timingWeight = .1;    // the weight of a new sample in the scene's averaged timings
+    static constexpr int idleFrameMs = 16;        // frames while the cube's own timer is stopped
     // Two cube updates closer than this reuse the recorded actors.
     static constexpr qint64 minimumRecordNs = 6000000;
     void add(QObject* owner, Provider provider, GeometryPasses geometry)
@@ -876,7 +909,7 @@ private:
         recordClock_.start();
         // The cube's own animation timer drives frames. This timer keeps actors
         // moving only while that timer is stopped.
-        timer_.setInterval(16); timer_.setTimerType(Qt::PreciseTimer);
+        timer_.setInterval(idleFrameMs); timer_.setTimerType(Qt::PreciseTimer);
         connect(&timer_, &QTimer::timeout, this, [this] {
             if (cube_ && !cube_->m_timer.isActive()) { cube_->update(); repaintFront(); }
         });
@@ -954,12 +987,14 @@ void main() {
         }
         gl_->glGenVertexArrays(1, &vao_); gl_->glGenBuffers(1, &vbo_);
         gl_->glBindVertexArray(vao_); gl_->glBindBuffer(GL_ARRAY_BUFFER, vbo_);
-        gl_->glBufferData(GL_ARRAY_BUFFER, 18 * 5 * sizeof(float), nullptr, GL_STREAM_DRAW);
-        gl_->glEnableVertexAttribArray(0); gl_->glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 5 * sizeof(float), nullptr);
-        gl_->glEnableVertexAttribArray(1); gl_->glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 5 * sizeof(float), reinterpret_cast<void*>(3 * sizeof(float)));
+        gl_->glBufferData(GL_ARRAY_BUFFER, spriteFloats * sizeof(float), nullptr, GL_STREAM_DRAW);
+        gl_->glEnableVertexAttribArray(0);
+        gl_->glVertexAttribPointer(0, positionFloats, GL_FLOAT, GL_FALSE, vertexFloats * sizeof(float), nullptr);
+        gl_->glEnableVertexAttribArray(1);
+        gl_->glVertexAttribPointer(1, uvFloats, GL_FLOAT, GL_FALSE, vertexFloats * sizeof(float), reinterpret_cast<void*>(positionFloats * sizeof(float)));
         GLint samples = 0, textureSize = 0;
         gl_->glGetIntegerv(GL_MAX_SAMPLES, &samples); gl_->glGetIntegerv(GL_MAX_TEXTURE_SIZE, &textureSize);
-        samples_ = std::clamp(samples, 1, 4); maxTextureSize_ = std::max(textureSize, 1024);
+        samples_ = std::clamp(samples, 1, mostSamples); maxTextureSize_ = std::max(textureSize, leastTextureSize);
         disconnect(contextConnection_);
         contextConnection_ = connect(context, &QOpenGLContext::aboutToBeDestroyed, this, [this] { cleanupWithContext(); }, Qt::DirectConnection);
         forceRecord_ = true;
@@ -1111,7 +1146,7 @@ void main() {
         if (page.width() > maxTextureSize_) { error_ = QStringLiteral("Scene page exceeds the texture limit"); return false; }
         const int pages = std::clamp(maxTextureSize_ / page.height(), 1, pageLimit);
         double scale = ratio; int used = 0;
-        for (int attempt = 0; attempt < 16 && !(used = pack(page, scale, pages)); ++attempt) scale *= .85;
+        for (int attempt = 0; attempt < packAttempts && !(used = pack(page, scale, pages)); ++attempt) scale *= packShrink;
         if (!used) { error_ = QStringLiteral("Scene actors exceed the atlas"); return false; }
         TargetState state(gl_);
         if (!ensureTargets(page, used)) return false;
@@ -1169,8 +1204,8 @@ void main() {
             if (callback) { GlState state(gl_); callback(); }
         };
         QElapsedTimer phase; phase.start();
-        const auto lap = [&phase] { const double ms = phase.nsecsElapsed() / 1000000.0; phase.restart(); return ms; };
-        const auto average = [](double& value, double sample) { value = value * .9 + sample * .1; };
+        const auto lap = [&phase] { const double ms = double(phase.nsecsElapsed()) / 1e6; phase.restart(); return ms; };
+        const auto average = [](double& value, double sample) { value = value * (1 - timingWeight) + sample * timingWeight; };
         // All providers participate in the same ordered passes, independently
         // of which retained module connected/was reloaded first.
         for (const auto& owner : owners_) if (owner.object) isolated(owner.geometry.prepare);
@@ -1223,10 +1258,10 @@ void main() {
             // shader decides exactly). Without this, a large floor would be
             // drawn in full once per interval.
             double first = sprite.bounds.top(), last = sprite.bounds.y() + sprite.bounds.height();
-            const auto floorRow = [height](double depth) { return (.65 + (1.0 / depth - 1.0 / cubeViewDistance) / .40) * height; };
+            const auto floorRow = [height](double depth) { return groundRow(depth) * height; };
             if (sprite.ground && clip) {
-                if (clip->farDepth < 18.F) first = std::max(first, floorRow(clip->farDepth) - 1);
-                if (clip->nearDepth > 2.5F) last = std::min(last, floorRow(clip->nearDepth) + 1);
+                if (clip->farDepth < GroundPlane::farthest) first = std::max(first, floorRow(clip->farDepth) - 1);
+                if (clip->nearDepth > GroundPlane::nearest) last = std::min(last, floorRow(clip->nearDepth) + 1);
                 if (first >= last) return;
             }
             // A legacy material may bind a different program/VAO or blend mode.
@@ -1248,12 +1283,12 @@ void main() {
             // Reciprocal depth is affine between the ground clamp breakpoints.
             // Subdivision keeps the rasterized plane equal to shader G(y).
             std::vector<double> ys{first, last};
-            if (sprite.ground) for (double reciprocal : {1.0 / 18.0, 1.0 / 2.5}) {
-                const double y = floorRow(1.0 / reciprocal);
+            if (sprite.ground) for (const double breakpoint : {GroundPlane::farthest, GroundPlane::nearest}) {
+                const double y = floorRow(breakpoint);
                 if (y > first && y < last) ys.push_back(y);
             }
             std::sort(ys.begin(), ys.end());
-            float vertices[90]; int offset = 0;
+            float vertices[spriteFloats]; int offset = 0;
             for (std::size_t band = 1; band < ys.size(); ++band) {
                 const double top = ys[band - 1], bottom = ys[band];
                 for (const auto& point : {QPointF(0, top), QPointF(0, bottom), QPointF(1, bottom),
@@ -1266,7 +1301,7 @@ void main() {
                     vertices[offset++] = (y - sprite.bounds.y()) / sprite.bounds.height();
                 }
             }
-            gl_->glBufferSubData(GL_ARRAY_BUFFER, 0, offset * sizeof(float), vertices); gl_->glDrawArrays(GL_TRIANGLES, 0, offset / 5);
+            gl_->glBufferSubData(GL_ARRAY_BUFFER, 0, offset * sizeof(float), vertices); gl_->glDrawArrays(GL_TRIANGLES, 0, offset / vertexFloats);
         };
         // Finish opaque depth first. Transparent padding never writes it.
         for (std::size_t index = 0; index < sprites_.size(); ++index) drawSprite(index, false, nullptr);

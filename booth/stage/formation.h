@@ -107,6 +107,10 @@ inline QPointF clearOffset(const QRectF& box, const std::vector<QRectF>& regions
         dx.push_back(r.left() - box.right()); dx.push_back(r.right() - box.left());
         dy.push_back(r.top() - box.bottom()); dy.push_back(r.bottom() - box.top());
     }
+    // Costs in pixels of move: a sideways move ranks after every vertical one,
+    // a move that leaves `limit` after every one that stays inside, and a move
+    // against `prefer` costs a quarter of its length more, at least 24 pixels.
+    constexpr double sidewaysCost = 1e6, outsideCost = 2e6, againstLeast = 24, againstShare = .25;
     const double preferLength = std::hypot(prefer.x(), prefer.y());
     QPointF best; double bestCost = std::numeric_limits<double>::infinity();
     for (const double x : dx) for (const double y : dy) {
@@ -114,9 +118,9 @@ inline QPointF clearOffset(const QRectF& box, const std::vector<QRectF>& regions
         if (!clear(offset)) continue;
         const double length = std::hypot(x, y);
         double cost = length;
-        if (x != 0) cost += 1e6;                                            // vertical moves first
-        if (!limit.contains(box.translated(offset))) cost += 2e6;           // then moves that stay inside
-        if (preferLength > 0 && (x * prefer.x() + y * prefer.y()) < 0) cost += std::max(24.0, length * .25);
+        if (x != 0) cost += sidewaysCost;
+        if (!limit.contains(box.translated(offset))) cost += outsideCost;
+        if (preferLength > 0 && (x * prefer.x() + y * prefer.y()) < 0) cost += std::max(againstLeast, length * againstShare);
         if (cost < bestCost) { bestCost = cost; best = offset; }
     }
     return best;
@@ -135,10 +139,12 @@ inline QPointF clearOffset(const QRectF& box, const std::vector<QRectF>& regions
 // flyer mostly climbs or sinks. `side` decides only when the box sits exactly
 // on a region's centre, where the field has no direction: it moves along
 // `side`'s vertical sense, or up when that is zero.
+inline constexpr double clearPushSideways = .4;   // how much of the push acts sideways, by default
 inline QPointF clearPush(const QRectF& box, const std::vector<QRectF>& regions, double gap, double approach,
-                         QPointF side = {}, double sideways = .4)
+                         QPointF side = {}, double sideways = clearPushSideways)
 {
     constexpr double p = 8, clearAt = 1.1;   // 2^(1/8) < 1.1: at clearAt the rectangles no longer touch
+    constexpr double atCentre = 1e-9;        // closer than this to a region's centre, the field has no direction
     QPointF push;
     const QPointF centre = box.center();
     for (const auto& region : regions) {
@@ -151,7 +157,7 @@ inline QPointF clearPush(const QRectF& box, const std::vector<QRectF>& regions, 
         const double r = std::pow(std::pow(std::abs(ux), p) + std::pow(std::abs(uy), p), 1 / p);
         if (r >= clearAt) continue;
         QPointF gradient;   // of r, per pixel
-        if (r > 1e-9)
+        if (r > atCentre)
             gradient = QPointF(std::pow(std::abs(ux) / r, p - 1) * (ux < 0 ? -1 : 1) / ex,
                                std::pow(std::abs(uy) / r, p - 1) * (uy < 0 ? -1 : 1) / ey);
         else

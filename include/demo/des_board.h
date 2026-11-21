@@ -560,6 +560,7 @@ private:
     struct Wait { int rule = -1; std::vector<int> lacks; };
     struct Recent { quint64 sequence = 0; qint64 at = 0; QString key, text; };
 
+public:
     // ------------------------------------------------------------------
     // The board's look and pace. Every value that sets how the board looks or
     // moves is named here, once. Sizes and pen widths are in board units
@@ -754,6 +755,8 @@ private:
     static constexpr int paletteSize = int(std::size(paletteColours));
     static QColor palette(int slot) { return QColor(QLatin1String(paletteColours[slot % paletteSize])); }
     static QColor withAlpha(QColor colour, double alpha) { colour.setAlphaF(std::clamp(alpha, 0.0, 1.0)); return colour; }
+    // A rectangle grown by `pad` on every side.
+    static QRectF padded(const QRectF& rect, double pad) { return rect.adjusted(-pad, -pad, pad, pad); }
     // A round-capped pen of a colour at an opacity.
     static QPen stroke(const QColor& colour, double alpha, double width)
     {
@@ -787,6 +790,8 @@ private:
         for (const QChar c : text) { hash ^= c.unicode(); hash *= prime; }
         return hash;
     }
+
+private:
 
     // ------------------------------------------------------------------
     // What the board shows large: the rules that fired, one at a time, and
@@ -1216,8 +1221,6 @@ private:
         number(p, QPointF(column.center().x(), column.top() - Look::Column::numberAbove * unit_), qint64(r + 1), Look::Column::numberPixels * unit_, ratio, true,
                nodes_[std::size_t(nodeOf_[RuleNode][r])].colour.lighter(Ink::lighterNumber));
     }
-    // A rectangle grown by `pad` on every side.
-    static QRectF padded(const QRectF& rect, double pad) { return rect.adjusted(-pad, -pad, pad, pad); }
     // `rect` moved the least that puts it inside `room`, its top left kept
     // inside when it is larger.
     static QRectF keptInside(QRectF rect, const QRectF& room)

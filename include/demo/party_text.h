@@ -49,6 +49,11 @@ struct Fit {
 
 namespace detail {
 
+// A fitted line may run this many pixels over its box and still fit; a line
+// laid out without a width limit gets `unbounded`; two raggedness scores this
+// close are equal.
+inline constexpr double slack = .5, unbounded = 1e7, tiny = 1e-9;
+
 inline QTextOption option(int alignment)
 {
     QTextOption result(Qt::Alignment(alignment) & Qt::AlignHorizontal_Mask);
@@ -156,7 +161,7 @@ inline Breaks rebreak(const QString& text, const QFont& font, double width, cons
     layout.beginLayout();
     QTextLine line = layout.createLine();
     if (!line.isValid()) { layout.endLayout(); return {}; }
-    line.setLineWidth(1e7);
+    line.setLineWidth(unbounded);
     layout.endLayout();
     const auto x = [&](qsizetype position) { return line.cursorToX(int(position)); };
 
@@ -172,7 +177,7 @@ inline Breaks rebreak(const QString& text, const QFont& font, double width, cons
     const auto better = [](const Cost& a, const Cost& b) {
         if (b.sentences < 0) return a.sentences >= 0;
         if (a.sentences < 0) return false;
-        return a.sentences != b.sentences ? a.sentences > b.sentences : a.ragged < b.ragged - 1e-9;
+        return a.sentences != b.sentences ? a.sentences > b.sentences : a.ragged < b.ragged - tiny;
     };
     QList<QList<Cost>> best(lines + 1, QList<Cost>(count));
     for (int l = 1; l <= lines; ++l) {
@@ -183,7 +188,7 @@ inline Breaks rebreak(const QString& text, const QFont& font, double width, cons
             for (int j = k; j >= l - 1; --j) {
                 if (j < k && forced[j]) break;
                 const double used = x(words[k].end) - x(words[j].start);
-                if (used > width + .5) break;
+                if (used > width + slack) break;
                 Cost cost;
                 if (l == 1) { if (j != 0) continue; cost.sentences = 0; }
                 else {
@@ -241,7 +246,7 @@ inline Fit fit(const QString& source, const QFont& base, const QRectF& box, int 
     const int bottom = std::clamp(int(std::ceil(minimumPixels)), 1, top);
     const auto fitsAt = [&](int pixels, const QString& candidate) {
         const auto extent = detail::measure(candidate, detail::sized(base, pixels), width, alignment, gap, formats);
-        return extent.lines <= maxLines && extent.height <= box.height() + .5;
+        return extent.lines <= maxLines && extent.height <= box.height() + detail::slack;
     };
 
     // The largest size that fits. Fitting is monotonic in the size, so the
@@ -291,7 +296,7 @@ inline Fit fit(const QString& source, const QFont& base, const QRectF& box, int 
         if (breaks.text == result.text) result.sentenceBreaks = breaks.sentences;   // only the text's own breaks
         else if (!breaks.text.isEmpty()) {
             const auto rebroken = detail::measure(breaks.text, result.font, width, alignment, gap, result.formats);
-            if (rebroken.lines == extent.lines && rebroken.height <= box.height() + .5 && rebroken.width <= width + .5) {
+            if (rebroken.lines == extent.lines && rebroken.height <= box.height() + detail::slack && rebroken.width <= width + detail::slack) {
                 result.text = breaks.text; result.sentenceBreaks = breaks.sentences; extent = rebroken;
             }
         }
@@ -302,8 +307,9 @@ inline Fit fit(const QString& source, const QFont& base, const QRectF& box, int 
     const double x = (alignment & Qt::AlignHCenter) ? box.center().x() - extent.width / 2
         : (alignment & Qt::AlignRight) ? box.right() - extent.width : box.left();
     result.bounds = QRectF(x, y, extent.width, extent.height);
-    result.fits = extent.lines <= maxLines && extent.height <= box.height() + .5 && extent.width <= box.width() + .5;
-    if (recent.size() > 512) recent.clear();
+    result.fits = extent.lines <= maxLines && extent.height <= box.height() + detail::slack && extent.width <= box.width() + detail::slack;
+    constexpr int recentSize = 512;   // fits kept; a full list is emptied and fills again
+    if (recent.size() > recentSize) recent.clear();
     recent.insert(key, result);
     return result;
 }
