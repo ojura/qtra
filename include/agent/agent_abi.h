@@ -385,8 +385,11 @@ struct RuntimeAgentHost {
     // calls of that one object, not every caller of the function. out is filled
     // before the slot names the replacement; out->original is what it
     // displaced. Released with patch_unbind; listed in patch.entries with kind
-    // "slot". Returns the codes patch_bind does. Present when struct_size
-    // covers it.
+    // "slot". symbol_utf8 spelled "&name" (or "&0x<address>") asks instead for
+    // the data word of that object holding the function's address, which code
+    // reads and calls through ("&name@0x<offset>" names one of several;
+    // src/agent/got_site.h). Returns the codes patch_bind does. Present when
+    // struct_size covers it.
     std::int32_t (*patch_bind_slot)(void* agent_context,
                                     const char* caller_utf8,
                                     const char* symbol_utf8,

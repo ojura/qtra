@@ -8,8 +8,10 @@
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
+#include <dlfcn.h>
 #include <elf.h>
 #include <link.h>
 #include <sys/mman.h>
@@ -30,6 +32,10 @@ struct DynamicTables {
     const ElfW(Rela)* data = nullptr;
     std::size_t dataBytes = 0;
     std::size_t dataEntryBytes = sizeof(ElfW(Rela));
+    // Relative relocations packed into a bitmap (DT_RELR), which a linker
+    // writes instead of R_X86_64_RELATIVE entries in the table above.
+    const ElfW(Relr)* packed = nullptr;
+    std::size_t packedBytes = 0;
     const ElfW(Sym)* symbols = nullptr;
     const char* strings = nullptr;
 
@@ -88,6 +94,13 @@ DynamicTables tablesOf(const dl_phdr_info& object)
             break;
         case DT_RELAENT:
             tables.dataEntryBytes = entry->d_un.d_val;
+            break;
+        case DT_RELR:
+            tables.packed = static_cast<const ElfW(Relr)*>(
+                asLoadedAddress(entry->d_un.d_ptr, object.dlpi_addr));
+            break;
+        case DT_RELRSZ:
+            tables.packedBytes = entry->d_un.d_val;
             break;
         case DT_SYMTAB:
             tables.symbols = static_cast<const ElfW(Sym)*>(
@@ -168,15 +181,172 @@ CallerIdentity identityOf(const dl_phdr_info& object)
     return who;
 }
 
+// A request for the words that hold a function's address
+// (got_site.h, resolveGotSlots): "&name" or "&0x<address>", and "@0x<offset>"
+// after either to keep the one word at that offset from the object's base.
+struct AddressWords {
+    bool requested = false;
+    std::string name;
+    std::uintptr_t address = 0;
+    bool hasOffset = false;
+    std::uintptr_t offset = 0;
+};
+
+bool hexNumber(const std::string& text, std::uintptr_t& value)
+{
+    if (text.size() < 3 || text.compare(0, 2, "0x") != 0) {
+        return false;
+    }
+    char* end = nullptr;
+    errno = 0;
+    value = static_cast<std::uintptr_t>(std::strtoull(text.c_str() + 2, &end, 16));
+    return errno == 0 && end != nullptr && *end == '\0';
+}
+
+bool parseAddressWords(const std::string& symbol, AddressWords& words, std::string& error)
+{
+    if (symbol.empty() || symbol[0] != '&') {
+        return true;
+    }
+    words.requested = true;
+    std::string named = symbol.substr(1);
+    if (const std::size_t at = named.find('@'); at != std::string::npos) {
+        if (!hexNumber(named.substr(at + 1), words.offset)) {
+            error = "'" + symbol + "': the offset after '@' has to be 0x and hex digits";
+            return false;
+        }
+        words.hasOffset = true;
+        named.resize(at);
+    }
+    if (named.empty()) {
+        error = "'" + symbol + "' names no function: give &name or &0x<address>";
+        return false;
+    }
+    if (named.compare(0, 2, "0x") == 0 && !hexNumber(named, words.address)) {
+        error = "'" + symbol + "': the address has to be 0x and hex digits";
+        return false;
+    }
+    words.name = named;
+    return true;
+}
+
 struct Search {
     const CallerQuery* caller = nullptr;
     const std::string* symbol = nullptr;
+    const AddressWords* words = nullptr;
     std::vector<GotSite>* sites = nullptr;
     std::vector<CallableSymbol>* names = nullptr;
     bool sawObject = false;
     bool sawUnbound = false;
     std::string failure;
 };
+
+// Where the function a name means for this object is: the one it defines by a
+// dynamic symbol, else the one the process resolves the name to, which is what
+// the object's own relocations naming it were bound to. 0 when neither has it.
+std::uintptr_t addressFor(const dl_phdr_info& object, const std::string& name)
+{
+    const bool main = object.dlpi_name == nullptr || object.dlpi_name[0] == '\0';
+    if (void* const handle = ::dlopen(main ? nullptr : object.dlpi_name, RTLD_LAZY | RTLD_NOLOAD)) {
+        void* const found = ::dlsym(handle, name.c_str());
+        Dl_info info{};
+        const bool here = found != nullptr && ::dladdr(found, &info) != 0
+            && reinterpret_cast<ElfW(Addr)>(info.dli_fbase) == object.dlpi_addr;
+        (void)::dlclose(handle);
+        if (here) {
+            return reinterpret_cast<std::uintptr_t>(found);
+        }
+    }
+    return reinterpret_cast<std::uintptr_t>(::dlsym(RTLD_DEFAULT, name.c_str()));
+}
+
+// One word that held the function's address when the loader relocated it.
+void considerWord(const dl_phdr_info& object, const ElfW(Addr) offset, const std::uintptr_t target,
+                  Search& search)
+{
+    const AddressWords& words = *search.words;
+    if (words.hasOffset && offset != words.offset) {
+        return;
+    }
+    auto** slot = reinterpret_cast<void**>(object.dlpi_addr + offset);
+    GotSite site;
+    site.caller = identityOf(object);
+    site.symbol = words.name;
+    site.kind = CallKind::AddressWord;
+    site.slot = slot;
+    // What the loader wrote there, the function's address, whatever the word
+    // holds now: a binding already on it holds its replacement there.
+    // GotRegistry::bind refuses a first binding on a word that holds anything
+    // else.
+    site.resolved = reinterpret_cast<void*>(target);
+    if (!pageProtectionOf(slot, site.pageProtection, search.failure)) {
+        return;
+    }
+    search.sites->push_back(std::move(site));
+}
+
+// Every data word of the object the loader relocated to hold target: a
+// relative relocation whose result is target (in the relocation table or
+// packed), or an absolute or GOT relocation naming the function.
+void visitWords(const dl_phdr_info& object, const DynamicTables& tables, Search& search)
+{
+    const AddressWords& words = *search.words;
+    const std::uintptr_t target = words.address != 0 ? words.address : addressFor(object, words.name);
+    if (target == 0) {
+        search.failure = "no dynamic symbol of this process is called '" + words.name
+            + "'; name a local function by its address, &0x<address>";
+        return;
+    }
+    const std::size_t dataEntries = tables.data != nullptr
+        ? tables.dataBytes / sizeof(ElfW(Rela))
+        : 0;
+    for (std::size_t i = 0; i < dataEntries && search.failure.empty(); ++i) {
+        const ElfW(Rela)& relocation = tables.data[i];
+        const auto type = ELF64_R_TYPE(relocation.r_info);
+        if (type == R_X86_64_RELATIVE) {
+            if (object.dlpi_addr + static_cast<ElfW(Addr)>(relocation.r_addend) == target) {
+                considerWord(object, relocation.r_offset, target, search);
+            }
+            continue;
+        }
+        if ((type == R_X86_64_64 || type == R_X86_64_GLOB_DAT) && relocation.r_addend == 0
+            && tables.usable() && words.address == 0) {
+            const ElfW(Sym)& symbol = tables.symbols[ELF64_R_SYM(relocation.r_info)];
+            if (words.name == tables.strings + symbol.st_name) {
+                considerWord(object, relocation.r_offset, target, search);
+            }
+        }
+    }
+    // A packed list: an even entry is the offset of a word to relocate, and the
+    // next word is where a bitmap entry starts; an odd entry is a bitmap of the
+    // 63 words that follow, bit n set for the word n - 1 after the position.
+    // The addend is the word's own content, so a relocated word that equals
+    // target is one. A packed word a binding holds now holds its replacement
+    // and is not found this way; reading the word's link-time content from the
+    // object's file would find it.
+    const std::size_t packedEntries = tables.packed != nullptr
+        ? tables.packedBytes / sizeof(ElfW(Relr))
+        : 0;
+    ElfW(Addr) position = 0;
+    for (std::size_t i = 0; i < packedEntries && search.failure.empty(); ++i) {
+        const ElfW(Relr) entry = tables.packed[i];
+        if ((entry & 1U) == 0) {
+            if (*reinterpret_cast<std::uintptr_t*>(object.dlpi_addr + entry) == target) {
+                considerWord(object, entry, target, search);
+            }
+            position = entry + sizeof(ElfW(Addr));
+            continue;
+        }
+        for (unsigned bit = 1; bit < 64 && search.failure.empty(); ++bit) {
+            const ElfW(Addr) offset = position + (bit - 1) * sizeof(ElfW(Addr));
+            if (((entry >> bit) & 1U) != 0
+                && *reinterpret_cast<std::uintptr_t*>(object.dlpi_addr + offset) == target) {
+                considerWord(object, offset, target, search);
+            }
+        }
+        position += 63 * sizeof(ElfW(Addr));
+    }
+}
 
 // One relocation, offered to whatever the search is collecting.
 void consider(const dl_phdr_info& object,
@@ -243,6 +413,10 @@ int visit(dl_phdr_info* object, std::size_t, void* opaque)
     search.sawObject = true;
 
     const DynamicTables tables = tablesOf(*object);
+    if (search.words != nullptr && search.words->requested) {
+        visitWords(*object, tables, search);
+        return 0;
+    }
     if (!tables.usable()) {
         return 0;
     }
@@ -339,6 +513,8 @@ const char* describe(const CallKind kind) noexcept
         return "through the procedure linkage table";
     case CallKind::DirectLoad:
         return "straight through the slot";
+    case CallKind::AddressWord:
+        return "a word holding the function's address";
     }
     return "unknown";
 }
@@ -405,9 +581,14 @@ bool resolveGotSlots(const CallerQuery& caller,
         return false;
     }
 
+    AddressWords words;
+    if (!parseAddressWords(symbol, words, error)) {
+        return false;
+    }
     Search search;
     search.caller = &caller;
     search.symbol = &symbol;
+    search.words = &words;
     search.sites = &sites;
     ::dl_iterate_phdr(&visit, &search);
 
@@ -420,9 +601,11 @@ bool resolveGotSlots(const CallerQuery& caller,
         return false;
     }
     if (!search.failure.empty()) {
-        error = "the slot for '" + symbol + "' was found and what the loader had done to its "
-                "page could not be read, so restoring it later could not put that back: "
-            + search.failure;
+        error = words.requested
+            ? "'" + symbol + "': " + search.failure
+            : "the slot for '" + symbol + "' was found and what the loader had done to its "
+              "page could not be read, so restoring it later could not put that back: "
+                + search.failure;
         sites.clear();
         return false;
     }
@@ -446,6 +629,12 @@ bool resolveGotSlots(const CallerQuery& caller,
                 "resolver runs, and nothing afterwards reports that. Load the object with "
                 "its symbols bound before redirecting it";
         sites.clear();
+        return false;
+    }
+    if (sites.empty() && words.requested) {
+        error = "no data word of that object holds '" + words.name + "''s address"
+            + (words.hasOffset ? std::string(" at that offset") : std::string())
+            + ": the loader relocated none to it, so nothing stores the address there";
         return false;
     }
     if (sites.empty()) {
@@ -477,6 +666,19 @@ bool resolveGotSlot(const CallerQuery& caller,
         error = "'" + symbol + "' is reached through " + std::to_string(found.size())
             + " slots matching that caller, so which one was meant is not something this "
               "can decide. Ask for all of them, or name one object exactly";
+        if (found.front().kind == CallKind::AddressWord) {
+            // Each word by its offset, so a caller can bind every one of them,
+            // or none, by name.
+            error += "; the words are at offsets";
+            for (const GotSite& each : found) {
+                char text[32];
+                std::snprintf(text, sizeof text, " 0x%lx",
+                              static_cast<unsigned long>(reinterpret_cast<ElfW(Addr)>(each.slot)
+                                                         - reinterpret_cast<ElfW(Addr)>(each.caller.base)));
+                error += text;
+            }
+            error += ", named as " + symbol + "@0x<offset>";
+        }
         return false;
     }
     site = found.front();

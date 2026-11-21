@@ -82,6 +82,30 @@ extern "C" __attribute__((nocf_check)) void* unmarkedMalloc(const std::size_t by
     return originalAllocator != nullptr ? originalAllocator(bytes) : nullptr;
 }
 
+// A function reached only through stored addresses: the two words of
+// word_table, which the loader relocates to hold its address in a
+// position-independent executable. Called through the table, so the calls
+// read the words each time.
+__attribute__((noinline)) int wordTarget(const int x)
+{
+    return x + 1;
+}
+
+__attribute__((noinline)) int otherWordTarget(const int x)
+{
+    return x + 2;
+}
+
+int (*volatile wordTable[2])(int) = {&wordTarget, &wordTarget};
+
+int wordReplacementCalls = 0;
+
+extern "C" int wordReplacement(const int x)
+{
+    ++wordReplacementCalls;
+    return wordTarget(x) + 100;
+}
+
 int measureCalls = 0;
 
 extern "C" std::size_t countingStrlen(const char* text)
@@ -498,6 +522,95 @@ int main()
             check(named.caller == many.front().caller, "and is the one that was named");
             check(named.slot == many.front().slot, "with the slot that belongs to it");
         }
+    }
+
+    std::printf("the words that hold a function's address, found and redirected\n");
+    {
+        // The main executable, by the loader's empty name.
+        const runtime_agent::CallerQuery main = runtime_agent::CallerQuery::byName("");
+        char spelled[64];
+        std::snprintf(spelled, sizeof spelled, "&0x%lx",
+                      static_cast<unsigned long>(reinterpret_cast<std::uintptr_t>(&wordTarget)));
+        std::vector<runtime_agent::GotSite> words;
+        std::string wordError;
+        const bool found = runtime_agent::resolveGotSlots(main, spelled, words, wordError);
+        void** const first = reinterpret_cast<void**>(
+            reinterpret_cast<std::uintptr_t>(&wordTable[0]));
+        void** const second = reinterpret_cast<void**>(
+            reinterpret_cast<std::uintptr_t>(&wordTable[1]));
+        const bool both = words.size() == 2
+            && std::all_of(words.begin(), words.end(), [](const runtime_agent::GotSite& word) {
+                   return word.kind == runtime_agent::CallKind::AddressWord;
+               })
+            && ((words[0].slot == first && words[1].slot == second)
+                || (words[0].slot == second && words[1].slot == first));
+        check(found && both, found ? "the table's two words are the words that hold its address"
+                                   : wordError.c_str());
+
+        runtime_agent::GotSite one;
+        check(!runtime_agent::resolveGotSlot(main, spelled, one, wordError)
+                  && wordError.find("@0x<offset>") != std::string::npos,
+              "asking for one of two is refused, listing each word's offset");
+
+        // Every word, each by its offset, so the calls through both reach the
+        // replacement.
+        std::vector<runtime_agent::GotBinding> bound;
+        for (const runtime_agent::GotSite& word : words) {
+            char named[96];
+            std::snprintf(named, sizeof named, "%s@0x%lx", spelled,
+                          static_cast<unsigned long>(reinterpret_cast<std::uintptr_t>(word.slot)
+                                                     - reinterpret_cast<std::uintptr_t>(word.caller.base)));
+            runtime_agent::GotSite site;
+            runtime_agent::GotBinding binding;
+            std::string why;
+            if (runtime_agent::resolveGotSlot(main, named, site, why)
+                && registry.bind(site, reinterpret_cast<void*>(&wordReplacement), 23,
+                                 runtime_agent::LandingPadRule::Required, binding, why)) {
+                bound.push_back(binding);
+            } else {
+                std::printf("  FAIL binding %s: %s\n", named, why.c_str());
+                ++failures;
+            }
+        }
+        wordReplacementCalls = 0;
+        check(bound.size() == 2 && wordTable[0](1) == 102 && wordTable[1](2) == 103
+                  && wordReplacementCalls == 2,
+              "each word, named by its offset, is redirected, and a call through either reaches "
+              "the replacement");
+        bool released = true;
+        for (const runtime_agent::GotBinding& binding : bound) {
+            std::string why;
+            released = registry.unbind(binding.id, 23, why) && released;
+        }
+        check(released && wordTable[0] == &wordTarget && wordTable[1] == &wordTarget
+                  && wordTable[0](1) == 2,
+              "released, both words hold the function's address again");
+
+        // A word something other than the loader wrote is refused at the first
+        // binding on it, which would otherwise take that value as the original.
+        wordTable[1] = &otherWordTarget;
+        std::vector<runtime_agent::GotSite> again;
+        runtime_agent::GotBinding refused;
+        std::string why;
+        const bool resolvedAgain = runtime_agent::resolveGotSlots(main, spelled, again, wordError);
+        const auto written = std::find_if(again.begin(), again.end(),
+                                          [second](const runtime_agent::GotSite& word) {
+                                              return word.slot == second;
+                                          });
+        check(resolvedAgain && written != again.end()
+                  && !registry.bind(*written, reinterpret_cast<void*>(&wordReplacement), 23,
+                                    runtime_agent::LandingPadRule::Required, refused, why)
+                  && why.find("something other than the loader wrote it") != std::string::npos
+                  && wordTable[1] == &otherWordTarget,
+              "a first binding on a word that no longer holds the address is refused, the word "
+              "left as it was");
+        wordTable[1] = &wordTarget;
+
+        // Named by the dynamic symbol: wordTarget has none, so the name is
+        // refused with the way to give its address.
+        check(!runtime_agent::resolveGotSlots(main, "&_Z10wordTargeti", again, wordError)
+                  && wordError.find("&0x<address>") != std::string::npos,
+              "a function without a dynamic symbol is asked for by its address");
     }
 
     std::printf("%s\n", failures == 0 ? "the redirect reached unrebuilt library code and is "

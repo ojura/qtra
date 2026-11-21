@@ -178,7 +178,9 @@ public:
     // that slot goes to replacement, which reaches what it displaced through
     // out.original. The binding takes its id from the counter entries use, is
     // released by unbind or release like an entry's, and is listed in entries()
-    // with kind "slot". The caller reaches replacement by an indirect branch,
+    // with kind "slot". symbol spelled "&name" redirects the word of the
+    // caller that holds the function's address instead (resolveGotSlots,
+    // got_site.h). The caller reaches replacement by an indirect branch,
     // so where the build turned on branch tracking the replacement has to
     // begin with a landing pad, as an entry's replacement has to.
     [[nodiscard]] std::int32_t bindSlot(const QString& caller,

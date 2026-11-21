@@ -348,7 +348,21 @@ not follow them.
   object's calls are reached. Its binding takes an id from the counter entries
   use and is released with `patch_unbind` or `patch.release`; `patch.entries`
   lists the slot with `"kind": "slot"`, the caller, the symbol, what it names
-  now and which binding chose it.
+  now and which binding chose it. A symbol spelled `&name` asks instead for a
+  data word of that object the loader relocated to hold the function's address
+  (`callKind` "a word holding the function's address"): the global offset table
+  entry of a function the object defines, or a table or vtable slot initialized
+  with it, found by a relative relocation (also packed, `DT_RELR`) whose result
+  is the address, or an absolute one naming it. That redirects a function whose
+  entry cannot be written and that is reached through a stored address, such as
+  a host callback, whose address the host copies from its own table into every
+  invocation's struct. `&0x<address>` gives a local function by its address.
+  Where several words hold it, the bind is refused and the refusal lists each
+  word's offset, and `&name@0x<offset>` binds one; a caller redirecting all of
+  them binds each and releases what it bound when one is refused. The first
+  binding on a word is refused when the word no longer holds the address the
+  loader wrote. A copy of the address taken out of the word earlier still
+  reaches the function.
 - **Executor of an invocation:** `invocation_executor` (agent_abi.h) names the
   executor the host runs this invocation under, read through
   `module_handover::invocationExecutor`, which answers null on a host built

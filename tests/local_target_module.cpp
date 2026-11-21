@@ -18,8 +18,10 @@
 // on the thread the request runs on, and answers their sums. {"blocker":
 // "start" | "stop"} starts or stops a thread named sigtrap-block that blocks
 // every signal and enters none of them, as Mesa's threads do, and answers its
-// id. Every request calls QJsonDocument::toJson once, through this module's
-// global offset table, which is the slot a test redirects.
+// id. {"clockCalls": n} calls the host's monotonic_time_ns n times, through the
+// struct the host handed this invocation. Every request calls
+// QJsonDocument::toJson once, through this module's global offset table, which
+// is the slot a test redirects.
 
 #include "agent/agent_abi.h"
 
@@ -158,6 +160,9 @@ void run(const RuntimeAgentHost* host)
     long indirect = 0;
     for (int index = 0; index < request.value(QStringLiteral("indirectCalls")).toInt(0); ++index) {
         indirect += local_trap_indirect(index);
+    }
+    for (int index = 0; index < request.value(QStringLiteral("clockCalls")).toInt(0); ++index) {
+        (void)host->monotonic_time_ns(host->agent_context);
     }
     const QString blocking = request.value(QStringLiteral("blocker")).toString();
     long blockerTid = 0;

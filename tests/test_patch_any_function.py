@@ -518,6 +518,27 @@ class TrapAndSlotBindings(unittest.TestCase):
         self.host.run(self.target, {"calls": 0})
         self.assertEqual(self.calls(0), 3, "a released slot still counted")
 
+    def test_a_host_callback_is_reached_through_the_word_that_holds_its_address(self) -> None:
+        """The host copies each callback's address from a word of its own global
+        offset table into every invocation's struct (runSnippet). Redirecting
+        that word, "&name" in the main executable, reaches the callback for
+        every invocation that starts afterwards, with no code written."""
+        symbol = self.host.run(self.tracer, {"action": "status"})["targets"]["clock"]
+        bound = self.host.run(self.tracer, {"action": "slot", "slot": 0, "caller": "",
+                                            "symbol": "&" + symbol})
+        self.assertEqual(bound["code"], 0, bound)
+        listed = [item for item in self.host.ok("patch.entries")
+                  if item.get("kind") == "slot" and item["symbol"] == symbol]
+        self.assertEqual(len(listed), 1, listed)
+        self.assertEqual(listed[0]["callKind"], "a word holding the function's address", listed[0])
+        self.assertNotEqual(listed[0]["selected"], listed[0]["original"], listed[0])
+
+        self.host.run(self.target, {"clockCalls": 3})
+        self.assertEqual(self.calls(0), 3)
+        self.assertEqual(self.host.run(self.tracer, {"action": "uncount", "slot": 0})["code"], 0)
+        self.host.run(self.target, {"clockCalls": 3})
+        self.assertEqual(self.calls(0), 3, "a released word still reached the tracer")
+
 
 @unittest.skipUnless(CAN_DRAW, "no display can be had on this machine")
 class MainProgramLocalNames(unittest.TestCase):

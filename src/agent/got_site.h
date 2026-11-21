@@ -43,6 +43,13 @@ enum class CallKind {
     // relocations and is filled in before anything runs, so there is never a
     // resolver stub in it.
     DirectLoad,
+
+    // A data word the loader relocated to hold the function's address, which
+    // code reads and calls through: the global offset table entry of a
+    // function the object defines (an R_X86_64_RELATIVE relocation, which
+    // names no symbol), a table or vtable slot initialized with it. Asked for
+    // as "&name" (resolveGotSlots).
+    AddressWord,
 };
 
 [[nodiscard]] const char* describe(CallKind kind) noexcept;
@@ -173,6 +180,23 @@ struct CallerQuery {
 // this does not read. So two versions of one symbol cannot be told apart here.
 // Where an object calls two, both are returned and the caller can see that it
 // has to choose.
+//
+// "&name" asks instead for every data word of the object that the loader
+// relocated to hold the function's address (CallKind::AddressWord): a relative
+// relocation, in the table or packed (DT_RELR), whose result is the address,
+// and an absolute or GOT relocation naming it. That reaches a function through
+// the address its callers read, which is the way to redirect one whose entry
+// cannot be written and that is reached only through stored addresses, such as
+// a host callback whose address the host copies into every module's struct.
+// The name is the object's own dynamic symbol, else the process's; "&0x<hex>"
+// gives the address itself, for a local function. "@0x<hex>" after either
+// keeps the one word at that offset from the object's base, so a caller that
+// has to redirect every word binds each by its offset, and resolveGotSlot's
+// refusal of several lists them. A word's resolved value is the address the
+// loader wrote; GotRegistry::bind refuses a first binding on a word that holds
+// anything else, because something other than the loader wrote it. What such a
+// redirect does not reach is a value already read out of a word: a copy taken
+// earlier still names the function.
 [[nodiscard]] bool resolveGotSlots(const CallerQuery& caller,
                                    const std::string& symbol,
                                    std::vector<GotSite>& sites,
