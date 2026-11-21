@@ -821,14 +821,19 @@ performer: the robots cross it freely. Stage status reports `actCovers`,
 board's `area`, the `songCard` box, its `depth`, and the board's `cut` with
 whatever reaches into it as `cutCrossed`.
 
-When a rule fires, the board shows its flow enlarged and holds still on the
-rule before its dots run: 1.1 seconds after the enlarged flow has risen
-(0.35 s), or 0.6 seconds when it is up already. Meanwhile a soft glow breathes
-along the rule's arcs, round its bar and round each place it is going to
-mark, and it fades as the dots arrive; the places and the rule's column in the
-matrices light when the dots get there. An entry of the queue therefore stays
-at least 3.75 seconds. The board's `focus` status reports the hold as
-`leadMs`.
+When a rule fires, the board shows its flow enlarged (the lens). The lens
+opens and closes at its own pace, 0.9 seconds each way from where it stands:
+when the same flow fires again while the lens closes, it opens again from
+there, and a firing in another flow waits until the lens has closed on the
+one it shows, so the lens never jumps and never shows two flows at once.
+Once the lens is open, the board holds still on the rule before its dots
+run: 1.1 seconds after the lens has opened, or 0.6 seconds when it was open
+on that flow already. Meanwhile a soft glow breathes along the rule's arcs,
+round its bar and round each place it is going to mark, and it fades as the
+dots arrive; the places and the rule's column in the matrices light when the
+dots get there. An entry of the queue therefore stays at least 5.2 seconds.
+The board's `focus` status reports the hold as `leadMs` (-1 while the lens
+is not open on the rule's flow) and the flow the lens shows as `lensFlow`.
 
 The act does not know how large the cast draws its performers, so the stage
 places them. Every frame it measures what each robot draws, carried record

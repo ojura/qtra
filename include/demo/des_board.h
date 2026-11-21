@@ -225,7 +225,7 @@ public:
             p.setRenderHint(QPainter::SmoothPixmapTransform);
             p.translate(origin);
             drawMap(p, des, now, t, beat, ratio);
-            if (focus_.lens > lensUp && focus_.flow >= 0) drawLens(p, des, now, t, ratio);
+            if (focus_.lens > lensUp && lensFlow_ >= 0) drawLens(p, des, now, t, ratio);
             drawTopLine(p, des, now, ratio);
         });
         frameMax_ = std::max(frameMax_, milliseconds(clock));
@@ -241,7 +241,7 @@ public:
     // The flow in the lens, in window pixels, while it shows; empty otherwise.
     QRectF focusBox() const
     {
-        if (focus_.lens <= lensShown || focus_.flow < 0 || std::size_t(focus_.flow) >= lenses_.size()) return {};
+        if (focus_.lens <= lensShown || lensFlow_ < 0 || std::size_t(lensFlow_) >= lenses_.size()) return {};
         return lensRect().translated(area_.board.topLeft());
     }
 
@@ -425,7 +425,7 @@ public:
         QJsonObject focus{{QStringLiteral("kind"), QLatin1String(focusKinds[std::clamp(focus_.kind, int(NoFocus), int(TourMap))])}, {QStringLiteral("rule"), focus_.key},
                           {QStringLiteral("flow"), focus_.flow}, {QStringLiteral("term"), focus_.term}, {QStringLiteral("queued"), focus_.queued},
                           {QStringLiteral("lens"), focus_.lens}, {QStringLiteral("changes"), focusChanges_},
-                          {QStringLiteral("leadMs"), qint64(leadOf(focus_))}};
+                          {QStringLiteral("leadMs"), leadMs_}, {QStringLiteral("lensFlow"), lensFlow_}};
         if (focus_.flow >= 0 && std::size_t(focus_.flow) < lenses_.size()) {
             const QRectF box = focusBox();
             focus.insert(QStringLiteral("zoom"), lenses_[std::size_t(focus_.flow)].zoom);
@@ -819,40 +819,48 @@ private:
         ~Work() { ++*latest; }
     };
     struct TourStep { int kind = TourRule, rule = -1, flow = -1, term = -1; };
-    // How long the lens takes to rise and to sink; how long the lens holds
-    // still on a rule before its dots run, after rising (braceMs) or with the
-    // lens already up (hintMs), while a soft glow shows where the change is
-    // going to happen; how long an entry stays at least, how far the queue
-    // may fall behind a firing, how long the lens stays up for one entry, how
-    // long each step of the tour lasts.
-    static constexpr qint64 lensRiseMs = 350, lensSinkMs = 400, braceMs = 1100, hintMs = 600;
+    // How long the lens takes to open and to close, from closed to open and
+    // back; how long the lens holds still on a rule before its dots run,
+    // after opening (braceMs) or with the lens open already (hintMs), while a
+    // soft glow shows where the change is going to happen; how long an entry
+    // stays at least, how far the queue may fall behind a firing, how long
+    // the lens stays up for one entry, how long each step of the tour lasts.
+    static constexpr qint64 lensRiseMs = 900, lensSinkMs = 900, braceMs = 1100, hintMs = 600;
     // The glow of a rule in focus starts this long before its dots run.
     static constexpr double braceSeconds = double(braceMs) / 1000.0;
     // An entry needs entryMs once its dots run, and the lens stays up
-    // lensHoldMs after that; both wait for the lens to rise and the brace.
+    // lensHoldMs after that; both wait for the lens to close on another
+    // flow, to open on this one, and the brace.
     static constexpr qint64 entryMs = 2300, lensHoldMs = 3200;
-    static constexpr qint64 showMs = entryMs + lensRiseMs + braceMs, lagMs = 7000, lensMs = lensHoldMs + lensRiseMs + braceMs, historyMs = 30000,
+    static constexpr qint64 showMs = entryMs + lensSinkMs + lensRiseMs + braceMs, lagMs = 7000,
+                            lensMs = lensHoldMs + lensRiseMs + braceMs + lensSinkMs, historyMs = 30000,
                             tourRuleMs = 2600, tourTermMs = 3200, tourMapMs = 3200, tourAfterMs = 1200;
     // The tour shows at most this many rules of one flow.
     static constexpr int tourRulesPerFlow = 7;
     // Seconds into the current focus entry, and its length.
     double focusLocal(qint64 now) const { return seconds(now - focus_.start); }
     double focusLength() const { return seconds(focus_.end - focus_.start); }
-    // How long the rule in focus waits, from its entry's start, before its
-    // dots run: the lens's rise when this entry raised it, then the brace.
-    qint64 leadOf(const Focus& focus) const
+    // When the rule in focus fires as the board shows it, on the engine's
+    // clock: braceMs after the lens has opened on its flow, or hintMs after
+    // its entry starts when the lens was open on that flow already. While the
+    // lens has not opened on its flow yet, it fires later than the hint
+    // shows, so neither the hint nor the dots have begun.
+    qint64 shownStart(const Focus& focus, qint64 now) const
     {
-        if (focus.kind != FiredFocus) return 0;
-        return focus.lensFrom == focus.start ? lensRiseMs + braceMs : hintMs;
+        if (focus.kind != FiredFocus) return focus.start;
+        if (lensFlow_ != focus.flow || lensLevel_ < 1) return now + braceMs + notYetMs;
+        return lensOpenedAt_ <= focus.start ? focus.start + hintMs : lensOpenedAt_ + braceMs;
     }
     // Seconds since rule r's firing as the board shows it: for the rule in
-    // focus, from its entry's start less its lead, so it is negative while
-    // the lens holds still on it; for every other rule, since it fired.
+    // focus, since shownStart, so it is negative while the lens opens and
+    // holds still on it; for every other rule, since it fired.
     double shownSince(const DesMirror& des, std::size_t r, qint64 now) const
     {
-        if (focus_.kind == FiredFocus && int(r) == focus_.rule) return seconds(now - focus_.start - leadOf(focus_));
+        if (focus_.kind == FiredFocus && int(r) == focus_.rule) return seconds(now - shownStart(focus_, now));
         return seconds(now - des.rules()[r].lastFired);
     }
+    // How far past the hint's start a rule in focus counts as not begun.
+    static constexpr qint64 notYetMs = 1000;
 
     // The queue: every rule that fired and every event that was refused, in
     // the order the controller logged them, each shown for at least showMs.
@@ -927,18 +935,39 @@ private:
                 focus_.lensFrom = now - (into - from); focus_.lensTo = now + (to - into);
             }
         }
-        if (focus_.flow >= 0 && focus_.kind != TourTerm && focus_.kind != TourMap)
-            focus_.lens = smooth(double(now - focus_.lensFrom) / double(lensRiseMs)) * smooth(double(focus_.lensTo - now) / double(lensSinkMs));
-        // A window moves to the rule in focus: at once when the lens rises,
-        // in a short glide when the focus moves within the flow.
-        if (focus_.flow >= 0 && std::size_t(focus_.flow) < lenses_.size() && lenses_[std::size_t(focus_.flow)].window) {
-            const double target = focus_.rule >= 0 ? nodes_[std::size_t(nodeOf_[RuleNode][std::size_t(focus_.rule)])].at.y() : flows_[std::size_t(focus_.flow)].box.center().y();
+        easeLens(now);
+        // A window moves to the rule in focus: at once when the lens opens,
+        // in a glide when the focus moves within the flow.
+        if (lensFlow_ >= 0 && std::size_t(lensFlow_) < lenses_.size() && lenses_[std::size_t(lensFlow_)].window) {
+            const double target = focus_.flow == lensFlow_ && focus_.rule >= 0 ? nodes_[std::size_t(nodeOf_[RuleNode][std::size_t(focus_.rule)])].at.y()
+                                : windowFlow_ == lensFlow_ ? windowCentre_ : flows_[std::size_t(lensFlow_)].box.center().y();
             const auto moment = std::chrono::steady_clock::now();
             const double dt = std::chrono::duration<double>(moment - windowMoved_).count();
-            windowCentre_ = focus_.flow != windowFlow_ || focus_.lens < lensShown ? target : windowCentre_ + (target - windowCentre_) * std::min(1.0, dt * windowGlide);
-            windowFlow_ = focus_.flow; windowMoved_ = moment;
+            windowCentre_ = lensFlow_ != windowFlow_ || focus_.lens < lensShown ? target : windowCentre_ + (target - windowCentre_) * std::min(1.0, dt * windowGlide);
+            windowFlow_ = lensFlow_; windowMoved_ = moment;
         }
+        leadMs_ = focus_.kind == FiredFocus && lensFlow_ == focus_.flow && lensLevel_ >= 1 ? shownStart(focus_, now) - focus_.start : -1;
         if (focus_.kind != before.kind || focus_.start != before.start) ++focusChanges_;
+    }
+    // The lens opens and closes at its own pace (lensRiseMs, lensSinkMs),
+    // from where it stands: a focus that comes back to the flow it shows
+    // while it closes opens it again from there, and a focus on another flow
+    // waits until it has closed on the one it shows. So it never jumps, and
+    // it never shows two flows at once.
+    void easeLens(qint64 now)
+    {
+        const bool wanted = focus_.flow >= 0 && focus_.kind != TourTerm && focus_.kind != TourMap && now < focus_.lensTo - lensSinkMs;
+        const auto moment = std::chrono::steady_clock::now();
+        const double dt = lensMoved_ == std::chrono::steady_clock::time_point() ? 0 : std::chrono::duration<double>(moment - lensMoved_).count();
+        lensMoved_ = moment;
+        if (lensLevel_ <= 0) lensFlow_ = wanted ? focus_.flow : -1;
+        const double target = wanted && focus_.flow == lensFlow_ ? 1 : 0;
+        const double before = lensLevel_;
+        if (target > lensLevel_) lensLevel_ = std::min(target, lensLevel_ + dt * 1000.0 / double(lensRiseMs));
+        else lensLevel_ = std::max(target, lensLevel_ - dt * 1000.0 / double(lensSinkMs));
+        if (lensLevel_ >= 1 && before < 1) lensOpenedAt_ = now;
+        if (lensLevel_ <= 0) lensFlow_ = -1;
+        focus_.lens = smooth(lensLevel_);
     }
     // When the controller last did anything: its newest logged event.
     static qint64 quietFrom(const DesMirror& des) { return des.events().empty() ? std::numeric_limits<qint64>::min() / 2 : des.events().back().at; }
@@ -1001,9 +1030,9 @@ private:
     // across the flow as it reaches; the whole flow otherwise.
     std::pair<QRectF, QRectF> lensView() const
     {
-        if (focus_.flow < 0 || std::size_t(focus_.flow) >= lenses_.size()) return {};
-        const QRectF box = flows_[std::size_t(focus_.flow)].box;
-        const Lens& lens = lenses_[std::size_t(focus_.flow)];
+        if (lensFlow_ < 0 || std::size_t(lensFlow_) >= lenses_.size()) return {};
+        const QRectF box = flows_[std::size_t(lensFlow_)].box;
+        const Lens& lens = lenses_[std::size_t(lensFlow_)];
         QRectF source = box;
         if (lens.window) {
             source = QRectF(QPointF(), lens.rect.size() / lens.zoom);
@@ -1208,10 +1237,10 @@ private:
     // entry's rule firing again from the moment its entry began.
     void drawLens(QPainter& p, const DesMirror& des, qint64 now, double t, double ratio)
     {
-        const Lens* ready = lensOf(des, focus_.flow, ratio);
+        const Lens* ready = lensOf(des, lensFlow_, ratio);
         if (!ready) return;
         const Lens& lens = *ready;
-        const Flow& flow = flows_[std::size_t(focus_.flow)];
+        const Flow& flow = flows_[std::size_t(lensFlow_)];
         const double e = focus_.lens, U = area_.unit;
         const auto [rect, shown] = lensView();
         const double s = rect.width() / std::max(1.0, shown.width());
@@ -1244,7 +1273,7 @@ private:
             patch(nodes_[std::size_t(i)].glyph, levels_[std::size_t(i)]);
             patch(nodes_[std::size_t(i)].text, levels_[std::size_t(i)]);
         }
-        for (const auto& lamp : lamps_) if (nodes_[std::size_t(lamp.rule)].flow == focus_.flow) patch(lamp.box, levels_[std::size_t(lamp.condition)]);
+        for (const auto& lamp : lamps_) if (nodes_[std::size_t(lamp.rule)].flow == lensFlow_) patch(lamp.box, levels_[std::size_t(lamp.condition)]);
         p.setOpacity(fade);
         for (const int i : flow.nodes) {
             const Node& node = nodes_[std::size_t(i)];
@@ -1266,7 +1295,7 @@ private:
             p.drawRoundedRect(nodes_[std::size_t(bar)].glyph, R::barCorner * unit_, R::barCorner * unit_);
         }
         p.setOpacity(fade);
-        effects(p, des, t, focus_.flow, [&](std::size_t r) { return shownSince(des, r, now); });
+        effects(p, des, t, lensFlow_, [&](std::size_t r) { return shownSince(des, r, now); });
         p.restore();
         p.setOpacity(1);
     }
@@ -3252,7 +3281,7 @@ private:
         std::vector<char> held(nodes_.size(), 0);
         double lead = 0;
         if (focus_.kind == FiredFocus && focus_.rule >= 0 && std::size_t(focus_.rule) < nodeOf_[RuleNode].size()) {
-            lead = seconds(leadOf(focus_));
+            lead = seconds(shownStart(focus_, now) - focus_.start);
             for (const int index : arcsOf_[std::size_t(nodeOf_[RuleNode][std::size_t(focus_.rule)])])
                 if (!arcs_[std::size_t(index)].into) held[std::size_t(arcs_[std::size_t(index)].place)] = 1;
         }
@@ -3553,6 +3582,11 @@ private:
     int lensBuilds_ = 0, focusChanges_ = 0;
     std::shared_ptr<Work> work_ = std::make_shared<Work>();
     double windowCentre_ = 0;          // where a lens window over a tall flow is centred, in board y
+    int lensFlow_ = -1;                // the flow the lens shows, which may still be closing after the focus moved on
+    double lensLevel_ = 0;             // how far the lens is open, 0 to 1, before easing (easeLens)
+    qint64 lensOpenedAt_ = 0;          // when the lens last finished opening, on the engine's clock
+    std::chrono::steady_clock::time_point lensMoved_;
+    qint64 leadMs_ = -1;               // how long after its entry's start the rule in focus fires as shown, or -1
     QRectF conditionNames_;            // where the top line names conditions that are off or changed
     QHash<QString, std::pair<bool, std::chrono::steady_clock::time_point>> conditionSeen_;   // by condition: on, and since when
     QStringList conditionsNamed_;
