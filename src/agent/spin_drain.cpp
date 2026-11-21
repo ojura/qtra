@@ -176,6 +176,7 @@ TextWriteResult SpinAndDrain::write(void* address, const std::uint8_t* bytes,
 {
     TextWriteResult result;
     m_undrained.clear();
+    m_lastCleared = LastCleared{};
     m_refusal.clear();
     m_observed = 0;
     m_held = std::chrono::nanoseconds{0};
@@ -222,13 +223,25 @@ TextWriteResult SpinAndDrain::write(void* address, const std::uint8_t* bytes,
     const long long clears = std::chrono::duration_cast<std::chrono::nanoseconds>(
                                  m_runtimeThatClears)
                                  .count();
+    std::size_t sweeps = 0;
     for (;;) {
+        ++sweeps;
         for (auto it = pending.begin(); it != pending.end();) {
             std::string state;
             const Seen seen = standing(it->first, from, to, state);
             const long long now = runtimeOf(it->first);
             const bool ran = it->second >= 0 && now >= 0 && now - it->second >= clears;
             if (seen == Seen::Gone || seen == Seen::Outside || ran) {
+                // Threads clear in the order observed, so the last one kept
+                // here is the one the drain waited for longest.
+                const auto before = lastState.find(it->first);
+                m_lastCleared = LastCleared{
+                    it->first,
+                    seen == Seen::Gone ? "exited" : seen == Seen::Outside ? "outside" : "ran",
+                    before != lastState.end() ? before->second : std::string(),
+                    state,
+                    std::chrono::steady_clock::now() - spun,
+                    sweeps};
                 it = pending.erase(it);
                 continue;
             }

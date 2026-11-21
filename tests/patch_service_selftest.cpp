@@ -285,6 +285,24 @@ int main(int argc, char** argv)
         check(entry.value(QStringLiteral("threadsAtInstall")).toInt() >= 7,
               QStringLiteral("with %1 threads in the process")
                   .arg(entry.value(QStringLiteral("threadsAtInstall")).toInt()));
+        // The write says which thread its drain waited for last and which rule
+        // cleared it, so a long hold explains itself.
+        const QJsonObject cleared = entry.value(QStringLiteral("write"))
+                                        .toObject()
+                                        .value(QStringLiteral("lastCleared"))
+                                        .toObject();
+        const QString rule = cleared.value(QStringLiteral("rule")).toString();
+        check(cleared.value(QStringLiteral("tid")).toInt() > 0
+                  && (rule == QStringLiteral("outside") || rule == QStringLiteral("ran")
+                      || rule == QStringLiteral("exited"))
+                  && cleared.value(QStringLiteral("sweeps")).toInteger() >= 1
+                  && cleared.value(QStringLiteral("atMicroseconds")).toInteger()
+                         <= entry.value(QStringLiteral("write"))
+                                .toObject()
+                                .value(QStringLiteral("drainedMicroseconds"))
+                                .toInteger(),
+              QStringLiteral("the write names the thread it waited for last: %1")
+                  .arg(QString::fromUtf8(QJsonDocument(cleared).toJson(QJsonDocument::Compact))));
     }
     check(waitFor(workers, &Worker::replaced, 1000),
           QStringLiteral("every worker then runs the replacement, which calls the original"));

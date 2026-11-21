@@ -44,6 +44,7 @@
 #include "agent/patch_manager.h"
 #include "agent/patch_site.h"
 #include "agent/prologue_relocation.h"
+#include "agent/spin_drain.h"
 
 #include <QHash>
 #include <QJsonArray>
@@ -212,6 +213,8 @@ private:
         qint64 heldMicroseconds = 0;
         qint64 drainedMicroseconds = 0;
         qint64 threadsObserved = 0;
+        // The thread the drain waited for last, and what cleared it.
+        LastCleared lastCleared;
     };
     QHash<void*, WriteRecord> m_writes;
 };

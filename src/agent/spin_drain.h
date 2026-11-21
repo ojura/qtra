@@ -55,6 +55,24 @@ struct UndrainedThread {
     std::string state;
 };
 
+// The thread a drain waited for last, and what showed it outside: the one a
+// long hold was spent on. Empty (tid 0) when there was no other thread.
+struct LastCleared {
+    int tid = 0;
+    // "exited", "outside" (in a system call or asleep at an address outside
+    // the bytes), or "ran" (it ran on a processor for runtimeThatClears since
+    // the spin was stored).
+    std::string rule;
+    // Where it stood at the observation before the one that cleared it, and at
+    // that one ("running" when it was on a processor, so not reported).
+    std::string stateBefore;
+    std::string stateAtClear;
+    // From storing the spin to the observation that cleared it, and how many
+    // sweeps over the pending threads that took.
+    std::chrono::nanoseconds at{0};
+    std::size_t sweeps = 0;
+};
+
 class SpinAndDrain final : public Quiescer, public TextWriter {
 public:
     explicit SpinAndDrain(std::chrono::milliseconds deadline = std::chrono::milliseconds{2000},
@@ -88,6 +106,8 @@ public:
     // back), and how much of that was spent showing the other threads outside.
     [[nodiscard]] std::chrono::nanoseconds held() const noexcept { return m_held; }
     [[nodiscard]] std::chrono::nanoseconds drained() const noexcept { return m_drained; }
+    // From the last write that completed: the thread cleared last.
+    [[nodiscard]] const LastCleared& lastCleared() const noexcept { return m_lastCleared; }
 
 private:
     std::chrono::milliseconds m_deadline;
@@ -97,6 +117,7 @@ private:
     std::string m_refusal;
     std::chrono::nanoseconds m_held{0};
     std::chrono::nanoseconds m_drained{0};
+    LastCleared m_lastCleared;
 };
 
 } // namespace runtime_agent

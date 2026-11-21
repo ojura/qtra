@@ -666,13 +666,31 @@ bool PatchService::removeGateway(void* entry, std::string& why)
     return true;
 }
 
+static QJsonValue lastClearedJson(const LastCleared& cleared)
+{
+    // Which thread a write's hold was spent on, so a long hold explains itself.
+    if (cleared.tid == 0) {
+        return QJsonValue();
+    }
+    return QJsonObject{
+        {QStringLiteral("tid"), cleared.tid},
+        {QStringLiteral("rule"), QString::fromStdString(cleared.rule)},
+        {QStringLiteral("stateBefore"), QString::fromStdString(cleared.stateBefore)},
+        {QStringLiteral("stateAtClear"), QString::fromStdString(cleared.stateAtClear)},
+        {QStringLiteral("atMicroseconds"),
+         static_cast<qint64>(
+             std::chrono::duration_cast<std::chrono::microseconds>(cleared.at).count())},
+        {QStringLiteral("sweeps"), static_cast<qint64>(cleared.sweeps)}};
+}
+
 void PatchService::recordWrite(void* entry, const EntryWrite& write)
 {
     const SpinAndDrain& drain = write.drain();
     m_writes.insert(entry, WriteRecord{
         std::chrono::duration_cast<std::chrono::microseconds>(drain.held()).count(),
         std::chrono::duration_cast<std::chrono::microseconds>(drain.drained()).count(),
-        static_cast<qint64>(drain.threadsObserved())});
+        static_cast<qint64>(drain.threadsObserved()),
+        drain.lastCleared()});
 }
 
 QJsonArray PatchService::entries()
@@ -715,7 +733,9 @@ QJsonArray PatchService::entries()
                         QJsonObject{{QStringLiteral("heldMicroseconds"), write->heldMicroseconds},
                                     {QStringLiteral("drainedMicroseconds"),
                                      write->drainedMicroseconds},
-                                    {QStringLiteral("threadsObserved"), write->threadsObserved}});
+                                    {QStringLiteral("threadsObserved"), write->threadsObserved},
+                                    {QStringLiteral("lastCleared"),
+                                     lastClearedJson(write->lastCleared)}});
         }
         const CoverageDecision decision = coverageFor(entry);
         item.insert(QStringLiteral("coverage"),
