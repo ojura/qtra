@@ -1148,5 +1148,26 @@ class PartyTests(unittest.TestCase):
             worker.join(timeout=2)
 
 
+class CaptionSecondsTests(unittest.TestCase):
+    """Every caption shows by one rule, which plugins/scene-defaults.json holds
+    for the service and the stage modules alike."""
+
+    def test_the_service_reads_the_file_the_stage_modules_embed(self):
+        booth = Path(server.__file__).resolve().parent.parent
+        self.assertEqual(server.SCENE_DEFAULTS, json.loads((booth / 'plugins/scene-defaults.json').read_text(encoding='utf-8')))
+        self.assertIn('booth_embed_json(scene-defaults.json', (booth / 'CMakeLists.txt').read_text(encoding='utf-8'))
+
+    def test_a_caption_shows_long_enough_to_read_and_at_least_what_its_sender_asked(self):
+        rule = server.SCENE_DEFAULTS['caption']
+        self.assertEqual(server.caption_seconds('Bok'), rule['shortestSeconds'])
+        sixty = 'x' * 60
+        self.assertAlmostEqual(server.caption_seconds(sixty), max(rule['shortestSeconds'], 60 / rule['charactersPerSecond'] + rule['leadSeconds']))
+        self.assertEqual(server.caption_seconds('x' * 2000), rule['longestSeconds'])
+        self.assertEqual(server.caption_seconds('Bok', 30), 30)
+        self.assertEqual(server.caption_seconds('Bok', 1000), server.CAPTION_LONGEST_ASKED_SECONDS)
+        # A sender asking for less than the reading time gets the reading time.
+        self.assertEqual(server.caption_seconds('x' * 2000, 1), rule['longestSeconds'])
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -327,7 +327,9 @@ error in its runtime status. It reads at most 1 MiB.
 
 `scene.mode` accepts `auto`, `orbit`, `laser`, `robots` or `quiet`. Auto changes the
 stage's embellishments every 85 seconds. The service can select a mode at any time.
-Energy changes the strength of the extra light effects. `palette:"ice"` changes
+Energy changes the strength of the extra light effects; before anything has set it,
+the service, the stage and the dance take `energy` from
+`booth/plugins/scene-defaults.json`. `palette:"ice"` changes
 the main accent to cyan; other values use warm orange.
 
 The service alternates `scene.audioStyle` between `city` and `waterfall` every
@@ -371,9 +373,15 @@ The three bits select `actionOrbitSphere`, `actionMobiusRing`, and
 Audio capture stays attached during transitions. Missing actions are reported as
 `effectError` and are retried when the modules become available.
 
-Caption IDs are consumed once per stage lifetime. Each cue keeps at least
-4.5 seconds, or `text.length / 17 + 1.8` seconds for longer text, and new cues wait
-for the previous one. Fades occupy 0.6 seconds at entry and 0.65 at exit. Captions
+Caption IDs are consumed once per stage lifetime. Every caption, whether the
+service, a command, a declared command's step, a joke or the stage's own aside
+put it up, shows for as long as one rule says: long enough to read it at
+`charactersPerSecond` plus `leadSeconds`, between `shortestSeconds` and
+`longestSeconds`, and at least the `seconds` its sender asked for. The numbers
+are in `booth/plugins/scene-defaults.json`, which the service reads (it also caps
+what a sender may ask for at 45 seconds) and the stage modules embed
+(`booth/stage/scene_defaults.h`). New cues wait for the previous one, and a
+caption comes and goes through the scene's one fade. Captions
 older than three minutes are discarded when a saved state is read. Fresh track
 and queue changes create robot delivery missions; dialogue stays in a fixed
 rectangle with a leader to the moving vehicle.
@@ -1040,9 +1048,8 @@ carry in a property (`partySceneAbi`, `partyFormationAbi`, `partyCommandsAbi`).
 The number changes whenever the layout of the class, or of a type it holds,
 changes. The scene's is 8 since sprites gained their opacity and fade group,
 so the audio, orbit, Möbius, stage and dance modules go live together after
-that change. The commands' is 5 since commands complete their arguments and the
-registry holds the modules' settings, so the stage and the dance go live
-together after that change. `include/demo/party_registry.h` states the rule
+that change. The commands' is 6 since each completion a command offers carries
+what it does, so the stage and the dance go live together after that change. `include/demo/party_registry.h` states the rule
 the three share.
 
 A module's `acquire` returns the cube's direct child with the registry's name
@@ -1145,8 +1152,11 @@ console commands. A command reports back once with whether it did what it says a
 notice; a second reply is ignored. It may also write console output lines, before
 or after that reply. The desk completes a command's first argument from its
 `complete` function when it has one, given what was typed, and from its choices
-otherwise: `/pomoć` completes every command word, and `/postavi` the setting
-keys followed by `=`, then the values of the key typed.
+otherwise. Each offer can carry its own help, which its row shows in place of
+the command's: `/pomoć` completes every command word, each with the help of the
+command it names, and `/postavi` the setting keys followed by `=`, each with its
+setting's help and value now, then the values of the key typed, the one already
+set saying so. The desk's `commands.details` status gives each listed row's help.
 
 The registry also holds the modules' settings, with the same owners: a
 setting has a key, aliases, its values, a help line, a function that reads its

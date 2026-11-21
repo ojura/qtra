@@ -1496,7 +1496,8 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         """/postavi lists every module's settings with their values, and
         key=value sets one through the same function as the command that
         changes it. Completion offers the keys, then the typed key's values,
-        and /pomoć completes the name of the command it describes."""
+        each row saying what it does, and /pomoć completes the name of the
+        command it describes, with that command's help."""
         admin_token_file(self.folder).write_text("private-fixture-token")
         self.run_stage(stateFile=str(self.state_file))
 
@@ -1512,11 +1513,21 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual(keys, ["govor", "slike", "stihovi", "vicevi"])
         # The fixture's state has autoJokes off and leaves bookEnabled at its default.
         self.assertEqual((settings()["vicevi"]["value"], settings()["slike"]["value"]), ("isključeno", "uključeno"))
-        self.assertEqual(self.magic("/postavi ", enter=False)["commands"]["suggestions"], [f"/postavi {key}=" for key in keys])
+        listing = self.magic("/postavi ", enter=False)["commands"]
+        self.assertEqual(listing["suggestions"], [f"/postavi {key}=" for key in keys])
+        # Each key's row says what its setting does and its value now.
+        for key in keys:
+            setting = settings()[key]
+            self.assertEqual(listing["details"][f"/postavi {key}="], f"{setting['help']}. Sada {setting['value']}.")
         self.assertEqual(self.magic("/postavi vic", enter=False)["commands"]["suggestions"], ["/postavi vicevi="])
         self.key("Tab")
         self.eventually(lambda: self.composer_text() == "/postavi vicevi=", "Tab did not complete the key")
-        self.assertEqual(self.run_stage()["commands"]["suggestions"], ["/postavi vicevi=uključeno", "/postavi vicevi=isključeno"])
+        values = self.run_stage()["commands"]
+        self.assertEqual(values["suggestions"], ["/postavi vicevi=uključeno", "/postavi vicevi=isključeno"])
+        # A value row says what the setting does, and the value it has now says so.
+        jokes = settings()["vicevi"]["help"]
+        self.assertEqual(values["details"], {"/postavi vicevi=uključeno": jokes,
+                                             "/postavi vicevi=isključeno": f"{jokes}. Već je isključeno."})
         self.assertEqual(self.magic("/postavi vicevi=u", enter=False)["commands"]["suggestions"], ["/postavi vicevi=uključeno"])
 
         self.magic("/postavi vicevi=uključeno")
@@ -1552,8 +1563,10 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertIn("stihovi = isključeno   (uključeno|isključeno)   Stihovi trenutne pjesme", [o["text"] for o in listed["output"]])
 
         words = self.run_stage()["commands"]["words"]
-        self.assertEqual(sorted(self.magic("/pomoć pos", enter=False)["commands"]["suggestions"]),
-                         sorted(f"/pomoć {word}" for word in words if word.startswith("pos")))
+        described = self.magic("/pomoć pos", enter=False)["commands"]
+        self.assertEqual(sorted(described["suggestions"]), sorted(f"/pomoć {word}" for word in words if word.startswith("pos")))
+        # Each word /pomoć offers shows the help of the command it names, not /pomoć's own.
+        self.assertTrue(described["details"]["/pomoć postavi"].startswith("Postavke modula"), described["details"])
         self.assertIn("/pomoć postavi", self.magic("/pomoć pos", enter=False)["commands"]["suggestions"])
 
     def test_magic_box_commands_list_complete_and_run(self):
@@ -2469,7 +2482,9 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.state["revision"] = 2
         self.write_state()
         self.eventually(lambda: self.run_stage()["captionId"] == "one", "new caption was not shown")
-        self.assertGreaterEqual(self.run_stage()["captionSeconds"], 4.5)
+        # A sender asking for less than the shortest caption gets the shortest.
+        shortest = json.loads((ROOT / "booth/plugins/scene-defaults.json").read_text(encoding="utf-8"))["caption"]["shortestSeconds"]
+        self.assertEqual(self.run_stage()["captionSeconds"], shortest)
         self.state["caption"]["id"] = "two"
         self.state["caption"]["text"] = "Drugi refren."
         self.state["revision"] = 3

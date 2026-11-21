@@ -12,15 +12,23 @@ set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 set(BOOTH_STAGE_INCLUDES ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/snippets ${CMAKE_CURRENT_SOURCE_DIR}/stage
     ${CMAKE_CURRENT_BINARY_DIR}/generated)
 
-# The song props have one list, plugins/song-themes.json. The party service
-# reads the file; the stage modules embed it (stage/themes.h), and a change to
-# it reconfigures the build so that they are rebuilt with it.
-set(BOOTH_SONG_THEMES ${CMAKE_CURRENT_SOURCE_DIR}/plugins/song-themes.json)
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${BOOTH_SONG_THEMES})
-file(READ ${BOOTH_SONG_THEMES} BOOTH_SONG_THEMES_JSON)
-file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/generated/song_themes_json.h
-     CONTENT "#pragma once\n// Generated from booth/plugins/song-themes.json; edit that file.\nnamespace booth { inline constexpr char songThemesJson[] = R\"json(@BOOTH_SONG_THEMES_JSON@)json\"; }\n"
-     @ONLY)
+# A fact the party service and the stage modules share is kept in one JSON
+# file under plugins/. The service reads the file; the stage modules embed it
+# as booth::<symbol> in generated/<header>, and a change to it reconfigures
+# the build so that they are rebuilt with it.
+function(booth_embed_json file header symbol)
+    set(source ${CMAKE_CURRENT_SOURCE_DIR}/plugins/${file})
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${source})
+    file(READ ${source} BOOTH_EMBEDDED_JSON)
+    file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/generated/${header}
+         CONTENT "#pragma once\n// Generated from booth/plugins/${file}; edit that file.\nnamespace booth { inline constexpr char ${symbol}[] = R\"json(@BOOTH_EMBEDDED_JSON@)json\"; }\n"
+         @ONLY)
+endfunction()
+# The song props (stage/themes.h).
+booth_embed_json(song-themes.json song_themes_json.h songThemesJson)
+# The scene's energy when nothing has set it, and how long a caption shows
+# (stage/scene_defaults.h).
+booth_embed_json(scene-defaults.json scene_defaults_json.h sceneDefaultsJson)
 
 add_library(agent_snippet_party_stage MODULE stage/stage.cpp)
 target_include_directories(agent_snippet_party_stage PRIVATE ${BOOTH_STAGE_INCLUDES})

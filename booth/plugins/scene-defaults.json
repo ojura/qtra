@@ -1,0 +1,9 @@
+{
+  "energy": 0.65,
+  "caption": {
+    "charactersPerSecond": 15,
+    "leadSeconds": 2,
+    "shortestSeconds": 6,
+    "longestSeconds": 20
+  }
+}

@@ -57,6 +57,28 @@ WORK_STATES = ('active', 'waiting', 'blocked', 'completed', 'cancelled')
 # modules embed when they are built.
 SONG_THEMES = tuple(theme['id'] for theme in json.loads(
     (Path(__file__).resolve().parent.parent / 'plugins/song-themes.json').read_text(encoding='utf-8'))['themes'])
+# The scene's energy when nothing has set it, and how long a caption shows, are
+# in ../plugins/scene-defaults.json, which the stage modules embed when they
+# are built (stage/scene_defaults.h), so the service and the stage apply the
+# same numbers.
+SCENE_DEFAULTS = json.loads(
+    (Path(__file__).resolve().parent.parent / 'plugins/scene-defaults.json').read_text(encoding='utf-8'))
+# The longest a caption's sender may ask for.
+CAPTION_LONGEST_ASKED_SECONDS = 45
+
+
+def caption_seconds(text, asked=0):
+    """How long a caption shows: long enough to read it at the file's
+    characters per second plus its lead, between its shortest and longest,
+    and at least what its sender asked for. The stage's booth::captionSeconds
+    applies the same rule; only the service caps what a sender may ask for,
+    since every caption a sender sends comes through it."""
+    rule = SCENE_DEFAULTS['caption']
+    reading = min(max(len(text) / rule['charactersPerSecond'] + rule['leadSeconds'], rule['shortestSeconds']),
+                  rule['longestSeconds'])
+    return min(max(reading, float(asked or 0)), CAPTION_LONGEST_ASKED_SECONDS)
+
+
 # The stage reports what its karaoke panel shows at least every 10 s while it
 # shows a prepared timing file; an older report does not count.
 KARAOKE_STAGE_REPORT_MS = 30000
@@ -272,7 +294,7 @@ class Party:
         self.book_enabled = self.setting('bookEnabled', True)
         self.caption = None
         self.caption_queue = collections.deque()
-        self.scene = self.setting('scene', {'mode': 'auto', 'energy': .65, 'palette': 'orange', 'effect': 5})
+        self.scene = self.setting('scene', {'mode': 'auto', 'energy': SCENE_DEFAULTS['energy'], 'palette': 'orange', 'effect': 5})
         self.scene.setdefault('audioStyle', 'ring')
         self.scene.setdefault('audioActStartedAt', now_ms())
         if self.scene['audioStyle'] in ('city', 'waterfall'):
@@ -1106,8 +1128,7 @@ class Party:
         text = clean(text, 400)
         if not text:
             return
-        seconds = max(len(text) / 17 + 1, float(seconds or 0), 6)
-        cue = {'id': secrets.token_hex(6), 'text': text, 'seconds': min(seconds, 45)}
+        cue = {'id': secrets.token_hex(6), 'text': text, 'seconds': caption_seconds(text, seconds)}
         self.caption_queue.append(cue)
 
     def _advance_captions(self):

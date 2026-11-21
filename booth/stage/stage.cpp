@@ -8,6 +8,7 @@
 #include "des_commands.h"
 #include "formation.h"
 #include "motion.h"
+#include "scene_defaults.h"
 #include "themes.h"
 #include "demo/party_scene.h"
 #include "demo/party_text.h"
@@ -261,10 +262,13 @@ struct LyricsCard {
     static constexpr double untimedTop = 78, untimedBottom = 42, untimedPixels = 38;
     static constexpr int reasonLines = 3, lineLines = 4, nextLines = 2;
     static constexpr double reasonPixels = 32, reasonSmallest = 14, linePixels = 58, nextPixels = 30;
-    // The synced card's sung line and next line: their smallest sizes and
-    // line gaps. The source card's lines shrink to the small UI size, with
-    // sourceGap between their lines.
-    static constexpr double lineSmallest = 16, lineGap = 30, nextSmallest = 13, nextSmallestPixels = 14, nextGap = 4, sourceGap = 6;
+    // Both cards' current and next lines shrink no smaller than their
+    // smallest sizes, in layout units and in pixels, and keep `gap` between
+    // wrapped lines; the synced card's sung line keeps noteGap instead, room
+    // for the note that bounces over the syllable sung.
+    static constexpr double lineSmallest = 16, nextSmallest = 13, nextSmallestPixels = 14, gap = 4, noteGap = 30;
+    static int lineFloor(double u) { return std::max(int(lineSmallest), qRound(lineSmallest * u)); }
+    static int nextFloor(double u) { return std::max(int(nextSmallestPixels), qRound(nextSmallest * u)); }
     // The note over the syllable sung: its bounce, its lift above the line
     // and its box.
     static constexpr double noteBounce = 16, noteLift = 7, notePixels = 32, noteWidth = 50, noteHeight = 40;
@@ -888,25 +892,19 @@ void robot(QPainter& p, int kind, QPointF at, double scale, double time,
     p.restore();
 }
 
-// A caption on the stage. One that does not say how long it shows shows
-// for `seconds`.
+// A caption on the stage, shown for `seconds`.
 struct Cue {
-    static constexpr double defaultSeconds = 7;
     QString id, text;
-    double seconds = defaultSeconds;
+    double seconds = 0;
     qint64 createdAt = 0;
 };
-// How long each kind of caption shows: long enough to read at its
-// characters per second plus a lead, and at least its shortest. A caption
-// from the state file counts only while it is younger than freshMs. The
-// stage's own asides start firstAside seconds in and follow each other
-// asideEvery seconds apart, plus asideStep for each of asideSteps in turn,
-// and wait until an external caption is quietAfter seconds old.
+// When captions show. How long each shows is one rule for every caption,
+// booth::captionSeconds (scene_defaults.h), which the party service applies
+// too. A caption from the state file counts only while it is younger than
+// freshMs. The stage's own asides start firstAside seconds in and follow each
+// other asideEvery seconds apart, plus asideStep for each of asideSteps in
+// turn, and wait until an external caption is quietAfter seconds old.
 struct CaptionTime {
-    static constexpr double stateRate = 17, stateLead = 1.8, stateShortest = 4.5;
-    static constexpr double asideRate = 17, asideLead = 2.0, asideShortest = 6.0;
-    static constexpr double jokeRate = 15, jokeShortest = 7.0;
-    static constexpr double commandRate = 14, commandLead = 3.0, commandShortest = 6.0, commandLongest = 20.0;
     static constexpr qint64 freshMs = 180000;
     static constexpr double firstAside = 18, asideEvery = 48, asideStep = 11, quietAfter = 42;
     static constexpr int asideSteps = 4;
@@ -2792,9 +2790,11 @@ private:
     {
         QJsonArray rows, names, words;
         QJsonObject blocked;   // each listed row marked with ⊗, and the resource it names
+        QJsonObject details;   // each listed row's help, as the row shows it when it opens
         for (int i = 0; i < results_->count() && suggestionState_ == QStringLiteral("commands"); ++i) {
             const auto* item = results_->item(i);
             rows.append(item->data(commandRole).toString());
+            details.insert(item->data(commandRole).toString(), item->data(MagicDetailRole).toString());
             if (const QString missing = item->data(MagicBlockedRole).toString(); !missing.isEmpty())
                 blocked.insert(item->data(commandRole).toString(), missing);
         }
@@ -2805,6 +2805,7 @@ private:
         if (commands_) for (const auto* setting : commands_->settings())
             settings.append(QJsonObject{{QStringLiteral("key"), setting->key}, {QStringLiteral("aliases"), QJsonArray::fromStringList(setting->aliases)},
                                         {QStringLiteral("values"), QJsonArray::fromStringList(setting->values)},
+                                        {QStringLiteral("help"), setting->help},
                                         {QStringLiteral("value"), setting->now ? setting->now() : QString()}});
         // The row drawn open with its whole help, and why: one row left, or the
         // selection or the pointer rested on it.
@@ -2814,7 +2815,8 @@ private:
                         {QStringLiteral("by"), results_->expandedBy()}, {QStringLiteral("level"), results_->openLevel(open)},
                         {QStringLiteral("opening"), results_->opening()}};
         return {{QStringLiteral("mode"), commandMode()}, {QStringLiteral("busy"), commandBusy_}, {QStringLiteral("runs"), commandRuns_},
-                {QStringLiteral("suggestions"), rows}, {QStringLiteral("blocked"), blocked}, {QStringLiteral("names"), names},
+                {QStringLiteral("suggestions"), rows}, {QStringLiteral("details"), details}, {QStringLiteral("blocked"), blocked},
+                {QStringLiteral("names"), names},
                 {QStringLiteral("words"), words}, {QStringLiteral("settings"), settings}, {QStringLiteral("expanded"), expanded},
                 {QStringLiteral("last"), lastCommand_}};
     }
@@ -2846,10 +2848,11 @@ private:
             const QString typed = party_scene::foldCommand(call.arguments);
             // The choice that is already the state is a self-loop: picking it changes nothing.
             const QString current = party_scene::foldCommand(value(chosen->now));
-            for (const auto& choice : chosen->completions(call.arguments))
+            for (const auto& [choice, help] : chosen->completions(call.arguments))
                 if (party_scene::foldCommand(choice).startsWith(typed))
                     rows.push_back({QStringLiteral("/%1 %2").arg(call.word, choice), QStringLiteral("/%1 %2").arg(call.word, choice),
-                                    MagicChoice, choice, QStringLiteral("/") + call.word, chosen->help, chosen->group, int(typed.size()),
+                                    MagicChoice, choice, QStringLiteral("/") + call.word, help.isEmpty() ? chosen->help : help, chosen->group,
+                                    int(typed.size()),
                                     !current.isEmpty() && party_scene::foldCommand(choice) == current ? QStringLiteral("sada ↺") : QString(),
                                     chosen->blockedWith(choice)});
             if (rows.empty())
@@ -2980,8 +2983,8 @@ private:
             }};
         // /pomoć completes the name of the command it describes.
         help.complete = [this](const QString&) {
-            QStringList words;
-            for (const auto& word : commands_->words()) words << word.word;
+            QList<party_scene::Completion> words;
+            for (const auto& word : commands_->words()) words.push_back({word.word, word.command->help});
             return words;
         };
         commands_->add(this, std::move(help));
@@ -3011,15 +3014,26 @@ private:
                 const auto set = setting->set;
                 set(parts.mid(1).join(QLatin1Char(' ')), reply);
             }};
+        // Each offer says what it does: a key its setting's help and value
+        // now, a value its setting's help and whether it is already set.
         settings.complete = [this](const QString& arguments) {
-            QStringList offers;
+            QList<party_scene::Completion> offers;
+            const auto now = [](const party_scene::Setting& setting) { return setting.now ? setting.now() : QString(); };
             const qsizetype equals = arguments.indexOf(QLatin1Char('='));
             if (equals < 0) {
-                for (const auto* setting : commands_->settings()) offers << setting->key + QLatin1Char('=');
+                for (const auto* setting : commands_->settings()) {
+                    const QString value = now(*setting);
+                    offers.push_back({setting->key + QLatin1Char('='),
+                                      value.isEmpty() ? setting->help : QStringLiteral("%1. Sada %2.").arg(setting->help, value)});
+                }
                 return offers;
             }
-            if (const auto* setting = commands_->findSetting(arguments.left(equals)))
-                for (const auto& value : setting->values) offers << setting->key + QLatin1Char('=') + value;
+            if (const auto* setting = commands_->findSetting(arguments.left(equals))) {
+                const QString current = party_scene::foldCommand(now(*setting));
+                for (const auto& value : setting->values)
+                    offers.push_back({setting->key + QLatin1Char('=') + value,
+                                      party_scene::foldCommand(value) == current ? QStringLiteral("%1. Već je %2.").arg(setting->help, value) : setting->help});
+            }
             return offers;
         };
         commands_->add(this, std::move(settings));
@@ -4308,7 +4322,7 @@ public:
             // so a cue from more than three minutes ago is already finished.
             using C = CaptionTime;
             if (QDateTime::currentMSecsSinceEpoch() - created < C::freshMs && des_) {
-                const double shown = std::max({number(caption, "seconds", Cue::defaultSeconds), words.size() / C::stateRate + C::stateLead, C::stateShortest});
+                const double shown = booth::captionSeconds(words, number(caption, "seconds", 0));
                 des_->post(QStringLiteral("cue"), {{QStringLiteral("id"), id}, {QStringLiteral("text"), words},
                                                    {QStringLiteral("seconds"), shown}, {QStringLiteral("createdAt"), double(created)}});
                 lastExternalCue_ = seconds();
@@ -5742,15 +5756,15 @@ private:
         } else {
             // The provider supplies line starts only. Highlight the complete
             // current line without creating words, syllables or end timestamps.
-            const auto drawLine = [&](const QString& name, const QString& words, const QRectF& bounds, double size, QColor color, bool bold, int lines) {
+            const auto drawLine = [&](const QString& name, const QString& words, const QRectF& bounds, double size, QColor color, bool bold, int lines, int smallest) {
                 p.setPen(color);
-                drawFitted(p, name, words, stageFont(size * u, bold), bounds, Qt::AlignCenter, lines, uiFont(u, UiMetrics::small).pixelSize(), L::sourceGap * v);
+                drawFitted(p, name, words, stageFont(size * u, bold), bounds, Qt::AlignCenter, lines, smallest, L::gap * v);
             };
-            drawLine(QStringLiteral("lyrics.line"), text(frame.line, "text"), at.line, L::linePixels, accent, true, L::lineLines);
+            drawLine(QStringLiteral("lyrics.line"), text(frame.line, "text"), at.line, L::linePixels, accent, true, L::lineLines, L::lineFloor(u));
             drawLyricsRule(p, at, u);
             if (!frame.next.isEmpty()) {
                 drawNextLabel(p, at, u);
-                drawLine(QStringLiteral("lyrics.next"), text(frame.next, "text"), at.next, L::nextPixels, StageInk::lyricsNext(), false, L::nextLines);
+                drawLine(QStringLiteral("lyrics.next"), text(frame.next, "text"), at.next, L::nextPixels, StageInk::lyricsNext(), false, L::nextLines, L::nextFloor(u));
             }
         }
         if (!frame.provider.isEmpty()) {
@@ -5793,7 +5807,7 @@ private:
         // The sung line keeps its syllable colours, so it is laid out from its
         // fit with formats instead of drawn by drawFitted.
         const auto fitted = party_text::fit(text(frame.line, "text"), stageFont(L::linePixels * u, true), at.line, Qt::AlignCenter, L::lineLines,
-                                            std::max(int(L::lineSmallest), qRound(L::lineSmallest * u)), L::lineGap * v);
+                                            L::lineFloor(u), L::noteGap * v);
         const QString words = fitted.text;
         QList<QTextLayout::FormatRange> formats;
         const auto syllables = frame.line.value(QStringLiteral("syllables")).toArray();
@@ -5832,7 +5846,7 @@ private:
             drawNextLabel(p, at, u);
             p.setPen(StageInk::lyricsNext());
             drawFitted(p, QStringLiteral("lyrics.next"), text(frame.next, "text"), stageFont(L::nextPixels * u), at.next, Qt::AlignCenter, L::nextLines,
-                       std::max(int(L::nextSmallestPixels), qRound(L::nextSmallest * u)), L::nextGap * v);
+                       L::nextFloor(u), L::gap * v);
         }
         p.restore();
         karaokeGeometry_ = {{QStringLiteral("bounds"), rectJson(at.card)}, {QStringLiteral("lineBounds"), rectJson(at.line)},
@@ -6022,7 +6036,7 @@ private:
         const QColor orange = warm(), cyan = StageInk::cool();
         const QString mode = sceneMode();
         using A = Ambience;
-        const double energy = unit(number(state_.value(QStringLiteral("scene")).toObject(), "energy", A::energy));
+        const double energy = unit(number(state_.value(QStringLiteral("scene")).toObject(), "energy", booth::sceneDefaults().energy));
         // The host's audio snippet owns scale and tint. The fleet reads those
         // outputs instead of opening a second audio stream.
         const double pulse = unit((cube_->m_tint.y() - A::tintRest) * A::tintGain), reaction = A::calm + energy * (1 - A::calm);
@@ -6169,14 +6183,14 @@ private:
             it = it->second.motion.time == t ? std::next(it) : clearings_.erase(it);
     }
     // The ambience behind the fleet, on one far plane at `depth`: the scene's
-    // energy (energy when unset) and the audio pulse, read from the cube's
+    // energy (booth::sceneDefaults().energy when unset) and the audio pulse, read from the cube's
     // tint around tintRest with tintGain, light it; at no energy it is at
     // `calm`. In the laser mode, `lasers` beams rise from the floor's sides
     // (laserFoot from each edge, at laserRow) and sweep across; otherwise
     // `sparks` sparks of sparkSizes sizes circle the centre.
     struct Ambience {
         static constexpr float depth = 35.F;
-        static constexpr double energy = .55, tintRest = .5, tintGain = 2.2, calm = .20;
+        static constexpr double tintRest = .5, tintGain = 2.2, calm = .20;
         static constexpr int lasers = 12;
         static constexpr double laserSpeed = .11, laserFoot = .08, laserRow = .78, laserReach = .62, laserTop = .19, laserDip = .18, laserDipSpeed = 1.3;
         static constexpr double laserInk = .05, laserPulse = .10, laserWidth = 2;
@@ -6784,9 +6798,13 @@ private:
                 run.reply(true, QStringLiteral("Tekst je na ekranu, bez izgovora: ") + text(data, "error", voiceLabel() + QStringLiteral(" nije dostupan.")));
             });
     }
-    void caption(const QString& words, double secondsShown, party_scene::CommandReply reply)
+    // A caption through the party service, which decides how long it shows
+    // (booth::captionSeconds): at least askedSeconds when that is above 0.
+    void caption(const QString& words, double askedSeconds, party_scene::CommandReply reply)
     {
-        adminPost(QStringLiteral("cue"), {{QStringLiteral("text"), words}, {QStringLiteral("seconds"), secondsShown}},
+        QJsonObject cue{{QStringLiteral("text"), words}};
+        if (askedSeconds > 0) cue.insert(QStringLiteral("seconds"), askedSeconds);
+        adminPost(QStringLiteral("cue"), cue,
             [reply](QJsonObject, QString error) {
                 reply(error.isEmpty(), error.isEmpty() ? QStringLiteral("Natpis je na ekranu.") : QStringLiteral("Natpis nije prikazan: ") + error);
             });
@@ -6856,10 +6874,11 @@ private:
             const auto& asides = partyAsides();
             const QString words = asides[aside_++ % asides.size()];
             using C = CaptionTime;
-            cue_ = {QStringLiteral("aside-%1").arg(aside_), words, std::max(C::asideShortest, words.size() / C::asideRate + C::asideLead), 0};
+            cue_ = {QStringLiteral("aside-%1").arg(aside_), words, booth::captionSeconds(words), 0};
             nextAside_ = t + C::asideEvery + (aside_ % C::asideSteps) * C::asideStep;
         } else {
-            cue_ = {text(part.data, "id"), text(part.data, "text"), number(part.data, "seconds", Cue::defaultSeconds), qint64(number(part.data, "createdAt", 0))};
+            const QString words = text(part.data, "text");
+            cue_ = {text(part.data, "id"), words, booth::captionSeconds(words, number(part.data, "seconds", 0)), qint64(number(part.data, "createdAt", 0))};
         }
         cueStart_ = t; cueToken_ = part.id;
         setProperty("captionId", cue_.id); setProperty("captionText", cue_.text);
@@ -7431,7 +7450,7 @@ private:
                 const auto& jokes = commandJokes();
                 const QString words = jokes[jokeIndex_++ % jokes.size()];
                 if (voiceTakesLine()) speakLine(words, reply);
-                else caption(words, std::max(CaptionTime::jokeShortest, words.size() / CaptionTime::jokeRate), reply);
+                else caption(words, 0, reply);
             }, [this, aloud] {
                 return aloud() + (state_.value(QStringLiteral("autoJokes")).toBool(true) ? QStringLiteral(", i sama ubacuje") : QStringLiteral(", samo na zahtjev"));
             });
@@ -7441,8 +7460,7 @@ private:
             [this](const CommandCall& call, CommandReply reply) {
                 const QString words = call.arguments.simplified();
                 if (words.isEmpty()) { reply(false, QStringLiteral("Napiši natpis: /natpis Sljedeća stanica: refren.")); return; }
-                using C = CaptionTime;
-                caption(words, std::clamp(words.size() / C::commandRate + C::commandLead, C::commandShortest, C::commandLongest), reply);
+                caption(words, 0, reply);
             });
         const QStringList fleet = fleetNames();
         // One input per robot, so the robot is known only from the argument.
@@ -7814,7 +7832,7 @@ private:
                     adminPost(name, body, [answered](QJsonObject, QString error) { answered(error.isEmpty(), error, false); });
                 };
             } else if (step.contains(QStringLiteral("caption"))) {
-                const QString words = fill(text(step, "caption")); const double shown = number(step, "seconds", Cue::defaultSeconds);
+                const QString words = fill(text(step, "caption")); const double shown = number(step, "seconds", 0);
                 label = QStringLiteral("natpis „%1”").arg(words);
                 action = [this, words, shown, answered] { caption(words, shown, [answered](bool ok, const QString& notice) { answered(ok, notice, false); }); };
             } else {

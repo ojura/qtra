@@ -16,6 +16,7 @@
 #include "demo/party_registry.h"
 
 #include <QHash>
+#include <QList>
 #include <QObject>
 #include <QPointer>
 #include <QRegularExpression>
@@ -68,6 +69,13 @@ struct CommandConsole {
     std::function<void(quint64 job, bool ok, const QString& notice)> finished;
 };
 
+// One argument text the Magic box offers for a command, and what it does.
+// Without its own help, the box shows the command's.
+struct Completion {
+    QString text;
+    QString help;
+};
+
 struct Command {
     QString name;          // canonical name without the slash
     QStringList aliases;
@@ -86,10 +94,16 @@ struct Command {
     std::function<QString(const QString& argument)> blocked;
     QString blockedWith(const QString& argument = {}) const { return blocked ? blocked(argument) : QString(); }
     // The whole argument texts the Magic box offers for what was typed after
-    // the name, such as "govor=" and then "govor=uključeno" for /postavi;
-    // without it, the choices.
-    std::function<QStringList(const QString& arguments)> complete;
-    QStringList completions(const QString& arguments) const { return complete ? complete(arguments) : choices; }
+    // the name, each with what it does, such as "govor=" and then
+    // "govor=uključeno" for /postavi; without it, the choices.
+    std::function<QList<Completion>(const QString& arguments)> complete;
+    QList<Completion> completions(const QString& arguments) const
+    {
+        if (complete) return complete(arguments);
+        QList<Completion> offers;
+        for (const auto& choice : choices) offers.push_back({choice, {}});
+        return offers;
+    }
 };
 
 // A setting a module owns, which /postavi lists and sets by its key: its
@@ -136,7 +150,8 @@ public:
     // The layout number (party_registry.h).
     // 5: a command completes its arguments (Command::complete), and the
     //    registry holds the modules' settings (Setting).
-    enum : int { abi = 5 + PARTY_REGISTRY_ABI_SHIFT };
+    // 6: each completion carries what it does (Completion).
+    enum : int { abi = 6 + PARTY_REGISTRY_ABI_SHIFT };
     // A declared command may run commands, which may run commands; a loop ends here.
     static constexpr int maxDepth = 6;
     // The host's registry of this module's layout, created when there is none.

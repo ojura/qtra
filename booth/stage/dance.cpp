@@ -8,6 +8,7 @@
 #include "des_view.h"
 #include "formation.h"
 #include "motion.h"
+#include "scene_defaults.h"
 #include "themes.h"
 #include "demo/party_scene.h"
 #include "agent/module_handover.h"
@@ -494,12 +495,13 @@ private:
     // The dance's pace: how often it polls the state file and the act
     // rotation; the rotation's interval by default and the intervals it
     // accepts; how fast the beat's pulse decays, the strongest beat and the
-    // fastest tempo it reads, the longest audio event it buffers, and the
-    // scene's energy where the state does not give it.
+    // fastest tempo it reads, and the longest audio event it buffers. Where
+    // the state does not give the scene's energy, the dance takes
+    // booth::sceneDefaults().energy.
     struct Pace {
         static constexpr int pollMs = 500;
         static constexpr qint64 formMs = 60000, shortestFormMs = 1000, longestFormMs = 600000;
-        static constexpr double pulseDecay = .55, strongestBeat = 1.5, fastestBpm = 240, energy = .7;
+        static constexpr double pulseDecay = .55, strongestBeat = 1.5, fastestBpm = 240;
         static constexpr qsizetype longestEvent = 65536;
     };
     void invalidateScene() { if (scene_) scene_->invalidate(); }
@@ -776,7 +778,7 @@ private:
         if (error.error != QJsonParseError::NoError || !document.isObject()) { stateError_ = QStringLiteral("Invalid party state"); return; }
         bytes_ = bytes; stateError_.clear();
         const auto scene = document.object().value(QStringLiteral("scene")).toObject();
-        energy_ = std::clamp(scene.value(QStringLiteral("energy")).toDouble(Pace::energy), 0.0, 1.0);
+        energy_ = std::clamp(scene.value(QStringLiteral("energy")).toDouble(booth::sceneDefaults().energy), 0.0, 1.0);
         cool_ = scene.value(QStringLiteral("palette")).toString() == QStringLiteral("ice");
         const auto track = document.object().value(QStringLiteral("nowPlaying")).toObject();
         const QString title = track.value(QStringLiteral("title")).toString();
@@ -1809,7 +1811,7 @@ private:
     QHash<QString, QRectF> propBounds_; QJsonArray propReport_, regionReport_;
     std::vector<Performer> cast_; std::vector<party_scene::KeepClear> regions_, propRegions_; QHash<QString, PropPlacement> placements_;
     QHash<QString, PropMotion> propMotion_;
-    int cycle_ = 0, songRevision_ = 0; double pulse_ = 0, bpm_ = 0, drawMs_ = 0, energy_ = Pace::energy; bool cool_ = true;
+    int cycle_ = 0, songRevision_ = 0; double pulse_ = 0, bpm_ = 0, drawMs_ = 0, energy_ = booth::sceneDefaults().energy; bool cool_ = true;
 };
 
 QPointer<PartyDance> dance;
