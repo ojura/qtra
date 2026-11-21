@@ -4527,8 +4527,7 @@ public:
             QJsonObject shifts, avoids;
             for (const auto& [key, clearing] : clearings_) {
                 shifts.insert(key, QJsonArray{clearing.offset.x(), clearing.offset.y()});
-                avoids.insert(key, clearing.flies ? QJsonArray{QStringLiteral("text")}
-                                                  : QJsonArray{QStringLiteral("text"), QStringLiteral("prop")});
+                avoids.insert(key, avoidedKinds(clearing.flies));
             }
             result.insert(QStringLiteral("keepClear"), QJsonObject{{QStringLiteral("regions"), regions}, {QStringLiteral("shifts"), shifts},
                                                                    {QStringLiteral("avoids"), avoids}});
@@ -6074,13 +6073,14 @@ private:
             });
         }
         const auto formation = formations_ ? formations_->current() : party_scene::Formation{};
-        // Visiting performers keep clear of the act's text, and those on the
-        // floor also of the props its performers carry; a flyer passes props
-        // and scenery by depth (clearShift). Its performers and scenery are
-        // there for the act's own props.
+        // Visiting performers keep clear of the kinds of region clearRules
+        // lists: the act's text, and for those on the floor the props its
+        // performers carry; a flyer passes props and scenery by depth
+        // (clearShift). Its performers and scenery are there for the act's
+        // own props.
         keepClear_.clear();
         for (const auto& region : formation.keepClear)
-            if (region.kind == QStringLiteral("text") || region.kind == QStringLiteral("prop")) keepClear_.push_back(region);
+            if (clearRule(region)) keepClear_.push_back(region);
         marksActive_ = formations_ && formations_->active();
         marks_ = formation;
         // The act may cover the stage's panels and keep a place for the song
@@ -6199,12 +6199,13 @@ private:
         static constexpr double sparkRow = .49, sparkAspect = .7, sparkInk = .18, sparkPulse = .22;
     };
     // How the scene shows the fleet. A robot on its mark rolls its wheels
-    // rollSpeed units a second and moves out of the act's text from
-    // `approach` layout units away, or approachShare of its width; a flyer's
+    // rollSpeed units a second and starts to move out of the act's text
+    // `approach` layout units away, or approachShare of its width, and out of
+    // a prop only keepClearGap away (clearRules); a flyer's
     // shadow is shadowWidth x shadowHeight robot units at shadowAlpha; a tag
     // shows while the robot is more than tagFrom present. A delivery robot
     // moves out together with its bubble from bubbleLead seconds before the
-    // bubble shows, from deliveryApproach away. The record it hands over
+    // bubble shows, from deliveryApproach away from the act's text. The record it hands over
     // flies to the deck (at deckRow of the height) in recordLands seconds,
     // spinning recordSpin degrees a second, is `record` layout units in
     // radius at the graphics scale, and fades over the last recordFade of
@@ -6549,17 +6550,18 @@ private:
         };
         const double coverTop = natural.at.y() - bubbleRise(natural, bubbleHeight, u), coverBottom = drawn.bottom();
         std::vector<std::pair<double, double>> stretches{{contentTop(u), h}};
-        for (const auto& region : keepClear_) {
+        const auto texts = keepClearBoxes(natural.flying, Covering::Never);
+        for (const auto& box : texts) {
             std::vector<std::pair<double, double>> left;
             for (const auto& [from, to] : stretches) {
-                const double a = region.box.top() - gap, b = region.box.bottom() + gap;
+                const double a = box.top() - gap, b = box.bottom() + gap;
                 if (a > from) left.push_back({from, std::min(to, a)});
                 if (b < to) left.push_back({std::max(from, b), to});
             }
             stretches = left;
         }
         double target = natural.scale;
-        if (!keepClear_.empty() && !stretches.empty()) {
+        if (!texts.empty() && !stretches.empty()) {
             const double centre = (coverTop + coverBottom) / 2;
             const auto distance = [&](const std::pair<double, double>& s) {
                 return centre < s.first ? s.first - centre : centre > s.second ? centre - s.second : 0.0;
@@ -6579,10 +6581,10 @@ private:
         }
         bool appeared = false;
         for (const auto& region : keepClear_)
-            if (isText(region) && region.shown && !fit.texts.contains(region.name)) appeared = true;
+            if (neverCovered(region) && region.shown && !fit.texts.contains(region.name)) appeared = true;
         fit.scale = appeared ? party_motion::place(fit.size, target, now) : party_motion::follow(fit.size, target, now);
         fit.texts.clear();
-        for (const auto& region : keepClear_) if (isText(region)) fit.texts << region.name;
+        for (const auto& region : keepClear_) if (neverCovered(region)) fit.texts << region.name;
     }
     // A pose moved by `shift`. A walker walks there, so its floor point and
     // depth move with it; a flyer climbs or sinks above the same floor point.
@@ -6593,28 +6595,67 @@ private:
         pose.depth = party_scene::groundDepth(pose.floor.y() / h);
         return pose;
     }
-    // The act's keep-clear regions: every published one, or only those shown
-    // now, and all kinds the stage reads or only its text. A performer moving
-    // across starts its move before it reaches one, because the field reaches
-    // `approach` pixels further sideways (clearShift).
-    std::vector<QRectF> keepClearBoxes(bool shownOnly, bool textOnly = false) const
+    // What the stage's visiting performers keep clear of, by the kind of
+    // region the act publishes. A kind not listed here is not kept clear of.
+    // - flyers: a performer that flies keeps clear of it too; otherwise it
+    //   passes in front of and behind it by depth.
+    // - neverCovered: shown, it is never covered. A performer starts to leave
+    //   it `approach` pixels before reaching it, so it is gone before the
+    //   text shows, and moves off it at once when the drift is behind; the
+    //   delivery robot is drawn smaller to fit between such regions. A kind
+    //   that may be covered for a moment, a prop that a dancer swings into
+    //   a robot, is only kept keepClearGap from: the robot rests beside it,
+    //   not a whole approach away.
+    struct ClearRule { const char* kind; bool flyers; bool neverCovered; };
+    static constexpr ClearRule clearRules[] = {{"text", true, true}, {"prop", false, false}};
+    static const ClearRule* clearRule(const party_scene::KeepClear& region)
+    {
+        for (const auto& rule : clearRules) if (region.kind == QLatin1String(rule.kind)) return &rule;
+        return nullptr;
+    }
+    // The kinds a performer keeps clear of, as reported in keepClear.avoids.
+    static QJsonArray avoidedKinds(bool flies)
+    {
+        QJsonArray kinds;
+        for (const auto& rule : clearRules) if (rule.flyers || !flies) kinds.append(QString::fromLatin1(rule.kind));
+        return kinds;
+    }
+    // The act's keep-clear regions that a performer keeps clear of, by
+    // whether it flies (flyers), whether they are never covered or may be
+    // for a moment (neverCovered), and whether only those shown now count.
+    enum class Covering { Any, Never, Moment };
+    std::vector<QRectF> keepClearBoxes(bool flies, Covering covering = Covering::Any, bool shownOnly = false) const
     {
         std::vector<QRectF> boxes;
-        for (const auto& region : keepClear_)
-            if ((!shownOnly || region.shown) && (!textOnly || isText(region))) boxes.push_back(region.box);
+        for (const auto& region : keepClear_) {
+            const auto rule = clearRule(region);
+            if (!rule || (flies && !rule->flyers) || (shownOnly && !region.shown)) continue;
+            if (covering == Covering::Never && !rule->neverCovered) continue;
+            if (covering == Covering::Moment && rule->neverCovered) continue;
+            boxes.push_back(region.box);
+        }
         return boxes;
     }
-    static bool isText(const party_scene::KeepClear& region) { return region.kind == QStringLiteral("text"); }
-    // The act's text shown now. A performer that would cover it is moved off
-    // it at once: the one instant move party_motion's rule leaves.
-    std::vector<QRectF> shownTextBoxes() const { return keepClearBoxes(true, true); }
+    static bool neverCovered(const party_scene::KeepClear& region)
+    {
+        const auto rule = clearRule(region);
+        return rule && rule->neverCovered;
+    }
+    // The regions shown now that are never covered, the act's text. A
+    // performer that would cover one is moved off it at once: the one instant
+    // move party_motion's rule leaves.
+    std::vector<QRectF> shownTextBoxes() const { return keepClearBoxes(false, Covering::Never, true); }
     // How far a performer moves out of the act's keep-clear regions this frame.
     // `cover(shift)` is what it covers when moved by `shift`: its measured
-    // drawing, and for the delivery robot its speech bubble. A performer on
-    // the floor moves out of the act's text and the props its dancers carry;
-    // one that flies, a flying robot or a record in the air, moves out of the
-    // text only and passes in front of and behind the props and the scenery
-    // by depth, as EagleRed circles the disco ball. The regions repel
+    // drawing, and for the delivery robot its speech bubble. Which regions a
+    // performer keeps clear of, and how far ahead it starts, follow the
+    // region's kind (clearRules): a performer on the floor moves out of the
+    // act's text and the props its dancers carry; one that flies, a flying
+    // robot or a record in the air, moves out of the text only and passes in
+    // front of and behind the props and the scenery by depth, as EagleRed
+    // circles the disco ball. Text reaches `approach` pixels further sideways,
+    // so a performer leaves it early; a prop reaches only keepClearGap, so a
+    // robot rests beside a raised prop. The regions repel
     // it through a potential field (party_scene::clearPush) and a weak spring
     // (keepClearSpring) draws it back toward its mark, so it drifts around a
     // region that moves, such as a dancer's raised prop, instead of flipping
@@ -6631,10 +6672,20 @@ private:
         constexpr double gap = keepClearGap, kept = keepClearKept;
         auto& state = clearings_[key];
         state.flies = flies;
-        const auto announced = keepClearBoxes(false, flies), text = shownTextBoxes();
+        const auto early = keepClearBoxes(flies, Covering::Never), beside = keepClearBoxes(flies, Covering::Moment);
+        const auto text = keepClearBoxes(flies, Covering::Never, true);
         const QPointF from = state.motion.placed() ? state.offset : QPointF();
-        QPointF target = from + party_scene::clearPush(cover(from), announced, gap, approach, prefer.isNull() ? from : prefer)
-            - from * keepClearSpring;
+        const QPointF side = prefer.isNull() ? from : prefer;
+        // The spring draws the performer back toward its mark, but never harder
+        // a frame than the field pushes within keepClearGap of a region
+        // (sideways, clearPushSideways of that), so where a region holds it off
+        // its mark it rests in the gap's margin instead of leaning onto the
+        // region, however far it is from its mark.
+        const QPointF pull = -from * keepClearSpring;
+        const double sideways = gap * party_scene::clearPushSideways;
+        QPointF target = from + party_scene::clearPush(cover(from), early, gap, approach, side)
+            + party_scene::clearPush(cover(from), beside, gap, 0, side)
+            + QPointF(std::clamp(pull.x(), -sideways, sideways), std::clamp(pull.y(), -gap, gap));
         // The stage, widened by where the performer's own path puts it.
         const QRectF drawn = cover(target), allowed = limit.united(cover(QPointF()));
         target += QPointF(std::max(allowed.left() - drawn.left(), std::min(0.0, allowed.right() - drawn.right())),
@@ -7935,11 +7986,13 @@ private:
     // performer's move out of them: where it is, when it was last placed, and
     // which regions were published then (clearShift).
     std::vector<party_scene::KeepClear> keepClear_;
-    // Performers keep this many pixels from the act's text when they move out
-    // of it, and are moved at once when they come closer than keepClearKept.
+    // Performers keep this many pixels from the regions they keep clear of
+    // when they move out of them, and are moved off the act's shown text at
+    // once when they come closer than keepClearKept.
     // keepClearSpring is the share of a performer's offset that draws it back
-    // toward its mark each frame against the regions' field; it is weak beside
-    // the field, so a performer held off a region rests just outside it.
+    // toward its mark each frame against the regions' field, at most what the
+    // field pushes within keepClearGap; it is weak beside the field, so a
+    // performer held off a region rests just outside it.
     static constexpr double keepClearGap = 6, keepClearKept = 4, keepClearSpring = .05;
     // The delivery robot is never drawn smaller than this scale.
     static constexpr double smallestDelivery = .65;

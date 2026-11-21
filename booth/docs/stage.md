@@ -913,9 +913,15 @@ robot back toward its mark, and the drift follows the stage's motion rule, so it
 leaves an announced region before the text shows. A shown region is never
 covered: when the drift has not got far enough, or text appears already shown,
 as when the act changes, the robot moves off it at once by the shortest move
-(`party_scene::clearOffset`). For the delivery robot the regions count as if they were
-240u wider on each side, so its lane rises or sinks well before it reaches the
-text, and its speech bubble moves with it. When the act's text leaves the lane
+(`party_scene::clearOffset`). How far ahead a robot starts to move depends on
+what the region is (the stage's `clearRules`). The act's text, which is never
+covered, counts as if it were wider on each side: 120u, or half the robot's
+width if that is more, for a robot on its mark, and 240u for the delivery
+robot, so its lane rises or sinks well before it reaches the text and its
+speech bubble moves with it. A prop, which a dancer may swing into a robot for
+a moment, counts only with its 6 pixels to spare, so a robot rests beside a
+raised prop instead of a band of 120u around it, and a delivery's lane does not
+rise or sink for one. When the act's text, and only its text, leaves the lane
 less height than the robot, its bubble and its record need, the robot is drawn
 smaller, down to what fits between the header and the text. The delivered
 record lands next to text that lies on the deck, on the side it comes from, so

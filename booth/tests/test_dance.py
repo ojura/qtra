@@ -1339,6 +1339,51 @@ class PartyDance(unittest.TestCase):
         self.assertIn("stadium", props, props)
         self.run_dance(restore=True)
 
+    def test_a_robot_on_the_floor_rests_beside_a_prop(self):
+        # A prop that a dancer raises counts only with the stage's small gap
+        # (booth/docs/stage.md, clearRules): a robot on the floor that a prop
+        # holds off its mark rests beside the prop, not the text's approach
+        # of 120u away from it. Sampled in the acts whose fans carry
+        # props, with no delivery and no text announced: a stopped robot moved
+        # off its mark lies within a quarter of its width of a prop it keeps
+        # clear of, and covers none.
+        self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path)
+        self.stage.eventually(lambda: self.stage.run_stage()["marks"]["active"], "the stage did not read the dance's marks")
+
+        def separation(a, b):
+            dx = max(0, b[0] - (a[0] + a[2]), a[0] - (b[0] + b[2]))
+            dy = max(0, b[1] - (a[1] + a[3]), a[1] - (b[1] + b[3]))
+            return max(dx, dy)
+
+        held = []
+        for act in ("streamers", "stadium", "disco"):
+            self.run_dance(act=act)
+            start = time.monotonic()
+            while time.monotonic() - start < 12:
+                status = self.stage.run_stage()
+                keep = status["keepClear"]
+                if any(r.get("kind", "text") == "text" for r in keep["regions"]):
+                    time.sleep(.1)
+                    continue
+                props = [r["box"] for r in keep["regions"] if r.get("kind") == "prop"]
+                actors = {a["name"]: a["bounds"] for a in status["sceneDepth"]["actors"]}
+                moving = status["motion"]["moving"]
+                for key, (dx, dy) in keep["shifts"].items():
+                    if "prop" not in keep["avoids"].get(key, []) or key.startswith("fleet-delivery-"):
+                        continue
+                    if key in moving or abs(dx) + abs(dy) <= 2 or key not in actors or not props:
+                        continue
+                    box = actors[key]
+                    nearest = min(separation(box, prop) for prop in props)
+                    label = f"{act}: {key} moved {dx:.0f}, {dy:.0f} rests {nearest:.0f} px from the nearest prop"
+                    self.assertLessEqual(nearest, max(12.0, box[2] / 4), label)
+                    held.append(label)
+                time.sleep(.1)
+        # A prop held a robot off its mark somewhere, so the check saw robots
+        # that rested beside one, not only robots on their marks.
+        self.assertTrue(held, "no robot on the floor was held off its mark by a prop")
+        self.run_dance(restore=True)
+
     def test_a_flyer_changes_sides_of_a_performer_only_beside_it(self):
         # A flying fleet robot passes in front of and behind the act's
         # performers and their props by depth (booth/docs/stage.md, "Fleet
