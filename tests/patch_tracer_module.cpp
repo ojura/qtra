@@ -24,6 +24,8 @@
 //   {"action": "bytes", "symbol": ..., "object": ..., "offset": ..., "count": n}
 //     the first n bytes at the function's entry as they are in memory, as hex,
 //     so a caller can compare them with the file's after a gateway is removed
+//   {"action": "stashPut", "key": ..., "base64": ...} writes the bytes under
+//     the key in the host's stash, answering stash_put's result as "code"
 // The name is resolved by resolveFunction (src/agent/elf_object.cpp, compiled
 // into this module), so a host built before PatchService read the .symtab is
 // asked only for patch_bind of an address. The replacement is a thunk that
@@ -289,6 +291,19 @@ void run(const RuntimeAgentHost* host)
             reinterpret_cast<void*>(&tracedLog), RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE, &logBound);
         QJsonObject result = counts();
         result.insert(QStringLiteral("code"), code);
+        finish(host, result);
+        return;
+    }
+    if (action == QStringLiteral("stashPut")) {
+        // Writes base64 bytes under a stash key, as a module that keeps state
+        // does, for tests that need an entry another module would read.
+        const QByteArray key = request.value(QStringLiteral("key")).toString().toUtf8();
+        const QByteArray bytes =
+            QByteArray::fromBase64(request.value(QStringLiteral("base64")).toString().toLatin1());
+        QJsonObject result = counts();
+        result.insert(QStringLiteral("code"),
+                      static_cast<qint64>(host->stash_put(host->agent_context, key.constData(), bytes.constData(),
+                                                          static_cast<std::uint64_t>(bytes.size()), 1)));
         finish(host, result);
         return;
     }

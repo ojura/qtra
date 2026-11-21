@@ -164,15 +164,20 @@ module reports one, is information only. `hello` reports the running
 patch-service module (`src/agent/patch_bind_bridge.cpp`), whose check writes
 each module's verdict into the host's stash, under
 `general patch_bind bridge/admission/<handle>`, `<handle>` as `module.list`
-writes it, as a JSON object of the same three fields (`src/agent/module_admission.h`
-is their one definition). A module that host's own check let in has
-`admittedBy` `stamp` when its build id was compared with the host's, or
-`unchecked` when it reported none, with no headers compared. The entries are in
-memory only, since a handle names a module of this process. The admission
-report (`src/agent/modules/admission_report.cpp`), an ordinary module, binds
-`ModuleRegistry::describe` through `patch_bind` and adds the three fields to
-`module.list` from those entries; it installs nothing on a host that reports
-admission itself.
+writes it, as a JSON object of the same three fields and the `path` of the file
+the verdict was decided for (`src/agent/module_admission.h` is their one
+definition). A module that host's own check let in has `admittedBy` `stamp`
+when its build id was compared with the host's, or `unchecked` when it reported
+none, with no headers compared. The entries are in memory only, since a handle
+names a module of this process, and an entry stays after its module is closed,
+so the loader can give its handle to another file; the `path` tells the two
+apart. The admission report (`src/agent/modules/admission_report.cpp`), an
+ordinary module, binds `ModuleRegistry::describe` through `patch_bind` and adds
+the three fields to `module.list` from the entry of the module's handle when
+that entry was decided for the module's path; it installs nothing on a host that
+reports admission itself. Its `{"action": "status"}` lists under
+`withoutVerdict` every loaded module `module.list` shows without the fields, by
+`id`, `handle` and `path`, with the `reason`, read at the request.
 
 `module.list` reports `declaresRelease`, `hadSuccessfulRun`, `hadAttemptedRun`,
 and the recorded `lastExecutor`/`lastTarget` for each snippet module. A module

@@ -10,12 +10,24 @@
 // under stashKey(): the patch-service module (patch_bind_bridge.cpp) writes
 // the entry when its check decides, and the admission-report module
 // (modules/admission_report.cpp) reads it and adds the fields to module.list.
-// The entry's bytes are those of fields(). The entries are in memory only: a
+// The entry's bytes are those of fields() and the path of the file the
+// verdict was decided for (entryBytes). The entries are in memory only: a
 // handle names a module loaded into this process, and a host started again
 // loads its modules anew and gets new verdicts. A host with the check does
 // not write them.
 //
+// An entry outlives its handle: the loader can give a closed module's handle
+// to another file (the host closes a module it did not adopt, in
+// ModuleRegistry::closeUnadopted), and the entry stays. Dropping it there
+// would take a redirect of closeUnadopted, which the planner refuses in build
+// 1b010c0c (code -1, a relative branch in its opening bytes;
+// /tmp/patch-service/live/candidates-exported-*.json), until the relocator
+// rewrites relative branches. The path in the entry is what tells a reader
+// that the module holding the handle now is another file (notFor).
+//
 // Qt Core only and inline, so a module for an older host includes it.
+
+#include "agent/agent_abi.h"
 
 #include <QByteArray>
 #include <QJsonArray>
@@ -71,14 +83,23 @@ inline void insert(QJsonObject& entry, const ModuleAdmission& admission)
     }
 }
 
-// A stash entry's bytes, and the verdict back from them; false for bytes that
-// are not such an entry.
-inline QByteArray entryBytes(const ModuleAdmission& admission)
+// The field of a stash entry that holds the path of the file the verdict was
+// decided for: the module's absolute path, as module.list writes it.
+inline const QString decidedFor = QStringLiteral("path");
+
+// A stash entry's bytes: the verdict and the path it was decided for.
+inline QByteArray entryBytes(const ModuleAdmission& admission, const QString& path)
 {
-    return QJsonDocument(fields(admission)).toJson(QJsonDocument::Compact);
+    QJsonObject entry = fields(admission);
+    entry.insert(decidedFor, path);
+    return QJsonDocument(entry).toJson(QJsonDocument::Compact);
 }
 
-inline bool fromEntry(const QByteArray& bytes, ModuleAdmission& admission)
+// The verdict and path back from an entry's bytes; false for bytes that are
+// not such an entry. The path is empty for an entry written by a generation
+// of the patch-service module that recorded none (a later generation's
+// install completes it; patch_bind_bridge.cpp, admitLoadedModules).
+inline bool fromEntry(const QByteArray& bytes, ModuleAdmission& admission, QString& path)
 {
     const QJsonObject object = QJsonDocument::fromJson(bytes).object();
     if (!object.value(admittedBy).isString() || object.value(admittedBy).toString().isEmpty()) {
@@ -90,7 +111,41 @@ inline bool fromEntry(const QByteArray& bytes, ModuleAdmission& admission)
     for (const QJsonValue& header : object.value(acceptedHeaders).toArray()) {
         admission.accepted.append(header.toString());
     }
+    path = object.value(decidedFor).toString();
     return true;
+}
+
+// What reading a handle's entry found.
+enum class EntryRead { absent, notAVerdict, read };
+
+// The entry the stash holds for a handle under the patch-service module's
+// name, read through a module's host struct (which may be a copy made at an
+// install, for reads outside an invocation).
+inline EntryRead readEntry(const RuntimeAgentHost& host, const QString& handle, ModuleAdmission& admission,
+                           QString& path)
+{
+    const QByteArray key = stashKey(QString::fromLatin1(checkModuleName), handle).toUtf8();
+    const std::int64_t size = host.stash_get(host.agent_context, key.constData(), nullptr, 0);
+    if (size <= 0) {
+        return EntryRead::absent;
+    }
+    QByteArray bytes(static_cast<qsizetype>(size), Qt::Uninitialized);
+    host.stash_get(host.agent_context, key.constData(), bytes.data(), size);
+    return fromEntry(bytes, admission, path) ? EntryRead::read : EntryRead::notAVerdict;
+}
+
+// Why an entry decided for entryPath is not the verdict of the module that
+// module.list lists with that handle at listedPath, or empty when it is. An
+// entry without a path is taken as it is: nothing in it says otherwise.
+inline QString notFor(const QString& handle, const QString& entryPath, const QString& listedPath)
+{
+    if (entryPath.isEmpty() || entryPath == listedPath) {
+        return {};
+    }
+    return QStringLiteral("the admission entry for handle %1 was decided for %2, and the module with that "
+                          "handle now is %3: the loader gave the handle to another file after the first was "
+                          "closed")
+        .arg(handle, entryPath, listedPath);
 }
 
 // Whether an entry already reports how its module was let in.

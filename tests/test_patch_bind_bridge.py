@@ -27,8 +27,10 @@ The succession tests install the bridge on top of earlier ones and a later one
 on top of it: RUNTIME_AGENT_PREDECESSOR_BRIDGE names a bridge of the generation
 before the module check (d889348), RUNTIME_AGENT_CHECKING_PREDECESSOR_BRIDGE
 one of the generation with the check and a fixed range of binding ids
-(c3af3c4), built with the host's record. Each is copied into the test's
-directory before it is loaded.
+(c3af3c4), built with the host's record, and
+RUNTIME_AGENT_PATHLESS_PREDECESSOR_BRIDGE one of the generation whose admission
+entries record no path (7c20411), built with the host's record. Each is copied
+into the test's directory before it is loaded.
 
 The tracer is stamped with the old host's build id, because that host refuses a
 module stamped with any other.
@@ -61,6 +63,10 @@ PREDECESSOR = os.environ.get("RUNTIME_AGENT_PREDECESSOR_BRIDGE")
 # A bridge of the generation that installed the module check with a fixed
 # range of binding ids, built with the unmodified host's record.
 CHECKING_PREDECESSOR = os.environ.get("RUNTIME_AGENT_CHECKING_PREDECESSOR_BRIDGE")
+# A bridge of a generation whose admission entries record no path (built from
+# 7c20411 with the unmodified host's record, as build/live-patch-service holds
+# it), installed first in the test of completing such entries.
+PATHLESS_PREDECESSOR = os.environ.get("RUNTIME_AGENT_PATHLESS_PREDECESSOR_BRIDGE")
 BRIDGE = BUILD / "agent_patch_bind_bridge.so"
 REPORT = BUILD / "agent_snippet_admission_report.so"
 WOBBLE = BUILD / "cube_patch_wobble.so"
@@ -157,6 +163,15 @@ class BridgeIntoAnOlderHost(unittest.TestCase):
         written = json.loads(base64.b64decode(entry["base64"]))
         return [written[key] for key in ADMISSION]
 
+    def decided_for(self, handle: str) -> str | None:
+        """The path a module's admission entry was decided for, or None when
+        the entry records none or there is no entry."""
+        try:
+            entry = self.host.ok("stash.get", key=f"{BRIDGE_NAME}/admission/{handle}")
+        except ProtocolError:
+            return None
+        return json.loads(base64.b64decode(entry["base64"])).get("path")
+
     def admissions(self) -> dict[str, list | None]:
         return {module: self.admission(entry["handle"]) for module, entry in self.listed().items()}
 
@@ -224,15 +239,20 @@ class BridgeIntoAnOlderHost(unittest.TestCase):
         self.assertEqual(opened["installedUnder"]["provider"], "spin-and-drain", opened)
 
         # Loaded before the bridge: the host's own check let them in, the
-        # tracer by its build-id stamp, the bridge without a comparison.
+        # tracer by its build-id stamp, the bridge without a comparison. Each
+        # entry records the file it was decided for.
         self.assertEqual(self.admission(before[self.tracer]["handle"]), ["stamp", 0, []])
         self.assertEqual(self.admission(before[bridge]["handle"]), ["unchecked", 0, []])
+        for module in (self.tracer, bridge):
+            self.assertEqual(self.decided_for(before[module]["handle"]), before[module]["path"], module)
 
         # Loaded through the bridge's check, by its record.
         by_interface = self.host.ok("snippet.load", path=str(self.recorded("by-interface.so")))["moduleId"]
         by, compared, accepted = self.admission(self.listed()[by_interface]["handle"])
         self.assertEqual((by, accepted), ("interface", []))
         self.assertGreater(compared, 0)
+        self.assertEqual(self.decided_for(self.listed()[by_interface]["handle"]),
+                         self.listed()[by_interface]["path"])
 
         # Accepted by a named header: one header's digest in the record is
         # changed, so that header differs from the host's record, which the
@@ -331,6 +351,78 @@ class BridgeIntoAnOlderHost(unittest.TestCase):
         self.host.run(bridge, {"action": "release", "entry": DESCRIBE, "removeGateways": True})
         self.assertFalse(any(e["symbol"] == DESCRIBE
                              for e in self.host.run(bridge, {"action": "status"})["entries"]))
+
+    def test_the_report_uses_an_entry_only_for_the_file_it_was_decided_for(self) -> None:
+        bridge, installed = self.install(BRIDGE)
+        if not installed.get("moduleCheck"):
+            self.skipTest(f"the bridge was built without this host's record: {installed}")
+        by_interface = self.host.ok("snippet.load", path=str(self.recorded("by-interface.so")))["moduleId"]
+        report = self.host.ok("snippet.load", path=str(self.copy(REPORT, "admission-report.so")))["moduleId"]
+        self.assertTrue(self.host.run(report, {"acceptIncompleteCoverage": True})["installed"])
+        status = self.host.run(report, {"action": "status"})
+        self.assertEqual(status["withoutVerdict"], [], status)
+        # status reads module.list itself, and does not count what it read.
+        again = self.host.run(report, {"action": "status"})
+        self.assertEqual((again["entriesWithVerdict"], again["entriesWithoutVerdict"]),
+                         (status["entriesWithVerdict"], status["entriesWithoutVerdict"]))
+
+        # An entry decided for another file, as one stays when the loader gives
+        # a closed module's handle to another file. The protocol's stash.drop
+        # takes the bridge's entry out, and the tracer writes the other one.
+        entry = self.listed()[by_interface]
+        key = f"{BRIDGE_NAME}/admission/{entry['handle']}"
+        self.host.ok("stash.drop", key=key)
+        elsewhere = {"admittedBy": "interface", "interfaceHeadersCompared": 1, "acceptedHeaders": [],
+                     "path": "/elsewhere/other.so"}
+        written = self.host.run(self.tracer, {"action": "stashPut", "key": key,
+                                              "base64": base64.b64encode(json.dumps(elsewhere).encode()).decode()})
+        self.assertEqual(written["code"], 0, written)
+        self.assertNotIn("admittedBy", self.listed()[by_interface])
+        without = {m["id"]: m for m in self.host.run(report, {"action": "status"})["withoutVerdict"]}
+        self.assertEqual(set(without), {by_interface}, without)
+        self.assertEqual((without[by_interface]["handle"], without[by_interface]["path"]),
+                         (entry["handle"], entry["path"]))
+        self.assertIn("decided for /elsewhere/other.so", without[by_interface]["reason"])
+        import agentctl
+        self.assertIsNone(agentctl.admission_of(self.host.client, by_interface)["by"])
+
+        # Without an entry, the module is listed with that reason.
+        self.host.ok("stash.drop", key=key)
+        without = {m["id"]: m for m in self.host.run(report, {"action": "status"})["withoutVerdict"]}
+        self.assertEqual(set(without), {by_interface}, without)
+        self.assertIn("no admission entry for handle", without[by_interface]["reason"])
+
+        # Released, module.list holds no fields, and status says why for each
+        # module.
+        self.release(report)
+        without = {m["id"]: m for m in self.host.run(report, {"action": "status"})["withoutVerdict"]}
+        self.assertEqual(set(without), set(self.listed()), without)
+        self.assertIn("not installed", without[self.tracer]["reason"])
+
+    @unittest.skipUnless(PATHLESS_PREDECESSOR, "RUNTIME_AGENT_PATHLESS_PREDECESSOR_BRIDGE names no bridge "
+                                               "whose admission entries record no path")
+    def test_a_later_generation_completes_entries_written_without_a_path(self) -> None:
+        first, installed = self.install(self.copy(PATHLESS_PREDECESSOR, "pathless-bridge.so"))
+        if not installed.get("moduleCheck"):
+            self.skipTest(f"the earlier bridge was built without this host's record: {installed}")
+        self.host.ok("snippet.load", path=str(self.recorded("through-pathless.so")))
+        later = self.host.ok("snippet.load", path=str(self.copy(BRIDGE, "completing-bridge.so")))["moduleId"]
+        listed = self.listed()
+        verdicts = {module: self.admission(entry["handle"]) for module, entry in listed.items()}
+        self.assertTrue(all(verdicts.values()), verdicts)
+        self.assertTrue(all(self.decided_for(entry["handle"]) is None for entry in listed.values()))
+
+        taken = self.host.run(later, {})
+        self.assertTrue(taken["tookOverOpen"], taken)
+        self.assertEqual(taken["bridgeBelow"]["moduleId"], first, taken)
+        # Every entry the earlier generation wrote, its own and the later
+        # one's included, now names the file it was decided for, with the
+        # same verdict.
+        self.assertEqual(taken["admissionsCompleted"], len(listed), taken)
+        self.assertEqual(taken["withoutAdmission"], [], taken)
+        for module, entry in listed.items():
+            self.assertEqual(self.decided_for(entry["handle"]), entry["path"], module)
+            self.assertEqual(self.admission(entry["handle"]), verdicts[module], module)
 
     def test_the_check_action_plans_without_writing(self) -> None:
         bridge, installed = self.install(BRIDGE)

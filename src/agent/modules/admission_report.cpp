@@ -8,9 +8,11 @@
 // (src/agent/module_admission.h). This module binds a replacement of describe
 // through patch_bind: it calls the original and adds the three fields from the
 // stash entry for the entry's handle. It reads nothing of the host's module
-// record, only the JSON the original returns; an entry without a handle or
-// without a stash entry is returned as the host wrote it. Where the host's own
-// entries already report admission, it installs nothing.
+// record, only the JSON the original returns; an entry without a handle,
+// without a stash entry, or whose stash entry was decided for another file
+// than the entry's path (module_admission.h, notFor) is returned as the host
+// wrote it. Where the host's own entries already report admission, it installs
+// nothing.
 //
 // describe is called on the agent's thread (module.list, the patch status),
 // where this module's install runs too, so a call never reaches the
@@ -23,7 +25,11 @@
 //   {"acceptIncompleteCoverage": true} binds a target whose coverage the build
 //   did not record, which is the operator's decision. The flag is handed over
 //   to the next generation.
-//   {"action": "status"} reports.
+//   {"action": "status"} reports, with withoutVerdict: every loaded module that
+//   module.list lists without the fields, by id, handle and path, with the
+//   reason, read at the request from describe's output and the stash. The
+//   counts of entries answered with and without a verdict leave out the
+//   entries status reads itself.
 // release takes the binding out again; the gateway at describe stays, selecting
 // the original, until the patch service's release with removeGateways puts the
 // function's own bytes back.
@@ -68,38 +74,52 @@ bool installed = false;
 bool acceptIncomplete = false;
 std::atomic<long long> withVerdict{0};
 std::atomic<long long> withoutVerdict{0};
+// False while status reads module.list itself, so the counts are of the
+// entries others asked for.
+bool counting = true;
 // A copy of the host struct from the install, for the stash reads the
 // replacement makes outside an invocation (agent_abi.h allows that copy).
 RuntimeAgentHost stashHost{};
 
-// The verdict the stash holds for a handle, or false.
-bool verdictFor(const QString& handle, runtime_agent::ModuleAdmission& admission)
+// The verdict the stash holds for the module a module.list entry describes,
+// read through host; an empty answer when it applies, otherwise why there is
+// none for that module.
+QString verdictFor(const RuntimeAgentHost& host, const QJsonObject& entry,
+                   runtime_agent::ModuleAdmission& admission)
 {
+    const QString handle = entry.value(QStringLiteral("handle")).toString();
     if (handle.isEmpty()) {
-        return false;
+        return QStringLiteral("module.list gives this module no handle, which its admission entry is keyed by");
     }
-    const QByteArray key = runtime_agent::module_admission::stashKey(
-                               QString::fromLatin1(runtime_agent::module_admission::checkModuleName), handle)
-                               .toUtf8();
-    const std::int64_t size = stashHost.stash_get(stashHost.agent_context, key.constData(), nullptr, 0);
-    if (size <= 0) {
-        return false;
+    QString decidedFor;
+    using runtime_agent::module_admission::EntryRead;
+    switch (runtime_agent::module_admission::readEntry(host, handle, admission, decidedFor)) {
+    case EntryRead::absent:
+        return QStringLiteral("the stash holds no admission entry for handle %1: no check that writes entries "
+                              "decided this module's load (it was let in while none was installed, or by a "
+                              "generation of the patch-service module that keeps its verdicts only in its own "
+                              "status), and no later install wrote one")
+            .arg(handle);
+    case EntryRead::notAVerdict:
+        return QStringLiteral("the admission entry for handle %1 holds no verdict this module reads").arg(handle);
+    case EntryRead::read:
+        break;
     }
-    QByteArray bytes(static_cast<qsizetype>(size), Qt::Uninitialized);
-    stashHost.stash_get(stashHost.agent_context, key.constData(), bytes.data(), size);
-    return runtime_agent::module_admission::fromEntry(bytes, admission);
+    return runtime_agent::module_admission::notFor(handle, decidedFor,
+                                                   entry.value(QStringLiteral("path")).toString());
 }
 
 QJsonObject reported(const void* module)
 {
     QJsonObject entry = reinterpret_cast<Describe>(binding.original)(module);
     runtime_agent::ModuleAdmission admission;
-    if (!runtime_agent::module_admission::reported(entry)
-        && verdictFor(entry.value(QStringLiteral("handle")).toString(), admission)) {
+    const bool added = !runtime_agent::module_admission::reported(entry)
+        && verdictFor(stashHost, entry, admission).isEmpty();
+    if (added) {
         runtime_agent::module_admission::insert(entry, admission);
-        withVerdict.fetch_add(1, std::memory_order_relaxed);
-    } else {
-        withoutVerdict.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (counting) {
+        (added ? withVerdict : withoutVerdict).fetch_add(1, std::memory_order_relaxed);
     }
     return entry;
 }
@@ -119,13 +139,46 @@ bool hostReportsItself()
     });
 }
 
-QJsonObject status()
+// The loaded modules module.list lists without the fields, with the reason
+// for each, read now through host from describe's output and the stash.
+QJsonArray modulesWithoutVerdict(const RuntimeAgentHost& host)
+{
+    auto registry = reinterpret_cast<Registry>(::dlsym(RTLD_DEFAULT, registrySymbol));
+    auto list = reinterpret_cast<List>(::dlsym(RTLD_DEFAULT, listSymbol));
+    if (registry == nullptr || list == nullptr) {
+        return {};
+    }
+    counting = false;
+    const QJsonArray modules = list(registry());
+    counting = true;
+    QJsonArray without;
+    for (const QJsonValue& value : modules) {
+        const QJsonObject entry = value.toObject();
+        if (runtime_agent::module_admission::reported(entry)) {
+            continue;
+        }
+        runtime_agent::ModuleAdmission admission;
+        QString reason = verdictFor(host, entry, admission);
+        if (reason.isEmpty()) {
+            reason = QStringLiteral("this module's admission entry applies, and the report is not installed, so "
+                                    "module.list does not show it");
+        }
+        without.append(QJsonObject{{QStringLiteral("id"), entry.value(QStringLiteral("id"))},
+                                   {QStringLiteral("handle"), entry.value(QStringLiteral("handle"))},
+                                   {QStringLiteral("path"), entry.value(QStringLiteral("path"))},
+                                   {QStringLiteral("reason"), reason}});
+    }
+    return without;
+}
+
+QJsonObject status(const RuntimeAgentHost& host)
 {
     return {{QStringLiteral("installed"), installed},
             {QStringLiteral("bindingId"), QString::number(binding.id)},
             {QStringLiteral("acceptIncompleteCoverage"), acceptIncomplete},
             {QStringLiteral("entriesWithVerdict"), withVerdict.load()},
-            {QStringLiteral("entriesWithoutVerdict"), withoutVerdict.load()}};
+            {QStringLiteral("entriesWithoutVerdict"), withoutVerdict.load()},
+            {QStringLiteral("withoutVerdict"), modulesWithoutVerdict(host)}};
 }
 
 void handOver(const RuntimeAgentHost* host)
@@ -144,15 +197,15 @@ void run(const RuntimeAgentHost* host)
         return;
     }
     if (request.value(QStringLiteral("action")).toString() == QStringLiteral("status")) {
-        module_handover::complete(host, status());
+        module_handover::complete(host, status(*host));
         return;
     }
     if (installed) {
-        module_handover::complete(host, status());
+        module_handover::complete(host, status(*host));
         return;
     }
     if (hostReportsItself()) {
-        QJsonObject result = status();
+        QJsonObject result = status(*host);
         result.insert(QStringLiteral("note"), QStringLiteral("this host reports admission in module.list "
                                                               "itself, so nothing was installed"));
         module_handover::complete(host, result);
@@ -186,7 +239,7 @@ void run(const RuntimeAgentHost* host)
     installed = true;
     handOver(host);
     module_handover::markInstalled(host, descriptorName);
-    module_handover::complete(host, status());
+    module_handover::complete(host, status(*host));
 }
 
 void release(const RuntimeAgentHost* host)
@@ -206,7 +259,7 @@ void release(const RuntimeAgentHost* host)
         handOver(host);
         module_handover::markReleased(host, descriptorName);
     }
-    module_handover::complete(host, status());
+    module_handover::complete(host, status(*host));
 }
 
 const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnippet), descriptorName,

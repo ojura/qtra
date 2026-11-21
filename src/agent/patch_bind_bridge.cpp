@@ -40,12 +40,16 @@
 // "accepted" after dlopen returns the handle of a module admitted by its
 // record, and for a module without a record, after the host's own check
 // returns its handle, "stamp" when that check compared the module's build id
-// with the host's and "unchecked" when the module reported none. At install it
-// writes one for every loaded module that has none: the host's own verdict for
-// a module loaded before any check generation or loaded without a record. A
-// module with a record that was loaded after the generation below and has no
-// entry gets none, and status lists it under withoutAdmission. Loads are
-// answered on the agent's thread, which is also where this module runs.
+// with the host's and "unchecked" when the module reported none. Each entry
+// records the path of the file it was decided for. At install it writes one
+// for every loaded module that has none, or whose entry was decided for
+// another file: the host's own verdict for a module loaded before any check
+// generation or loaded without a record. A module with a record that was
+// loaded after the generation below and has no entry gets none, and status
+// lists it under withoutAdmission. An entry without a path, which a
+// generation that recorded none wrote, is completed with the module's path
+// (admitLoadedModules says what that assumes). Loads are answered on the
+// agent's thread, which is also where this module runs.
 //
 // While the check is installed the host's record is also in the host's stash,
 // under the key tools/module_interface.py names (BRIDGE_RECORD_KEY), where
@@ -200,6 +204,8 @@ QHash<QString, QStringList> acceptances;
 RuntimeAgentHost stashHost{};
 bool canWriteStash = false;
 int admissionsWritten = 0;
+// Entries without a path that the install completed with the module's path.
+int admissionsCompleted = 0;
 // Loaded modules with a record that were loaded after the generation below
 // and have no admission entry, by module id.
 QJsonArray withoutAdmission;
@@ -233,25 +239,26 @@ QByteArray admissionKey(const QString& handle)
     return runtime_agent::module_admission::stashKey(QString::fromLatin1(bridgeName), handle).toUtf8();
 }
 
-// Whether the stash has an admission entry for this handle.
-bool admissionKnown(const QString& handle)
+// The admission entry the stash holds for this handle, and the path it was
+// decided for; false when there is none or it is not a verdict.
+bool storedAdmission(const QString& handle, runtime_agent::ModuleAdmission& admission, QString& path)
 {
-    return canWriteStash
-        && stashHost.stash_get(stashHost.agent_context, admissionKey(handle).constData(), nullptr, 0) >= 0;
+    return canWriteStash && !handle.isEmpty()
+        && runtime_agent::module_admission::readEntry(stashHost, handle, admission, path)
+        == runtime_agent::module_admission::EntryRead::read;
 }
 
-// Writes a module's verdict where the admission-report module reads it.
-void writeAdmission(const QString& handle, const runtime_agent::ModuleAdmission& admission)
+// Writes a module's verdict, decided for the file at path, where the
+// admission-report module reads it.
+bool writeAdmission(const QString& handle, const QString& path, const runtime_agent::ModuleAdmission& admission)
 {
     if (!canWriteStash || handle.isEmpty()) {
-        return;
+        return false;
     }
-    const QByteArray bytes = runtime_agent::module_admission::entryBytes(admission);
-    if (stashHost.stash_put(stashHost.agent_context, admissionKey(handle).constData(), bytes.constData(),
-                            bytes.size(), 1)
-        >= 0) {
-        ++admissionsWritten;
-    }
+    const QByteArray bytes = runtime_agent::module_admission::entryBytes(admission, path);
+    return stashHost.stash_put(stashHost.agent_context, admissionKey(handle).constData(), bytes.constData(),
+                               bytes.size(), 1)
+        >= 0;
 }
 
 bool hostManages(void* target)
@@ -328,8 +335,9 @@ void* checkedOpen(void* self, const QString& path, QString& buildId, bool& stamp
         }
         // A module loaded afresh was decided by the host's own check; one
         // already loaded keeps the verdict it was let in by.
-        if (handle != nullptr && !alreadyLoaded) {
-            writeAdmission(pointerString(handle), hostVerdict(stamped));
+        if (handle != nullptr && !alreadyLoaded
+            && writeAdmission(pointerString(handle), absolutePath, hostVerdict(stamped))) {
+            ++admissionsWritten;
         }
         return handle;
     }
@@ -359,9 +367,11 @@ void* checkedOpen(void* self, const QString& path, QString& buildId, bool& stamp
     buildId = report != nullptr && report() != nullptr ? QString::fromLatin1(report()) : QString();
     stamped = true;
     ++admittedByInterface;
-    writeAdmission(pointerString(handle),
-                   {verdict.accepted.isEmpty() ? QStringLiteral("interface") : QStringLiteral("accepted"),
-                    verdict.compared, verdict.accepted});
+    if (writeAdmission(pointerString(handle), absolutePath,
+                       {verdict.accepted.isEmpty() ? QStringLiteral("interface") : QStringLiteral("accepted"),
+                        verdict.compared, verdict.accepted})) {
+        ++admissionsWritten;
+    }
     return handle;
 }
 
@@ -621,6 +631,7 @@ QJsonObject status()
         {QStringLiteral("refusedByInterface"), refusedByInterface},
         {QStringLiteral("passedToHostCheck"), passedToHost},
         {QStringLiteral("admissionsWritten"), admissionsWritten},
+        {QStringLiteral("admissionsCompleted"), admissionsCompleted},
         {QStringLiteral("withoutAdmission"), withoutAdmission},
         {QStringLiteral("pendingAcceptances"), [] {
              QJsonObject pending;
@@ -732,7 +743,8 @@ bool redirect(void* entry, void* ours, TakenOver& taken, std::uint64_t& binding,
     return true;
 }
 
-// Writes an admission entry for every loaded module that has none.
+// Writes an admission entry for every loaded module that has none or whose
+// entry was decided for another file, and completes an entry without a path.
 void admitLoadedModules(const EarlierBridge& below, const bool decidedBelow)
 {
     QJsonArray modules;
@@ -744,14 +756,37 @@ void admitLoadedModules(const EarlierBridge& below, const bool decidedBelow)
     for (const QJsonValue& value : modules) {
         const QJsonObject module = value.toObject();
         const QString handle = module.value(QStringLiteral("handle")).toString();
-        if (handle.isEmpty() || admissionKnown(handle)) {
+        if (handle.isEmpty()) {
             continue;
         }
         const QString path = module.value(QStringLiteral("path")).toString();
+        runtime_agent::ModuleAdmission stored;
+        QString storedPath;
+        if (storedAdmission(handle, stored, storedPath)) {
+            if (storedPath.isEmpty()) {
+                // The assumption that completes an entry without a path: it was
+                // written by the generation below, which recorded no paths, while
+                // that generation's check was installed, and the check has stayed
+                // installed since, so every load that could have taken this
+                // handle over wrote a newer entry. decidedBelow says a check is
+                // installed now, not that it never left; an entry without a
+                // generation below is left as it is, and the report takes it as
+                // it is (module_admission.h, notFor).
+                if (decidedBelow && writeAdmission(handle, path, stored)) {
+                    ++admissionsCompleted;
+                }
+                continue;
+            }
+            if (runtime_agent::module_admission::notFor(handle, storedPath, path).isEmpty()) {
+                continue;
+            }
+        }
         const quint64 id = module.value(QStringLiteral("id")).toString().toULongLong();
         if (!decidedBelow || (belowId != 0 && id <= belowId)
             || !runtime_agent::readInterfaceRecord(path).present) {
-            writeAdmission(handle, hostVerdict(module.value(QStringLiteral("stamped")).toBool()));
+            if (writeAdmission(handle, path, hostVerdict(module.value(QStringLiteral("stamped")).toBool()))) {
+                ++admissionsWritten;
+            }
         } else {
             withoutAdmission.append(module.value(QStringLiteral("id")));
         }
