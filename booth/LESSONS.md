@@ -48,7 +48,7 @@ Treat artist and album as separate named fields. A discussion during the set bri
 
 The post-party request authorizes thorough testing in silence. Keep the actual Spotify player paused and preserve the user's output routing. Use isolated player fixtures, a private Qt display and a private audio output or captured files for rehearsal. An application-level mute alone is not enough if another process can still reach the party speaker.
 
-At the current consolidation checkpoint, the native pause is confirmed. The investigation permits guarded pure tests, owned private fixtures and reviewed offline file rendering; live player control, audio output, native input and deployment remain on hold. The unexpected resume and disputed-message source remain unresolved. The maintained [current state](DECISIONS.md#current-state) records changes to this boundary.
+At the current consolidation checkpoint, the native pause is confirmed. The investigation permits guarded pure tests, owned private fixtures and reviewed offline file rendering; live player control, audio output, native input and deployment remain on hold. The unexpected resume and the disputed messages are explained under [Transitions and resumes on 17 November](#transitions-and-resumes-on-17-november). The maintained [current state](DECISIONS.md#current-state) records changes to this boundary.
 
 The implemented [guarded rehearsal command](REHEARSAL.md) runs the karaoke and speech logic suites with fake clips, processes and Pulse streams. Its successful result covers those scheduling and mixer checks. The remaining rendering, synthesis, captured-audio and pronunciation observations below have separate results; later intelligibility on the intended speaker needs human listening.
 
@@ -74,6 +74,19 @@ For Spotify, use the [reconnect helper](docs/spotify-reconnect.md), inspect the 
 For the agent's event delivery, keep the same watcher and cursor. A timeout can occur after output was read or after a write was dispatched. Recover retained output by original byte offset, assemble partial lines, and deduplicate handled event IDs. Preserve the raw response metadata needed to recover the next failure. A new watcher is justified only after the previous process has been shown gone and its last cursor has been recovered.
 
 The guest's end-of-party instructions arrived during a tool timeout and were recovered from the existing stream. This case belongs in the rehearsal: new user directions must survive a delayed tool result, and the agent must stop party actions when the recovered message changes the task.
+
+## Transitions and resumes on 17 November
+
+The service's events (party.sqlite3) and the agents' transcripts explain the transitions and resumes left open that night:
+
+| Time | What the records show | Explanation | In the code now |
+| --- | --- | --- | --- |
+| 03:27:31, 03:29:26 | Two `pause` commands; Blam starts at 03:28:29 and Bejbi at 03:32:15, each when the previous song ran out | The pauses went through the browser controller (native-via-web-controller) to the web player, not to the native player, which kept playing | Pause and resume now go to the active device through Spotify Connect (`setPaused`, `control` in spotify_bridge.js), and the bridge refuses a transport it cannot target |
+| 03:32:45, 03:34:57 | Two track changes with no service command, 30 s and 2:12 into their songs | xdotool clicks and a space key sent to native Spotify by an agent between 03:29 and 03:35 (chat 115: "i sad si ga ti prekinuo"), and the user's own resume (chats 113 to 115) | Agents send transport only through the service's guarded commands, which check the current occurrence and device |
+| 03:36:36 | A second track event for the same occurrence, with a `spotify` connected event | A service restart: a new process emits the current track again with its first observation | The service takes code changes by reload, which carries the last track over |
+| about 06:30 | Spotify plays "Ako ima Boga" with no service transport command; the service reports "synthetic local state" at 05:59:16 and 06:30:59 and reconnects through the browser controller at 06:25 and 06:36 | Most likely the web player in synthetic local state transferring playback to its own streamer while the controller reconnected; the records hold no command that proves it | Transport commands refuse synthetic local state (`ensureActualState`); an observation in that state counts as disconnected |
+
+The disputed messages of that morning (chats 218 to 227) came before chat rows recorded their origin, so their sender cannot be identified from these records; every chat row has carried its origin since.
 
 ## Search and interface decisions
 
