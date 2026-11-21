@@ -309,15 +309,31 @@ SOURCE_SUFFIXES = (".cpp", ".cc", ".cxx", ".c++")
 
 
 def default_build_dir() -> Path:
+    """build/release of the checkout this tool belongs to: the host's tree for
+    the commands that start or patch the host this checkout built."""
     return Path(__file__).resolve().parents[1] / "build" / "release"
+
+
+def source_tree(args: argparse.Namespace, source: Path) -> Path:
+    """The build tree a source is built with: the one named, or build/release of
+    the checkout the source belongs to (compile_snippet.tree_for). A source
+    outside any checkout takes its context's tree, which is named in this
+    checkout's tree when no tree is given."""
+    from compile_snippet import tree_for
+
+    if getattr(args, "compile_db", None):
+        return Path(args.compile_db).expanduser().resolve().parent
+    if getattr(args, "build_dir", None):
+        return Path(args.build_dir).expanduser().resolve()
+    return tree_for(source.expanduser().resolve(), getattr(args, "context", None), default_build_dir())
 
 
 def compile_source(args: argparse.Namespace, source: Path, output: Path | None = None) -> JsonObject:
     """agentctl compile: the build oracle (compile_snippet.compile_module) with
-    the build directory's compile database and link records."""
+    the compile database and link records of the source's build tree."""
     from compile_snippet import compile_module
 
-    build = Path(args.build_dir).expanduser().resolve()
+    build = source_tree(args, source)
     database = Path(args.compile_db).expanduser() if args.compile_db else build / "compile_commands.json"
     host_binary = getattr(args, "host_binary", None)
     return compile_module(source, database, context=args.context, output=output, optimization=args.optimization,
@@ -353,7 +369,7 @@ def inline_patch_command(client: AgentClient, args: argparse.Namespace) -> tuple
         change = inline_patch.Change("counter")
     else:
         raise ValueError("name the change: --printf FORMAT, --counter or --timer")
-    build = Path(args.build_dir).expanduser().resolve()
+    build = Path(args.build_dir or default_build_dir()).expanduser().resolve()
     workdir = (Path(args.workdir).expanduser().resolve() if args.workdir
                else build / "runtime-snippets" / f"inline-{os.getpid()}-{int(time.time())}")
     try:
@@ -376,7 +392,7 @@ def module_from(args: argparse.Namespace, path: str) -> tuple[Path, bool]:
         return candidate.resolve(), False
     output = None
     if args.context:
-        copies = Path(args.build_dir).expanduser().resolve() / "runtime-snippets"
+        copies = source_tree(args, candidate) / "runtime-snippets"
         copies.mkdir(parents=True, exist_ok=True)
         token = hashlib.sha256(f"{candidate.resolve()}{time.time_ns()}".encode()).hexdigest()[:12]
         output = copies / f"{candidate.stem}-{token}.so"
@@ -895,7 +911,7 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
                 entry["current"] = str(plan["current"]["id"])
             report["modules"].append(entry)
         report["note"] = (f"the host would refuse {', '.join(p['spec']['path'] for p in refused)}, so nothing was "
-                          "loaded; build them against the host's interface (tools/compile_snippet.py --host) "
+                          "loaded; build them against the host's interface (agentctl.py compile <source> --host <pid>) "
                           "or from the headers it was built from")
         return 1, report
 
@@ -1164,8 +1180,11 @@ def build_parser() -> argparse.ArgumentParser:
     wait.add_argument("operation_id")
 
     def build_options(command: argparse.ArgumentParser) -> None:
-        command.add_argument("--build-dir", default=str(default_build_dir()),
-                             help="the build whose compile database and module link records a source is built with")
+        command.add_argument("--build-dir", default=None,
+                             help="the build whose compile database and module link records a source is built "
+                                  "with; defaults to build/release of the checkout the source belongs to, which "
+                                  "the oracle configures with the release preset when it does not exist. A tree "
+                                  "configured for another checkout is refused")
         command.add_argument("--compile-db", help="defaults to compile_commands.json in --build-dir")
         command.add_argument("--context", help="the compilation whose flags a source takes; defaults to the "
                                                "source's own, which a module target of the build compiles")
@@ -1175,10 +1194,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     compile_cmd = subparsers.add_parser(
         "compile", help="build a module from its source with the build's own flags (the build oracle)",
-        description="Compiles SOURCE with the command the build recorded for its context, links it with the "
-                    "libraries the build's link record names, stamps it with the build id of the host the record "
-                    "names, and renames it onto the module target's output. A source no module target builds "
-                    "needs --context and --output. It needs no host.")
+        description="Compiles SOURCE with the command the build tree of SOURCE's checkout recorded for its "
+                    "context, links it with the libraries the build's link record names, stamps it with the build "
+                    "id of the host the record names (or of the running host --host names), and renames it onto the "
+                    "module target's output. A source no module target builds needs --context and --output. A tree "
+                    "configured for another checkout is refused. It needs no host.")
     compile_cmd.add_argument("source")
     build_options(compile_cmd)
     compile_cmd.add_argument("--output", help="defaults to the output of the module target that builds SOURCE")

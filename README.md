@@ -1138,8 +1138,22 @@ target builds, one call with no flags rebuilds that module:
 python3 tools/agentctl.py compile booth/stage/stage.cpp
 ```
 
+A source is built with the build tree of the checkout it belongs to:
+`build/release` of that checkout unless `--build-dir` names another, configured
+with the `release` preset (`CMakePresets.json`) when it does not exist. A tree
+configured for another checkout is refused, because its include paths, its
+generated files and its records describe that checkout's sources, so a source
+in a worktree is built with the worktree's tree and never with the main
+checkout's. Such a tree needs no build: the oracle builds a module target's
+autogen step itself when it compiles the target's generated unit, and nothing
+else. `--host <pid>` builds the module against a running host's interface,
+whose record and build id come from the host, so a worktree's configured tree
+makes a module that fits the live host. The reported revision is the commit of
+the source's checkout.
+
 A source that no module target builds takes another compilation's flags with
-`--context` and names its output:
+`--context` and names its output; a source outside any checkout, as below,
+takes the tree of the context's checkout:
 
 ```bash
 python3 tools/agentctl.py compile /tmp/my_probe.cpp \

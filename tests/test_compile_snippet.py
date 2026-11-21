@@ -362,5 +362,84 @@ class ConfiguredTree(unittest.TestCase):
                              "sub/m_autogen")
 
 
+
+def qt_prefix() -> str | None:
+    """Where the test build found Qt, as CMAKE_PREFIX_PATH names it for a tree
+    the oracle configures with the preset."""
+    cache = BUILD / "CMakeCache.txt"
+    if cache.is_file():
+        for line in cache.read_text(errors="replace").splitlines():
+            if line.startswith("Qt6_DIR:"):
+                return str(Path(line.partition("=")[2]).parents[2])
+    return None
+
+
+class SourceCheckout(unittest.TestCase):
+    """A source is built with the tree of the checkout it belongs to: a git
+    worktree whose copy of a header differs from this checkout's."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        import os
+        import subprocess
+        cls.scratch = tempfile.TemporaryDirectory(prefix="qtra-worktree-")
+        cls.tree = Path(cls.scratch.name) / "tree"
+        subprocess.run(["git", "-C", str(ROOT), "worktree", "add", "--detach", "--quiet", str(cls.tree), "HEAD"],
+                       check=True)
+        cls.mark = f"qtra-worktree-mark-{os.getpid()}"
+        header = cls.tree / "src" / "agent" / "elf_object.h"
+        header.write_text(header.read_text() + f'\n__attribute__((used)) static const char worktreeMark[] = "{cls.mark}";\n')
+        cls.header_text = header.read_text()
+        cls.prefix = os.environ.get("CMAKE_PREFIX_PATH")
+        if qt_prefix() is not None and not cls.prefix:
+            os.environ["CMAKE_PREFIX_PATH"] = qt_prefix()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        import os
+        import subprocess
+        if cls.prefix is None:
+            os.environ.pop("CMAKE_PREFIX_PATH", None)
+        subprocess.run(["git", "-C", str(ROOT), "worktree", "remove", "--force", str(cls.tree)], check=False)
+        cls.scratch.cleanup()
+
+    def test_a_worktree_source_is_built_with_its_own_checkouts_tree(self) -> None:
+        import subprocess
+        import compile_snippet
+        import module_interface
+        source = self.tree / "tests" / "patch_tracer_module.cpp"
+        own = compile_snippet.tree_for(source, None, BUILD)
+        self.assertEqual(own, self.tree.resolve() / "build" / "release")
+        self.assertFalse((own / "compile_commands.json").exists())
+        output = Path(self.scratch.name) / "tracer.so"
+        built = compile_module(source, own / "compile_commands.json", output=output, stamp=False)
+        self.assertEqual(built["configured"]["preset"], "release", built["configured"])
+        self.assertIn(self.mark.encode(), output.read_bytes(), "the worktree's header is in the module")
+        record = module_interface.read(output)
+        self.assertEqual(record["headers"]["source:src/agent/elf_object.h"]["digest"],
+                         module_interface.declarations_digest(self.header_text))
+        head = subprocess.run(["git", "-C", str(self.tree), "rev-parse", "HEAD"], capture_output=True, text=True,
+                              check=True).stdout.strip()
+        self.assertEqual((built["revision"]["atStart"], built["revision"]["checkout"]), (head, str(self.tree.resolve())))
+        self.assertTrue(all(unit["contextFile"].startswith(str(self.tree.resolve())) for unit in built["units"]),
+                        built["units"])
+
+        # The same source with this checkout's tree is refused, both named.
+        with self.assertRaisesRegex(BuildOracleError, "belongs to the checkout .*configured for the checkout"):
+            compile_module(source, BUILD / "compile_commands.json", output=output, stamp=False)
+        try:
+            compile_module(source, BUILD / "compile_commands.json", output=output, stamp=False)
+        except BuildOracleError as refused:
+            self.assertIn(str(self.tree.resolve()), str(refused))
+            self.assertIn(str(compile_snippet.configured_for(BUILD)), str(refused))
+
+    def test_a_source_outside_any_checkout_needs_a_context(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "loose.cpp"
+            source.write_text("int loose() { return 1; }\n")
+            with self.assertRaisesRegex(BuildOracleError, "in no git checkout.*name --context"):
+                compile_module(source, BUILD / "compile_commands.json", output=Path(tmp) / "m.so", stamp=False)
+
+
 if __name__ == "__main__":
     unittest.main()

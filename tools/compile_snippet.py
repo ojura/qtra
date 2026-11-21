@@ -30,7 +30,14 @@ from typing import Any, Iterable, Sequence
 from read_build_id import BuildIdError, read_build_id
 
 
+# The version script of this checkout; a module is linked with the one of the
+# checkout its source belongs to (module_map).
 AGENT_MODULE_MAP = Path(__file__).resolve().parents[1] / "include" / "agent" / "agent_module.map"
+
+# The configure preset that owns a tree's options (CMakePresets.json, which
+# scripts/build.sh and the README use), and the tree it writes.
+CONFIGURE_PRESET = "release"
+PRESET_TREE = Path("build") / "release"
 
 
 class BuildOracleError(RuntimeError):
@@ -168,6 +175,7 @@ def derive_shared_object_command(
     extra: Iterable[str] = (),
     link: Iterable[str] = (),
     compile_only: bool = False,
+    module_map: Path = AGENT_MODULE_MAP,
 ) -> list[str]:
     """The compile-and-link command. `optimization` None keeps the context's
     own level, so a module built for a running host is the module its tests
@@ -235,7 +243,7 @@ def derive_shared_object_command(
     # counts, so an --extra one decides.
     visibility = [token for token in retained if token.startswith("-fvisibility=")]
     if visibility and visibility[-1] == "-fvisibility=hidden":
-        retained.append(f"-Wl,--version-script={AGENT_MODULE_MAP}")
+        retained.append(f"-Wl,--version-script={module_map}")
     inputs = [source] if isinstance(source, Path) else list(source)
     if compile_only:
         retained.extend(["-c", str(inputs[0].resolve()), "-o", str(output.resolve())])
@@ -574,6 +582,59 @@ def binary_reading(path: Path) -> dict[str, Any]:
     return {"mtimeNs": status.st_mtime_ns, "size": status.st_size, "buildId": build_id}
 
 
+def checkout_of(path: Path) -> Path | None:
+    """The git top level of the checkout a file belongs to, or None outside git."""
+    directory = path if path.is_dir() else path.parent
+    done = subprocess.run(["git", "-C", str(directory), "rev-parse", "--show-toplevel"],
+                          capture_output=True, text=True, check=False)
+    return Path(done.stdout.strip()).resolve() if done.returncode == 0 and done.stdout.strip() else None
+
+
+def configured_for(build_dir: Path) -> Path | None:
+    """The source directory a build tree was configured for
+    (CMAKE_HOME_DIRECTORY in its CMakeCache.txt), or None without a cache."""
+    cache = build_dir / "CMakeCache.txt"
+    if not cache.is_file():
+        return None
+    for line in cache.read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.startswith("CMAKE_HOME_DIRECTORY:"):
+            return Path(line.partition("=")[2]).resolve()
+    return None
+
+
+def tree_for(source: Path, context: str | None, fallback: Path) -> Path:
+    """The build tree a source is built with when none is named: build/release
+    of the checkout the source belongs to. A source outside any checkout
+    belongs to its context's checkout, which is the checkout of `fallback`,
+    the tree the context is named in; without a context it has no tree."""
+    checkout = checkout_of(source)
+    if checkout is not None:
+        return checkout / PRESET_TREE
+    if context is None:
+        raise BuildOracleError(f"{source} is in no git checkout, so no build tree is its own; name --context, the "
+                               "compilation whose tree and flags it takes")
+    return fallback
+
+
+def configure_tree(build_dir: Path, checkout: Path) -> dict[str, Any]:
+    """Configures a tree that does not exist yet with the preset that owns the
+    options. The preset writes one tree, build/release of the checkout; Qt is
+    found as the README says, through CMAKE_PREFIX_PATH when cmake does not
+    find it itself. Configuring builds nothing, and no host binary exists in a
+    tree that was never configured."""
+    if build_dir.resolve() != (checkout / PRESET_TREE).resolve():
+        raise BuildOracleError(f"{build_dir} has no compile database, and the oracle configures only the tree the "
+                               f"{CONFIGURE_PRESET!r} preset writes ({checkout / PRESET_TREE}); configure {build_dir} "
+                               "yourself or name that tree")
+    done = subprocess.run(["cmake", "--preset", CONFIGURE_PRESET, "-S", str(checkout)], cwd=checkout,
+                          capture_output=True, text=True, check=False)
+    if done.returncode != 0:
+        raise BuildOracleError(f"configuring {build_dir} with the {CONFIGURE_PRESET!r} preset failed: "
+                               f"{(done.stdout + done.stderr).strip()[-2000:]}. When cmake does not find Qt, set "
+                               "CMAKE_PREFIX_PATH to the Qt installation, as the README's build section says")
+    return {"preset": CONFIGURE_PRESET, "tree": str(build_dir), "created": True}
+
+
 def source_revision(directory: Path) -> str | None:
     """The commit checked out where the source is, or None outside git."""
     done = subprocess.run(["git", "-C", str(directory), "rev-parse", "HEAD"], capture_output=True, text=True, check=False)
@@ -637,6 +698,17 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
     module's record is then checked against the host's, and a source that needs
     a header newer than the host's fails to compile.
 
+    The source is built with the tree of the checkout it belongs to (its git
+    top level, compared with the tree's CMAKE_HOME_DIRECTORY): a tree
+    configured for another checkout is refused, since its include paths,
+    generated files and records describe that checkout. A source outside any
+    checkout takes its context's tree. A missing tree at the place the
+    `release` preset writes (build/release of the checkout) is configured with
+    that preset. The reported revision is the source's checkout's commit, and
+    the module is linked with that checkout's version script. Under `host` the
+    stamp is the running host's build id, so a tree without a host binary is
+    enough.
+
     A module target of several units is built from all of them
     (companion_entries). When one of them is the mocs_compilation.cpp CMake's
     AUTOMOC writes, the target's autogen step is built first (refresh_autogen,
@@ -652,8 +724,26 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
     source = source.resolve()
     if not source.is_file():
         raise BuildOracleError(f"source is not a regular file: {source}")
+    # A module is built with the tree of the checkout its source belongs to:
+    # that tree's include paths, generated files and records describe that
+    # checkout. A source outside any checkout takes its context's tree.
+    tree = compile_db.parent
+    source_checkout = checkout_of(source)
     configured: dict[str, Any] = {}
-    if compile_db.is_file():
+    if not compile_db.is_file() and source_checkout is not None and not dry_run and configure:
+        configured = configure_tree(tree, source_checkout)
+    tree_checkout = configured_for(tree)
+    if source_checkout is not None and tree_checkout is not None and tree_checkout != source_checkout:
+        raise BuildOracleError(f"{source} belongs to the checkout {source_checkout}, and the build tree {tree} was "
+                               f"configured for the checkout {tree_checkout}, whose include paths, generated files "
+                               "and records describe that checkout and not this source's. Build it with its own "
+                               f"checkout's tree: the same command without --build-dir and --compile-db uses "
+                               f"{source_checkout / PRESET_TREE}, configuring it when it does not exist")
+    checkout = source_checkout or tree_checkout
+    module_map = checkout / "include" / "agent" / "agent_module.map" if checkout is not None else AGENT_MODULE_MAP
+    if not module_map.is_file():
+        module_map = AGENT_MODULE_MAP
+    if compile_db.is_file() and not configured:
         stale = stale_inputs(compile_db)
         if stale and (dry_run or not configure):
             raise BuildOracleError(f"{compile_db} is older than {stale[0]}" + (f" and {len(stale) - 1} more CMake inputs" if len(stale) > 1 else "")
@@ -679,6 +769,11 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
                 raise BuildOracleError(f"configuring {compile_db.parent} changed the host binary {changed[0]} "
                                        f"(before {before[changed[0]]}, after {after[changed[0]]}); nothing was built")
     database = load_database(compile_db)
+    if source_checkout is None and context is None and not any(item.file == source for item in database):
+        # Outside any checkout, a source the tree does not compile itself
+        # belongs to no tree until a context names one.
+        raise BuildOracleError(f"{source} is in no git checkout and is not a source this tree compiles, so no "
+                               "build tree is its own; name --context, the compilation whose tree and flags it takes")
     entry = select_entry(database, context or str(source))
     record = load_link_record(compile_db, entry.file)
     if output is None:
@@ -691,17 +786,30 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
     output.parent.mkdir(parents=True, exist_ok=True)
     tokens = list(extra)
     built_for = None
+    host_record = overlay = None
+    found: dict[str, Any] = {}
+    if host is not None:
+        host_record, found, overlay = host_overlay(entry, host)
     if stamp:
-        binary = find_host_binary(host_binary, record)
-        definition = build_id_definition(binary)
-        if definition is None:
-            # An unstamped module loads into any host, so it is built only on request.
-            raise BuildOracleError("no host binary is named for this module: the build has no link record for "
-                                   "its context; name --host-binary, or pass --no-build-id for an unstamped module")
-        tokens.append(definition)
-        built_for = read_build_id(binary)
+        if host is not None and host_binary is None and found.get("buildId"):
+            # The running host's build id, from the host itself, so a tree
+            # that was configured and never built, without a host binary, is
+            # enough.
+            built_for = found["buildId"]
+            tokens.append(f'-DRUNTIME_AGENT_TARGET_BUILD_ID="{built_for}"')
+        else:
+            binary = find_host_binary(host_binary, record)
+            if binary is None:
+                # An unstamped module loads into any host, so it is built only on request.
+                raise BuildOracleError("no host binary is named for this module: the build has no link record for "
+                                       "its context; name --host-binary, build against a running host with "
+                                       "--host <pid>, which supplies the interface and the stamp, or pass "
+                                       "--no-build-id for an unstamped module")
+            tokens.append(build_id_definition(binary))
+            built_for = read_build_id(binary)
     staging = output.with_name(output.name + ".new")
-    options = dict(optimization=optimization, disable_access_control=not respect_access_control, extra=tokens)
+    options = dict(optimization=optimization, disable_access_control=not respect_access_control, extra=tokens,
+                   module_map=module_map)
     # A module of several translation units: each is compiled to an object of
     # its own, with its own flags and its own dependency listing, and the
     # objects are linked. A module of one is compiled and linked in one step.
@@ -712,10 +820,8 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
     compiles = [derive_shared_object_command(unit, unit_source, unit_object, compile_only=True, **options)
                 for (unit, unit_source), unit_object in zip(units, objects)]
     command = derive_shared_object_command(entry, objects or source, staging, link=link_arguments(record), **options)
-    host_record = overlay = None
     if host is not None:
         import module_interface
-        host_record, found, overlay = host_overlay(entry, host)
         source_tree = dict(module_interface.trees(find_build_dir(entry)))["source"]
         command = module_interface.search_path_with(command, overlay, source_tree, entry.directory)
         compiles = [module_interface.search_path_with(unit_command, overlay, source_tree, unit.directory)
@@ -736,7 +842,8 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
     if steps:
         result["autogen"] = [refresh_autogen(compile_db.parent, step, host_binaries(compile_db.parent, host_binary))
                              for step in steps]
-    head = source_revision(entry.file.parent)
+    revision_at = source.parent if source_checkout is not None else entry.file.parent
+    head = source_revision(revision_at)
     started = time.time_ns()
     listings: list[tuple[Path, Path]] = []
     steps = [(unit_command, unit.directory) for unit_command, (unit, _unit_source) in zip(compiles, units)] \
@@ -780,7 +887,7 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
         staging.unlink(missing_ok=True)
         raise BuildOracleError(f"{changed[0]} changed while {source.name} was compiled" + (f", and {len(changed) - 1} more files" if len(changed) > 1 else "")
                                + "; build it again")
-    result["revision"] = {"atStart": head, "atEnd": source_revision(entry.file.parent)}
+    result["revision"] = {"atStart": head, "atEnd": source_revision(revision_at), "checkout": str(checkout)}
     os.replace(staging, output)
     return result
 
