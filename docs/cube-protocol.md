@@ -49,6 +49,36 @@ in the process, so a crash takes the claims, the bytes and the displaced buffer
 together. Where the region still holds the zeros, dropping the claim alone
 leaves it collapsed and unclaimed, so the restore has to come first.
 
+## The cube's step function
+
+The cube's own patch commands replace `cube_step_builtin` through the core's
+`patch_bind` path ([protocol.md](protocol.md), "Replacing any function of the
+host"), and follow its observer, so a module bound there by `patch_bind` is
+what `patch.status` reports.
+
+- `patch.load {path}`
+- `patch.activate {moduleId, acceptIncompleteCoverage}` points the target's
+  entry at the module's replacement. The first activation writes a gateway that
+  jumps through a slot; later ones store into that slot.
+
+  Refused unless the build recorded that replacing this function reaches every
+  call. `acceptIncompleteCoverage` proceeds anyway and activates a replacement
+  that may not reach every caller.
+
+- `patch.status` reports:
+
+  | field | meaning |
+  |---|---|
+  | `mode` | what runs the patched function, `builtin` or `entry` |
+  | `entryState` | what the entry holds: `pristine`, `original`, `replacement` |
+  | `gatewaySlot` | the address the gateway loads its destination from |
+  | `quiescedBy` | the policy that made the one code write safe |
+  | `threadsAtInstall` | threads observed then, or null if they could not be counted |
+  | `coverage` | the build's decision, and whether it allows activation |
+  | `mappingLeftWritable` | whether the page the gateway is on is still writable, because putting its permissions back failed after the bytes were copied. The gateway is complete either way |
+  | `installedUnder` | what admitted the write that installed the gateway |
+- `patch.rollback`
+
 ## Events
 
 - `agent.connected`

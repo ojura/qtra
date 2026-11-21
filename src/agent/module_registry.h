@@ -6,7 +6,7 @@
 // module's descriptor means is the caller's business: this opens the object,
 // refuses one built against a different host, gives it an identity nothing
 // reuses, and remembers where it ran so a release can be sent to the same
-// place. It knows nothing about cubes, entries or gateways.
+// place. It knows nothing about entries or gateways.
 //
 // Separate from what owns a patched entry. That is keyed by the function being
 // patched and lives for the whole process, because the text of the process

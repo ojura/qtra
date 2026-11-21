@@ -9,6 +9,8 @@ const char* describe(const WriteAdmissionBasis basis) noexcept
         return "already-quiescent";
     case WriteAdmissionBasis::RequestBoundary:
         return "request-boundary";
+    case WriteAdmissionBasis::Drained:
+        return "drained";
     }
     return "unknown";
 }

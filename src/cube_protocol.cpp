@@ -1,6 +1,6 @@
 #include "cube_protocol.h"
 
-#include "agent/module_manager.h"
+#include "cube_patches.h"
 #include "agent/runtime_agent.h"
 #include "cube_widget.h"
 #include "main_window.h"
@@ -43,7 +43,7 @@ QJsonObject cubeState(const CubeWidget& cube)
 
 } // namespace
 
-bool registerCubeProtocol(RuntimeAgent& agent, MainWindow& window, ModuleManager& modules)
+bool registerCubeProtocol(RuntimeAgent& agent, MainWindow& window, CubePatches& modules)
 {
     CubeWidget& cube = *window.cubeWidget();
     bool registered = true;
@@ -59,34 +59,6 @@ bool registerCubeProtocol(RuntimeAgent& agent, MainWindow& window, ModuleManager
                                            std::move(handler))
             && registered;
     };
-
-    // The ABI callbacks are always present, while this application decides which
-    // targets they may patch and under which admission policy.
-    registered = agent.registerPatchProvider(
-                     [&modules](void* target,
-                                void* replacement,
-                                const quint64 owner,
-                                const std::uint32_t flags,
-                                RuntimeAgentPatchBinding& out,
-                                QString& error) {
-                         runtime_agent::PatchBinding binding;
-                         const int result = modules.bindReplacement(
-                             target, replacement, owner,
-                             (flags & RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE) != 0,
-                             binding, error);
-                         if (result == RUNTIME_AGENT_PATCH_OK) {
-                             out.id = binding.id;
-                             out.original = binding.original;
-                             out.previous = binding.previous;
-                         }
-                         return result;
-                     },
-                     [&modules](const std::uint64_t bindingId,
-                                const quint64 owner,
-                                QString& error) {
-                         return modules.releaseBinding(bindingId, owner, error);
-                     })
-        && registered;
 
     add("cube.state", {}, [&agent, &cube](RuntimeAgent::Client client,
                                           const QJsonValue& requestId,
@@ -172,7 +144,7 @@ bool registerCubeProtocol(RuntimeAgent& agent, MainWindow& window, ModuleManager
                                                    const QJsonValue& requestId,
                                                    const QJsonObject& parameters) {
         QString error;
-        ModuleManager::LoadedModule* module = modules.loadEntryPatch(
+        CubePatches::LoadedModule* module = modules.loadEntryPatch(
             parameters.value(QStringLiteral("path")).toString(), error);
         if (module == nullptr) {
             agent.sendError(client, requestId, QStringLiteral("load_failed"), error);

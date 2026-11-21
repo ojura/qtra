@@ -32,10 +32,14 @@ if(PATCH_READY)
     endif()
 endif()
 
-# The manifest a coverage decision is read from, written after the link because
-# it names the build id of the binary it describes.
+# The manifests a coverage decision is read from, written after the link
+# because each names the build id of the binary it describes: one file per
+# build id in patch-coverage beside the executable, so a rebuild leaves the
+# manifest of a host that is still running in place. The file named here
+# records which build was analysed last, for the build to depend on.
 if(PATCH_READY)
-    set(RUNTIME_AGENT_COVERAGE_MANIFEST "${CMAKE_BINARY_DIR}/coverage-manifest.json")
+    set(RUNTIME_AGENT_COVERAGE_DIR "${CMAKE_BINARY_DIR}/patch-coverage")
+    set(RUNTIME_AGENT_COVERAGE_MANIFEST "${RUNTIME_AGENT_COVERAGE_DIR}/last-build-id")
 endif()
 
 # Branch protection, stated in both directions.
@@ -203,6 +207,8 @@ qt_add_executable(qt_runtime_cube
     src/cube_protocol.h
     src/cube_protocol.cpp
     src/cube_step.cpp
+    src/cube_patches.h
+    src/cube_patches.cpp
     src/agent/errno_text.h
     src/agent/page_span.h
     src/agent/entry_hotpatch.h
@@ -227,8 +233,10 @@ qt_add_executable(qt_runtime_cube
     src/agent/object_registry.cpp
     src/agent/module_registry.h
     src/agent/module_registry.cpp
-    src/agent/module_manager.h
-    src/agent/module_manager.cpp
+    src/agent/patch_service.h
+    src/agent/patch_service.cpp
+    src/agent/spin_drain.h
+    src/agent/spin_drain.cpp
     src/agent/coverage_manifest.h
     src/agent/coverage_manifest.cpp
     src/agent/build_id.h
@@ -293,20 +301,20 @@ if(Python3_Interpreter_FOUND)
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/analyze_coverage.py
                     --binary $<TARGET_FILE:qt_runtime_cube>
                     --build-dir ${CMAKE_BINARY_DIR}
-                    --target cube_step_builtin
-                    --source-hint cube_step.cpp
-                    --caller-domain "the GUI thread only: the sole caller is\
+                    --all
+                    --output-dir ${RUNTIME_AGENT_COVERAGE_DIR}
+                    --declare-domain cube_step_builtin declared
+                    "the GUI thread only: the sole caller is\
  CubeWidget::advanceAnimation, connected to a QTimer owned by the widget, and the\
  agent's own request handler runs on that same thread"
-                    --caller-domain-strength declared
-                    --caller-domain-caveat "reentrancy that leaves this target on\
+                    "reentrancy that leaves this target on\
  the stack. A nested event loop only matters if a patch request can be admitted while a\
  frame of the target, or of something holding the patch region, is still active. This\
  target is arithmetic that returns before any modal path runs, so a dialog does not\
  reach it; a target that pumps events would need this restated"
                     --output ${RUNTIME_AGENT_COVERAGE_MANIFEST}
             DEPENDS qt_runtime_cube ${CMAKE_SOURCE_DIR}/tools/analyze_coverage.py
-            COMMENT "Deciding whether replacing the target can be complete"
+            COMMENT "Deciding, for every function, whether replacing it can be complete"
             VERBATIM)
         add_custom_target(runtime_agent_coverage ALL
             DEPENDS ${RUNTIME_AGENT_COVERAGE_MANIFEST})
@@ -590,7 +598,9 @@ if(BUILD_TESTING)
         src/agent/quiescence_providers.cpp
         src/agent/stop_the_world.cpp
         src/agent/module_registry.cpp
-        src/agent/module_manager.cpp
+        src/agent/patch_service.cpp
+        src/agent/spin_drain.cpp
+        src/cube_patches.cpp
         src/agent/coverage_manifest.cpp
         src/agent/build_id.cpp
     )
@@ -629,6 +639,15 @@ if(BUILD_TESTING)
         src/agent/coverage_manifest.h
         src/agent/coverage_manifest.cpp
         src/agent/build_id.cpp
+        src/agent/patch_service.cpp
+        src/agent/spin_drain.cpp
+        src/agent/patch_manager.cpp
+        src/agent/patch_registry.cpp
+        src/agent/prologue_relocation.cpp
+        src/agent/patch_site.cpp
+        src/agent/entry_hotpatch.cpp
+        src/agent/write_admission.cpp
+        src/agent/quiescence_providers.cpp
     )
     target_include_directories(agent_lifetime_selftest
         PRIVATE include src ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR}/generated)
@@ -742,6 +761,64 @@ if(BUILD_TESTING)
     target_compile_options(discrete_events_selftest PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_definitions(discrete_events_selftest PRIVATE QTRA_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     add_test(NAME discrete-events COMMAND discrete_events_selftest)
+
+    # Binding replacements for functions other threads are calling, through the
+    # service a module's patch_bind reaches. Exports its symbols, because the
+    # relocation backend finds a function's extent in the dynamic symbol table.
+    add_executable(patch_service_selftest
+        tests/patch_service_selftest.cpp
+        src/agent/patch_service.cpp
+        src/agent/spin_drain.cpp
+        src/agent/patch_manager.cpp
+        src/agent/patch_registry.cpp
+        src/agent/prologue_relocation.cpp
+        src/agent/patch_site.cpp
+        src/agent/entry_hotpatch.cpp
+        src/agent/write_admission.cpp
+        src/agent/quiescence_providers.cpp
+        src/agent/coverage_manifest.cpp
+        src/agent/build_id.cpp
+    )
+    target_include_directories(patch_service_selftest
+        PRIVATE include src ${CMAKE_BINARY_DIR}/generated)
+    target_link_libraries(patch_service_selftest PRIVATE Qt6::Core ${CMAKE_DL_LIBS} pthread)
+    target_link_options(patch_service_selftest PRIVATE -Wl,--export-dynamic)
+    target_compile_options(patch_service_selftest PRIVATE -Wall -Wextra -Wpedantic)
+    add_test(NAME patch-service COMMAND patch_service_selftest)
+
+    # A module that puts a printf and a counter into host functions the cube
+    # does not own, for tests/test_patch_any_function.py.
+    add_library(test_patch_tracer MODULE tests/patch_tracer_module.cpp)
+    target_include_directories(test_patch_tracer PRIVATE include)
+    target_link_libraries(test_patch_tracer PRIVATE Qt6::Core)
+    set_target_properties(test_patch_tracer PROPERTIES PREFIX "" OUTPUT_NAME "test_patch_tracer")
+    stamp_with_host_build_id(test_patch_tracer)
+
+    # The general patch_bind for a host built before it: see the file. It is
+    # tested against such a host by tests/test_patch_bind_bridge.py when
+    # RUNTIME_AGENT_UNMODIFIED_HOST names one.
+    add_library(agent_patch_bind_bridge MODULE
+        src/agent/patch_bind_bridge.cpp
+        src/agent/patch_service.cpp
+        src/agent/spin_drain.cpp
+        src/agent/patch_manager.cpp
+        src/agent/patch_registry.cpp
+        src/agent/prologue_relocation.cpp
+        src/agent/patch_site.cpp
+        src/agent/entry_hotpatch.cpp
+        src/agent/write_admission.cpp
+        src/agent/quiescence_providers.cpp
+        src/agent/coverage_manifest.cpp
+        src/agent/build_id.cpp
+    )
+    target_include_directories(agent_patch_bind_bridge
+        PRIVATE include src ${CMAKE_BINARY_DIR}/generated)
+    target_link_libraries(agent_patch_bind_bridge PRIVATE Qt6::Core ${CMAKE_DL_LIBS})
+    target_compile_definitions(agent_patch_bind_bridge PRIVATE
+        "RUNTIME_AGENT_FIRST_BINDING_ID=(1ULL << 48)")
+    set_target_properties(agent_patch_bind_bridge PROPERTIES
+        PREFIX "" OUTPUT_NAME "agent_patch_bind_bridge")
+    limit_module_exports(agent_patch_bind_bridge)
 
     add_executable(coverage_admission_selftest
         tests/coverage_admission_selftest.cpp

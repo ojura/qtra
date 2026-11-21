@@ -2,6 +2,8 @@
 
 #include "agent/quiescence_providers.h"
 
+#include <algorithm>
+#include <atomic>
 #include <cassert>
 #include <cstring>
 #include <utility>
@@ -35,7 +37,8 @@ PatchManager::~PatchManager()
 bool PatchManager::installGateway(const PatchSite& site,
                                   const LiveTextWriteAdmission& admission,
                                   Quiescer& quiescer,
-                                  std::string& error)
+                                  std::string& error,
+                                  TextWriter* const writer)
 {
     error.clear();
     if (!site.valid()) {
@@ -92,7 +95,8 @@ bool PatchManager::installGateway(const PatchSite& site,
     // thread that is waiting for this one.
     const bool stillAcceptsGateway = siteAcceptsGateway(site);
     const TextWriteResult write = stillAcceptsGateway
-        ? m_write->write(site.patchAddress, gateway.data(), gateway.size())
+        ? (writer != nullptr ? *writer : *m_write)
+              .write(site.patchAddress, gateway.data(), gateway.size())
         : TextWriteResult{};
 
     lease.reset();
@@ -176,7 +180,8 @@ void* PatchManager::continuation() const noexcept
 bool PatchManager::installRelocatedGateway(const ProloguePlan& plan,
                                            const LiveTextWriteAdmission& admission,
                                            Quiescer& quiescer,
-                                           std::string& error)
+                                           std::string& error,
+                                           TextWriter* const writer)
 {
     error.clear();
     if (!plan.valid()) {
@@ -199,8 +204,9 @@ bool PatchManager::installRelocatedGateway(const ProloguePlan& plan,
     // the entry reaches the original function from the first instruction after
     // the write, and binding a replacement afterwards is a store.
     RelocatedPrologue installed;
-    const bool wrote = installRelocatedPrologue(plan, nullptr, quiescer, *m_write, installed,
-                                                error);
+    const bool wrote = installRelocatedPrologue(plan, nullptr, quiescer,
+                                                writer != nullptr ? *writer : *m_write,
+                                                installed, error);
     if (!wrote && installed.selection == nullptr) {
         return false;
     }
@@ -234,10 +240,27 @@ bool PatchManager::installRelocatedGateway(const ProloguePlan& plan,
     return true;
 }
 
-bool PatchManager::bind(void* replacement,
-                        const std::uint64_t owner,
-                        PatchBinding& binding,
-                        std::string& error)
+namespace {
+
+// One counter for every entry, so an id names one binding in the whole process
+// and a release needs nothing else to find it. A copy of this code compiled
+// into a module that patches beside an older host's own patcher
+// (patch_bind_bridge.cpp) starts elsewhere, so the two sets of ids are apart.
+#ifndef RUNTIME_AGENT_FIRST_BINDING_ID
+#define RUNTIME_AGENT_FIRST_BINDING_ID 1ULL
+#endif
+
+std::uint64_t nextBindingId() noexcept
+{
+    static std::atomic<std::uint64_t> next{RUNTIME_AGENT_FIRST_BINDING_ID};
+    return next.fetch_add(1, std::memory_order_relaxed);
+}
+
+} // namespace
+
+bool PatchManager::prepareBinding(void* replacement,
+                                  PatchBinding& binding,
+                                  std::string& error) const
 {
     error.clear();
     binding = PatchBinding{};
@@ -261,10 +284,48 @@ bool PatchManager::bind(void* replacement,
     const Generation* displaced = newestLive();
     binding.previous = displaced != nullptr ? displaced->replacement : m_record->continuation;
     binding.original = m_record->continuation;
-    binding.id = m_nextBinding++;
+    binding.id = nextBindingId();
+    return true;
+}
 
+void PatchManager::commitBinding(const PatchBinding& binding,
+                                 void* replacement,
+                                 const std::uint64_t owner)
+{
     m_generations.push_back(Generation{binding.id, owner, replacement, false});
     publishSelection();
+}
+
+PatchUnbindCheck PatchManager::checkUnbind(const std::uint64_t id,
+                                           const std::uint64_t owner) const noexcept
+{
+    for (const Generation& generation : m_generations) {
+        if (generation.id != id) {
+            continue;
+        }
+        if (generation.owner != owner) {
+            return PatchUnbindCheck::WrongOwner;
+        }
+        return generation.released ? PatchUnbindCheck::NotLive : PatchUnbindCheck::Releasable;
+    }
+    return PatchUnbindCheck::NotLive;
+}
+
+bool PatchManager::holds(const std::uint64_t id) const noexcept
+{
+    return std::any_of(m_generations.begin(), m_generations.end(),
+                       [id](const Generation& generation) { return generation.id == id; });
+}
+
+bool PatchManager::bind(void* replacement,
+                        const std::uint64_t owner,
+                        PatchBinding& binding,
+                        std::string& error)
+{
+    if (!prepareBinding(replacement, binding, error)) {
+        return false;
+    }
+    commitBinding(binding, replacement, owner);
     return true;
 }
 

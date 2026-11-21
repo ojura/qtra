@@ -1,4 +1,4 @@
-#include "agent/module_manager.h"
+#include "cube_patches.h"
 #include "agent/runtime_agent.h"
 #include "cube_protocol.h"
 #include "main_window.h"
@@ -76,7 +76,7 @@ int main(int argc, char** argv)
     // active patch back on the way out makes the cube emit, and the events
     // registered below have the agent as their receiver: with the agent
     // already gone, Qt has dropped them and that emission reaches nothing.
-    ModuleManager modules(window.cubeWidget());
+    CubePatches modules(window.cubeWidget());
 
     std::unique_ptr<RuntimeAgent> agent;
     if (!parser.isSet(noAgentOption)) {

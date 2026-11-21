@@ -36,6 +36,11 @@ enum class WriteAdmissionBasis {
     // The build recorded which threads reach the target, and the claim was
     // strong enough to stand in for stopping them at a request boundary.
     RequestBoundary,
+
+    // Threads arriving at the entry spun there while every other thread was
+    // shown to be outside the bytes written (spin_drain.h). Needs no claim
+    // about which threads reach the target.
+    Drained,
 };
 
 [[nodiscard]] const char* describe(WriteAdmissionBasis basis) noexcept;

@@ -288,17 +288,10 @@ struct RelocatedPrologue {
 
 // Moves the prologue and points the entry at the replacement.
 //
-// The jump written at the entry is relative, so it reaches two gigabytes. That
-// covers a replacement compiled into the same image and does not cover the case
-// this exists for: a replacement in a module loaded at run time, which the
-// loader places wherever it likes and which is routinely terabytes away. Such a
-// request is refused, and the refusal is about the distance and not about the
-// function.
-//
-// Closing it needs a relay near the entry, holding a slot the far address is
-// loaded from, so the entry is written once and what it reaches is chosen with
-// a store afterwards, as the prepared backend does. Until that exists this
-// backend serves a replacement in the same image.
+// The jump written at the entry reads its destination from a word mapped
+// within two gigabytes of the entry (entryJumpBytes), so the replacement can be
+// anywhere, including in a module the loader placed terabytes away. Choosing
+// what the entry reaches afterwards is a store into that word.
 //
 // The quiescer is asked to stop execution for the one write, because several
 // bytes change and a thread standing inside them would execute the join of what

@@ -48,7 +48,9 @@ struct CoverageDecision {
     [[nodiscard]] bool present() const noexcept { return !coverage.isEmpty(); }
 };
 
-// Reads the manifest beside a build and checks it describes this process.
+// Reads one target's report from a manifest and checks it describes this
+// process. A manifest is {"buildId": ..., "targets": {symbol: report}}, with
+// the dynamic symbol name of each target as its key.
 //
 // Refuses on anything it cannot establish: no manifest, unreadable, a different
 // build id, a different target, or a verdict other than complete. Absence is a
@@ -59,28 +61,39 @@ struct CoverageDecision {
                                                     const QString& hostBuildId,
                                                     const QString& target);
 
+// Where the build left the manifest for one build of the executable: a
+// directory patch-coverage beside the running executable, holding one file per
+// build id. A rebuild writes a new file and leaves the one a running process
+// was built with in place, so the process can still read its own.
+//
+// The path is fixed, never taken from whoever asks. Anyone who could name a
+// path could write a manifest with this build id, coverage complete and a
+// declared domain, and the decision would become an input.
+[[nodiscard]] QString coverageManifestPath(const QString& buildId);
+
 // The build's decision answers two questions, and which of them a caller has
 // to satisfy depends on what the caller is about to do.
-//
-// Both start from identity, and neither can be accepted past it. A manifest
-// about another build or another function has decided nothing about the entry
-// in front of the caller, and the flag below would otherwise wave through the
-// case with the least evidence behind it.
 
 // Whether this replacement may be the thing that runs.
 //
 // The question is coverage: whether replacing the function reaches every call.
-// acceptIncompleteCoverage takes a replacement that some callers will not
-// reach, which is the one thing that flag means. It applies to any selection,
-// since a replacement that misses callers misses them however it was chosen.
+// acceptIncompleteCoverage takes a replacement that some callers may not
+// reach, which is the one thing that flag means. A manifest that is missing,
+// about another build or silent about this target leaves coverage unknown,
+// which is the same risk, so the flag accepts that too; the other build's
+// verdict is never used. It applies to any selection, since a replacement that
+// misses callers misses them however it was chosen.
 [[nodiscard]] bool admitsReplacementEffect(const CoverageDecision& decision,
                                            bool acceptIncompleteCoverage,
                                            QString& error);
 
-// Whether the target's entry bytes may be rewritten while the process runs.
+// Whether the target's entry bytes may be rewritten at a request boundary,
+// with nothing stopped.
 //
 // The question is the recorded claim about which threads reach the function,
-// which is what stands in for stopping them. Nothing accepts past it: taking a
+// which is what stands in for stopping them, so it starts from identity: a
+// manifest about another build or another function claims nothing about this
+// one. Nothing accepts past it: taking a
 // replacement that misses callers is a wrong effect, and writing the entry
 // underneath a thread that is executing it is not the same kind of thing.
 //

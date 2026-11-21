@@ -2,6 +2,7 @@
 
 #include "agent/build_id.h"
 #include "agent/errno_text.h"
+#include "agent/patch_service.h"
 
 #include <QAbstractButton>
 #include <QAction>
@@ -665,6 +666,7 @@ void RuntimeAgent::registerCoreCommands()
     add("event.subscribe", {"all", "prefixes"}, &RuntimeAgent::handleEventSubscribe);
     add("event.history", {"afterSequence", "limit", "prefixes"}, &RuntimeAgent::handleEventHistory);
     add("module.list", {}, &RuntimeAgent::handleModuleList);
+    add("patch.entries", {}, &RuntimeAgent::handlePatchEntries);
     add("snippet.load", {"path"}, &RuntimeAgent::handleSnippetLoad);
     add("snippet.run", {"moduleId", "executor", "target", "request"}, &RuntimeAgent::handleSnippetRun);
     add("snippet.release", {"moduleId", "executor", "target", "request"}, &RuntimeAgent::handleSnippetRelease);
@@ -719,16 +721,6 @@ bool RuntimeAgent::registerHelloField(QString name, std::function<QJsonValue()> 
         return false;
     }
     m_helloFields.insert(std::move(name), std::move(value));
-    return true;
-}
-
-bool RuntimeAgent::registerPatchProvider(PatchBindHandler bind, PatchUnbindHandler unbind)
-{
-    if (!bind || !unbind || m_patchBind || m_patchUnbind) {
-        return false;
-    }
-    m_patchBind = std::move(bind);
-    m_patchUnbind = std::move(unbind);
     return true;
 }
 
@@ -1061,6 +1053,13 @@ void RuntimeAgent::handleEventHistory(QLocalSocket* socket,
     }
     sendSuccess(socket, requestId, events);
     return;
+}
+
+void RuntimeAgent::handlePatchEntries(QLocalSocket* socket,
+                                      const QJsonValue& requestId,
+                                      const QJsonObject&)
+{
+    sendSuccess(socket, requestId, runtime_agent::PatchService::instance().entries());
 }
 
 void RuntimeAgent::handleModuleList(QLocalSocket* socket,
@@ -1753,6 +1752,8 @@ void RuntimeAgent::runSnippet(RuntimeAgent::LoadedModule* module,
         &RuntimeAgent::hostPatchBind,
         &RuntimeAgent::hostPatchUnbind,
         &RuntimeAgent::hostStashPersist,
+        &RuntimeAgent::hostPatchBindSet,
+        &RuntimeAgent::hostPatchUnbindSet,
     };
 
     publishEvent(QStringLiteral("operation.started"), QJsonObject{
@@ -2060,40 +2061,86 @@ std::int32_t RuntimeAgent::hostPatchBind(void* agentContext,
                                          const std::uint32_t flags,
                                          RuntimeAgentPatchBinding* out)
 {
+    const RuntimeAgentPatchRequest request{target, replacement};
+    std::uint32_t failedIndex = 0;
+    return hostPatchBindSet(agentContext, &request, 1, flags, out, &failedIndex);
+}
+
+std::int32_t RuntimeAgent::hostPatchBindSet(void* agentContext,
+                                            const RuntimeAgentPatchRequest* requests,
+                                            const std::uint32_t count,
+                                            const std::uint32_t flags,
+                                            RuntimeAgentPatchBinding* out,
+                                            std::uint32_t* failedIndex)
+{
     auto* context = static_cast<ModuleContext*>(agentContext);
     CallbackLease lease = agentOf(agentContext);
-    if (!lease || context == nullptr || context->module == nullptr
-        || out == nullptr || target == nullptr || replacement == nullptr
-        || !lease->m_patchBind) {
+    if (!lease || context == nullptr || context->module == nullptr || out == nullptr
+        || requests == nullptr || count == 0) {
         return RUNTIME_AGENT_PATCH_BIND_REFUSED;
     }
 
+    std::vector<runtime_agent::PatchRequest> set;
+    set.reserve(count);
+    for (std::uint32_t index = 0; index < count; ++index) {
+        set.push_back(runtime_agent::PatchRequest{requests[index].target,
+                                                  requests[index].replacement});
+    }
+    // Handed to the module before anything is selected, so a replacement can
+    // read its original from out on its first call.
+    std::vector<runtime_agent::PatchBinding> bindings;
+    std::size_t failed = 0;
     QString error;
-    RuntimeAgentPatchBinding binding{};
-    const std::int32_t result = lease->m_patchBind(
-        target, replacement, context->module->id, flags, binding, error);
+    const std::int32_t result = runtime_agent::PatchService::instance().bind(
+        set, context->module->id, (flags & RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE) != 0,
+        bindings, failed, error,
+        [out, count](const std::vector<runtime_agent::PatchBinding>& prepared) {
+            for (std::uint32_t index = 0; index < count; ++index) {
+                out[index] = RuntimeAgentPatchBinding{prepared[index].id,
+                                                      prepared[index].original,
+                                                      prepared[index].previous};
+            }
+        });
+    if (failedIndex != nullptr) {
+        *failedIndex = static_cast<std::uint32_t>(failed);
+    }
     if (result != RUNTIME_AGENT_PATCH_OK) {
         lease->publishEvent(QStringLiteral("patch.bindRefused"), QJsonObject{
             {QStringLiteral("moduleId"), QString::number(context->module->id)},
+            {QStringLiteral("code"), result},
+            {QStringLiteral("failedIndex"), static_cast<qint64>(failed)},
             {QStringLiteral("error"), error},
         });
-        return result;
     }
-
-    *out = binding;
-    return RUNTIME_AGENT_PATCH_OK;
+    return result;
 }
 
 std::int32_t RuntimeAgent::hostPatchUnbind(void* agentContext, const std::uint64_t bindingId)
 {
+    return hostPatchUnbindSet(agentContext, &bindingId, 1);
+}
+
+std::int32_t RuntimeAgent::hostPatchUnbindSet(void* agentContext,
+                                              const std::uint64_t* bindingIds,
+                                              const std::uint32_t count)
+{
     auto* context = static_cast<ModuleContext*>(agentContext);
     CallbackLease lease = agentOf(agentContext);
-    if (!lease || context == nullptr || context->module == nullptr
-        || !lease->m_patchUnbind) {
+    if (!lease || context == nullptr || context->module == nullptr || bindingIds == nullptr
+        || count == 0) {
         return RUNTIME_AGENT_PATCH_UNBIND_REFUSED;
     }
     QString error;
-    return lease->m_patchUnbind(bindingId, context->module->id, error);
+    const std::int32_t result = runtime_agent::PatchService::instance().unbind(
+        std::vector<std::uint64_t>(bindingIds, bindingIds + count), context->module->id, error);
+    if (result != RUNTIME_AGENT_PATCH_OK) {
+        lease->publishEvent(QStringLiteral("patch.unbindRefused"), QJsonObject{
+            {QStringLiteral("moduleId"), QString::number(context->module->id)},
+            {QStringLiteral("code"), result},
+            {QStringLiteral("error"), error},
+        });
+    }
+    return result;
 }
 
 std::int32_t RuntimeAgent::hostStashPut(void* agentContext,

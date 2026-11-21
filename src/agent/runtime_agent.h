@@ -108,24 +108,6 @@ public:
     // registration already writes that field.
     [[nodiscard]] bool registerHelloField(QString name, std::function<QJsonValue()> value);
 
-    // The host ABI always offers patch_bind and patch_unbind, while the policy
-    // and target set belong to the application. Without a provider the callbacks
-    // refuse. Only one provider can be registered.
-    using PatchBindHandler = std::function<std::int32_t(
-        void* target,
-        void* replacement,
-        quint64 owner,
-        std::uint32_t flags,
-        RuntimeAgentPatchBinding& binding,
-        QString& error)>;
-    using PatchUnbindHandler = std::function<std::int32_t(
-        std::uint64_t bindingId,
-        quint64 owner,
-        QString& error)>;
-
-    [[nodiscard]] bool registerPatchProvider(PatchBindHandler bind,
-                                             PatchUnbindHandler unbind);
-
     // Protocol integers accept either an exact JSON number or its decimal string
     // form. Application handlers use the same parser as the core.
     [[nodiscard]] static bool parseUnsignedInteger(const QJsonValue& value,
@@ -276,6 +258,9 @@ private:
     void handleEventHistory(QLocalSocket* socket,
                            const QJsonValue& requestId,
                            const QJsonObject& parameters);
+    void handlePatchEntries(QLocalSocket* socket,
+                            const QJsonValue& requestId,
+                            const QJsonObject& parameters);
     void handleModuleList(QLocalSocket* socket,
                          const QJsonValue& requestId,
                          const QJsonObject& parameters);
@@ -373,6 +358,15 @@ private:
                                       std::uint32_t flags,
                                       RuntimeAgentPatchBinding* out);
     static std::int32_t hostPatchUnbind(void* agentContext, std::uint64_t bindingId);
+    static std::int32_t hostPatchBindSet(void* agentContext,
+                                         const RuntimeAgentPatchRequest* requests,
+                                         std::uint32_t count,
+                                         std::uint32_t flags,
+                                         RuntimeAgentPatchBinding* out,
+                                         std::uint32_t* failedIndex);
+    static std::int32_t hostPatchUnbindSet(void* agentContext,
+                                           const std::uint64_t* bindingIds,
+                                           std::uint32_t count);
     static std::int64_t hostStashList(void* agentContext, char* buffer, std::int64_t capacity);
     static std::int32_t hostStashPersist(void* agentContext, const char* key, std::int32_t persist);
 
@@ -410,8 +404,6 @@ private:
     std::vector<CommandEntry> m_commands;
     QMap<QString, SnippetExecutor> m_executors;
     QMap<QString, std::function<QJsonValue()>> m_helloFields;
-    PatchBindHandler m_patchBind;
-    PatchUnbindHandler m_patchUnbind;
     ObjectRegistry m_registry;
     QElapsedTimer m_monotonicClock;
     quint64 m_eventSequence = 0;

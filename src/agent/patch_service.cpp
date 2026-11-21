@@ -1,0 +1,366 @@
+#include "agent/patch_service.h"
+
+#include "agent/build_id.h"
+#include "agent/patch_area.h"
+#include "agent/patch_registry.h"
+#include "agent/patch_site.h"
+#include "agent/prologue_relocation.h"
+#include "agent/spin_drain.h"
+#include "agent/write_admission.h"
+
+#include <QCoreApplication>
+#include <QThread>
+
+#include <dlfcn.h>
+#include <unordered_set>
+
+namespace runtime_agent {
+namespace {
+
+QString pointerString(const void* pointer)
+{
+    return QStringLiteral("0x%1").arg(reinterpret_cast<quintptr>(pointer), 0, 16);
+}
+
+// The write happens on the patching thread, which is the only thread that
+// reaches the target according to the manifest. It stops nothing: holding this
+// thread is what the claim rests on, and the caller already holds it.
+class PatchingThreadBoundary final : public Quiescer {
+public:
+    explicit PatchingThreadBoundary(QThread* thread)
+        : m_thread(thread)
+    {
+    }
+
+    [[nodiscard]] const char* name() const noexcept override
+    {
+        return "same-thread-request-boundary";
+    }
+
+    std::unique_ptr<QuiescenceLease> acquire(const WriteRegion&, std::string& error) override
+    {
+        if (QThread::currentThread() != m_thread) {
+            error = "this is not the thread every caller of the target runs on, so occupying "
+                    "it proves nothing about what else may be running the target";
+            return nullptr;
+        }
+        return std::make_unique<QuiescenceLease>();
+    }
+
+private:
+    QThread* m_thread;
+};
+
+QJsonObject describeAdmission(const LiveTextWriteAdmission& admitted)
+{
+    return QJsonObject{
+        {QStringLiteral("basis"), QString::fromLatin1(describe(admitted.basis()))},
+        {QStringLiteral("provider"), QString::fromStdString(admitted.provider())},
+        {QStringLiteral("target"), QString::fromStdString(admitted.target())},
+        {QStringLiteral("buildId"), admitted.buildId().empty()
+             ? QJsonValue()
+             : QJsonValue(QString::fromStdString(admitted.buildId()))},
+        {QStringLiteral("detail"), QString::fromStdString(admitted.detail())},
+    };
+}
+
+} // namespace
+
+PatchService& PatchService::instance()
+{
+    static PatchService* const service = new PatchService();
+    return *service;
+}
+
+QString PatchService::symbolAt(const void* address)
+{
+    Dl_info info{};
+    if (address == nullptr || ::dladdr(address, &info) == 0 || info.dli_saddr != address
+        || info.dli_sname == nullptr) {
+        return {};
+    }
+    return QString::fromLatin1(info.dli_sname);
+}
+
+bool PatchService::onPatchingThread(QString& error) const
+{
+    QThread* thread = m_thread;
+    if (thread == nullptr && QCoreApplication::instance() != nullptr) {
+        thread = QCoreApplication::instance()->thread();
+    }
+    if (QThread::currentThread() == thread) {
+        return true;
+    }
+    error = QStringLiteral(
+        "patching runs on the thread the agent answers requests on, and this call came from "
+        "another one. Bind and release from the gui executor");
+    return false;
+}
+
+CoverageDecision PatchService::coverageFor(void* target)
+{
+    const QString symbol = symbolAt(target);
+    const QString key = symbol.isEmpty() ? pointerString(target) : symbol;
+    const QString buildId = hostBuildId();
+    return CoverageEvidence::instance().refresh(
+        key, readCoverageManifest(coverageManifestPath(buildId), buildId, key));
+}
+
+std::int32_t PatchService::prepareEntry(void* target,
+                                        const QString& symbol,
+                                        const CoverageDecision& decision,
+                                        void* replacement,
+                                        QString& error)
+{
+    PatchManager& patches = PatchRegistry::instance().forEntry(target);
+    if (patches.state() != PatchState::NoGateway) {
+        return RUNTIME_AGENT_PATCH_OK;
+    }
+
+    const QString name = symbol.isEmpty() ? pointerString(target) : symbol;
+    std::string preparedWhy;
+    std::string relocationWhy;
+    PatchSite site;
+    ProloguePlan plan;
+    const bool prepared = resolvePatchSite(target, patchAreaBytes, site, preparedWhy);
+    const bool relocatable = !prepared && planPrologueRelocation(target, plan, relocationWhy);
+    if (!prepared && !relocatable) {
+        error = QStringLiteral(
+                    "%1 cannot be redirected at its entry. It has no prepared area (%2), and "
+                    "its opening instructions cannot be moved (%3). Compiling its translation "
+                    "unit with -fpatchable-function-entry gives it a prepared area; calls into "
+                    "it from another loaded object can be redirected through that object's "
+                    "GOT slot instead")
+                    .arg(name, QString::fromStdString(preparedWhy),
+                         QString::fromStdString(relocationWhy));
+        return RUNTIME_AGENT_PATCH_BIND_TARGET_UNPATCHABLE;
+    }
+
+    std::string nativeError;
+    if (prepared && !replacementIsReachable(site, replacement, nativeError)) {
+        error = QString::fromStdString(nativeError);
+        return RUNTIME_AGENT_PATCH_BIND_REPLACEMENT_UNREACHABLE;
+    }
+
+    void* const patchAddress = prepared ? site.patchAddress : plan.patchAddress;
+    const std::size_t writtenBytes = prepared ? site.availableBytes : plan.takenBytes;
+    const std::string buildId = hostBuildId().toStdString();
+
+    // At a request boundary where the manifest allows it, otherwise drained.
+    QString boundaryWhy;
+    QThread* thread = m_thread != nullptr ? m_thread
+        : QCoreApplication::instance() != nullptr ? QCoreApplication::instance()->thread()
+                                                  : nullptr;
+    PatchingThreadBoundary boundary(thread);
+    SpinAndDrain drain;
+    const bool atBoundary = authorizesLiveTextWrite(decision, boundaryWhy);
+    std::string drainWhy;
+    if (!atBoundary && !SpinAndDrain::usableAt(patchAddress, writtenBytes, drainWhy)) {
+        error = QStringLiteral("%1's entry cannot be written safely while the process runs. "
+                               "Spin-and-drain: %2. Request boundary: %3")
+                    .arg(name, QString::fromStdString(drainWhy), boundaryWhy);
+        return RUNTIME_AGENT_PATCH_BIND_REFUSED;
+    }
+    Quiescer& quiescer = atBoundary ? static_cast<Quiescer&>(boundary)
+                                    : static_cast<Quiescer&>(drain);
+    TextWriter* writer = atBoundary ? nullptr : &drain;
+    const LiveTextWriteAdmission admission = atBoundary
+        ? LiveTextWriteAdmission(
+              WriteAdmissionBasis::RequestBoundary, quiescer.name(), name.toStdString(),
+              QStringLiteral("caller execution domain %1").arg(decision.domainStrength)
+                  .toStdString(),
+              decision.manifestBuildId.toStdString())
+        : LiveTextWriteAdmission(WriteAdmissionBasis::Drained, quiescer.name(),
+                                 name.toStdString(),
+                                 "arrivals spun at the entry while every other thread was "
+                                 "shown to be outside the bytes written",
+                                 buildId);
+
+    const bool installed = prepared
+        ? patches.installGateway(site, admission, quiescer, nativeError, writer)
+        : patches.installRelocatedGateway(plan, admission, quiescer, nativeError, writer);
+    if (!installed) {
+        error = QStringLiteral("installing a gateway at %1 failed: %2")
+                    .arg(name, QString::fromStdString(!drain.refusal().empty() ? drain.refusal()
+                                                                               : nativeError));
+        return RUNTIME_AGENT_PATCH_BIND_REFUSED;
+    }
+    return RUNTIME_AGENT_PATCH_OK;
+}
+
+std::int32_t PatchService::bind(const std::vector<PatchRequest>& requests,
+                                const std::uint64_t owner,
+                                const bool acceptIncompleteCoverage,
+                                std::vector<PatchBinding>& out,
+                                std::size_t& failedIndex,
+                                QString& error,
+                                const std::function<void(const std::vector<PatchBinding>&)>&
+                                    beforeSelect)
+{
+    out.assign(requests.size(), PatchBinding{});
+    failedIndex = 0;
+    if (!onPatchingThread(error)) {
+        return RUNTIME_AGENT_PATCH_BIND_REFUSED;
+    }
+    if (requests.empty()) {
+        error = QStringLiteral("there is nothing to bind");
+        return RUNTIME_AGENT_PATCH_BIND_REFUSED;
+    }
+
+    // Every check that can refuse, before anything is written.
+    std::unordered_set<void*> seen;
+    std::vector<QString> symbols(requests.size());
+    std::vector<CoverageDecision> decisions(requests.size());
+    for (std::size_t index = 0; index < requests.size(); ++index) {
+        failedIndex = index;
+        const PatchRequest& request = requests[index];
+        if (request.target == nullptr || request.replacement == nullptr) {
+            error = QStringLiteral("a target and a replacement are required");
+            return RUNTIME_AGENT_PATCH_BIND_REFUSED;
+        }
+        if (!seen.insert(request.target).second) {
+            error = QStringLiteral("%1 is named twice in one set")
+                        .arg(pointerString(request.target));
+            return RUNTIME_AGENT_PATCH_BIND_REFUSED;
+        }
+        symbols[index] = symbolAt(request.target);
+        decisions[index] = coverageFor(request.target);
+        if (!admitsReplacementEffect(decisions[index], acceptIncompleteCoverage, error)) {
+            const QString name = symbols[index].isEmpty() ? pointerString(request.target)
+                                                          : symbols[index];
+            error = QStringLiteral("%1: %2").arg(name, error);
+            return RUNTIME_AGENT_PATCH_BIND_REFUSED;
+        }
+    }
+
+    // The entries: each target gets a gateway that selects its original, so
+    // these writes change what nothing runs.
+    for (std::size_t index = 0; index < requests.size(); ++index) {
+        failedIndex = index;
+        const std::int32_t code = prepareEntry(requests[index].target, symbols[index],
+                                               decisions[index], requests[index].replacement,
+                                               error);
+        if (code != RUNTIME_AGENT_PATCH_OK) {
+            return code;
+        }
+    }
+
+    // Every binding prepared and handed out before any is selected.
+    for (std::size_t index = 0; index < requests.size(); ++index) {
+        failedIndex = index;
+        std::string nativeError;
+        if (!PatchRegistry::instance().forEntry(requests[index].target)
+                 .prepareBinding(requests[index].replacement, out[index], nativeError)) {
+            error = QString::fromStdString(nativeError);
+            out.assign(requests.size(), PatchBinding{});
+            return RUNTIME_AGENT_PATCH_BIND_REPLACEMENT_UNREACHABLE;
+        }
+    }
+    if (beforeSelect) {
+        beforeSelect(out);
+    }
+    for (std::size_t index = 0; index < requests.size(); ++index) {
+        PatchRegistry::instance().forEntry(requests[index].target)
+            .commitBinding(out[index], requests[index].replacement, owner);
+    }
+    if (m_observer) {
+        for (const PatchRequest& request : requests) {
+            m_observer(request.target);
+        }
+    }
+    return RUNTIME_AGENT_PATCH_OK;
+}
+
+PatchManager* PatchService::managerHolding(const std::uint64_t bindingId) const
+{
+    PatchRegistry& registry = PatchRegistry::instance();
+    for (void* entry : registry.entries()) {
+        PatchManager& manager = registry.forEntry(entry);
+        if (manager.holds(bindingId)) {
+            return &manager;
+        }
+    }
+    return nullptr;
+}
+
+std::int32_t PatchService::unbind(const std::vector<std::uint64_t>& bindingIds,
+                                  const std::uint64_t owner,
+                                  QString& error)
+{
+    if (!onPatchingThread(error)) {
+        return RUNTIME_AGENT_PATCH_UNBIND_REFUSED;
+    }
+    // Checked as a whole before anything changes, so a refusal of any member
+    // refuses the set.
+    std::vector<PatchManager*> managers;
+    std::vector<void*> entries;
+    for (const std::uint64_t id : bindingIds) {
+        PatchManager* manager = managerHolding(id);
+        if (manager == nullptr) {
+            error = QStringLiteral("binding %1 was never handed out").arg(id);
+            return RUNTIME_AGENT_PATCH_UNBIND_NOT_LIVE;
+        }
+        const PatchUnbindCheck check = manager->checkUnbind(id, owner);
+        if (check != PatchUnbindCheck::Releasable) {
+            error = check == PatchUnbindCheck::WrongOwner
+                ? QStringLiteral("binding %1 belongs to another module").arg(id)
+                : QStringLiteral("binding %1 was already released").arg(id);
+            return check == PatchUnbindCheck::WrongOwner ? RUNTIME_AGENT_PATCH_UNBIND_WRONG_OWNER
+                                                         : RUNTIME_AGENT_PATCH_UNBIND_NOT_LIVE;
+        }
+        const PatchStatus status = manager->status();
+        managers.push_back(manager);
+        entries.push_back(status.site.has_value() ? status.site->entry : nullptr);
+    }
+    for (std::size_t index = 0; index < bindingIds.size(); ++index) {
+        std::string ignored;
+        (void)managers[index]->unbindWithResult(bindingIds[index], owner, ignored);
+    }
+    if (m_observer) {
+        for (void* entry : entries) {
+            m_observer(entry);
+        }
+    }
+    return RUNTIME_AGENT_PATCH_OK;
+}
+
+QJsonArray PatchService::entries()
+{
+    QJsonArray result;
+    PatchRegistry& registry = PatchRegistry::instance();
+    for (void* entry : registry.entries()) {
+        const PatchStatus status = registry.forEntry(entry).status();
+        if (status.state == PatchState::NoGateway) {
+            continue;
+        }
+        QJsonObject item{
+            {QStringLiteral("entry"), pointerString(entry)},
+            {QStringLiteral("symbol"), symbolAt(entry)},
+            {QStringLiteral("state"), QString::fromLatin1(describe(status.state))},
+            {QStringLiteral("liveBindings"), static_cast<qint64>(status.liveBindings)},
+            {QStringLiteral("selectedBinding"), status.selectedBinding == 0
+                 ? QJsonValue() : QJsonValue(QString::number(status.selectedBinding))},
+            {QStringLiteral("selectedOwner"), status.selectedOwner == 0
+                 ? QJsonValue() : QJsonValue(QString::number(status.selectedOwner))},
+            {QStringLiteral("mappingLeftWritable"), status.mappingLeftWritable},
+        };
+        if (status.installedUnder.has_value()) {
+            item.insert(QStringLiteral("installedUnder"),
+                        describeAdmission(*status.installedUnder));
+        }
+        if (status.threadsAtInstall.has_value()) {
+            item.insert(QStringLiteral("threadsAtInstall"),
+                        static_cast<qint64>(*status.threadsAtInstall));
+        }
+        const CoverageDecision decision = coverageFor(entry);
+        item.insert(QStringLiteral("coverage"),
+                    QJsonObject{{QStringLiteral("coverage"), decision.present()
+                                     ? QJsonValue(decision.coverage) : QJsonValue()},
+                                {QStringLiteral("allow"), decision.allow},
+                                {QStringLiteral("reason"), decision.reason}});
+        result.append(item);
+    }
+    return result;
+}
+
+} // namespace runtime_agent

@@ -77,6 +77,19 @@ class ProtocolSurfaceTests(unittest.TestCase):
                 ]
                 self.assertEqual(named, [], "the agent names this demo or its adapter again")
 
+    def test_the_patch_path_does_not_name_the_application(self) -> None:
+        """patch_bind reaches any host function, so nothing on its path knows the cube."""
+        forbidden = ("cube", "MainWindow", "ModuleManager", "DEMO_")
+        for name in ("patch_service.h", "patch_service.cpp", "spin_drain.h", "spin_drain.cpp",
+                     "patch_manager.h", "patch_manager.cpp", "patch_registry.h",
+                     "patch_registry.cpp", "coverage_manifest.h", "coverage_manifest.cpp"):
+            source = (ROOT / "src" / "agent" / name).read_text(encoding="utf-8")
+            with self.subTest(file=name):
+                named = [f"{name}:{number}: {line.strip()}"
+                         for number, line in enumerate(source.splitlines(), start=1)
+                         if any(token.lower() in line.lower() for token in forbidden)]
+                self.assertEqual(named, [], "the general patch path names an application")
+
     def test_patch_commands_belong_to_the_application(self) -> None:
         core = set(names(self.core))
         application = set(names(self.application))

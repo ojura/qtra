@@ -1,6 +1,8 @@
 #include "agent/coverage_manifest.h"
 
 #include <QFile>
+#include <QFileInfo>
+#include <QRegularExpression>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QStringList>
@@ -31,7 +33,17 @@ CoverageDecision readCoverageManifest(const QString& manifestPath,
         return decision;
     }
 
-    const QJsonObject report = document.object();
+    // One report per target the build analysed, under the build id they all
+    // describe.
+    const QJsonObject manifest = document.object();
+    const QJsonObject targets = manifest.value(QStringLiteral("targets")).toObject();
+    QJsonObject report = targets.value(target).toObject();
+    report.insert(QStringLiteral("buildId"), manifest.value(QStringLiteral("buildId")));
+    if (!targets.contains(target)) {
+        report.insert(QStringLiteral("target"), QJsonValue());
+    } else if (!report.contains(QStringLiteral("target"))) {
+        report.insert(QStringLiteral("target"), target);
+    }
     decision.report = report;
     decision.coverage = report.value(QStringLiteral("coverage")).toString();
     decision.target = report.value(QStringLiteral("target")).toString();
@@ -53,9 +65,13 @@ CoverageDecision readCoverageManifest(const QString& manifestPath,
 
     if (decision.target != target) {
         decision.allow = false;
-        decision.reason = QStringLiteral(
-            "the coverage manifest decided about %1, and this is a request about %2")
-            .arg(decision.target, target);
+        decision.reason = decision.target.isEmpty()
+            ? QStringLiteral("the coverage manifest for build %1 records nothing about %2, so "
+                             "nothing established whether replacing it reaches every call")
+                  .arg(decision.manifestBuildId, target)
+            : QStringLiteral("the coverage manifest decided about %1, and this is a request "
+                             "about %2")
+                  .arg(decision.target, target);
         return decision;
     }
 
@@ -99,11 +115,6 @@ bool admitsReplacementEffect(const CoverageDecision& decision,
                              const bool acceptIncompleteCoverage,
                              QString& error)
 {
-    if (!decision.describesThisTarget) {
-        error = decision.reason;
-        return false;
-    }
-
     if (!decision.allow) {
         if (acceptIncompleteCoverage) {
             return true;
@@ -137,6 +148,16 @@ bool authorizesLiveTextWrite(const CoverageDecision& decision, QString& error)
         return false;
     }
     return true;
+}
+
+QString coverageManifestPath(const QString& buildId)
+{
+    // The running executable's own directory, which /proc names even after a
+    // rebuild has replaced the file, followed by " (deleted)".
+    QString executable = QFile::symLinkTarget(QStringLiteral("/proc/self/exe"));
+    executable.remove(QRegularExpression(QStringLiteral(" \\(deleted\\)$")));
+    return QStringLiteral("%1/patch-coverage/%2.json")
+        .arg(QFileInfo(executable).absolutePath(), buildId);
 }
 
 CoverageEvidence& CoverageEvidence::instance()

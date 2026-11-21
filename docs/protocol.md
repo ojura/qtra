@@ -241,31 +241,36 @@ not follow them.
   `module_handover::Keeper` persists the entry, so on a host that has
   `stash_persist` it survives a crash of the host (the stash file, below).
 
-### Function patches
+### Replacing any function of the host
 
-- `patch.load {path}`
-- `patch.activate {moduleId, acceptIncompleteCoverage}` points the target's
-  entry at the module's replacement. The first activation writes a gateway that
-  jumps through a slot; later ones store into that slot.
+A module replaces a host function by calling `patch_bind(target,
+replacement)` from the `gui` executor; the replacement receives the original
+in the binding and calls it, so a printf, a counter or a timer is a
+replacement that does its work and calls the original. `patch_unbind` selects
+the original again. `patch_bind_set` and `patch_unbind_set` do the same for
+several targets at once: every redirect is selected, or none is.
 
-  Refused unless the build recorded that replacing this function reaches every
-  call. `acceptIncompleteCoverage` proceeds anyway and activates a replacement
-  that may not reach every caller.
+The host redirects a target's entry through a prepared area where the build
+reserved one, and otherwise by moving the function's opening instructions to a
+copy and writing a jump through a word over them. It writes the entry while the
+process runs in one of two ways: at a request boundary, when the build's
+coverage manifest declares that every caller runs on the patching thread, or by
+spin-and-drain, which holds threads arriving at the entry while every other
+thread is shown to be outside the bytes written, and needs no claim about
+callers. A target neither way reaches is refused, and the `patch.bindRefused`
+event says why for that function and what would supply it; a refused release
+publishes `patch.unbindRefused`.
 
-- `patch.status` reports:
+Whether a replacement reaches every call is answered per target by the
+manifest the build wrote beside the executable,
+`patch-coverage/<build id>.json`. A target whose coverage is not complete,
+including one the manifest says nothing about, is refused unless the module
+passes `RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE`.
 
-  | field | meaning |
-  |---|---|
-  | `mode` | what runs the patched function, `builtin` or `entry` |
-  | `entryState` | what the entry holds: `pristine`, `original`, `replacement` |
-  | `gatewaySlot` | the address the gateway loads its destination from |
-  | `quiescedBy` | the policy that made the one code write safe |
-  | `threadsAtInstall` | threads observed then, or null if they could not be counted |
-  | `coverage` | the build's decision, and whether it allows activation |
-  | `mappingLeftWritable` | whether the page the gateway is on is still writable, because putting its permissions back failed after the bytes were copied. The gateway is complete either way |
-  | `installedUnder` | what admitted the write that installed the gateway |
-- `patch.rollback`
-- `patch.status`
+- `patch.entries` lists every entry the host has redirected: its symbol, its
+  state (`original` or `replacement`), the live bindings and the module that
+  owns the selected one, what admitted the write (`installedUnder`), and the
+  coverage decision.
 
 ### Explicitly unsafe operations
 

@@ -1,0 +1,207 @@
+"""A printf and a counter in host functions the cube does not own, put in and
+taken out while the host runs.
+
+The module (tests/patch_tracer_module.cpp) binds replacements for two of the
+agent's own functions through patch_bind_set: RuntimeAgent::parseUnsignedInteger,
+which parses the module id of every snippet.run, and ModuleRegistry::nextId,
+which numbers every module loaded. Each replacement prints a line, counts, and
+calls the original. The test watches the lines appear on the host's standard
+error, checks that the functions still answer as before while traced, releases
+the set, and checks that the lines stop and the functions still answer.
+
+The host draws with OpenGL on a private display, so dozens of Mesa threads
+with every signal blocked are running: the entry writes go through
+spin-and-drain, which delivers no signal.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+
+from agentctl import AgentClient, ProtocolError
+from private_display import OwnDisplay, can_draw, child_environment
+
+BUILD = Path(os.environ.get("RUNTIME_AGENT_TEST_BUILD_DIR", ROOT / "build" / "release"))
+BINARY = BUILD / "qt_runtime_cube"
+TRACER = BUILD / "test_patch_tracer.so"
+OTHER_MODULE = BUILD / "agent_snippet_protocol_probe.so"
+PARSE = "_ZN12RuntimeAgent20parseUnsignedIntegerERK10QJsonValueRy"
+NEXT_ID = "_ZN13runtime_agent14ModuleRegistry6nextIdEv"
+
+CAN_DRAW = can_draw()
+DISPLAY = OwnDisplay()
+
+
+def setUpModule() -> None:
+    if os.environ.get("RUNTIME_AGENT_TEST_DISPLAY") == "host":
+        return
+    if DISPLAY.start() is None:
+        raise unittest.SkipTest("no display of our own could be started")
+
+
+def tearDownModule() -> None:
+    DISPLAY.stop()
+
+
+class Host:
+    """The host on a private socket, its standard error kept in a file."""
+
+    def __init__(self, directory: Path, binary: Path = BINARY) -> None:
+        missing = [str(p) for p in (binary, TRACER, OTHER_MODULE) if not p.exists()]
+        if missing:
+            raise AssertionError("this build did not produce " + ", ".join(missing))
+        self.socket = directory / "agent.sock"
+        self.log = directory / "host.log"
+        environment = child_environment(DISPLAY)
+        # Freed memory is filled, so a teardown touching it fails here.
+        environment["GLIBC_TUNABLES"] = "glibc.malloc.tcache_count=0:glibc.malloc.perturb=165"
+        self._log = open(self.log, "w")
+        self.process = subprocess.Popen([str(binary), "--agent-socket", str(self.socket)],
+                                        env=environment, stdout=self._log, stderr=self._log)
+        deadline = time.monotonic() + 20
+        while True:
+            if self.process.poll() is not None:
+                raise RuntimeError("the host exited before it accepted a connection")
+            client = AgentClient(str(self.socket), timeout=20)
+            try:
+                client.connect()
+                break
+            except OSError:
+                client.close()
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(0.05)
+        self.client = client
+        self.client.subscribe(["operation.", "patch."])
+
+    def ok(self, command: str, **params: object) -> object:
+        return self.client.request(command, params)
+
+    def run(self, module: str, request: dict) -> dict:
+        started = self.ok("snippet.run", moduleId=module, executor="gui", request=request)
+        finished = self.client.wait_for_operation(started["operationId"], timeout=20)
+        data = finished["data"]
+        if data.get("outcome") != "completed":
+            raise AssertionError(f"the module failed: {data}")
+        return data["result"]
+
+    def traced_lines(self) -> list[str]:
+        self._log.flush()
+        return [line for line in self.log.read_text(errors="replace").splitlines()
+                if line.startswith("[patch tracer]")]
+
+    def entry(self, symbol: str) -> dict:
+        for item in self.ok("patch.entries"):
+            if item["symbol"] == symbol:
+                return item
+        return {}
+
+    def close(self) -> None:
+        self.client.close()
+        if self.process.poll() is None:
+            self.process.terminate()
+            try:
+                self.process.wait(10)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait(10)
+        self._log.close()
+
+
+@unittest.skipUnless(CAN_DRAW, "no display can be had on this machine")
+class PatchAnyFunction(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.host = Host(Path(directory.name))
+        self.addCleanup(self.host.close)
+        self.tracer = self.host.ok("snippet.load", path=str(TRACER))["moduleId"]
+
+    def wait_for_lines(self, more_than: int, pattern: str) -> list[str]:
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            lines = [line for line in self.host.traced_lines() if pattern in line]
+            if len(lines) > more_than:
+                return lines
+            time.sleep(0.05)
+        return [line for line in self.host.traced_lines() if pattern in line]
+
+    def test_a_printf_goes_in_and_comes_out(self) -> None:
+        before = self.host.run(self.tracer, {"action": "status"})
+        self.assertEqual(before["parseCalls"], 0)
+        self.assertEqual(self.host.traced_lines(), [])
+
+        bound = self.host.run(self.tracer, {"action": "bind"})
+        self.assertEqual(bound["code"], 0, bound)
+        self.assertEqual(len(bound["bindingIds"]), 2)
+
+        for symbol in (PARSE, NEXT_ID):
+            entry = self.host.entry(symbol)
+            self.assertEqual(entry["state"], "replacement", entry)
+            self.assertEqual(entry["installedUnder"]["provider"], "spin-and-drain")
+            self.assertEqual(entry["installedUnder"]["basis"], "drained")
+            # The build analysed every function, and these two were not inlined.
+            self.assertEqual(entry["coverage"]["coverage"], "complete", entry["coverage"])
+
+        # snippet.run parses its module id, and loading a module numbers it.
+        traced = self.host.run(self.tracer, {"action": "status"})
+        self.assertGreater(traced["parseCalls"], 0)
+        self.host.ok("snippet.load", path=str(OTHER_MODULE))
+        parsed = self.wait_for_lines(0, "parseUnsignedInteger")
+        numbered = self.wait_for_lines(0, "ModuleRegistry::nextId")
+        self.assertTrue(parsed, self.host.traced_lines())
+        self.assertTrue(numbered, self.host.traced_lines())
+
+        # Traced, the parser still answers: a bad id is refused, a good one runs.
+        with self.assertRaises(ProtocolError):
+            self.host.ok("snippet.run", moduleId="not a number", executor="gui", request={})
+        self.assertTrue(self.wait_for_lines(len(parsed), "-> refused"))
+
+        released = self.host.run(self.tracer, {"action": "unbind"})
+        self.assertEqual(released["code"], 0, released)
+        for symbol in (PARSE, NEXT_ID):
+            entry = self.host.entry(symbol)
+            self.assertEqual(entry["state"], "original", entry)
+            self.assertEqual(entry["liveBindings"], 0)
+
+        lines = len(self.host.traced_lines())
+        after = self.host.run(self.tracer, {"action": "status"})
+        again = self.host.run(self.tracer, {"action": "status"})
+        self.assertEqual(after["parseCalls"], again["parseCalls"])
+        with self.assertRaises(ProtocolError):
+            self.host.ok("snippet.run", moduleId="not a number", executor="gui", request={})
+        loaded = self.host.ok("snippet.load", path=str(BUILD / "agent_snippet_bind_probe.so"))
+        self.assertTrue(loaded["moduleId"].isdigit())
+        time.sleep(0.3)
+        self.assertEqual(len(self.host.traced_lines()), lines,
+                         "a released replacement still printed")
+
+    def test_a_set_with_a_refused_member_binds_nothing(self) -> None:
+        refused = self.host.run(self.tracer, {"action": "bind", "withRefused": True})
+        self.assertEqual(refused["code"], -3, refused)
+        self.assertEqual(refused["failedIndex"], 2)
+        events = self.host.ok("event.history", prefixes=["patch.bindRefused"])
+        self.assertIn("one byte long", events[-1]["data"]["error"])
+
+        for symbol in (PARSE, NEXT_ID):
+            entry = self.host.entry(symbol)
+            # A gateway may have been installed for an earlier member; it selects
+            # the original.
+            self.assertNotEqual(entry.get("state"), "replacement", entry)
+        self.host.run(self.tracer, {"action": "status"})
+        self.host.ok("snippet.load", path=str(OTHER_MODULE))
+        time.sleep(0.3)
+        self.assertEqual(self.host.traced_lines(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

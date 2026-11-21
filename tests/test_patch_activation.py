@@ -43,7 +43,8 @@ from private_display import OwnDisplay, can_draw, child_environment
 # beside it.
 BUILD = Path(os.environ.get("RUNTIME_AGENT_TEST_BUILD_DIR", ROOT / "build" / "release"))
 BINARY = BUILD / "qt_runtime_cube"
-MANIFEST = BUILD / "coverage-manifest.json"
+# The build analyses every function and writes one manifest per build id.
+MANIFEST = BUILD / "patch-coverage" / "last-build-id"
 PATCH_MODULE = BUILD / "cube_patch_wobble.so"
 BINDER = BUILD / "agent_snippet_bind_probe.so"
 

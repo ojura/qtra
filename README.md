@@ -1621,12 +1621,14 @@ identical function, those keep running the original code and the entry never
 sees them. None of that survives into an optimised binary.
 
 So the build works it out and writes it down. `PATCH_READY` keeps split DWARF
-and GCC's clone dumps, and `tools/analyze_coverage.py` combines them with the
-final ELF symbols and the flags above into a manifest keyed by the binary's
-build id:
+and GCC's clone dumps, and `tools/analyze_coverage.py --all` combines them with
+the final ELF symbols into one report per function the host can name as a
+target, every function in its dynamic symbol table, in a manifest keyed by the
+binary's build id. Each build writes its own file, so a rebuild leaves the
+manifest of a host that is still running in place:
 
 ```bash
-python3 -m json.tool build/release/coverage-manifest.json
+python3 -m json.tool build/release/patch-coverage/$(cat build/release/patch-coverage/last-build-id).json
 ```
 
 `PATCH_READY` is on for the three GUI presets, so an ordinary build carries
@@ -1639,11 +1641,12 @@ refuses unless it says coverage is complete. A missing manifest is also a
 refusal: a build that recorded nothing was never asked the question.
 
 ```text
-no coverage manifest at .../build/release/coverage-manifest.json, so nothing
-recorded whether replacing this function reaches every call
+no coverage manifest at .../build/release/patch-coverage/<build id>.json, so
+nothing recorded whether replacing this function reaches every call
 ```
 
-`acceptIncompleteCoverage` proceeds anyway, and says what that means.
+`acceptIncompleteCoverage` proceeds anyway, and says what that means. It also
+covers a target the manifest says nothing about, whose coverage is unknown.
 
 Each kind of evidence is asked for separately, because targets differ. Split
 DWARF reports `not required` here: the body was opaque to callers in other
@@ -1653,10 +1656,19 @@ without it.
 
 ### Writing safely
 
-The write happens on the thread that owns the widget, which is the only thread
-that calls the function, and every path that reaches the write refuses if it is
-somewhere else. So the bytes change between two ticks of a single-threaded
-event loop with the function not on the stack.
+For the step function, the build declares that its only caller runs on the
+thread that answers requests, and every path that reaches the write refuses if
+it is somewhere else. So the bytes change between two ticks of a single-threaded
+event loop with the function not on the stack (`same-thread-request-boundary`).
+
+Any other function is written by spin-and-drain (`src/agent/spin_drain.h`): a
+two-byte jump to itself is stored over the first instruction, so threads
+arriving at the entry wait there; every other thread is then shown, from what
+the kernel reports in /proc, to be outside the bytes being written; the rest is
+written and the first two bytes last. It sends no signal, so it works in a host
+whose Mesa threads block every signal, and it needs no claim about callers. It
+refuses a function whose first instruction is one byte long, because a thread
+that has just executed it stands inside the spin.
 
 `quiescedBy` names the policy that made that claim, and `threadsAtInstall`
 records how many threads it had to answer for. Twenty threads and a
@@ -1671,7 +1683,8 @@ declining to.
 
 ### What a snippet does
 
-A snippet asks the host, through `patch_bind`:
+A snippet asks the host, through `patch_bind`, for any host function; the step
+function is one of them:
 
 ```cpp
 RuntimeAgentPatchBinding bound{};
@@ -1765,7 +1778,11 @@ include/demo/cube_step_abi.h    patch function/descriptor ABI
 src/agent/runtime_agent.*       JSON socket, one command table, and dispatch; names
                                 nothing of the application it serves
 src/agent/object_registry.*     QObject IDs and reflection
-src/agent/module_manager.*      dlopen, snippets, module registry, cube adapter
+src/agent/module_registry.*     dlopen, snippet descriptors, module identities
+src/agent/patch_service.*       patch_bind for any host function, and sets of them
+src/agent/spin_drain.*          writing an entry while other threads may call it
+src/agent/patch_bind_bridge.cpp the general patch_bind for a host built before it
+src/cube_patches.*              the cube's patch commands for its step function
 src/agent/build_id.*            the running executable's GNU build id
 src/agent/entry_hotpatch.*      writing mapped text, and encoding the gateway
 src/agent/patch_site.*          where a function may be patched, from the compiler's record

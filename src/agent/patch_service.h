@@ -1,0 +1,123 @@
+#pragma once
+
+// Replacing any function of the running host, on behalf of a module or the
+// protocol.
+//
+// The registry owns what is installed at each entry and the manager owns its
+// generations. This decides, for a function nobody prepared anything for, how
+// its entry can be redirected and how the one write that takes is made safe,
+// and it binds several targets as one set.
+//
+// How an entry is redirected, in the order tried:
+//   - a prepared area, reserved by -fpatchable-function-entry when its
+//     translation unit was compiled (resolvePatchSite);
+//   - the prologue relocation: the opening instructions are moved to a copy
+//     near the function and a jump through a word written over them
+//     (planPrologueRelocation). This needs nothing from the build beyond the
+//     symbol being in the dynamic symbol table, which --export-dynamic gives
+//     every function with external linkage, so it reaches a host as it was
+//     already built.
+// A function reachable by neither is refused, and the refusal says why each
+// failed and what would supply one.
+//
+// How the write is made safe, in the order tried:
+//   - at a request boundary, when the build's coverage manifest declares or
+//     proves that every caller of the target runs on the patching thread: this
+//     thread is then the only one that could be inside the entry, and it is
+//     here;
+//   - spin-and-drain (spin_drain.h), which needs no claim about callers and
+//     stops no thread.
+//
+// Whether a replacement reaches every call is a separate question, answered by
+// the manifest's coverage for the target. A target whose coverage is not
+// complete is refused unless the caller accepts incomplete coverage.
+//
+// All of it runs on one thread, the one the agent answers requests on, because
+// the managers are not guarded and an entry has one writer.
+
+#include "agent/agent_abi.h"
+#include "agent/coverage_manifest.h"
+#include "agent/patch_manager.h"
+
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QString>
+
+#include <cstdint>
+#include <functional>
+#include <vector>
+
+class QThread;
+
+namespace runtime_agent {
+
+struct PatchRequest {
+    void* target = nullptr;
+    void* replacement = nullptr;
+};
+
+class PatchService final {
+public:
+    // Process lifetime, never destroyed, like the registry whose entries it
+    // reaches.
+    [[nodiscard]] static PatchService& instance();
+
+    // The thread patching runs on. Defaults to the application's main thread.
+    void setPatchingThread(QThread* thread) noexcept { m_thread = thread; }
+
+    // Called after any binding is selected or released, with the entry whose
+    // selection changed, so an application can say what its window shows. One
+    // observer; a later registration replaces the earlier one.
+    void setObserver(std::function<void(void* entry)> observer) { m_observer = std::move(observer); }
+
+    // Binds every request or none. Returns RUNTIME_AGENT_PATCH_OK and fills
+    // out[i] for each request, or a negative RUNTIME_AGENT_PATCH_BIND_* code
+    // with failedIndex naming the request that was refused and error saying
+    // why. out[i], and beforeSelect when given, are filled before any
+    // replacement is selected, so a replacement can read its original from
+    // either from its first call.
+    //
+    // Gateways installed for the set stay installed when a later member is
+    // refused: a gateway that selects the original runs the original, and
+    // writing the entry back would be a second write for nothing.
+    [[nodiscard]] std::int32_t bind(const std::vector<PatchRequest>& requests,
+                                    std::uint64_t owner,
+                                    bool acceptIncompleteCoverage,
+                                    std::vector<PatchBinding>& out,
+                                    std::size_t& failedIndex,
+                                    QString& error,
+                                    const std::function<void(const std::vector<PatchBinding>&)>&
+                                        beforeSelect = {});
+
+    // Releases every binding or none: all are checked for being live and owned
+    // by owner before any is released.
+    [[nodiscard]] std::int32_t unbind(const std::vector<std::uint64_t>& bindingIds,
+                                      std::uint64_t owner,
+                                      QString& error);
+
+    // What the build decided about replacing one target, for status.
+    [[nodiscard]] CoverageDecision coverageFor(void* target);
+
+    // Every entry with a gateway: its symbol, how it was redirected and under
+    // what, and the bindings live on it.
+    [[nodiscard]] QJsonArray entries();
+
+    // The dynamic symbol at exactly this address, or empty.
+    [[nodiscard]] static QString symbolAt(const void* address);
+
+private:
+    PatchService() = default;
+
+    [[nodiscard]] bool onPatchingThread(QString& error) const;
+    [[nodiscard]] std::int32_t prepareEntry(void* target,
+                                            const QString& symbol,
+                                            const CoverageDecision& decision,
+                                            void* replacement,
+                                            QString& error);
+    [[nodiscard]] PatchManager* managerHolding(std::uint64_t bindingId) const;
+
+    QThread* m_thread = nullptr;
+    std::function<void(void*)> m_observer;
+};
+
+} // namespace runtime_agent

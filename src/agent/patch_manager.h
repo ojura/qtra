@@ -55,6 +55,14 @@ enum class PatchUnbindResult {
     WrongOwner,
 };
 
+// What releasing a binding would do, asked without releasing it, so a caller
+// can check a whole set before changing any of it.
+enum class PatchUnbindCheck {
+    Releasable,
+    NotLive,
+    WrongOwner,
+};
+
 struct PatchStatus {
     PatchState state = PatchState::NoGateway;
     std::optional<PatchSite> site;
@@ -125,10 +133,15 @@ public:
     // writable. That is reported and is not a failure: nothing here copies part
     // of an instruction stream, so there is no half-written entry to recover
     // from, and putting the permissions back needs no code write and no stop.
+    //
+    // writer, when given, does this one write in place of the manager's own,
+    // for a caller whose way of keeping threads out of the bytes is the write
+    // itself (SpinAndDrain).
     [[nodiscard]] bool installGateway(const PatchSite& site,
                                       const LiveTextWriteAdmission& admission,
                                       Quiescer& quiescer,
-                                      std::string& error);
+                                      std::string& error,
+                                      TextWriter* writer = nullptr);
 
     // Installs at an entry that reserved no space, by moving its opening
     // instructions and writing a jump that reads its destination from a word
@@ -146,7 +159,8 @@ public:
     [[nodiscard]] bool installRelocatedGateway(const ProloguePlan& plan,
                                                const LiveTextWriteAdmission& admission,
                                                Quiescer& quiescer,
-                                               std::string& error);
+                                               std::string& error,
+                                               TextWriter* writer = nullptr);
 
     // Selects which code the entry reaches, and records who asked.
     //
@@ -161,6 +175,24 @@ public:
                             std::uint64_t owner,
                             PatchBinding& binding,
                             std::string& error);
+
+    // bind in two steps, for a caller that has to hand the original and the
+    // previous destination to the replacement before any call can reach it,
+    // or that selects several entries together. prepare checks and fills
+    // binding and changes nothing; commit selects. Nothing else may bind or
+    // release this entry in between, which holds because one thread drives
+    // patching (patch_registry.h).
+    [[nodiscard]] bool prepareBinding(void* replacement,
+                                      PatchBinding& binding,
+                                      std::string& error) const;
+    void commitBinding(const PatchBinding& binding, void* replacement, std::uint64_t owner);
+
+    [[nodiscard]] PatchUnbindCheck checkUnbind(std::uint64_t id,
+                                               std::uint64_t owner) const noexcept;
+
+    // Whether this binding id was handed out here. Ids are unique across every
+    // entry in the process, so the id alone finds its entry.
+    [[nodiscard]] bool holds(std::uint64_t id) const noexcept;
 
     // Releases one binding.
     //
@@ -221,7 +253,6 @@ private:
     std::unique_ptr<GatewayRecord> m_record;
     std::optional<std::size_t> m_threadsAtInstall;
     std::vector<Generation> m_generations;
-    std::uint64_t m_nextBinding = 1;
 };
 
 } // namespace runtime_agent

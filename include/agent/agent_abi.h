@@ -108,6 +108,12 @@ struct RuntimeAgentPatchBinding {
     void* previous;
 };
 
+// One target of a set, for patch_bind_set.
+struct RuntimeAgentPatchRequest {
+    void* target;
+    void* replacement;
+};
+
 struct RuntimeAgentHost {
     std::uint32_t abi_version;
     std::uint32_t struct_size;
@@ -235,16 +241,25 @@ struct RuntimeAgentHost {
     // Nothing is ever unloaded, so a bound replacement stays reachable for the
     // life of the process even after its binding is released.
 
-    // Call from the executor the target runs on. A binding reaches the object
-    // that owns the target, and a host is free to refuse a call from anywhere
-    // else, because doing that work on the wrong thread fails as a race rather
-    // than as an error.
+    // target is any function of the host. The host redirects its entry through
+    // a prepared area where the build reserved one, and otherwise by moving its
+    // opening instructions; a replacement calls out->original to run the
+    // function as it was, so a printf, a counter or a timer is a replacement
+    // that does its work and calls the original.
+    //
+    // Call from the gui executor: patching runs on the thread the agent answers
+    // requests on, whatever thread the target itself runs on. The host makes
+    // the one write at the entry safe for threads that may be running it.
+    //
+    // *out is filled before the replacement is selected, so a replacement may
+    // read its original from it from its first call.
     //
     // Returns RUNTIME_AGENT_PATCH_OK on success, filling *out.
     // RUNTIME_AGENT_PATCH_BIND_TARGET_UNPATCHABLE means the target cannot be
     // patched, RUNTIME_AGENT_PATCH_BIND_REPLACEMENT_UNREACHABLE means its gateway
     // cannot reach the replacement, and RUNTIME_AGENT_PATCH_BIND_REFUSED means
-    // the host refused for another reason, including the calling thread.
+    // the host refused for another reason, including the calling thread. The
+    // reason is published as a patch.bindRefused event.
     // flags is zero or RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE. Zero means the
     // host answers to whatever its build recorded about this target, the same
     // way a request over the socket does, so a module cannot reach a write the
@@ -273,6 +288,24 @@ struct RuntimeAgentHost {
     // the stash, and -2 when the entry belongs to a different snippet. Present
     // when struct_size covers it, like any field added after the first release.
     std::int32_t (*stash_persist)(void* agent_context, const char* key_utf8, std::int32_t persist);
+
+    // Several targets bound as one set: every redirect is selected, or none
+    // is. Used when a change has to reach a function and the callers that
+    // inlined it together. out has count elements and is filled before any
+    // replacement is selected; on a refusal *failed_index names the request
+    // that was refused. Returns the codes patch_bind does.
+    std::int32_t (*patch_bind_set)(void* agent_context,
+                                   const RuntimeAgentPatchRequest* requests,
+                                   std::uint32_t count,
+                                   std::uint32_t flags,
+                                   RuntimeAgentPatchBinding* out,
+                                   std::uint32_t* failed_index);
+
+    // Releases every binding of a set, or none: all are checked before any is
+    // released. Returns the codes patch_unbind does.
+    std::int32_t (*patch_unbind_set)(void* agent_context,
+                                     const std::uint64_t* binding_ids,
+                                     std::uint32_t count);
 };
 
 inline constexpr int RUNTIME_AGENT_STASH_WRITE_INTERVAL_MS = 250;

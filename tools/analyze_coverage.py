@@ -361,13 +361,143 @@ def analyze(binary: pathlib.Path,
     }
 
 
+def analyze_all(binary: pathlib.Path,
+                build_dir: pathlib.Path,
+                compile_db: pathlib.Path,
+                domains: dict[str, tuple[str, str, str | None]],
+                accept_aliases: bool) -> dict[str, object]:
+    """One report for every function a running host can name as a target.
+
+    The runtime finds a target by its dynamic symbol (dladdr), so every
+    function in the dynamic symbol table is one, and so is every function with
+    a prepared area. Each report answers the coverage question for that
+    function alone: whether the compiler left copies of it (inlined into a
+    caller, or specialized into a clone) that a redirect of its entry does not
+    reach. The answer comes from every object's clone dump, because a function
+    defined in a header can be inlined in any translation unit that includes it.
+
+    Whether the entry can be redirected is not decided here. A prepared area is
+    recorded as a fact; without one, the runtime relocates the prologue, which
+    it checks against the live bytes.
+    """
+    marker = f"CMakeFiles/{binary.name}.dir/"
+    try:
+        database = json.loads(compile_db.read_text())
+    except (OSError, ValueError):
+        database = []
+    objects = [entry for entry in database if marker in entry.get("output", "")]
+
+    table = symbols(binary)
+    functions = {name: address for address, kind, name in table if kind in "TtWwi"}
+    by_address: dict[int, list[str]] = {}
+    for name, address in functions.items():
+        by_address.setdefault(address, []).append(name)
+    dynamic = {line.split()[2] for line in run(["nm", "-D", "--defined-only", str(binary)])
+               .splitlines() if len(line.split()) == 3 and line.split()[1] in "TWi"}
+    prepared_addresses = set(patchable_addresses(binary))
+
+    defined_in: dict[str, list[str]] = {}
+    flags_of: dict[str, list[str]] = {}
+    dumps: dict[str, pathlib.Path | None] = {}
+    for entry in objects:
+        output = entry["output"]
+        path = pathlib.Path(entry.get("directory", build_dir)) / output
+        for line in run(["nm", "--defined-only", str(path)]).splitlines():
+            parts = line.split()
+            if len(parts) == 3 and parts[1] in "TtWw":
+                defined_in.setdefault(parts[2], []).append(output)
+        command = entry.get("command") or " ".join(entry.get("arguments", []))
+        flags_of[output] = [f for f in command.split() if f.startswith(("-f", "-g"))]
+        dumps[output] = clone_dump_for(build_dir, output)
+
+    copies: dict[str, list[dict[str, str]]] = {}
+    for dump in dumps.values():
+        if dump is None:
+            continue
+        for line in dump.read_text(errors="replace").splitlines():
+            match = CLONE.match(line.strip())
+            if match is not None:
+                copies.setdefault(match.group("from"), []).append({
+                    "into": match.group("to"),
+                    "kind": match.group("what").strip(),
+                    "recordedIn": dump.name,
+                })
+
+    names = sorted(name for name in functions
+                   if name in dynamic
+                   or functions[name] in prepared_addresses
+                   or functions[name] + 4 in prepared_addresses)
+    targets: dict[str, object] = {}
+    for name in names:
+        address = functions[name]
+        owners = defined_in.get(name, [])
+        aliases = sorted(other for other in by_address.get(address, []) if other != name)
+        undumped = [owner for owner in owners if dumps.get(owner) is None]
+        lto = any(flag.startswith("-flto") for owner in owners for flag in flags_of[owner])
+        evidence: list[dict[str, object]] = [
+            {"modality": "final ELF symbols", "answered": True,
+             "finding": f"{len(aliases)} other name(s) at this address"},
+            {"modality": "owning object", "answered": bool(owners),
+             "finding": ", ".join(owners) if owners
+                        else "no object of this binary's build defines it"},
+            {"modality": "IPA clone dumps for the owning object",
+             "answered": bool(owners) and not undumped,
+             "finding": "every object defining it has a clone dump" if owners and not undumped
+                        else f"no clone dump for {', '.join(undumped) or 'any object'}; "
+                             "build with PATCH_READY"},
+            {"modality": "split DWARF inline instances", "answered": not lto,
+             "finding": "not required: compiled without LTO, so only its own translation "
+                        "units could inline it, and their dumps record that"
+                        if not lto else "required: LTO can inline it anywhere"},
+        ]
+        unknown = [e["modality"] for e in evidence if not e["answered"]]
+        found = copies.get(name, [])
+        skipped = [{"what": c["into"], "why": c["kind"]} for c in found]
+        if aliases and not accept_aliases:
+            skipped.extend({"what": alias, "why": "shares this address, so replacing this "
+                                                  "target replaces it too"}
+                           for alias in aliases)
+        coverage = "unknown" if unknown else "incomplete" if skipped else "complete"
+        claim, strength, caveat = domains.get(name, (None, "unknown", None))
+        targets[name] = {
+            "target": name,
+            "coverage": coverage,
+            "decision": "allow" if coverage == "complete" else "refuse",
+            "skipped": skipped,
+            "unknown": unknown,
+            "evidence": evidence,
+            "aliases": aliases,
+            "clones": found,
+            "entryReserved": address in prepared_addresses or address + 4 in prepared_addresses,
+            "callerExecutionDomain": {
+                "strength": strength,
+                "claim": claim,
+                "authorizesRequestBoundary": strength in ("proved", "declared"),
+                "caveat": caveat,
+            },
+        }
+    return {"buildId": build_id(binary), "binary": str(binary), "targets": targets}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", required=True, type=pathlib.Path)
     parser.add_argument("--build-dir", required=True, type=pathlib.Path)
     parser.add_argument("--compile-db", type=pathlib.Path)
-    parser.add_argument("--target", required=True, help="the function to analyze, as the application names it")
-    parser.add_argument("--source-hint", required=True, help="the file name of the source that defines it")
+    parser.add_argument("--all", action="store_true",
+                        help="report on every function the binary can name as a target, "
+                             "written to OUTPUT_DIR/<build id>.json")
+    parser.add_argument("--output-dir", type=pathlib.Path,
+                        help="with --all: the directory of manifests, one per build id")
+    parser.add_argument("--declare-domain", nargs=4, action="append", default=[],
+                        metavar=("SYMBOL", "STRENGTH", "CLAIM", "CAVEAT"),
+                        help="with --all: which threads call SYMBOL, how well that is known "
+                             "(proved, declared, observed, unknown), and what would make it "
+                             "untrue")
+    parser.add_argument("--keep", type=int, default=20,
+                        help="with --all: how many manifests of earlier builds to keep")
+    parser.add_argument("--target", help="the function to analyze, as the application names it")
+    parser.add_argument("--source-hint", help="the file name of the source that defines it")
     parser.add_argument("--caller-domain",
                         help="which threads the callers of this target run on, if the "
                              "embedding knows. Recorded as a claim, never derived")
@@ -385,6 +515,31 @@ def main() -> int:
     args = parser.parse_args()
 
     compile_db = args.compile_db or (args.build_dir / "compile_commands.json")
+    if args.all:
+        if args.output_dir is None:
+            parser.error("--all needs --output-dir")
+        domains = {symbol: (claim, strength, caveat)
+                   for symbol, strength, claim, caveat in args.declare_domain}
+        report = analyze_all(args.binary, args.build_dir, compile_db, domains,
+                             args.accept_aliases)
+        if report["buildId"] is None:
+            print("the binary carries no build id, so a manifest could not be tied to it",
+                  file=sys.stderr)
+            return 1
+        args.output_dir.mkdir(parents=True, exist_ok=True)
+        (args.output_dir / f"{report['buildId']}.json").write_text(
+            json.dumps(report, indent=1) + "\n")
+        # A running host reads the manifest of its own build, which a rebuild
+        # leaves in place; only the oldest beyond --keep go.
+        manifests = sorted(args.output_dir.glob("*.json"), key=lambda p: p.stat().st_mtime)
+        for old in manifests[:-args.keep] if args.keep > 0 else []:
+            old.unlink()
+        if args.output:
+            args.output.write_text(report["buildId"] + "\n")
+        return 0
+
+    if args.target is None or args.source_hint is None:
+        parser.error("name a --target and its --source-hint, or ask for --all")
     report = analyze(args.binary, args.build_dir, compile_db, args.target,
                      args.source_hint, args.caller_domain,
                      args.caller_domain_strength, args.caller_domain_caveat,

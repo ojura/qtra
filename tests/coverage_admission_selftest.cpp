@@ -12,7 +12,7 @@
 //
 // These read manifests written into a temporary directory, so no build artifact
 // is touched and being killed leaves nothing behind. Neither function needs
-// anything but the file, which is why they are separate from ModuleManager.
+// anything but the file, which is why they are separate from PatchService.
 
 #include "agent/coverage_manifest.h"
 
@@ -65,7 +65,17 @@ QString write(const QDir& directory, const QString& name, const QJsonObject& rep
         ++failures;
         return path;
     }
-    file.write(QJsonDocument(report).toJson());
+    // A manifest holds one report per target under the build id they describe.
+    QJsonObject targets;
+    QJsonObject entry = report;
+    const QString target = entry.value(QStringLiteral("target")).toString();
+    entry.remove(QStringLiteral("buildId"));
+    targets.insert(target, entry);
+    const QJsonObject manifest{
+        {QStringLiteral("buildId"), report.value(QStringLiteral("buildId"))},
+        {QStringLiteral("targets"), targets},
+    };
+    file.write(QJsonDocument(manifest).toJson());
     return path;
 }
 
@@ -129,9 +139,12 @@ int main()
     std::printf("no manifest at all\n");
     {
         const Answer answer = ask(directory.filePath(QStringLiteral("absent.json")));
-        check(!answer.effect && !answer.effectAccepting, "no replacement is admitted");
-        check(!answer.write, "and no write is authorized");
-        check(answer.effectAcceptingError.contains(QStringLiteral("no coverage manifest")),
+        check(!answer.effect, "no replacement is admitted without the flag");
+        check(answer.effectAccepting,
+              "accepting incomplete coverage admits it, since nothing recorded is unknown "
+              "coverage");
+        check(!answer.write, "and no write is authorized at a request boundary");
+        check(answer.effectError.contains(QStringLiteral("no coverage manifest")),
               "and it says nothing recorded the decision");
     }
 
@@ -143,8 +156,9 @@ int main()
         file.write("{ this is not json");
         file.close();
         const Answer answer = ask(path);
-        check(!answer.effect && !answer.effectAccepting, "no replacement is admitted");
-        check(!answer.write, "and no write is authorized");
+        check(!answer.effect, "no replacement is admitted without the flag");
+        check(answer.effectAccepting, "accepting incomplete coverage admits it");
+        check(!answer.write, "and no write is authorized at a request boundary");
     }
 
     std::printf("a manifest about another build\n");
@@ -152,9 +166,12 @@ int main()
         QJsonObject report = admissible();
         report.insert(QStringLiteral("buildId"), QStringLiteral("0000000000000000"));
         const Answer answer = ask(write(directory, QStringLiteral("other-build.json"), report));
-        check(!answer.effect && !answer.effectAccepting, "no replacement is admitted");
-        check(!answer.write, "and no write is authorized");
-        check(answer.effectAcceptingError.contains(QStringLiteral("different binary"))
+        check(!answer.effect, "no replacement is admitted without the flag");
+        check(answer.effectAccepting,
+              "accepting incomplete coverage admits it, without using the other build's "
+              "verdict");
+        check(!answer.write, "and no write is authorized at a request boundary");
+        check(answer.effectError.contains(QStringLiteral("different binary"))
                   && answer.writeError.contains(QStringLiteral("different binary")),
               "and both say whose verdict it is");
     }
@@ -164,10 +181,11 @@ int main()
         QJsonObject report = admissible();
         report.insert(QStringLiteral("target"), QStringLiteral("some_other_function"));
         const Answer answer = ask(write(directory, QStringLiteral("other-target.json"), report));
-        check(!answer.effect && !answer.effectAccepting, "no replacement is admitted");
-        check(!answer.write, "and no write is authorized");
-        check(answer.effectAcceptingError.contains(QStringLiteral("some_other_function")),
-              "and it names what it decided about");
+        check(!answer.effect, "no replacement is admitted without the flag");
+        check(answer.effectAccepting, "accepting incomplete coverage admits it");
+        check(!answer.write, "and no write is authorized at a request boundary");
+        check(answer.effectError.contains(QStringLiteral("records nothing about")),
+              "and it says the manifest records nothing about this target");
     }
 
     std::printf("a domain claim that was only observed, with coverage complete\n");

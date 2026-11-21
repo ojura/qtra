@@ -36,13 +36,12 @@ replacement does the extra work and continues into the original. A snippet run
 in the host reads any object's state at any moment. Use them to see what the
 host does before you guess, restart it, or rebuild it with debug prints.
 
-The host still admits one target for `patch_bind` and `patch.activate`,
-`cube_step_builtin`. Its refusal (`src/agent/module_manager.cpp:397`) names
-what is missing: finding another function's patch area, and stopping whatever
-might be running it. The core already has the entry redirect, and a GOT
-redirect for functions the loader resolved (`tests/got_reach_selftest.cpp`).
-Making every host function a target is core work; when you need one that is
-refused, close the gap there.
+`patch_bind` takes any host function in the dynamic symbol table
+(`src/agent/patch_service.h`), and `patch.entries` shows what is redirected.
+A function the host cannot redirect is refused with what is missing for it and
+what would supply it; the GOT redirect for calls into another loaded object
+(`tests/got_reach_selftest.cpp`) is not offered to modules yet. When you need a
+function that is refused, close the gap in the core.
 
 ## One source of truth for every fact
 

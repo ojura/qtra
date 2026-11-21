@@ -10,7 +10,7 @@
 // what a patched entry holds never touch it, and constructing one here would
 // need a display for something none of these questions involve.
 
-#include "agent/module_manager.h"
+#include "cube_patches.h"
 #include "agent/build_id.h"
 #include "agent/module_registry.h"
 #include "agent/patch_registry.h"
@@ -58,7 +58,7 @@ int main(int argc, char** argv)
 
     std::printf("a module remains visible across adapter turnover\n");
     {
-        auto first = std::make_unique<ModuleManager>(nullptr);
+        auto first = std::make_unique<CubePatches>(nullptr);
         QString error;
         runtime_agent::ModuleRegistry::LoadedModule* module = registry.loadSnippet(modulePath, error);
         check(module != nullptr, qPrintable(QStringLiteral("loaded %1: %2")
@@ -75,7 +75,7 @@ int main(int argc, char** argv)
 
         // The adapter is gone. The registry is process-lifetime, and a successor
         // must see the same module record rather than a private copy.
-        auto second = std::make_unique<ModuleManager>(nullptr);
+        auto second = std::make_unique<CubePatches>(nullptr);
         runtime_agent::ModuleRegistry::LoadedModule* survivor = second->module(loadedId);
         check(survivor != nullptr, "a later adapter finds the same registry module");
         if (survivor != nullptr) {
@@ -161,7 +161,7 @@ int main(int argc, char** argv)
         runtime_agent::PatchManager& patches =
             runtime_agent::PatchRegistry::instance().forEntry(entry);
 
-        auto owner = std::make_unique<ModuleManager>(nullptr);
+        auto owner = std::make_unique<CubePatches>(nullptr);
         QString error;
         runtime_agent::ModuleRegistry::LoadedModule* binder = registry.loadSnippet(modulePath, error);
         check(binder != nullptr, "loaded a module to own the binding");
@@ -204,7 +204,7 @@ int main(int argc, char** argv)
 
             // The adapter is gone. The binding is not, and neither is what is
             // needed to say whose it is.
-            auto successor = std::make_unique<ModuleManager>(nullptr);
+            auto successor = std::make_unique<CubePatches>(nullptr);
             const QJsonObject found = successor->patchStatus();
             check(found.value(QStringLiteral("entryState")).toString()
                       == QStringLiteral("replacement"),
