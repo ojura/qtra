@@ -1458,6 +1458,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         model = self.des_model()
         self.assertGreaterEqual(model["deferred"], 1)
         self.assertIn("inside the cube's paint", model["guardReason"])
+        self.assertIn("partyStage", [guard["owner"] for guard in model["guards"]])
         self.assertEqual(run(endpoint, "gui", {})["outcome"], "completed")
 
     def magic(self, words, enter=True):

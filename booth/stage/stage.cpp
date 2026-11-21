@@ -3545,7 +3545,7 @@ public:
                                   && !text(config, "data").isEmpty());
     }
 protected:
-    void showEvent(QShowEvent* e) override { frame_.start(); QWidget::showEvent(e); updatePlaybackControl(); }
+    void showEvent(QShowEvent* e) override { frame_.start(); QWidget::showEvent(e); updatePlaybackControl(); measureFootprints(); }
     void resizeEvent(QResizeEvent* e) override { QWidget::resizeEvent(e); measureFootprints(); }
     void hideEvent(QHideEvent* e) override {
         frame_.stop(); if (playbackButton_) playbackButton_->hide(); if (playbackStatus_) playbackStatus_->hide();
@@ -5725,12 +5725,15 @@ private:
     // which has no mark, at its delivery scale), facing the same way, carrying
     // nothing, at one fixed moment of its animation. Its walk, hops, turns and
     // deliveries do not change it; the pane's size and graphicsScale do. It is
-    // measured when one of those changed, never from a frame, and
+    // measured when one of those changed while the stage is shown, never from
+    // a frame, and
     // footprints.publications in the status counts each change it published.
     void measureFootprints()
     {
         const double w = width(), h = height();
-        if (!des_ || w <= 0 || h <= 0) return;
+        // Measured once the stage is shown at its pane's size, not at the
+        // sizes it passes through while it comes up.
+        if (!des_ || !isVisible() || w <= 0 || h <= 0) return;
         const std::array<double, 3> key{w, h, graphicsScale()};
         if (key == footprintKey_) return;
         footprintKey_ = key;
