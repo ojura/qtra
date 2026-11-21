@@ -39,6 +39,7 @@
 #include "agent/coverage_manifest.h"
 #include "agent/patch_manager.h"
 
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QString>
@@ -118,6 +119,15 @@ private:
 
     QThread* m_thread = nullptr;
     std::function<void(void*)> m_observer;
+
+    // How each entry's one write went, for status: how long arrivals were
+    // held and how many other threads were observed.
+    struct WriteRecord {
+        qint64 heldMicroseconds = 0;
+        qint64 drainedMicroseconds = 0;
+        qint64 threadsObserved = 0;
+    };
+    QHash<void*, WriteRecord> m_writes;
 };
 
 } // namespace runtime_agent

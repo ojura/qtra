@@ -11,8 +11,10 @@
 #include <QCoreApplication>
 #include <QThread>
 
-#include <dlfcn.h>
+#include <chrono>
 #include <unordered_set>
+
+#include <dlfcn.h>
 
 namespace runtime_agent {
 namespace {
@@ -179,6 +181,12 @@ std::int32_t PatchService::prepareEntry(void* target,
     const bool installed = prepared
         ? patches.installGateway(site, admission, quiescer, nativeError, writer)
         : patches.installRelocatedGateway(plan, admission, quiescer, nativeError, writer);
+    if (!atBoundary) {
+        m_writes.insert(target, WriteRecord{
+            std::chrono::duration_cast<std::chrono::microseconds>(drain.held()).count(),
+            std::chrono::duration_cast<std::chrono::microseconds>(drain.drained()).count(),
+            static_cast<qint64>(drain.threadsObserved())});
+    }
     if (!installed) {
         error = QStringLiteral("installing a gateway at %1 failed: %2")
                     .arg(name, QString::fromStdString(!drain.refusal().empty() ? drain.refusal()
@@ -351,6 +359,13 @@ QJsonArray PatchService::entries()
         if (status.threadsAtInstall.has_value()) {
             item.insert(QStringLiteral("threadsAtInstall"),
                         static_cast<qint64>(*status.threadsAtInstall));
+        }
+        if (const auto write = m_writes.constFind(entry); write != m_writes.constEnd()) {
+            item.insert(QStringLiteral("write"),
+                        QJsonObject{{QStringLiteral("heldMicroseconds"), write->heldMicroseconds},
+                                    {QStringLiteral("drainedMicroseconds"),
+                                     write->drainedMicroseconds},
+                                    {QStringLiteral("threadsObserved"), write->threadsObserved}});
         }
         const CoverageDecision decision = coverageFor(entry);
         item.insert(QStringLiteral("coverage"),

@@ -178,6 +178,8 @@ TextWriteResult SpinAndDrain::write(void* address, const std::uint8_t* bytes,
     m_undrained.clear();
     m_refusal.clear();
     m_observed = 0;
+    m_held = std::chrono::nanoseconds{0};
+    m_drained = std::chrono::nanoseconds{0};
     if (bytes == nullptr || !usableAt(address, size, m_refusal)) {
         result.failedOperation = "spin-and-drain is not usable at this entry";
         return result;
@@ -202,6 +204,7 @@ TextWriteResult SpinAndDrain::write(void* address, const std::uint8_t* bytes,
     std::uint16_t original = 0;
     std::memcpy(&original, address, sizeof original);
     storeHead(address, spinWord);
+    const auto spun = std::chrono::steady_clock::now();
     syncCores();
 
     const auto from = reinterpret_cast<std::uintptr_t>(address);
@@ -240,8 +243,10 @@ TextWriteResult SpinAndDrain::write(void* address, const std::uint8_t* bytes,
         std::this_thread::sleep_for(std::chrono::microseconds{200});
     }
 
+    m_drained = std::chrono::steady_clock::now() - spun;
     if (!pending.empty()) {
         storeHead(address, original);
+        m_held = std::chrono::steady_clock::now() - spun;
         syncCores();
         (void)::mprotect(mapping, mappingSize, PROT_READ | PROT_EXEC);
         std::ostringstream message;
@@ -264,6 +269,7 @@ TextWriteResult SpinAndDrain::write(void* address, const std::uint8_t* bytes,
     std::uint16_t head = 0;
     std::memcpy(&head, bytes, sizeof head);
     storeHead(address, head);
+    m_held = std::chrono::steady_clock::now() - spun;
     syncCores();
     __builtin___clear_cache(static_cast<char*>(address), static_cast<char*>(address) + size);
 

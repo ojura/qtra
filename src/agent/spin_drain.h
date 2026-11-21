@@ -83,12 +83,20 @@ public:
     }
     [[nodiscard]] std::string refusal() const { return m_refusal; }
 
+    // From the last write: how long threads arriving at the entry were held,
+    // from storing the spin to storing the new head (or putting the old one
+    // back), and how much of that was spent showing the other threads outside.
+    [[nodiscard]] std::chrono::nanoseconds held() const noexcept { return m_held; }
+    [[nodiscard]] std::chrono::nanoseconds drained() const noexcept { return m_drained; }
+
 private:
     std::chrono::milliseconds m_deadline;
     std::chrono::microseconds m_runtimeThatClears;
     std::size_t m_observed = 0;
     std::vector<UndrainedThread> m_undrained;
     std::string m_refusal;
+    std::chrono::nanoseconds m_held{0};
+    std::chrono::nanoseconds m_drained{0};
 };
 
 } // namespace runtime_agent
