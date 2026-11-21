@@ -82,8 +82,11 @@ application when you work there.
   application would, that application keeps the piece, and the core gets the
   general mechanism it plugs into: agentctl starts and recovers hosts, and each
   application supplies its manifest.
-- Report each core gap you found and how you closed it. When you leave one
-  open, say what closing it would take.
+- A place where the core falls short of the goals stated here is a defect to
+  fix when you find it, in a worktree, with a test. Whether it predates your
+  work does not matter, and review decides when a fix lands, not whether it is
+  built. Report each gap you found and how you closed it; if something blocks
+  the fix, say what, and what removing it takes.
 
 ## Fix the process, not the spot
 
