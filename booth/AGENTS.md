@@ -22,7 +22,9 @@ and to those shared headers, on top of the repository's `AGENTS.md`.
   on the same PID and listening socket and carries its in-memory state over
   (`Party.HANDOVER_REBUILT` in `server.py` lists what each generation builds
   for itself instead). State a new attribute must not carry goes in that list;
-  a test fails when the state holds a value the handover cannot carry.
+  a test fails when the state holds a value the handover cannot carry. The
+  mechanism is qtra's `tools/pyhandover.py`; `server.py` holds only the
+  service's policy.
 
 ## Shared rules the party already has
 

@@ -36,8 +36,10 @@ def free_port():
 
 class PrivateService:
     def __init__(self, root):
-        self.code = root / 'service'
+        self.code = root / 'booth' / 'service'
         shutil.copytree(HERE, self.code, ignore=shutil.ignore_patterns('__pycache__', 'test_*.py'))
+        (root / 'tools').mkdir()
+        shutil.copy(HERE.parents[1] / 'tools' / 'pyhandover.py', root / 'tools')
         self.data = root / 'data'
         self.port = free_port()
         self.log = (root / 'server.log').open('w+')
@@ -251,7 +253,7 @@ class HandoverState(unittest.TestCase):
         old.cancel_search({'searchId': 'tombstone-2'})
         old.admin('presence', {'agentSessionId': 'agent-2', 'sequence': 4, 'state': 'online'})
         old._queue_signature = ('uid-a', 'uid-b')
-        state = server.decode_handover(server.encode_handover({'generation': 1, **old.handover_state()}))
+        state = server.pyhandover.decode(server.pyhandover.encode({'generation': 1, **old.handover_state()}))
         carried = set(vars(old)) - old.HANDOVER_REBUILT
         self.assertEqual(set(state['party']), carried)
         new = self.party('new', state)
@@ -267,7 +269,7 @@ class HandoverState(unittest.TestCase):
             with self.subTest(value=type(value).__name__):
                 old.mood_votes = {'guest': value}
                 with self.assertRaisesRegex(ValueError, 'cannot carry'):
-                    server.encode_handover(old.handover_state())
+                    server.pyhandover.encode(old.handover_state())
 
     def test_attributes_on_one_side_only_are_reported(self):
         old = self.party('old')
@@ -278,9 +280,11 @@ class HandoverState(unittest.TestCase):
         self.assertEqual(new.handover_report, {'dropped': ['retired_attribute'], 'notCarried': ['mood_votes']})
 
     def test_speech_work_in_progress_refuses_the_reload(self):
-        audio = SimpleNamespace(pending_work=lambda: ['a dedication is being spoken'])
-        host = SimpleNamespace(reload=None, reload_lock=threading.Lock(), party=SimpleNamespace(audio=audio))
-        result, status = server.Server.accept_reload(host, {})
+        host = server.Server(('127.0.0.1', 0), server.Handler)
+        self.addCleanup(host.server_close)
+        host.party = SimpleNamespace(audio=SimpleNamespace(pending_work=lambda: ['a dedication is being spoken']),
+                                     handover_state=lambda: {}, data=self.root)
+        result, status = server.request_reload(host, {})
         self.assertEqual(status, 409)
         self.assertIn('a dedication is being spoken', result['error'])
         self.assertIsNone(host.reload)
