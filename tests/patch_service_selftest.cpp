@@ -276,6 +276,15 @@ void* slotMalloc(const std::size_t size)
     return slotOriginal.load(std::memory_order_acquire)(size);
 }
 
+// A second binding on the same slot, calling the original it was handed.
+std::atomic<Allocator> upperOriginal{nullptr};
+std::atomic<long> upperCalls{0};
+void* slotMallocUpper(const std::size_t size)
+{
+    upperCalls.fetch_add(1);
+    return upperOriginal.load(std::memory_order_acquire)(size);
+}
+
 // Counts its calls and continues into the original.
 long localReplacement(const long x)
 {
@@ -995,6 +1004,47 @@ int main(int argc, char** argv)
             block[0] = 'z';
         }
         check(slotCalls.load() == after, QStringLiteral("and QtCore allocates without it again"));
+    }
+
+    std::printf("a slot binding is handed the function as original, which still works once the "
+                "binding below it is released\n");
+    {
+        runtime_agent::PatchBinding lower;
+        runtime_agent::PatchBinding upper;
+        QString error;
+        const bool stacked =
+            service.bindSlot(QStringLiteral("libQt6Core.so"), QStringLiteral("malloc"),
+                             reinterpret_cast<void*>(&slotMalloc), 13, lower, error,
+                             [](const runtime_agent::PatchBinding& prepared) {
+                                 slotOriginal.store(reinterpret_cast<Allocator>(prepared.original));
+                             }) == RUNTIME_AGENT_PATCH_OK
+            && service.bindSlot(QStringLiteral("libQt6Core.so"), QStringLiteral("malloc"),
+                                reinterpret_cast<void*>(&slotMallocUpper), 14, upper, error,
+                                [](const runtime_agent::PatchBinding& prepared) {
+                                    upperOriginal.store(reinterpret_cast<Allocator>(prepared.original));
+                                }) == RUNTIME_AGENT_PATCH_OK;
+        check(stacked && upper.original == lower.original
+                  && upper.previous == reinterpret_cast<void*>(&slotMalloc)
+                  && lower.previous == lower.original,
+              QStringLiteral("both are handed QtCore's malloc as original, and the upper one the "
+                             "lower replacement as previous: %1")
+                  .arg(error));
+        std::vector<std::uint64_t> released;
+        error.clear();
+        check(service.release({lower.id}, false, released, error) == RUNTIME_AGENT_PATCH_OK,
+              QStringLiteral("the lower binding released first: %1").arg(error));
+        const long lowerBefore = slotCalls.load();
+        const long upperBefore = upperCalls.load();
+        {
+            QByteArray block(1 << 20, 'x');
+            block[0] = 'u';
+            check(block.at(0) == 'u', QStringLiteral("QtCore allocates through the upper binding"));
+        }
+        check(upperCalls.load() > upperBefore && slotCalls.load() == lowerBefore,
+              QStringLiteral("whose original reaches malloc without the released replacement"));
+        error.clear();
+        check(service.release({upper.id}, false, released, error) == RUNTIME_AGENT_PATCH_OK,
+              QStringLiteral("and the upper one released: %1").arg(error));
     }
 
     std::printf("an address that is not a function's entry is refused, and why\n");

@@ -820,9 +820,13 @@ std::int32_t PatchService::bindSlot(const QString& caller,
         processRequiresLandingPads() ? LandingPadRule::Required : LandingPadRule::NotChecked;
     if (!GotRegistry::instance().bind(site, replacement, owner, landingPad,
                                       binding, why, [&](const GotBinding& prepared) {
+                                          // As every binding's: original is
+                                          // what the loader put in the slot,
+                                          // previous what this one displaced.
                                           PatchBinding handed;
                                           handed.id = prepared.id;
-                                          handed.original = prepared.previous;
+                                          handed.original = prepared.original;
+                                          handed.previous = prepared.previous;
                                           if (beforeSelect) {
                                               beforeSelect(handed);
                                           }
@@ -831,7 +835,8 @@ std::int32_t PatchService::bindSlot(const QString& caller,
         return RUNTIME_AGENT_PATCH_BIND_REFUSED;
     }
     out.id = binding.id;
-    out.original = binding.previous;
+    out.original = binding.original;
+    out.previous = binding.previous;
     return RUNTIME_AGENT_PATCH_OK;
 }
 

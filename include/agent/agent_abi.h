@@ -383,8 +383,10 @@ struct RuntimeAgentHost {
     // slot goes to replacement. One aligned store and no code written, so the
     // rules about a function's first instructions do not apply; it reaches the
     // calls of that one object, not every caller of the function. out is filled
-    // before the slot names the replacement; out->original is what it
-    // displaced. Released with patch_unbind; listed in patch.entries with kind
+    // before the slot names the replacement: out->original is what the loader
+    // put in the slot, the function itself, and out->previous what this
+    // binding displaced, as for patch_bind. Released with patch_unbind, in any
+    // order; listed in patch.entries with kind
     // "slot". symbol_utf8 spelled "&name" (or "&0x<address>") asks instead for
     // the data word of that object holding the function's address, which code
     // reads and calls through ("&name@0x<offset>" names one of several;

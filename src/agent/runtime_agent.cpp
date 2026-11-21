@@ -2559,7 +2559,7 @@ std::int32_t RuntimeAgent::hostPatchBindSlot(void* agentContext,
     const std::int32_t result = runtime_agent::PatchService::instance().bindSlot(
         QString::fromUtf8(caller), QString::fromUtf8(symbol), replacement, context->module->id,
         binding, error, [out](const runtime_agent::PatchBinding& prepared) {
-            *out = RuntimeAgentPatchBinding{prepared.id, prepared.original, prepared.original};
+            *out = RuntimeAgentPatchBinding{prepared.id, prepared.original, prepared.previous};
         });
     if (result != RUNTIME_AGENT_PATCH_OK) {
         lease->publishEvent(QStringLiteral("patch.bindRefused"),
