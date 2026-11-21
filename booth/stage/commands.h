@@ -156,6 +156,35 @@ public:
         for (const auto& entry : entries_) if (&entry.command == command) return entry.names;
         return {};
     }
+    // A word a guest can type: the command it runs, and whether it is one of
+    // the command's aliases rather than its name.
+    struct Word { QString word; const Command* command; bool alias; };
+    // Every word of every live command, in list() order: each command's name
+    // and then its aliases, spelled as registered, once for each folded form,
+    // and only the ones a newer registration has not taken. The command list
+    // for "/", completion, /moduli and /pomoć all read this, so they list the
+    // same words.
+    std::vector<Word> words() const
+    {
+        std::vector<Word> result;
+        for (const auto* command : list()) for (auto& word : wordsOf(command)) result.push_back(std::move(word));
+        return result;
+    }
+    std::vector<Word> wordsOf(const Command* command) const
+    {
+        std::vector<Word> result;
+        const QStringList owned = namesOf(command);
+        QStringList seen;
+        QStringList spellings{command->name};
+        spellings << command->aliases;
+        for (const auto& spelling : std::as_const(spellings)) {
+            const QString folded = foldCommand(spelling);
+            if (!owned.contains(folded) || seen.contains(folded)) continue;
+            seen << folded;
+            result.push_back({spelling, command, foldCommand(command->name) != folded});
+        }
+        return result;
+    }
     QString ownerOf(const Command* command) const
     {
         for (const auto& entry : entries_)

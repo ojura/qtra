@@ -119,6 +119,31 @@ class PartyDance(unittest.TestCase):
         self.assertEqual(result["outcome"], "completed", result)
         return result["result"]
 
+    def test_every_word_of_every_command_is_listed_and_completed(self):
+        """The command list for "/", /moduli and /pomoć list every word of
+        every registered command, the act jumps included, and completion
+        offers exactly the words that start with what was typed."""
+        import unicodedata
+
+        def fold(word):
+            word = word.casefold().replace("đ", "d")
+            return "".join(c for c in unicodedata.normalize("NFD", word) if unicodedata.category(c) != "Mn")
+
+        self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path)
+        words = ["/" + w for command in self.stage.run_stage()["magicCommands"]["commands"] for w in command["words"]]
+        for act in ("disko", "trake", "konga", "stadion", "kolo", "tramvaj", "matrica"):
+            self.assertIn("/" + act, words)
+        listed = [s.strip() for s in self.stage.magic("/", enter=False)["commands"]["suggestions"]]
+        self.assertEqual(sorted(listed), sorted(words), "the list for / is not every word")
+        for line in ("/moduli", "/pomoć"):
+            self.stage.magic(line)
+            text = [o["text"] for o in self.stage.console_job(line, "ok")["output"]]
+            shown = {token.strip(",") for row in text for token in row.split()}
+            self.assertEqual([w for w in words if w not in shown], [], f"{line} leaves words out")
+        for prefix in sorted({fold(w)[:2] for w in words}):
+            offered = [s.strip() for s in self.stage.magic(prefix, enter=False)["commands"]["suggestions"]]
+            self.assertEqual(sorted(offered), sorted(w for w in words if fold(w).startswith(prefix)), prefix)
+
     def test_beat_animation_act_change_and_release_preserve_desk(self):
         self.stage.set_text("partyMessage", "Dino, pa još Dino.\nI ples!")
         self.client.request("object.invoke", {"objectName": "partyMessage", "method": "setFocus"})

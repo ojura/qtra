@@ -1884,12 +1884,14 @@ private:
     }
     QJsonObject commandStatus() const
     {
-        QJsonArray rows, names;
+        QJsonArray rows, names, words;
         for (int i = 0; i < results_->count() && suggestionState_ == QStringLiteral("commands"); ++i)
             rows.append(results_->item(i)->data(commandRole).toString());
         if (commands_) for (const auto* command : commands_->list()) names.append(command->name);
+        if (commands_) for (const auto& word : commands_->words()) words.append(word.word);
         return {{QStringLiteral("mode"), commandMode()}, {QStringLiteral("busy"), commandBusy_}, {QStringLiteral("runs"), commandRuns_},
-                {QStringLiteral("suggestions"), rows}, {QStringLiteral("names"), names}, {QStringLiteral("last"), lastCommand_}};
+                {QStringLiteral("suggestions"), rows}, {QStringLiteral("names"), names}, {QStringLiteral("words"), words},
+                {QStringLiteral("last"), lastCommand_}};
     }
     // Lists the commands that match the typed name, or the first argument's
     // choices once the name is complete.
@@ -1929,22 +1931,17 @@ private:
                                 arguments(chosen->usage), chosen->help, chosen->group, int(call.word.size()) + 1,
                                 value(chosen->now), value(chosen->blocked)});
         } else if (naming) {
+            // A row for every word that starts with what was typed: "/" lists
+            // every name and alias, and /ko offers /kolo as well as /konga.
             const QString typed = party_scene::foldCommand(call.word);
-            for (const auto* command : commands_->list()) {
-                // One row for a matching canonical name; otherwise a row per
-                // matching alias, so /ko offers /kolo as well as /konga.
-                QStringList shown;
-                if (party_scene::foldCommand(command->name).startsWith(typed)) shown << command->name;
-                else for (const auto& candidate : commands_->namesOf(command)) if (candidate.startsWith(typed)) shown << candidate;
+            for (const auto& [name, command, alias] : commands_->words()) {
+                if (!party_scene::foldCommand(name).startsWith(typed)) continue;
                 const bool argument = !command->usage.isEmpty() || !command->choices.isEmpty();
-                for (const auto& name : std::as_const(shown)) {
-                    const bool alias = name != command->name;
-                    rows.push_back({QStringLiteral("/%1 %2").arg(name, alias ? QString() : command->usage).simplified() + QStringLiteral(": ") + command->help,
-                                    QStringLiteral("/") + name + (argument && !alias ? QStringLiteral(" ") : QString()), command->help,
-                                    MagicCommand, QStringLiteral("/") + name,
-                                    alias ? QStringLiteral("= /") + command->name : arguments(command->usage), command->help, command->group,
-                                    int(typed.size()) + 1, value(command->now), value(command->blocked)});
-                }
+                rows.push_back({QStringLiteral("/%1 %2").arg(name, alias ? QString() : command->usage).simplified() + QStringLiteral(": ") + command->help,
+                                QStringLiteral("/") + name + (argument && !alias ? QStringLiteral(" ") : QString()), command->help,
+                                MagicCommand, QStringLiteral("/") + name,
+                                alias ? QStringLiteral("= /") + command->name : arguments(command->usage), command->help, command->group,
+                                int(typed.size()) + 1, value(command->now), value(command->blocked)});
             }
         }
         {
@@ -2031,12 +2028,17 @@ private:
                     QTimer::singleShot(0, this, [this] { setComposerText(QStringLiteral("/"), 1, 1); composerChanged(); message_->setFocus(); });
                     return;
                 }
-                QString group; int count = 0;
-                for (const auto* command : commands_->list()) {
+                // Every word, as the list for "/" shows it: a name with its
+                // arguments and help, an alias with the command it runs.
+                QString group; QSet<const party_scene::Command*> commands; int names = 0;
+                for (const auto& [name, command, alias] : commands_->words()) {
                     if (command->group != group) { group = command->group; call.say(group.isEmpty() ? QStringLiteral("Ostalo") : group, party_scene::Output::Progress); }
-                    call.say(QStringLiteral("/%1 %2  %3").arg(command->name, command->usage, command->help).simplified()); ++count;
+                    call.say(alias ? QStringLiteral("/%1  = /%2").arg(name, command->name)
+                                   : QStringLiteral("/%1 %2  %3").arg(name, command->usage, command->help).simplified());
+                    commands.insert(command); ++names;
                 }
-                reply(true, QStringLiteral("%1 naredbi. Klik na naredbu stavlja je u Magic box; Tab dovršava, ↑ vraća prošle.").arg(count));
+                reply(true, QStringLiteral("%1 naredbi, %2 imena. Klik na naredbu stavlja je u Magic box; Tab dovršava, ↑ vraća prošle.")
+                                .arg(commands.size()).arg(names));
             }});
         registerConsoleCommands();
     }
@@ -2104,11 +2106,19 @@ private:
             });
         add(QStringLiteral("moduli"), {QStringLiteral("modules")}, QString(), QStringLiteral("Koji modul nosi koje naredbe"), {},
             [this](const CommandCall& call, CommandReply reply) {
-                QMap<QString, QStringList> owned; int size = 0;
-                for (const auto* command : commands_->list()) { owned[commands_->ownerOf(command)] << QStringLiteral("/") + command->name; ++size; }
+                // Each module's commands with every word they answer to.
+                QMap<QString, QStringList> owned; QMap<QString, QSet<const party_scene::Command*>> counted; qsizetype size = 0;
+                for (const auto& [name, command, alias] : commands_->words()) {
+                    const QString owner = commands_->ownerOf(command);
+                    owned[owner] << QStringLiteral("/") + name;
+                    counted[owner].insert(command);
+                }
                 for (auto owner = owned.begin(); owner != owned.end(); ++owner) {
-                    call.say(QStringLiteral("⊕ %1, %2 naredbi").arg(ownerLabel(owner.key())).arg(owner.value().size()), Output::Progress);
+                    const qsizetype commands = counted.value(owner.key()).size();
+                    call.say(QStringLiteral("⊕ %1, %2 naredbi, %3 imena").arg(ownerLabel(owner.key())).arg(commands).arg(owner.value().size()),
+                             Output::Progress);
                     call.say(owner.value().join(QStringLiteral(", ")));
+                    size += commands;
                 }
                 reply(true, QStringLiteral("%1 naredbi u %2 modula.").arg(size).arg(owned.size()));
             });
@@ -2133,7 +2143,7 @@ private:
         if (!command) { reply(false, QStringLiteral("Nepoznata naredba /%1. Upiši / za popis.").arg(word)); return; }
         call.say(QStringLiteral("/%1 %2").arg(command->name, command->usage).simplified(), party_scene::Output::Progress);
         call.say(command->help);
-        QStringList names; for (const auto& name : commands_->namesOf(command)) names << QStringLiteral("/") + name;
+        QStringList names; for (const auto& word : commands_->wordsOf(command)) names << QStringLiteral("/") + word.word;
         if (names.size() > 1) call.say(QStringLiteral("imena: ") + names.join(QStringLiteral(", ")));
         if (!command->choices.isEmpty()) call.say(QStringLiteral("izbori: ") + command->choices.join(QStringLiteral(", ")));
         // The same state the popup shows: the current value or transition, or
@@ -6439,9 +6449,12 @@ private:
     QJsonObject commandsStatus() const
     {
         QJsonArray list;
-        if (commands_) for (const auto* command : commands_->list())
+        if (commands_) for (const auto* command : commands_->list()) {
+            QStringList words; for (const auto& word : commands_->wordsOf(command)) words << word.word;
             list.append(QJsonObject{{QStringLiteral("name"), command->name}, {QStringLiteral("names"), QJsonArray::fromStringList(commands_->namesOf(command))},
+                                    {QStringLiteral("words"), QJsonArray::fromStringList(words)},
                                     {QStringLiteral("group"), command->group}, {QStringLiteral("owner"), commands_->ownerOf(command)}});
+        }
         return {{QStringLiteral("file"), commandsFile_}, {QStringLiteral("error"), commandsError_},
                 {QStringLiteral("declared"), commandsDeclared_}, {QStringLiteral("commands"), list}};
     }

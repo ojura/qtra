@@ -461,11 +461,13 @@ private:
         if (!commands_) return;
         QList<QPair<QString, QString>> names;
         for (const auto& [act, croatian] : danceActTable()) names.append({croatian, act});
-        QStringList aliases{QStringLiteral("dance")}, choices;
-        for (const auto& [croatian, act] : names) { aliases << croatian; choices << croatian; }
+        QStringList aliases{QStringLiteral("dance")}, choices, jumps;
+        for (const auto& [croatian, act] : names) { aliases << croatian; choices << croatian; jumps << QStringLiteral("/") + croatian; }
         choices << QStringLiteral("auto") << QStringLiteral("zadrži");
+        // The help names every act's own command, from the same table.
+        const QString last = jumps.takeLast();
         commands_->add(this, {danceCommand_.name(), aliases, QStringLiteral("<ples>|auto|zadrži"),
-            QStringLiteral("Mijenja ples; /kolo, /tramvaj i ostali odmah skaču na njega"), QStringLiteral("Ples"), choices,
+            QStringLiteral("Mijenja ples; %1 i %2 odmah skaču na njega").arg(jumps.join(QStringLiteral(", ")), last), QStringLiteral("Ples"), choices,
             [this, names, choices](const party_scene::CommandCall& call, party_scene::CommandReply reply) {
                 // "/kolo" names the act itself; "/ples kolo" names it as an argument.
                 const QString word = party_scene::foldCommand(call.word) == party_scene::foldCommand(danceCommand_.name())
