@@ -57,10 +57,13 @@ struct Mark {
 // - "scenery": a piece of the set, such as the disco ball.
 // - "prop": a prop the act's performers carry, where it was drawn in the
 //   act's last frame.
-// - "panel": one of the stage's own panels over the set, such as the card
-//   of the song playing; the stage publishes these (Formations::setPanels).
+// - "panel": one of the stage's own panels or controls over the set: every
+//   card it draws there (the song playing, the request card and its QR code,
+//   the karaoke card, the caption, a bubble, the book, the queue preview) and
+//   every widget it shows there, such as its playback button; the stage
+//   publishes these (Formations::setPanels).
 // The act's props keep clear of every kind; visiting performers keep clear
-// of text and props.
+// of text and props; an act's controls keep clear of panels (placeControl).
 struct KeepClear {
     QString name;            // the text's or actor's name, as in the scene's reports
     QRectF box;
@@ -175,6 +178,29 @@ inline bool keepsClear(const QRectF& box, const std::vector<QRectF>& regions, do
     return std::none_of(regions.begin(), regions.end(), [&](const QRectF& r) {
         return !r.isEmpty() && r.adjusted(-gap, -gap, gap, gap).intersects(box);
     });
+}
+
+// Where an act's control stands, such as the matrix act's lens button, which
+// an act puts over its own set: at `wanted`, or moved the shortest way inside
+// `limit` (preferring up) out of every panel the stage shows (Formations::
+// panels), so an act's control never covers one of the stage's panels or
+// controls. `covered` names the panel it had to keep clear of. When no place
+// inside `limit` keeps clear of them all, `box` is empty and the control is
+// not shown while `covered` is there.
+struct ControlPlace { QRectF wanted, box; QString covered; };
+inline ControlPlace placeControl(const QRectF& wanted, const std::vector<KeepClear>& panels, double gap, const QRectF& limit)
+{
+    std::vector<QRectF> boxes;
+    QString covered;
+    for (const auto& panel : panels) {
+        if (!panel.shown || panel.box.isEmpty()) continue;
+        boxes.push_back(panel.box);
+        if (covered.isEmpty() && panel.box.adjusted(-gap, -gap, gap, gap).intersects(wanted)) covered = panel.name;
+    }
+    if (covered.isEmpty()) return {wanted, wanted, {}};
+    const QRectF moved = wanted.translated(clearOffset(wanted, boxes, gap, limit, QPointF(0, -1)));
+    if (limit.contains(moved) && keepsClear(moved, boxes, gap)) return {wanted, moved, covered};
+    return {wanted, QRectF(), covered};
 }
 
 class Formations final : public QObject {

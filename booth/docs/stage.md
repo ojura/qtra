@@ -901,10 +901,31 @@ glass, turns the enlarging on and off, as do `/matrica zumiraj uključeno` and
 flow in focus stays in its place on the map and only the rest of the map steps
 back around it, at the same pace and with the same hold before its dots run.
 The button shows only in the matrix act and stands on the cube, as the stage's
-buttons do, since the dance's own layer lets the mouse through. The dance
-keeps the setting in its handover entry (`lensZoom`) and reports it, with the
-button's place, as `lensZoom` and `lensButton`; the board reports it as
-`focus.lensZoom`.
+buttons do, since the dance's own layer lets the mouse through. The setting
+has one owner, the board (`DesBoard::Settings`): the board makes each new
+layout on a worker thread and takes it on show without touching its owner's
+settings, so the setting holds across every layout; the button only shows it,
+and the dance reads it from the board for its handover entry (`lensZoom`),
+its status and `/postavi`. The dance reports it as `lensZoom` and the button
+as `lensButton`, whose `showsSetting` is false if the button's state ever
+differs from the setting; the board reports it as `focus.lensZoom`.
+
+The button is an act's control over the stage, and an act's control never
+covers one of the stage's panels or controls (`party_scene::placeControl` in
+`formation.h`). Where a panel the stage shows meets the button's place, such
+as the karaoke card, the button moves up inside the board, its margin clear of
+the panel; while no place on the board keeps clear of them, it is not shown.
+`lensButton.keptClearOf` names the panel it moved for or hid behind.
+
+The stage publishes as its panels everything it shows over the set: each card
+it draws goes through one function that also records it (`drawPanel`; the
+QR code and the book's photograph through `recordPanel`), so the song card,
+the request card, the karaoke card, the caption, a delivery's bubble, the
+book and the queue preview are published by drawing them, and each widget it
+puts over the set is registered where it is made (`overSet`) and published
+while visible: the playback button, its status line, the shortcut row and the
+untimed lyrics' view. The act's props keep clear of all of them, as of its
+own set.
 
 The act does not know how large the cast draws its performers, so the stage
 places them. Every frame it measures what each robot draws, carried record

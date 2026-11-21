@@ -441,11 +441,14 @@ public:
                 {QStringLiteral("burstActive"), seconds() - burstStart_ < Burst::life},
                 {QStringLiteral("clockSeconds"), seconds()},
                 {QStringLiteral("props"), propReport_}, {QStringLiteral("propThemes"), propThemeReport()},
-                {QStringLiteral("lensZoom"), lensZoom_},
+                {QStringLiteral("lensZoom"), view_.lensZoom()},
                 {QStringLiteral("lensButton"), QJsonObject{
                     {QStringLiteral("visible"), lensButton_ && lensButton_->isVisible()},
                     {QStringLiteral("checked"), lensButton_ && lensButton_->isChecked()},
-                    {QStringLiteral("bounds"), lensButton_ ? rectJson(lensButton_->geometry()) : QJsonArray()}}},
+                    {QStringLiteral("showsSetting"), lensButton_ && lensButton_->isChecked() == view_.lensZoom()},
+                    {QStringLiteral("bounds"), lensButton_ ? rectJson(lensButton_->geometry()) : QJsonArray()},
+                    {QStringLiteral("wanted"), rectJson(lensPlace_.wanted)},
+                    {QStringLiteral("keptClearOf"), lensPlace_.covered}}},
                 {QStringLiteral("keepClear"), regionReport_}, {QStringLiteral("motion"), party_motion::report(width())},
                 {QStringLiteral("matrix"), view_.status()}};
     }
@@ -556,12 +559,12 @@ private:
     QString currentAct() const { return onStage_; }
     // The scene's fade group of an act's actors.
     static QString actGroup(const QString& act) { return QStringLiteral("dance.act.") + act; }
-    // Whether the matrix act's lens enlarges the flow in focus (DesBoard::
-    // setLensZoom). The button and /matrica zumiraj set it, the handover
-    // carries it.
+    // Whether the matrix act's lens enlarges the flow in focus. The board
+    // holds the one setting (DesBoard::Settings), which keeps across its
+    // layouts; the button shows it, the button and /matrica zumiraj set it
+    // here, and the handover carries it.
     void setLensZoom(bool on)
     {
-        lensZoom_ = on;
         view_.setLensZoom(on);
         if (lensButton_) {
             const QSignalBlocker quiet(lensButton_);
@@ -576,17 +579,27 @@ private:
     void zoomLens(bool on, party_scene::CommandReply reply)
     {
         setLensZoom(on);
-        reply(true, lensZoom_ ? QStringLiteral("Povećavanje aktivnog dijela je uključeno.")
+        reply(true, view_.lensZoom() ? QStringLiteral("Povećavanje aktivnog dijela je uključeno.")
                               : QStringLiteral("Povećavanje aktivnog dijela je isključeno; ostatak se samo zatamni."));
     }
     // The lens button stands in the board's lower right corner while the
-    // matrix act is on stage (DesView::lensButtonPlace).
+    // matrix act is on stage (DesView::lensButtonPlace), placed by the rule
+    // for every act's control (party_scene::placeControl): it moves inside
+    // the board out of any panel or control the stage shows there, such as
+    // the karaoke card, and is left out while no place on the board keeps
+    // clear of them.
     void placeLensButton()
     {
         if (!lensButton_) return;
-        const bool shown = isVisible() && currentAct() == QStringLiteral("matrix");
+        lensPlace_ = {};
+        if (isVisible() && currentAct() == QStringLiteral("matrix")) {
+            const auto room = party_scene::DesView::lensButtonRoom(width(), height());
+            lensPlace_ = party_scene::placeControl(room.wanted, formations_ ? formations_->panels() : std::vector<party_scene::KeepClear>{},
+                                                   room.gap, room.limit);
+        }
+        const bool shown = !lensPlace_.box.isEmpty();
         if (shown) {
-            const QRect place = party_scene::DesView::lensButtonPlace(width(), height()).toAlignedRect();
+            const QRect place = lensPlace_.box.toAlignedRect();
             if (lensButton_->geometry() != place) {
                 lensButton_->setGeometry(place);
                 lensButton_->setIconSize(place.size() * lensIconShare);
@@ -869,7 +882,7 @@ private:
         commands_->addSetting(this, {QStringLiteral("zumiranje"), {QStringLiteral("zoom"), QStringLiteral("lensZoom")},
             {party_scene::switchWord(true), party_scene::switchWord(false)},
             QStringLiteral("Matrica povećava aktivni dio; isključeno samo zatamni ostatak"),
-            [this] { return party_scene::switchWord(lensZoom_); },
+            [this] { return party_scene::switchWord(view_.lensZoom()); },
             [this](const QString& value, party_scene::CommandReply reply) {
                 const auto on = party_scene::switchValue(value);
                 if (!on) { reply(false, QStringLiteral("zumiranje: upiši uključeno ili isključeno.")); return; }
@@ -1798,7 +1811,7 @@ private:
     qtra::DesMirror mirror_;   // the controller as the board reads it
     QString onStage_ = QStringLiteral("disco");
     QPointer<QPushButton> lensButton_;
-    bool lensZoom_ = true;
+    party_scene::ControlPlace lensPlace_;   // where the lens button stands, and the stage panel it keeps clear of
     quint64 actToken_ = 0;
     QHash<qint64, party_scene::CommandReply> volleyReplies_;
     qint64 volleyRuns_ = 0;
@@ -1835,7 +1848,7 @@ QJsonObject handover(const PartyDance& d)
                 {QStringLiteral("songKey"), d.songKey_}, {QStringLiteral("songRevision"), d.songRevision_},
                 {QStringLiteral("automaticTheme"), d.automaticTheme_}, {QStringLiteral("theme"), d.theme_},
                 {QStringLiteral("themeSource"), d.themeSource_}}},
-            {QStringLiteral("lensZoom"), d.lensZoom_}};
+            {QStringLiteral("lensZoom"), d.view_.lensZoom()}};
 }
 void PartyDance::keep()
 {

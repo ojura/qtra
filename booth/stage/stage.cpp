@@ -647,7 +647,9 @@ struct Panel {
     static constexpr double edge = .30, corner = 16, opacity = .84;
     static QColor fill(double opacity) { return QColor(11, 15, 29, qRound(255 * opacity)); }
 };
-void panel(QPainter& p, const QRectF& r, const QColor& stroke, double opacity = Panel::opacity)
+// Only PartyStage::drawPanel calls this, so every panel the stage draws is
+// also published (panelRegions).
+void panelShape(QPainter& p, const QRectF& r, const QColor& stroke, double opacity)
 {
     p.setPen(QPen(alpha(stroke, Panel::edge), 1));
     p.setBrush(Panel::fill(opacity));
@@ -4150,14 +4152,14 @@ public:
         connect(&poll_, &QTimer::timeout, this, [this] { readState(); updatePlaybackControl(); });
         poll_.start();
         auto* window = cube->window();
-        playbackButton_ = new QPushButton(cube_); playbackButton_->setObjectName(QStringLiteral("partyPlaybackButton"));
+        playbackButton_ = overSet(new QPushButton(cube_)); playbackButton_->setObjectName(QStringLiteral("partyPlaybackButton"));
         playbackButton_->setFocusPolicy(Qt::NoFocus); playbackButton_->setCursor(Qt::ArrowCursor);
         playbackButton_->installEventFilter(this);
         connect(playbackButton_, &QPushButton::clicked, this, [this] { setPlaybackPaused(); });
-        playbackStatus_ = new FitLabel(cube_); playbackStatus_->setObjectName(QStringLiteral("partyPlaybackStatus"));
+        playbackStatus_ = overSet(new FitLabel(cube_)); playbackStatus_->setObjectName(QStringLiteral("partyPlaybackStatus"));
         playbackStatus_->setAttribute(Qt::WA_TransparentForMouseEvents);
         playbackStatus_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        sourceLyricsText_ = new QTextBrowser(cube_); sourceLyricsText_->setObjectName(QStringLiteral("partySourceLyricsText"));
+        sourceLyricsText_ = overSet(new QTextBrowser(cube_)); sourceLyricsText_->setObjectName(QStringLiteral("partySourceLyricsText"));
         sourceLyricsText_->setReadOnly(true); sourceLyricsText_->setFocusPolicy(Qt::NoFocus);
         sourceLyricsText_->setTextInteractionFlags(Qt::NoTextInteraction);
         sourceLyricsText_->setOpenLinks(false); sourceLyricsText_->setOpenExternalLinks(false);
@@ -4210,7 +4212,7 @@ public:
         });
         for (std::size_t i = 0; i < guestShortcuts.size(); ++i) {
             auto* action = shortcutAction(static_cast<GuestShortcut>(i));
-            auto* button = new QPushButton(cube_); shortcutButtons_[i] = button;
+            auto* button = overSet(new QPushButton(cube_)); shortcutButtons_[i] = button;
             button->setObjectName(QString::fromUtf8(guestShortcuts[i].objectName).replace(QStringLiteral("Action"), QStringLiteral("ShortcutButton")));
             button->setFocusPolicy(Qt::NoFocus); button->setCursor(Qt::ArrowCursor); button->installEventFilter(this);
             connect(button, &QPushButton::clicked, action, &QAction::trigger);
@@ -4685,6 +4687,7 @@ protected:
     void paintAnimated(QPainter& p, const QRect& dirty)
     {
         animatedText_.clear(); textPass_ = &animatedText_;
+        animatedPanels_.clear(); panelPass_ = &animatedPanels_;
         p.setRenderHint(QPainter::Antialiasing); p.setRenderHint(QPainter::TextAntialiasing);
         const double w = width(), h = height(), t = seconds();
         const double u = layoutUnit(w, h);
@@ -4858,10 +4861,30 @@ protected:
         textPass_->insert(name, party_text::record(fit));
         return fit;
     }
+    // Draws one of the stage's panels and records it, under `name`, for the
+    // pass's panels: what the stage publishes as its panels over the set
+    // (panelRegions), which acts' props and controls keep clear of. A panel
+    // the act's set takes in is drawn unpublished.
+    void drawPanel(QPainter& p, const QString& name, const QRectF& box, const QColor& stroke, double opacity = Panel::opacity,
+                   bool published = true)
+    {
+        panelShape(p, box, stroke, opacity);
+        if (published) recordPanel(name, box, p.opacity());
+    }
+    // A part of a panel drawn otherwise, such as the QR code and the book's
+    // photograph, published the same way.
+    void recordPanel(const QString& name, const QRectF& box, double opacity = 1)
+    {
+        if (!box.isEmpty() && opacity > 0) panelPass_->push_back({name, box, true, QStringLiteral("panel")});
+    }
+    // A widget the stage shows over the set, such as its playback button and
+    // shortcut buttons, published while visible as the panels are.
+    template <class W> W* overSet(W* widget) { overSet_.emplace_back(widget); return widget; }
     // State-driven overlay: header, now playing, request card, book photograph and queue.
     void paintLayer(QPainter& p)
     {
         layerText_.clear(); textPass_ = &layerText_;
+        layerPanels_.clear(); panelPass_ = &layerPanels_;
         p.setRenderHint(QPainter::Antialiasing); p.setRenderHint(QPainter::TextAntialiasing);
         const double w = width(), h = height();
         const double u = layoutUnit(w, h);
@@ -4910,8 +4933,10 @@ protected:
             const double placeUnit = songCard_.isEmpty() ? u : std::min(u, songCard_.height() / SongCard::height);
             const QRectF place = songCard_.isEmpty() ? QRectF()
                 : QRectF(QPointF(songCard_.left(), songCard_.center().y() - SongCard::height * placeUnit / 2), QSizeF(songCard_.width(), SongCard::height * placeUnit));
-            if (usualShown > 0) drawSongCard(p, now, usual, u, usualShown, orange, white);
-            if (placeShown > 0) drawSongCard(p, now, place, placeUnit, placeShown, orange, white);
+            // The card in the place an act keeps for it is part of the act's
+            // set: it is not published, and nothing keeps clear of it there.
+            if (usualShown > 0) drawSongCard(p, now, usual, u, usualShown, orange, white, true);
+            if (placeShown > 0) drawSongCard(p, now, place, placeUnit, placeShown, orange, white, false);
             // The card counts where it shows more: its status, its progress
             // line and the panel the act's props keep clear of.
             if (placeShown > usualShown) { playingBounds_ = place; playingUnit_ = placeUnit; }
@@ -4931,7 +4956,7 @@ protected:
             for (int i = 0; i < count; ++i) {
                 const auto track = queue[i].toObject();
                 const QRectF box(margin + i * (cell + gap), h - Q::bottom * u, cell, Q::height * u);
-                panel(p, box, orange, Q::opacity);
+                drawPanel(p, QStringLiteral("stage.queue.%1").arg(i + 1), box, orange, Q::opacity);
                 const QString card = QStringLiteral("queue.%1.").arg(i + 1);
                 p.setPen(orange);
                 drawFitted(p, card + QStringLiteral("number"), QString::number(i + 1), uiFont(u, UiMetrics::icon, true),
@@ -4971,13 +4996,14 @@ protected:
     }
     // A card of the song playing at `playing`, in its own layout unit `cu`,
     // at opacity `shown`.
-    void drawSongCard(QPainter& p, const QJsonObject& now, const QRectF& playing, double cu, double shown, const QColor& orange, const QColor& white)
+    void drawSongCard(QPainter& p, const QJsonObject& now, const QRectF& playing, double cu, double shown, const QColor& orange, const QColor& white,
+                      bool published)
     {
         using C = SongCard;
         const QString title = text(now, "title", QStringLiteral("The lab is warming up"));
         const QString artist = text(now, "artist", QStringLiteral("Odaberi pjesmu. Roboti čekaju."));
         p.save(); p.setOpacity(shown);
-        panel(p, playing, orange);
+        drawPanel(p, QStringLiteral("stage.playing"), playing, orange, Panel::opacity, published);
         const QRectF cover(playing.x() + C::coverInset * cu, playing.y() + C::coverTop * cu, C::coverSide * cu, C::coverSide * cu);
         p.setPen(QPen(alpha(orange, C::coverEdgeAlpha), 1)); p.setBrush(StageInk::coverBacking());
         p.drawRoundedRect(cover, C::coverRadius * cu, C::coverRadius * cu);
@@ -5020,7 +5046,7 @@ protected:
         p.save(); p.setOpacity(requestShown);
         const bool wideQr = requestWidth >= R::wideFrom * u;
         const double qrSide = std::min((wideQr ? R::wideQr : R::narrowQr) * u, requestWidth - R::qrSpare * u);
-        panel(p, requestRect_, cyan);
+        drawPanel(p, QStringLiteral("stage.request"), requestRect_, cyan);
         p.setPen(white);
         const double headingSpare = wideQr ? qrSide + (R::inset + R::qrRight + R::qrGap) * u : 2 * R::inset * u;
         const QRectF requestHeading(requestRect_.x() + R::inset * u, requestRect_.y() + R::headingTop * u,
@@ -5029,7 +5055,7 @@ protected:
                    requestHeading, (wideQr ? Qt::AlignLeft : Qt::AlignHCenter) | Qt::AlignTop);
         const QRectF qrRect(wideQr ? requestRect_.right() - qrSide - R::qrRight * u : requestRect_.center().x() - qrSide / 2,
                             requestRect_.y() + (wideQr ? R::wideQrTop : R::narrowQrTop) * u, qrSide, qrSide);
-        qrBounds_ = qrRect;
+        qrBounds_ = qrRect; recordPanel(QStringLiteral("stage.qr"), qrRect);
         if (!qr_.isNull()) {
             const double quiet = R::qrQuietZone * u;
             p.fillRect(qrRect.adjusted(-quiet, -quiet, quiet, quiet), Qt::white);
@@ -5699,7 +5725,7 @@ private:
     // the caller restores the painter.
     void drawLyricsFrame(QPainter& p, const LyricsPlaces& at, double u, const QString& title)
     {
-        p.save(); p.setClipRect(at.card); panel(p, at.card, StageInk::cool(), LyricsCard::opacity);
+        p.save(); p.setClipRect(at.card); drawPanel(p, QStringLiteral("stage.lyrics"), at.card, StageInk::cool(), LyricsCard::opacity);
         p.setPen(StageInk::cool());
         drawFitted(p, QStringLiteral("lyrics.title"), title.isEmpty() ? QStringLiteral("Stihovi") : title, uiFont(u, UiMetrics::body, true),
                    at.title, Qt::AlignLeft | Qt::AlignVCenter);
@@ -6023,7 +6049,7 @@ private:
         const double opacity = std::min(Fade::ease(age / Fade::seconds), Fade::ease((cue_.seconds - age) / Fade::seconds));
         p.save(); p.setOpacity(opacity);
         const QRectF card = captionRect(w, h, u);
-        panel(p, card, orange, C::opacity);
+        drawPanel(p, QStringLiteral("stage.caption"), card, orange, C::opacity);
         p.setPen(white);
         drawFitted(p, QStringLiteral("caption"), cue_.text, stageFont(C::pixels * u, true),
                    card.adjusted(C::padX * u, C::padY * u, -C::padX * u, -C::padY * u), Qt::AlignCenter, C::lines, captionMinimum(u));
@@ -6770,7 +6796,7 @@ private:
         const auto bubble = deliveryBubble(w, h, u, delivery, t);
         p.save(); p.setOpacity(std::min(Fade::ease(told / Fade::seconds), Fade::ease((tellSeconds - told) / Fade::seconds)));
         using B = DeliveryBubble;
-        panel(p, bubble.box, orange, B::opacity);
+        drawPanel(p, QStringLiteral("stage.bubble"), bubble.box, orange, B::opacity);
         line(p, bubble.anchor, bubble.tip, alpha(orange, B::pointer), B::pointerWidth);
         p.setPen(StageInk::bubble());
         drawFitted(p, QStringLiteral("bubble"), bubbleWords(delivery, t), uiFont(u, UiMetrics::secondary, true),
@@ -7205,24 +7231,16 @@ private:
     // The scene's condition, the voice and Spotify as the controller sees
     // them, from the service's state.
     void reportScene() { if (des_) des_->setLevel(QStringLiteral("awake"), sceneMode() != QStringLiteral("quiet")); }
-    // The stage's panels over the set as the last overlay drew them: the
-    // card of the song playing, the request card, the QR code and the queue
-    // preview's cards.
+    // The stage's panels over the set as its last paint drew them, every one
+    // that went through drawPanel or recordPanel (the cards, the karaoke
+    // card, the caption, the bubble, the book, the QR code and the queue
+    // preview), and the widgets it shows over the set while they are visible.
     std::vector<party_scene::KeepClear> panelRegions() const
     {
-        std::vector<party_scene::KeepClear> regions;
-        const auto add = [&](const QString& name, const QRectF& box) {
-            if (!box.isEmpty()) regions.push_back({name, box, true, QStringLiteral("panel")});
-        };
-        // The card in the place an act keeps for it is part of the act's set:
-        // nothing keeps clear of it there.
-        if (songCard_.isEmpty()) add(QStringLiteral("stage.playing"), playingBounds_);
-        add(QStringLiteral("stage.request"), requestRect_);
-        add(QStringLiteral("stage.qr"), qrBounds_);
-        for (int i = 0; i < queuePreview_.size(); ++i) {
-            const auto b = queuePreview_.at(i).toObject().value(QStringLiteral("bounds")).toArray();
-            add(QStringLiteral("stage.queue.%1").arg(i + 1), party_text::rectFromJson(b));
-        }
+        std::vector<party_scene::KeepClear> regions(layerPanels_);
+        regions.insert(regions.end(), animatedPanels_.begin(), animatedPanels_.end());
+        for (const auto& widget : overSet_)
+            if (widget && widget->isVisible()) regions.push_back({widget->objectName(), QRectF(widget->geometry()), true, QStringLiteral("panel")});
         return regions;
     }
     void reportTransport()
@@ -7983,7 +8001,8 @@ private:
         const double textWidth = std::max(titleMetrics.horizontalAdvance(title), sourceMetrics.horizontalAdvance(source)) + 2 * padX;
         const double bandWidth = std::min(std::max(destination.width(), textWidth), w - 2 * B::sideMargin * u);
         const QRectF band((w - bandWidth) / 2, bandBottom - bandHeight, bandWidth, bandHeight);
-        panel(p, band, orange, B::opacity);
+        recordPanel(QStringLiteral("stage.book.photo"), destination);
+        drawPanel(p, QStringLiteral("stage.book"), band, orange, B::opacity);
         bookImage_ = destination; bookCaption_ = band;
         const QRectF titleRect(band.left() + padX, band.top() + B::padTop * u, band.width() - 2 * padX, titleMetrics.height());
         p.setPen(StageInk::bookTitle());
@@ -8100,6 +8119,11 @@ private:
     // time-driven parts are painted at different times, so each keeps its own.
     QMap<QString, QJsonObject> layerText_, animatedText_;
     QMap<QString, QJsonObject>* textPass_ = &layerText_;
+    // The panels each pass drew (drawPanel), which the stage publishes
+    // (panelRegions), and the widgets it shows over the set (overSet).
+    std::vector<party_scene::KeepClear> layerPanels_, animatedPanels_;
+    std::vector<party_scene::KeepClear>* panelPass_ = &layerPanels_;
+    std::vector<QPointer<QWidget>> overSet_;
     QSet<QString> seenCues_;
     Cue cue_;
     double cueStart_ = 0, lastExternalCue_ = longAgo, nextAside_ = CaptionTime::firstAside;

@@ -117,7 +117,19 @@ public:
         const double side = lensButtonSize * g.area.unit, margin = lensButtonMargin * g.area.unit;
         return QRectF(g.area.board.right() - margin - side, g.area.board.bottom() - margin - side, side, side);
     }
+    // Where the button may stand when the stage shows a panel over its place
+    // (party_scene::placeControl): inside the board by its margin, and its
+    // margin away from the panel.
+    struct ControlRoom { QRectF wanted, limit; double gap = 0; };
+    static ControlRoom lensButtonRoom(double w, double h)
+    {
+        const Geometry g = geometry(w, h);
+        const double margin = lensButtonMargin * g.area.unit;
+        return {lensButtonPlace(w, h), g.area.board.adjusted(margin, margin, -margin, -margin), margin};
+    }
+    // Whether the lens enlarges its flow: the board holds the one setting.
     void setLensZoom(bool on) { board_.setLensZoom(on); }
+    bool lensZoom() const { return board_.lensZoom(); }
     void prepare(const DesMirror& des, double w, double h, double ratio)
     {
         height_ = h;

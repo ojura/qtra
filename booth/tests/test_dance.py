@@ -737,6 +737,69 @@ class PartyDance(unittest.TestCase):
         self.stage.eventually(lambda: not self.run_dance()["lensButton"]["visible"], "the lens button stayed after the act changed")
         self.run_dance(restore=True)
 
+    def test_the_lens_setting_holds_across_a_new_layout_of_the_board(self):
+        # The board holds the lens setting (DesBoard::Settings) and takes each
+        # new layout on show without touching it, so the enlarging turned off
+        # stays off after the board lays out again: in the board's focus, in
+        # the dance's status and on the button, which only shows it.
+        self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path, act="matrix")
+        self.stage.eventually(lambda: self.run_dance()["matrix"]["placed"] > 0, "the controller's board did not render")
+        self.stage.eventually(lambda: self.run_dance()["lensButton"]["visible"], "the lens button did not show in the matrix act")
+        self.stage.run_stage(runCommand="/postavi zumiranje=isključeno", sender="test")
+        self.stage.eventually(lambda: not self.run_dance()["lensZoom"], "/postavi zumiranje=isključeno did not turn the enlarging off")
+        builds = self.run_dance()["matrix"]["builds"]
+        # A program declares an element through the controller's endpoint,
+        # and the board lays the model out again.
+        endpoint = self.stage.load_endpoint()
+        reply = endpoint(verb="declare", arguments={"kind": "resource", "key": "lensProbe", "label": "proba", "group": "gosti"},
+                         client="lensProbe")
+        self.assertNotIn("error", reply, reply)
+        self.stage.eventually(lambda: self.run_dance()["matrix"]["builds"] > builds, "the board did not lay the model out again")
+        dance = self.run_dance()
+        self.assertFalse(dance["lensZoom"], "the dance's setting changed with the layout")
+        self.assertFalse(dance["matrix"]["focus"]["lensZoom"], "the board's new layout turned the enlarging back on")
+        self.assertFalse(dance["lensButton"]["checked"])
+        self.assertTrue(dance["lensButton"]["showsSetting"], "the button shows another state than the setting")
+        self.run_dance(lensZoom=True)
+        self.run_dance(restore=True)
+
+    def test_the_lens_button_keeps_clear_of_the_stages_panels(self):
+        # The lens button is an act's control over the stage, and an act's
+        # control never covers one of the stage's panels or controls
+        # (party_scene::placeControl). The stage publishes every card it draws
+        # and every widget it shows over the set; with the karaoke card shown
+        # in the matrix act, the card is published, and in every sample the
+        # visible button is clear of every published panel. Where a panel
+        # meets the button's place, the button names it in keptClearOf.
+        self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path, act="matrix")
+        self.stage.eventually(lambda: self.run_dance()["lensButton"]["visible"], "the lens button did not show in the matrix act")
+
+        def overlaps(a, b):
+            return a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]
+
+        self.stage.run_stage(lyricsMode=True)
+        self.stage.eventually(lambda: "bounds" in self.stage.run_stage()["karaoke"], "the karaoke card was not drawn")
+        self.stage.eventually(lambda: any(r["name"] == "stage.lyrics" for r in self.run_dance()["keepClear"]),
+                              "the karaoke card was not published as one of the stage's panels")
+        names, start = set(), time.monotonic()
+        while time.monotonic() - start < 5:
+            dance = self.run_dance()
+            button = dance["lensButton"]
+            panels = [r for r in dance["keepClear"] if r["kind"] == "panel"]
+            names.update(r["name"] for r in panels)
+            met = [r["name"] for r in panels if overlaps(button["wanted"], r["box"])]
+            if met:
+                self.assertIn(button["keptClearOf"], met, "the button did not say which panel it kept clear of")
+            else:
+                self.assertEqual(button["keptClearOf"], "")
+            if button["visible"]:
+                for panel in panels:
+                    self.assertFalse(overlaps(button["bounds"], panel["box"]), f"the lens button covers {panel['name']}")
+        # The stage's widgets over the set are published as its panels too.
+        self.assertIn("partyPlaybackButton", names)
+        self.stage.run_stage(lyricsMode=False)
+        self.run_dance(restore=True)
+
     def test_board_lays_out_what_is_added_while_it_runs(self):
         self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path, act="matrix")
 

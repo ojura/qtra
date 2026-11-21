@@ -144,11 +144,22 @@ public:
     // has not said).
     struct Marked { int resource = -1; QString key, mark; QColor colour; QPointF at; double footprint = 0; };
 
-    void setName(const QString& name) { name_ = name; }
+    // What the board's owner sets, as against what the board makes of the
+    // model: its name in the scene, its words and whether the lens enlarges.
+    // A layout made on a worker thread is made with the owner's settings of
+    // its start, and taking it on show keeps the settings of that moment
+    // (adopt), so a setting holds across every layout without being listed
+    // anywhere else.
+    struct Settings {
+        QString name = QStringLiteral("des.board");
+        Words words;
+        bool lensZoom = true;    // whether the lens enlarges its flow, or only steps the rest of the map back (setLensZoom)
+    };
+    void setName(const QString& name) { settings_.name = name; }
     void setWords(const Words& words)
     {
-        if (words == words_) return;
-        words_ = words; built_ = false;
+        if (words == settings_.words) return;
+        settings_.words = words; built_ = false;
     }
 
     // Lays the board out again when the model's structure, the area, the
@@ -170,7 +181,7 @@ public:
         if (des.structure() != mirrorStructure_ || des.attrsRevision() != mirrorAttrs_) {
             mirrorStructure_ = des.structure(); mirrorAttrs_ = des.attrsRevision(); mirrorDrawn_ = drawnAttrs(des);
         }
-        const Wanted wanted{des.structure(), area, pixels, mirrorDrawn_, words_};
+        const Wanted wanted{des.structure(), area, pixels, mirrorDrawn_, settings_.words};
         sweep();
         bool worked = collect(wanted);
         const bool current = built_ && laidOut_ == wanted;
@@ -179,7 +190,7 @@ public:
             if (work_->layout.valid()) work_->superseded.push_back(std::move(work_->layout));
             const quint64 serial = ++*work_->latest;
             auto next = std::make_shared<DesBoard>();
-            next->name_ = name_; next->words_ = words_; next->groupColours_ = groupColours_;
+            next->settings_ = settings_; next->groupColours_ = groupColours_;
             next->area_ = area; next->structure_ = des.structure(); next->laidOut_ = wanted; next->attrsRevision_ = des.attrsRevision();
             next->work_.reset();
             work_->wanted = wanted;
@@ -198,8 +209,8 @@ public:
     // Whether the flow in focus is shown enlarged (the lens). Off, the flow
     // stays at its place on the map and the rest of the map steps back
     // around it, with the same pace and the same hold before its dots run.
-    void setLensZoom(bool on) { lensZoom_ = on; }
-    bool lensZoom() const { return lensZoom_; }
+    void setLensZoom(bool on) { settings_.lensZoom = on; }
+    bool lensZoom() const { return settings_.lensZoom; }
     void submit(Frame& frame, const DesMirror& des, double t, double pulse, double ratio)
     {
         QElapsedTimer clock; clock.start();
@@ -210,7 +221,7 @@ public:
             // The layout lags the mirror while the worker lays the new model
             // out: the old layout shows as it stands, without the marking,
             // whose elements are the new model's.
-            frame.add(name_, area_.depth, [&](QPainter& p) {
+            frame.add(settings_.name, area_.depth, [&](QPainter& p) {
                 p.setRenderHint(QPainter::SmoothPixmapTransform);
                 p.translate(origin);
                 p.drawImage(QRectF(QPointF(), area_.board.size()), dim_);
@@ -226,7 +237,7 @@ public:
         lastFiredAge_ = seconds(now - des.lastFiredAt());
         schedule(des, now);
         flying_ = 0;
-        frame.add(name_, area_.depth, [&](QPainter& p) {
+        frame.add(settings_.name, area_.depth, [&](QPainter& p) {
             p.setRenderHint(QPainter::SmoothPixmapTransform);
             p.translate(origin);
             drawMap(p, des, now, t, beat, ratio);
@@ -314,9 +325,10 @@ public:
         attrsRevision_ = des.attrsRevision();
         ++repositions_;
     }
-    // Puts a finished layout on show. What the frames count and keep stays;
-    // the old unlit image fades out over the new one, and the elements the
-    // new layout has and the old one had not glow for a moment.
+    // Puts a finished layout on show. The owner's settings (Settings) and
+    // what the frames count and keep stay; the old unlit image fades out over
+    // the new one, and the elements the new layout has and the old one had
+    // not glow for a moment.
     void adopt(DesBoard&& next)
     {
         QSet<QString> before;
@@ -332,7 +344,10 @@ public:
         const quint64 mirrorStructure = mirrorStructure_, mirrorAttrs = mirrorAttrs_;
         const QString mirrorDrawn = mirrorDrawn_;
         const double lensMs = lensBuildMs_, structureMs = structureMs_, frameMax = frameMax_;
+        // The owner's settings are the ones of now, not of the layout's start.
+        Settings settings = std::move(settings_);
         *this = std::move(next);
+        settings_ = std::move(settings);
         work_ = std::move(work); recent_ = std::move(recent); conditionSeen_ = std::move(seen); lastReading_ = reading; lastReadingKey_ = readingKey;
         builds_ = builds + 1; focusChanges_ = focusChanges; lensBuilds_ = lensBuilds; dropped_ = dropped; repositions_ = repositions;
         mirrorStructure_ = mirrorStructure; mirrorAttrs_ = mirrorAttrs; mirrorDrawn_ = mirrorDrawn;
@@ -430,7 +445,7 @@ public:
         QJsonObject focus{{QStringLiteral("kind"), QLatin1String(focusKinds[std::clamp(focus_.kind, int(NoFocus), int(TourMap))])}, {QStringLiteral("rule"), focus_.key},
                           {QStringLiteral("flow"), focus_.flow}, {QStringLiteral("term"), focus_.term}, {QStringLiteral("queued"), focus_.queued},
                           {QStringLiteral("lens"), focus_.lens}, {QStringLiteral("changes"), focusChanges_},
-                          {QStringLiteral("leadMs"), leadMs_}, {QStringLiteral("lensFlow"), lensFlow_}, {QStringLiteral("lensZoom"), lensZoom_}};
+                          {QStringLiteral("leadMs"), leadMs_}, {QStringLiteral("lensFlow"), lensFlow_}, {QStringLiteral("lensZoom"), settings_.lensZoom}};
         if (focus_.flow >= 0 && std::size_t(focus_.flow) < lenses_.size()) {
             const QRectF box = focusBox();
             focus.insert(QStringLiteral("zoom"), lenses_[std::size_t(focus_.flow)].zoom);
@@ -996,9 +1011,9 @@ private:
     {
         Reading reading;
         const QStringList lacking = detail.split(QStringLiteral(", "), Qt::SkipEmptyParts);
-        reading.runs = {{label, Ink::words()}, {QLatin1Char(' ') + words_.refused, Ink::refusedWords()}};
+        reading.runs = {{label, Ink::words()}, {QLatin1Char(' ') + settings_.words.refused, Ink::refusedWords()}};
         if (!lacking.isEmpty())
-            reading.runs.push_back({QStringLiteral(", ") + words_.lacks + QStringLiteral(": ") + lacking.join(QStringLiteral(", ")), Ink::refusedWords()});
+            reading.runs.push_back({QStringLiteral(", ") + settings_.words.lacks + QStringLiteral(": ") + lacking.join(QStringLiteral(", ")), Ink::refusedWords()});
         reading.key = QStringLiteral("refused:") + key + QLatin1Char(':') + lacking.join(QLatin1Char(','));
         reading.colour = Ink::refusedWords();
         return reading;
@@ -1245,7 +1260,7 @@ private:
     // entry's rule firing again from the moment its entry began.
     void drawLens(QPainter& p, const DesMirror& des, qint64 now, double t, double ratio)
     {
-        if (!lensZoom_) { shadeAround(p, flows_[std::size_t(lensFlow_)].box, focus_.lens); return; }
+        if (!settings_.lensZoom) { shadeAround(p, flows_[std::size_t(lensFlow_)].box, focus_.lens); return; }
         const Lens* ready = lensOf(des, lensFlow_, ratio);
         if (!ready) return;
         const Lens& lens = *ready;
@@ -2797,7 +2812,7 @@ private:
         const double lampY = equationBaseline_ - counter.ascent() * L::lampLift;
         stepAt_ = QPointF(right - counter.horizontalAdvance(QLatin1String(L::counterDigits)), lampY);
         right = stepAt_.x() - L::stepGap * U;
-        const QString step = words_.step;
+        const QString step = settings_.words.step;
         const double stepWidth = QFontMetricsF(font(headerFont_ * Look::Header::smallShare, false)).horizontalAdvance(step) + L::stepWordSlackPixels;
         stepWordBox_ = QRectF(right - stepWidth, 0, stepWidth, headerHeight_);
         right = stepWordBox_.left() - L::wordGap * U;
@@ -3058,7 +3073,7 @@ private:
             // The top line's fixed word beside the step counter.
             p.setPen(Ink::quiet());
             const double stepPixels = headerFont_ * Look::Header::smallShare;
-            party_text::draw(p, party_text::fit(words_.step, font(stepPixels, false), stepWordBox_, Qt::AlignRight | Qt::AlignVCenter, 1, stepPixels));
+            party_text::draw(p, party_text::fit(settings_.words.step, font(stepPixels, false), stepWordBox_, Qt::AlignRight | Qt::AlignVCenter, 1, stepPixels));
         } else {
             // The rule base, on the top line while no rule has fired.
             terms_.clear();
@@ -3434,7 +3449,7 @@ private:
             reading.runs.push_back({QStringLiteral(" ⊗ "), colour}); reading.runs.push_back({QStringLiteral("u"), ink});
             reading.runs.push_back({QStringLiteral("D"), ink, true});
         }
-        if (!freed.isEmpty()) follows << words_.frees + QStringLiteral(": ") + freed.join(QStringLiteral(", "));
+        if (!freed.isEmpty()) follows << settings_.words.frees + QStringLiteral(": ") + freed.join(QStringLiteral(", "));
         reading.runs.push_back({QStringLiteral("   →   "), colour});
         reading.runs.push_back({follows.join(QStringLiteral(", ")), colour.lighter(Ink::lighterArc)});
         for (const auto& run : reading.runs) reading.text += run.text;
@@ -3558,8 +3573,7 @@ private:
         return out;
     }
 
-    QString name_ = QStringLiteral("des.board");
-    Words words_;
+    Settings settings_;
     Area area_;
     std::vector<Node> nodes_;
     std::array<std::vector<int>, kindCount> nodeOf_;
@@ -3573,7 +3587,6 @@ private:
     std::shared_ptr<Work> work_ = std::make_shared<Work>();
     double windowCentre_ = 0;          // where a lens window over a tall flow is centred, in board y
     int lensFlow_ = -1;                // the flow the lens shows, which may still be closing after the focus moved on
-    bool lensZoom_ = true;             // whether the lens enlarges its flow, or only steps the rest of the map back (setLensZoom)
     double lensLevel_ = 0;             // how far the lens is open, 0 to 1, before easing (easeLens)
     qint64 lensOpenedAt_ = 0;          // when the lens last finished opening, on the engine's clock
     std::chrono::steady_clock::time_point lensMoved_;
