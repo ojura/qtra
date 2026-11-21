@@ -690,5 +690,44 @@ class UpAdmissionTests(unittest.TestCase):
         self.assertIn("differs.so", report["note"])
 
 
+class AdmissionReport(unittest.TestCase):
+    """How agentctl reports a new generation's admission: from module.list on
+    a host with the module check, from the bridge's status on a host into
+    which the bridge installed it."""
+
+    class Host:
+        def __init__(self, modules, bridge_status=None):
+            self.modules, self.bridge_status, self.runs = modules, bridge_status, []
+
+        def request(self, command, params=None, on_event=None):
+            if command == "module.list":
+                return self.modules
+            if command == "snippet.run":
+                self.runs.append(params)
+                return {"operationId": 1}
+            raise AssertionError(command)
+
+        def wait_for_operation(self, operation_id, *, timeout=None, on_event=None):
+            return {"data": {"outcome": "completed", "result": self.bridge_status}}
+
+    def test_a_host_with_the_check_reports_it_in_module_list(self):
+        from agentctl import admission_of
+        host = self.Host([{"id": "7", "kind": "snippet", "path": "/m.so", "admittedBy": "interface",
+                           "interfaceHeadersCompared": 650, "acceptedHeaders": []}])
+        self.assertEqual(admission_of(host, "7"), {"by": "interface", "compared": 650, "accepted": [], "from": "module.list"})
+        self.assertEqual(host.runs, [])
+
+    def test_an_older_host_reports_it_through_the_newest_bridge(self):
+        from agentctl import admission_of
+        modules = [{"id": "16", "kind": "snippet", "name": "general patch_bind bridge"},
+                   {"id": "34", "kind": "snippet", "name": "general patch_bind bridge"},
+                   {"id": "35", "kind": "snippet", "path": "/s.so", "stamped": True}]
+        host = self.Host(modules, {"admissions": [{"path": "/s.so", "admittedBy": "interface", "interfaceHeadersCompared": 639,
+                                                   "acceptedHeaders": [], "differing": []}]})
+        answer = admission_of(host, "35")
+        self.assertEqual((answer["by"], answer["compared"], answer["from"]), ("interface", 639, "bridge 34"))
+        self.assertEqual(host.runs[0]["moduleId"], "34")
+
+
 if __name__ == "__main__":
     unittest.main()

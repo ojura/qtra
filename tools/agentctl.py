@@ -415,6 +415,39 @@ def loaded_snippet_modules(client: "AgentClient") -> list[JsonObject]:
     return [m for m in modules if isinstance(m, dict) and m.get("kind") == "snippet"]
 
 
+BRIDGE_NAME = "general patch_bind bridge"
+
+
+def admission_of(client: "AgentClient", module_id: str, timeout: float = 10.0) -> JsonObject | None:
+    """How the host let a loaded module in: by its interface record or by its
+    stamp, with the number of headers compared and any accepted by hand. A
+    host with the module check reports it in module.list; a host built before
+    it, into which the patch_bind bridge installed the check, has it only in
+    the newest bridge's status, by the path the module was loaded from."""
+    modules = loaded_snippet_modules(client)
+    module = next((m for m in modules if str(m.get("id")) == str(module_id)), None)
+    if module is None:
+        return None
+    if "admittedBy" in module:
+        return {"by": module.get("admittedBy"), "compared": module.get("interfaceHeadersCompared"),
+                "accepted": module.get("acceptedHeaders", []), "from": "module.list"}
+    bridges = [m for m in modules if m.get("name") == BRIDGE_NAME]
+    if not bridges:
+        return None
+    bridge = max(bridges, key=lambda m: int(m["id"]))
+    try:
+        ran = run_snippet(client, str(bridge["id"]), "gui", {"action": "status"}, None, timeout)
+    except (ProtocolError, TimeoutError, ValueError):
+        return None
+    status = ((ran.get("finished") or {}).get("data") or {}).get("result") or {}
+    for entry in reversed(status.get("admissions") or []):
+        if entry.get("path") == module.get("path"):
+            return {"by": entry.get("admittedBy"), "compared": entry.get("interfaceHeadersCompared"),
+                    "accepted": entry.get("acceptedHeaders", []), "differing": entry.get("differing", []),
+                    "from": f"bridge {bridge['id']}"}
+    return {"by": "stamp" if module.get("stamped") else "unchecked", "from": f"bridge {bridge['id']} has no entry for it"}
+
+
 def run_snippet(
     client: "AgentClient",
     module_id: str,
@@ -701,6 +734,7 @@ def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[
                 client, entry["loaded"].get("name", ""), others)
     for entry in entries:
         entry["result"]["supersedes"] = entry["outgoing"]["id"] if entry["outgoing"] else None
+        entry["result"]["admission"] = admission_of(client, str(entry["loaded"]["moduleId"]), timeout)
 
     for entry in reversed(entries):
         if entry["outgoing"] is None:
@@ -883,7 +917,8 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
         except ValueError as exc:
             ran = {"note": str(exc)}
         outcome = ((ran.get("finished") or {}).get("data") or {}).get("outcome")
-        plan["result"] = {"loaded": loaded, "copiedTo": str(fresh), **ran, "installed": outcome == "completed"}
+        plan["result"] = {"loaded": loaded, "copiedTo": str(fresh), **ran, "installed": outcome == "completed",
+                          "admission": admission_of(client, str(loaded["moduleId"]), timeout)}
         if outcome != "completed":
             code = 1
     for plan in plans:
@@ -898,7 +933,7 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
         if plan["action"] != "reuse":
             entry["id"] = str((result.get("loaded") or {}).get("moduleId", ""))
             entry["installed"] = result.get("installed", False)
-            for key in ("executor", "handover", "request", "note"):
+            for key in ("executor", "handover", "request", "note", "admission"):
                 if key in result:
                     entry[key] = result[key]
             data = (result.get("finished") or {}).get("data") or {}
