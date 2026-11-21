@@ -110,8 +110,10 @@ public:
                 QPen line(stroke, width * k); if (dashed) { line.setStyle(Qt::DashLine); line.setDashPattern({3, 2.4}); }
                 p.setPen(line); p.setBrush(inside); p.drawEllipse(c, rx, ry);
             };
+            // Text on the floor has a dark outline, so it reads over the
+            // floor and the robots without a box behind it.
             const auto words = [&](const QString& text, QPointF centreAt, const QColor& colour, double size) {
-                const auto& label = board_.words(text, size * k, colour, ratio);
+                const auto& label = board_.words(text, size * k, colour, ratio, true);
                 p.drawImage(QRectF(centreAt - QPointF(label.size.width() / 2, label.size.height() / 2), label.size), label.image);
             };
             // A ring ripples when the controller takes its token and again
@@ -147,7 +149,7 @@ public:
                     p.drawArc(QRectF(middle - QPointF(78 * k, 14 * k), QSizeF(156 * k, 28 * k)), int(-t * 120 * 16) % (360 * 16), 70 * 16);
                 }
                 ripples(middle, 78 * k, 14 * k, colour, resource);
-                const auto& name = board_.words(resource.label, 19 * k, white, ratio);
+                const auto& name = board_.words(resource.label, 28 * k, white, ratio, true);
                 p.drawImage(QRectF(QPointF(cx + 86 * k, g.laneY + 6 * k), name.size), name.image);
                 // The parts that wait for the centre, in their own colours.
                 const std::vector<QColor> waiting = fresh ? board_.waitingFor(centre) : std::vector<QColor>();
@@ -168,7 +170,7 @@ public:
                 if (home) { p.setPen(Qt::NoPen); p.setBrush(QColor(248, 253, 255, 220)); p.drawEllipse(c, 8 * k, 2.6 * k); }
                 // While its robot is away, the job it is in.
                 const int holder = fresh ? board_.holderOf(index) : -1;
-                if (holder >= 0) words(des.jobs()[std::size_t(holder)].label, c - QPointF(0, 26 * k), dock.colour.lighter(130), 18);
+                if (holder >= 0) words(des.jobs()[std::size_t(holder)].label, c - QPointF(0, 34 * k), dock.colour, 28);
             }
         });
     }

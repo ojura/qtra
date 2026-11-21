@@ -643,6 +643,88 @@ class PartyDance(unittest.TestCase):
         self.stage.release_endpoint(endpoint)
         self.run_dance(restore=True)
 
+    def test_board_names_the_conditions_that_are_off_or_have_just_changed(self):
+        # Every condition is a lamp on the board's top line. The conditions
+        # that are off, and those that changed in the last seconds, are named
+        # beside the lamps, the latest change first; the others show as lamps
+        # only. The stage's own conditions and six that a client declares
+        # through the controller's endpoint all find their place.
+        self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path, act="matrix")
+
+        def board():
+            return self.run_dance()["matrix"]
+
+        def off():
+            return {i["key"] for i in self.stage.des_model()["inputs"] if i["admit"] == "condition" and not i["on"]}
+
+        self.stage.eventually(lambda: board()["placed"] > 0 and not board()["layoutPending"], "the controller's board did not render")
+        endpoint = self.stage.load_endpoint()
+
+        def des(verb, **arguments):
+            reply = endpoint(verb=verb, arguments=arguments, client="rasvjeta")
+            self.assertNotIn("error", reply, reply)
+            return reply
+
+        lights = [("lights.hall", "svjetla u dvorani"), ("lights.stage", "svjetla na pozornici"), ("fog", "magla"),
+                  ("laser", "laser"), ("strobe", "stroboskop"), ("mirrorball", "disko kugla")]
+        for key, label in lights:
+            des("declare", kind="input", key=key, label=label, group="rasvjeta", admit="condition")
+        des("declare", kind="input", key="cue", label="/svjetla", group="rasvjeta")
+        des("declare", kind="job", key="show", label="svjetlosni show", group="rasvjeta")
+        conditions = " ⊗ ".join(key for key, _ in lights)
+        self.assertEqual(des("rules", text=f"light.show: cue ⊗ {conditions} → show", group="rasvjeta")["problems"], [])
+
+        def settled():
+            model, keys = self.board_model()
+            shown = board()
+            return not shown["layoutPending"] and shown["placed"] == len(keys) and set(shown["positions"]) == keys and shown["unplaced"] == []
+
+        self.stage.eventually(settled, "the board did not lay the conditions out", seconds=10)
+        shown = board()
+        self.assertEqual(shown["overlaps"], [])
+        model, _ = self.board_model()
+        self.assertGreaterEqual(sum(i["admit"] == "condition" for i in model["inputs"]), 12)
+        # The client's conditions start off and are named with the stage's
+        # conditions that are off.
+        self.stage.eventually(lambda: set(board()["conditionsNamed"]) == off(), "the top line did not name the conditions that are off")
+        self.assertTrue({key for key, _ in lights} <= set(board()["conditionsNamed"]))
+        # A condition just switched on is named first for a few seconds, and
+        # then shows as its lit lamp only.
+        switched = {"lights.hall", "lights.stage", "fog"}
+        for key in switched:
+            des("level", key=key, on=True)
+        self.stage.eventually(lambda: set(board()["conditionsNamed"][:3]) == switched, "the conditions just switched on were not named first", seconds=3)
+        self.stage.eventually(lambda: not switched & set(board()["conditionsNamed"]), "the conditions switched on stayed named", seconds=8)
+        self.assertTrue({"input:lights.hall", "input:lights.stage", "input:fog"} <= set(board()["lit"]))
+        self.assertIn("laser", board()["conditionsNamed"])
+        self.assertNotIn("input:laser", board()["lit"])
+        # With every one of its conditions on, the client's rule fires; its
+        # flow is shown large, with the names of the conditions its lamps read,
+        # and its reading names each condition.
+        for key in ("laser", "strobe", "mirrorball"):
+            des("level", key=key, on=True)
+        rules = [rule["key"] for rule in self.board_model()[0]["rules"]]
+        number = "".join(chr(0x2080 + int(digit)) for digit in str(1 + rules.index("light.show")))
+        self.assertTrue(des("post", key="cue", data={})["started"])
+        seen = {}
+
+        def watch():
+            shown = board()
+            if shown["focus"]["rule"] == "light.show" and shown["focus"]["lens"] > .9:
+                seen["lens"] = shown["focus"]
+            return "lens" in seen
+
+        self.stage.eventually(watch, "the client's rule was not shown large")
+        self.assertGreaterEqual(seen["lens"]["labelPixels"], 28)
+        readings = {entry["rule"]: entry["text"] for entry in board()["readings"]}
+        self.assertEqual(readings["light.show"], "x%s = /svjetla ⊗ %s   →   svjetlosni show" % (number, " ⊗ ".join(label for _, label in lights)))
+        des("forget")
+        self.stage.eventually(settled, "the board kept the conditions the client took away", seconds=10)
+        self.assertFalse({key for key, _ in lights} & set(board()["conditionsNamed"]))
+        self.assertEqual(board()["overlaps"], [])
+        self.stage.release_endpoint(endpoint)
+        self.run_dance(restore=True)
+
     def test_board_lays_changes_out_off_the_frame_path(self):
         # A change to the controller's structure is laid out on a worker
         # thread. The frames go on: the longest frame the board takes while the

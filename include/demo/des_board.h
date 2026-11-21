@@ -247,11 +247,12 @@ public:
         const QRectF previousArea = area_.board;
         auto work = std::move(work_);
         auto recent = std::move(recent_);
+        auto seen = std::move(conditionSeen_);
         const QString reading = lastReading_, readingKey = lastReadingKey_;
         const int builds = builds_, focusChanges = focusChanges_, lensBuilds = lensBuilds_, dropped = dropped_;
         const double lensMs = lensBuildMs_, structureMs = structureMs_, frameMax = frameMax_;
         *this = std::move(next);
-        work_ = std::move(work); recent_ = std::move(recent); lastReading_ = reading; lastReadingKey_ = readingKey;
+        work_ = std::move(work); recent_ = std::move(recent); conditionSeen_ = std::move(seen); lastReading_ = reading; lastReadingKey_ = readingKey;
         builds_ = builds + 1; focusChanges_ = focusChanges; lensBuilds_ = lensBuilds; dropped_ = dropped;
         lensBuildMs_ = lensMs; structureMs_ = structureMs; frameMax_ = frameMax;
         patches_.clear(); focus_ = Focus();
@@ -319,7 +320,10 @@ public:
     // An image of `text` in `colour`, cached by the board, for the
     // application's own words beside the board.
     struct Patch { QImage image; QSizeF size; double split = 1, ascent = 0; };
-    const Patch& words(const QString& text, double pixels, const QColor& colour, double ratio) { return patchOf(text, pixels, colour, ratio); }
+    const Patch& words(const QString& text, double pixels, const QColor& colour, double ratio, bool outlined = false)
+    {
+        return outlined ? shadowed(text, pixels, colour, ratio) : patchOf(text, pixels, colour, ratio);
+    }
 
     QJsonObject status() const
     {
@@ -334,10 +338,10 @@ public:
         for (const auto& entry : refused_) refused.append(nodes_[std::size_t(entry.first)].key);
         QJsonArray readings;
         for (const auto& entry : recent_) readings.append(QJsonObject{{QStringLiteral("rule"), entry.key}, {QStringLiteral("text"), entry.text}});
-        static const char* const focusKinds[] = {"", "fired", "refused", "tourRule", "tourTerm"};
+        static const char* const focusKinds[] = {"", "fired", "refused", "tourRule", "tourTerm", "tourMap"};
         qint64 lensBytes = 0; int lensImages = 0;
         for (const auto& lens : lenses_) if (lens.built) { lensBytes += lens.dim.sizeInBytes() + lens.lit.sizeInBytes(); ++lensImages; }
-        QJsonObject focus{{QStringLiteral("kind"), QLatin1String(focusKinds[std::clamp(focus_.kind, 0, 4)])}, {QStringLiteral("rule"), focus_.key},
+        QJsonObject focus{{QStringLiteral("kind"), QLatin1String(focusKinds[std::clamp(focus_.kind, 0, 5)])}, {QStringLiteral("rule"), focus_.key},
                           {QStringLiteral("flow"), focus_.flow}, {QStringLiteral("term"), focus_.term}, {QStringLiteral("queued"), focus_.queued},
                           {QStringLiteral("lens"), focus_.lens}, {QStringLiteral("changes"), focusChanges_}};
         if (focus_.flow >= 0 && std::size_t(focus_.flow) < lenses_.size()) {
@@ -383,6 +387,7 @@ public:
                 {QStringLiteral("layoutPending"), work_ && work_->layout.valid()}, {QStringLiteral("structure"), qint64(structure_)},
                 {QStringLiteral("droppedLayouts"), dropped_}, {QStringLiteral("structureMs"), structureMs_},
                 {QStringLiteral("frameMs"), std::exchange(frameMax_, 0.0)}, {QStringLiteral("added"), int(added_.size())},
+                {QStringLiteral("conditionsNamed"), QJsonArray::fromStringList(conditionsNamed_)}, {QStringLiteral("conditionsFit"), conditionsFit_},
                 {QStringLiteral("lensBuilds"), lensBuilds_}, {QStringLiteral("lensBuildMs"), lensBuildMs_}};
     }
 
@@ -460,7 +465,7 @@ private:
     // places it marks; how long its arcs, its column and its sentence stay;
     // how long a refused event flashes; how long the tour stays on a term.
     static constexpr double gathers = .42, arrives = 1.0, glows = 2.2, columnSeconds = 2.8, readingSeconds = 6.5,
-                            refusedSeconds = 1.8, termSeconds = 4.5, focusSeconds = 3.5, lensLabel = 32, fadeSeconds = .5, addedSeconds = 2.5;
+                            refusedSeconds = 1.8, termSeconds = 4.5, focusSeconds = 3.5, lensLabel = 32, fadeSeconds = .5, addedSeconds = 2.5, conditionSeconds = 4;
     static double smooth(double x) { x = std::clamp(x, 0.0, 1.0); return x * x * (3 - 2 * x); }
     static double flash(double since) { return std::clamp(since < gathers ? since / gathers * .5 : 1 - (since - gathers) / 1.4, 0.0, 1.0); }
     static QFont font(double pixels, bool bold = true)
@@ -489,14 +494,16 @@ private:
 
     // An entry of the queue: a rule that fired, an event that was refused, or
     // a step of the tour that reads a rule or a term of the rule base.
-    enum FocusKind : int { NoFocus = 0, FiredFocus = 1, RefusedFocus = 2, TourRule = 3, TourTerm = 4 };
+    enum FocusKind : int { NoFocus = 0, FiredFocus = 1, RefusedFocus = 2, TourRule = 3, TourTerm = 4, TourMap = 5 };
     struct Focus {
         int kind = NoFocus, rule = -1, input = -1, flow = -1, term = -1, queued = 0;
         qint64 start = 0, end = 0, lensFrom = 0, lensTo = 0;   // the engine's clock, in ms
         QString key, label, detail;
         double lens = 0;   // how far the flow has lifted out of the map, 0 to 1
     };
-    struct Lens { QImage dim, lit; QRectF rect; double zoom = 1; bool built = false; quint64 structure = 0; double buildMs = 0; };
+    // A flow's images for the lens, where it shows them (rect) and at what
+    // zoom; a window shows part of the flow, around the rule in focus.
+    struct Lens { QImage dim, lit; QRectF rect; double zoom = 1; bool built = false, window = false; quint64 structure = 0; double buildMs = 0; };
     // The layouts and the enlarged flows' images under way on worker threads.
     // A future of std::async waits for its task when it is destroyed, so a
     // board that goes away waits for its workers; the workers own copies of
@@ -509,7 +516,7 @@ private:
     // How long an entry stays at least, how far the queue may fall behind a
     // firing, how long the lens stays up for one entry, how long each step
     // of the tour lasts.
-    static constexpr qint64 showMs = 2300, lagMs = 7000, lensMs = 3200, historyMs = 30000, tourRuleMs = 2600, tourTermMs = 3200, tourAfterMs = 1200;
+    static constexpr qint64 showMs = 2300, lagMs = 7000, lensMs = 3200, historyMs = 30000, tourRuleMs = 2600, tourTermMs = 3200, tourMapMs = 3200, tourAfterMs = 1200;
 
     // The queue: every rule that fired and every event that was refused, in
     // the order the controller logged them, each shown for at least showMs.
@@ -565,7 +572,7 @@ private:
             const qint64 lastEnd = kept.empty() ? std::numeric_limits<qint64>::min() / 2 : kept.back().end;
             const qint64 quiet = now - std::max(lastEnd, quietFrom(des));
             if (quiet > tourAfterMs) {
-                const auto length = [](const TourStep& step) { return step.kind == TourTerm ? tourTermMs : tourRuleMs; };
+                const auto length = [](const TourStep& step) { return step.kind == TourTerm ? tourTermMs : step.kind == TourMap ? tourMapMs : tourRuleMs; };
                 qint64 cycle = 0;
                 for (const auto& step : tour_) cycle += length(step);
                 const qint64 into = (quiet - tourAfterMs) % std::max<qint64>(1, cycle);
@@ -573,7 +580,7 @@ private:
                 std::size_t k = 0;
                 while (k + 1 < tour_.size() && at + length(tour_[k]) <= into) at += length(tour_[k++]);
                 const TourStep& step = tour_[k];
-                focus_.kind = step.kind; focus_.rule = step.rule; focus_.flow = step.kind == TourTerm ? -1 : step.flow; focus_.term = step.term;
+                focus_.kind = step.kind; focus_.rule = step.rule; focus_.flow = step.kind == TourRule ? step.flow : -1; focus_.term = step.term;
                 focus_.start = now - (into - at); focus_.end = focus_.start + length(step);
                 if (step.rule >= 0) focus_.key = des.rules()[std::size_t(step.rule)].key;
                 // The lens stays up over the steps of one flow.
@@ -584,8 +591,17 @@ private:
                 focus_.lensFrom = now - (into - from); focus_.lensTo = now + (to - into);
             }
         }
-        if (focus_.flow >= 0 && focus_.kind != TourTerm)
+        if (focus_.flow >= 0 && focus_.kind != TourTerm && focus_.kind != TourMap)
             focus_.lens = smooth(double(now - focus_.lensFrom) / 350.0) * smooth(double(focus_.lensTo - now) / 400.0);
+        // A window moves to the rule in focus: at once when the lens rises,
+        // in a short glide when the focus moves within the flow.
+        if (focus_.flow >= 0 && std::size_t(focus_.flow) < lenses_.size() && lenses_[std::size_t(focus_.flow)].window) {
+            const double target = focus_.rule >= 0 ? nodes_[std::size_t(nodeOf_[RuleNode][std::size_t(focus_.rule)])].at.y() : flows_[std::size_t(focus_.flow)].box.center().y();
+            const auto moment = std::chrono::steady_clock::now();
+            const double dt = std::chrono::duration<double>(moment - windowMoved_).count();
+            windowCentre_ = focus_.flow != windowFlow_ || focus_.lens < .05 ? target : windowCentre_ + (target - windowCentre_) * std::min(1.0, dt * 5);
+            windowFlow_ = focus_.flow; windowMoved_ = moment;
+        }
         if (focus_.kind != before.kind || focus_.start != before.start) ++focusChanges_;
     }
     // When the controller last did anything: its newest logged event.
@@ -605,9 +621,9 @@ private:
         for (const auto& run : reading.runs) reading.text += run.text;
         return reading;
     }
-    // The steps of the tour: each flow in turn, one rule of each family of
-    // it (in the order of its layers, at most seven), then each term of the
-    // rule base.
+    // The steps of the tour: the whole map, then a flow, one rule of each
+    // family of it (in the order of its layers, at most seven), the whole map
+    // again before the next flow, and at the end each term of the rule base.
     void planTour(const DesMirror& des)
     {
         tour_.clear();
@@ -617,6 +633,7 @@ private:
             std::stable_sort(rules.begin(), rules.end(), [&](int a, int b) { return nodes_[std::size_t(a)].along < nodes_[std::size_t(b)].along; });
             QStringList families;
             int count = 0;
+            if (!rules.empty()) tour_.push_back({TourMap, -1, -1, -1});
             for (const int i : rules) {
                 const Node& node = nodes_[std::size_t(i)];
                 if (!node.family.isEmpty()) { if (families.contains(node.family)) continue; families << node.family; }
@@ -628,12 +645,25 @@ private:
     }
     // Where the current flow stands in the lens, in board pixels, as far as
     // it has lifted out of the map.
-    QRectF lensRect() const
+    QRectF lensRect() const { return lensView().first; }
+    // Where the lens stands, and the part of the flow it shows, both in
+    // board pixels. A window shows what lies around the rule in focus, as far
+    // across the flow as it reaches; the whole flow otherwise.
+    std::pair<QRectF, QRectF> lensView() const
     {
         if (focus_.flow < 0 || std::size_t(focus_.flow) >= lenses_.size()) return {};
-        const QRectF from = flows_[std::size_t(focus_.flow)].box, to = lenses_[std::size_t(focus_.flow)].rect;
+        const QRectF box = flows_[std::size_t(focus_.flow)].box;
+        const Lens& lens = lenses_[std::size_t(focus_.flow)];
+        QRectF source = box;
+        if (lens.window) {
+            source = QRectF(QPointF(), lens.rect.size() / lens.zoom);
+            source.moveCenter(QPointF(box.center().x(), windowCentre_));
+            source.moveLeft(std::clamp(source.left(), box.left(), std::max(box.left(), box.right() - source.width())));
+            source.moveTop(std::clamp(source.top(), box.top(), std::max(box.top(), box.bottom() - source.height())));
+        }
         const double e = focus_.lens;
-        return QRectF(from.topLeft() * (1 - e) + to.topLeft() * e, from.size() * (1 - e) + to.size() * e);
+        const QRectF to = lens.rect;
+        return {QRectF(source.topLeft() * (1 - e) + to.topLeft() * e, source.size() * (1 - e) + to.size() * e), source};
     }
 
     // The map: the unlit net, the lit places, the motion of the marking and
@@ -743,7 +773,7 @@ private:
             if (focus_.kind == 1 && int(r) == focus_.rule) {
                 p.setOpacity(fade);
                 const Node& bar = nodes_[std::size_t(nodeOf_[RuleNode][r])];
-                number(p, at(QPointF(column.center().x(), column.top() - 9 * area_.unit)), qint64(r + 1), 13 * area_.unit, ratio, true, bar.colour.lighter(130));
+                number(p, at(QPointF(column.center().x(), column.top() - 16 * area_.unit)), qint64(r + 1), 26 * area_.unit, ratio, true, bar.colour.lighter(130));
             }
         }
         p.setOpacity(1); p.setPen(Qt::NoPen);
@@ -766,12 +796,31 @@ private:
             }
         }
 
-        // Counters of the parts that left, and of the controller's steps.
-        for (const auto& node : nodes_)
-            if (node.kind == OutputNode && node.counter)
-                number(p, at(node.count), qint64(des.outputs()[std::size_t(node.index)].count), node.font * 1.0, ratio, false, white);
-        number(p, at(stepAt_), qint64(des.steps()), headerFont_ * 1.0, ratio, false, white);
-
+        // While the tour rests on the map, the matrices' blocks are named at
+        // a size read from across a room, with the number of the rule that
+        // fired last above its column.
+        if (focus_.kind == TourMap) {
+            const double local = double(now - focus_.start) / 1000.0, length = double(focus_.end - focus_.start) / 1000.0;
+            const double strength = smooth(local / .5) * smooth((length - local) / .5);
+            p.setOpacity(strength);
+            const double big = 28 * area_.unit;
+            for (const auto& block : blocks_) {
+                if (block.rows <= 0) continue;
+                const Patch& name = shadowed(block.name, big, QColor(QStringLiteral("#eaf6ff")), ratio);
+                const Patch& sub = shadowed(block.sub, big * .62, QColor(QStringLiteral("#eaf6ff")), ratio);
+                const double right = grid_.vector - 8 * area_.unit, middle = block.top + block.rows * grid_.cell / 2;
+                const double width = name.size.width() + (block.sub.isEmpty() ? 0 : sub.size.width());
+                p.drawImage(QRectF(QPointF(right - width, middle - name.size.height() / 2), name.size), name.image);
+                if (!block.sub.isEmpty()) p.drawImage(QRectF(QPointF(right - sub.size.width(), middle - name.size.height() * .05), sub.size), sub.image);
+            }
+            for (std::size_t r = 0; r < rules.size() && r < grid_.columns.size(); ++r) {
+                if (rules[r].lastFired != des.lastFiredAt() || des.lastFiredAt() == DesMirror::never) continue;
+                const QRectF column = grid_.columns[r];
+                number(p, at(QPointF(column.center().x(), column.top() - 16 * area_.unit)), qint64(r + 1), 26 * area_.unit, ratio, true,
+                       nodes_[std::size_t(nodeOf_[RuleNode][r])].colour.lighter(130));
+            }
+            p.setOpacity(1);
+        }
         // Counters of the parts that left, and of the controller's steps.
         for (const auto& node : nodes_)
             if (node.kind == OutputNode && node.counter)
@@ -790,8 +839,8 @@ private:
         const Lens& lens = *ready;
         const Flow& flow = flows_[std::size_t(focus_.flow)];
         const double e = focus_.lens, U = area_.unit;
-        const QRectF rect = lensRect();
-        const double s = rect.width() / std::max(1.0, flow.box.width());
+        const auto [rect, shown] = lensView();
+        const double s = rect.width() / std::max(1.0, shown.width());
         const QColor colour = focus_.rule >= 0 ? nodes_[std::size_t(nodeOf_[RuleNode][std::size_t(focus_.rule)])].colour : QColor(QStringLiteral("#63efff"));
         // The map steps back around the card.
         p.setOpacity(1); p.setPen(Qt::NoPen);
@@ -804,12 +853,13 @@ private:
         // The flow's card: its ground is in the unlit image.
         const double fade = std::min(1.0, e * 1.3);
         p.setOpacity(fade);
-        p.drawImage(rect, lens.dim);
+        p.drawImage(rect, lens.dim, QRectF((shown.topLeft() - flow.box.topLeft()) * lens.zoom * ratio, shown.size() * lens.zoom * ratio));
         QColor edge = colour; edge.setAlphaF(.75 * e);
         p.setOpacity(1); p.setPen(QPen(edge, 2.6 * U)); p.setBrush(Qt::NoBrush);
         p.drawRoundedRect(rect, 8 * U * s, 8 * U * s);
-        const auto toLens = [&](const QRectF& local) { return QRectF(rect.topLeft() + (local.topLeft() - flow.box.topLeft()) * s, local.size() * s); };
-        const auto patch = [&](const QRectF& local, double opacity) {
+        const auto toLens = [&](const QRectF& local) { return QRectF(rect.topLeft() + (local.topLeft() - shown.topLeft()) * s, local.size() * s); };
+        const auto patch = [&](const QRectF& wanted, double opacity) {
+            const QRectF local = wanted.intersected(shown);
             if (opacity <= .02 || local.width() <= 0 || local.height() <= 0) return;
             p.setOpacity(std::min(1.0, opacity) * fade);
             const QRectF source((local.topLeft() - flow.box.topLeft()) * lens.zoom * ratio, local.size() * lens.zoom * ratio);
@@ -824,12 +874,12 @@ private:
         p.setOpacity(fade);
         for (const int i : flow.nodes) {
             const Node& node = nodes_[std::size_t(i)];
-            if (node.kind == OutputNode && node.counter)
+            if (node.kind == OutputNode && node.counter && shown.contains(node.count))
                 number(p, toLens(QRectF(node.count, QSizeF())).topLeft(), qint64(des.outputs()[std::size_t(node.index)].count), node.font * s, ratio, false, QColor(QStringLiteral("#f2f8ff")));
         }
         p.save();
         p.setClipRect(rect);
-        p.translate(rect.topLeft()); p.scale(s, s); p.translate(-flow.box.topLeft());
+        p.translate(rect.topLeft()); p.scale(s, s); p.translate(-shown.topLeft());
         // The tour reads a rule: its bar and arcs light softly, without dots.
         if (focus_.kind == TourRule && focus_.rule >= 0) {
             const int bar = nodeOf_[RuleNode][std::size_t(focus_.rule)];
@@ -1034,10 +1084,59 @@ private:
 
     }
 
+    // The conditions named on the top line: each that is off, in a warm
+    // colour, and each that changed in the last seconds, in its lamp's
+    // colour; the rest show as lamps only. The names are drawn once into an
+    // image for each set of names, fitted into their box in up to two lines.
+    void drawConditions(QPainter& p, const DesMirror& des, double ratio)
+    {
+        conditionsNamed_.clear();
+        if (conditionNames_.isEmpty()) return;
+        const auto moment = std::chrono::steady_clock::now();
+        // The latest change comes first, so that names cut off at the end of
+        // the box are the ones that have been off longest.
+        std::vector<std::pair<std::chrono::steady_clock::time_point, const DesMirror::Input*>> named;
+        for (const auto& input : des.inputs()) {
+            if (!input.condition()) continue;
+            // A condition first seen counts as unchanged.
+            auto seen = conditionSeen_.find(input.key);
+            if (seen == conditionSeen_.end()) seen = conditionSeen_.insert(input.key, {input.on, std::chrono::steady_clock::time_point()});
+            else if (seen->first != input.on) *seen = {input.on, moment};
+            const bool recent = std::chrono::duration<double>(moment - seen->second).count() < conditionSeconds;
+            if (!input.on || recent) named.emplace_back(seen->second, &input);
+        }
+        std::stable_sort(named.begin(), named.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+        std::vector<Run> runs;
+        QString id = QString::number(ratio) + QLatin1Char('x') + QString::number(conditionNames_.width());
+        for (const auto& [since, input] : named) {
+            const QColor colour = input->on ? QColor(QStringLiteral("#ffe27a")) : QColor(QStringLiteral("#ff9a8a"));
+            if (!runs.empty()) runs.push_back({QStringLiteral("   "), colour});
+            runs.push_back({input->label, colour});
+            conditionsNamed_ << input->key;
+            id += QLatin1Char('\x1f') + input->label + QLatin1Char('|') + colour.name();
+        }
+        if (runs.empty()) return;
+        if (id != conditionsId_) {
+            conditionsId_ = id;
+            const QRectF device(0, 0, conditionNames_.width() * ratio, conditionNames_.height() * ratio);
+            const Formatted line = formatted(runs);
+            const party_text::Fit fit = party_text::fit(line.text, font(headerFont_ * .8 * ratio), device, Qt::AlignRight | Qt::AlignVCenter, 2,
+                                                        12 * area_.unit * ratio, 0, line.formats);
+            conditionsFit_ = fit.fits && !fit.shortened;
+            QImage image(QSize(std::max(1, int(std::ceil(device.width()))), std::max(1, int(std::ceil(device.height())))), QImage::Format_ARGB32_Premultiplied);
+            image.fill(Qt::transparent);
+            { QPainter q(&image); q.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing); party_text::draw(q, fit); }
+            conditionsImage_ = {image, QSizeF(image.width() / ratio, image.height() / ratio), 1, 0};
+        }
+        p.setOpacity(1);
+        p.drawImage(QRectF(conditionNames_.topLeft(), conditionsImage_.size), conditionsImage_.image);
+    }
+
     // The top line: the entry's sentence, written out as its dots move, or
     // the rule base when nothing is shown.
     void drawTopLine(QPainter& p, const DesMirror& des, qint64 now, double ratio)
     {
+        drawConditions(p, des, ratio);
         const auto patch = [&](const QRectF& local, double opacity) {
             if (opacity <= .02 || local.width() <= 0 || local.height() <= 0) return;
             p.setOpacity(std::min(1.0, opacity));
@@ -2257,19 +2356,26 @@ private:
         const double stepWidth = QFontMetricsF(font(headerFont_ * .8, false)).horizontalAdvance(step) + 2;
         stepWordBox_ = QRectF(right - stepWidth, 0, stepWidth, headerHeight_);
         right = stepWordBox_.left() - 30 * U;
+        // Every condition is a lamp in a row; the conditions that are off or
+        // changed a moment ago are named beside the row, in a box of their
+        // own (drawTopLine), so that many conditions do not crowd the
+        // reading out.
+        int conditions = 0;
         for (int k = int(nodeOf_[InputNode].size()) - 1; k >= 0; --k) {
             Node& node = nodes_[std::size_t(nodeOf_[InputNode][std::size_t(k)])];
             if (!node.condition) continue;
-            node.font = qRound(headerFont_ * .85); node.size = 9 * U; node.side = RightSide; node.labelled = true; node.wraps = false;
-            node.textSize = measured(node.label, node.font);
-            const double w = node.textSize.width();
-            node.at = QPointF(right - w - 5 * U - node.size, equationBaseline_ - counter.ascent() * .38);
+            node.font = qRound(headerFont_ * .85); node.size = 9 * U; node.side = NoSide; node.labelled = false; node.wraps = false;
+            node.at = QPointF(right - node.size, equationBaseline_ - counter.ascent() * .38);
             node.glyph = QRectF(node.at - QPointF(node.size + 3 * U, node.size + 3 * U), QSizeF(2 * node.size + 6 * U, 2 * node.size + 6 * U));
-            Measures header = m; header.gap = 5 * U;
-            node.text = labelBox(node, header);
-            node.words = node.text;
+            node.text = node.words = QRectF();
             node.placed = true;
-            right = node.at.x() - node.size - 26 * U;
+            right = node.at.x() - node.size - 10 * U;
+            ++conditions;
+        }
+        conditionNames_ = QRectF();
+        if (conditions > 0) {
+            conditionNames_ = QRectF(right - W * .24, 0, W * .24, headerHeight_);
+            right = conditionNames_.left() - 16 * U;
         }
         readingWidth_ = right - readingLeft_ - 10 * U;
         equation_ = QRectF(readingLeft_ - 4 * U, 4 * U, readingWidth_ + 8 * U, headerHeight_ - 8 * U);
@@ -2310,7 +2416,18 @@ private:
                     return rect;
                 };
                 double zoom = 1;
-                const QRectF rect = fit(space, zoom);
+                QRectF rect = fit(space, zoom);
+                // A flow that would not reach lensLabel as a whole is shown
+                // through a window at that size, which follows the rule.
+                const double wanted = std::min(3.0, lensLabel * U / std::max(1.0, label));
+                if (zoom < wanted * .97) {
+                    zoom = wanted;
+                    rect = QRectF(QPointF(), QSizeF(std::min(space.width(), box.width() * zoom), std::min(space.height(), box.height() * zoom)));
+                    rect.moveCenter(box.center());
+                    rect.moveLeft(std::clamp(rect.left(), space.left(), std::max(space.left(), space.right() - rect.width())));
+                    rect.moveTop(std::clamp(rect.top(), space.top(), std::max(space.top(), space.bottom() - rect.height())));
+                    lenses_[f].window = true;
+                }
                 lenses_[f].rect = rect; lenses_[f].zoom = zoom;
             }
             planTour(des);
@@ -2602,6 +2719,18 @@ private:
             const double r = lamp.box.width() / 2 - 2 * m.u;
             p.setPen(QPen(lit ? QColor(QStringLiteral("#fff3c4")) : QColor(234, 246, 255, 120), 1.6 * m.u)); p.setBrush(lit ? QColor(QStringLiteral("#ffe27a")) : paper());
             p.drawEllipse(c, r, r);
+            // In an enlarged flow, a rule's lamps are followed by the names of
+            // the conditions they read, in the order of the lamps.
+            if (only < 0) continue;
+            const bool last = std::none_of(&lamp + 1, lamps_.data() + lamps_.size(), [&](const Lamp& other) { return other.rule == lamp.rule; });
+            if (!last) continue;
+            QStringList names;
+            for (const auto& other : lamps_) if (other.rule == lamp.rule) names << nodes_[std::size_t(other.condition)].label;
+            const QString text = names.join(QStringLiteral(", "));
+            const int pixels = std::max(8, qRound(m.font * .62));
+            p.setPen(lit ? QColor(QStringLiteral("#fff3c4")) : QColor(220, 228, 240, 200));
+            party_text::draw(p, fitted(text, pixels, QRectF(lamp.box.right() + m.u, c.y() - lineHeight(pixels) / 2, measured(text, pixels).width() + 2, lineHeight(pixels) + 1),
+                                       Qt::AlignLeft | Qt::AlignTop, 1));
         }
         // Column headers.
         for (const auto& header : headers_) {
@@ -2881,6 +3010,32 @@ private:
         { QPainter p(&image); p.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing); p.setPen(colour); party_text::draw(p, line); }
         return patches_.insert(id, {image, QSizeF(image.width() / ratio, image.height() / ratio), 1, (2 + metrics.ascent()) / ratio}).value();
     }
+    // Text readable over whatever lies behind it: drawn in a dark colour at
+    // eight offsets around its place, then in its colour on top.
+    const Patch& shadowed(const QString& text, double pixels, const QColor& colour, double ratio)
+    {
+        const int size = std::max(6, qRound(pixels * ratio));
+        const QString id = QStringLiteral("o\x1f") + text + QLatin1Char('\x1f') + QString::number(colour.rgba(), 16) + QLatin1Char('\x1f') + QString::number(size);
+        if (const auto found = patches_.constFind(id); found != patches_.constEnd()) return found.value();
+        if (patches_.size() >= 96) patches_.clear();
+        const QFontMetricsF metrics(font(size));
+        const double pad = std::max(2.0, size * .08);
+        const party_text::Fit line = fitted(text, size, QRectF(pad + 1, pad + 1, metrics.horizontalAdvance(text) + 2, metrics.lineSpacing() + 1), Qt::AlignLeft | Qt::AlignTop, 1);
+        QImage image(QSize(int(std::ceil(line.bounds.right() + pad)) + 2, int(std::ceil(line.bounds.bottom() + pad)) + 2), QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::transparent);
+        {
+            QPainter p(&image);
+            p.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing);
+            p.setPen(QColor(4, 8, 18, 235));
+            for (int k = 0; k < 8; ++k) {
+                const double angle = k * 3.14159265358979 / 4;
+                p.save(); p.translate(std::cos(angle) * pad, std::sin(angle) * pad); party_text::draw(p, line); p.restore();
+            }
+            p.setPen(colour);
+            party_text::draw(p, line);
+        }
+        return patches_.insert(id, {image, QSizeF(image.width() / ratio, image.height() / ratio), 1, (pad + 1 + metrics.ascent()) / ratio}).value();
+    }
     // A counter, from one image per digit: its value changes all evening.
     void number(QPainter& p, QPointF at, qint64 value, double pixels, double ratio, bool centred, const QColor& ink)
     {
@@ -2930,6 +3085,15 @@ private:
     double lensBuildMs_ = 0;
     int lensBuilds_ = 0, focusChanges_ = 0;
     std::shared_ptr<Work> work_ = std::make_shared<Work>();
+    double windowCentre_ = 0;          // where a lens window over a tall flow is centred, in board y
+    QRectF conditionNames_;            // where the top line names conditions that are off or changed
+    QHash<QString, std::pair<bool, std::chrono::steady_clock::time_point>> conditionSeen_;   // by condition: on, and since when
+    QStringList conditionsNamed_;
+    QString conditionsId_;             // the names and colours drawn in conditionsImage_
+    Patch conditionsImage_;
+    bool conditionsFit_ = true;
+    int windowFlow_ = -1;
+    std::chrono::steady_clock::time_point windowMoved_;
     int dropped_ = 0;                  // layouts a newer change overtook
     double structureMs_ = 0;           // the longest the GUI thread spent on one structure change
     mutable double frameMax_ = 0;      // the longest frame since status was last read
