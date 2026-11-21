@@ -134,6 +134,34 @@ class SpotifyClient:
                 self.ws.close()
                 self.ws = None
 
+    # A service reload hands the connection's identity to the next generation:
+    # which Spotify page it controls and, through the browser controller, the
+    # attached session, which stays attached so no second controller tab is
+    # made. The websocket itself ends with this process image; the next
+    # generation opens its own on its first call.
+    def handover_state(self):
+        with self.lock:
+            return {'mode': self.mode, 'target': self.target, 'session': self.session,
+                    'createdWebTarget': self.created_web_target}
+
+    def restore_handover(self, state):
+        with self.lock:
+            self.mode = state.get('mode', self.mode)
+            self.target = state.get('target')
+            self.session = state.get('session')
+            self.created_web_target = state.get('createdWebTarget')
+
+    def detach_for_handover(self):
+        """Close the websocket and keep the browser session attached."""
+        with self.lock:
+            self._search_epoch += 1
+            if self.ws:
+                try:
+                    self.ws.close()
+                except Exception:
+                    pass
+                self.ws = None
+
     def _reset_transport(self):
         self._release_browser()
         if self.ws:

@@ -380,6 +380,34 @@ class DedicationAudio:
                     'preparations': preparations[:self.PREPARATION_LIMIT + 1],
                     'attention': attention[:self.PREPARATION_LIMIT + 1]}
 
+    def pending_work(self):
+        """Work a service reload would cut short: speech in progress, queued
+        jobs, and dedications preparing or prepared for a coming song. Their
+        temporary audio files and the lowered Spotify level belong to this
+        process image, so a reload waits until this list is empty."""
+        with self.lock:
+            work = []
+            if self.last and self.last.get('status') == 'speaking':
+                work.append('a dedication is being spoken')
+            if self.jobs:
+                work.append(f'{len(self.jobs)} queued for speaking')
+            waiting = [rid for rid, target in self.targets.items()
+                       if not target.get('terminal') and rid not in self.prepare_errors]
+            if waiting or self.prepares or self.preparing:
+                work.append(f'{len(set(waiting) | set(self.prepares) | set(self.preparing))} being prepared or ready')
+            return work
+
+    # With no pending work, the next generation starts its own speech state and
+    # takes over the result it last reported.
+    def handover_state(self):
+        with self.lock:
+            return {'last': dict(self.last) if self.last else None}
+
+    def restore_handover(self, state):
+        with self.lock:
+            if state.get('last') is not None and self.last is None:
+                self.last = dict(state['last'])
+
     def start(self):
         if self.available and self.thread is None:
             self.thread = threading.Thread(target=self._run, name='dedication-audio', daemon=True)

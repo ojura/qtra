@@ -17,9 +17,12 @@ and to those shared headers, on top of the repository's `AGENTS.md`.
   and only to recover a crashed host.
 - Never deploy by restarting the party service. It reads its guest page files
   from the checkout on every request, so a page change goes live when it
-  lands. The service has no live path for a change to its own Python code
-  yet; when a change needs one, build it into the service instead of
-  restarting it.
+  lands. A change to its Python code goes live with
+  `booth/service/launch.py reload`: the running process executes the new code
+  on the same PID and listening socket and carries its in-memory state over
+  (`Party.HANDOVER_REBUILT` in `server.py` lists what each generation builds
+  for itself instead). State a new attribute must not carry goes in that list;
+  a test fails when the state holds a value the handover cannot carry.
 
 ## Shared rules the party already has
 

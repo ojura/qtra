@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Start or inspect the local party service and its native qtra stage."""
+"""Start, inspect, reload or stop the local party service and its native qtra stage."""
 from __future__ import annotations
 
 import argparse
@@ -79,9 +79,40 @@ def stop_server(data, port):
     raise RuntimeError('The service is still shutting down. Inspect server.log before retrying.')
 
 
+def reload_server(data, port):
+    """Hand the running service over to the code in this checkout: the same
+    process and listening socket, with its in-memory state carried over."""
+    pid = owned_server(data, port)
+    if pid is None:
+        raise RuntimeError('The recorded service is not running.')
+    request = urllib.request.Request(f'http://127.0.0.1:{port}/api/admin/reload', data=json.dumps({}).encode(),
+        headers={'Content-Type': 'application/json',
+                 'Authorization': 'Bearer ' + (data / 'admin-token').read_text().strip()})
+    try:
+        with urllib.request.urlopen(request, timeout=150) as response:
+            accepted = json.load(response)
+    except urllib.error.HTTPError as error:
+        try:
+            detail = json.load(error).get('error')
+        except ValueError:
+            detail = None
+        raise RuntimeError(detail or f'The service refused the reload with HTTP {error.code}.') from None
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
+        service = (health(port) or {}).get('service') or {}
+        if service.get('generation', 0) > accepted['generation']:
+            return {'pid': service['pid'], 'generation': service['generation'],
+                    'previousGeneration': accepted['generation'], 'handover': service.get('handover')}
+        failure = service.get('reloadError') or {}
+        if service.get('generation') == accepted['generation'] and failure.get('attempt') == accepted['attempt']:
+            raise RuntimeError('The service kept running its current code: ' + failure.get('error', ''))
+        time.sleep(.2)
+    raise RuntimeError(f'The service did not report the reload within 120 s. Read {data / "server.log"}.')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', nargs='?', choices=['start', 'status', 'stop'], default='start')
+    parser.add_argument('action', nargs='?', choices=['start', 'status', 'stop', 'reload'], default='start')
     parser.add_argument('--data', type=Path, default=DEFAULT_DATA)
     parser.add_argument('--port', type=int, default=8787)
     parser.add_argument('--request-url', help='Guest-facing URL when a specific address is required.')
@@ -100,6 +131,9 @@ def main():
             return
         if args.action == 'stop':
             print(json.dumps(stop_server(data, args.port), indent=2))
+            return
+        if args.action == 'reload':
+            print(json.dumps(reload_server(data, args.port), indent=2))
             return
         if args.restart and pid:
             stop_server(data, args.port)

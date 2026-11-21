@@ -80,7 +80,7 @@ class ServiceWorkflows(unittest.TestCase):
             def log_message(self, *args):
                 pass
         handler = object.__new__(MemoryHandler)
-        handler.server = SimpleNamespace(party=self.party)
+        handler.server = SimpleNamespace(party=self.party, status=lambda: {'generation': 1})
         handler.client_address = peer
         data = b'' if body is None else json.dumps(body).encode('utf-8')
         headers = [f'{"GET" if body is None else "POST"} {path} HTTP/1.1', 'Host: fixture.invalid',

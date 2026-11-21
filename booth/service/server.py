@@ -6,16 +6,21 @@ import argparse
 import collections
 import copy
 import hmac
+import io
 import json
 import math
 import mimetypes
 import os
 from pathlib import Path
+import pickle
 import re
 import secrets
 import signal
 import socket
 import sqlite3
+import subprocess
+import sys
+import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -156,8 +161,61 @@ def atomic_json(filename, value):
     os.replace(temporary, filename)
 
 
+# A service reload hands the running generation's in-memory state to the
+# next one through a file in the state directory, read once and deleted.
+# The state is plain data: the containers below and Python's literals. Values
+# keep their types (tuples, deques, a defaultdict of deques) and monotonic
+# times stay valid, because the next generation runs in the same process on
+# the same boot. A generation that changes the format raises the version and
+# reads the versions before it.
+HANDOVER_VERSION = 1
+HANDOVER_GLOBALS = {('collections', 'deque'), ('collections', 'defaultdict'), ('collections', 'OrderedDict')}
+
+
+class _HandoverUnpickler(pickle.Unpickler):
+    def find_class(self, module, name):
+        if (module, name) in HANDOVER_GLOBALS:
+            return super().find_class(module, name)
+        raise pickle.UnpicklingError(f'A handover carries only plain data, not {module}.{name}.')
+
+
+def decode_handover(data):
+    state = _HandoverUnpickler(io.BytesIO(data)).load()
+    if not isinstance(state, dict) or state.get('version') not in (1,):
+        raise ValueError('This handover has an unknown format.')
+    return state
+
+
+def encode_handover(state):
+    """Encode `state`, checking that the next generation can read it back."""
+    try:
+        data = pickle.dumps({**state, 'version': HANDOVER_VERSION}, protocol=pickle.HIGHEST_PROTOCOL)
+        decode_handover(data)
+    except (TypeError, AttributeError, pickle.PickleError) as error:
+        raise ValueError(f'The state holds a value a handover cannot carry: {error}') from error
+    return data
+
+
+def write_private(filename, data):
+    temporary = filename.with_name(filename.name + '.tmp')
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, 'wb') as output:
+        output.write(data)
+        output.flush()
+        os.fsync(output.fileno())
+    os.replace(temporary, filename)
+
+
 class Party:
-    def __init__(self, data=DEFAULT_DATA, port=8787, client=None, audio=None, *, lyrics_reader=None):
+    # What a service reload does not carry: what each generation builds for
+    # itself (its locks, database connection and the Spotify, speech, karaoke
+    # and lyrics objects, which hand over their own state), what it reads again
+    # from files (the admin token and the caption bank) and its constructor's
+    # arguments. Every other attribute is carried as it is.
+    HANDOVER_REBUILT = frozenset({'data', 'port', 'lock', 'changed', 'stop', 'client', 'lyrics_reader', 'audio',
+                                  'db', 'admin_token', 'captions', 'karaoke', 'handover_report'})
+
+    def __init__(self, data=DEFAULT_DATA, port=8787, client=None, audio=None, *, lyrics_reader=None, handover=None):
         self.data = Path(data)
         self.data.mkdir(parents=True, exist_ok=True)
         self.port = port
@@ -256,9 +314,32 @@ class Party:
         self.request_url = self.setting('requestUrl', self._lan_url())
         if self.audio:
             self.audio.set_enabled(self.setting('speechEnabled', False))
+        self.handover_report = self._restore(handover) if handover is not None else None
         self._write_qr()
         self._migrate_work()
         self._publish()
+
+    def handover_state(self):
+        with self.lock:
+            return {'party': {name: value for name, value in vars(self).items() if name not in self.HANDOVER_REBUILT},
+                    'client': self.client.handover_state() if hasattr(self.client, 'handover_state') else {},
+                    'karaoke': self.karaoke.handover_state(),
+                    'audio': self.audio.handover_state() if self.audio else None}
+
+    def _restore(self, state):
+        """Take over a previous generation's state. An attribute this generation
+        no longer has is dropped; one the previous generation did not have
+        keeps its new value. Both lists are reported."""
+        carried = state.get('party') or {}
+        known = set(vars(self)) - self.HANDOVER_REBUILT
+        for name in known & set(carried):
+            setattr(self, name, carried[name])
+        if hasattr(self.client, 'restore_handover'):
+            self.client.restore_handover(state.get('client') or {})
+        self.karaoke.restore_handover(state.get('karaoke') or {})
+        if self.audio and state.get('audio'):
+            self.audio.restore_handover(state['audio'])
+        return {'dropped': sorted(set(carried) - known), 'notCarried': sorted(known - set(carried))}
 
     def _lan_url(self):
         try:
@@ -1669,7 +1750,7 @@ class Handler(BaseHTTPRequestHandler):
             elif url.path == '/api/chat':
                 self.send_json(self.party.chat(int(query.get('after', ['0'])[0])))
             elif url.path == '/health':
-                self.send_json({'ok': True, 'spotify': self.party.spotify})
+                self.send_json({'ok': True, 'spotify': self.party.spotify, 'service': self.server.status()})
             elif url.path.startswith('/book/'):
                 self.file(self.party.data / 'book', url.path[6:])
             elif url.path == '/request-qr.png':
@@ -1708,6 +1789,12 @@ class Handler(BaseHTTPRequestHandler):
             if url.path.startswith('/api/admin/'):
                 if not self.authorized():
                     self.send_json({'error': 'DJ access required.'}, 401)
+                    return
+                if url.path == '/api/admin/reload':
+                    result, status = self.server.accept_reload(body)
+                    self.send_json(result, status)
+                    if status == 202:
+                        self.server.shutdown()
                     return
                 self.send_json(self.party.admin(url.path.rsplit('/', 1)[-1], body, context=self.request_context()))
             elif url.path == '/api/request':
@@ -1748,31 +1835,255 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({'error': 'The DJ connection is recovering. Try again shortly.'}, 503)
 
 
+def interpreter_flags():
+    """The options this interpreter was started with, such as -u."""
+    try:
+        return sys.orig_argv[1:sys.orig_argv.index(sys.argv[0])]
+    except ValueError:
+        return ['-u']
+
+
+class Server(ThreadingHTTPServer):
+    """The HTTP server of one service process. It counts running requests, so a
+    reload can wait for them, and runs a reload when one is accepted: the
+    serving loop ends and main() hands the state over and executes the new
+    code in this process, which keeps the listening socket. Connections that
+    arrive meanwhile wait in the socket's queue."""
+    daemon_threads = True
+    request_queue_size = 128
+
+    def __init__(self, address, handler, *, listen_fd=None):
+        super().__init__(address, handler, bind_and_activate=listen_fd is None)
+        if listen_fd is not None:
+            self.socket.close()
+            self.socket = socket.socket(fileno=listen_fd)
+            os.set_inheritable(listen_fd, False)
+            self.server_address = self.socket.getsockname()
+            self.server_name, self.server_port = self.server_address[:2]
+            self.socket.listen(self.request_queue_size)
+        self.running = 0
+        self.idle = threading.Condition()
+        self.reload_lock = threading.Lock()
+        self.reload = None
+        self.reload_attempt = 0
+        self.reload_error = None
+        self.generation = 1
+        self.started_at = now_ms()
+        self.party = None
+
+    def process_request(self, request, client_address):
+        with self.idle:
+            self.running += 1
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._finished()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._finished()
+
+    def _finished(self):
+        with self.idle:
+            self.running -= 1
+            self.idle.notify_all()
+
+    def wait_idle(self, seconds):
+        with self.idle:
+            return self.idle.wait_for(lambda: self.running == 0, seconds)
+
+    def status(self):
+        return {'pid': os.getpid(), 'generation': self.generation, 'startedAt': self.started_at,
+                'reloadAttempt': self.reload_attempt, 'reloadError': self.reload_error,
+                'handover': self.party.handover_report if self.party else None}
+
+    def accept_reload(self, body):
+        """Check that the code in `script` (this file by default) can take over,
+        then let the serving loop end so main() reloads into it."""
+        if not isinstance(body, dict) or set(body) - {'script'}:
+            raise ValueError('A reload takes only an optional script.')
+        script = Path(body.get('script') or __file__).resolve()
+        if not script.is_file():
+            raise ValueError(f'There is no service script at {script}.')
+        with self.reload_lock:
+            if self.reload is not None:
+                return {'error': 'A reload is already running.'}, 409
+            work = self.party.audio.pending_work() if self.party.audio else []
+            if work:
+                return {'error': 'Speech has work in progress (' + '; '.join(work) + '). Reload after it finishes.',
+                        'speech': work}, 409
+            check = check_new_code(script, self.party, self.generation)
+            if not check['ok']:
+                return {'error': 'The new code cannot take over this service: ' + check['error']}, 409
+            self.reload_attempt += 1
+            self.reload = {'script': script}
+            return {'reloading': True, 'generation': self.generation, 'attempt': self.reload_attempt,
+                    'script': str(script), 'check': check['report']}, 202
+
+
+def check_new_code(script, party, generation):
+    """Run the new code once on the current state, in a separate process and a
+    temporary state directory, before this process commits to it."""
+    path = party.data / 'service-handover.check'
+    try:
+        write_private(path, encode_handover({'generation': generation, **party.handover_state()}))
+        run = subprocess.run([sys.executable, *interpreter_flags(), str(script), '--check-handover', str(path)],
+                             capture_output=True, text=True, timeout=120)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        return {'ok': False, 'error': f'{type(error).__name__}: {error}'}
+    finally:
+        path.unlink(missing_ok=True)
+    if run.returncode:
+        return {'ok': False, 'error': (run.stderr.strip() or run.stdout.strip())[-1500:]}
+    try:
+        return {'ok': True, 'report': json.loads(run.stdout.strip().splitlines()[-1])}
+    except (ValueError, IndexError):
+        return {'ok': False, 'error': 'The check printed no report: ' + run.stdout[-500:]}
+
+
+def check_handover(path):
+    state = decode_handover(Path(path).read_bytes())
+    with tempfile.TemporaryDirectory(prefix='booth-handover-check-') as folder:
+        party = Party(folder, 0, client=SpotifyClient(), handover=state)
+        report = party.handover_report
+        party.db.close()
+    print(json.dumps({'ok': True, **report}))
+
+
+class ReloadUndone(Exception):
+    """The new code could not be executed after this generation had closed its
+    resources; the state comes back so this process can rebuild from it."""
+    def __init__(self, error, state):
+        super().__init__(str(error))
+        self.state = state
+
+
+def build(args, state):
+    """One generation's service objects, from a previous generation's state
+    when there is one."""
+    audio = DedicationAudio(args.data)
+    client = SpotifyClient(args.spotify_debug_port, args.spotify_controller)
+    try:
+        party = Party(args.data, args.port, client=client, audio=audio, handover=state)
+    except Exception as error:
+        if state is None:
+            raise
+        print(f'The handed-over state could not be restored, so this generation starts without it: '
+              f'{type(error).__name__}: {error}', flush=True)
+        party = Party(args.data, args.port, client=client, audio=audio)
+    audio.start()
+    return party
+
+
+def start_worker(party):
+    worker = threading.Thread(target=party.run, name='spotify-state', daemon=True)
+    worker.start()
+    return worker
+
+
+def reload_service(server, party, worker, args):
+    """Hand this generation over to the accepted script. Returns why it did not
+    happen; on success the process image is replaced and this never returns."""
+    script = server.reload['script']
+    server.reload = None
+    party.stop.set()
+    with party.changed:
+        party.changed.notify_all()
+    worker.join(30)
+    if worker.is_alive():
+        return 'The Spotify state loop did not stop within 30 s.'
+    if not server.wait_idle(40):
+        return 'Requests were still running after 40 s.'
+    work = party.audio.pending_work() if party.audio else []
+    if work:
+        return 'Speech has work in progress (' + '; '.join(work) + ').'
+    try:
+        data = encode_handover({'generation': server.generation, **party.handover_state()})
+    except ValueError as error:
+        return str(error)
+    path = party.data / 'service-handover.pickle'
+    write_private(path, data)
+    argv = [sys.executable, *interpreter_flags(), str(script), '--data', str(args.data), '--port', str(args.port),
+            '--bind', args.bind, '--spotify-debug-port', str(args.spotify_debug_port),
+            '--spotify-controller', args.spotify_controller,
+            '--listen-fd', str(server.fileno()), '--handover', str(path)]
+    # Nothing below is undone: this generation releases what the next one
+    # opens again, and the process becomes the next generation.
+    if party.audio:
+        party.audio.close()
+    party.client.detach_for_handover()
+    party.db.close()
+    print(f'Generation {server.generation} hands over to {script}', flush=True)
+    sys.stderr.flush()
+    os.set_inheritable(server.fileno(), True)
+    try:
+        os.execv(sys.executable, argv)
+    except OSError as error:
+        os.set_inheritable(server.fileno(), False)
+        path.unlink(missing_ok=True)
+        raise ReloadUndone(error, decode_handover(data)) from error
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--bind', default='0.0.0.0')
     parser.add_argument('--port', type=int, default=8787)
     parser.add_argument('--data', type=Path, default=DEFAULT_DATA)
+    parser.add_argument('--spotify-debug-port', type=int, default=9224,
+                        help="Spotify's own loopback debugging port")
+    parser.add_argument('--spotify-controller', default='http://127.0.0.1:7799',
+                        help='the browser controller used when that port is closed')
+    parser.add_argument('--listen-fd', type=int, help=argparse.SUPPRESS)
+    parser.add_argument('--handover', type=Path, help=argparse.SUPPRESS)
+    parser.add_argument('--check-handover', type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
-    audio = DedicationAudio(args.data)
-    party = Party(args.data, args.port, audio=audio)
-    server = ThreadingHTTPServer((args.bind, args.port), Handler)
-    server.daemon_threads = True
-    server.party = party
-    audio.start()
-    worker = threading.Thread(target=party.run, name='spotify-state', daemon=True)
-    worker.start()
-    print(f'LARICS / LYRICS is listening at {party.request_url}', flush=True)
-    print(f'State: {party.data / "state.json"}', flush=True)
+    if args.check_handover:
+        check_handover(args.check_handover)
+        return
+    args.data = args.data.expanduser().resolve()
+    state = None
+    if args.handover:
+        try:
+            state = decode_handover(args.handover.read_bytes())
+        except Exception as error:
+            print(f'The previous generation\'s state could not be read: {type(error).__name__}: {error}', flush=True)
+        finally:
+            args.handover.unlink(missing_ok=True)
+    server = Server((args.bind, args.port), Handler, listen_fd=args.listen_fd)
+    if state is not None:
+        server.generation = state.get('generation', 0) + 1
+    party = server.party = build(args, state)
+    worker = start_worker(party)
+    if state is None:
+        print(f'LARICS / LYRICS is listening at {party.request_url}', flush=True)
+        print(f'State: {party.data / "state.json"}', flush=True)
+    else:
+        print(f'Generation {server.generation} took over: {json.dumps(party.handover_report)}', flush=True)
     try:
-        server.serve_forever(poll_interval=.5)
+        while True:
+            server.serve_forever(poll_interval=.5)
+            if server.reload is None:
+                break
+            try:
+                error = reload_service(server, party, worker, args)
+            except ReloadUndone as undone:
+                error = f'The new code could not be executed: {undone}'
+                party = server.party = build(args, undone.state)
+            server.reload_error = {'attempt': server.reload_attempt, 'error': error}
+            print(f'Reload {server.reload_attempt} did not happen: {error}', flush=True)
+            party.stop.clear()
+            worker = start_worker(party)
     except KeyboardInterrupt:
         pass
     finally:
         party.stop.set()
         with party.changed:
             party.changed.notify_all()
-        audio.close()
+        if party.audio:
+            party.audio.close()
         worker.join()
         party.client.close()
         server.server_close()

@@ -101,6 +101,14 @@ class Karaoke:
     def saved(self):
         return copy.deepcopy(self.sheet)
 
+    # The sheet is in the service's settings already; a reload carries the
+    # position last measured from the player.
+    def handover_state(self):
+        return {'lastPosition': self._last_position}
+
+    def restore_handover(self, state):
+        self._last_position = state.get('lastPosition')
+
     def _matches(self, current):
         return (self.sheet['trackUid'] == current.get('uid') if self.sheet['trackUid']
                 else self.sheet['trackUri'] in (current.get('uri'), current.get('requestedUri')))

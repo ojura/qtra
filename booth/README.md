@@ -92,10 +92,22 @@ results.
 
 ```sh
 python3 booth/service/launch.py status
+python3 booth/service/launch.py reload
 python3 booth/service/launch.py start --restart --fullscreen
 python3 booth/service/launch.py start --request-url http://192.168.1.115:8787
 python3 booth/service/launch.py stop
 ```
+
+`reload` puts a change to the service's Python code into the running service.
+The new code first runs once on a copy of the current state, in a separate
+process; if it cannot take over, the service keeps its current code and the
+command prints why. Otherwise the service finishes the requests it is serving,
+hands its in-memory state (guests, rate limits, searches, the DJ's presence,
+captions, the Spotify connection's identity) to the new code and executes it
+in the same process, on the same listening socket. Guests' requests wait for
+the third of a second this takes. While a dedication is being prepared or
+spoken, the service refuses the reload until it finishes. `/health` reports
+the process, its generation and the last refused reload.
 
 `stop` stops the request service and releases its Spotify control connection.
 The qtra host keeps rendering; it may also contain other loaded modules. A
