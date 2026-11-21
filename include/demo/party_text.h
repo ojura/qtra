@@ -32,6 +32,14 @@
 
 namespace party_text {
 
+// A box as the party's modules report it in their status: [x, y, width,
+// height], and back.
+inline QJsonArray rectJson(const QRectF& r) { return QJsonArray{r.x(), r.y(), r.width(), r.height()}; }
+inline QRectF rectFromJson(const QJsonArray& a)
+{
+    return a.size() == 4 ? QRectF(a[0].toDouble(), a[1].toDouble(), a[2].toDouble(), a[3].toDouble()) : QRectF();
+}
+
 struct Fit {
     QString text;                    // as drawn: the whole text, or cut and ending in "…"; a space
                                      // where a line was made to break is a line separator
@@ -353,8 +361,7 @@ inline QString lines(const Fit& fit)
 // whether words were cut and whether it fits.
 inline QJsonObject record(const Fit& fit)
 {
-    const auto rect = [](const QRectF& r) { return QJsonArray{r.x(), r.y(), r.width(), r.height()}; };
-    return {{QStringLiteral("box"), rect(fit.box)}, {QStringLiteral("bounds"), rect(fit.bounds)},
+    return {{QStringLiteral("box"), rectJson(fit.box)}, {QStringLiteral("bounds"), rectJson(fit.bounds)},
             {QStringLiteral("pixels"), fit.font.pixelSize()}, {QStringLiteral("lines"), fit.lines},
             {QStringLiteral("sentenceBreaks"), fit.sentenceBreaks},
             {QStringLiteral("shortened"), fit.shortened}, {QStringLiteral("fits"), fit.fits}};

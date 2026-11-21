@@ -901,19 +901,18 @@ public:
                 {QStringLiteral("name"), sprite.name}, {QStringLiteral("depth"), sprite.depth},
                 {QStringLiteral("ground"), sprite.ground}, {QStringLiteral("front"), sprite.front},
                 {QStringLiteral("group"), sprite.group}, {QStringLiteral("opacity"), sprite.opacity},
-                {QStringLiteral("bounds"), QJsonArray{sprite.bounds.x(), sprite.bounds.y(), sprite.bounds.width(), sprite.bounds.height()}}});
+                {QStringLiteral("bounds"), party_text::rectJson(sprite.bounds)}});
         };
         list(sprites_);
         list(frontSprites_);
         QJsonArray tags;
-        const auto rect = [](const QRectF& r) { return QJsonArray{r.x(), r.y(), r.width(), r.height()}; };
         for (const auto& tag : tags_) tags.append(QJsonObject{
             {QStringLiteral("name"), tag.name}, {QStringLiteral("owner"), tag.owner},
             {QStringLiteral("side"), tag.side == TagSide::Above ? QStringLiteral("above") : QStringLiteral("below")},
             {QStringLiteral("gap"), tag.side == TagSide::Above ? tag.ownerBounds.top() - tag.box.bottom()
                                                                : tag.box.top() - tag.ownerBounds.bottom()},
-            {QStringLiteral("overlaps"), tag.overlaps}, {QStringLiteral("box"), rect(tag.box)},
-            {QStringLiteral("ownerBounds"), rect(tag.ownerBounds)}});
+            {QStringLiteral("overlaps"), tag.overlaps}, {QStringLiteral("box"), party_text::rectJson(tag.box)},
+            {QStringLiteral("ownerBounds"), party_text::rectJson(tag.ownerBounds)}});
         QJsonObject fades;
         for (const auto& [name, group] : groups_)
             fades.insert(name, QJsonObject{{QStringLiteral("shown"), group.level.value()}, {QStringLiteral("present"), group.present},

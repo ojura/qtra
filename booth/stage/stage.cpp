@@ -96,10 +96,23 @@
 #include <memory>
 
 namespace {
+using party_text::rectJson;
 constexpr double pi = 3.14159265358979323846;
 double unit(double x) { return std::clamp(x, 0.0, 1.0); }
-// The stage's layout unit: one unit is a pixel on a 1280 x 800 stage.
-double layoutUnit(double w, double h) { return std::clamp(std::min(w / 1280.0, h / 800.0), .65, 2.0); }
+// QPainter's arcs measure angles in sixteenths of a degree.
+constexpr int arcUnits = 16;
+// The stage's layout unit: one unit is a pixel on a 1280 x 800 stage, kept
+// between smallestUnit and largestUnit pixels. The overlay's measures are in
+// it; `margin` is the space between its cards and the pane's edges.
+struct StageLayout {
+    static constexpr double referenceWidth = 1280, referenceHeight = 800, smallestUnit = .65, largestUnit = 2.0;
+    static constexpr double margin = 34;
+};
+double layoutUnit(double w, double h)
+{
+    using L = StageLayout;
+    return std::clamp(std::min(w / L::referenceWidth, h / L::referenceHeight), L::smallestUnit, L::largestUnit);
+}
 double smooth(double x) { x = unit(x); return x * x * (3.0 - 2.0 * x); }
 double number(const QJsonObject& o, const char* key, double fallback)
 {
@@ -145,10 +158,19 @@ QString shortcutKey(GuestShortcut kind)
 {
     return QKeySequence(QString::fromUtf8(shortcutSpec(kind).key)).toString(QKeySequence::NativeText);
 }
+// The stage's push buttons: their border, corner and padding in pixels at a
+// layout unit. A button's text needs its width plus twice the padding and the
+// border (controlFrame).
+struct ControlButton {
+    static constexpr int border = 1, corner = 6, smallestCorner = 3, padding = 2, smallestPadding = 1;
+};
+int controlPadding(double scale) { return std::max(ControlButton::smallestPadding, qRound(ControlButton::padding * scale)); }
+double controlFrame(double scale) { return 2.0 * (controlPadding(scale) + ControlButton::border); }
 QString controlStyle(double scale, int pixels = UiMetrics::body)
 {
-    return QStringLiteral("QPushButton { font:600 %1px 'DejaVu Sans'; color:#ddfff4; background:#1b4a44; border:1px solid #6bc6ab; border-radius:%2px; padding:%3px; } QPushButton:disabled { color:#aab5c5; background:#263141; border-color:#536174; } QPushButton:hover:enabled { background:#276258; } QPushButton:checked { color:#fff1d9; background:#654a29; border-color:#ffd089; }")
-        .arg(uiFont(scale, pixels).pixelSize()).arg(std::max(3, qRound(6 * scale))).arg(std::max(1, qRound(2 * scale)));
+    using B = ControlButton;
+    return QStringLiteral("QPushButton { font:600 %1px 'DejaVu Sans'; color:#ddfff4; background:#1b4a44; border:%4px solid #6bc6ab; border-radius:%2px; padding:%3px; } QPushButton:disabled { color:#aab5c5; background:#263141; border-color:#536174; } QPushButton:hover:enabled { background:#276258; } QPushButton:checked { color:#fff1d9; background:#654a29; border-color:#ffd089; }")
+        .arg(uiFont(scale, pixels).pixelSize()).arg(std::max(B::smallestCorner, qRound(B::corner * scale))).arg(controlPadding(scale)).arg(B::border);
 }
 // The card of the song playing, in layout units (layoutUnit, or the smaller
 // unit of an act's place for it): where it stands at the pane's top left, how
@@ -160,14 +182,116 @@ struct SongCard {
                             titleSize = 25, artistTop = 71, artistBottom = 6;
     static constexpr double barInset = 17, barBottom = 5, barHeight = 3, barRadius = 1.5;
     static constexpr double coverEdgeAlpha = .35, noteAlpha = .8, barAlpha = .14;
-    // How wide the card is on a pane `w` wide.
+    // How wide the card is on a pane `w` wide, and its usual place, where an
+    // act keeps no other place for it.
     static double width(double w, double u) { return std::min(w * widthShare, widthUnits * u); }
+    static QRectF usual(double w, double u) { return QRectF(StageLayout::margin * u, top * u, width(w, u), height * u); }
 };
 
-double requestCardWidth(double width, double scale)
+// The header at the top left, and the shade behind the header and the
+// cards: shadeShare of the pane's height, fading out downward.
+struct Header {
+    static constexpr double titleTop = 22, titleHeight = 28, subtitleTop = 49, subtitleHeight = 21, widthShare = .55, shadeShare = .34;
+    static constexpr int shadeAlpha = 235;
+};
+// The queue strip along the bottom: a card per cardWidth of the pane, at
+// most mostCards, `height` high and `bottom` above the pane's bottom, over a
+// shade `shade` high that is darkest at the bottom. While the queue is
+// empty, the mood line takes its place: the call for requests at the left,
+// nextShare of the pane wide, and the mood from moodFrom to the right margin
+// (moodShare, the rest of the width).
+struct QueueStrip {
+    static constexpr int mostCards = 4, shadeMiddleAlpha = 190;
+    static constexpr double shade = 110, shadeMiddle = .35, cardWidth = 250, gap = 8, bottom = 70, height = 62, opacity = .92;
+    static constexpr double numberLeft = 8, numberWidth = 25, textLeft = 38, textRight = 8;
+    static constexpr double titleTop = 5, titleHeight = 28, detailTop = 34, detailHeight = 23;
+    static constexpr double moodBottom = 34, moodHeight = 24, nextShare = .68, moodFrom = .71, moodShare = 1 - moodFrom;
+};
+// The playback button and its status line above the song card's right end,
+// and the row of shortcut buttons from beside them to the right margin, no
+// narrower than the request card. A shortcut's cell fits its key and label
+// in the buttons' font, frame and cellText more.
+struct PlaybackControls {
+    static constexpr double top = 27, height = 43, buttonWidth = 190, statusTop = 70, statusWidth = 240, statusHeight = 19;
+    static constexpr double gap = 6, narrowestCell = 76, cellText = 10, rowGap = 14;
+};
+// A caption's card, centred over the bottom: its words at `pixels` in at
+// most `lines` lines, never smaller than smallestShare of that or
+// smallestPixels, padded by padX and padY; at least `narrowest` wide and at
+// most widthShare of the pane or `widest`, at most `tallest` high, its bottom
+// `bottom` above the pane's. Robots keep robotClearance above the tallest
+// caption (graphicsBottom).
+struct Caption {
+    static constexpr int lines = 3;
+    static constexpr double pixels = 24, smallestShare = .6, smallestPixels = 12;
+    static constexpr double widthShare = .79, widest = 1000, narrowest = 360, tallest = 128, padX = 27, padY = 18, bottom = 134;
+    static constexpr double opacity = .93, robotClearance = 14;
+};
+// The countdown's dial: a square `side` high at most, and at most widthShare
+// and heightShare of the pane, centred across and at centreY down, in an
+// area `aspect` times as wide. Its ring's radius is radiusShare of the area's
+// height, on a backing `backing` times as large. The digits swell on each
+// second by beatGrowth, a swell beatSharpness makes short. At zero the
+// finale's card grows from finaleFrom of its size (PartyStage::finaleSeconds
+// and finalePopSeconds say for how long). The finale's sizes are shares of
+// the ring's radius.
+struct Countdown {
+    static constexpr double side = 560, widthShare = .8, heightShare = .7, centreY = .47, aspect = 1.5;
+    static constexpr double radiusShare = .40, backing = 1.08, ring = .07, ringInk = .25;
+    static constexpr double digits = 1.05, beatGrowth = .18, beatSharpness = 6, digitsBox = .95, smallestDigits = .3;
+    static constexpr int backingAlpha = 205, finaleAlpha = 215, finaleLines = 2;
+    static constexpr double finaleFrom = .7, finaleCorner = .2;
+    static constexpr double finalePad = .14, finaleWords = .62, finaleHalf = .55, finaleSmallest = 12;
+};
+// The lyrics card under the header's cards (contentTop), between the
+// margins: at most `tallest` high, and ending aboveRobots above the robots'
+// lowest place. A card lower than `lowest` or narrower than `narrowest`
+// shows nothing. Measures across are in the layout unit, and measures down
+// in the card's own unit, its height over `tallest`. The title takes
+// titleShare of the title row and the state the stateShare from stateFrom.
+struct LyricsCard {
+    static constexpr double tallest = 390, aboveRobots = 310, lowest = 230, narrowest = 240, contentTop = 292, opacity = .95;
+    static constexpr double inset = 28, titleInset = 24, titleTop = 18, titleBottom = 330, titleShare = .68, stateFrom = .70, stateShare = 1 - stateFrom;
+    static constexpr double lineTop = 92, lineBottom = 124, nextTop = 308, nextHeight = 62, sourceNextHeight = 45;
+    static constexpr double ruleTop = 282, nextLabelTop = 286, nextLabelHeight = 19, attributionBottom = 30, attributionHeight = 24;
+    static constexpr double untimedTop = 78, untimedBottom = 42, untimedPixels = 38;
+    static constexpr int reasonLines = 3, lineLines = 4, nextLines = 2;
+    static constexpr double reasonPixels = 32, reasonSmallest = 14, linePixels = 58, nextPixels = 30;
+    // The synced card's sung line and next line: their smallest sizes and
+    // line gaps. The source card's lines shrink to the small UI size, with
+    // sourceGap between their lines.
+    static constexpr double lineSmallest = 16, lineGap = 30, nextSmallest = 13, nextSmallestPixels = 14, nextGap = 4, sourceGap = 6;
+    // The note over the syllable sung: its bounce, its lift above the line
+    // and its box.
+    static constexpr double noteBounce = 16, noteLift = 7, notePixels = 32, noteWidth = 50, noteHeight = 40;
+};
+// The book's photograph over the queue strip, at most widthShare of the
+// pane wide, on its caption band, whose bottom is `bottom` above the pane's.
+// The band holds the title and the source with its paddings, keeps
+// sideMargin from the pane's sides, and is at least as wide as the photo.
+struct BookPhoto {
+    static constexpr double widthShare = .75, bottom = 80, imageGap = 6, padTop = 12, lineGap = 3, padBottom = 10, padX = 18, sideMargin = 16, opacity = .95;
+};
+// The request card at the top right, level with the song card: the width
+// beside the song card less the margins at both edges and between the two
+// cards, from narrowest to widest. A card at least wideFrom wide shows the
+// QR code at its right with the heading, the body text, the shortcut and the
+// guest page's address beside it; a narrower one shows the heading, the QR
+// code under it and the shortcut, centred. `inset` is a wide card's text
+// inset, narrowInset a narrow card's.
+struct RequestCard {
+    static constexpr double narrowest = 120, widest = 400, height = 180, wideFrom = 300;
+    static constexpr double inset = 16, narrowInset = 8, headingTop = 12, headingHeight = 27;
+    static constexpr double wideQr = 152, narrowQr = 116, qrSpare = 28, qrRight = 14, qrGap = 18, wideQrTop = 14, narrowQrTop = 42;
+    static constexpr double qrQuietZone = 4, qrCorner = 12, notePixels = 28, placeholderEdge = .45;
+    static constexpr double bodyTop = 49, bodyHeight = 61, shortcutTop = 123, narrowShortcutTop = 158, shortcutHeight = 24;
+    static constexpr double urlTop = 151, urlHeight = 22;
+};
+double requestCardWidth(double width, double u)
 {
-    const double infoWidth = SongCard::width(width, scale);
-    return std::min(400 * scale, std::max(120 * scale, width - infoWidth - 102 * scale));
+    using R = RequestCard;
+    const double beside = width - SongCard::width(width, u) - 3 * StageLayout::margin * u;
+    return std::min(R::widest * u, std::max(R::narrowest * u, beside));
 }
 QString coverUrl(const QJsonObject& track)
 {
@@ -659,6 +783,36 @@ struct DeskPalette {
     QColor consoleText{216, 227, 242}, ok{142, 216, 189}, error{255, 154, 138}, warning{242, 196, 118};
 };
 const DeskPalette& deskPalette() { static const DeskPalette palette; return palette; }
+// The stage overlay's colours. The warm accent follows the scene's palette:
+// orange, or ice blue under "ice"; the cool accent is the desk's.
+struct StageInk {
+    static QColor warm(const QString& palette) { return palette == QStringLiteral("ice") ? QColor("#7bdffc") : QColor("#ff8a42"); }
+    static QColor cool() { return deskPalette().accent; }
+    static QColor words() { return QColor("#f7f2ea"); }               // titles, captions and the sung part of a line
+    static QColor shade(int alpha) { return QColor(6, 10, 22, alpha); }  // the dark under the header, the queue and the countdown
+    // The cards' secondary text.
+    static QColor subtitle() { return QColor("#b7bfd1"); }
+    static QColor artist() { return QColor("#b9c7db"); }
+    static QColor requestBody() { return QColor("#c1d1e5"); }
+    static QColor requestUrl() { return QColor("#b2c5df"); }
+    static QColor queueDetail() { return QColor("#c3d1e3"); }
+    static QColor mood() { return QColor("#a3b3c9"); }
+    static QColor playbackStatus() { return QColor("#9eafc2"); }
+    static QColor coverBacking() { return QColor("#142135"); }
+    static QColor countdownDigits() { return QColor(255, 244, 228); }
+    static QColor bookTitle() { return QColor("#f9e6d5"); }
+    static QColor bookSource() { return QColor("#a6b6ca"); }
+    // The lyrics card: its state and attribution, a reason it shows nothing,
+    // the hint and the next line, the label over the next line, the rule
+    // above it, the line's base colour and its syllables not sung yet.
+    static QColor lyricsState() { return QColor("#b6c5dc"); }
+    static QColor lyricsReason() { return QColor("#d5e0ee"); }
+    static QColor lyricsNext() { return QColor("#aebcd0"); }
+    static QColor lyricsNextLabel() { return QColor("#a8bad2"); }
+    static QColor lyricsRule() { return QColor("#34475f"); }
+    static QColor lyricsLine() { return QColor("#d5e0ee"); }
+    static QColor lyricsUnsung() { return QColor("#97a8c1"); }
+};
 // The stage window's tooltip (StageToolTip), in the desk's colours and size.
 QString tooltipStyle(int pixels)
 {
@@ -879,7 +1033,7 @@ public:
         if (!shown) return result;
         const QRect box = label_->geometry();
         result.insert(QStringLiteral("text"), label_->text());
-        result.insert(QStringLiteral("box"), QJsonArray{box.x(), box.y(), box.width(), box.height()});
+        result.insert(QStringLiteral("box"), rectJson(box));
         result.insert(QStringLiteral("window"), QJsonArray{window_->width(), window_->height()});
         result.insert(QStringLiteral("owner"), owner_ ? owner_->objectName() : QString());
         result.insert(QStringLiteral("fit"), label_->record());
@@ -3685,7 +3839,7 @@ public:
             {QStringLiteral("busy"), transportBusy()}, {QStringLiteral("reason"), control.reason},
             {QStringLiteral("label"), playbackButton_->text()}, {QStringLiteral("verification"), playbackStatus_->text()},
             {QStringLiteral("cursorPixels"), playbackButton_->cursor().pixmap().width()},
-            {QStringLiteral("bounds"), QJsonArray{r.x(), r.y(), r.width(), r.height()}}});
+            {QStringLiteral("bounds"), rectJson(r)}});
         QJsonArray shortcutStatus;
         for (std::size_t i = 0; i < guestShortcuts.size(); ++i) {
             const auto kind = static_cast<GuestShortcut>(i); const auto* action = shortcutAction(kind);
@@ -3695,20 +3849,19 @@ public:
                 {QStringLiteral("label"), button ? button->text() : QString()}, {QStringLiteral("enabled"), action->isEnabled()},
                 {QStringLiteral("checked"), action->isChecked()},
                 {QStringLiteral("autoRepeat"), action->autoRepeat()},
-                {QStringLiteral("bounds"), QJsonArray{bounds.x(), bounds.y(), bounds.width(), bounds.height()}}});
+                {QStringLiteral("bounds"), rectJson(bounds)}});
         }
         result.insert(QStringLiteral("shortcutControls"), shortcutStatus);
         result.insert(QStringLiteral("queuePreview"), queuePreview_);
-        const auto bounds = [](const QRectF& r) { return QJsonArray{r.x(), r.y(), r.width(), r.height()}; };
-        result.insert(QStringLiteral("requestCardBounds"), bounds(requestRect_));
-        result.insert(QStringLiteral("qrBounds"), bounds(qrBounds_));
-        result.insert(QStringLiteral("bookImageBounds"), bounds(bookImage_));
-        result.insert(QStringLiteral("bookCaptionBounds"), bounds(bookCaption_));
-        result.insert(QStringLiteral("playingCardBounds"), bounds(playingBounds_));
+        result.insert(QStringLiteral("requestCardBounds"), rectJson(requestRect_));
+        result.insert(QStringLiteral("qrBounds"), rectJson(qrBounds_));
+        result.insert(QStringLiteral("bookImageBounds"), rectJson(bookImage_));
+        result.insert(QStringLiteral("bookCaptionBounds"), rectJson(bookCaption_));
+        result.insert(QStringLiteral("playingCardBounds"), rectJson(playingBounds_));
         QJsonArray covers;
-        for (const auto& cover : covers_) covers.append(bounds(cover));
+        for (const auto& cover : covers_) covers.append(rectJson(cover));
         result.insert(QStringLiteral("actCovers"), covers);
-        result.insert(QStringLiteral("songCardPlace"), bounds(songCard_));
+        result.insert(QStringLiteral("songCardPlace"), rectJson(songCard_));
         result.insert(QStringLiteral("faintControls"), QJsonArray::fromStringList(faintControls_));
         result.insert(QStringLiteral("covered"), covered_.value());
         result.insert(QStringLiteral("trackProgressMs"), trackProgress());
@@ -3759,8 +3912,8 @@ public:
             const double u = layoutUnit(width(), height());
             const auto card = finaleCard(width(), height(), u);
             result.insert(QStringLiteral("countdownCard"), QJsonObject{
-                {QStringLiteral("area"), bounds(countdownRect(width(), height(), u))}, {QStringLiteral("band"), bounds(card.band)},
-                {QStringLiteral("words"), bounds(card.words.bounds)}, {QStringLiteral("pixels"), card.words.font.pixelSize()}});
+                {QStringLiteral("area"), rectJson(countdownRect(width(), height(), u))}, {QStringLiteral("band"), rectJson(card.band)},
+                {QStringLiteral("words"), rectJson(card.words.bounds)}, {QStringLiteral("pixels"), card.words.font.pixelSize()}});
         }
         {
             // Every fitted text box: the overlay as last drawn, the desk's
@@ -3803,7 +3956,7 @@ public:
                 if (telling(delivery, t) && width() > 0 && height() > 0) {
                     const double w = width(), h = height(), u = layoutUnit(w, h);
                     const QRectF box = deliveryBubble(w, h, u, delivery, t).box;
-                    entry.insert(QStringLiteral("bubble"), QJsonArray{box.x(), box.y(), box.width(), box.height()});
+                    entry.insert(QStringLiteral("bubble"), rectJson(box));
                     last.insert(QStringLiteral("bubble"), entry.value(QStringLiteral("bubble")));
                 }
                 lane.append(entry);
@@ -3818,7 +3971,7 @@ public:
             for (const auto& region : keepClear_)
                 regions.append(QJsonObject{{QStringLiteral("name"), region.name}, {QStringLiteral("shown"), region.shown},
                     {QStringLiteral("kind"), region.kind},
-                    {QStringLiteral("box"), QJsonArray{region.box.x(), region.box.y(), region.box.width(), region.box.height()}}});
+                    {QStringLiteral("box"), rectJson(region.box)}});
             QJsonObject shifts, avoids;
             for (const auto& [key, clearing] : clearings_) {
                 shifts.insert(key, QJsonArray{clearing.offset.x(), clearing.offset.y()});
@@ -3952,7 +4105,7 @@ protected:
         p.setRenderHint(QPainter::Antialiasing); p.setRenderHint(QPainter::TextAntialiasing);
         const double w = width(), h = height(), t = seconds();
         const double u = layoutUnit(w, h);
-        const QColor orange = palette() == QStringLiteral("ice") ? QColor("#7bdffc") : QColor("#ff8a42");
+        const QColor orange = warm();
         const QRectF bar = progressBar();
         if (!bar.isEmpty() && dirty.intersects(bar.toAlignedRect())) {
             p.setPen(Qt::NoPen); p.setBrush(orange);
@@ -3960,7 +4113,7 @@ protected:
         }
         for (const auto& delivery : deliveries_) if (telling(delivery, t)) drawDeliveryBubble(p, w, h, u, orange, delivery, t);
         drawKaraoke(p, w, h, u, orange);
-        drawCaption(p, w, h, u, QColor("#f7f2ea"), orange);
+        drawCaption(p, w, h, u, StageInk::words(), orange);
         if (countdownActive()) drawCountdown(p, w, h, u, orange);
     }
     bool countdownActive() const
@@ -3975,17 +4128,19 @@ protected:
     static constexpr double fadeRepaintSlack = .1;
     QRectF countdownRect(double w, double h, double u) const
     {
-        const double side = std::min({560 * u, w * .8, h * .7});
-        return QRectF(w * .5 - side * .75, h * .47 - side / 2, side * 1.5, side);
+        using C = Countdown;
+        const double side = std::min({C::side * u, w * C::widthShare, h * C::heightShare});
+        return QRectF(w / 2 - side * C::aspect / 2, h * C::centreY - side / 2, side * C::aspect, side);
     }
     // A huge number per second with a sweeping ring, a beat on each second and
     // the finale word at zero.
     void drawCountdown(QPainter& p, double w, double h, double u, QColor orange)
     {
         const double age = seconds() - countdownStart_, left = countdownSeconds_ - age;
+        using C = Countdown;
         const QRectF area = countdownRect(w, h, u);
         const QPointF centre = area.center();
-        const double radius = area.height() * .40;
+        const double radius = area.height() * C::radiusShare;
         p.save();
         // The count fades in at the scene's pace (party_scene::Fade); the
         // finale pops in, then fades out at that pace.
@@ -3993,16 +4148,16 @@ protected:
         if (left > 0) {
             p.setOpacity(Fade::ease(age / Fade::seconds));
             const double second = left - std::floor(left);                     // 1 → 0 within each second
-            const double beat = std::pow(second, 6);                         // a short swell at each tick
+            const double beat = std::pow(second, C::beatSharpness);           // a short swell at each tick
             const QString digits = QString::number(int(std::ceil(left)));
-            p.setPen(Qt::NoPen); p.setBrush(QColor(6, 10, 22, 205)); p.drawEllipse(centre, radius * 1.08, radius * 1.08);
-            p.setPen(QPen(alpha(orange, .25), radius * .07)); p.setBrush(Qt::NoBrush); p.drawEllipse(centre, radius, radius);
-            p.setPen(QPen(orange, radius * .07, Qt::SolidLine, Qt::RoundCap));
-            p.drawArc(QRectF(centre - QPointF(radius, radius), QSizeF(radius * 2, radius * 2)), 90 * 16, int(-360 * 16 * second));
-            p.setPen(QColor(255, 244, 228));
-            drawFitted(p, QStringLiteral("countdown.number"), digits, stageFont(radius * (1.05 + .18 * beat), true),
-                       QRectF(centre - QPointF(radius * .95, radius * .95), QSizeF(radius * 1.9, radius * 1.9)), Qt::AlignCenter, 1,
-                       radius * .3);
+            p.setPen(Qt::NoPen); p.setBrush(StageInk::shade(C::backingAlpha)); p.drawEllipse(centre, radius * C::backing, radius * C::backing);
+            p.setPen(QPen(alpha(orange, C::ringInk), radius * C::ring)); p.setBrush(Qt::NoBrush); p.drawEllipse(centre, radius, radius);
+            p.setPen(QPen(orange, radius * C::ring, Qt::SolidLine, Qt::RoundCap));
+            p.drawArc(QRectF(centre - QPointF(radius, radius), QSizeF(radius * 2, radius * 2)), 90 * arcUnits, int(-360 * arcUnits * second));
+            p.setPen(StageInk::countdownDigits());
+            drawFitted(p, QStringLiteral("countdown.number"), digits, stageFont(radius * (C::digits + C::beatGrowth * beat), true),
+                       QRectF(centre - QPointF(radius * C::digitsBox, radius * C::digitsBox), QSizeF(radius * 2 * C::digitsBox, radius * 2 * C::digitsBox)),
+                       Qt::AlignCenter, 1, radius * C::smallestDigits);
         } else {
             const double finale = -left;                                      // 0 → finaleSeconds
             const double grow = smooth(std::min(1.0, finale / finalePopSeconds)), fade = Fade::ease((finaleSeconds - finale) / Fade::seconds);
@@ -4010,9 +4165,10 @@ protected:
             p.setOpacity(fade);
             // The entrance scales the finished card, so the words keep the
             // layout they were fitted to while the card grows.
-            const double scale = .7 + .3 * grow;
+            const double scale = C::finaleFrom + (1 - C::finaleFrom) * grow;
             p.translate(centre); p.scale(scale, scale); p.translate(-centre);
-            p.setPen(Qt::NoPen); p.setBrush(QColor(6, 10, 22, 215)); p.drawRoundedRect(card.band, radius * .2, radius * .2);
+            p.setPen(Qt::NoPen); p.setBrush(StageInk::shade(C::finaleAlpha));
+            p.drawRoundedRect(card.band, radius * C::finaleCorner, radius * C::finaleCorner);
             p.setPen(orange); party_text::draw(p, card.words);
             textPass_->insert(QStringLiteral("countdown.finale"), party_text::record(card.words));
         }
@@ -4024,13 +4180,16 @@ protected:
     struct FinaleCard { QRectF band; party_text::Fit words; };
     FinaleCard finaleCard(double w, double h, double u) const
     {
+        using C = Countdown;
         const QRectF area = countdownRect(w, h, u);
-        const double radius = area.height() * .40, pad = radius * .14;
-        const QFont font = stageFont(radius * .62, true);
-        const auto sizing = party_text::fit(countdownFinale_, font, area.adjusted(pad, pad, -pad, -pad), Qt::AlignCenter, 2, 12);
-        const double half = std::max(radius * .55, sizing.bounds.height() / 2 + pad);
+        const double radius = area.height() * C::radiusShare, pad = radius * C::finalePad;
+        const QFont font = stageFont(radius * C::finaleWords, true);
+        const auto fitIn = [&](const QRectF& box) {
+            return party_text::fit(countdownFinale_, font, box.adjusted(pad, pad, -pad, -pad), Qt::AlignCenter, C::finaleLines, C::finaleSmallest);
+        };
+        const double half = std::max(radius * C::finaleHalf, fitIn(area).bounds.height() / 2 + pad);
         const QRectF band(area.x(), area.center().y() - half, area.width(), 2 * half);
-        return {band, party_text::fit(countdownFinale_, font, band.adjusted(pad, pad, -pad, -pad), Qt::AlignCenter, 2, 12)};
+        return {band, fitIn(band)};
     }
     // The track's progress line on the card of the song playing, in the
     // card's own layout unit (paintLayer).
@@ -4105,188 +4264,203 @@ protected:
         p.setRenderHint(QPainter::Antialiasing); p.setRenderHint(QPainter::TextAntialiasing);
         const double w = width(), h = height();
         const double u = layoutUnit(w, h);
-        const QColor orange = palette() == QStringLiteral("ice") ? QColor("#7bdffc") : QColor("#ff8a42");
-        const QColor cyan("#7de4ed"), white("#f7f2ea");
-        const double margin = 34 * u;
+        const QColor orange = warm(), cyan = StageInk::cool(), white = StageInk::words();
+        const double margin = StageLayout::margin * u;
         {
             // An act that covers the stage's panels (Formation::covers) is
             // drawn where the header, the cards and their shade would be;
             // they fade out under it and back after it (coverOver).
-            const QRectF shade(0, 0, w, h * .34);
+            const QRectF shade(0, 0, w, h * Header::shadeShare);
             if (const double shown = 1 - coverOver(shade); shown > 0) {
-                QLinearGradient top(0, 0, 0, h * .34);
-                top.setColorAt(0, QColor(6, 10, 22, 235)); top.setColorAt(1, QColor(6, 10, 22, 0));
+                QLinearGradient top(0, 0, 0, shade.height());
+                top.setColorAt(0, StageInk::shade(Header::shadeAlpha)); top.setColorAt(1, StageInk::shade(0));
                 p.save(); p.setOpacity(shown); p.fillRect(shade, top); p.restore();
             }
             // The bottom shade only backs the queue strip. Above it the scene's
             // actors keep their full brightness.
-            QLinearGradient bottom(0, h - 110 * u, 0, h);
-            bottom.setColorAt(0, QColor(6, 10, 22, 0)); bottom.setColorAt(.35, QColor(6, 10, 22, 190));
-            bottom.setColorAt(1, QColor(6, 10, 22, 235));
-            p.fillRect(QRectF(0, h - 110 * u, w, 110 * u), bottom);
+            using Q = QueueStrip;
+            QLinearGradient bottom(0, h - Q::shade * u, 0, h);
+            bottom.setColorAt(0, StageInk::shade(0)); bottom.setColorAt(Q::shadeMiddle, StageInk::shade(Q::shadeMiddleAlpha));
+            bottom.setColorAt(1, StageInk::shade(Header::shadeAlpha));
+            p.fillRect(QRectF(0, h - Q::shade * u, w, Q::shade * u), bottom);
 
-
-            const QRectF titleBox(margin, 22 * u, w * .55, 28 * u), subtitleBox(margin, 49 * u, w * .55, 21 * u);
+            const QRectF titleBox(margin, Header::titleTop * u, w * Header::widthShare, Header::titleHeight * u);
+            const QRectF subtitleBox(margin, Header::subtitleTop * u, w * Header::widthShare, Header::subtitleHeight * u);
             if (const double shown = 1 - coverOver(titleBox.united(subtitleBox)); shown > 0) {
                 p.save(); p.setOpacity(shown);
                 p.setPen(orange);
                 drawFitted(p, QStringLiteral("header.title"), QStringLiteral("LARICS / LYRICS"), uiFont(u, UiMetrics::body, true),
                            titleBox, Qt::AlignLeft | Qt::AlignVCenter);
-                p.setPen(QColor("#b7bfd1"));
+                p.setPen(StageInk::subtitle());
                 drawFitted(p, QStringLiteral("header.subtitle"), QStringLiteral("after hours, robots have requests too"),
                            uiFont(u, UiMetrics::small), subtitleBox, Qt::AlignLeft | Qt::AlignVCenter);
                 p.restore();
             }
 
             const auto now = state_.value(QStringLiteral("nowPlaying")).toObject();
-            const QString title = text(now, "title", QStringLiteral("The lab is warming up"));
-            const QString artist = text(now, "artist", QStringLiteral("Odaberi pjesmu. Roboti čekaju."));
-            const double infoWidth = SongCard::width(w, u);
-            const QRectF usual(margin, SongCard::top * u, infoWidth, SongCard::height * u);
+            const QRectF usual = SongCard::usual(w, u);
             // While an act keeps a place for the card (Formation::songCard),
             // the card is drawn there, as wide as the place and at the scale
             // its height allows; while an act only covers the usual place,
             // the card is left out there. As the cover fades in, the card
             // fades out of its usual place and into the act's; as it fades
-            // out, back. `cu` is a card's own layout unit.
-            const auto drawCard = [&](const QRectF& playing, double cu, double shown) {
-                using C = SongCard;
-                p.save(); p.setOpacity(shown);
-                panel(p, playing, orange);
-                const QRectF cover(playing.x() + C::coverInset * cu, playing.y() + C::coverTop * cu, C::coverSide * cu, C::coverSide * cu);
-                p.setPen(QPen(alpha(orange, C::coverEdgeAlpha), 1)); p.setBrush(QColor("#142135"));
-                p.drawRoundedRect(cover, C::coverRadius * cu, C::coverRadius * cu);
-                if (!artwork_.isNull()) {
-                    const QSizeF fitted = QSizeF(artwork_.size()).scaled(cover.size(), Qt::KeepAspectRatio);
-                    const QRectF image(cover.center() - QPointF(fitted.width() / 2, fitted.height() / 2), fitted);
-                    p.setRenderHint(QPainter::SmoothPixmapTransform); p.drawImage(image, artwork_);
-                } else {
-                    p.setPen(alpha(orange, C::noteAlpha)); p.setFont(stageFont(C::noteSize * cu)); p.drawText(cover, Qt::AlignCenter, QStringLiteral("♪"));
-                }
-                const double inset = C::textInset * cu, right = C::textRight * cu;
-                p.setPen(orange);
-                drawFitted(p, QStringLiteral("playing.state"),
-                           now.value(QStringLiteral("playing")).toBool() ? QStringLiteral("Sada svira") : QStringLiteral("Na repertoaru"),
-                           uiFont(cu, UiMetrics::body, true), playing.adjusted(inset, C::stateTop * cu, -right, -C::stateBottom * cu), Qt::AlignLeft | Qt::AlignTop);
-                p.setPen(white);
-                drawFitted(p, QStringLiteral("playing.title"), title, stageFont(C::titleSize * cu, true),
-                           playing.adjusted(inset, C::titleTop * cu, -right, -C::titleBottom * cu), Qt::AlignLeft | Qt::AlignVCenter);
-                p.setPen(QColor("#b9c7db"));
-                drawFitted(p, QStringLiteral("playing.artist"), artist, uiFont(cu, UiMetrics::secondary),
-                           playing.adjusted(inset, C::artistTop * cu, -right, -C::artistBottom * cu), Qt::AlignLeft | Qt::AlignTop);
-                if (number(now, "durationMs", 0) > 0 && trackClockKnown_) {
-                    // The filled part is time-driven (paintAnimated).
-                    p.setPen(Qt::NoPen); p.setBrush(alpha(orange, C::barAlpha));
-                    p.drawRoundedRect(progressLine(playing, cu), C::barRadius, C::barRadius);
-                }
-                p.restore();
-            };
+            // out, back.
             const double usualShown = 1 - coverOver(usual), placeShown = songCard_.isEmpty() ? 0 : covered_.value();
             const double placeUnit = songCard_.isEmpty() ? u : std::min(u, songCard_.height() / SongCard::height);
             const QRectF place = songCard_.isEmpty() ? QRectF()
                 : QRectF(QPointF(songCard_.left(), songCard_.center().y() - SongCard::height * placeUnit / 2), QSizeF(songCard_.width(), SongCard::height * placeUnit));
-            if (usualShown > 0) drawCard(usual, u, usualShown);
-            if (placeShown > 0) drawCard(place, placeUnit, placeShown);
+            if (usualShown > 0) drawSongCard(p, now, usual, u, usualShown, orange, white);
+            if (placeShown > 0) drawSongCard(p, now, place, placeUnit, placeShown, orange, white);
             // The card counts where it shows more: its status, its progress
             // line and the panel the act's props keep clear of.
             if (placeShown > usualShown) { playingBounds_ = place; playingUnit_ = placeUnit; }
             else if (usualShown > 0) { playingBounds_ = usual; playingUnit_ = u; }
             else { playingBounds_ = QRectF(); playingUnit_ = u; }
 
-            const double requestWidth = requestCardWidth(w, u);
-            requestRect_ = QRectF(w - margin - requestWidth, usual.y(), requestWidth, 180 * u);
-            qrBounds_ = QRectF();
-            const double requestShown = 1 - coverOver(requestRect_);
-            if (requestShown <= 0) requestRect_ = QRectF();
-            else {
-                p.save(); p.setOpacity(requestShown);
-                const bool wideQr = requestWidth >= 300 * u;
-                const double qrSide = std::min((wideQr ? 152 : 116) * u, requestWidth - 28 * u);
-                panel(p, requestRect_, cyan);
-                p.setPen(white);
-                const QRectF requestHeading(requestRect_.x() + 16 * u, requestRect_.y() + 12 * u,
-                                            requestWidth - (wideQr ? qrSide + 48 * u : 32 * u), 27 * u);
-                drawFitted(p, QStringLiteral("request.heading"), QStringLiteral("Daj pjesmu."), uiFont(u, UiMetrics::body, true),
-                           requestHeading, (wideQr ? Qt::AlignLeft : Qt::AlignHCenter) | Qt::AlignTop);
-                const QRectF qrRect(wideQr ? requestRect_.right() - qrSide - 14 * u : requestRect_.center().x() - qrSide / 2,
-                                    requestRect_.y() + (wideQr ? 14 : 42) * u, qrSide, qrSide);
-                qrBounds_ = qrRect;
-                if (!qr_.isNull()) {
-                    p.fillRect(qrRect.adjusted(-4 * u, -4 * u, 4 * u, 4 * u), Qt::white);
-                    p.setRenderHint(QPainter::SmoothPixmapTransform, false);
-                    p.drawImage(qrRect, qr_);
-                } else {
-                    p.setPen(alpha(cyan, .45)); p.setBrush(Qt::NoBrush);
-                    p.drawRoundedRect(qrRect, 12, 12);
-                    p.setFont(stageFont(28 * u, true)); p.setPen(cyan);
-                    p.drawText(qrRect, Qt::AlignCenter, QStringLiteral("♪"));
-                }
-                p.setFont(uiFont(u, UiMetrics::secondary, true)); p.setPen(cyan);
-                const double labelWidth = wideQr ? requestHeading.width() : requestWidth - 16 * u;
-                if (wideQr) {
-                    p.setPen(QColor("#c1d1e5"));
-                    drawFitted(p, QStringLiteral("request.body"), QStringLiteral("Skeniraj i pošalji pjesmu DJ-u."), uiFont(u, UiMetrics::secondary),
-                               QRectF(requestHeading.x(), requestRect_.y() + 49 * u, labelWidth, 61 * u), Qt::AlignLeft | Qt::AlignTop, 2);
-                }
-                // The key in bold cyan, then what it does in the card's text colour.
-                p.setPen(QColor("#c1d1e5"));
-                const QString searchKey = shortcutKey(GuestShortcut::Search);
-                drawFitted(p, QStringLiteral("request.shortcut"), searchKey + (wideQr ? QStringLiteral("  zatraži") : QString()),
-                           uiFont(u, UiMetrics::secondary),
-                           QRectF(requestRect_.x() + (wideQr ? 16 : 8) * u, requestRect_.y() + (wideQr ? 123 : 158) * u, labelWidth, 24 * u),
-                           wideQr ? Qt::AlignLeft | Qt::AlignVCenter : Qt::AlignCenter, 1, -1, 0, keyFormats(int(searchKey.size()), cyan));
-                const QString guestUrl = text(state_, "requestUrl");
-                if (!guestUrl.isEmpty() && wideQr) {
-                    p.setPen(QColor("#b2c5df"));
-                    drawFitted(p, QStringLiteral("request.url"), guestUrl, uiFont(u, UiMetrics::small),
-                               QRectF(requestHeading.x(), requestRect_.y() + 151 * u, labelWidth, 22 * u), Qt::AlignLeft | Qt::AlignVCenter);
-                }
-                p.restore();
-            }
-
+            drawRequestCard(p, w, u, usual.y(), cyan, white);
         }
         drawBook(p, w, h, u, orange);
         queuePreview_ = {};
+        using Q = QueueStrip;
         const auto queue = state_.value(QStringLiteral("queue")).toArray();
         if (!queue.isEmpty()) {
-            const int count = std::min(int(queue.size()), std::clamp(int(w / (250 * u)), 1, 4));
-            const double gap = 8 * u, cell = (w - 2 * margin - gap * (count - 1)) / count;
+            const int count = std::min(int(queue.size()), std::clamp(int(w / (Q::cardWidth * u)), 1, Q::mostCards));
+            const double gap = Q::gap * u, cell = (w - 2 * margin - gap * (count - 1)) / count;
+            const double textWidth = cell - (Q::textLeft + Q::textRight) * u;
             for (int i = 0; i < count; ++i) {
                 const auto track = queue[i].toObject();
-                const QRectF box(margin + i * (cell + gap), h - 70 * u, cell, 62 * u);
-                panel(p, box, orange, .92);
+                const QRectF box(margin + i * (cell + gap), h - Q::bottom * u, cell, Q::height * u);
+                panel(p, box, orange, Q::opacity);
                 const QString card = QStringLiteral("queue.%1.").arg(i + 1);
                 p.setPen(orange);
                 drawFitted(p, card + QStringLiteral("number"), QString::number(i + 1), uiFont(u, UiMetrics::icon, true),
-                           QRectF(box.x() + 8 * u, box.y(), 25 * u, box.height()), Qt::AlignLeft | Qt::AlignVCenter);
+                           QRectF(box.x() + Q::numberLeft * u, box.y(), Q::numberWidth * u, box.height()), Qt::AlignLeft | Qt::AlignVCenter);
                 p.setPen(white);
                 const auto title = drawFitted(p, card + QStringLiteral("title"), text(track, "title"), uiFont(u, UiMetrics::body, true),
-                                              QRectF(box.x() + 38 * u, box.y() + 5 * u, cell - 46 * u, 28 * u), Qt::AlignLeft | Qt::AlignVCenter);
+                                              QRectF(box.x() + Q::textLeft * u, box.y() + Q::titleTop * u, textWidth, Q::titleHeight * u),
+                                              Qt::AlignLeft | Qt::AlignVCenter);
                 const QString detail = text(track, "status") == QStringLiteral("pending") ? QStringLiteral("Zahtjev čeka DJ-a") : text(track, "artist");
-                p.setPen(QColor("#c3d1e3"));
+                p.setPen(StageInk::queueDetail());
                 const auto detailFit = drawFitted(p, card + QStringLiteral("detail"), detail, uiFont(u, UiMetrics::secondary),
-                                                  QRectF(box.x() + 38 * u, box.y() + 34 * u, cell - 46 * u, 23 * u), Qt::AlignLeft | Qt::AlignVCenter);
+                                                  QRectF(box.x() + Q::textLeft * u, box.y() + Q::detailTop * u, textWidth, Q::detailHeight * u),
+                                                  Qt::AlignLeft | Qt::AlignVCenter);
                 queuePreview_.append(QJsonObject{{QStringLiteral("title"), text(track, "title")},
                     {QStringLiteral("titleFontPixels"), title.font.pixelSize()},
                     {QStringLiteral("detailFontPixels"), detailFit.font.pixelSize()},
-                    {QStringLiteral("uid"), text(track, "uid")}, {QStringLiteral("bounds"), QJsonArray{box.x(), box.y(), box.width(), box.height()}}});
+                    {QStringLiteral("uid"), text(track, "uid")}, {QStringLiteral("bounds"), rectJson(box)}});
             }
             return;
         }
-        p.setPen(QColor("#a3b3c9"));
+        p.setPen(StageInk::mood());
         const auto mood = state_.value(QStringLiteral("mood")).toObject();
         QString moodLabel = text(mood, "label", QStringLiteral("Dobra frekvencija"));
         // The strip shows only while the queue is empty; the queue cards
         // take its place otherwise.
+        const double moodTop = h - Q::moodBottom * u;
         drawFitted(p, QStringLiteral("mood.next"), QStringLiteral("Tvoj zahtjev može biti sljedeći."), uiFont(u, UiMetrics::secondary),
-                   QRectF(margin, h - 34 * u, w * .68, 24 * u), Qt::AlignLeft | Qt::AlignVCenter);
+                   QRectF(margin, moodTop, w * Q::nextShare, Q::moodHeight * u), Qt::AlignLeft | Qt::AlignVCenter);
         // The mood in orange, then F11, the full-screen key, in bold cyan.
         p.setPen(orange);
-        const QString moodLine = moodLabel + QStringLiteral("  F11");
-        QTextLayout::FormatRange fullScreenKey; fullScreenKey.start = int(moodLine.size()) - 3; fullScreenKey.length = 3;
+        const QString fullScreen = QStringLiteral("F11"), moodLine = moodLabel + QStringLiteral("  ") + fullScreen;
+        QTextLayout::FormatRange fullScreenKey;
+        fullScreenKey.start = int(moodLine.size() - fullScreen.size()); fullScreenKey.length = int(fullScreen.size());
         fullScreenKey.format.setFontWeight(QFont::Bold); fullScreenKey.format.setForeground(cyan);
         drawFitted(p, QStringLiteral("mood.label"), moodLine, uiFont(u, UiMetrics::secondary),
-                   QRectF(w * .71, h - 34 * u, w * .29 - margin, 24 * u), Qt::AlignRight | Qt::AlignVCenter, 1, -1, 0, {fullScreenKey});
+                   QRectF(w * Q::moodFrom, moodTop, w * Q::moodShare - margin, Q::moodHeight * u), Qt::AlignRight | Qt::AlignVCenter, 1, -1, 0, {fullScreenKey});
+    }
+    // A card of the song playing at `playing`, in its own layout unit `cu`,
+    // at opacity `shown`.
+    void drawSongCard(QPainter& p, const QJsonObject& now, const QRectF& playing, double cu, double shown, const QColor& orange, const QColor& white)
+    {
+        using C = SongCard;
+        const QString title = text(now, "title", QStringLiteral("The lab is warming up"));
+        const QString artist = text(now, "artist", QStringLiteral("Odaberi pjesmu. Roboti čekaju."));
+        p.save(); p.setOpacity(shown);
+        panel(p, playing, orange);
+        const QRectF cover(playing.x() + C::coverInset * cu, playing.y() + C::coverTop * cu, C::coverSide * cu, C::coverSide * cu);
+        p.setPen(QPen(alpha(orange, C::coverEdgeAlpha), 1)); p.setBrush(StageInk::coverBacking());
+        p.drawRoundedRect(cover, C::coverRadius * cu, C::coverRadius * cu);
+        if (!artwork_.isNull()) {
+            const QSizeF fitted = QSizeF(artwork_.size()).scaled(cover.size(), Qt::KeepAspectRatio);
+            const QRectF image(cover.center() - QPointF(fitted.width() / 2, fitted.height() / 2), fitted);
+            p.setRenderHint(QPainter::SmoothPixmapTransform); p.drawImage(image, artwork_);
+        } else {
+            p.setPen(alpha(orange, C::noteAlpha)); p.setFont(stageFont(C::noteSize * cu)); p.drawText(cover, Qt::AlignCenter, QStringLiteral("♪"));
+        }
+        const double inset = C::textInset * cu, right = C::textRight * cu;
+        p.setPen(orange);
+        drawFitted(p, QStringLiteral("playing.state"),
+                   now.value(QStringLiteral("playing")).toBool() ? QStringLiteral("Sada svira") : QStringLiteral("Na repertoaru"),
+                   uiFont(cu, UiMetrics::body, true), playing.adjusted(inset, C::stateTop * cu, -right, -C::stateBottom * cu), Qt::AlignLeft | Qt::AlignTop);
+        p.setPen(white);
+        drawFitted(p, QStringLiteral("playing.title"), title, stageFont(C::titleSize * cu, true),
+                   playing.adjusted(inset, C::titleTop * cu, -right, -C::titleBottom * cu), Qt::AlignLeft | Qt::AlignVCenter);
+        p.setPen(StageInk::artist());
+        drawFitted(p, QStringLiteral("playing.artist"), artist, uiFont(cu, UiMetrics::secondary),
+                   playing.adjusted(inset, C::artistTop * cu, -right, -C::artistBottom * cu), Qt::AlignLeft | Qt::AlignTop);
+        if (number(now, "durationMs", 0) > 0 && trackClockKnown_) {
+            // The filled part is time-driven (paintAnimated).
+            p.setPen(Qt::NoPen); p.setBrush(alpha(orange, C::barAlpha));
+            p.drawRoundedRect(progressLine(playing, cu), C::barRadius, C::barRadius);
+        }
+        p.restore();
+    }
+    // The request card at the top right, its top at `top`, fading out under
+    // an act's cover; requestRect_ and qrBounds_ say where it and its QR code
+    // are.
+    void drawRequestCard(QPainter& p, double w, double u, double top, const QColor& cyan, const QColor& white)
+    {
+        using R = RequestCard;
+        const double requestWidth = requestCardWidth(w, u);
+        requestRect_ = QRectF(w - StageLayout::margin * u - requestWidth, top, requestWidth, R::height * u);
+        qrBounds_ = QRectF();
+        const double requestShown = 1 - coverOver(requestRect_);
+        if (requestShown <= 0) { requestRect_ = QRectF(); return; }
+        p.save(); p.setOpacity(requestShown);
+        const bool wideQr = requestWidth >= R::wideFrom * u;
+        const double qrSide = std::min((wideQr ? R::wideQr : R::narrowQr) * u, requestWidth - R::qrSpare * u);
+        panel(p, requestRect_, cyan);
+        p.setPen(white);
+        const double headingSpare = wideQr ? qrSide + (R::inset + R::qrRight + R::qrGap) * u : 2 * R::inset * u;
+        const QRectF requestHeading(requestRect_.x() + R::inset * u, requestRect_.y() + R::headingTop * u,
+                                    requestWidth - headingSpare, R::headingHeight * u);
+        drawFitted(p, QStringLiteral("request.heading"), QStringLiteral("Daj pjesmu."), uiFont(u, UiMetrics::body, true),
+                   requestHeading, (wideQr ? Qt::AlignLeft : Qt::AlignHCenter) | Qt::AlignTop);
+        const QRectF qrRect(wideQr ? requestRect_.right() - qrSide - R::qrRight * u : requestRect_.center().x() - qrSide / 2,
+                            requestRect_.y() + (wideQr ? R::wideQrTop : R::narrowQrTop) * u, qrSide, qrSide);
+        qrBounds_ = qrRect;
+        if (!qr_.isNull()) {
+            const double quiet = R::qrQuietZone * u;
+            p.fillRect(qrRect.adjusted(-quiet, -quiet, quiet, quiet), Qt::white);
+            p.setRenderHint(QPainter::SmoothPixmapTransform, false);
+            p.drawImage(qrRect, qr_);
+        } else {
+            p.setPen(alpha(cyan, R::placeholderEdge)); p.setBrush(Qt::NoBrush);
+            p.drawRoundedRect(qrRect, R::qrCorner, R::qrCorner);
+            p.setFont(stageFont(R::notePixels * u, true)); p.setPen(cyan);
+            p.drawText(qrRect, Qt::AlignCenter, QStringLiteral("♪"));
+        }
+        const double labelWidth = wideQr ? requestHeading.width() : requestWidth - 2 * R::narrowInset * u;
+        if (wideQr) {
+            p.setPen(StageInk::requestBody());
+            drawFitted(p, QStringLiteral("request.body"), QStringLiteral("Skeniraj i pošalji pjesmu DJ-u."), uiFont(u, UiMetrics::secondary),
+                       QRectF(requestHeading.x(), requestRect_.y() + R::bodyTop * u, labelWidth, R::bodyHeight * u), Qt::AlignLeft | Qt::AlignTop, 2);
+        }
+        // The key in bold cyan, then what it does in the card's text colour.
+        p.setPen(StageInk::requestBody());
+        const QString searchKey = shortcutKey(GuestShortcut::Search);
+        drawFitted(p, QStringLiteral("request.shortcut"), searchKey + (wideQr ? QStringLiteral("  zatraži") : QString()),
+                   uiFont(u, UiMetrics::secondary),
+                   QRectF(requestRect_.x() + (wideQr ? R::inset : R::narrowInset) * u, requestRect_.y() + (wideQr ? R::shortcutTop : R::narrowShortcutTop) * u,
+                          labelWidth, R::shortcutHeight * u),
+                   wideQr ? Qt::AlignLeft | Qt::AlignVCenter : Qt::AlignCenter, 1, -1, 0, keyFormats(int(searchKey.size()), cyan));
+        const QString guestUrl = text(state_, "requestUrl");
+        if (!guestUrl.isEmpty() && wideQr) {
+            p.setPen(StageInk::requestUrl());
+            drawFitted(p, QStringLiteral("request.url"), guestUrl, uiFont(u, UiMetrics::small),
+                       QRectF(requestHeading.x(), requestRect_.y() + R::urlTop * u, labelWidth, R::urlHeight * u), Qt::AlignLeft | Qt::AlignVCenter);
+        }
+        p.restore();
     }
 private:
     QAction* createShortcut(GuestShortcut kind, std::function<void()> triggered)
@@ -4399,10 +4573,10 @@ private:
     void updatePlaybackControl()
     {
         if (!playbackButton_ || !cube_) return;
-        const double u = layoutUnit(width(), height());
-        const double infoWidth = SongCard::width(width(), u);
-        playbackButton_->setGeometry(qRound(34 * u + infoWidth - 190 * u), qRound(27 * u), qRound(190 * u), qRound(43 * u));
-        playbackStatus_->setGeometry(qRound(34 * u + infoWidth - 240 * u), qRound(70 * u), qRound(240 * u), qRound(19 * u));
+        using C = PlaybackControls;
+        const double u = layoutUnit(width(), height()), cardRight = SongCard::usual(width(), u).right();
+        playbackButton_->setGeometry(qRound(cardRight - C::buttonWidth * u), qRound(C::top * u), qRound(C::buttonWidth * u), qRound(C::height * u));
+        playbackStatus_->setGeometry(qRound(cardRight - C::statusWidth * u), qRound(C::statusTop * u), qRound(C::statusWidth * u), qRound(C::statusHeight * u));
         reportSpotify();
         const auto control = playbackView();
         playbackButton_->setEnabled(control.enabled);
@@ -4415,12 +4589,12 @@ private:
             : QStringLiteral("Pauziraj ovu pjesmu na istom uređaju.")) + QStringLiteral("  ") + shortcutKey(GuestShortcut::Playback) : control.reason);
         playbackButton_->setStyleSheet(controlStyle(u));
         playbackStatus_->setFont(uiFont(u, UiMetrics::small));
-        playbackStatus_->setStyleSheet(QStringLiteral("color:#9eafc2; background:transparent;"));
+        playbackStatus_->setStyleSheet(QStringLiteral("color:%1; background:transparent;").arg(StageInk::playbackStatus().name()));
         playbackStatus_->setText(transportBusy() ? QStringLiteral("Provjeravam…") : control.enabled ? QString() : QStringLiteral("Čekam potvrđeno stanje"));
         playbackStatus_->setToolTip(control.reason);
         playbackStatus_->setVisible(isVisible()); playbackStatus_->raise();
         playbackButton_->setVisible(isVisible()); playbackButton_->raise();
-        const double gap = 6 * u;
+        const double gap = C::gap * u, margin = StageLayout::margin * u;
         // A cell fits the widest key or label in the controls' own font and
         // padding (controlStyle), so a longer key such as Ctrl+Tab is not clipped.
         const QFontMetricsF controlText(uiFont(u, UiMetrics::small, true));
@@ -4430,11 +4604,11 @@ private:
             widest = std::max({widest, controlText.horizontalAdvance(shortcutKey(kind)),
                                controlText.horizontalAdvance(shortcutAction(kind)->text())});
         }
-        const double cellWidth = std::max(76 * u, widest + 2 * (std::max(1, qRound(2 * u)) + 1) + 10 * u);
+        const double cellWidth = std::max(C::narrowestCell * u, widest + controlFrame(u) + C::cellText * u);
         const double preferredWidth = guestShortcuts.size() * cellWidth + gap * (guestShortcuts.size() - 1);
-        const double availableWidth = width() - 34 * u - (playbackButton_->geometry().right() + 14 * u);
+        const double availableWidth = width() - margin - (playbackButton_->geometry().right() + C::rowGap * u);
         const double rowWidth = std::min(std::max(requestCardWidth(width(), u), preferredWidth), std::max(1.0, availableWidth));
-        const double rowX = width() - 34 * u - rowWidth;
+        const double rowX = width() - margin - rowWidth;
         const double cell = (rowWidth - gap * (guestShortcuts.size() - 1)) / guestShortcuts.size();
         for (std::size_t i = 0; i < guestShortcuts.size(); ++i) {
             auto* button = shortcutButtons_[i].data(); if (!button) continue;
@@ -4446,7 +4620,7 @@ private:
                 ? QStringLiteral("%1 (%2)").arg(lyricsMode_ ? QStringLiteral("Zatvori stihove") : QStringLiteral("Prikaži stihove trenutne pjesme"),
                                                  shortcutKey(kind))
                 : action->isEnabled() ? QStringLiteral("%1 (%2)").arg(action->text(), shortcutKey(kind)) : control.reason);
-            button->setGeometry(qRound(rowX + i * (cell + gap)), qRound(27 * u), qRound(cell), qRound(43 * u));
+            button->setGeometry(qRound(rowX + i * (cell + gap)), qRound(C::top * u), qRound(cell), qRound(C::height * u));
             button->setStyleSheet(controlStyle(u, UiMetrics::small)); button->setVisible(isVisible()); button->raise();
         }
         applyControlCover();
@@ -4834,7 +5008,7 @@ private:
         if (sourceLyricsText_) {
             const auto r = sourceLyricsText_->geometry();
             result.insert(QStringLiteral("staticTextVisible"), sourceLyricsText_->isVisible());
-            result.insert(QStringLiteral("staticBounds"), QJsonArray{r.x(), r.y(), r.width(), r.height()});
+            result.insert(QStringLiteral("staticBounds"), rectJson(r));
             result.insert(QStringLiteral("scrollValue"), sourceLyricsText_->verticalScrollBar()->value());
             result.insert(QStringLiteral("scrollMaximum"), sourceLyricsText_->verticalScrollBar()->maximum());
         }
@@ -4942,21 +5116,68 @@ private:
         if (frame.status == QStringLiteral("waiting") || frame.status == QStringLiteral("finished")) frame.phase = frame.status;
         return frame;
     }
+    // Where the lyrics card's parts go: across in the layout unit, down in
+    // the card's own unit `v`. The card is empty when it is too small to show.
+    struct LyricsPlaces { QRectF card, line, next, title, state, nextLabel; QPointF ruleFrom, ruleTo; double v = 1; };
+    LyricsPlaces lyricsPlaces(double w, double h, double u, double nextHeight) const
+    {
+        using L = LyricsCard;
+        LyricsPlaces at;
+        const QRectF card = lyricsCard(w, h, u);
+        if (card.height() < L::lowest * u || card.width() < L::narrowest * u) return at;
+        const double v = card.height() / L::tallest, inset = L::inset * u;
+        at.card = card; at.v = v;
+        at.line = card.adjusted(inset, L::lineTop * v, -inset, -L::lineBottom * v);
+        at.next = QRectF(card.x() + inset, card.y() + L::nextTop * v, card.width() - 2 * inset, nextHeight * v);
+        const QRectF title = card.adjusted(L::titleInset * u, L::titleTop * v, -L::titleInset * u, -L::titleBottom * v);
+        at.title = QRectF(title.x(), title.y(), title.width() * L::titleShare, title.height());
+        at.state = QRectF(title.x() + title.width() * L::stateFrom, title.y(), title.width() * L::stateShare, title.height());
+        at.nextLabel = QRectF(at.next.x(), card.top() + L::nextLabelTop * v, at.next.width(), L::nextLabelHeight * v);
+        at.ruleFrom = QPointF(card.left() + inset, card.top() + L::ruleTop * v);
+        at.ruleTo = QPointF(card.right() - inset, card.top() + L::ruleTop * v);
+        return at;
+    }
+    // The card's panel and its title, with the painter clipped to the card;
+    // the caller restores the painter.
+    void drawLyricsFrame(QPainter& p, const LyricsPlaces& at, double u, const QString& title)
+    {
+        p.save(); p.setClipRect(at.card); panel(p, at.card, StageInk::cool(), LyricsCard::opacity);
+        p.setPen(StageInk::cool());
+        drawFitted(p, QStringLiteral("lyrics.title"), title.isEmpty() ? QStringLiteral("Stihovi") : title, uiFont(u, UiMetrics::body, true),
+                   at.title, Qt::AlignLeft | Qt::AlignVCenter);
+    }
+    void drawLyricsState(QPainter& p, const LyricsPlaces& at, double u, const QString& label)
+    {
+        p.setPen(StageInk::lyricsState());
+        drawFitted(p, QStringLiteral("lyrics.state"), label, uiFont(u, UiMetrics::secondary), at.state, Qt::AlignRight | Qt::AlignVCenter);
+    }
+    // Why the card shows no lines, and the hint under it.
+    void drawLyricsReason(QPainter& p, const LyricsPlaces& at, double u, const QString& reason, const QString& hint, int hintLines)
+    {
+        using L = LyricsCard;
+        p.setPen(StageInk::lyricsReason());
+        drawFitted(p, QStringLiteral("lyrics.reason"), reason, stageFont(L::reasonPixels * u, true), at.line, Qt::AlignCenter, L::reasonLines, L::reasonSmallest);
+        p.setPen(StageInk::lyricsNext());
+        drawFitted(p, QStringLiteral("lyrics.hint"), hint, uiFont(u, UiMetrics::secondary), at.next, Qt::AlignCenter, hintLines);
+    }
+    // The rule between the line sung and the next one, and the label over
+    // the next line.
+    void drawLyricsRule(QPainter& p, const LyricsPlaces& at, double u) { line(p, at.ruleFrom, at.ruleTo, StageInk::lyricsRule(), u); }
+    void drawNextLabel(QPainter& p, const LyricsPlaces& at, double u)
+    {
+        p.setPen(StageInk::lyricsNextLabel());
+        drawFitted(p, QStringLiteral("lyrics.nextLabel"), QStringLiteral("SLJEDEĆE"), uiFont(u, UiMetrics::small, true), at.nextLabel, Qt::AlignCenter);
+    }
     bool drawSourceLyrics(QPainter& p, double w, double h, double u, const QColor& accent)
     {
+        using L = LyricsCard;
         const auto frame = sourceLyricsFrame();
         if (sourceLyricsText_ && (!frame.visible || !frame.available || !frame.untimed)) sourceLyricsText_->hide();
         if (!frame.visible) return false;
-        const QRectF card = lyricsCard(w, h, u);
-        if (card.height() < 230 * u || card.width() < 240 * u) return true;
-        const double v = card.height() / 390;
-        const QRectF current = card.adjusted(28 * u, 92 * v, -28 * u, -124 * v);
-        const QRectF next(card.x() + 28 * u, card.y() + 308 * v, card.width() - 56 * u, 45 * v);
-        const QRectF title = card.adjusted(24 * u, 18 * v, -24 * u, -330 * v);
-        p.save(); p.setClipRect(card); panel(p, card, QColor("#7de4ed"), .95);
-        p.setPen(QColor("#7de4ed"));
-        drawFitted(p, QStringLiteral("lyrics.title"), frame.title.isEmpty() ? QStringLiteral("Stihovi") : frame.title, uiFont(u, UiMetrics::body, true),
-                   QRectF(title.x(), title.y(), title.width() * .68, title.height()), Qt::AlignLeft | Qt::AlignVCenter);
+        const auto at = lyricsPlaces(w, h, u, L::sourceNextHeight);
+        if (at.card.isEmpty()) return true;
+        const double v = at.v, inset = L::inset * u;
+        drawLyricsFrame(p, at, u, frame.title);
         QString label;
         if (frame.available) {
             label = frame.untimed ? QStringLiteral("Bez vremenskih oznaka")
@@ -4965,44 +5186,34 @@ private:
                 : frame.countIn > 0 ? QStringLiteral("Za %1 s").arg(static_cast<int>(std::ceil(frame.countIn / 1000)))
                 : QStringLiteral("Redak po redak");
         }
-        p.setPen(QColor("#b6c5dc"));
-        drawFitted(p, QStringLiteral("lyrics.state"), label, uiFont(u, UiMetrics::secondary),
-                   QRectF(title.x() + title.width() * .70, title.y(), title.width() * .30, title.height()), Qt::AlignRight | Qt::AlignVCenter);
-        const auto rectangle = [](const QRectF& r) { return QJsonArray{r.x(), r.y(), r.width(), r.height()}; };
-        karaokeGeometry_ = {{QStringLiteral("bounds"), rectangle(card)}, {QStringLiteral("lineBounds"), rectangle(current)},
-            {QStringLiteral("nextBounds"), rectangle(next)}, {QStringLiteral("note"), QJsonArray()}};
+        drawLyricsState(p, at, u, label);
+        karaokeGeometry_ = {{QStringLiteral("bounds"), rectJson(at.card)}, {QStringLiteral("lineBounds"), rectJson(at.line)},
+            {QStringLiteral("nextBounds"), rectJson(at.next)}, {QStringLiteral("note"), QJsonArray()}};
         if (!frame.available) {
-            p.setPen(QColor("#d5e0ee"));
-            drawFitted(p, QStringLiteral("lyrics.reason"), frame.reason, stageFont(32 * u, true), current, Qt::AlignCenter, 3, 14);
-            p.setPen(QColor("#aebcd0"));
-            drawFitted(p, QStringLiteral("lyrics.hint"), QStringLiteral("%1 zatvara prikaz.").arg(shortcutKey(GuestShortcut::Lyrics)),
-                       uiFont(u, UiMetrics::secondary), next, Qt::AlignCenter);
+            drawLyricsReason(p, at, u, frame.reason, QStringLiteral("%1 zatvara prikaz.").arg(shortcutKey(GuestShortcut::Lyrics)), 1);
         } else if (frame.untimed) {
-            sourceLyricsText_->setGeometry(card.adjusted(28 * u, 78 * v, -28 * u, -42 * v).toAlignedRect());
-            sourceLyricsText_->setFont(stageFont(38 * u));
+            sourceLyricsText_->setGeometry(at.card.adjusted(inset, L::untimedTop * v, -inset, -L::untimedBottom * v).toAlignedRect());
+            sourceLyricsText_->setFont(stageFont(L::untimedPixels * u));
             sourceLyricsText_->setToolTip(frame.provider + (frame.sourceUrl.isEmpty() ? QString() : QChar('\n') + frame.sourceUrl));
             if (!sourceLyricsText_->isVisible() && isVisible()) { sourceLyricsText_->show(); sourceLyricsText_->raise(); }
-            karaokeGeometry_.insert(QStringLiteral("lineBounds"), rectangle(sourceLyricsText_->geometry()));
+            karaokeGeometry_.insert(QStringLiteral("lineBounds"), rectJson(sourceLyricsText_->geometry()));
         } else {
             // The provider supplies line starts only. Highlight the complete
             // current line without creating words, syllables or end timestamps.
             const auto drawLine = [&](const QString& name, const QString& words, const QRectF& bounds, double size, QColor color, bool bold, int lines) {
                 p.setPen(color);
-                drawFitted(p, name, words, stageFont(size * u, bold), bounds, Qt::AlignCenter, lines, uiFont(u, UiMetrics::small).pixelSize(), 6 * v);
+                drawFitted(p, name, words, stageFont(size * u, bold), bounds, Qt::AlignCenter, lines, uiFont(u, UiMetrics::small).pixelSize(), L::sourceGap * v);
             };
-            drawLine(QStringLiteral("lyrics.line"), text(frame.line, "text"), current, 58, accent, true, 4);
-            line(p, QPointF(card.left() + 28 * u, card.top() + 282 * v),
-                 QPointF(card.right() - 28 * u, card.top() + 282 * v), QColor("#34475f"), u);
+            drawLine(QStringLiteral("lyrics.line"), text(frame.line, "text"), at.line, L::linePixels, accent, true, L::lineLines);
+            drawLyricsRule(p, at, u);
             if (!frame.next.isEmpty()) {
-                p.setPen(QColor("#a8bad2"));
-                drawFitted(p, QStringLiteral("lyrics.nextLabel"), QStringLiteral("SLJEDEĆE"), uiFont(u, UiMetrics::small, true),
-                           QRectF(next.x(), card.top() + 286 * v, next.width(), 19 * v), Qt::AlignCenter);
-                drawLine(QStringLiteral("lyrics.next"), text(frame.next, "text"), next, 30, QColor("#aebcd0"), false, 2);
+                drawNextLabel(p, at, u);
+                drawLine(QStringLiteral("lyrics.next"), text(frame.next, "text"), at.next, L::nextPixels, StageInk::lyricsNext(), false, L::nextLines);
             }
         }
         if (!frame.provider.isEmpty()) {
-            const QRectF attribution(card.x() + 28 * u, card.bottom() - 30 * v, card.width() - 56 * u, 24 * v);
-            p.setPen(QColor("#b6c5dc"));
+            const QRectF attribution(at.card.x() + inset, at.card.bottom() - L::attributionBottom * v, at.card.width() - 2 * inset, L::attributionHeight * v);
+            p.setPen(StageInk::lyricsState());
             drawFitted(p, QStringLiteral("lyrics.attribution"), QStringLiteral("Izvor: ") + frame.provider, uiFont(u, UiMetrics::small),
                        attribution, Qt::AlignCenter);
         }
@@ -5011,31 +5222,20 @@ private:
 
     void drawKaraoke(QPainter& p, double w, double h, double u, QColor orange)
     {
+        using L = LyricsCard;
         karaokeGeometry_ = {};
         if (drawSourceLyrics(p, w, h, u, orange)) return;
         const auto frame = karaokeFrame();
         if (!frame.visible) return;
-        const QRectF card = lyricsCard(w, h, u);
-        if (card.height() < 230 * u || card.width() < 240 * u) return;
-        const double v = card.height() / 390;
-        const QRectF current = card.adjusted(28 * u, 92 * v, -28 * u, -124 * v);
-        const QRectF next(card.x() + 28 * u, card.y() + 308 * v, card.width() - 56 * u, 62 * v);
-        p.save(); p.setClipRect(card); panel(p, card, QColor("#7de4ed"), .95);
-        p.setPen(QColor("#7de4ed"));
-        const QRectF titleRect = card.adjusted(24 * u, 18 * v, -24 * u, -330 * v);
-        drawFitted(p, QStringLiteral("lyrics.title"), frame.title.isEmpty() ? QStringLiteral("Stihovi") : frame.title,
-                   uiFont(u, UiMetrics::body, true), QRectF(titleRect.x(), titleRect.y(), titleRect.width() * .68, titleRect.height()),
-                   Qt::AlignLeft | Qt::AlignVCenter);
-        const auto rectangle = [](const QRectF& r) { return QJsonArray{r.x(), r.y(), r.width(), r.height()}; };
+        const auto at = lyricsPlaces(w, h, u, L::nextHeight);
+        if (at.card.isEmpty()) return;
+        const double v = at.v;
+        drawLyricsFrame(p, at, u, frame.title);
         if (!frame.available) {
-            p.setPen(QColor("#d5e0ee"));
-            drawFitted(p, QStringLiteral("lyrics.reason"), frame.reason, stageFont(32 * u, true), current, Qt::AlignCenter, 3, 14);
-            p.setPen(QColor("#aebcd0"));
-            drawFitted(p, QStringLiteral("lyrics.hint"),
-                       QStringLiteral("Kad stihovi budu spremni, pojavit će se ovdje. %1 zatvara prikaz.").arg(shortcutKey(GuestShortcut::Lyrics)),
-                       uiFont(u, UiMetrics::secondary), next, Qt::AlignCenter, 2);
+            drawLyricsReason(p, at, u, frame.reason,
+                             QStringLiteral("Kad stihovi budu spremni, pojavit će se ovdje. %1 zatvara prikaz.").arg(shortcutKey(GuestShortcut::Lyrics)), 2);
             p.restore();
-            karaokeGeometry_ = {{QStringLiteral("bounds"), rectangle(card)}, {QStringLiteral("lineBounds"), rectangle(current)}};
+            karaokeGeometry_ = {{QStringLiteral("bounds"), rectJson(at.card)}, {QStringLiteral("lineBounds"), rectJson(at.line)}};
             return;
         }
         QString stateLabel;
@@ -5046,15 +5246,12 @@ private:
         else if (frame.countIn > 0) stateLabel = QStringLiteral("Za %1 s").arg(static_cast<int>(std::ceil(frame.countIn / 1000)));
         else if (frame.phase == QStringLiteral("outro")) stateLabel = QStringLiteral("Završni taktovi");
         else if (frame.manual) stateLabel = QStringLiteral("Proba stihova");
-        p.setPen(QColor("#b6c5dc"));
-        drawFitted(p, QStringLiteral("lyrics.state"), stateLabel, uiFont(u, UiMetrics::secondary),
-                   QRectF(titleRect.x() + titleRect.width() * .70, titleRect.y(), titleRect.width() * .30, titleRect.height()),
-                   Qt::AlignRight | Qt::AlignVCenter);
+        drawLyricsState(p, at, u, stateLabel);
 
         // The sung line keeps its syllable colours, so it is laid out from its
         // fit with formats instead of drawn by drawFitted.
-        const auto fitted = party_text::fit(text(frame.line, "text"), stageFont(58 * u, true), current, Qt::AlignCenter, 4,
-                                            std::max(16, qRound(16 * u)), 30 * v);
+        const auto fitted = party_text::fit(text(frame.line, "text"), stageFont(L::linePixels * u, true), at.line, Qt::AlignCenter, L::lineLines,
+                                            std::max(int(L::lineSmallest), qRound(L::lineSmallest * u)), L::lineGap * v);
         const QString words = fitted.text;
         QList<QTextLayout::FormatRange> formats;
         const auto syllables = frame.line.value(QStringLiteral("syllables")).toArray();
@@ -5063,7 +5260,7 @@ private:
             const auto syllable = syllables[i].toObject(); const int length = text(syllable, "text").size();
             QTextLayout::FormatRange range; range.start = offset; range.length = length;
             const bool passed = frame.position >= number(syllable, "endMs", 0);
-            range.format.setForeground(passed ? QColor("#f7f2ea") : QColor("#97a8c1"));
+            range.format.setForeground(passed ? StageInk::words() : StageInk::lyricsUnsung());
             if (i == frame.syllableIndex) {
                 noteOffset = offset; noteLength = length;
                 if (frame.phase == QStringLiteral("syllable")) range.format.setForeground(orange);
@@ -5071,7 +5268,7 @@ private:
             formats.append(range); offset += length;
         }
         const auto layout = party_text::layout(fitted, formats);
-        p.setPen(QColor("#d5e0ee")); layout->draw(&p, QPointF());
+        p.setPen(StageInk::lyricsLine()); layout->draw(&p, QPointF());
         textPass_->insert(QStringLiteral("lyrics.line"), party_text::record(fitted));
         QPointF note;
         if (!words.isEmpty() && noteLength > 0) {
@@ -5081,27 +5278,27 @@ private:
             if (row.isValid()) {
                 const int right = std::min(left + 1, row.textStart() + row.textLength());
                 const double x0 = row.cursorToX(left), x1 = row.cursorToX(right);
-                const double bounce = frame.phase == QStringLiteral("syllable") ? std::sin(frame.progress * pi) * 16 * v : 0;
-                note = QPointF(x0 + (x1 - x0) * (cursor - left), row.y() - 7 * v - bounce);
-                p.setFont(stageFont(32 * u, true)); p.setPen(orange);
-                p.drawText(QRectF(note.x() - 25 * u, note.y() - 40 * v, 50 * u, 40 * v), Qt::AlignCenter, QStringLiteral("♪"));
+                const double bounce = frame.phase == QStringLiteral("syllable") ? std::sin(frame.progress * pi) * L::noteBounce * v : 0;
+                note = QPointF(x0 + (x1 - x0) * (cursor - left), row.y() - L::noteLift * v - bounce);
+                p.setFont(stageFont(L::notePixels * u, true)); p.setPen(orange);
+                p.drawText(QRectF(note.x() - L::noteWidth / 2 * u, note.y() - L::noteHeight * v, L::noteWidth * u, L::noteHeight * v), Qt::AlignCenter,
+                           QStringLiteral("♪"));
             }
         }
-        line(p, QPointF(card.left() + 28 * u, card.top() + 282 * v), QPointF(card.right() - 28 * u, card.top() + 282 * v), QColor("#34475f"), u);
+        drawLyricsRule(p, at, u);
         if (!frame.next.isEmpty()) {
-            p.setPen(QColor("#a8bad2"));
-            drawFitted(p, QStringLiteral("lyrics.nextLabel"), QStringLiteral("SLJEDEĆE"), uiFont(u, UiMetrics::small, true),
-                       QRectF(next.x(), card.top() + 286 * v, next.width(), 19 * v), Qt::AlignCenter);
-            p.setPen(QColor("#aebcd0"));
-            drawFitted(p, QStringLiteral("lyrics.next"), text(frame.next, "text"), stageFont(30 * u), next, Qt::AlignCenter, 2,
-                       std::max(14, qRound(13 * u)), 4 * v);
+            drawNextLabel(p, at, u);
+            p.setPen(StageInk::lyricsNext());
+            drawFitted(p, QStringLiteral("lyrics.next"), text(frame.next, "text"), stageFont(L::nextPixels * u), at.next, Qt::AlignCenter, L::nextLines,
+                       std::max(int(L::nextSmallestPixels), qRound(L::nextSmallest * u)), L::nextGap * v);
         }
         p.restore();
-        karaokeGeometry_ = {{QStringLiteral("bounds"), rectangle(card)}, {QStringLiteral("lineBounds"), rectangle(current)},
+        karaokeGeometry_ = {{QStringLiteral("bounds"), rectJson(at.card)}, {QStringLiteral("lineBounds"), rectJson(at.line)},
                             {QStringLiteral("note"), QJsonArray{note.x(), note.y()}}};
     }
     double seconds() const { return clock_.elapsed() / 1000.0; }
     QString palette() const { return text(state_.value(QStringLiteral("scene")).toObject(), "palette"); }
+    QColor warm() const { return StageInk::warm(palette()); }
     QString sceneMode() const
     {
         QString mode = text(state_.value(QStringLiteral("scene")).toObject(), "mode", QStringLiteral("auto"));
@@ -5223,47 +5420,52 @@ private:
     }
     QRectF lyricsCard(double w, double h, double u) const
     {
-        return QRectF(34 * u, contentTop(u), w - 68 * u, std::min(390 * u, graphicsBottom(w, h, u) - 310 * u));
+        using L = LyricsCard;
+        const double margin = StageLayout::margin * u;
+        return QRectF(margin, contentTop(u), w - 2 * margin, std::min(L::tallest * u, graphicsBottom(w, h, u) - L::aboveRobots * u));
     }
     double graphicsScale() const
     {
         return std::clamp(number(state_.value(QStringLiteral("scene")).toObject(), "graphicsScale", 1), .75, 2.0);
     }
-    static double captionMinimum(double u) { return std::max(12.0, 24 * u * .6); }
+    static double captionMinimum(double u) { return std::max(Caption::smallestPixels, Caption::pixels * u * Caption::smallestShare); }
     QRectF captionRect(double w, double h, double u) const
     {
         if (cue_.text.isEmpty()) return {};
-        const double widest = std::min(w * .79, 1000 * u);
-        // The card holds the caption's fitted words: at most three lines, and a
-        // caption too long for them is cut rather than shrunk below 60%.
-        const auto words = party_text::fit(cue_.text, stageFont(24 * u, true), QRectF(0, 0, widest - 54 * u, 128 * u - 36 * u),
-                                           Qt::AlignCenter, 3, captionMinimum(u));
-        const double width = std::min(widest, std::max(360 * u, words.bounds.width() + 54 * u));
-        const double height = std::min(128 * u, words.bounds.height() + 36 * u);
-        return QRectF((w - width) / 2, h - 134 * u - height, width, height);
+        using C = Caption;
+        const double widest = std::min(w * C::widthShare, C::widest * u), padX = 2 * C::padX * u, padY = 2 * C::padY * u;
+        // The card holds the caption's fitted words: at most C::lines lines,
+        // and a caption too long for them is cut rather than shrunk below
+        // smallestShare.
+        const auto words = party_text::fit(cue_.text, stageFont(C::pixels * u, true), QRectF(0, 0, widest - padX, C::tallest * u - padY),
+                                           Qt::AlignCenter, C::lines, captionMinimum(u));
+        const double width = std::min(widest, std::max(C::narrowest * u, words.bounds.width() + padX));
+        const double height = std::min(C::tallest * u, words.bounds.height() + padY);
+        return QRectF((w - width) / 2, h - C::bottom * u - height, width, height);
     }
     // The top of the stage's content, below the header's cards: lyrics, the
     // delivery robot and its bubble stay under it.
-    static double contentTop(double u) { return 292 * u; }
+    static double contentTop(double u) { return LyricsCard::contentTop * u; }
     double graphicsBottom(double w, double h, double u) const
     {
         Q_UNUSED(w);
         // Robot paths retain a fixed caption clearance. Photographs extend
         // underneath the captions and have their own bottom-anchored bounds.
-        return h - (134 + 128 + 14) * u;
+        return h - (Caption::bottom + Caption::tallest + Caption::robotClearance) * u;
     }
     void drawCaption(QPainter& p, double w, double h, double u, QColor white, QColor orange)
     {
         if (cue_.text.isEmpty()) return;
+        using C = Caption;
         const double age = seconds() - cueStart_;
         using party_scene::Fade;
         const double opacity = std::min(Fade::ease(age / Fade::seconds), Fade::ease((cue_.seconds - age) / Fade::seconds));
         p.save(); p.setOpacity(opacity);
         const QRectF card = captionRect(w, h, u);
-        panel(p, card, orange, .93);
+        panel(p, card, orange, C::opacity);
         p.setPen(white);
-        drawFitted(p, QStringLiteral("caption"), cue_.text, stageFont(24 * u, true), card.adjusted(27 * u, 18 * u, -27 * u, -18 * u),
-                   Qt::AlignCenter, 3, captionMinimum(u));
+        drawFitted(p, QStringLiteral("caption"), cue_.text, stageFont(C::pixels * u, true),
+                   card.adjusted(C::padX * u, C::padY * u, -C::padX * u, -C::padY * u), Qt::AlignCenter, C::lines, captionMinimum(u));
         p.restore();
     }
     void submitScene(party_scene::Frame& frame)
@@ -5272,8 +5474,7 @@ private:
         const double w = width(), h = height(), t = seconds();
         if (w <= 0 || h <= 0) return;
         const double u = layoutUnit(w, h);
-        const QColor orange = palette() == QStringLiteral("ice") ? QColor("#7bdffc") : QColor("#ff8a42");
-        const QColor cyan("#7de4ed");
+        const QColor orange = warm(), cyan = StageInk::cool();
         const QString mode = sceneMode();
         const double energy = unit(number(state_.value(QStringLiteral("scene")).toObject(), "energy", .55));
         // The host's audio snippet owns scale and tint. The fleet reads those
@@ -6259,7 +6460,7 @@ private:
         add(QStringLiteral("stage.qr"), qrBounds_);
         for (int i = 0; i < queuePreview_.size(); ++i) {
             const auto b = queuePreview_.at(i).toObject().value(QStringLiteral("bounds")).toArray();
-            if (b.size() == 4) add(QStringLiteral("stage.queue.%1").arg(i + 1), QRectF(b[0].toDouble(), b[1].toDouble(), b[2].toDouble(), b[3].toDouble()));
+            add(QStringLiteral("stage.queue.%1").arg(i + 1), party_text::rectFromJson(b));
         }
         return regions;
     }
@@ -6996,23 +7197,25 @@ private:
         const QFontMetricsF titleMetrics(titleFont), sourceMetrics(sourceFont);
         const QString title = text(book, "title"), page = book.value(QStringLiteral("page")).toVariant().toString();
         const QString source = QStringLiteral("30 godina LARICS-a") + (page.isEmpty() ? QString() : QStringLiteral(", str. ") + page);
-        const double bandHeight = 12 * u + titleMetrics.height() + 3 * u + sourceMetrics.height() + 10 * u;
-        const double bandBottom = h - 80 * u, imageBottom = bandBottom - bandHeight - 6 * u;
-        const QSizeF imageSize = QSizeF(book_.size()).scaled(QSizeF(w * .75, std::max(1.0, imageBottom)), Qt::KeepAspectRatio);
+        using B = BookPhoto;
+        const double bandHeight = B::padTop * u + titleMetrics.height() + B::lineGap * u + sourceMetrics.height() + B::padBottom * u;
+        const double bandBottom = h - B::bottom * u, imageBottom = bandBottom - bandHeight - B::imageGap * u;
+        const QSizeF imageSize = QSizeF(book_.size()).scaled(QSizeF(w * B::widthShare, std::max(1.0, imageBottom)), Qt::KeepAspectRatio);
         const QRectF destination((w - imageSize.width()) / 2, imageBottom - imageSize.height(), imageSize.width(), imageSize.height());
         p.save(); p.setOpacity(bookShown_.value());
         p.setRenderHint(QPainter::SmoothPixmapTransform); p.drawImage(destination, book_);
-        const double textWidth = std::max(titleMetrics.horizontalAdvance(title), sourceMetrics.horizontalAdvance(source)) + 36 * u;
-        const double bandWidth = std::min(std::max(destination.width(), textWidth), w - 32 * u);
+        const double padX = B::padX * u;
+        const double textWidth = std::max(titleMetrics.horizontalAdvance(title), sourceMetrics.horizontalAdvance(source)) + 2 * padX;
+        const double bandWidth = std::min(std::max(destination.width(), textWidth), w - 2 * B::sideMargin * u);
         const QRectF band((w - bandWidth) / 2, bandBottom - bandHeight, bandWidth, bandHeight);
-        panel(p, band, orange, .95);
+        panel(p, band, orange, B::opacity);
         bookImage_ = destination; bookCaption_ = band;
-        const QRectF titleRect(band.left() + 18 * u, band.top() + 12 * u, band.width() - 36 * u, titleMetrics.height());
-        p.setPen(QColor("#f9e6d5"));
+        const QRectF titleRect(band.left() + padX, band.top() + B::padTop * u, band.width() - 2 * padX, titleMetrics.height());
+        p.setPen(StageInk::bookTitle());
         drawFitted(p, QStringLiteral("book.title"), title, titleFont, titleRect, Qt::AlignCenter);
-        p.setPen(QColor("#a6b6ca"));
+        p.setPen(StageInk::bookSource());
         drawFitted(p, QStringLiteral("book.source"), source, sourceFont,
-                   QRectF(band.left() + 18 * u, titleRect.bottom() + 3 * u, band.width() - 36 * u, sourceMetrics.height()), Qt::AlignCenter);
+                   QRectF(band.left() + padX, titleRect.bottom() + B::lineGap * u, band.width() - 2 * padX, sourceMetrics.height()), Qt::AlignCenter);
         p.restore();
         return card;
     }
