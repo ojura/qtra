@@ -305,6 +305,46 @@ def fresh_object_path(source: Path) -> Path:
     return directory / f"{source.stem}-{digest.hexdigest()[:12]}{source.suffix}"
 
 
+SOURCE_SUFFIXES = (".cpp", ".cc", ".cxx", ".c++")
+
+
+def default_build_dir() -> Path:
+    return Path(__file__).resolve().parents[1] / "build" / "release"
+
+
+def compile_source(args: argparse.Namespace, source: Path, output: Path | None = None) -> JsonObject:
+    """agentctl compile: the build oracle (compile_snippet.compile_module) with
+    the build directory's compile database and link records."""
+    from compile_snippet import compile_module
+
+    build = Path(args.build_dir).expanduser().resolve()
+    database = Path(args.compile_db).expanduser() if args.compile_db else build / "compile_commands.json"
+    return compile_module(source, database, context=args.context, output=output, optimization=args.optimization,
+                          extra=args.extra, host_binary=getattr(args, "host_binary", None),
+                          stamp=not getattr(args, "no_build_id", False),
+                          respect_access_control=getattr(args, "respect_access_control", False),
+                          dry_run=getattr(args, "dry_run", False))
+
+
+def module_from(args: argparse.Namespace, path: str) -> tuple[Path, bool]:
+    """The shared object `path` names, and whether it was compiled here. A
+    source is compiled first: one a module target builds goes to that target's
+    output; any other needs --context and goes to a fresh path beside the
+    build's copies."""
+    candidate = Path(path).expanduser()
+    if candidate.suffix not in SOURCE_SUFFIXES:
+        return candidate.resolve(), False
+    output = None
+    if args.context:
+        copies = Path(args.build_dir).expanduser().resolve() / "runtime-snippets"
+        copies.mkdir(parents=True, exist_ok=True)
+        token = hashlib.sha256(f"{candidate.resolve()}{time.time_ns()}".encode()).hexdigest()[:12]
+        output = copies / f"{candidate.stem}-{token}.so"
+    built = compile_source(args, candidate, output)
+    print(f"agentctl: compiled {candidate} to {built['output']}", file=sys.stderr)
+    return Path(built["output"]), True
+
+
 def loaded_snippet_modules(client: "AgentClient") -> list[JsonObject]:
     modules = client.request("module.list")
     if not isinstance(modules, list):
@@ -949,8 +989,36 @@ def build_parser() -> argparse.ArgumentParser:
     wait = subparsers.add_parser("wait", help="wait for operation.finished")
     wait.add_argument("operation_id")
 
-    patch = subparsers.add_parser("patch", help="load a patch module and activate its replacement")
+    def build_options(command: argparse.ArgumentParser) -> None:
+        command.add_argument("--build-dir", default=str(default_build_dir()),
+                             help="the build whose compile database and module link records a source is built with")
+        command.add_argument("--compile-db", help="defaults to compile_commands.json in --build-dir")
+        command.add_argument("--context", help="the compilation whose flags a source takes; defaults to the "
+                                               "source's own, which a module target of the build compiles")
+        command.add_argument("--optimization", choices=("O0", "Og", "O1", "O2", "O3", "Os", "Oz"), default=None,
+                             help="defaults to the context's own level")
+        command.add_argument("--extra", action="append", default=[], help="an extra compiler or linker token")
+
+    compile_cmd = subparsers.add_parser(
+        "compile", help="build a module from its source with the build's own flags (the build oracle)",
+        description="Compiles SOURCE with the command the build recorded for its context, links it with the "
+                    "libraries the build's link record names, stamps it with the build id of the host the record "
+                    "names, and renames it onto the module target's output. A source no module target builds "
+                    "needs --context and --output. It needs no host.")
+    compile_cmd.add_argument("source")
+    build_options(compile_cmd)
+    compile_cmd.add_argument("--output", help="defaults to the output of the module target that builds SOURCE")
+    compile_cmd.add_argument("--host-binary", help="the executable whose build id stamps the module; defaults to "
+                                                   "the host the link record names")
+    compile_cmd.add_argument("--no-build-id", action="store_true",
+                             help="do not stamp the module, which the agent then reports as unstamped")
+    compile_cmd.add_argument("--respect-access-control", action="store_true",
+                             help="do not add GCC -fno-access-control")
+    compile_cmd.add_argument("--dry-run", action="store_true", help="print the command without running it")
+
+    patch = subparsers.add_parser("patch", help="load a patch module, or build it from a source, and activate its replacement")
     patch.add_argument("path")
+    build_options(patch)
     # One way to replace a function: rewrite its entry. The application holds
     # no pointer to swap.
     patch.add_argument(
@@ -960,8 +1028,9 @@ def build_parser() -> argparse.ArgumentParser:
         "every call, taking a replacement some callers may not run",
     )
 
-    snippet = subparsers.add_parser("snippet", help="load, run, and optionally await a snippet")
+    snippet = subparsers.add_parser("snippet", help="load a snippet, or build it from a source, run it, and optionally await it")
     snippet.add_argument("path")
+    build_options(snippet)
     snippet.add_argument("--executor", choices=EXECUTORS, default="gui")
     target = snippet.add_mutually_exclusive_group()
     target.add_argument("--target-name")
@@ -992,8 +1061,9 @@ def build_parser() -> argparse.ArgumentParser:
                     "in the running process.",
     )
     reload_cmd.add_argument("paths", nargs="+", metavar="path",
-                            help="the rebuilt shared objects; every outgoing generation is handed over first, "
-                                 "in reverse order, then the new ones run in order")
+                            help="the rebuilt shared objects, or sources to build first; every outgoing generation "
+                                 "is handed over first, in reverse order, then the new ones run in order")
+    build_options(reload_cmd)
     # No default, so that leaving it out can mean something. Left out, both the
     # handover and the new generation's run use the executor the agent
     # recorded for the outgoing module, which is where its install actually
@@ -1057,6 +1127,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.subcommand == "up":
             return host_up(args)
+        if args.subcommand == "compile":
+            output = Path(args.output).expanduser() if args.output else None
+            print_json(compile_source(args, Path(args.source), output), args.compact)
+            return 0
         with connect_when_listening(args.socket, args.timeout, args.wait) as client:
             if args.subcommand == "call":
                 params = parse_json(args.params, args.params_file)
@@ -1139,8 +1213,15 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
 
             if args.subcommand == "patch":
+                path, compiled = module_from(args, args.path)
+                if compiled:
+                    # The build output's path may be loaded already; dlopen()
+                    # would hand back that object (fresh_object_path).
+                    fresh = fresh_object_path(path)
+                    shutil.copy2(path, fresh)
+                    path = fresh
                 loaded = client.request(
-                    "patch.load", {"path": str(Path(args.path).resolve())}, on_event=show_event
+                    "patch.load", {"path": str(path)}, on_event=show_event
                 )
                 activated = client.request(
                     "patch.activate",
@@ -1155,7 +1236,12 @@ def main(argv: list[str] | None = None) -> int:
 
             if args.subcommand == "snippet":
                 request = parse_json(args.request, args.request_file)
-                resolved = str(Path(args.path).resolve())
+                path, compiled = module_from(args, args.path)
+                if compiled:
+                    fresh = fresh_object_path(path)
+                    shutil.copy2(path, fresh)
+                    path = fresh
+                resolved = str(path)
                 # Loading a path that is already loaded succeeds and returns the
                 # module id it already has, because dlopen() hands back the
                 # resident object and the registry its existing record, so a
@@ -1223,7 +1309,7 @@ def main(argv: list[str] | None = None) -> int:
                 if args.executor == "object" and target is None:
                     raise ValueError("object executor requires --target-name or --target-id")
                 code, results = reload_modules(
-                    client, [Path(path) for path in args.paths], replace=args.replace or None,
+                    client, [module_from(args, path)[0] for path in args.paths], replace=args.replace or None,
                     executor=args.executor, target=target, request=parse_json(args.request, args.request_file),
                     handover_request=args.handover_request, force=args.force, timeout=args.timeout,
                     on_event=show_event)

@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
-"""Compile a runtime snippet by cloning one translation unit's build context.
+"""The build oracle: compile a module by cloning one translation unit's build context.
 
-The tool consumes CMake/Ninja ``compile_commands.json``, keeps the original
-compiler, working directory, include order, preprocessor state, language mode,
-and architecture/ABI flags, then replaces the input/output/dependency flags and
-builds a PIC shared object suitable for ``snippet.load`` or ``patch.load``.
+It reads CMake's ``compile_commands.json``, keeps the original compiler,
+working directory, include order, preprocessor state, language mode,
+optimisation level and architecture/ABI flags, replaces the input, output and
+dependency flags, and builds a PIC shared object for ``snippet.load`` or
+``patch.load``. The compile database records compile options only; for a
+module target, the build also writes a link record (stamp_with_host_build_id
+in CMakeLists.txt) that names the target's output, its link libraries and the
+host binary whose build id stamps it, and the oracle reads those from there.
+
+``agentctl compile`` is its command line.
 """
 
 from __future__ import annotations
 
-import argparse
 import json
 import os
 import shlex
@@ -40,6 +45,11 @@ class CompileEntry:
 _DEPENDENCY_FLAGS = {"-MD", "-MMD", "-MP", "-MG"}
 _DEPENDENCY_VALUE_FLAGS = {"-MF", "-MT", "-MQ", "-MJ"}
 _DISCARD_EXACT_FLAGS = {
+    # Side files beside the output: split debug info, which a module copied to
+    # a fresh path no longer finds, and the clone dump the host's coverage
+    # analysis reads for the host alone.
+    "-gsplit-dwarf",
+    "-fdump-ipa-clones",
     "-ffat-lto-objects",
     "-fno-fat-lto-objects",
     "-fuse-linker-plugin",
@@ -150,11 +160,15 @@ def derive_shared_object_command(
     source: Path,
     output: Path,
     *,
-    optimization: str = "Og",
+    optimization: str | None = None,
     disable_access_control: bool = True,
     extra: Iterable[str] = (),
+    link: Iterable[str] = (),
 ) -> list[str]:
-    if optimization not in {"O0", "Og", "O1", "O2", "O3", "Os", "Oz"}:
+    """The compile-and-link command. `optimization` None keeps the context's
+    own level, so a module built for a running host is the module its tests
+    ran; `link` follows the source, where the linker resolves it."""
+    if optimization is not None and optimization not in {"O0", "Og", "O1", "O2", "O3", "Os", "Oz"}:
         raise BuildOracleError(f"unsupported optimization setting: {optimization}")
 
     retained: list[str] = []
@@ -180,7 +194,7 @@ def derive_shared_object_command(
         if any(token.startswith(flag) and token != flag for flag in _DEPENDENCY_VALUE_FLAGS):
             index += 1
             continue
-        if token.startswith("-O") and len(token) >= 2:
+        if optimization is not None and token.startswith("-O") and len(token) >= 2:
             index += 1
             continue
         if token == "-fPIE" or token == "-fpie" or token == "-pie":
@@ -198,7 +212,8 @@ def derive_shared_object_command(
 
     # Preserve the compiler/launcher ordering from the original command. GCC's
     # driver accepts these mode options after the ordinary compile options.
-    retained.append(f"-{optimization}")
+    if optimization is not None:
+        retained.append(f"-{optimization}")
     if "-fPIC" not in retained and "-fpic" not in retained:
         retained.append("-fPIC")
     if disable_access_control and "-fno-access-control" not in retained:
@@ -213,23 +228,52 @@ def derive_shared_object_command(
     visibility = [token for token in retained if token.startswith("-fvisibility=")]
     if visibility and visibility[-1] == "-fvisibility=hidden":
         retained.append(f"-Wl,--version-script={AGENT_MODULE_MAP}")
-    retained.extend(["-shared", str(source.resolve()), "-o", str(output.resolve())])
+    retained.extend(["-shared", str(source.resolve()), *link, "-o", str(output.resolve())])
     return retained
 
 
-def find_host_binary(compile_db: Path, explicit: Path | None) -> Path | None:
-    """Locate the executable whose build id a module should be stamped with.
+def load_link_record(compile_db: Path, source: Path) -> dict[str, Any] | None:
+    """The link record of the module target that builds `source`, written by
+    the build beside the compile database, or None when no module target
+    builds it."""
+    folder = compile_db.parent / "module-links"
+    for path in sorted(folder.glob("*.json")) if folder.is_dir() else ():
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise BuildOracleError(f"cannot read link record {path}: {exc}") from exc
+        base = Path(record.get("sourceDir", ""))
+        for item in record.get("sources", []):
+            if item and (base / item).resolve() == source.resolve():
+                return record
+    return None
+
+
+def link_arguments(record: dict[str, Any] | None) -> list[str]:
+    """The record's link libraries as linker arguments. A CMake target (a name
+    with "::") is a library the build resolves itself, such as Qt; the host
+    process links those and a module resolves them from it at load, so only
+    libraries named by file or by plain name are linked here."""
+    arguments: list[str] = []
+    for item in (record or {}).get("linkLibraries", []):
+        if not item or "::" in item or item.startswith("$<"):
+            continue
+        arguments.append(item if item.startswith("-") or Path(item).is_absolute() else f"-l{item}")
+    return arguments
+
+
+def find_host_binary(explicit: Path | None, record: dict[str, Any] | None) -> Path | None:
+    """The executable whose build id a module should be stamped with: the one
+    named, or else the host binary the build's link record names.
 
     A module compiled here reaches into the application's types, so it belongs
-    to one build of that application. The compile database sits in the build
-    directory that produced the executable, so that is where to look.
+    to one build of that application, and the build that compiled the context
+    knows which executable that is.
     """
-    if explicit is not None:
-        if not explicit.is_file():
-            raise BuildOracleError(f"host binary is not a regular file: {explicit}")
-        return explicit
-    candidate = compile_db.parent / "qt_runtime_cube"
-    return candidate if candidate.is_file() else None
+    candidate = explicit or (Path(record["hostBinary"]) if record and record.get("hostBinary") else None)
+    if candidate is not None and not candidate.is_file():
+        raise BuildOracleError(f"host binary is not a regular file: {candidate}")
+    return candidate
 
 
 def build_id_definition(host_binary: Path | None) -> str | None:
@@ -252,91 +296,54 @@ def command_record(entry: CompileEntry, command: Sequence[str], output: Path) ->
     }
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--compile-db", required=True, type=Path)
-    parser.add_argument("--context", required=True, help="source path/suffix or output fragment")
-    parser.add_argument("--source", required=True, type=Path, help="snippet/patch C++ source")
-    parser.add_argument("--output", required=True, type=Path, help="output shared object")
-    parser.add_argument(
-        "--optimization",
-        choices=("O0", "Og", "O1", "O2", "O3", "Os", "Oz"),
-        default="Og",
-    )
-    parser.add_argument(
-        "--respect-access-control",
-        action="store_true",
-        help="do not add GCC -fno-access-control",
-    )
-    parser.add_argument("--extra", action="append", default=[], help="extra compiler/linker token")
-    parser.add_argument(
-        "--host-binary",
-        type=Path,
-        help="executable whose build id stamps the module; "
-             "defaults to qt_runtime_cube beside the compile database",
-    )
-    parser.add_argument(
-        "--no-build-id",
-        action="store_true",
-        help="do not stamp the module, which the agent then reports as unstamped",
-    )
-    parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--compact", action="store_true")
-    return parser
+def compile_module(source: Path, compile_db: Path, *, context: str | None = None, output: Path | None = None,
+                   optimization: str | None = None, extra: Iterable[str] = (), host_binary: Path | None = None,
+                   stamp: bool = True, respect_access_control: bool = False, dry_run: bool = False) -> dict[str, Any]:
+    """Builds `source` with the flags of `context` (by default the source's own
+    compilation) and returns the command record.
 
-
-def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
-    try:
-        compile_db = args.compile_db.resolve()
-        entries = load_database(compile_db)
-        entry = select_entry(entries, args.context)
-        source = args.source.resolve()
-        output = args.output.resolve()
-        if not source.is_file():
-            raise BuildOracleError(f"source is not a regular file: {source}")
-        output.parent.mkdir(parents=True, exist_ok=True)
-
-        extra = list(args.extra)
-        if not args.no_build_id:
-            definition = build_id_definition(find_host_binary(compile_db, args.host_binary))
-            if definition is not None:
-                extra.append(definition)
-            else:
-                print(
-                    "compile_snippet: no host binary found beside the compile database, so "
-                    "the module carries no build id and the agent will report it as unstamped",
-                    file=sys.stderr,
-                )
-
-        command = derive_shared_object_command(
-            entry,
-            source,
-            output,
-            optimization=args.optimization,
-            disable_access_control=not args.respect_access_control,
-            extra=extra,
-        )
-        record = command_record(entry, command, output)
-        print(
-            json.dumps(
-                record,
-                indent=None if args.compact else 2,
-                separators=(",", ":") if args.compact else None,
-            )
-        )
-        if args.dry_run:
-            return 0
-        completed = subprocess.run(command, cwd=entry.directory, check=False)
-        if completed.returncode != 0:
-            raise BuildOracleError(f"compiler exited with status {completed.returncode}")
-        if not output.is_file():
-            raise BuildOracleError(f"compiler succeeded but did not create {output}")
-        return 0
-    except (BuildOracleError, OSError) as exc:
-        print(f"compile_snippet: {exc}", file=sys.stderr)
-        return 2
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
+    A source that a module target builds goes to that target's output, linked
+    with its libraries and stamped for its host, so the call needs no flags.
+    Any other source needs `output`. The object is written beside its output
+    and renamed onto it, so a host that has the previous file mapped keeps it.
+    """
+    compile_db = compile_db.resolve()
+    source = source.resolve()
+    if not source.is_file():
+        raise BuildOracleError(f"source is not a regular file: {source}")
+    entry = select_entry(load_database(compile_db), context or str(source))
+    record = load_link_record(compile_db, entry.file)
+    if output is None:
+        # Only the target's own source goes to the target's output; another
+        # source compiled in its context would overwrite the module.
+        if record is None or not record.get("output") or source != entry.file:
+            raise BuildOracleError(f"{source} is not built by a module target of this build; name --output")
+        output = Path(record["output"])
+    output = output.resolve()
+    output.parent.mkdir(parents=True, exist_ok=True)
+    tokens = list(extra)
+    built_for = None
+    if stamp:
+        binary = find_host_binary(host_binary, record)
+        definition = build_id_definition(binary)
+        if definition is None:
+            # An unstamped module loads into any host, so it is built only on request.
+            raise BuildOracleError("no host binary is named for this module: the build has no link record for "
+                                   "its context; name --host-binary, or pass --no-build-id for an unstamped module")
+        tokens.append(definition)
+        built_for = read_build_id(binary)
+    staging = output.with_name(output.name + ".new")
+    command = derive_shared_object_command(entry, source, staging, optimization=optimization,
+                                           disable_access_control=not respect_access_control,
+                                           extra=tokens, link=link_arguments(record))
+    result = command_record(entry, command, output)
+    result.update(target=(record or {}).get("target"), buildId=built_for)
+    if dry_run:
+        return result
+    completed = subprocess.run(command, cwd=entry.directory, check=False)
+    if completed.returncode != 0:
+        raise BuildOracleError(f"compiler exited with status {completed.returncode}")
+    if not staging.is_file():
+        raise BuildOracleError(f"compiler succeeded but did not create {staging}")
+    os.replace(staging, output)
+    return result

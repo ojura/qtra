@@ -13,8 +13,12 @@ sys.path.insert(0, str(TOOLS_DIR))
 from compile_snippet import (
     AGENT_MODULE_MAP,
     BuildOracleError,
+    compile_module,
     derive_shared_object_command,
+    find_host_binary,
+    link_arguments,
     load_database,
+    load_link_record,
     select_entry,
 )
 
@@ -75,11 +79,12 @@ class CompileSnippetTests(unittest.TestCase):
             self.assertIn("-I../include", command)
             self.assertIn("-std=gnu++20", command)
             self.assertIn("-march=x86-64-v3", command)
-            self.assertIn("-Og", command)
+            # The context's own optimisation level, as the build compiled it.
+            self.assertIn("-O3", command)
+            self.assertNotIn("-Og", command)
             self.assertIn("-fPIC", command)
             self.assertIn("-fno-access-control", command)
             self.assertIn("-shared", command)
-            self.assertNotIn("-O3", command)
             self.assertNotIn("-flto=auto", command)
             self.assertNotIn("-fno-fat-lto-objects", command)
             self.assertNotIn("-fuse-linker-plugin", command)
@@ -88,6 +93,57 @@ class CompileSnippetTests(unittest.TestCase):
             self.assertNotIn("widget.d", command)
             self.assertNotIn(str(entry.file), command)
             self.assertEqual(command[-2:], ["-o", str(output.resolve())])
+
+    def test_a_named_optimisation_level_replaces_the_contexts(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            entry = select_entry(load_database(self.make_database(root)), "src/widget.cpp")
+            command = derive_shared_object_command(entry, root / "snippet.cpp", root / "snippet.so", optimization="Og")
+            self.assertIn("-Og", command)
+            self.assertNotIn("-O3", command)
+
+    def write_link_record(self, root: Path, **fields) -> Path:
+        folder = root / "module-links"
+        folder.mkdir(exist_ok=True)
+        record = {"target": "app_module", "output": str(root / "app_module.so"), "sourceDir": str(root),
+                  "sources": [str(root / "autogen" / "mocs_compilation.cpp"), "src/widget.cpp"],
+                  "linkLibraries": ["Qt6::Core", "pulse-simple", "/usr/lib/libextra.so", "-pthread", ""],
+                  "hostBinary": str(root / "host")}
+        record.update(fields)
+        (folder / "app_module.json").write_text(json.dumps(record), encoding="utf-8")
+        return folder / "app_module.json"
+
+    def test_the_link_record_of_a_module_target_names_its_output_libraries_and_host(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            database = self.make_database(root)
+            self.write_link_record(root)
+            record = load_link_record(database, root / "src" / "widget.cpp")
+            self.assertEqual(record["target"], "app_module")
+            self.assertIsNone(load_link_record(database, root / "src" / "other.cpp"))
+            # CMake targets resolve from the host; files and plain names are linked.
+            self.assertEqual(link_arguments(record), ["-lpulse-simple", "/usr/lib/libextra.so", "-pthread"])
+            (root / "host").write_bytes(b"")
+            self.assertEqual(find_host_binary(None, record), root / "host")
+            self.assertEqual(find_host_binary(root / "host", None), root / "host")
+            self.assertIsNone(find_host_binary(None, None))
+
+    def test_a_module_targets_source_builds_to_its_output_with_its_libraries_after_the_source(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            database = self.make_database(root)
+            self.write_link_record(root, hostBinary="")
+            built = compile_module(root / "src" / "widget.cpp", database, stamp=False, dry_run=True)
+            self.assertEqual(built["output"], str((root / "app_module.so").resolve()))
+            arguments = built["arguments"]
+            source = arguments.index(str((root / "src" / "widget.cpp").resolve()))
+            self.assertLess(source, arguments.index("-lpulse-simple"))
+            # Written beside the output and renamed onto it.
+            self.assertEqual(arguments[-1], str((root / "app_module.so.new").resolve()))
+            # A source no module target builds needs an output.
+            (root / "snippet.cpp").write_text("int y() { return 3; }\n", encoding="utf-8")
+            with self.assertRaisesRegex(BuildOracleError, "name --output"):
+                compile_module(root / "snippet.cpp", database, context="src/widget.cpp", dry_run=True)
 
     def test_command_string_database(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

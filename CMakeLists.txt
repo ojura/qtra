@@ -293,6 +293,8 @@ if(Python3_Interpreter_FOUND)
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/analyze_coverage.py
                     --binary $<TARGET_FILE:qt_runtime_cube>
                     --build-dir ${CMAKE_BINARY_DIR}
+                    --target cube_step_builtin
+                    --source-hint cube_step.cpp
                     --caller-domain "the GUI thread only: the sole caller is\
  CubeWidget::advanceAnimation, connected to a QTimer owned by the widget, and the\
  agent's own request handler runs on that same thread"
@@ -339,11 +341,33 @@ function(limit_module_exports target)
     endif()
 endfunction()
 
+# What the build oracle (tools/compile_snippet.py, agentctl compile) needs to
+# build a module target outside the build: the target's output, its sources,
+# its link libraries and the host binary whose build id stamps it.
+# compile_commands.json records compile options only, so the build writes the
+# rest here, one file per module target.
+function(write_module_link_record target)
+    if(RUNTIME_AGENT_CAN_STAMP)
+        set(host "$<TARGET_FILE:qt_runtime_cube>")
+    else()
+        set(host "")
+    endif()
+    file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/module-links/${target}.json" CONTENT
+"{\"target\": \"${target}\", \"output\": \"$<TARGET_FILE:${target}>\",
+ \"sourceDir\": \"$<TARGET_PROPERTY:${target},SOURCE_DIR>\",
+ \"sources\": [\"$<JOIN:$<TARGET_PROPERTY:${target},SOURCES>,\", \">\"],
+ \"linkLibraries\": [\"$<JOIN:$<TARGET_PROPERTY:${target},LINK_LIBRARIES>,\", \">\"],
+ \"hostBinary\": \"${host}\"}
+")
+endfunction()
+
 # Modules that reach into application types need this. A module built
 # without it loads and is reported as unstamped. Every module stamped here
-# also limits its exports to the agent's entry points (limit_module_exports).
+# also limits its exports to the agent's entry points (limit_module_exports)
+# and has a link record for the build oracle (write_module_link_record).
 function(stamp_with_host_build_id target)
     limit_module_exports(${target})
+    write_module_link_record(${target})
     if(NOT RUNTIME_AGENT_CAN_STAMP)
         return()
     endif()

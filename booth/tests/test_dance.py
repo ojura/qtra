@@ -1217,9 +1217,9 @@ const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI,sizeof(RuntimeAgentSnippe
 extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet_init(){return &descriptor;}
 """)
         library = self.stage.folder / "private_executor_target.so"
-        compiled = subprocess.run([fixture.sys.executable, str(fixture.ROOT / "tools" / "compile_snippet.py"),
+        compiled = subprocess.run([fixture.sys.executable, str(fixture.ROOT / "tools" / "agentctl.py"), "--compact", "compile",
             "--compile-db", str(fixture.BUILD / "compile_commands.json"), "--context", "booth/stage/stage.cpp",
-            "--source", str(source), "--output", str(library), "--compact"], capture_output=True, text=True)
+            str(source), "--output", str(library)], capture_output=True, text=True)
         self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
         module = self.client.request("snippet.load", {"path": str(library)})["moduleId"]
 
@@ -1346,10 +1346,9 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
             source = probes["folder"] / "registry_probe.cpp"
             source.write_text(REGISTRY_PROBE)
             library = probes["folder"] / f"registry_probe_{shift}.so"
-            compiled = subprocess.run([fixture.sys.executable, str(fixture.ROOT / "tools" / "compile_snippet.py"),
+            compiled = subprocess.run([fixture.sys.executable, str(fixture.ROOT / "tools" / "agentctl.py"), "--compact", "compile",
                 "--compile-db", str(fixture.BUILD / "compile_commands.json"), "--context", "booth/stage/stage.cpp",
-                "--source", str(source), "--output", str(library), f"--extra=-DPARTY_REGISTRY_ABI_SHIFT={shift}",
-                "--compact"], capture_output=True, text=True)
+                str(source), "--output", str(library), f"--extra=-DPARTY_REGISTRY_ABI_SHIFT={shift}"], capture_output=True, text=True)
             self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
             probes[shift] = library
         module = self.client.request("snippet.load", {"path": str(probes[shift])})["moduleId"]

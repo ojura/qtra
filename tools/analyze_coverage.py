@@ -133,9 +133,9 @@ def owning_object(compile_db: pathlib.Path,
                   source_hint: str) -> str | None:
     """The object file that this binary's build compiled the target from.
 
-    More than one target can compile the same source, and this tree does: the
-    application and the self-test both build cube_step.cpp, each producing its
-    own object and its own dump. Matching on the source name alone picks
+    More than one target can compile the same source, as an application and its
+    self-test do when both build the file that defines the target, each
+    producing its own object and its own dump. Matching on the source name alone picks
     whichever comes first, so the answer could describe a translation unit that
     is not in the binary being analyzed.
     """
@@ -366,8 +366,8 @@ def main() -> int:
     parser.add_argument("--binary", required=True, type=pathlib.Path)
     parser.add_argument("--build-dir", required=True, type=pathlib.Path)
     parser.add_argument("--compile-db", type=pathlib.Path)
-    parser.add_argument("--target", default="cube_step_builtin")
-    parser.add_argument("--source-hint", default="cube_step.cpp")
+    parser.add_argument("--target", required=True, help="the function to analyze, as the application names it")
+    parser.add_argument("--source-hint", required=True, help="the file name of the source that defines it")
     parser.add_argument("--caller-domain",
                         help="which threads the callers of this target run on, if the "
                              "embedding knows. Recorded as a claim, never derived")

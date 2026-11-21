@@ -114,10 +114,10 @@ class ModuleReload(unittest.TestCase):
     def build_keeper(self, file: str, name: str, executor: str = "gui", *extra: str) -> Path:
         output = self.build / file
         compiled = subprocess.run(
-            [sys.executable, str(ROOT / "tools/compile_snippet.py"), "--compile-db", str(BUILD / "compile_commands.json"),
-             "--context", "snippets/inspect_cube.cpp", "--source", str(self.folder / "keeper.cpp"),
+            [sys.executable, str(ROOT / "tools/agentctl.py"), "--compact", "compile", "--compile-db", str(BUILD / "compile_commands.json"),
+             "--context", "snippets/inspect_cube.cpp", str(self.folder / "keeper.cpp"),
              "--output", str(output), f'--extra=-DKEEPER_NAME="{name}"',
-             f'--extra=-DKEEPER_EXECUTOR="{executor}"', *(f"--extra={token}" for token in extra), "--compact"],
+             f'--extra=-DKEEPER_EXECUTOR="{executor}"', *(f"--extra={token}" for token in extra)],
             capture_output=True, text=True, timeout=200)
         self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
         return output

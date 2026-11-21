@@ -112,7 +112,7 @@ declining to, so a policy that cannot account for every thread refuses.
 | take a screenshot of the cube | `cube.capture` | [Basic control](#basic-control) |
 | run your own C++ inside the process | a snippet | [Runtime-native snippets](#runtime-native-snippets) |
 | change what the cube looks like | one of the prebuilt scene snippets | [Ready-made scene modifications](#ready-made-scene-modifications) |
-| compile a source file and run it in one step | `tools/jit_snippet.py` | [Project-aware on-demand compilation](#project-aware-on-demand-compilation) |
+| compile a source file and run it in one step | `agentctl.py snippet SOURCE` | [Project-aware on-demand compilation](#project-aware-on-demand-compilation) |
 | get an edited snippet live without restarting | `agentctl.py reload` | [Editing a loaded snippet without restarting](#editing-a-loaded-snippet-without-restarting) |
 | change what an existing function does | a patch module | [Replacing a function](#replacing-a-function) |
 | do that from inside a snippet | `patch_bind` on the host ABI | [What a snippet does](#what-a-snippet-does) |
@@ -261,7 +261,7 @@ expected test names, and how to inspect a prepared entry by hand.
 
        compile_commands.json + source
                    |
-         tools/compile_snippet.py
+          agentctl.py compile
                    |
              exact GCC context
                    |
@@ -399,7 +399,7 @@ request JSON, completion/failure, and monotonic time.
 A module this project builds exports that initializer and its build stamp,
 `runtime_agent_target_build_id`, and nothing else. `limit_module_exports` in
 `CMakeLists.txt` compiles it with hidden visibility and links it with
-`include/agent/agent_module.map`, and `tools/compile_snippet.py` does the same
+`include/agent/agent_module.map`, and the build oracle (`agentctl.py compile`) does the same
 for a context built that way. Every other symbol binds to the module's own
 definition, so a function-local static of an inline function or a static data
 member of a class template belongs to the module. Exported, GCC would make such
@@ -632,7 +632,7 @@ python3 tools/agentctl.py call snippet.run \
 
 Loading a *different* path gives a separate module with its own copy of that
 state, which for these means a second draw hook, leaving the first in place.
-`tools/jit_snippet.py` writes a fresh path every time, precisely so `dlopen()`
+`agentctl.py snippet SOURCE --context ...` writes a fresh path every time, so `dlopen()`
 cannot hand back an already loaded object, so recompiling one of these and
 running it again does stack a second copy.
 
@@ -1122,21 +1122,36 @@ python3 tools/agentctl.py call snippet.release --params '{"moduleId":1}'
 
 ### Project-aware on-demand compilation
 
-Compile only:
+`agentctl.py compile` is the build oracle (`tools/compile_snippet.py`). It
+compiles a source with the command the build recorded for a context in
+`compile_commands.json`, at that context's own optimisation level, links it with
+the libraries the build's link record for the module target names, stamps it
+with the build id of the host binary the record names, and renames the object
+onto the target's output, so a host that has the previous file mapped keeps it.
+The build writes one link record per module target in
+`build/release/module-links/` (`write_module_link_record` in `CMakeLists.txt`),
+because the compile database holds compile options only. For a source a module
+target builds, one call with no flags rebuilds that module:
 
 ```bash
-python3 tools/compile_snippet.py \
-  --compile-db build/release/compile_commands.json \
+python3 tools/agentctl.py compile booth/stage/stage.cpp
+```
+
+A source that no module target builds takes another compilation's flags with
+`--context` and names its output:
+
+```bash
+python3 tools/agentctl.py compile /tmp/my_probe.cpp \
   --context src/cube_widget.cpp \
-  --source /tmp/my_probe.cpp \
   --output build/release/runtime-snippets/my_probe.so
 ```
 
-Compile, load, execute on the GUI loop, and wait for its completion event:
+`snippet`, `reload` and `patch` take a source as well and compile it first; with
+`--context`, the object goes to a fresh path beside the build's copies. Compile,
+load, execute on the GUI loop, and wait for its completion event:
 
 ```bash
-python3 tools/jit_snippet.py /tmp/my_probe.cpp \
-  --compile-db build/release/compile_commands.json \
+python3 tools/agentctl.py snippet /tmp/my_probe.cpp \
   --context src/cube_widget.cpp \
   --executor gui \
   --request '{"anything":"the snippet expects"}'
@@ -1145,10 +1160,8 @@ python3 tools/jit_snippet.py /tmp/my_probe.cpp \
 Compile and immediately hot-activate a replacement generation:
 
 ```bash
-python3 tools/jit_patch.py patches/wobble_patch.cpp \
-  --compile-db build/release/compile_commands.json \
-  --context hotpatch_selftest.dir/src/cube_step.cpp.o \
-  --optimization O3
+python3 tools/agentctl.py patch patches/wobble_patch.cpp \
+  --context hotpatch_selftest.dir/src/cube_step.cpp.o
 ```
 
 The context names an object and not the source, because the application and the
@@ -1255,15 +1268,16 @@ request payload and cannot report whether anything acted on it, which is the
 difference the declaration removes.
 
 Generations are matched by the descriptor's `name_utf8`, the same string in
-every build of one source. Reloads and `jit_snippet.py` output do not share a
+every build of one source. Reloads and compiled snippets do not share a
 filename stem, so the name is the only stable key. `--replace ID` picks the
 outgoing module explicitly.
 
-`jit_snippet.py` is the tool for a source file with no CMake target. For one
-that has a target, build the target: an incremental build costs about what the
-oracle's own compile costs, and the built object is the artifact the project
-produces, compiled with the project's own command line instead of the oracle's
-reconstruction of it.
+`agentctl.py reload SOURCE` compiles a source that a module target builds
+through the oracle, with the target's compile command, optimisation level, link
+libraries and stamp, and reloads the result. That is the module the build links,
+except that libraries the build names as CMake targets (Qt here) are not
+recorded as needed libraries; the module resolves them from the host, which
+links them.
 
 Two properties hold across a reload:
 
@@ -1344,10 +1358,10 @@ The identity is the note the linker already writes, so the application carries
 no code for this. CMake reads it after the executable links, writes it into a
 generated header, and force-includes that header into every snippet target,
 which is why no snippet source mentions it. The two `cube_patch_*` targets do
-not get it, so they load as unstamped modules and `module.list` says so. `tools/compile_snippet.py` stamps the same
-value by reading the executable beside the compile database, so `jit_snippet.py`
-and `jit_patch.py` produce stamped modules too. Pass `--no-build-id` for one
-that is deliberately unstamped.
+not get it, so they load as unstamped modules and `module.list` says so. `agentctl.py compile` stamps the same
+value, read from the host binary the target's link record names or from
+`--host-binary`, so the modules it builds are stamped too. Pass `--no-build-id`
+for one that is deliberately unstamped.
 
 The check is as coarse as the build id, which changes whenever any translation
 unit does. A module is therefore refused after a change that moved nothing it
@@ -1791,10 +1805,8 @@ tests/                          hotpatch_selftest.cpp, kangaroo_physics_selftest
                                 tesseract_selftest.cpp, and the Python protocol, agentctl
                                 and compile-oracle tests
 tools/agentctl.py               protocol client, including snippet reload
-tools/compile_snippet.py        compile-database build oracle
+tools/compile_snippet.py        the build oracle that agentctl.py compile runs
 tools/read_build_id.py          reads the GNU build id modules are stamped with
-tools/jit_snippet.py            compile + load + execute pipeline
-tools/jit_patch.py              compile + load + hot-activate pipeline
 tools/pyattach.py               runs a Python file inside a live Python process with no agent
 tools/pyhandover.py             reloads a Python HTTP service in place, state carried over
 tools/smoke_test.py             end-to-end GUI test

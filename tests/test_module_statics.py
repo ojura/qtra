@@ -135,10 +135,10 @@ class ModuleStatics(unittest.TestCase):
         static set to `generation`, and returns its path."""
         output = self.folder / f"generation_{generation}{'_default' if extra else ''}.so"
         compiled = subprocess.run(
-            [sys.executable, str(ROOT / "tools" / "compile_snippet.py"), "--compile-db", str(BUILD / "compile_commands.json"),
-             "--context", "snippets/inspect_cube.cpp", "--source", str(self.folder / "generation.cpp"),
+            [sys.executable, str(ROOT / "tools" / "agentctl.py"), "--compact", "compile", "--compile-db", str(BUILD / "compile_commands.json"),
+             "--context", "snippets/inspect_cube.cpp", str(self.folder / "generation.cpp"),
              "--output", str(output), f'--extra=-DMODULE_GENERATION="{generation}"',
-             *(f"--extra={token}" for token in extra), "--compact"],
+             *(f"--extra={token}" for token in extra)],
             capture_output=True, text=True)
         self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
         return output

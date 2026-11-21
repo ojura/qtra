@@ -19,13 +19,13 @@ rm -rf "$validation_dir"
 mkdir -p "$validation_dir"
 for build_name in release release-lto release-cet; do
   output="$validation_dir/oracle-$build_name.so"
-  python3 "$root/tools/compile_snippet.py" \
-    --compile-db "$root/build/$build_name/compile_commands.json" \
+  python3 "$root/tools/agentctl.py" compile "$root/patches/wobble_patch.cpp" \
+    --build-dir "$root/build/$build_name" \
     --context "hotpatch_selftest.dir/src/cube_step.cpp.o" \
-    --source "$root/patches/wobble_patch.cpp" \
     --output "$output" \
     --optimization O3 \
     --respect-access-control \
+    --host-binary "$root/build/$build_name/qt_runtime_cube" \
     > "$validation_dir/oracle-$build_name.command.json"
   "$root/build/$build_name/hotpatch_selftest" "$output"
 done

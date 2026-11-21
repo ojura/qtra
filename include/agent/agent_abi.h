@@ -35,7 +35,7 @@ inline constexpr std::uint32_t RUNTIME_AGENT_ABI = 0x0001'0000u;
 
 // RUNTIME_AGENT_ABI covers this interface. It says nothing about the
 // application's own types, which a module compiled with -fno-access-control
-// reads directly: cube->m_angleDegrees and its neighbours resolve to byte
+// reads directly: widget->m_angleDegrees and its neighbours resolve to byte
 // offsets when the module is compiled, and no constant here describes the class
 // they address. A module built from source that moved those members loads into
 // a process built before the move, passes every check above, and writes to

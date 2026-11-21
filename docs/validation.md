@@ -74,26 +74,23 @@ rollback. The application and the self-test each compile `src/cube_step.cpp`, so
 the context names the object:
 
 ```bash
-python3 tools/compile_snippet.py \
-  --compile-db build/release/compile_commands.json \
+python3 tools/agentctl.py compile patches/wobble_patch.cpp \
   --context hotpatch_selftest.dir/src/cube_step.cpp.o \
-  --source patches/wobble_patch.cpp \
   --output build/release/oracle_wobble.so \
-  --optimization O3 --respect-access-control
+  --respect-access-control
 
 ./build/release/hotpatch_selftest build/release/oracle_wobble.so
 ```
 
-The one-command patch compiler/activator has a compile-only validation mode:
+A second patch, through the same command:
 
 ```bash
-python3 tools/jit_patch.py patches/reverse_patch.cpp \
-  --compile-db build/release/compile_commands.json \
+python3 tools/agentctl.py compile patches/reverse_patch.cpp \
   --context hotpatch_selftest.dir/src/cube_step.cpp.o \
-  --output build/release/jit_reverse.so \
-  --compile-only --respect-access-control
+  --output build/release/oracle_reverse.so \
+  --respect-access-control
 
-./build/release/hotpatch_selftest build/release/jit_reverse.so
+./build/release/hotpatch_selftest build/release/oracle_reverse.so
 ```
 
 The GUI validation command is:

@@ -850,7 +850,11 @@ tests of every file both the change and the newer commits touch; the modules
 are built from the result.
 
 Rebuild the modules, then run the launcher, or `agentctl reload` for the
-modules you mean:
+modules you mean. `python3 tools/agentctl.py compile booth/stage/stage.cpp`
+rebuilds one module without running the build: it compiles the source with the
+build's own command and optimisation level, links the target's libraries,
+stamps it for the build's host and renames it onto the target's output, which
+is the path the manifest names. `agentctl reload` takes the source as well:
 
 ```sh
 python3 booth/service/launch.py start

@@ -27,10 +27,6 @@ CORE = ["tools/agentctl.py", "tools/compile_snippet.py", "tools/private_display.
 KNOWN = {
     "tools/agentctl.py": "the default socket repeats the cube application's default (src/main.cpp); a neutral "
                          "default moves into src/agent, a host change that lands with the reworked build-id check",
-    "tools/compile_snippet.py": "the default host binary is the cube's; it moves to the build tree or a manifest",
-    "tools/analyze_coverage.py": "the target and source defaults are the cube's step function",
-    "include/agent/agent_abi.h": "an example names a cube field; the host compiles this header, so the edit "
-                                 "lands with the reworked build-id check",
     "src/agent/module_registry.h": "a comment names cubes; a host source, so the edit lands with that check",
     "src/agent/module_manager.h": "function patching is written against the cube's step function",
     "src/agent/module_manager.cpp": "function patching is written against the cube's step function",

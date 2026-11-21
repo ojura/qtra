@@ -728,9 +728,9 @@ const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI,sizeof(RuntimeAgentSnippe
 extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet_init(){return &descriptor;}
 """)
         library = self.folder / "scene_depth_probe.so"
-        compiled = subprocess.run([sys.executable, str(ROOT / "tools" / "compile_snippet.py"),
+        compiled = subprocess.run([sys.executable, str(ROOT / "tools" / "agentctl.py"), "--compact", "compile",
             "--compile-db", str(BUILD / "compile_commands.json"), "--context", "booth/stage/stage.cpp",
-            "--source", str(source), "--output", str(library), "--compact"], capture_output=True, text=True)
+            str(source), "--output", str(library)], capture_output=True, text=True)
         self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
         module = self.client.request("snippet.load", {"path": str(library)})["moduleId"]
 
@@ -1803,9 +1803,9 @@ const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnipp
 extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet_init() { return &descriptor; }
 """)
         probe_library = self.folder / "cursor_probe.so"
-        compiled = subprocess.run([sys.executable, str(ROOT / "tools" / "compile_snippet.py"),
+        compiled = subprocess.run([sys.executable, str(ROOT / "tools" / "agentctl.py"), "--compact", "compile",
             "--compile-db", str(BUILD / "compile_commands.json"), "--context", "booth/stage/stage.cpp",
-            "--source", str(probe_source), "--output", str(probe_library), "--compact"],
+            str(probe_source), "--output", str(probe_library)],
             capture_output=True, text=True)
         self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
         probe_module = self.client.request("snippet.load", {"path": str(probe_library)})["moduleId"]
@@ -3564,9 +3564,9 @@ const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnipp
 }
 extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet_init() { return &descriptor; }
 """)
-        compiled = subprocess.run([sys.executable, str(ROOT / "tools" / "compile_snippet.py"),
+        compiled = subprocess.run([sys.executable, str(ROOT / "tools" / "agentctl.py"), "--compact", "compile",
             "--compile-db", str(BUILD / "compile_commands.json"), "--context", "booth/stage/stage.cpp",
-            "--source", str(source), "--output", str(library), "--compact"], capture_output=True, text=True)
+            str(source), "--output", str(library)], capture_output=True, text=True)
         self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
         module = client.request("snippet.load", {"path": str(library)})["moduleId"]
 
@@ -3655,9 +3655,9 @@ const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnipp
 }
 extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet_init() { return &descriptor; }
 """)
-        compiled = subprocess.run([sys.executable, str(ROOT / "tools" / "compile_snippet.py"),
+        compiled = subprocess.run([sys.executable, str(ROOT / "tools" / "agentctl.py"), "--compact", "compile",
             "--compile-db", str(BUILD / "compile_commands.json"), "--context", "booth/stage/stage.cpp",
-            "--source", str(source), "--output", str(library), "--compact"], capture_output=True, text=True)
+            str(source), "--output", str(library)], capture_output=True, text=True)
         self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
         stage.run_stage(stateFile=str(stage.state_file), fullscreen=False)
         module = client.request("snippet.load", {"path": str(library)})["moduleId"]
@@ -3842,9 +3842,9 @@ const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI,sizeof(RuntimeAgentSnippe
 }
 extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet_init(){return &descriptor;}
 """)
-        compiled = subprocess.run([sys.executable, str(ROOT / "tools" / "compile_snippet.py"),
+        compiled = subprocess.run([sys.executable, str(ROOT / "tools" / "agentctl.py"), "--compact", "compile",
             "--compile-db", str(BUILD / "compile_commands.json"), "--context", "booth/stage/stage.cpp",
-            "--source", str(source), "--output", str(library), "--compact"], capture_output=True, text=True)
+            str(source), "--output", str(library)], capture_output=True, text=True)
         self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
         probe_module = client.request("snippet.load", {"path": str(library)})["moduleId"]
 
