@@ -13,11 +13,9 @@
 // A widget window is captured by painting it into a pixmap (QWidget::grab),
 // which includes what OpenGL widgets render; a window with no widget is
 // captured from the screen (QScreen::grabWindow). Both draw the window, so a
-// capture runs on the GUI thread, and not while a widget is drawing: neither
-// while a widget is in its paint event nor while an OpenGL widget's context
-// is current with the widget's framebuffer bound, which is the state its own
-// drawing and a call run inside it leave. Run it under the executor that runs
-// on the GUI thread, executor=gui. Anything else is refused, with the reason.
+// capture runs on the GUI thread, and not while a widget is drawing
+// (qtra::drawingWidget, painting.h). Run it under the executor that runs on
+// the GUI thread, executor=gui. Anything else is refused, with the reason.
 //
 // The module follows the agent's module conventions (module_handover.h): it
 // answers {"describe": true} with its name, executor and whether it is
@@ -25,6 +23,7 @@
 // that record on release. It keeps no other state.
 #include "agent/agent_abi.h"
 #include "agent/module_handover.h"
+#include "agent/painting.h"
 
 #include <QApplication>
 #include <QBuffer>
@@ -33,9 +32,6 @@
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonObject>
-#include <QOpenGLContext>
-#include <QOpenGLFunctions>
-#include <QOpenGLWidget>
 #include <QPixmap>
 #include <QScreen>
 #include <QThread>
@@ -53,19 +49,9 @@ QByteArray refusal()
     auto* app = QCoreApplication::instance();
     if (!app || QThread::currentThread() != app->thread())
         return "Use the GUI executor (executor=gui) to capture a window: windows are painted on the GUI thread";
-    if (!qobject_cast<QApplication*>(app)) return {};
-    QOpenGLContext* current = QOpenGLContext::currentContext();
-    for (QWidget* widget : QApplication::allWidgets()) {
-        bool drawing = widget->testAttribute(Qt::WA_WState_InPaintEvent);
-        if (auto* gl = qobject_cast<QOpenGLWidget*>(widget); gl && current && current == gl->context()) {
-            GLint bound = 0;
-            current->functions()->glGetIntegerv(GL_FRAMEBUFFER_BINDING, &bound);
-            drawing = drawing || GLuint(bound) == gl->defaultFramebufferObject();
-        }
-        if (drawing)
-            return QByteArray("Use the GUI executor (executor=gui) to capture a window: \"") + widget->objectName().toUtf8()
-                 + "\" is drawing, and a capture would draw it again";
-    }
+    if (QWidget* drawing = qtra::drawingWidget())
+        return QByteArray("Use the GUI executor (executor=gui) to capture a window: \"") + drawing->objectName().toUtf8()
+             + "\" is drawing, and a capture would draw it again";
     return {};
 }
 
