@@ -61,9 +61,15 @@
 // install, through its own run entry point, for its range of binding ids and
 // its pending acceptances. status says, for each of the three functions, whose
 // function its word selects now. Releasing this generation stores the previous
-// values back, so the generation below answers binds and decides loads again
-// (its install action puts its record back in the stash); it refuses while a
-// newer generation's function is selected over one of its own. The earlier
+// values back, so the generation below answers binds and decides loads again;
+// it refuses while a newer generation's function is selected over one of its
+// own. The host's record stays in the stash then: it describes the host and
+// not a generation, and every generation for one host build carries the same
+// record. Only a generation that installed the check itself, with none below,
+// takes the record out when it is released. The stash entry keeps this
+// generation as its writer, and agentctl sends an accepted header to the
+// entry's writer, so after such a release an accept goes to the generation
+// below by its own accept action. The earlier
 // generations are not released while this one is installed: that would put
 // the host's originals back over this one, and this one passes calls to their
 // functions. A patch_bind of a function an earlier generation manages,
@@ -1021,7 +1027,9 @@ void release(const RuntimeAgentHost* host)
             *taken = TakenOver{};
         }
     }
-    if (hadCheck) {
+    // The record describes the host, so it stays while a check below
+    // decides loads with the same record.
+    if (hadCheck && !checkBelow) {
         publishRecord(host, false);
     }
     ownRedirects.clear();
@@ -1031,9 +1039,10 @@ void release(const RuntimeAgentHost* host)
     QJsonObject result = status();
     if (checkBelow) {
         result.insert(QStringLiteral("note"),
-                      QStringLiteral("the check installed before this module decides loads again; "
-                                     "its record is out of the stash until that module's install "
-                                     "action puts it back. The admission entries this module wrote "
+                      QStringLiteral("the check installed before this module decides loads again, "
+                                     "with the same record, which stays in the stash under this "
+                                     "module's name; an accepted header goes to that module by its "
+                                     "own accept action. The admission entries this module wrote "
                                      "stay: they are true of the loaded modules"));
     }
     finish(host, result);

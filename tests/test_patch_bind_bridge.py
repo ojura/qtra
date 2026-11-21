@@ -389,8 +389,10 @@ class BridgeIntoAnOlderHost(unittest.TestCase):
         self.host.run(later, {"action": "release", "entry": fixture.NEXT_ID, "removeGateways": True})
 
         # Released, the earlier bridge's functions are selected again and it
-        # decides loads; every admission entry stays.
+        # decides loads with the record, which stays; every admission entry
+        # stays.
         self.release(later)
+        self.assertEqual(self.host.ok("stash.get", key=module_interface.BRIDGE_RECORD_KEY)["moduleId"], later)
         back = self.host.run(first, {"action": "status"})
         self.assertTrue(self.all_ours(back) and back["moduleCheck"], back["selected"])
         bound = self.bind()
@@ -461,14 +463,14 @@ class BridgeIntoAnOlderHost(unittest.TestCase):
         self.host.run(bridge, {"action": "release", "entry": fixture.PARSE, "removeGateways": True})
         self.host.run(bridge, {"action": "release", "entry": fixture.NEXT_ID, "removeGateways": True})
 
-        # Released: the checking bridge decides again and publishes its record
-        # when its install action runs, and the earliest bridge answers as
-        # before.
+        # Released: the checking bridge decides again, the host's record stays
+        # in the stash as it was, and the earliest bridge answers as before.
+        record = self.host.ok("stash.get", key=module_interface.BRIDGE_RECORD_KEY)
         self.release(bridge)
-        below = self.host.run(checking, {})
+        below = self.host.run(checking, {"action": "status"})
         self.assertTrue(below["stillSelected"] and below["moduleCheck"], below)
-        self.assertEqual(self.host.ok("stash.get", key=module_interface.BRIDGE_RECORD_KEY)["moduleId"],
-                         checking)
+        kept = self.host.ok("stash.get", key=module_interface.BRIDGE_RECORD_KEY)
+        self.assertEqual((kept["moduleId"], kept["base64"]), (bridge, record["base64"]))
         self.host.ok("snippet.load", path=str(self.recorded("through-checking-again.so")))
         self.assertEqual(self.host.run(checking, {"action": "status"})["admittedByInterface"],
                          admitted_below["admittedByInterface"] + 1)
