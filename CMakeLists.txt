@@ -426,6 +426,16 @@ set_target_properties(agent_snippet_render_probe PROPERTIES
     PREFIX "" OUTPUT_NAME "agent_snippet_render_probe")
 agent_module(agent_snippet_render_probe)
 
+# Puts back the context that was current before the cube draws outside its
+# paint, in a host whose cube is built before it does so itself.
+add_library(agent_snippet_cube_forced_frame MODULE snippets/cube_forced_frame_context.cpp)
+target_include_directories(agent_snippet_cube_forced_frame PRIVATE include src)
+target_link_libraries(agent_snippet_cube_forced_frame PRIVATE
+    Qt6::Core Qt6::Gui Qt6::Widgets Qt6::OpenGL Qt6::OpenGLWidgets)
+set_target_properties(agent_snippet_cube_forced_frame PROPERTIES
+    PREFIX "" OUTPUT_NAME "agent_snippet_cube_forced_frame")
+agent_module(agent_snippet_cube_forced_frame)
+
 # Scene modifications. Each one installs a persistent draw hook on
 # CubeWidget::frameRendered and accepts {"restore": true} to take itself
 # back off. They read private CubeWidget state for the frame's angle,

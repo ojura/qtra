@@ -1390,6 +1390,14 @@ frame still runs inside `paintGL()`, where `qtra::drawingWidget()`
 (`include/agent/painting.h`) names the widget by Qt's own mark of its
 painting.
 
+A cube built before the scope (before `6a90eef`) leaves its own context
+current instead. Running `snippets/cube_forced_frame_context.cpp` in such a
+host, under `gui` with `{"acceptIncompleteCoverage": true}`, binds a
+replacement of `CubeWidget::drainRenderQueueIfStalled` and
+`CubeWidget::captureFramebuffer` through `patch_bind` that calls the original
+inside the same scope; its status counts the calls and how many contexts it put
+back, and its release takes both bindings out again.
+
 ### Refusing a module built against a different host interface
 
 A module compiled with `-fno-access-control` reads application members
