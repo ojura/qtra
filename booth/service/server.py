@@ -685,6 +685,7 @@ class Party:
                 'spotify': spotify, 'playbackState': self.playback.get('playbackState'), 'dj': self._dj(),
                 'withdrawnMessageIds': self._withdrawn_ids(),
                 'bookEnabled': self.book_enabled, 'bookMoment': self.book_moment,
+                'autoJokes': self.setting('autoJokes', True),
                 'speech': self.audio.snapshot() if self.audio else {'available': False, 'enabled': False},
                 'karaoke': self.karaoke.snapshot(now_playing, self.spotify['connected'], now_ms()),
                 'externalKaraoke': self._karaoke_gate(),
@@ -1471,12 +1472,17 @@ class Party:
                     self.request_url = url
                     self.set_setting('requestUrl', url)
                     self._write_qr()
+                if 'autoJokes' in body:
+                    if not isinstance(body['autoJokes'], bool):
+                        raise ValueError('autoJokes must be true or false.')
+                    self.set_setting('autoJokes', body['autoJokes'])
                 if 'bookEnabled' in body:
                     self.set_setting('bookEnabled', body['bookEnabled'])
                     self.book_enabled = body['bookEnabled']
                     if not self.book_enabled:
                         self.book_moment = None
                 result = {'requestUrl': self.request_url, 'bookEnabled': self.book_enabled,
+                          'autoJokes': self.setting('autoJokes', True),
                           'speech': self.audio.snapshot() if self.audio else {'available': False, 'enabled': False}}
             elif action == 'book':
                 if not self.book_enabled:

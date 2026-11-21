@@ -108,6 +108,16 @@ public:
         const QRectF cut = board_.cutBox();
         return cut.isEmpty() ? QRectF() : DesBoard::padded(cut, -songInset * u);
     }
+    // The button that turns the lens's enlarging on and off: a square in the
+    // board's lower right corner, in board units.
+    static constexpr double lensButtonSize = 46, lensButtonMargin = 14;
+    static QRectF lensButtonPlace(double w, double h)
+    {
+        const Geometry g = geometry(w, h);
+        const double side = lensButtonSize * g.area.unit, margin = lensButtonMargin * g.area.unit;
+        return QRectF(g.area.board.right() - margin - side, g.area.board.bottom() - margin - side, side, side);
+    }
+    void setLensZoom(bool on) { board_.setLensZoom(on); }
     void prepare(const DesMirror& des, double w, double h, double ratio)
     {
         height_ = h;

@@ -795,6 +795,21 @@ class PartyTests(unittest.TestCase):
         self.assertFalse(reopened.admin('configure', {})['bookEnabled'])
         self.assertIsNone(reopened.snapshot()['bookMoment'])
 
+    def test_auto_jokes_defaults_true_and_switches_and_persists(self):
+        # The stage's own jokes when it has been quiet (/vic uključeno,
+        # /vic isključeno) are the service's autoJokes setting.
+        self.assertTrue(self.party.snapshot()['autoJokes'])
+        self.assertTrue(self.party.admin('configure', {})['autoJokes'])
+        result = self.party.admin('configure', {'autoJokes': False})
+        self.assertFalse(result['autoJokes'])
+        self.assertFalse(self.party.setting('autoJokes'))
+        self.assertFalse(json.loads((self.party.data / 'state.json').read_text())['autoJokes'])
+        with self.assertRaises(ValueError):
+            self.party.admin('configure', {'autoJokes': 'no'})
+        reopened = server.Party(self.party.data, client=self.client)
+        self.addCleanup(reopened.db.close)
+        self.assertFalse(reopened.snapshot()['autoJokes'])
+
     def test_book_without_filename_shows_another_card(self):
         filename = self.book_fixture()
         directory = self.party.data / 'book'

@@ -27,7 +27,12 @@
 #include <QLocalSocket>
 #include <QPainter>
 #include <QPainterPath>
+#include <QIcon>
+#include <QPixmap>
 #include <QPointer>
+#include <QPushButton>
+#include <QRegularExpression>
+#include <QSignalBlocker>
 #include <QStringList>
 #include <QThread>
 #include <QTimer>
@@ -53,6 +58,12 @@ const std::vector<DanceAct>& danceActTable()
         {QStringLiteral("conga"), QStringLiteral("konga")}, {QStringLiteral("stadium"), QStringLiteral("stadion")}, {QStringLiteral("kolo"), QStringLiteral("kolo")},
         {QStringLiteral("tram"), QStringLiteral("tramvaj")}, {QStringLiteral("matrix"), QStringLiteral("matrica")}};
     return acts;
+}
+// The Croatian name of the act that draws the controller.
+QString matrixWord()
+{
+    for (const auto& act : danceActTable()) if (act.key == QStringLiteral("matrix")) return act.label;
+    return QStringLiteral("matrix");
 }
 const QStringList& danceActs()
 {
@@ -105,6 +116,15 @@ public:
         }
         act_ = resume.value(QStringLiteral("act")).toString();
         if (act_ != QStringLiteral("auto") && !danceActs().contains(act_)) act_ = QStringLiteral("auto");
+        // The matrix act's lens button. The dance's own layer lets the mouse
+        // through to the cube, so the button stands on the cube, as the
+        // stage's buttons do.
+        lensButton_ = new QPushButton(cube);
+        lensButton_->setObjectName(QStringLiteral("partyLensZoomButton"));
+        lensButton_->setCheckable(true); lensButton_->setFocusPolicy(Qt::NoFocus); lensButton_->setCursor(Qt::PointingHandCursor);
+        lensButton_->hide();
+        connect(lensButton_, &QPushButton::toggled, this, [this](bool on) { setLensZoom(on); });
+        setLensZoom(resume.value(QStringLiteral("lensZoom")).toBool(true));
         saveFormCycle();
         // The shared scene records every rendered frame; this layer needs no
         // repaint timer of its own.
@@ -149,6 +169,7 @@ public:
         if (formations_) formations_->clear(this);
         if (commands_) commands_->removeOwner(this);
         if (scene_) scene_->removeOwner(this);
+        delete lensButton_.data();
         if (cube_) cube_->removeEventFilter(this);
         socket_.abort();
     }
@@ -170,6 +191,7 @@ public:
         if (request.contains(QStringLiteral("formSeconds"))) formIntervalMs_ = qRound64(request.value(QStringLiteral("formSeconds")).toDouble() * 1000);
         if (request.contains(QStringLiteral("clockSeconds")))
             clockOffset_ = request.value(QStringLiteral("clockSeconds")).toDouble() - clock_.elapsed() / 1000.0;
+        if (request.contains(QStringLiteral("lensZoom"))) setLensZoom(request.value(QStringLiteral("lensZoom")).toBool(true));
         if (request.contains(QStringLiteral("act")) || request.contains(QStringLiteral("startAct")) || request.contains(QStringLiteral("formSeconds"))) {
             formStartedAt_ = QDateTime::currentMSecsSinceEpoch(); saveFormCycle();
         }
@@ -198,6 +220,11 @@ public:
                 {QStringLiteral("burstActive"), seconds() - burstStart_ < 4.6},
                 {QStringLiteral("clockSeconds"), seconds()},
                 {QStringLiteral("props"), propReport_}, {QStringLiteral("propThemes"), propThemeReport()},
+                {QStringLiteral("lensZoom"), lensZoom_},
+                {QStringLiteral("lensButton"), QJsonObject{
+                    {QStringLiteral("visible"), lensButton_ && lensButton_->isVisible()},
+                    {QStringLiteral("checked"), lensButton_ && lensButton_->isChecked()},
+                    {QStringLiteral("bounds"), lensButton_ ? QJsonArray{lensButton_->x(), lensButton_->y(), lensButton_->width(), lensButton_->height()} : QJsonArray()}}},
                 {QStringLiteral("keepClear"), regionReport_}, {QStringLiteral("motion"), party_motion::report(width())},
                 {QStringLiteral("matrix"), view_.status()}};
     }
@@ -283,11 +310,77 @@ private:
             for (const auto& fan : cast_)
                 frame.add(fan.name, party_scene::groundDepth(fan.at.y() / h), [&](QPainter& p) { drawFan(p, fan, placementOf(fan), t); });
         submitConfetti(frame, w, h, u, t);
+        placeLensButton();
         submitBurst(frame, w, h, u, t);
         ++frames_; drawMs_ = work.nsecsElapsed() / 1000000.0;
     }
     // The act on the floor: the one the controller started last.
     QString currentAct() const { return onStage_; }
+    // Whether the matrix act's lens enlarges the flow in focus (DesBoard::
+    // setLensZoom). The button and /matrica zumiraj set it, the handover
+    // carries it.
+    void setLensZoom(bool on)
+    {
+        lensZoom_ = on;
+        view_.setLensZoom(on);
+        if (lensButton_) {
+            const QSignalBlocker quiet(lensButton_);
+            lensButton_->setChecked(on);
+            lensButton_->setToolTip(on ? QStringLiteral("Povećavanje aktivnog dijela je uključeno; klik ga isključuje")
+                                       : QStringLiteral("Povećavanje aktivnog dijela je isključeno; klik ga uključuje"));
+        }
+        saveFormCycle(); invalidateScene();
+    }
+    // The lens button stands in the board's lower right corner while the
+    // matrix act is on stage (DesView::lensButtonPlace).
+    void placeLensButton()
+    {
+        if (!lensButton_) return;
+        const bool shown = isVisible() && currentAct() == QStringLiteral("matrix");
+        if (shown) {
+            const QRect place = party_scene::DesView::lensButtonPlace(width(), height()).toAlignedRect();
+            if (lensButton_->geometry() != place) {
+                lensButton_->setGeometry(place);
+                lensButton_->setIconSize(place.size() * lensIconShare);
+                lensButton_->setIcon(lensIcon(place.height()));
+                lensButton_->setStyleSheet(lensButtonStyle(place.height()));
+            }
+        }
+        if (lensButton_->isVisible() != shown) { lensButton_->setVisible(shown); if (shown) lensButton_->raise(); }
+    }
+    // A play triangle with a magnifying glass over its corner, in the board's
+    // colour; the button's own state says whether it is on.
+    static constexpr double lensIconShare = .72;
+    static QIcon lensIcon(int side)
+    {
+        QIcon icon;
+        for (const bool on : {true, false}) {
+            const int size = std::max(16, qRound(side * lensIconShare));
+            QPixmap pixmap(size, size); pixmap.fill(Qt::transparent);
+            QPainter p(&pixmap); p.setRenderHint(QPainter::Antialiasing);
+            QColor ink = party_scene::DesBoard::Ink::board(); ink.setAlphaF(on ? 1.0 : .45);
+            const double s = size;
+            QPainterPath play;
+            play.moveTo(s * .10, s * .12); play.lineTo(s * .62, s * .42); play.lineTo(s * .10, s * .72); play.closeSubpath();
+            p.setPen(Qt::NoPen); p.setBrush(ink); p.drawPath(play);
+            p.setPen(QPen(ink, s * .09, Qt::SolidLine, Qt::RoundCap)); p.setBrush(QColor(0, 0, 0, 0));
+            const QPointF glass(s * .64, s * .60);
+            p.drawEllipse(glass, s * .17, s * .17);
+            p.drawLine(glass + QPointF(s * .12, s * .12), QPointF(s * .92, s * .92));
+            if (!on) { p.setPen(QPen(ink, s * .07, Qt::SolidLine, Qt::RoundCap)); p.drawLine(QPointF(s * .08, s * .92), QPointF(s * .92, s * .08)); }
+            p.end();
+            icon.addPixmap(pixmap, QIcon::Normal, on ? QIcon::On : QIcon::Off);
+        }
+        return icon;
+    }
+    static QString lensButtonStyle(int side)
+    {
+        const QColor edge = party_scene::DesBoard::Ink::board(), ground = party_scene::DesBoard::Ink::paper();
+        return QStringLiteral("QPushButton { background: rgba(%1,%2,%3,200); border: 1px solid rgba(%4,%5,%6,90); border-radius: %7px; }"
+                              "QPushButton:checked { border: 2px solid rgba(%4,%5,%6,220); }"
+                              "QPushButton:hover { background: rgba(%1,%2,%3,235); }")
+            .arg(ground.red()).arg(ground.green()).arg(ground.blue()).arg(edge.red()).arg(edge.green()).arg(edge.blue()).arg(side / 4);
+    }
     // Asks for an act, or for the next one in turn when none is named. The act
     // on the floor gives way, its rule releases the floor, and the dispatcher
     // lets the wanted act take it.
@@ -468,12 +561,28 @@ private:
         // The help names every act's own command, from the same table.
         const QString last = jumps.takeLast();
         commands_->add(this, {danceCommand_.name(), aliases, QStringLiteral("<ples>|auto|zadrži"),
-            QStringLiteral("Mijenja ples; %1 i %2 odmah skaču na njega").arg(jumps.join(QStringLiteral(", ")), last), QStringLiteral("Ples"), choices,
+            QStringLiteral("Mijenja ples; %1 i %2 odmah skaču na njega; %3 zumiraj uključeno|isključeno uključuje i isključuje povećavanje aktivnog dijela")
+                .arg(jumps.join(QStringLiteral(", ")), last, QStringLiteral("/") + matrixWord()), QStringLiteral("Ples"), choices,
             [this, names, choices](const party_scene::CommandCall& call, party_scene::CommandReply reply) {
                 // "/kolo" names the act itself; "/ples kolo" names it as an argument.
                 const QString word = party_scene::foldCommand(call.word) == party_scene::foldCommand(danceCommand_.name())
                     || party_scene::foldCommand(call.word) == QStringLiteral("dance") ? call.arguments : call.word;
                 const QString folded = party_scene::foldCommand(word.simplified());
+                // "/matrica zumiraj uključeno|isključeno" turns the lens's
+                // enlarging on or off without changing the act.
+                if (folded == party_scene::foldCommand(matrixWord()) && !call.arguments.trimmed().isEmpty()) {
+                    QStringList parts = party_scene::foldCommand(call.arguments.simplified()).split(QRegularExpression(QStringLiteral("[\\s=]+")), Qt::SkipEmptyParts);
+                    const QString what = parts.value(0), value = parts.value(1);
+                    const QStringList on{QStringLiteral("ukljuceno"), QStringLiteral("ukljuci"), QStringLiteral("da"), QStringLiteral("on")};
+                    const QStringList off{QStringLiteral("iskljuceno"), QStringLiteral("iskljuci"), QStringLiteral("ne"), QStringLiteral("off")};
+                    if (what != QStringLiteral("zumiraj") || (!on.contains(value) && !off.contains(value))) {
+                        reply(false, QStringLiteral("Upiši /matrica zumiraj uključeno ili /matrica zumiraj isključeno.")); return;
+                    }
+                    setLensZoom(on.contains(value));
+                    reply(true, lensZoom_ ? QStringLiteral("Povećavanje aktivnog dijela je uključeno.")
+                                          : QStringLiteral("Povećavanje aktivnog dijela je isključeno; ostatak se samo zatamni."));
+                    return;
+                }
                 QString act;
                 for (const auto& [croatian, name] : names)
                     if (folded == party_scene::foldCommand(croatian) || folded == name) act = name;
@@ -1320,6 +1429,8 @@ private:
     party_scene::DesView view_;
     qtra::DesMirror mirror_;   // the controller as the board reads it
     QString onStage_ = QStringLiteral("disco");
+    QPointer<QPushButton> lensButton_;
+    bool lensZoom_ = true;
     quint64 actToken_ = 0;
     QHash<qint64, party_scene::CommandReply> volleyReplies_;
     qint64 volleyRuns_ = 0;
@@ -1355,7 +1466,8 @@ QJsonObject handover(const PartyDance& d)
                 {QStringLiteral("formStartedAt"), d.formStartedAt_}, {QStringLiteral("formIntervalMs"), d.formIntervalMs_},
                 {QStringLiteral("songKey"), d.songKey_}, {QStringLiteral("songRevision"), d.songRevision_},
                 {QStringLiteral("automaticTheme"), d.automaticTheme_}, {QStringLiteral("theme"), d.theme_},
-                {QStringLiteral("themeSource"), d.themeSource_}}}};
+                {QStringLiteral("themeSource"), d.themeSource_}}},
+            {QStringLiteral("lensZoom"), d.lensZoom_}};
 }
 void PartyDance::keep()
 {

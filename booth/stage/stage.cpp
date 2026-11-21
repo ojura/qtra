@@ -6439,14 +6439,34 @@ private:
                 if (!speech.value(QStringLiteral("available")).toBool()) return QStringLiteral("bez glasa");
                 return speech.value(QStringLiteral("enabled")).toBool() ? QStringLiteral("priča") : QStringLiteral("šuti");
             });
-        add(QStringLiteral("vic"), {QStringLiteral("joke"), QStringLiteral("šala")}, QString(),
-            QStringLiteral("Laboratorijski vic na ekranu, i naglas kad je govor uključen"), speech, {},
-            [this](const CommandCall&, CommandReply reply) {
+        // /vic tells a joke now; /vic uključeno and isključeno switch the
+        // stage's own jokes when it has been quiet for a while. The switch is
+        // the service's autoJokes, read back from its state.
+        const QList<QPair<QStringList, QString>> jokeChoices{{{QString()}, QStringLiteral("tell")},
+            {{QStringLiteral("uključeno"), QStringLiteral("uključi"), QStringLiteral("on"), QStringLiteral("da")}, QStringLiteral("on")},
+            {{QStringLiteral("isključeno"), QStringLiteral("isključi"), QStringLiteral("off"), QStringLiteral("ne")}, QStringLiteral("off")}};
+        add(QStringLiteral("vic"), {QStringLiteral("joke"), QStringLiteral("šala")}, QStringLiteral("[uključeno|isključeno]"),
+            QStringLiteral("Laboratorijski vic na ekranu, i naglas kad je govor uključen; uključeno ili isključeno pali i gasi vlastite viceve pozornice"),
+            speech, {QStringLiteral("uključeno"), QStringLiteral("isključeno")},
+            [this, jokeChoices](const CommandCall& call, CommandReply reply) {
+                const QString choice = choose(call.arguments, jokeChoices);
+                if (choice.isEmpty()) { reply(false, QStringLiteral("Odaberi: /vic, /vic uključeno ili /vic isključeno.")); return; }
+                if (choice != QStringLiteral("tell")) {
+                    adminPost(QStringLiteral("configure"), {{QStringLiteral("autoJokes"), choice == QStringLiteral("on")}},
+                        [reply](QJsonObject data, QString error) {
+                            if (!error.isEmpty()) { reply(false, QStringLiteral("Vicevi nisu promijenjeni: ") + error); return; }
+                            reply(true, data.value(QStringLiteral("autoJokes")).toBool(true) ? QStringLiteral("Pozornica opet sama ubaci vic kad je tiho.")
+                                                                                             : QStringLiteral("Pozornica više sama ne ubacuje viceve; /vic ih i dalje govori."));
+                        });
+                    return;
+                }
                 const auto& jokes = commandJokes();
                 const QString words = jokes[jokeIndex_++ % jokes.size()];
                 if (voiceTakesLine()) speakLine(words, reply);
                 else caption(words, std::max(7.0, words.size() / 15.0), reply);
-            }, aloud);
+            }, [this, aloud] {
+                return aloud() + (state_.value(QStringLiteral("autoJokes")).toBool(true) ? QStringLiteral(", i sama ubacuje") : QStringLiteral(", samo na zahtjev"));
+            });
 
         add(QStringLiteral("natpis"), {QStringLiteral("caption"), QStringLiteral("cue"), QStringLiteral("titl")}, QStringLiteral("<tekst>"),
             QStringLiteral("Natpis na pozornici"), stage, {},

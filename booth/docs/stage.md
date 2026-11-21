@@ -835,6 +835,17 @@ dots get there. An entry of the queue therefore stays at least 5.2 seconds.
 The board's `focus` status reports the hold as `leadMs` (-1 while the lens
 is not open on the rule's flow) and the flow the lens shows as `lensFlow`.
 
+A button in the board's lower right corner, a play sign under a magnifying
+glass, turns the enlarging on and off, as does `/matrica zumiraj uključeno` or
+`/matrica zumiraj isključeno` (which do not change the act). With it off, the
+flow in focus stays in its place on the map and only the rest of the map steps
+back around it, at the same pace and with the same hold before its dots run.
+The button shows only in the matrix act and stands on the cube, as the stage's
+buttons do, since the dance's own layer lets the mouse through. The dance
+keeps the setting in its handover entry (`lensZoom`) and reports it, with the
+button's place, as `lensZoom` and `lensButton`; the board reports it as
+`focus.lensZoom`.
+
 The act does not know how large the cast draws its performers, so the stage
 places them. Every frame it measures what each robot draws, carried record
 included, and the regions repel it through a potential field

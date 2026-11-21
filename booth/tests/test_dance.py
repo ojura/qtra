@@ -668,6 +668,32 @@ class PartyDance(unittest.TestCase):
         self.assertEqual(stage["songCardPlace"][2], 0)
         self.run_dance(restore=True)
 
+    def test_the_lens_button_and_matrica_zumiraj_turn_the_enlarging_on_and_off(self):
+        # In the matrix act a button in the board's lower right corner turns
+        # the lens's enlarging on and off; /matrica zumiraj uključeno|isključeno
+        # does the same without changing the act, and the handover keeps it.
+        # Off, the flow in focus stays in place and only the rest steps back.
+        self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path, act="matrix")
+        self.stage.eventually(lambda: self.run_dance()["lensButton"]["visible"], "the lens button did not show in the matrix act")
+        dance = self.run_dance()
+        self.assertTrue(dance["lensZoom"])
+        self.assertTrue(dance["lensButton"]["checked"])
+        area = dance["matrix"]["area"]
+        x, y, w, h = dance["lensButton"]["bounds"]
+        self.assertTrue(area[0] <= x and x + w <= area[0] + area[2] and area[1] <= y and y + h <= area[1] + area[3], "the button left the board")
+        self.stage.run_stage(runCommand="/matrica zumiraj isključeno", sender="test")
+        self.stage.eventually(lambda: not self.run_dance()["lensZoom"], "/matrica zumiraj isključeno did not turn the enlarging off")
+        dance = self.run_dance()
+        self.assertEqual(dance["act"], "matrix")
+        self.assertFalse(dance["lensButton"]["checked"])
+        self.assertFalse(dance["matrix"]["focus"]["lensZoom"])
+        self.assertFalse(self.run_dance(handover=True)["lensZoom"])
+        self.run_dance(lensZoom=True)
+        self.assertTrue(self.run_dance()["lensButton"]["checked"])
+        self.run_dance(act="disco")
+        self.stage.eventually(lambda: not self.run_dance()["lensButton"]["visible"], "the lens button stayed after the act changed")
+        self.run_dance(restore=True)
+
     def test_board_lays_out_what_is_added_while_it_runs(self):
         self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path, act="matrix")
 

@@ -195,6 +195,11 @@ public:
     // the elements of the mirror and of the layout differ.
     bool fresh(const DesMirror& des) const { return built_ && structure_ == des.structure(); }
 
+    // Whether the flow in focus is shown enlarged (the lens). Off, the flow
+    // stays at its place on the map and the rest of the map steps back
+    // around it, with the same pace and the same hold before its dots run.
+    void setLensZoom(bool on) { lensZoom_ = on; }
+    bool lensZoom() const { return lensZoom_; }
     void submit(Frame& frame, const DesMirror& des, double t, double pulse, double ratio)
     {
         QElapsedTimer clock; clock.start();
@@ -425,7 +430,7 @@ public:
         QJsonObject focus{{QStringLiteral("kind"), QLatin1String(focusKinds[std::clamp(focus_.kind, int(NoFocus), int(TourMap))])}, {QStringLiteral("rule"), focus_.key},
                           {QStringLiteral("flow"), focus_.flow}, {QStringLiteral("term"), focus_.term}, {QStringLiteral("queued"), focus_.queued},
                           {QStringLiteral("lens"), focus_.lens}, {QStringLiteral("changes"), focusChanges_},
-                          {QStringLiteral("leadMs"), leadMs_}, {QStringLiteral("lensFlow"), lensFlow_}};
+                          {QStringLiteral("leadMs"), leadMs_}, {QStringLiteral("lensFlow"), lensFlow_}, {QStringLiteral("lensZoom"), lensZoom_}};
         if (focus_.flow >= 0 && std::size_t(focus_.flow) < lenses_.size()) {
             const QRectF box = focusBox();
             focus.insert(QStringLiteral("zoom"), lenses_[std::size_t(focus_.flow)].zoom);
@@ -1240,6 +1245,7 @@ private:
     // entry's rule firing again from the moment its entry began.
     void drawLens(QPainter& p, const DesMirror& des, qint64 now, double t, double ratio)
     {
+        if (!lensZoom_) { shadeAround(p, flows_[std::size_t(lensFlow_)].box, focus_.lens); return; }
         const Lens* ready = lensOf(des, lensFlow_, ratio);
         if (!ready) return;
         const Lens& lens = *ready;
@@ -1250,13 +1256,7 @@ private:
         using L = Look::Lens;
         const QColor colour = focus_.rule >= 0 ? nodes_[std::size_t(nodeOf_[RuleNode][std::size_t(focus_.rule)])].colour : Ink::board();
         // The map steps back around the card.
-        p.setOpacity(1); p.setPen(Qt::NoPen);
-        p.setBrush(withAlpha(Ink::paper(), L::mapShade * e));
-        const QRectF map(0, headerHeight_, area_.board.width(), area_.board.height() - headerHeight_);
-        p.drawRect(QRectF(map.left(), map.top(), map.width(), std::max(0.0, rect.top() - map.top())));
-        p.drawRect(QRectF(map.left(), rect.bottom(), map.width(), std::max(0.0, map.bottom() - rect.bottom())));
-        p.drawRect(QRectF(map.left(), rect.top(), std::max(0.0, rect.left() - map.left()), rect.height()));
-        p.drawRect(QRectF(rect.right(), rect.top(), std::max(0.0, map.right() - rect.right()), rect.height()));
+        shadeAround(p, rect, e);
         // The flow's card: its ground is in the unlit image.
         const double fade = std::min(1.0, e * L::fadeRate);
         p.setOpacity(fade);
@@ -1301,6 +1301,17 @@ private:
         effects(p, des, t, lensFlow_, [&](std::size_t r) { return shownSince(des, r, now); });
         p.restore();
         p.setOpacity(1);
+    }
+    // The map below the top line steps back around `rect`, as far as `e`.
+    void shadeAround(QPainter& p, const QRectF& rect, double e) const
+    {
+        p.setOpacity(1); p.setPen(Qt::NoPen);
+        p.setBrush(withAlpha(Ink::paper(), Look::Lens::mapShade * e));
+        const QRectF map(0, headerHeight_, area_.board.width(), area_.board.height() - headerHeight_);
+        p.drawRect(QRectF(map.left(), map.top(), map.width(), std::max(0.0, rect.top() - map.top())));
+        p.drawRect(QRectF(map.left(), rect.bottom(), map.width(), std::max(0.0, map.bottom() - rect.bottom())));
+        p.drawRect(QRectF(map.left(), rect.top(), std::max(0.0, rect.left() - map.left()), rect.height()));
+        p.drawRect(QRectF(rect.right(), rect.top(), std::max(0.0, map.right() - rect.right()), rect.height()));
     }
     // The flow's images for the lens, or null while a worker paints them: the
     // first focus on a flow starts it, on a copy of the board.
@@ -3586,6 +3597,7 @@ private:
     std::shared_ptr<Work> work_ = std::make_shared<Work>();
     double windowCentre_ = 0;          // where a lens window over a tall flow is centred, in board y
     int lensFlow_ = -1;                // the flow the lens shows, which may still be closing after the focus moved on
+    bool lensZoom_ = true;             // whether the lens enlarges its flow, or only steps the rest of the map back (setLensZoom)
     double lensLevel_ = 0;             // how far the lens is open, 0 to 1, before easing (easeLens)
     qint64 lensOpenedAt_ = 0;          // when the lens last finished opening, on the engine's clock
     std::chrono::steady_clock::time_point lensMoved_;
