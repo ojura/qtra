@@ -243,9 +243,6 @@ QJsonObject ModuleRegistry::describe(const LoadedModule& module)
         // A stamped module's interface agrees with the running executable's,
         // except for any acceptedHeaders; admittedBy says how it was let in.
         {QStringLiteral("stamped"), module.stamped},
-        {QStringLiteral("admittedBy"), module.admittedBy},
-        {QStringLiteral("interfaceHeadersCompared"), module.interfaceCompared},
-        {QStringLiteral("acceptedHeaders"), QJsonArray::fromStringList(module.acceptedHeaders)},
         {QStringLiteral("declaresRelease"), module.declaresRelease()},
         // The executor the module's descriptor declares, which run and release
         // keep to; null when it declares none.
@@ -254,6 +251,8 @@ QJsonObject ModuleRegistry::describe(const LoadedModule& module)
         {QStringLiteral("hadSuccessfulRun"), module.hadSuccessfulRun},
         {QStringLiteral("hadAttemptedRun"), module.hadAttemptedRun},
     };
+    module_admission::insert(json, ModuleAdmission{module.admittedBy, module.interfaceCompared,
+                                                   module.acceptedHeaders});
     if (!module.targetBuildId.isEmpty()) {
         json.insert(QStringLiteral("targetBuildId"), module.targetBuildId);
     }

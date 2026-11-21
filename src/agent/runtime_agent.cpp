@@ -1190,10 +1190,10 @@ void RuntimeAgent::handleSnippetLoad(QLocalSocket* socket,
         {QStringLiteral("name"), module->name},
         {QStringLiteral("path"), module->path},
         {QStringLiteral("stamped"), module->stamped},
-        {QStringLiteral("admittedBy"), module->admittedBy},
-        {QStringLiteral("interfaceHeadersCompared"), module->interfaceCompared},
-        {QStringLiteral("acceptedHeaders"), QJsonArray::fromStringList(module->acceptedHeaders)},
     };
+    runtime_agent::module_admission::insert(
+        result, runtime_agent::ModuleAdmission{module->admittedBy, module->interfaceCompared,
+                                               module->acceptedHeaders});
     if (!module->targetBuildId.isEmpty()) {
         result.insert(QStringLiteral("targetBuildId"), module->targetBuildId);
     }

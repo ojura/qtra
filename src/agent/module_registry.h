@@ -15,6 +15,7 @@
 // the other's rules.
 
 #include "agent/agent_abi.h"
+#include "agent/module_admission.h"
 
 #include <QJsonArray>
 #include <QJsonObject>
@@ -35,13 +36,7 @@ struct ModuleAcceptance {
     QStringList headers;
 };
 
-// How a module was let in: "interface", "accepted" or "unchecked", the number of
-// headers compared, and the headers whose difference was accepted.
-struct ModuleAdmission {
-    QString by;
-    int compared = 0;
-    QStringList accepted;
-};
+// How a module was let in: ModuleAdmission, in module_admission.h.
 
 class ModuleRegistry final {
 public:
