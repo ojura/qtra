@@ -5,8 +5,10 @@
 // given number of lines. Text that does not fit even at the minimum size is cut
 // at a whole word and ends with "…"; a single word longer than a line is cut
 // inside the word. Text that wraps keeps the size and the line count it fits at,
-// and its lines break at the end of a sentence wherever that keeps them, then as
-// evenly as the box allows, so a last line does not hold one word. The same
+// and its lines break at the end of a sentence wherever that keeps them, then in a
+// slight comb: each line a little longer than the next, or a little shorter (an
+// inverse comb), whichever the words come closer to, so the lines are neither cut
+// to one length nor left with one word on the last. The same
 // layout measures the text and draws it, so what is drawn is what was measured,
 // and a Fit says whether it stayed inside its box.
 // Formats can set parts of the text apart, such as a key in bold and colour
@@ -50,6 +52,8 @@ struct Fit {
     double gap = 0;                  // extra space between lines
     int lines = 0;
     int sentenceBreaks = 0;          // lines that end where a sentence ends
+    int comb = 0;                    // the lines' shape: 1 a comb (each line longer than the next),
+                                     // -1 an inverse comb, 0 even (one line, or no room to step)
     bool shortened = false;          // words were cut
     bool fits = true;                // the lines stay inside the box
     QList<QTextLayout::FormatRange> formats;  // over `text`, cut to its length
@@ -64,6 +68,12 @@ namespace detail {
 // A fitted line may run this many pixels over its box and still fit; two
 // raggedness scores this close are equal.
 inline constexpr double slack = .5, tiny = 1e-9;
+
+// How much longer a wrapped text's first line aims to be than its last, or
+// shorter, as a share of the box width, spread evenly over the lines between:
+// a slight comb, so a block of lines does not read as one cut to equal length.
+// Less when the lines are too full to step by that much.
+inline constexpr double combSpread = .12;
 
 inline QTextOption option(int alignment)
 {
@@ -136,12 +146,14 @@ inline bool endsSentence(QStringView before, QStringView after)
 }
 
 // Chooses where a text that fits in `lines` lines breaks, keeping that count:
-// first as many breaks as possible where a sentence ends, then the lines as even
-// as possible (the least sum of squared space left at their ends). Returns the
-// text with each chosen space made a line separator and the count of sentence
-// breaks, or an empty text when no such layout is found. Line breaks already in
-// the text stay; a text with an empty line keeps the layout it has.
-struct Breaks { QString text; int sentences = 0; };
+// first as many breaks as possible where a sentence ends, then the lines closest
+// to a slight comb (the least sum of squared differences from widths that step
+// down by combSpread of the box over all the lines), or to an inverse comb when
+// the words come closer to that; a comb when both are as close. Returns the text
+// with each chosen space made a line separator, the count of sentence breaks and
+// the shape, or an empty text when no such layout is found. Line breaks already
+// in the text stay; a text with an empty line keeps the layout it has.
+struct Breaks { QString text; int sentences = 0; int comb = 0; };
 inline Breaks rebreak(const QString& text, const QFont& font, double width, const QList<QTextLayout::FormatRange>& formats,
                       int lines)
 {
@@ -181,42 +193,62 @@ inline Breaks rebreak(const QString& text, const QFont& font, double width, cons
         sentence[k] = endsSentence(QStringView(text).mid(words[k].start, words[k].end - words[k].start),
                                    QStringView(text).mid(words[k + 1].start, words[k + 1].end - words[k + 1].start));
 
+    // The widths the lines aim for: their mean, from the text's width without
+    // the spaces the breaks take, and a step from line to line that spreads
+    // combSpread of the box over them, less when the first line would not fit.
+    const double total = x(words[count - 1].end) - x(words[0].start);
+    double inWords = 0;
+    for (const Word& word : words) inWords += x(word.end) - x(word.start);
+    const double mean = (total - (total - inWords) / (count - 1) * (lines - 1)) / lines;
+    const double spread = std::clamp(2 * (width - mean), 0.0, combSpread * width);
+    const auto aim = [&](int l, int comb) { return mean + comb * spread * (.5 - double(l - 1) / (lines - 1)); };
+
     // best[l][k]: the best l lines that end after word k. A cost is the count of
-    // sentence breaks, more being better, then the squared space left, less
-    // being better.
+    // sentence breaks, more being better, then the squared distance of each
+    // line's width from its aim, less being better.
     struct Cost { int sentences = -1; double ragged = 0; int from = -1; };
     const auto better = [](const Cost& a, const Cost& b) {
         if (b.sentences < 0) return a.sentences >= 0;
         if (a.sentences < 0) return false;
         return a.sentences != b.sentences ? a.sentences > b.sentences : a.ragged < b.ragged - tiny;
     };
-    QList<QList<Cost>> best(lines + 1, QList<Cost>(count));
-    for (int l = 1; l <= lines; ++l) {
-        for (int k = l - 1; k < count; ++k) {
-            if (k + 1 < count && l == lines) continue;      // the last line ends the text
-            // This line holds words j..k. It may not run past a line break the
-            // text forces, so every forced break ends a line.
-            for (int j = k; j >= l - 1; --j) {
-                if (j < k && forced[j]) break;
-                const double used = x(words[k].end) - x(words[j].start);
-                if (used > width + slack) break;
-                Cost cost;
-                if (l == 1) { if (j != 0) continue; cost.sentences = 0; }
-                else {
-                    const Cost& before = best[l - 1][j - 1];
-                    if (before.sentences < 0) continue;
-                    cost.sentences = before.sentences + (sentence[j - 1] ? 1 : 0);
-                    cost.ragged = before.ragged;
+    using Table = QList<QList<Cost>>;
+    const auto solve = [&](int comb) {
+        Table best(lines + 1, QList<Cost>(count));
+        for (int l = 1; l <= lines; ++l) {
+            for (int k = l - 1; k < count; ++k) {
+                if (k + 1 < count && l == lines) continue;      // the last line ends the text
+                // This line holds words j..k. It may not run past a line break the
+                // text forces, so every forced break ends a line.
+                for (int j = k; j >= l - 1; --j) {
+                    if (j < k && forced[j]) break;
+                    const double used = x(words[k].end) - x(words[j].start);
+                    if (used > width + slack) break;
+                    Cost cost;
+                    if (l == 1) { if (j != 0) continue; cost.sentences = 0; }
+                    else {
+                        const Cost& before = best[l - 1][j - 1];
+                        if (before.sentences < 0) continue;
+                        cost.sentences = before.sentences + (sentence[j - 1] ? 1 : 0);
+                        cost.ragged = before.ragged;
+                    }
+                    const double off = used - aim(l, comb);
+                    cost.ragged += off * off; cost.from = j;
+                    if (better(cost, best[l][k])) best[l][k] = cost;
                 }
-                const double left = std::max(0.0, width - used);
-                cost.ragged += left * left; cost.from = j;
-                if (better(cost, best[l][k])) best[l][k] = cost;
             }
         }
+        return best;
+    };
+    int comb = spread > tiny ? 1 : 0;
+    Table best = solve(comb);
+    if (comb != 0) {
+        Table inverse = solve(-1);
+        if (better(inverse[lines][count - 1], best[lines][count - 1])) { best = std::move(inverse); comb = -1; }
     }
     const Cost& last = best[lines][count - 1];
     if (last.sentences < 0) return {};
-    Breaks result; result.text = text; result.sentences = last.sentences;
+    Breaks result; result.text = text; result.sentences = last.sentences; result.comb = comb;
     for (int l = lines, k = count - 1; l > 1; --l) {
         const int j = best[l][k].from;
         const qsizetype space = words[j - 1].end;               // the gap after word j - 1
@@ -300,15 +332,18 @@ inline Fit fit(const QString& source, const QFont& base, const QRectF& box, int 
     result.formats = detail::within(formats, result.text.size());
     auto extent = detail::measure(result.text, result.font, width, alignment, gap, result.formats);
     if (!result.shortened && extent.lines > 1) {
-        // Same size, same line count: break where sentences end, then evenly.
+        // Same size, same line count: break where sentences end, then in a slight comb.
         // The chosen breaks are kept only if the text laid out with them has as
         // many lines and stays inside the box.
         const auto breaks = detail::rebreak(result.text, result.font, width, result.formats, extent.lines);
-        if (breaks.text == result.text) result.sentenceBreaks = breaks.sentences;   // only the text's own breaks
+        if (breaks.text == result.text) {   // only the text's own breaks
+            result.sentenceBreaks = breaks.sentences; result.comb = breaks.comb;
+        }
         else if (!breaks.text.isEmpty()) {
             const auto rebroken = detail::measure(breaks.text, result.font, width, alignment, gap, result.formats);
             if (rebroken.lines == extent.lines && rebroken.height <= box.height() + detail::slack && rebroken.width <= width + detail::slack) {
-                result.text = breaks.text; result.sentenceBreaks = breaks.sentences; extent = rebroken;
+                result.text = breaks.text; result.sentenceBreaks = breaks.sentences; result.comb = breaks.comb;
+                extent = rebroken;
             }
         }
     }
@@ -360,13 +395,16 @@ inline QString lines(const Fit& fit)
 }
 
 // How a fit came out, for a module's status: the box, the lines' extent, the
-// size chosen, the line count, how many lines end where a sentence ends,
-// whether words were cut and whether it fits.
+// size chosen, the line count, how many lines end where a sentence ends, the
+// lines' shape ("comb", "inverse comb" or "even"), whether words were cut and
+// whether it fits.
 inline QJsonObject record(const Fit& fit)
 {
     return {{QStringLiteral("box"), rectJson(fit.box)}, {QStringLiteral("bounds"), rectJson(fit.bounds)},
             {QStringLiteral("pixels"), fit.font.pixelSize()}, {QStringLiteral("lines"), fit.lines},
             {QStringLiteral("sentenceBreaks"), fit.sentenceBreaks},
+            {QStringLiteral("lineShape"), fit.comb > 0 ? QStringLiteral("comb")
+                                          : fit.comb < 0 ? QStringLiteral("inverse comb") : QStringLiteral("even")},
             {QStringLiteral("shortened"), fit.shortened}, {QStringLiteral("fits"), fit.fits}};
 }
 

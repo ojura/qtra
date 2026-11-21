@@ -2,7 +2,8 @@
 // to its minimum size before it is cut, a cut ends on a whole word with "…",
 // a word longer than a line is cut inside, formatted parts are measured as
 // drawn and keep their characters through a cut, wrapped lines break where a
-// sentence ends and then evenly at the same size and line count, and the drawn
+// sentence ends and then in a slight comb or inverse comb at the same size and
+// line count, and the drawn
 // lines stay inside the box whenever one line at the minimum size is not taller
 // than the box.
 #include "demo/party_text.h"
@@ -103,16 +104,37 @@ int main(int argc, char** argv)
     check(sentences.sentenceBreaks == 1, "the fit counts its sentence break", QString::number(sentences.sentenceBreaks));
     checkInside(sentences, QStringLiteral("sentences"));
 
-    // Without a sentence end, wrapped lines come out even: the last line does
-    // not hold one word left over from a full first line.
+    // Without a sentence end, wrapped lines come out in a slight comb or inverse
+    // comb: their widths step by part of combSpread of the box, and the last
+    // line does not hold one word left over from a full first line.
+    const auto lineWidths = [](const party_text::Fit& fit) {
+        QList<double> widths;
+        const auto laid = party_text::layout(fit);
+        for (int i = 0; i < laid->lineCount(); ++i) widths << laid->lineAt(i).naturalTextWidth();
+        return widths;
+    };
+    const auto checkComb = [&](const party_text::Fit& fit, const QString& label) {
+        const QList<double> widths = lineWidths(fit);
+        const QStringList lines = party_text::lines(fit).split(QLatin1Char('\n'));
+        check(fit.lines == 2 && widths.size() == 2 && lines.last().contains(QLatin1Char(' ')),
+              "wrapped lines keep more than one word on the last", label + QLatin1String(": ") + party_text::lines(fit));
+        const double step = widths.size() == 2 ? widths[0] - widths[1] : 0;
+        check(fit.comb != 0 && step * fit.comb > party_text::detail::combSpread / 4 * fit.box.width(),
+              "wrapped lines step in a comb, not one length",
+              label + QLatin1String(": comb ") + QString::number(fit.comb) + QLatin1String(", step ") + QString::number(step));
+        check(party_text::record(fit).value(QStringLiteral("lineShape")).toString() != QLatin1String("even"),
+              "the record names the lines' shape", label);
+        checkInside(fit, label);
+    };
     const QString counting = QStringLiteral("jedan dva tri četiri pet šest sedam osam devet deset");
     const QFontMetricsF plainMetrics(font(30));
     const double countingBox = plainMetrics.horizontalAdvance(counting.left(counting.lastIndexOf(QLatin1Char(' ')))) + 2;
-    const auto even = party_text::fit(counting, font(30), QRectF(0, 0, countingBox, 200), flags, 2, 30);
-    const QStringList evenLines = party_text::lines(even).split(QLatin1Char('\n'));
-    check(even.lines == 2 && evenLines.size() == 2 && evenLines.last().contains(QLatin1Char(' ')),
-          "wrapped lines are even, without one word left on the last", party_text::lines(even));
-    checkInside(even, QStringLiteral("even"));
+    checkComb(party_text::fit(counting, font(30), QRectF(0, 0, countingBox, 200), flags, 2, 30), QStringLiteral("counting"));
+    // The caption that wrapped to two lines of one length on the stage.
+    const QString refrain = QStringLiteral("Refren je jedino mjesto na kojem se cijela ekipa složi bez zapisnika i sastanka za usuglašavanje.");
+    const QFontMetricsF captionMetrics(font(40));
+    checkComb(party_text::fit(refrain, font(40), QRectF(0, 0, captionMetrics.horizontalAdvance(refrain) * .58, 200), flags, 2, 40),
+              QStringLiteral("refrain"));
 
     // Formats take part in the measuring: a bold key makes the text wider, and
     // a cut keeps the spacing between groups, so the formats still cover the
