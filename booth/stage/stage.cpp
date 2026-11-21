@@ -73,7 +73,9 @@
 #include <QStyledItemDelegate>
 #include <QStatusBar>
 #include <QTextBrowser>
+#include <QTextBlock>
 #include <QTextCursor>
+#include <QTextDocument>
 #include <QTextLayout>
 #include <QTimer>
 #include <QThread>
@@ -1154,6 +1156,40 @@ struct ConsoleStyle {
     static inline const QString progress = deskPalette().accent.name();
     static inline const QString warning = deskPalette().warning.name();
 };
+
+// A link in a browser that does not act when clicked, such as a work mark,
+// only explains itself in a tooltip. It gets a dotted underline in its own
+// colour, so it reads as "hover for more" next to links that act. Which links
+// act is the browser's partyClickableLinkSchemes property, the list its click
+// handler and the cursor scope read; Qt's HTML import has no dotted underline,
+// so the format is set on the document after each render.
+static void underlineExplainingLinks(QTextBrowser* browser)
+{
+    // Without the property every link acts (the cursor scope's reading too).
+    const QVariant listed = browser->property("partyClickableLinkSchemes");
+    if (!listed.isValid()) return;
+    const QStringList clickable = listed.toStringList();
+    QTextDocument* document = browser->document();
+    // Collected first: merging a format splits fragments under an iterator.
+    struct Span { int position, length; QColor colour; };
+    std::vector<Span> spans;
+    for (QTextBlock block = document->begin(); block.isValid(); block = block.next())
+        for (auto it = block.begin(); !it.atEnd(); ++it) {
+            const QTextFragment fragment = it.fragment();
+            const QTextCharFormat format = fragment.charFormat();
+            if (format.isAnchor() && !clickable.contains(QUrl(format.anchorHref()).scheme()))
+                spans.push_back({fragment.position(), fragment.length(), format.foreground().color()});
+        }
+    QTextCursor cursor(document);
+    for (const Span& span : spans) {
+        QTextCharFormat dotted;
+        dotted.setUnderlineStyle(QTextCharFormat::DotLine);
+        dotted.setUnderlineColor(span.colour);
+        cursor.setPosition(span.position);
+        cursor.setPosition(span.position + span.length, QTextCursor::KeepAnchor);
+        cursor.mergeCharFormat(dotted);
+    }
+}
 
 class RequestDesk final : public QDockWidget {
 public:
@@ -2738,7 +2774,7 @@ private:
         });
         QString html;
         for (const auto& entry : entries) html += entry.html;
-        chat_->setHtml(html); scroll->setValue(oldScroll); workPresentation_ = workStates();
+        chat_->setHtml(html); underlineExplainingLinks(chat_); scroll->setValue(oldScroll); workPresentation_ = workStates();
         renderedAt_ = consoleClock_.elapsed();
         if (atBottom) animateChatToBottom();
     }
