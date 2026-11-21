@@ -3098,6 +3098,19 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
                         "an already-polled successful send did not follow the guest message")
         self.assertEqual(self.magic_bounds(), bounds)
 
+    def test_stage_release_cuts_only_the_connections_into_its_objects(self):
+        # The desk and its lists cut the connections into themselves as they
+        # are destroyed (cutConnectionsInto), and leave other objects'
+        # connections to their destroyed() signal, by which the command
+        # registry and the index of shared objects learn that they are gone.
+        # A wildcard disconnect() cut those too, and Qt said so on the host's
+        # output at every release.
+        self.run_stage(stateFile=str(self.state_file), fullscreen=False, panel=True)
+        self.eventually(lambda: self.run_stage()["panelVisible"], "the desk did not show")
+        self.run_stage(restore=True)
+        self.assertNotIn("wildcard call disconnects", Path(self.log.name).read_text(errors="replace"))
+        self.assertEqual(self.client.request("hello", {})["pid"], self.process.pid)
+
     def test_stage_release_during_a_chat_scroll_keeps_the_host_alive(self):
         # Releasing the stage while the chat still scrolls tears the desk down
         # with its scroll animation running. The host survives that, and the

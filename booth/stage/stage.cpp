@@ -1173,10 +1173,15 @@ private:
 // subclass's members are destroyed, and that teardown emits signals: a dock
 // hides, a scroll range changes, a running animation stops, a model is cleared.
 // A destructor whose class has handlers that use its members calls this first,
-// so those signals no longer reach the half-destroyed object.
+// so those signals no longer reach the half-destroyed object. It cuts only the
+// connections whose receiver is the object: its own signals' and its
+// children's. Other objects' connections to its signals stay, above all to
+// destroyed(), by which the command registry, the cursor scope, the tooltips
+// and qtra::join learn that it is gone; a wildcard disconnect() would cut them
+// and leave those objects holding it.
 inline void cutConnectionsInto(QObject* self)
 {
-    self->disconnect();
+    QObject::disconnect(self, nullptr, self, nullptr);
     for (QObject* child : self->findChildren<QObject*>()) child->disconnect(self);
 }
 

@@ -47,8 +47,9 @@ act:
 ## Module code
 
 - **Teardown:** `cutConnectionsInto` (`booth/stage/stage.cpp`) cuts every
-  connection into an object; call it first in the destructor of any party
-  object whose children's signals reach its members.
+  connection into an object and leaves other objects' connections to its
+  signals; call it first in the destructor of any party object whose
+  children's signals reach its members.
 - **Shared registries:** the scene, command and formation registries are named
   children of the host cube, one object per identity of their code
   (`include/demo/party_registry.h`, `include/agent/shared_object.h`). Change
