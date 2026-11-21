@@ -243,6 +243,8 @@ struct Countdown {
     static constexpr double digits = 1.05, beatGrowth = .18, beatSharpness = 6, digitsBox = .95, smallestDigits = .3;
     static constexpr int backingAlpha = 205, finaleAlpha = 215, finaleLines = 2;
     static constexpr double finaleFrom = .7, finaleCorner = .2;
+    // How long a countdown runs when it does not say, and at most.
+    static constexpr int defaultSeconds = 10, longestSeconds = 60;
     static constexpr double finalePad = .14, finaleWords = .62, finaleHalf = .55, finaleSmallest = 12;
 };
 // The lyrics card under the header's cards (contentTop), between the
@@ -295,21 +297,39 @@ double requestCardWidth(double width, double u)
     const double beside = width - SongCard::width(width, u) - 3 * StageLayout::margin * u;
     return std::min(R::widest * u, std::max(R::narrowest * u, beside));
 }
+// A song's cover: its address is at most longestUrl characters, its file at
+// most largestBytes, its image at most largestSide pixels on a side. A
+// download gives up after downloadMs; a failed one is tried again after
+// retryMs. The stage's song card decodes it at cardSide pixels and keeps
+// cachedCovers of them; the desk's search results at resultSide.
+struct Cover {
+    static constexpr int longestUrl = 2048, largestSide = 4096, downloadMs = 8000, retryMs = 30000, cardSide = 320, resultSide = 144, cachedCovers = 8;
+    static constexpr qsizetype largestBytes = 2 * 1024 * 1024;
+    static QString tooLarge() { return QStringLiteral("Cover exceeds %1 MiB").arg(largestBytes / (1024 * 1024)); }
+};
+// Reads what `reply` has, keeping `bytes` at most `limit` long; true once
+// the reply has more than that.
+bool readBounded(QNetworkReply* reply, QByteArray& bytes, qsizetype limit)
+{
+    bytes += reply->read(std::max<qsizetype>(0, limit + 1 - bytes.size()));
+    return bytes.size() > limit;
+}
 QString coverUrl(const QJsonObject& track)
 {
     QString wanted = text(track, "artUrl");
     if (wanted.isEmpty()) wanted = text(track, "image");
     if (wanted.isEmpty()) wanted = text(track.value(QStringLiteral("image")).toObject(), "url");
     const QUrl url(wanted, QUrl::StrictMode);
-    return url.isValid() && !url.host().isEmpty() && url.userInfo().isEmpty() && wanted.size() <= 2048
+    return url.isValid() && !url.host().isEmpty() && url.userInfo().isEmpty() && wanted.size() <= Cover::longestUrl
         && (url.scheme() == QStringLiteral("http") || url.scheme() == QStringLiteral("https")) ? wanted : QString();
 }
 QImage decodeCover(QByteArray& bytes, int side, QString& error)
 {
-    if (bytes.size() > 2 * 1024 * 1024) { error = QStringLiteral("Cover exceeds 2 MiB"); return {}; }
+    if (bytes.size() > Cover::largestBytes) { error = Cover::tooLarge(); return {}; }
     QBuffer buffer(&bytes); buffer.open(QIODevice::ReadOnly); QImageReader reader(&buffer);
     const QSize size = reader.size(); const QByteArray format = reader.format().toLower();
-    if (!size.isValid() || size.width() > 4096 || size.height() > 4096 || (format != "jpeg" && format != "png" && format != "webp")) {
+    if (!size.isValid() || size.width() > Cover::largestSide || size.height() > Cover::largestSide
+        || (format != "jpeg" && format != "png" && format != "webp")) {
         error = QStringLiteral("Unsupported cover size or format"); return {};
     }
     reader.setScaledSize(size.scaled(side, side, Qt::KeepAspectRatio)); reader.setAutoTransform(true);
@@ -868,10 +888,28 @@ void robot(QPainter& p, int kind, QPointF at, double scale, double time,
     p.restore();
 }
 
+// A caption on the stage. One that does not say how long it shows shows
+// for `seconds`.
 struct Cue {
+    static constexpr double defaultSeconds = 7;
     QString id, text;
-    double seconds = 7;
+    double seconds = defaultSeconds;
     qint64 createdAt = 0;
+};
+// How long each kind of caption shows: long enough to read at its
+// characters per second plus a lead, and at least its shortest. A caption
+// from the state file counts only while it is younger than freshMs. The
+// stage's own asides start firstAside seconds in and follow each other
+// asideEvery seconds apart, plus asideStep for each of asideSteps in turn,
+// and wait until an external caption is quietAfter seconds old.
+struct CaptionTime {
+    static constexpr double stateRate = 17, stateLead = 1.8, stateShortest = 4.5;
+    static constexpr double asideRate = 17, asideLead = 2.0, asideShortest = 6.0;
+    static constexpr double jokeRate = 15, jokeShortest = 7.0;
+    static constexpr double commandRate = 14, commandLead = 3.0, commandShortest = 6.0, commandLongest = 20.0;
+    static constexpr qint64 freshMs = 180000;
+    static constexpr double firstAside = 18, asideEvery = 48, asideStep = 11, quietAfter = 42;
+    static constexpr int asideSteps = 4;
 };
 
 // The Magic box popup. Command completions and song results are rows of one
@@ -885,6 +923,20 @@ struct DeskPalette {
     QColor consoleText{216, 227, 242}, ok{142, 216, 189}, error{255, 154, 138}, warning{242, 196, 118};
 };
 const DeskPalette& deskPalette() { static const DeskPalette palette; return palette; }
+// The 3-D effects around the cube. The scene's "effect" holds one bit per
+// effect, in this order; each effect is a host action and a word in the
+// /efekt command, with the words it also understands.
+struct SceneEffect { QString action, word; QStringList aliases; };
+const std::array<SceneEffect, 3>& sceneEffects()
+{
+    static const std::array<SceneEffect, 3> effects{{
+        {QStringLiteral("actionOrbitSphere"), QStringLiteral("sfera"), {QStringLiteral("sphere"), QStringLiteral("orbit")}},
+        {QStringLiteral("actionMobiusRing"), QStringLiteral("möbius"), {QStringLiteral("mobius")}},
+        {QStringLiteral("actionWireframe"), QStringLiteral("mreža"), {QStringLiteral("wireframe")}}}};
+    return effects;
+}
+constexpr int effectBit(std::size_t index) { return 1 << index; }
+constexpr int allEffects = effectBit(3) - 1;
 // The stage overlay's colours. The warm accent follows the scene's palette:
 // orange, or ice blue under "ice"; the cool accent is the desk's.
 struct StageInk {
@@ -3358,22 +3410,20 @@ private:
     {
         while (resultArtReplies_.size() < 2 && !resultArtQueue_.isEmpty()) {
             const QString url = resultArtQueue_.dequeue(); const quint64 version = resultArtVersion_;
-            QNetworkRequest request{QUrl(url)}; request.setTransferTimeout(8000);
+            QNetworkRequest request{QUrl(url)}; request.setTransferTimeout(Cover::downloadMs);
             request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
             auto* reply = resultArtNetwork_.get(request); resultArtReplies_.insert(url, reply);
             auto bytes = std::make_shared<QByteArray>(); auto oversized = std::make_shared<bool>(false);
             const auto consume = [this, reply, version, bytes, oversized] {
                 if (version != resultArtVersion_ || *oversized) return;
-                constexpr qsizetype limit = 2 * 1024 * 1024;
-                *bytes += reply->read(std::max<qsizetype>(0, limit + 1 - bytes->size()));
-                if (bytes->size() > limit) { *oversized = true; reply->abort(); }
+                if (readBounded(reply, *bytes, Cover::largestBytes)) { *oversized = true; reply->abort(); }
             };
             connect(reply, &QNetworkReply::readyRead, this, consume);
             connect(reply, &QNetworkReply::finished, this, [this, reply, url, version, bytes, oversized, consume] {
                 if (version != resultArtVersion_) { reply->deleteLater(); return; }
                 consume(); resultArtReplies_.remove(url);
                 if (!*oversized && reply->error() == QNetworkReply::NoError) {
-                    QString error; const QImage image = decodeCover(*bytes, 144, error);
+                    QString error; const QImage image = decodeCover(*bytes, Cover::resultSide, error);
                     if (!image.isNull()) {
                         resultArtCache_.insert(url, new QImage(image));
                         for (int i = 0; i < results_->count(); ++i) {
@@ -3848,9 +3898,9 @@ public:
         cube->installEventFilter(this);
         clock_.start();
         frame_.setTimerType(Qt::PreciseTimer);
-        frame_.setInterval(33);
+        frame_.setInterval(Pace::frameMs);
         connect(&frame_, &QTimer::timeout, this, [this] { tick(); });
-        poll_.setInterval(250);
+        poll_.setInterval(Pace::pollMs);
         connect(&poll_, &QTimer::timeout, this, [this] { readState(); updatePlaybackControl(); });
         poll_.start();
         auto* window = cube->window();
@@ -3931,9 +3981,9 @@ public:
         registerCommands();
         connect(&commandsWatcher_, &QFileSystemWatcher::fileChanged, this, [this] { scheduleCommandsReload(); });
         connect(&commandsWatcher_, &QFileSystemWatcher::directoryChanged, this, [this] { scheduleCommandsReload(); });
-        karaokeReport_.setInterval(10000);
+        karaokeReport_.setInterval(Pace::karaokeReportMs);
         connect(&karaokeReport_, &QTimer::timeout, this, [this] { reportKaraoke(true); });
-        commandsReload_.setSingleShot(true); commandsReload_.setInterval(150);
+        commandsReload_.setSingleShot(true); commandsReload_.setInterval(Pace::commandsReloadMs);
         connect(&commandsReload_, &QTimer::timeout, this, [this] { loadCommandsFile(); });
         setStateFile(stateFile);
         toolTip_ = new StageToolTip(window, this);
@@ -3980,8 +4030,8 @@ public:
     {
         QFile file(stateFile_);
         if (!file.open(QIODevice::ReadOnly)) { fileError_ = file.errorString(); return; }
-        const QByteArray data = file.read(1024 * 1024 + 1);
-        if (data.size() > 1024 * 1024) { fileError_ = QStringLiteral("State exceeds 1 MiB"); return; }
+        const QByteArray data = file.read(Pace::largestFile + 1);
+        if (data.size() > Pace::largestFile) { fileError_ = QStringLiteral("State exceeds %1 MiB").arg(Pace::largestFile / (1024 * 1024)); return; }
         if (!data.isEmpty() && data == bytes_) { fileError_.clear(); return; }
         QJsonParseError error;
         const QJsonDocument document = QJsonDocument::fromJson(data, &error);
@@ -4012,8 +4062,9 @@ public:
             const qint64 created = static_cast<qint64>(number(caption, "createdAt", QDateTime::currentMSecsSinceEpoch()));
             // An old state file can survive a restart. A caption is a live cue,
             // so a cue from more than three minutes ago is already finished.
-            if (QDateTime::currentMSecsSinceEpoch() - created < 180000 && des_) {
-                const double shown = std::max({number(caption, "seconds", 7), words.size() / 17.0 + 1.8, 4.5});
+            using C = CaptionTime;
+            if (QDateTime::currentMSecsSinceEpoch() - created < C::freshMs && des_) {
+                const double shown = std::max({number(caption, "seconds", Cue::defaultSeconds), words.size() / C::stateRate + C::stateLead, C::stateShortest});
                 des_->post(QStringLiteral("cue"), {{QStringLiteral("id"), id}, {QStringLiteral("text"), words},
                                                    {QStringLiteral("seconds"), shown}, {QStringLiteral("createdAt"), double(created)}});
                 lastExternalCue_ = seconds();
@@ -4032,14 +4083,14 @@ public:
             const auto last = queue.last().toObject();
             const QString key = text(last, "id", text(last, "uri", text(last, "title") + text(last, "requestedBy")));
             if (key != lastRequest_) {
-                if (seconds() - lastAnnounced_ > 10)
+                if (seconds() - lastAnnounced_ > Pace::announceGap)
                     announce(text(last, "requestedBy", QStringLiteral("Ekipa")) + QStringLiteral(" šalje: ") + text(last, "title"));
                 lastRequest_ = key;
             }
         }
-        loadImage(text(state, "qrPath"), qrPath_, qr_, QSize(320, 320));
+        loadImage(text(state, "qrPath"), qrPath_, qr_, Pace::largestQr);
         const auto book = state.value(QStringLiteral("bookMoment")).toObject();
-        loadImage(text(book, "imagePath"), bookPath_, book_, QSize(2200, 1600));
+        loadImage(text(book, "imagePath"), bookPath_, book_, Pace::largestPhoto);
         observePhoto();
         reportVoice();
         if (desk_) {
@@ -4110,8 +4161,7 @@ public:
         result.insert(QStringLiteral("faintControls"), QJsonArray::fromStringList(faintControls_));
         result.insert(QStringLiteral("covered"), covered_.value());
         result.insert(QStringLiteral("trackProgressMs"), trackProgress());
-        result.insert(QStringLiteral("trackClockValid"), trackClockKnown_ && trackClockTrusted_
-            && (!trackClockPlaying_ || QDateTime::currentMSecsSinceEpoch() <= trackClockStamp_ + 10000));
+        result.insert(QStringLiteral("trackClockValid"), trackClockValid());
         result.insert(QStringLiteral("panelVisible"), false);
         if (desk_) {
             const auto values = desk_->status();
@@ -4193,10 +4243,9 @@ public:
             QJsonObject last{{QStringLiteral("kind"), robotName(lastDeliveryKind_)},
                 {QStringLiteral("text"), lastDeliveryText_}, {QStringLiteral("age"), t - lastDeliveryStart_}};
             QJsonArray lane;
-            static const char* const phases[] = {"arriving", "waiting", "telling", "leaving", "told"};
             for (const auto& delivery : deliveries_) {
                 QJsonObject entry{{QStringLiteral("kind"), robotName(delivery.kind)}, {QStringLiteral("text"), delivery.words},
-                    {QStringLiteral("phase"), QLatin1String(phases[std::clamp(delivery.phase, 0, 4)])},
+                    {QStringLiteral("phase"), QLatin1String(deliveryPhases[std::size_t(delivery.phase)])},
                     {QStringLiteral("place"), lanePlace(delivery, t)}, {QStringLiteral("token"), qint64(delivery.token)}};
                 if (telling(delivery, t) && width() > 0 && height() > 0) {
                     const double w = width(), h = height(), u = layoutUnit(w, h);
@@ -4517,6 +4566,24 @@ protected:
         return duration > 0 ? unit(trackProgress() / duration) : 0;
     }
     void invalidateLayer() { layerDirty_ = true; update(); }
+    // The stage window's pace and limits: its frame and state poll
+    // intervals, how often it repeats the karaoke report, how long it waits
+    // to reload a changed commands file, the largest state or commands file
+    // it reads, the largest QR code and book photograph it loads, how often
+    // it announces a request at most, how far a repainted region reaches
+    // past what moved, how long before a bubble shows it is repainted, how
+    // long each automatic scene mode lasts, and the longest sender name a
+    // command line keeps. A time long ago starts a clock that has not run.
+    struct Pace {
+        static constexpr int frameMs = 33, pollMs = 250, karaokeReportMs = 10000, commandsReloadMs = 150, repaintSlack = 4, longestSender = 48;
+        // A declared command runs at most mostSteps steps, each delayed at
+        // most longestDelay seconds.
+        static constexpr int mostSteps = 24, longestDelay = 600;
+        static constexpr qint64 largestFile = 1024 * 1024;
+        static constexpr double announceGap = 10, bubbleRepaint = .12, sceneModeSeconds = 85;
+        static inline const QSize largestQr{320, 320}, largestPhoto{2200, 1600};
+    };
+    static constexpr double longAgo = -100;
     // Draws text in its box by the shared fitting rule (include/demo/party_text.h)
     // and records how it fit, under `name`, for stage status. The pen gives the
     // colour. Unless given, the minimum size is 80% of the design size.
@@ -4759,10 +4826,23 @@ private:
         default: return nullptr;
         }
     }
+    // How long an observation of Spotify holds: a playing track's clock runs
+    // on from it this long, and an older one is stale. One stamped up to
+    // clockSkewMs in the future still counts, for the service's clock. A
+    // position more than restartBackMs earlier, within restartBackMs of where
+    // the restart began, is a restart; Ctrl+B restarts a song played longer
+    // than previousRestartsMs and goes back otherwise.
+    struct TrackClock { static constexpr double holdsMs = 10000, clockSkewMs = 1000, restartBackMs = 1000, previousRestartsMs = 3000; };
+    // Whether the track clock is known, trusted and, while playing, observed
+    // recently enough to run on.
+    bool trackClockValid() const
+    {
+        return trackClockKnown_ && trackClockTrusted_ && (!trackClockPlaying_ || QDateTime::currentMSecsSinceEpoch() <= trackClockStamp_ + TrackClock::holdsMs);
+    }
     double trackProgress() const
     {
         if (!trackClockKnown_) return 0;
-        const double elapsed = trackClockPlaying_ ? std::clamp(double(QDateTime::currentMSecsSinceEpoch()) - trackClockStamp_, 0.0, 10000.0) : 0;
+        const double elapsed = trackClockPlaying_ ? std::clamp(double(QDateTime::currentMSecsSinceEpoch()) - trackClockStamp_, 0.0, TrackClock::holdsMs) : 0;
         return std::clamp(trackClockPosition_ + elapsed, 0.0, std::max(0.0, trackClockDuration_));
     }
     void updateTrackClock(const QJsonObject& track)
@@ -4825,12 +4905,9 @@ private:
         view.uid = text(now, "uid"); view.device = text(playback.value(QStringLiteral("device")).toObject(), "id");
         const auto stampValue = spotify.value(QStringLiteral("observedAt"));
         const double stamp = stampValue.toDouble(), age = QDateTime::currentMSecsSinceEpoch() - stamp;
-        const QUrl base(requestUrl());
-        const bool local = (base.scheme() == QStringLiteral("http") || base.scheme() == QStringLiteral("https"))
-            && (base.host() == QStringLiteral("127.0.0.1") || base.host() == QStringLiteral("localhost") || base.host() == QStringLiteral("::1"));
         if (!ready && transportBusy()) view.reason = QStringLiteral("Provjeravam promjenu reprodukcije…");
         else if (!spotify.value(QStringLiteral("connected")).toBool()) view.reason = QStringLiteral("Spotify nije povezan.");
-        else if (!stampValue.isDouble() || !std::isfinite(stamp) || age < -1000 || age > 10000 || stamp < playbackRefreshAfter_
+        else if (!stampValue.isDouble() || !std::isfinite(stamp) || age < -TrackClock::clockSkewMs || age > TrackClock::holdsMs || stamp < playbackRefreshAfter_
                  || spotify.value(QStringLiteral("stale")).toBool()) view.reason = QStringLiteral("Čekam svježe stanje Spotifyja.");
         else if (now.value(QStringLiteral("buffering")).toBool() || playback.value(QStringLiteral("buffering")).toBool()) view.reason = QStringLiteral("Spotify učitava pjesmu.");
         else if (!view.known || !now.value(QStringLiteral("clockValid")).isBool() || !now.value(QStringLiteral("clockValid")).toBool()
@@ -4838,7 +4915,7 @@ private:
                  || (now.value(QStringLiteral("paused")).isBool() && now.value(QStringLiteral("paused")).toBool() != view.paused))
             view.reason = QStringLiteral("Položaj i stanje pjesme još nisu potvrđeni.");
         else if (view.uid.isEmpty() || view.device.isEmpty()) view.reason = QStringLiteral("Čekam točnu pjesmu i uređaj.");
-        else if (!local || !QFileInfo::exists(QFileInfo(stateFile_).dir().filePath(QStringLiteral("admin-token"))))
+        else if (!serviceIsLocal() || !QFileInfo::exists(adminTokenFile()))
             view.reason = QStringLiteral("Kontrola treba privatnu lokalnu DJ vezu.");
         else view.enabled = true;
         return view;
@@ -4902,7 +4979,7 @@ private:
     void refreshPlaybackState()
     {
         QNetworkRequest request(QUrl(requestUrl()).resolved(QUrl(QStringLiteral("/api/state"))));
-        request.setTransferTimeout(8000); request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+        request.setTransferTimeout(AdminService::reportMs); request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
         auto* reply = controlNetwork_.get(request);
         connect(reply, &QNetworkReply::finished, this, [this, reply] {
             const auto document = QJsonDocument::fromJson(reply->readAll());
@@ -4959,21 +5036,15 @@ private:
             if (des_) des_->complete(job, part.id);
         };
         const auto control = playbackView(true);
-        QFile file(QFileInfo(stateFile_).dir().filePath(QStringLiteral("admin-token")));
-        if (!file.open(QIODevice::ReadOnly)) { report(false, QStringLiteral("Privatna DJ kontrola nije dostupna.")); return; }
-        const QByteArray token = file.read(4097).trimmed();
-        if (token.isEmpty() || token.size() > 4096 || token.contains('\n') || token.contains('\r')) {
-            report(false, QStringLiteral("Privatna DJ kontrola nije dostupna.")); return;
-        }
+        const QByteArray token = adminToken();
+        if (token.isEmpty()) { report(false, QStringLiteral("Privatna DJ kontrola nije dostupna.")); return; }
         QJsonObject data{{QStringLiteral("expectedCurrentUid"), control.uid}, {QStringLiteral("expectedDeviceId"), control.device},
                          {QStringLiteral("source"), QStringLiteral("native")}};
         const bool navigation = !direction.isEmpty();
         if (navigation) data.insert(QStringLiteral("direction"), direction);
         else data.insert(QStringLiteral("paused"), transport.pauses);
-        QNetworkRequest request(QUrl(requestUrl()).resolved(QUrl(navigation ? QStringLiteral("/api/admin/skip") : QStringLiteral("/api/admin/playback"))));
-        request.setRawHeader("Authorization", "Bearer " + token); request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
-        request.setRawHeader("X-DJ-Operator", "qtra-native");
-        request.setTransferTimeout(12000); request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+        const QNetworkRequest request = adminRequest(QUrl(requestUrl()).resolved(QUrl(navigation ? QStringLiteral("/api/admin/skip") : QStringLiteral("/api/admin/playback"))),
+                                                     token, AdminService::controlMs);
         transportJob_ = job; transportToken_ = part.id;
         const qint64 started = QDateTime::currentMSecsSinceEpoch(); updatePlaybackControl();
         auto* reply = controlNetwork_.post(request, QJsonDocument(data).toJson(QJsonDocument::Compact));
@@ -5010,8 +5081,8 @@ private:
                     && actualBuffering.isBool() && !actualBuffering.toBool()
                     && beforePosition.isDouble() && std::isfinite(beforePosition.toDouble())
                     && position.isDouble() && std::isfinite(position.toDouble()) && position.toDouble() >= 0
-                    && beforePosition.toDouble() - position.toDouble() >= 1000
-                    && position.toDouble() <= std::max(0.0, observedAt - dispatchedAt) + 1000;
+                    && beforePosition.toDouble() - position.toDouble() >= TrackClock::restartBackMs
+                    && position.toDouble() <= std::max(0.0, observedAt - dispatchedAt) + TrackClock::restartBackMs;
                 confirmed = confirmed && text(result, "action") == QStringLiteral("skip") && text(result, "direction") == direction
                     && result.value(QStringLiteral("changed")).isBool() && result.value(QStringLiteral("changed")).toBool()
                     && text(result, "fromUid") == uid && text(result, "toUid") == toUid
@@ -5044,24 +5115,22 @@ private:
         artworkReply_ = nullptr; artworkUrl_ = wanted; artwork_ = {}; artworkBytes_.clear(); artworkError_.clear();
         if (wanted.isEmpty()) return;
         if (const auto* cached = artworkCache_.object(wanted)) { artwork_ = *cached; return; }
-        QNetworkRequest request{QUrl(wanted)}; request.setTransferTimeout(8000);
+        QNetworkRequest request{QUrl(wanted)}; request.setTransferTimeout(Cover::downloadMs);
         request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
         auto* reply = artworkNetwork_.get(request); artworkReply_ = reply;
         const auto consume = [this, reply, version] {
             if (version != artworkVersion_) return;
-            constexpr qsizetype limit = 2 * 1024 * 1024;
-            artworkBytes_ += reply->read(std::max<qsizetype>(0, limit + 1 - artworkBytes_.size()));
-            if (artworkBytes_.size() > limit) { artworkError_ = QStringLiteral("Cover exceeds 2 MiB"); reply->abort(); }
+            if (readBounded(reply, artworkBytes_, Cover::largestBytes)) { artworkError_ = Cover::tooLarge(); reply->abort(); }
         };
         connect(reply, &QNetworkReply::readyRead, this, consume);
         connect(reply, &QNetworkReply::finished, this, [this, reply, version, wanted, consume] {
             if (version != artworkVersion_) { reply->deleteLater(); return; }
             consume(); artworkReply_ = nullptr;
             if (reply->error() == QNetworkReply::NoError && artworkError_.isEmpty()) {
-                artwork_ = decodeCover(artworkBytes_, 320, artworkError_);
+                artwork_ = decodeCover(artworkBytes_, Cover::cardSide, artworkError_);
                 if (!artwork_.isNull()) artworkCache_.insert(wanted, new QImage(artwork_));
             } else if (artworkError_.isEmpty()) artworkError_ = reply->errorString();
-            artworkBytes_.clear(); artworkRetryAt_ = QDateTime::currentMSecsSinceEpoch() + 30000;
+            artworkBytes_.clear(); artworkRetryAt_ = QDateTime::currentMSecsSinceEpoch() + Cover::retryMs;
             reply->deleteLater(); invalidateLayer();
         });
     }
@@ -5085,15 +5154,25 @@ private:
         sourceLyricsAttempted_ = false; sourceLyricsOverflow_ = false;
         if (sourceLyricsText_) { sourceLyricsText_->clear(); sourceLyricsText_->hide(); }
     }
+    // What the stage accepts of a lyrics payload: at most mostLines lines of
+    // at most longestLine characters and mostCharacters in all, without
+    // control characters but line breaks and tabs; a provider's name and
+    // attribution at most longestName characters; a source address at most
+    // Cover::longestUrl long; line starts within a day.
+    struct LyricsPayload {
+        static constexpr int mostLines = 1000, longestName = 200, longestLine = 2000, mostCharacters = 100000, firstPrintable = 32;
+        static constexpr double longestStartMs = 24.0 * 60 * 60 * msPerSecond;
+    };
     static bool validSourceLyrics(const QJsonObject& payload)
     {
+        using L = LyricsPayload;
         const QString availability = text(payload, "availability"), timing = text(payload, "timing");
         if (availability != QStringLiteral("ready") && availability != QStringLiteral("unavailable")
             && availability != QStringLiteral("instrumental")) return false;
         if (timing != QStringLiteral("line") && timing != QStringLiteral("none")) return false;
         if (!payload.value(QStringLiteral("lines")).isArray()) return false;
         const auto lines = payload.value(QStringLiteral("lines")).toArray();
-        if (lines.size() > 1000 || (availability == QStringLiteral("ready") ? lines.isEmpty() : !lines.isEmpty())) return false;
+        if (lines.size() > L::mostLines || (availability == QStringLiteral("ready") ? lines.isEmpty() : !lines.isEmpty())) return false;
         const auto providerValue = payload.value(QStringLiteral("provider"));
         if (!providerValue.isNull() && !providerValue.isObject()) return false;
         if (availability == QStringLiteral("ready") && !providerValue.isObject()) return false;
@@ -5101,29 +5180,29 @@ private:
         if (providerValue.isObject()) {
             const auto provider = providerValue.toObject();
             for (const char* key : {"name", "attribution"})
-                if (!provider.value(QLatin1String(key)).isString() || text(provider, key).trimmed().isEmpty() || text(provider, key).toUcs4().size() > 200) return false;
+                if (!provider.value(QLatin1String(key)).isString() || text(provider, key).trimmed().isEmpty() || text(provider, key).toUcs4().size() > L::longestName) return false;
             const auto url = provider.value(QStringLiteral("sourceUrl"));
             if (!url.isNull()) {
                 const QUrl parsed(url.toString(), QUrl::StrictMode);
-                if (!url.isString() || url.toString().size() > 2048 || !parsed.isValid() || parsed.host().isEmpty()
+                if (!url.isString() || url.toString().size() > Cover::longestUrl || !parsed.isValid() || parsed.host().isEmpty()
                     || parsed.scheme() != QStringLiteral("https") || !parsed.userInfo().isEmpty()) return false;
-                for (const auto c : url.toString()) if (c.isSpace() || c.unicode() < 32) return false;
+                for (const auto c : url.toString()) if (c.isSpace() || c.unicode() < L::firstPrintable) return false;
             }
         }
         qsizetype characters = 0; double previous = -1; bool hasWords = false;
         for (const auto value : lines) {
             if (!value.isObject()) return false;
             const auto line = value.toObject(); const auto words = line.value(QStringLiteral("text"));
-            if (!words.isString() || words.toString().toUcs4().size() > 2000) return false;
+            if (!words.isString() || words.toString().toUcs4().size() > L::longestLine) return false;
             characters += words.toString().toUcs4().size();
-            for (const auto c : words.toString()) if (c.unicode() < 32 && c != QChar('\n') && c != QChar('\t')) return false;
-            if (characters > 100000) return false;
+            for (const auto c : words.toString()) if (c.unicode() < L::firstPrintable && c != QChar('\n') && c != QChar('\t')) return false;
+            if (characters > L::mostCharacters) return false;
             hasWords |= !words.toString().trimmed().isEmpty();
             const auto start = line.value(QStringLiteral("startMs"));
             if (timing == QStringLiteral("none")) { if (!start.isNull()) return false; }
             else {
                 if (!start.isDouble() || !std::isfinite(start.toDouble()) || start.toDouble() < 0
-                    || start.toDouble() < previous || start.toDouble() > 24.0 * 60 * 60 * msPerSecond) return false;
+                    || start.toDouble() < previous || start.toDouble() > L::longestStartMs) return false;
                 previous = start.toDouble();
             }
         }
@@ -5146,9 +5225,7 @@ private:
         const auto guard = playbackView();
         if (sourceLyricsAttempted_ || !guard.enabled || !fileError_.isEmpty()
             || text(target, "uri").isEmpty()) return;
-        QFile token(QFileInfo(stateFile_).dir().filePath(QStringLiteral("admin-token")));
-        if (!token.open(QIODevice::ReadOnly)) return;
-        const QByteArray secret = token.read(4096).trimmed();
+        const QByteArray secret = adminToken();
         if (secret.isEmpty()) return;
         sourceLyricsAttempted_ = true; sourceLyricsState_ = QStringLiteral("loading");
         sourceLyricsError_.clear(); sourceLyricsBytes_.clear(); sourceLyricsOverflow_ = false;
@@ -5162,10 +5239,7 @@ private:
         query.addQueryItem(QStringLiteral("expectedUri"), text(target, "uri"));
         query.addQueryItem(QStringLiteral("expectedDeviceId"), text(target, "deviceId"));
         url.setQuery(query);
-        QNetworkRequest request(url); request.setTransferTimeout(15000);
-        request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
-        request.setRawHeader("Authorization", "Bearer " + secret);
-        request.setRawHeader("X-DJ-Operator", "qtra-native");
+        const QNetworkRequest request = adminRequest(url, secret, AdminService::lyricsMs, false);
         auto* reply = sourceLyricsNetwork_.get(request); sourceLyricsReply_ = reply;
         reply->setReadBufferSize(sourceLyricsByteLimit + 1);
         connect(reply, &QNetworkReply::readyRead, this, [this, reply, generation] {
@@ -5250,8 +5324,7 @@ private:
         frame.untimed = text(sourceLyricsPayload_, "timing") == QStringLiteral("none");
         if (frame.untimed) { frame.clockState = QStringLiteral("untimed"); return frame; }
         frame.position = trackProgress();
-        const bool validClock = trackClockKnown_ && trackClockTrusted_
-            && (!trackClockPlaying_ || QDateTime::currentMSecsSinceEpoch() <= trackClockStamp_ + 10000);
+        const bool validClock = trackClockValid();
         const bool paused = playback.value(QStringLiteral("paused")).toBool() || now.value(QStringLiteral("paused")).toBool();
         const bool buffering = playback.value(QStringLiteral("buffering")).toBool() || now.value(QStringLiteral("buffering")).toBool();
         frame.clockState = !validClock || buffering ? QStringLiteral("held") : paused ? QStringLiteral("paused") : QStringLiteral("running");
@@ -5577,19 +5650,19 @@ private:
         QString mode = text(state_.value(QStringLiteral("scene")).toObject(), "mode", QStringLiteral("auto"));
         if (mode != QStringLiteral("auto")) return mode;
         const std::array<QString, 4> modes{QStringLiteral("orbit"), QStringLiteral("robots"), QStringLiteral("laser"), QStringLiteral("orbit")};
-        return modes[static_cast<std::size_t>(seconds() / 85) % modes.size()];
+        return modes[static_cast<std::size_t>(seconds() / Pace::sceneModeSeconds) % modes.size()];
     }
     void applyEffect()
     {
         if (!cube_) return;
-        effectIndex_ = std::clamp(state_.value(QStringLiteral("scene")).toObject().value(QStringLiteral("effect")).toInt(0), 0, 7);
-        const std::array<QString, 3> actions{QStringLiteral("actionOrbitSphere"), QStringLiteral("actionMobiusRing"), QStringLiteral("actionWireframe")};
+        effectIndex_ = std::clamp(state_.value(QStringLiteral("scene")).toObject().value(QStringLiteral("effect")).toInt(0), 0, allEffects);
         QStringList missing;
-        for (int bit = 0; bit < 3; ++bit) {
-            auto* action = cube_->window()->findChild<QAction*>(actions[bit]);
-            const bool wanted = (effectIndex_ & (1 << bit)) != 0;
-            if (!action) { if (wanted) missing.append(actions[bit]); continue; }
-            if (!effectBefore_.contains(actions[bit])) effectBefore_.insert(actions[bit], action->isChecked());
+        for (std::size_t index = 0; index < sceneEffects().size(); ++index) {
+            const QString& name = sceneEffects()[index].action;
+            auto* action = cube_->window()->findChild<QAction*>(name);
+            const bool wanted = (effectIndex_ & effectBit(index)) != 0;
+            if (!action) { if (wanted) missing.append(name); continue; }
+            if (!effectBefore_.contains(name)) effectBefore_.insert(name, action->isChecked());
             if (action->isChecked() != wanted) action->trigger();
         }
         effectError_ = missing.isEmpty() ? QString() : QStringLiteral("Load scene modules for: ") + missing.join(QStringLiteral(", "));
@@ -5642,7 +5715,7 @@ private:
         if (cueToken_ && t - cueStart_ >= cue_.seconds) endCaption();
         // The stage offers an aside of its own when it has been quiet; the
         // controller takes it only while the band is free.
-        if (des_ && !cueToken_ && t > nextAside_ && t - lastExternalCue_ > 42
+        if (des_ && !cueToken_ && t > nextAside_ && t - lastExternalCue_ > CaptionTime::quietAfter
             && state_.value(QStringLiteral("autoJokes")).toBool(true) && des_->lacking(QStringLiteral("aside")).isEmpty())
             des_->post(QStringLiteral("aside"), {{QStringLiteral("aside"), true}});
         advanceDeliveries(t);
@@ -5663,7 +5736,8 @@ private:
         const double w = width(), h = height();
         const double u = layoutUnit(w, h);
         QRegion region;
-        const auto add = [&region](const QRectF& r) { if (!r.isEmpty()) region += r.toAlignedRect().adjusted(-4, -4, 4, 4); };
+        constexpr int slack = Pace::repaintSlack;
+        const auto add = [&region](const QRectF& r) { if (!r.isEmpty()) region += r.toAlignedRect().adjusted(-slack, -slack, slack, slack); };
         // The track progress line advances with the playback clock, by about
         // five pixels a second; it is repainted when its filled width changes.
         const QRectF bar = progressBar();
@@ -5677,7 +5751,7 @@ private:
         }
         // The delivery bubble's pointer follows its moving robot.
         for (const auto& delivery : deliveries_) {
-            if (!telling(delivery, t, .12)) continue;
+            if (!telling(delivery, t, Pace::bubbleRepaint)) continue;
             const auto bubble = deliveryBubble(w, h, u, delivery, t);
             add(bubble.box.united(QRectF(bubble.anchor, bubble.tip).normalized()));
         }
@@ -5697,9 +5771,11 @@ private:
         const double margin = StageLayout::margin * u;
         return QRectF(margin, contentTop(u), w - 2 * margin, std::min(L::tallest * u, graphicsBottom(w, h, u) - L::aboveRobots * u));
     }
+    // The robots' size on the stage, as a share of their drawn size.
+    struct GraphicsScale { static constexpr double smallest = .75, largest = 2.0; };
     double graphicsScale() const
     {
-        return std::clamp(number(state_.value(QStringLiteral("scene")).toObject(), "graphicsScale", 1), .75, 2.0);
+        return std::clamp(number(state_.value(QStringLiteral("scene")).toObject(), "graphicsScale", 1), GraphicsScale::smallest, GraphicsScale::largest);
     }
     static double captionMinimum(double u) { return std::max(Caption::smallestPixels, Caption::pixels * u * Caption::smallestShare); }
     QRectF captionRect(double w, double h, double u) const
@@ -6007,10 +6083,15 @@ private:
     // act's text regions of the last frame, so text that appears shown already
     // is noticed.
     struct DeliveryFit { double scale = std::numeric_limits<double>::infinity(); party_motion::Scale size; QStringList texts; };
+    // A delivery arrives, waits for the centre, tells its message, leaves,
+    // and is told; deliveryPhases names each phase in the status.
+    enum DeliveryPhase { Arriving, Waiting, Telling, Leaving, Told };
+    static constexpr std::array<const char*, Told + 1> deliveryPhases{"arriving", "waiting", "telling", "leaving", "told"};
     struct Delivery {
         quint64 token = 0;
         DeliveryFit fit;
-        int kind = 0, phase = 0;      // 0 arriving, 1 waiting for the centre, 2 telling, 3 leaving, 4 told
+        int kind = 0;
+        DeliveryPhase phase = Arriving;
         QString words;
         bool holdsText = false;       // a message keeps its words; a record delivery turns to the chorus call
         double from = 0, to = 0, moveStart = 0, moveSeconds = 1;   // its current move along the lane
@@ -6063,12 +6144,12 @@ private:
     // The robot holds its record until it has spoken for a moment.
     double handoverAt(const Delivery& delivery) const
     {
-        return delivery.phase == 2 ? delivery.phaseStart + handoverAfter : delivery.handover;
+        return delivery.phase == Telling ? delivery.phaseStart + handoverAfter : delivery.handover;
     }
     // Whether the robot is telling its message now, with a margin for repaints.
     bool telling(const Delivery& delivery, double t, double margin = 0) const
     {
-        return delivery.phase == 2 && t - delivery.phaseStart > -margin && t - delivery.phaseStart < tellSeconds + margin;
+        return delivery.phase == Telling && t - delivery.phaseStart > -margin && t - delivery.phaseStart < tellSeconds + margin;
     }
     Delivery* delivery(quint64 token)
     {
@@ -6083,7 +6164,7 @@ private:
         const bool free = des_ && des_->idle(QStringLiteral("centre"));
         int rank = 0;
         for (auto& delivery : deliveries_) {
-            if (delivery.phase > 1) continue;
+            if (delivery.phase > Waiting) continue;
             const int slot = free ? rank - 1 : rank;
             using L = DeliveryLane;
             const double target = slot < 0 ? L::centre : std::max(L::nearestPlace, L::centre - L::queueSpacing * (slot + 1));
@@ -6106,14 +6187,14 @@ private:
         // ahead of it have.
         bool aheadArriving = false;
         for (auto& delivery : deliveries_) {
-            if (delivery.phase == 0 && (aheadArriving || t < delivery.moveStart + delivery.moveSeconds)) aheadArriving = true;
-            else if (delivery.phase == 0) {
-                delivery.phase = 1; delivery.phaseStart = t;
+            if (delivery.phase == Arriving && (aheadArriving || t < delivery.moveStart + delivery.moveSeconds)) aheadArriving = true;
+            else if (delivery.phase == Arriving) {
+                delivery.phase = Waiting; delivery.phaseStart = t;
                 complete.push_back({deliveryJob("arrive", delivery.kind), delivery.token, false});
-            } else if (delivery.phase == 2 && t - delivery.phaseStart >= tellSeconds) {
-                delivery.handover = delivery.phaseStart + handoverAfter; delivery.phase = 4;
+            } else if (delivery.phase == Telling && t - delivery.phaseStart >= tellSeconds) {
+                delivery.handover = delivery.phaseStart + handoverAfter; delivery.phase = Told;
                 complete.push_back({deliveryJob("tell", delivery.kind), delivery.token, false});
-            } else if (delivery.phase == 3 && t >= delivery.moveStart + delivery.moveSeconds) {
+            } else if (delivery.phase == Leaving && t >= delivery.moveStart + delivery.moveSeconds) {
                 complete.push_back({deliveryJob("leave", delivery.kind), delivery.token, true});
             }
         }
@@ -6150,7 +6231,7 @@ private:
         using L = DeliveryLane;
         const double distance = std::abs(L::centre - lanePlace(*found, t));
         moveDelivery(*found, L::centre, t, L::tellSpeed);
-        found->phase = 2; found->phaseStart = distance > L::atCentre ? t + found->moveSeconds - L::tellLead : t;
+        found->phase = Telling; found->phaseStart = distance > L::atCentre ? t + found->moveSeconds - L::tellLead : t;
         placeDeliveries(t);
     }
     // v_s: the message is told and the centre released; the robot leaves.
@@ -6159,7 +6240,7 @@ private:
         auto* found = delivery(part.id);
         if (!found) return;
         const double t = seconds();
-        found->phase = 3; found->phaseStart = t;
+        found->phase = Leaving; found->phaseStart = t;
         found->from = lanePlace(*found, t); found->to = DeliveryLane::offRight; found->moveStart = t; found->moveSeconds = DeliveryLane::leaveSeconds;
         placeDeliveries(t);
     }
@@ -6420,24 +6501,51 @@ private:
                    bubble.box.adjusted(B::padX * u, B::padY * u, -B::padX * u, -B::padY * u), Qt::AlignCenter, B::lines);
         p.restore();
     }
+    // The party service the stage controls as the native operator: only a
+    // loopback one, with the admin token in the file beside the state file. A
+    // token is at most longestToken bytes on one line. A call names the
+    // operator, follows no redirect and gives up after its timeout: a
+    // playback change or a command after controlMs, a karaoke report or a
+    // state read after reportMs, a lyrics read after lyricsMs.
+    struct AdminService {
+        static constexpr qsizetype longestToken = 4096;
+        static constexpr int controlMs = 12000, reportMs = 8000, lyricsMs = 15000;
+    };
+    QString adminTokenFile() const { return QFileInfo(stateFile_).dir().filePath(QStringLiteral("admin-token")); }
+    bool serviceIsLocal() const
+    {
+        const QUrl base(requestUrl());
+        return (base.scheme() == QStringLiteral("http") || base.scheme() == QStringLiteral("https"))
+            && (base.host() == QStringLiteral("127.0.0.1") || base.host() == QStringLiteral("localhost") || base.host() == QStringLiteral("::1"));
+    }
+    // The admin token, or empty when its file is missing, empty, too long or
+    // more than one line.
+    QByteArray adminToken() const
+    {
+        QFile file(adminTokenFile());
+        if (!file.open(QIODevice::ReadOnly)) return {};
+        const QByteArray token = file.read(AdminService::longestToken + 1).trimmed();
+        return token.size() > AdminService::longestToken || token.contains('\n') || token.contains('\r') ? QByteArray() : token;
+    }
+    // A request to the service with the admin token; `json` when it posts a
+    // JSON body.
+    static QNetworkRequest adminRequest(const QUrl& url, const QByteArray& token, int timeoutMs, bool json = true)
+    {
+        QNetworkRequest request(url);
+        request.setRawHeader("Authorization", "Bearer " + token);
+        if (json) request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+        request.setRawHeader("X-DJ-Operator", "qtra-native");
+        request.setTransferTimeout(timeoutMs); request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+        return request;
+    }
     // An authenticated call to the local party service as the native operator.
     // Only a loopback service with a readable admin token qualifies. The
     // callback gets the reply object and, when the request itself failed, an error.
     void adminPost(const QString& action, const QJsonObject& body, std::function<void(QJsonObject, QString)> done)
     {
-        const QUrl base(requestUrl());
-        const bool local = (base.scheme() == QStringLiteral("http") || base.scheme() == QStringLiteral("https"))
-            && (base.host() == QStringLiteral("127.0.0.1") || base.host() == QStringLiteral("localhost") || base.host() == QStringLiteral("::1"));
-        QFile file(QFileInfo(stateFile_).dir().filePath(QStringLiteral("admin-token")));
-        const QByteArray token = local && file.open(QIODevice::ReadOnly) ? file.read(4097).trimmed() : QByteArray();
-        if (token.isEmpty() || token.size() > 4096 || token.contains('\n') || token.contains('\r')) {
-            done({}, QStringLiteral("naredba treba privatnu lokalnu DJ vezu")); return;
-        }
-        QNetworkRequest request(base.resolved(QUrl(QStringLiteral("/api/admin/") + action)));
-        request.setRawHeader("Authorization", "Bearer " + token);
-        request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
-        request.setRawHeader("X-DJ-Operator", "qtra-native");
-        request.setTransferTimeout(12000); request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+        const QByteArray token = serviceIsLocal() ? adminToken() : QByteArray();
+        if (token.isEmpty()) { done({}, QStringLiteral("naredba treba privatnu lokalnu DJ vezu")); return; }
+        const QNetworkRequest request = adminRequest(QUrl(requestUrl()).resolved(QUrl(QStringLiteral("/api/admin/") + action)), token, AdminService::controlMs);
         auto* reply = controlNetwork_.post(request, QJsonDocument(body).toJson(QJsonDocument::Compact));
         connect(reply, &QNetworkReply::finished, this, [reply, done = std::move(done)] {
             const QJsonObject object = QJsonDocument::fromJson(reply->readAll()).object();
@@ -6499,7 +6607,7 @@ private:
     void countdownStarts(const qtra::DesToken& part)
     {
         const Run run = takeRun(part);
-        const int secondsLeft = part.data.value(QStringLiteral("seconds")).toInt(10);
+        const int secondsLeft = part.data.value(QStringLiteral("seconds")).toInt(Countdown::defaultSeconds);
         countdownStart_ = seconds(); countdownSeconds_ = secondsLeft; countdownFinale_ = text(part.data, "finale");
         countdownToken_ = part.id; countdownCall_ = run.call;
         for (int left = secondsLeft - 1; left >= 1; --left)
@@ -6551,10 +6659,11 @@ private:
         if (part.data.value(QStringLiteral("aside")).toBool()) {
             const auto& asides = partyAsides();
             const QString words = asides[aside_++ % asides.size()];
-            cue_ = {QStringLiteral("aside-%1").arg(aside_), words, std::max(6.0, words.size() / 17.0 + 2.0), 0};
-            nextAside_ = t + 48 + (aside_ % 4) * 11;
+            using C = CaptionTime;
+            cue_ = {QStringLiteral("aside-%1").arg(aside_), words, std::max(C::asideShortest, words.size() / C::asideRate + C::asideLead), 0};
+            nextAside_ = t + C::asideEvery + (aside_ % C::asideSteps) * C::asideStep;
         } else {
-            cue_ = {text(part.data, "id"), text(part.data, "text"), number(part.data, "seconds", 7), qint64(number(part.data, "createdAt", 0))};
+            cue_ = {text(part.data, "id"), text(part.data, "text"), number(part.data, "seconds", Cue::defaultSeconds), qint64(number(part.data, "createdAt", 0))};
         }
         cueStart_ = t; cueToken_ = part.id;
         setProperty("captionId", cue_.id); setProperty("captionText", cue_.text);
@@ -6867,20 +6976,14 @@ private:
         if (!changed && (!repeat || track.isEmpty())) return;
         karaokeReported_ = track;
         if (track.isEmpty()) karaokeReport_.stop(); else if (!karaokeReport_.isActive()) karaokeReport_.start();
-        QFile file(QFileInfo(stateFile_).dir().filePath(QStringLiteral("admin-token")));
-        const QByteArray token = file.open(QIODevice::ReadOnly) ? file.read(4097).trimmed() : QByteArray();
+        const QByteArray token = adminToken();
         QJsonObject body{{QStringLiteral("command"), QStringLiteral("stage")}, {QStringLiteral("active"), !track.isEmpty()}};
         if (!track.isEmpty()) body.insert(QStringLiteral("trackUri"), track);
         karaokeReportStatus_ = {{QStringLiteral("sentAt"), double(QDateTime::currentMSecsSinceEpoch())},
                                 {QStringLiteral("active"), !track.isEmpty()}, {QStringLiteral("trackUri"), track},
                                 {QStringLiteral("answer"), QStringLiteral("waiting")}};
-        if (token.isEmpty() || token.size() > 4096 || token.contains('\n') || token.contains('\r')) {
-            karaokeReportStatus_.insert(QStringLiteral("answer"), QStringLiteral("no admin token")); return;
-        }
-        QNetworkRequest request(QUrl(requestUrl()).resolved(QUrl(QStringLiteral("/api/admin/karaoke"))));
-        request.setRawHeader("Authorization", "Bearer " + token); request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
-        request.setRawHeader("X-DJ-Operator", "qtra-native");
-        request.setTransferTimeout(8000); request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+        if (token.isEmpty()) { karaokeReportStatus_.insert(QStringLiteral("answer"), QStringLiteral("no admin token")); return; }
+        const QNetworkRequest request = adminRequest(QUrl(requestUrl()).resolved(QUrl(QStringLiteral("/api/admin/karaoke"))), token, AdminService::reportMs);
         auto* reply = controlNetwork_.post(request, QJsonDocument(body).toJson(QJsonDocument::Compact));
         const double sent = number(karaokeReportStatus_, "sentAt", 0);
         connect(reply, &QNetworkReply::finished, this, [this, reply, sent] {
@@ -7023,7 +7126,7 @@ private:
     {
         if (!commands_) return -1;
         const qint64 job = desk_ && commands_->hasConsole() ? qint64(desk_->nextJobId()) : 0;
-        commands_->run(line, sender.isEmpty() ? QStringLiteral("agent") : sender.left(48), {});
+        commands_->run(line, sender.isEmpty() ? QStringLiteral("agent") : sender.left(Pace::longestSender), {});
         return job;
     }
     // Matches an argument against a choice table without case or diacritics.
@@ -7132,7 +7235,7 @@ private:
                 const auto& jokes = commandJokes();
                 const QString words = jokes[jokeIndex_++ % jokes.size()];
                 if (voiceTakesLine()) speakLine(words, reply);
-                else caption(words, std::max(7.0, words.size() / 15.0), reply);
+                else caption(words, std::max(CaptionTime::jokeShortest, words.size() / CaptionTime::jokeRate), reply);
             }, [this, aloud] {
                 return aloud() + (state_.value(QStringLiteral("autoJokes")).toBool(true) ? QStringLiteral(", i sama ubacuje") : QStringLiteral(", samo na zahtjev"));
             });
@@ -7142,7 +7245,8 @@ private:
             [this](const CommandCall& call, CommandReply reply) {
                 const QString words = call.arguments.simplified();
                 if (words.isEmpty()) { reply(false, QStringLiteral("Napiši natpis: /natpis Sljedeća stanica: refren.")); return; }
-                caption(words, std::clamp(words.size() / 14.0 + 3.0, 6.0, 20.0), reply);
+                using C = CaptionTime;
+                caption(words, std::clamp(words.size() / C::commandRate + C::commandLead, C::commandShortest, C::commandLongest), reply);
             });
         const QStringList fleet = fleetNames();
         // One input per robot, so the robot is known only from the argument.
@@ -7172,8 +7276,10 @@ private:
             QStringLiteral("Veliko odbrojavanje, na nuli konfeti"), stage, {QStringLiteral("10"), QStringLiteral("5"), QStringLiteral("3")},
             [this](const CommandCall& call, CommandReply reply) {
                 bool number = false; const int count = call.arguments.section(QLatin1Char(' '), 0, 0).toInt(&number);
-                const int secondsLeft = number ? count : 10;
-                if (secondsLeft < 1 || secondsLeft > 60) { reply(false, QStringLiteral("Odbrojavanje traje od 1 do 60 sekundi.")); return; }
+                const int secondsLeft = number ? count : Countdown::defaultSeconds;
+                if (secondsLeft < 1 || secondsLeft > Countdown::longestSeconds) {
+                    reply(false, QStringLiteral("Odbrojavanje traje od 1 do %1 sekundi.").arg(Countdown::longestSeconds)); return;
+                }
                 const QString finale = (number ? call.arguments.section(QLatin1Char(' '), 1) : call.arguments).simplified();
                 // The run answers when the countdown has the dial; a countdown in progress gives way.
                 const qint64 run = keepRun({call, reply, {}});
@@ -7323,15 +7429,18 @@ private:
                 // Every choice, auto too, binds to the song playing.
                 return text(state_.value(QStringLiteral("nowPlaying")).toObject(), "uid").isEmpty() ? QStringLiteral("pjesma koja svira") : QString();
             });
-        add(QStringLiteral("energija"), {QStringLiteral("energy")}, QStringLiteral("0–100"), QStringLiteral("Koliko je pozornica živa"), look,
+        // The scene's energy and the robots' size are shares the commands set
+        // in percent.
+        constexpr int percent = 100;
+        add(QStringLiteral("energija"), {QStringLiteral("energy")}, QStringLiteral("0–%1").arg(percent), QStringLiteral("Koliko je pozornica živa"), look,
             {QStringLiteral("100"), QStringLiteral("70"), QStringLiteral("30")},
             [this](const CommandCall& call, CommandReply reply) {
                 bool ok = false; const int value = call.arguments.toInt(&ok);
-                if (!ok || value < 0 || value > 100) { reply(false, QStringLiteral("Energija je broj od 0 do 100.")); return; }
-                scene({{QStringLiteral("energy"), value / 100.0}}, QStringLiteral("Energija: %1").arg(value), reply);
+                if (!ok || value < 0 || value > percent) { reply(false, QStringLiteral("Energija je broj od 0 do %1.").arg(percent)); return; }
+                scene({{QStringLiteral("energy"), value / double(percent)}}, QStringLiteral("Energija: %1").arg(value), reply);
             }, [sceneValue] {
                 const auto energy = sceneValue("energy");
-                return energy.isDouble() ? QString::number(qRound(energy.toDouble() * 100)) : QString();
+                return energy.isDouble() ? QString::number(qRound(energy.toDouble() * percent)) : QString();
             });
         add(QStringLiteral("paleta"), {QStringLiteral("palette")}, QStringLiteral("narančasta|led"), QStringLiteral("Boje pozornice"), look,
             {QStringLiteral("narančasta"), QStringLiteral("led")},
@@ -7341,36 +7450,49 @@ private:
                 if (palette.isEmpty()) { reply(false, QStringLiteral("Odaberi: narančasta ili led.")); return; }
                 scene({{QStringLiteral("palette"), palette}}, QStringLiteral("Paleta: ") + call.arguments.simplified(), reply);
             }, [this] { return palette() == QStringLiteral("ice") ? QStringLiteral("led") : QStringLiteral("narančasta"); });
-        add(QStringLiteral("veličina"), {QStringLiteral("velicina"), QStringLiteral("size")}, QStringLiteral("75–200"), QStringLiteral("Veličina robota u postocima"), look,
+        const int smallestSize = qRound(GraphicsScale::smallest * percent), largestSize = qRound(GraphicsScale::largest * percent);
+        add(QStringLiteral("veličina"), {QStringLiteral("velicina"), QStringLiteral("size")}, QStringLiteral("%1–%2").arg(smallestSize).arg(largestSize),
+            QStringLiteral("Veličina robota u postocima"), look,
             {QStringLiteral("100"), QStringLiteral("150"), QStringLiteral("200")},
-            [this](const CommandCall& call, CommandReply reply) {
+            [this, smallestSize, largestSize](const CommandCall& call, CommandReply reply) {
                 bool ok = false; const int value = QString(call.arguments).remove(QLatin1Char('%')).trimmed().toInt(&ok);
-                if (!ok || value < 75 || value > 200) { reply(false, QStringLiteral("Veličina je postotak od 75 do 200.")); return; }
-                scene({{QStringLiteral("graphicsScale"), value / 100.0}}, QStringLiteral("Roboti su na %1 %.").arg(value), reply);
-            }, [this] { return QStringLiteral("%1 %").arg(qRound(graphicsScale() * 100)); });
-        add(QStringLiteral("efekt"), {QStringLiteral("effect")}, QStringLiteral("ništa|sfera|möbius|mreža…"),
+                if (!ok || value < smallestSize || value > largestSize) {
+                    reply(false, QStringLiteral("Veličina je postotak od %1 do %2.").arg(smallestSize).arg(largestSize)); return;
+                }
+                scene({{QStringLiteral("graphicsScale"), value / double(percent)}}, QStringLiteral("Roboti su na %1 %.").arg(value), reply);
+            }, [this] { return QStringLiteral("%1 %").arg(qRound(graphicsScale() * percent)); });
+        // The effects' words, from sceneEffects(), and the word for none.
+        const QString noEffect = QStringLiteral("ništa");
+        QStringList effectWords{noEffect};
+        QList<QPair<QStringList, QString>> effectTable;
+        for (std::size_t index = 0; index < sceneEffects().size(); ++index) {
+            const auto& effect = sceneEffects()[index];
+            effectWords << effect.word;
+            effectTable.append({QStringList{effect.word} + effect.aliases, QString::number(effectBit(index))});
+        }
+        effectTable.append({{noEffect, QStringLiteral("none")}, QStringLiteral("0")});
+        add(QStringLiteral("efekt"), {QStringLiteral("effect")}, effectWords.join(QLatin1Char('|')) + QStringLiteral("…"),
             QStringLiteral("3-D efekti oko kocke; uključuje stil prsten"), look,
-            {QStringLiteral("ništa"), QStringLiteral("sfera"), QStringLiteral("möbius"), QStringLiteral("mreža"), QStringLiteral("sfera möbius")},
-            [this](const CommandCall& call, CommandReply reply) {
+            effectWords + QStringList{effectWords[1] + QLatin1Char(' ') + effectWords[2]},
+            [this, effectTable, effectWords](const CommandCall& call, CommandReply reply) {
                 int effect = 0; bool understood = !call.arguments.isEmpty();
                 for (const auto& word : call.arguments.split(QRegularExpression(QStringLiteral("[\\s,]+")), Qt::SkipEmptyParts)) {
-                    const QString bit = choose(word, {{{QStringLiteral("sfera"), QStringLiteral("sphere"), QStringLiteral("orbit")}, QStringLiteral("1")},
-                        {{QStringLiteral("möbius"), QStringLiteral("mobius")}, QStringLiteral("2")}, {{QStringLiteral("mreža"), QStringLiteral("wireframe")}, QStringLiteral("4")},
-                        {{QStringLiteral("ništa"), QStringLiteral("none")}, QStringLiteral("0")}});
+                    const QString bit = choose(word, effectTable);
                     if (bit.isEmpty()) understood = false; else effect |= bit.toInt();
                 }
-                if (!understood) { reply(false, QStringLiteral("Odaberi: ništa, sfera, möbius, mreža ili njihov spoj.")); return; }
+                if (!understood) {
+                    reply(false, QStringLiteral("Odaberi: %1 ili njihov spoj.").arg(effectWords.join(QStringLiteral(", ")))); return;
+                }
                 // City and waterfall styles keep the cube clear, so effects use the ring.
                 QJsonObject change{{QStringLiteral("effect"), effect}};
                 if (effect) change.insert(QStringLiteral("audioStyle"), QStringLiteral("ring"));
                 scene(change, effect ? QStringLiteral("Efekti uz stil prsten.") : QStringLiteral("Efekti su isključeni."), reply);
-            }, [sceneValue] {
+            }, [sceneValue, noEffect] {
                 const int effect = sceneValue("effect").toInt();
                 QStringList shown;
-                if (effect & 1) shown << QStringLiteral("sfera");
-                if (effect & 2) shown << QStringLiteral("möbius");
-                if (effect & 4) shown << QStringLiteral("mreža");
-                if (shown.isEmpty()) return QStringLiteral("ništa");
+                for (std::size_t index = 0; index < sceneEffects().size(); ++index)
+                    if (effect & effectBit(index)) shown << sceneEffects()[index].word;
+                if (shown.isEmpty()) return noEffect;
                 const QString last = shown.takeLast();
                 return shown.isEmpty() ? last : shown.join(QStringLiteral(", ")) + QStringLiteral(" i ") + last;
             });
@@ -7411,7 +7533,7 @@ private:
             QStringLiteral("Prethodna pjesma ili početak ove (Ctrl+B)"), playback, {}, playbackCommand(previous, QStringLiteral("Vraćam pjesmu…")),
             [this] {
                 if (!trackClockKnown_) return QString();
-                return trackProgress() > 3000 ? QStringLiteral("→ početak pjesme") : QStringLiteral("→ prethodna");
+                return trackProgress() > TrackClock::previousRestartsMs ? QStringLiteral("→ početak pjesme") : QStringLiteral("→ prethodna");
             }, playbackBlocked(previous.command));
     }
     // Declared commands are data: a name, help and steps that run other
@@ -7427,14 +7549,14 @@ private:
             const auto steps = entry.value(QStringLiteral("steps")).toArray();
             QString problem;
             if (name.isEmpty() || name.contains(QRegularExpression(QStringLiteral("[\\s/]")))) problem = QStringLiteral("ime bez razmaka i kose crte");
-            else if (steps.isEmpty() || steps.size() > 24) problem = QStringLiteral("od 1 do 24 koraka");
+            else if (steps.isEmpty() || steps.size() > Pace::mostSteps) problem = QStringLiteral("od 1 do %1 koraka").arg(Pace::mostSteps);
             for (const auto& step : steps) {
                 const auto object = step.toObject();
                 const int kinds = int(object.contains(QStringLiteral("run"))) + int(object.contains(QStringLiteral("admin")))
                     + int(object.contains(QStringLiteral("caption"))) + int(object.contains(QStringLiteral("speak")));
                 const double delay = number(object, "delay", 0);
                 if (kinds != 1) problem = QStringLiteral("svaki korak ima točno jedno od run, admin, caption, speak");
-                else if (!(delay >= 0 && delay <= 600)) problem = QStringLiteral("odgoda od 0 do 600 sekundi");
+                else if (!(delay >= 0 && delay <= Pace::longestDelay)) problem = QStringLiteral("odgoda od 0 do %1 sekundi").arg(Pace::longestDelay);
                 else if (object.contains(QStringLiteral("admin")) && !actions.contains(text(object, "admin")))
                     problem = QStringLiteral("admin smije biti cue, speak, scene ili book");
             }
@@ -7496,7 +7618,7 @@ private:
                     adminPost(name, body, [answered](QJsonObject, QString error) { answered(error.isEmpty(), error, false); });
                 };
             } else if (step.contains(QStringLiteral("caption"))) {
-                const QString words = fill(text(step, "caption")); const double shown = number(step, "seconds", 7);
+                const QString words = fill(text(step, "caption")); const double shown = number(step, "seconds", Cue::defaultSeconds);
                 label = QStringLiteral("natpis „%1”").arg(words);
                 action = [this, words, shown, answered] { caption(words, shown, [answered](bool ok, const QString& notice) { answered(ok, notice, false); }); };
             } else {
@@ -7534,7 +7656,7 @@ private:
         if (info.exists() && !commandsWatcher_.files().contains(info.absoluteFilePath())) commandsWatcher_.addPath(info.absoluteFilePath());
         QFile file(commandsFile_);
         if (!file.open(QIODevice::ReadOnly)) { commandsError_ = QStringLiteral("Datoteka naredbi nije dostupna."); return; }
-        QJsonParseError parse; const auto document = QJsonDocument::fromJson(file.read(1024 * 1024), &parse);
+        QJsonParseError parse; const auto document = QJsonDocument::fromJson(file.read(Pace::largestFile), &parse);
         if (parse.error != QJsonParseError::NoError) { commandsError_ = QStringLiteral("JSON: ") + parse.errorString(); return; }
         commandsError_ = declareCommands(fileCommands_, document.object().value(QStringLiteral("commands")).toArray(), QStringLiteral("Iz datoteke"));
         if (!commandsError_.isEmpty() && desk_) desk_->showNotice(QStringLiteral("Naredbe iz datoteke: ") + commandsError_);
@@ -7624,19 +7746,19 @@ private:
     QHash<qint64, Run> runs_;
     qint64 runIds_ = 0;
     std::vector<Delivery> deliveries_;
-    std::array<double, fleetSize> awaySince_{-1, -1, -1, -1}, backSince_{-100, -100, -100, -100};
+    std::array<double, fleetSize> awaySince_{-1, -1, -1, -1}, backSince_{longAgo, longAgo, longAgo, longAgo};
     std::array<double, fleetSize> footprints_{};   // as published in each robot's attributes
     std::array<double, 3> footprintKey_{};         // the pane's width and height and graphicsScale they were measured for
     quint64 footprintPublications_ = 0;
     int lastCarrier_ = 2, lastDeliveryKind_ = -1;   // MORUS, the cargo drone, takes the first delivery
     QString lastDeliveryText_;
-    double lastDeliveryStart_ = -100, lastAnnounced_ = -100;
+    double lastDeliveryStart_ = longAgo, lastAnnounced_ = longAgo;
     quint64 cueToken_ = 0, countdownToken_ = 0, finaleToken_ = 0, photoToken_ = 0, photoWaiting_ = 0, transportToken_ = 0;
     QString transportJob_, photoKey_;
     qint64 photoExpires_ = 0;
     party_scene::CommandCall countdownCall_;
     int jokeIndex_ = 0;
-    double countdownStart_ = -100, countdownSeconds_ = 0;
+    double countdownStart_ = longAgo, countdownSeconds_ = 0;
     QString countdownFinale_;
     QPointer<RequestDesk> desk_;
     QPointer<QWidget> returnFocus_;
@@ -7653,7 +7775,7 @@ private:
     quint64 sourceLyricsGeneration_ = 0;
     bool sourceLyricsOpen_ = false, sourceLyricsAttempted_ = false, sourceLyricsOverflow_ = false;
     QPointer<QNetworkReply> artworkReply_;
-    QCache<QString, QImage> artworkCache_{8};
+    QCache<QString, QImage> artworkCache_{Cover::cachedCovers};
     QImage artwork_;
     QByteArray artworkBytes_;
     QString artworkUrl_, artworkError_;
@@ -7695,7 +7817,7 @@ private:
     QMap<QString, QJsonObject>* textPass_ = &layerText_;
     QSet<QString> seenCues_;
     Cue cue_;
-    double cueStart_ = 0, lastExternalCue_ = -100, nextAside_ = 18;
+    double cueStart_ = 0, lastExternalCue_ = longAgo, nextAside_ = CaptionTime::firstAside;
     int effectIndex_ = 0;
     double nextEffectCheck_ = 0;
     std::size_t aside_ = 0;
