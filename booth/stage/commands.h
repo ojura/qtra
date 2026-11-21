@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace party_scene {
@@ -83,7 +84,37 @@ struct Command {
     // as /slika uključi while only showing a photograph is blocked, is empty.
     std::function<QString(const QString& argument)> blocked;
     QString blockedWith(const QString& argument = {}) const { return blocked ? blocked(argument) : QString(); }
+    // The whole argument texts the Magic box offers for what was typed after
+    // the name, such as "govor=" and then "govor=uključeno" for /postavi;
+    // without it, the choices.
+    std::function<QStringList(const QString& arguments)> complete;
+    QStringList completions(const QString& arguments) const { return complete ? complete(arguments) : choices; }
 };
+
+// A setting a module owns, which /postavi lists and sets by its key: its
+// values, its value now, and the one function that sets it. Commands that
+// change the same thing, such as /govor uključi, call that function too.
+struct Setting {
+    QString key;
+    QStringList aliases;
+    QStringList values;
+    QString help;
+    std::function<QString()> now;
+    std::function<void(const QString& value, CommandReply)> set;
+};
+// The two values of a switch, and the words that mean them.
+inline QString switchWord(bool on) { return on ? QStringLiteral("uključeno") : QStringLiteral("isključeno"); }
+inline std::optional<bool> switchValue(const QString& word)
+{
+    static const QStringList on{QStringLiteral("ukljuceno"), QStringLiteral("ukljuci"), QStringLiteral("da"), QStringLiteral("on"),
+                                QStringLiteral("true"), QStringLiteral("1")};
+    static const QStringList off{QStringLiteral("iskljuceno"), QStringLiteral("iskljuci"), QStringLiteral("ne"), QStringLiteral("off"),
+                                 QStringLiteral("false"), QStringLiteral("0")};
+    const QString folded = foldCommand(word.trimmed());
+    if (on.contains(folded)) return true;
+    if (off.contains(folded)) return false;
+    return std::nullopt;
+}
 
 // Splits "/name arguments" into its word and arguments. Returns false when the
 // text is not a command; "//text" is ordinary text that starts with a slash.
@@ -102,7 +133,9 @@ inline bool parseCommand(const QString& text, CommandCall& call)
 class Commands final : public QObject {
 public:
     // The layout number (party_registry.h).
-    enum : int { abi = 4 + PARTY_REGISTRY_ABI_SHIFT };
+    // 5: a command completes its arguments (Command::complete), and the
+    //    registry holds the modules' settings (Setting).
+    enum : int { abi = 5 + PARTY_REGISTRY_ABI_SHIFT };
     // A declared command may run commands, which may run commands; a loop ends here.
     static constexpr int maxDepth = 6;
     // The host's registry of this module's layout, created when there is none.
@@ -129,9 +162,39 @@ public:
         entries_.push_back({owner, std::move(command), names});
         ++revision_;
     }
+    // A newer registration of a key takes it over, as for command names.
+    void addSetting(QObject* owner, Setting setting)
+    {
+        const QString key = foldCommand(setting.key);
+        settings_.erase(std::remove_if(settings_.begin(), settings_.end(), [&](const SettingEntry& e) {
+            return !e.owner || foldCommand(e.setting.key) == key; }), settings_.end());
+        if (!watched_.contains(owner))
+            watched_.insert(owner, connect(owner, &QObject::destroyed, this, [this, owner] { removeOwner(owner); }));
+        settings_.push_back({owner, std::move(setting)});
+        ++revision_;
+    }
+    // Every live setting, by key.
+    std::vector<const Setting*> settings() const
+    {
+        std::vector<const Setting*> result;
+        for (const auto& entry : settings_) if (entry.owner) result.push_back(&entry.setting);
+        std::stable_sort(result.begin(), result.end(), [](const Setting* a, const Setting* b) { return foldCommand(a->key) < foldCommand(b->key); });
+        return result;
+    }
+    const Setting* findSetting(const QString& word) const
+    {
+        const QString folded = foldCommand(word.trimmed());
+        for (const auto* setting : settings()) {
+            if (foldCommand(setting->key) == folded) return setting;
+            for (const auto& alias : setting->aliases) if (foldCommand(alias) == folded) return setting;
+        }
+        return nullptr;
+    }
     void removeOwner(QObject* owner)
     {
         // QPointer is already null while its object emits destroyed().
+        settings_.erase(std::remove_if(settings_.begin(), settings_.end(), [owner](const SettingEntry& e) {
+            return !e.owner || e.owner == owner; }), settings_.end());
         entries_.erase(std::remove_if(entries_.begin(), entries_.end(), [owner](const Entry& e) {
             return !e.owner || e.owner == owner; }), entries_.end());
         if (watched_.contains(owner)) disconnect(watched_.take(owner));
@@ -257,11 +320,15 @@ private:
     // QPointer, which becomes null when this deletes it.
     void deleteIfUnowned()
     {
-        if (consoleOwner_ || std::any_of(entries_.begin(), entries_.end(), [](const Entry& e) { return bool(e.owner); })) return;
+        // An owner of a command, a setting or the console keeps the registry.
+        if (consoleOwner_ || std::any_of(entries_.begin(), entries_.end(), [](const Entry& e) { return bool(e.owner); })
+            || std::any_of(settings_.begin(), settings_.end(), [](const SettingEntry& e) { return bool(e.owner); })) return;
         delete this;
     }
     struct Entry { QPointer<QObject> owner; Command command; QStringList names; };
     std::vector<Entry> entries_;
+    struct SettingEntry { QPointer<QObject> owner; Setting setting; };
+    std::vector<SettingEntry> settings_;
     QHash<QObject*, QMetaObject::Connection> watched_;
     quint64 revision_ = 0;
     QPointer<QObject> consoleOwner_;

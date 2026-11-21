@@ -2553,6 +2553,12 @@ private:
         }
         if (commands_) for (const auto* command : commands_->list()) names.append(command->name);
         if (commands_) for (const auto& word : commands_->words()) words.append(word.word);
+        // The modules' settings as /postavi lists them, with the values now.
+        QJsonArray settings;
+        if (commands_) for (const auto* setting : commands_->settings())
+            settings.append(QJsonObject{{QStringLiteral("key"), setting->key}, {QStringLiteral("aliases"), QJsonArray::fromStringList(setting->aliases)},
+                                        {QStringLiteral("values"), QJsonArray::fromStringList(setting->values)},
+                                        {QStringLiteral("value"), setting->now ? setting->now() : QString()}});
         // The row drawn open with its whole help, and why: one row left, or the
         // selection or the pointer rested on it.
         QJsonObject expanded;
@@ -2562,7 +2568,7 @@ private:
                         {QStringLiteral("opening"), results_->opening()}};
         return {{QStringLiteral("mode"), commandMode()}, {QStringLiteral("busy"), commandBusy_}, {QStringLiteral("runs"), commandRuns_},
                 {QStringLiteral("suggestions"), rows}, {QStringLiteral("blocked"), blocked}, {QStringLiteral("names"), names},
-                {QStringLiteral("words"), words}, {QStringLiteral("expanded"), expanded},
+                {QStringLiteral("words"), words}, {QStringLiteral("settings"), settings}, {QStringLiteral("expanded"), expanded},
                 {QStringLiteral("last"), lastCommand_}};
     }
     // Lists the commands that match the typed name, or the first argument's
@@ -2593,7 +2599,7 @@ private:
             const QString typed = party_scene::foldCommand(call.arguments);
             // The choice that is already the state is a self-loop: picking it changes nothing.
             const QString current = party_scene::foldCommand(value(chosen->now));
-            for (const auto& choice : chosen->choices)
+            for (const auto& choice : chosen->completions(call.arguments))
                 if (party_scene::foldCommand(choice).startsWith(typed))
                     rows.push_back({QStringLiteral("/%1 %2").arg(call.word, choice), QStringLiteral("/%1 %2").arg(call.word, choice),
                                     MagicChoice, choice, QStringLiteral("/") + call.word, chosen->help, chosen->group, int(typed.size()),
@@ -2610,7 +2616,7 @@ private:
             const QString typed = party_scene::foldCommand(call.word);
             for (const auto& [name, command, alias] : commands_->words()) {
                 if (!party_scene::foldCommand(name).startsWith(typed)) continue;
-                const bool argument = !command->usage.isEmpty() || !command->choices.isEmpty();
+                const bool argument = !command->usage.isEmpty() || !command->choices.isEmpty() || bool(command->complete);
                 rows.push_back({QStringLiteral("/%1 %2").arg(name, alias ? QString() : command->usage).simplified() + QStringLiteral(": ") + command->help,
                                 QStringLiteral("/") + name + (argument && !alias ? QStringLiteral(" ") : QString()),
                                 MagicCommand, QStringLiteral("/") + name,
@@ -2692,7 +2698,7 @@ private:
                     searchOverride_ = QStringLiteral("music"); cancelSearch(); ++searchVersion_; searchDelay_.stop(); search();
                 });
             }});
-        commands_->add(this, {QStringLiteral("pomoć"), {QStringLiteral("pomoc"), QStringLiteral("help"), QStringLiteral("?")}, QStringLiteral("[naredba]"),
+        party_scene::Command help{QStringLiteral("pomoć"), {QStringLiteral("pomoc"), QStringLiteral("help"), QStringLiteral("?")}, QStringLiteral("[naredba]"),
             QStringLiteral("Popis naredbi, ili sve o jednoj"), QStringLiteral("Razgovor"), {},
             [this](const party_scene::CommandCall& call, party_scene::CommandReply reply) {
                 if (!call.arguments.isEmpty()) { describeCommand(call, reply); return; }
@@ -2724,7 +2730,52 @@ private:
                 }
                 reply(true, QStringLiteral("%1 naredbi, %2 imena. Klik na naredbu stavlja je u Magic box; Tab dovršava, ↑ vraća prošle.")
                                 .arg(commands).arg(words.size()));
-            }});
+            }};
+        // /pomoć completes the name of the command it describes.
+        help.complete = [this](const QString&) {
+            QStringList words;
+            for (const auto& word : commands_->words()) words << word.word;
+            return words;
+        };
+        commands_->add(this, std::move(help));
+        // /postavi lists the modules' settings, or sets one: key=value. It
+        // completes the keys, then the values of the key typed.
+        party_scene::Command settings{QStringLiteral("postavi"), {QStringLiteral("set"), QStringLiteral("postavke")}, QStringLiteral("[ključ=vrijednost]"),
+            QStringLiteral("Postavke modula: bez argumenta popis s vrijednostima, ključ=vrijednost mijenja jednu"), QStringLiteral("Razgovor"), {},
+            [this](const party_scene::CommandCall& call, party_scene::CommandReply reply) {
+                const auto all = commands_->settings();
+                QStringList keys;
+                for (const auto* setting : all) keys << setting->key;
+                const QString arguments = call.arguments.trimmed();
+                if (arguments.isEmpty()) {
+                    for (const auto* setting : all)
+                        call.say(QStringLiteral("%1 = %2   (%3)   %4").arg(setting->key, setting->now ? setting->now() : QString(),
+                                                                          setting->values.join(QLatin1Char('|')), setting->help));
+                    reply(true, QStringLiteral("%1 postavki. /postavi ključ=vrijednost mijenja jednu.").arg(all.size()));
+                    return;
+                }
+                static const QRegularExpression separator(QStringLiteral("\\s*=\\s*|\\s+"));
+                const QStringList parts = arguments.split(separator, Qt::SkipEmptyParts);
+                const auto* setting = commands_->findSetting(parts.value(0));
+                if (!setting) { reply(false, QStringLiteral("Nema postavke %1. Postavke: %2.").arg(parts.value(0), keys.join(QStringLiteral(", ")))); return; }
+                if (parts.size() < 2) { reply(true, QStringLiteral("%1 = %2").arg(setting->key, setting->now ? setting->now() : QString())); return; }
+                // A copy: the setter may run after its owner has gone and the
+                // registry has dropped the entry.
+                const auto set = setting->set;
+                set(parts.mid(1).join(QLatin1Char(' ')), reply);
+            }};
+        settings.complete = [this](const QString& arguments) {
+            QStringList offers;
+            const qsizetype equals = arguments.indexOf(QLatin1Char('='));
+            if (equals < 0) {
+                for (const auto* setting : commands_->settings()) offers << setting->key + QLatin1Char('=');
+                return offers;
+            }
+            if (const auto* setting = commands_->findSetting(arguments.left(equals)))
+                for (const auto& value : setting->values) offers << setting->key + QLatin1Char('=') + value;
+            return offers;
+        };
+        commands_->add(this, std::move(settings));
         registerConsoleCommands();
     }
     // The console's own commands: its view, history, re-runs and housekeeping.
@@ -4214,6 +4265,34 @@ public:
         setProperty("requestBaseUrl", url);
         if (desk_) desk_->setBase(requestUrl());
         updateSourceLyrics();
+    }
+    // The service's switches, each changed in one place: /postavi and the
+    // commands that change the same thing (/govor, /vic, /slika) call these.
+    // `on` empty asks for the state without changing it.
+    void configureSpeech(std::optional<bool> on, party_scene::CommandReply reply)
+    {
+        QJsonObject body; if (on) body.insert(QStringLiteral("speechEnabled"), *on);
+        adminPost(QStringLiteral("configure"), body, [reply](QJsonObject data, QString error) {
+            if (!error.isEmpty()) { reply(false, QStringLiteral("Govor nije promijenjen: ") + error); return; }
+            const auto speech = data.value(QStringLiteral("speech")).toObject();
+            reply(true, !speech.value(QStringLiteral("available")).toBool() ? QStringLiteral("Govor nije dostupan na ovom računalu.")
+                        : speech.value(QStringLiteral("enabled")).toBool() ? QStringLiteral("Govor je uključen.") : QStringLiteral("Govor je isključen."));
+        });
+    }
+    void configureAutoJokes(bool on, party_scene::CommandReply reply)
+    {
+        adminPost(QStringLiteral("configure"), {{QStringLiteral("autoJokes"), on}}, [reply](QJsonObject data, QString error) {
+            if (!error.isEmpty()) { reply(false, QStringLiteral("Vicevi nisu promijenjeni: ") + error); return; }
+            reply(true, data.value(QStringLiteral("autoJokes")).toBool(true) ? QStringLiteral("Pozornica opet sama ubaci vic kad je tiho.")
+                                                                             : QStringLiteral("Pozornica više sama ne ubacuje viceve; /vic ih i dalje govori."));
+        });
+    }
+    void configurePhotos(bool on, party_scene::CommandReply reply)
+    {
+        adminPost(QStringLiteral("configure"), {{QStringLiteral("bookEnabled"), on}}, [reply](QJsonObject data, QString error) {
+            if (!error.isEmpty()) { reply(false, QStringLiteral("Fotografije nisu promijenjene: ") + error); return; }
+            reply(true, data.value(QStringLiteral("bookEnabled")).toBool() ? QStringLiteral("Fotografije su uključene.") : QStringLiteral("Fotografije su isključene."));
+        });
     }
     void setLyricsMode(bool enabled)
     {
@@ -7003,6 +7082,30 @@ private:
                 if (call.arguments.simplified().isEmpty()) { reply(false, QStringLiteral("Što da kažem? /reci Dobro došli u laboratorij!")); return; }
                 speakLine(call.arguments.simplified(), reply, &call);
             }, aloud);
+        // The stage's settings for /postavi: switches, each read from where
+        // it is kept and set by the one function that changes it.
+        const auto addSwitch = [this](QString key, QStringList aliases, QString help, std::function<bool()> isOn,
+                                      std::function<void(bool, CommandReply)> apply) {
+            commands_->addSetting(this, {key, std::move(aliases), {party_scene::switchWord(true), party_scene::switchWord(false)}, std::move(help),
+                [isOn] { return party_scene::switchWord(isOn()); },
+                [key, apply](const QString& value, CommandReply reply) {
+                    const auto on = party_scene::switchValue(value);
+                    if (!on) { reply(false, QStringLiteral("%1: upiši %2 ili %3.").arg(key, party_scene::switchWord(true), party_scene::switchWord(false))); return; }
+                    apply(*on, reply);
+                }});
+        };
+        addSwitch(QStringLiteral("govor"), {QStringLiteral("speech")}, QStringLiteral("DJ izgovara posvete, /reci i viceve"),
+            [this] { return state_.value(QStringLiteral("speech")).toObject().value(QStringLiteral("enabled")).toBool(); },
+            [this](bool on, CommandReply reply) { configureSpeech(on, reply); });
+        addSwitch(QStringLiteral("vicevi"), {QStringLiteral("jokes"), QStringLiteral("autoJokes")}, QStringLiteral("Pozornica sama ubacuje vic kad je tiho"),
+            [this] { return state_.value(QStringLiteral("autoJokes")).toBool(true); },
+            [this](bool on, CommandReply reply) { configureAutoJokes(on, reply); });
+        addSwitch(QStringLiteral("slike"), {QStringLiteral("fotografije"), QStringLiteral("photos")}, QStringLiteral("Fotografije iz knjige na pozornici"),
+            [this] { return state_.value(QStringLiteral("bookEnabled")).toBool(true); },
+            [this](bool on, CommandReply reply) { configurePhotos(on, reply); });
+        addSwitch(QStringLiteral("stihovi"), {QStringLiteral("lyrics")}, QStringLiteral("Stihovi trenutne pjesme"),
+            [this] { return lyricsMode_; },
+            [this](bool on, CommandReply reply) { setLyricsMode(on); reply(true, on ? QStringLiteral("Stihovi su otvoreni.") : QStringLiteral("Stihovi su zatvoreni.")); });
         add(QStringLiteral("govor"), {QStringLiteral("tts"), QStringLiteral("speech")}, QStringLiteral("uključi|isključi|stanje"),
             QStringLiteral("Uključuje ili isključuje izgovor"), speech, {QStringLiteral("uključi"), QStringLiteral("isključi"), QStringLiteral("stanje")},
             [this](const CommandCall& call, CommandReply reply) {
@@ -7010,13 +7113,7 @@ private:
                     {{QStringLiteral("isključi"), QStringLiteral("off"), QStringLiteral("ne")}, QStringLiteral("off")},
                     {{QStringLiteral("stanje"), QStringLiteral("status"), QString()}, QStringLiteral("status")}});
                 if (choice.isEmpty()) { reply(false, QStringLiteral("Odaberi: /govor uključi, /govor isključi ili /govor stanje.")); return; }
-                QJsonObject body; if (choice != QStringLiteral("status")) body.insert(QStringLiteral("speechEnabled"), choice == QStringLiteral("on"));
-                adminPost(QStringLiteral("configure"), body, [reply](QJsonObject data, QString error) {
-                    if (!error.isEmpty()) { reply(false, QStringLiteral("Govor nije promijenjen: ") + error); return; }
-                    const auto speech = data.value(QStringLiteral("speech")).toObject();
-                    reply(true, !speech.value(QStringLiteral("available")).toBool() ? QStringLiteral("Govor nije dostupan na ovom računalu.")
-                                : speech.value(QStringLiteral("enabled")).toBool() ? QStringLiteral("Govor je uključen.") : QStringLiteral("Govor je isključen."));
-                });
+                configureSpeech(choice == QStringLiteral("status") ? std::nullopt : std::optional<bool>(choice == QStringLiteral("on")), reply);
             }, [this] {
                 const auto speech = state_.value(QStringLiteral("speech")).toObject();
                 if (!speech.value(QStringLiteral("available")).toBool()) return QStringLiteral("bez glasa");
@@ -7034,15 +7131,7 @@ private:
             [this, jokeChoices](const CommandCall& call, CommandReply reply) {
                 const QString choice = choose(call.arguments, jokeChoices);
                 if (choice.isEmpty()) { reply(false, QStringLiteral("Odaberi: /vic, /vic uključeno ili /vic isključeno.")); return; }
-                if (choice != QStringLiteral("tell")) {
-                    adminPost(QStringLiteral("configure"), {{QStringLiteral("autoJokes"), choice == QStringLiteral("on")}},
-                        [reply](QJsonObject data, QString error) {
-                            if (!error.isEmpty()) { reply(false, QStringLiteral("Vicevi nisu promijenjeni: ") + error); return; }
-                            reply(true, data.value(QStringLiteral("autoJokes")).toBool(true) ? QStringLiteral("Pozornica opet sama ubaci vic kad je tiho.")
-                                                                                             : QStringLiteral("Pozornica više sama ne ubacuje viceve; /vic ih i dalje govori."));
-                        });
-                    return;
-                }
+                if (choice != QStringLiteral("tell")) { configureAutoJokes(choice == QStringLiteral("on"), reply); return; }
                 const auto& jokes = commandJokes();
                 const QString words = jokes[jokeIndex_++ % jokes.size()];
                 if (voiceTakesLine()) speakLine(words, reply);
@@ -7133,15 +7222,7 @@ private:
                               + text(moment, "title", text(moment, "caption", QStringLiteral("fotografija iz knjige"))) + QLatin1Char('.'));
                     return;
                 }
-                if (choice == QStringLiteral("on") || choice == QStringLiteral("off")) {
-                    adminPost(QStringLiteral("configure"), {{QStringLiteral("bookEnabled"), choice == QStringLiteral("on")}},
-                        [reply](QJsonObject data, QString error) {
-                            if (!error.isEmpty()) { reply(false, QStringLiteral("Fotografije nisu promijenjene: ") + error); return; }
-                            reply(true, data.value(QStringLiteral("bookEnabled")).toBool() ? QStringLiteral("Fotografije su uključene.")
-                                                                                             : QStringLiteral("Fotografije su isključene."));
-                        });
-                    return;
-                }
+                if (choice == QStringLiteral("on") || choice == QStringLiteral("off")) { configurePhotos(choice == QStringLiteral("on"), reply); return; }
                 if (!enabled) { reply(false, QStringLiteral("Fotografije su isključene; uključi ih s /slika uključi.")); return; }
                 const auto lack = des_ ? des_->lack(photoCommand_.input()) : qtra::DesOffer{};
                 if (!des_ || party_scene::DesCommand::blocks(lack)) {

@@ -338,6 +338,14 @@ private:
         }
         saveFormCycle(); invalidateScene();
     }
+    // Sets the lens's enlarging and says so: the setting "zumiranje" and
+    // /matrica zumiraj both answer through it.
+    void zoomLens(bool on, party_scene::CommandReply reply)
+    {
+        setLensZoom(on);
+        reply(true, lensZoom_ ? QStringLiteral("Povećavanje aktivnog dijela je uključeno.")
+                              : QStringLiteral("Povećavanje aktivnog dijela je isključeno; ostatak se samo zatamni."));
+    }
     // The lens button stands in the board's lower right corner while the
     // matrix act is on stage (DesView::lensButtonPlace).
     void placeLensButton()
@@ -579,15 +587,11 @@ private:
                 // enlarging on or off without changing the act.
                 if (folded == party_scene::foldCommand(matrixWord()) && !call.arguments.trimmed().isEmpty()) {
                     QStringList parts = party_scene::foldCommand(call.arguments.simplified()).split(QRegularExpression(QStringLiteral("[\\s=]+")), Qt::SkipEmptyParts);
-                    const QString what = parts.value(0), value = parts.value(1);
-                    const QStringList on{QStringLiteral("ukljuceno"), QStringLiteral("ukljuci"), QStringLiteral("da"), QStringLiteral("on")};
-                    const QStringList off{QStringLiteral("iskljuceno"), QStringLiteral("iskljuci"), QStringLiteral("ne"), QStringLiteral("off")};
-                    if (what != QStringLiteral("zumiraj") || (!on.contains(value) && !off.contains(value))) {
+                    const auto on = party_scene::switchValue(parts.value(1));
+                    if (parts.value(0) != QStringLiteral("zumiraj") || !on) {
                         reply(false, QStringLiteral("Upiši /matrica zumiraj uključeno ili /matrica zumiraj isključeno.")); return;
                     }
-                    setLensZoom(on.contains(value));
-                    reply(true, lensZoom_ ? QStringLiteral("Povećavanje aktivnog dijela je uključeno.")
-                                          : QStringLiteral("Povećavanje aktivnog dijela je isključeno; ostatak se samo zatamni."));
+                    zoomLens(*on, reply);
                     return;
                 }
                 QString act;
@@ -617,6 +621,16 @@ private:
                 for (const auto& [croatian, act] : names) if (act == shown) shown = croatian;
                 return act_ == QStringLiteral("auto") ? shown : QStringLiteral("samo ") + shown;
             }, danceCommand_.blockedHook(des_, free)});
+        // The same switch for /postavi zumiranje=uključeno|isključeno.
+        commands_->addSetting(this, {QStringLiteral("zumiranje"), {QStringLiteral("zoom"), QStringLiteral("lensZoom")},
+            {party_scene::switchWord(true), party_scene::switchWord(false)},
+            QStringLiteral("Matrica povećava aktivni dio; isključeno samo zatamni ostatak"),
+            [this] { return party_scene::switchWord(lensZoom_); },
+            [this](const QString& value, party_scene::CommandReply reply) {
+                const auto on = party_scene::switchValue(value);
+                if (!on) { reply(false, QStringLiteral("zumiranje: upiši uključeno ili isključeno.")); return; }
+                zoomLens(*on, reply);
+            }});
         commands_->add(this, {confettiCommand_.name(), {QStringLiteral("confetti"), QStringLiteral("bum")}, QString(),
             QStringLiteral("Topovi konfeta iz oba donja kuta"), QStringLiteral("Ples"), {},
             [this](const party_scene::CommandCall& call, party_scene::CommandReply reply) {

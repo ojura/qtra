@@ -262,7 +262,9 @@ class Service(BaseHTTPRequestHandler):
                     self.server.speak_reply_gate.wait(10)
                 return self.reply({"queued": False, "error": "Croatian speech is unavailable; the text stays on screen."})
             if action == "configure":
-                return self.reply({"speech": {"available": True, "enabled": bool(data.get("speechEnabled", False))}})
+                # The service answers with the switches it keeps, as set now.
+                return self.reply({"speech": {"available": True, "enabled": bool(data.get("speechEnabled", False))},
+                                   **{key: data[key] for key in ("autoJokes", "bookEnabled") if key in data}})
             if action == "book":
                 return self.reply({"bookMoment": {"title": "Fixture photo"}})
             if action == "scene":
@@ -1482,6 +1484,70 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
             return jobs[-1] if jobs and (state is None or jobs[-1]["state"] == state) else None
         self.eventually(lambda: find() is not None, f"{line} did not reach the console as {state or 'a run'}")
         return find()
+
+    def test_postavi_lists_completes_and_sets_the_modules_settings(self):
+        """/postavi lists every module's settings with their values, and
+        key=value sets one through the same function as the command that
+        changes it. Completion offers the keys, then the typed key's values,
+        and /pomoć completes the name of the command it describes."""
+        (self.folder / "admin-token").write_text("private-fixture-token")
+        self.run_stage(stateFile=str(self.state_file))
+
+        def settings():
+            return {setting["key"]: setting for setting in self.run_stage()["commands"]["settings"]}
+
+        def configured(count):
+            self.eventually(lambda: sum(a["action"] == "configure" for a in self.server.admin_actions) >= count,
+                            "the setting did not reach the service")
+            return [a["body"] for a in self.server.admin_actions if a["action"] == "configure"][count - 1]
+
+        keys = sorted(settings())
+        self.assertEqual(keys, ["govor", "slike", "stihovi", "vicevi"])
+        # The fixture's state has autoJokes off and leaves bookEnabled at its default.
+        self.assertEqual((settings()["vicevi"]["value"], settings()["slike"]["value"]), ("isključeno", "uključeno"))
+        self.assertEqual(self.magic("/postavi ", enter=False)["commands"]["suggestions"], [f"/postavi {key}=" for key in keys])
+        self.assertEqual(self.magic("/postavi vic", enter=False)["commands"]["suggestions"], ["/postavi vicevi="])
+        self.key("Tab")
+        self.eventually(lambda: self.composer_text() == "/postavi vicevi=", "Tab did not complete the key")
+        self.assertEqual(self.run_stage()["commands"]["suggestions"], ["/postavi vicevi=uključeno", "/postavi vicevi=isključeno"])
+        self.assertEqual(self.magic("/postavi vicevi=u", enter=False)["commands"]["suggestions"], ["/postavi vicevi=uključeno"])
+
+        self.magic("/postavi vicevi=uključeno")
+        self.assertEqual(configured(1), {"autoJokes": True})
+        self.assertEqual(self.console_job("/postavi vicevi=uključeno", "ok")["notice"], "Pozornica opet sama ubaci vic kad je tiho.")
+        # An alias and a space work as well as the key and "=".
+        self.magic("/postavi jokes off")
+        self.assertEqual(configured(2), {"autoJokes": False})
+        self.magic("/postavi slike=isključeno")
+        self.assertEqual(configured(3), {"bookEnabled": False})
+        self.assertEqual(self.console_job("/postavi slike=isključeno", "ok")["notice"], "Fotografije su isključene.")
+        # /govor and /postavi govor change speech through the same function.
+        self.magic("/postavi govor=uključeno")
+        self.assertEqual(configured(4), {"speechEnabled": True})
+        self.assertEqual(self.console_job("/postavi govor=uključeno", "ok")["notice"], "Govor je uključen.")
+        # The lyrics switch is the stage's own and changes without the service.
+        self.magic("/postavi stihovi=uključeno")
+        self.eventually(lambda: settings()["stihovi"]["value"] == "uključeno", "/postavi stihovi did not open the lyrics")
+        self.magic("/postavi stihovi=isključeno")
+        self.eventually(lambda: settings()["stihovi"]["value"] == "isključeno", "/postavi stihovi did not close the lyrics")
+
+        # A value outside the switch and an unknown key are refused and say why.
+        self.magic("/postavi vicevi=možda")
+        self.assertEqual(self.console_job("/postavi vicevi=možda", "failed")["notice"], "vicevi: upiši uključeno ili isključeno.")
+        self.magic("/postavi boja=plava")
+        self.assertEqual(self.console_job("/postavi boja=plava", "failed")["notice"],
+                         "Nema postavke boja. Postavke: " + ", ".join(keys) + ".")
+        self.assertEqual(len([a for a in self.server.admin_actions if a["action"] == "configure"]), 4, "a refused setting reached the service")
+        # Without arguments it lists every setting, its value and its values.
+        self.magic("/postavi")
+        listed = self.console_job("/postavi", "ok")
+        self.assertEqual([o["text"].split(" = ")[0] for o in listed["output"] if o["kind"] == "info"], keys)
+        self.assertIn("stihovi = isključeno   (uključeno|isključeno)   Stihovi trenutne pjesme", [o["text"] for o in listed["output"]])
+
+        words = self.run_stage()["commands"]["words"]
+        self.assertEqual(sorted(self.magic("/pomoć pos", enter=False)["commands"]["suggestions"]),
+                         sorted(f"/pomoć {word}" for word in words if word.startswith("pos")))
+        self.assertIn("/pomoć postavi", self.magic("/pomoć pos", enter=False)["commands"]["suggestions"])
 
     def test_magic_box_commands_list_complete_and_run(self):
         (self.folder / "admin-token").write_text("private-fixture-token")

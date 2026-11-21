@@ -867,8 +867,9 @@ The board's `focus` status reports the hold as `leadMs` (-1 while the lens
 is not open on the rule's flow) and the flow the lens shows as `lensFlow`.
 
 A button in the board's lower right corner, a play sign under a magnifying
-glass, turns the enlarging on and off, as does `/matrica zumiraj uključeno` or
-`/matrica zumiraj isključeno` (which do not change the act). With it off, the
+glass, turns the enlarging on and off, as do `/matrica zumiraj uključeno` and
+`/matrica zumiraj isključeno` (which do not change the act) and the setting
+`/postavi zumiranje=uključeno|isključeno`. With it off, the
 flow in focus stays in its place on the map and only the rest of the map steps
 back around it, at the same pace and with the same hold before its dots run.
 The button shows only in the matrix act and stands on the cube, as the stage's
@@ -1032,14 +1033,17 @@ carry in a property (`partySceneAbi`, `partyFormationAbi`, `partyCommandsAbi`).
 The number changes whenever the layout of the class, or of a type it holds,
 changes. The scene's is 8 since sprites gained their opacity and fade group,
 so the audio, orbit, Möbius, stage and dance modules go live together after
-that change. `include/demo/party_registry.h` states the rule the three share.
+that change. The commands' is 5 since commands complete their arguments and the
+registry holds the modules' settings, so the stage and the dance go live
+together after that change. `include/demo/party_registry.h` states the rule
+the three share.
 
 A module's `acquire` returns the cube's direct child with the registry's name
 and the module's own layout number, and creates one when there is none, so a
 module always gets a registry. The acquiring code has no adapter for an object
 of another layout, so it leaves that object to the modules of its layout. The
-scene deletes itself when its last owner leaves, and the commands when their
-last command owner and the console owner have left. Only those removals delete
+scene deletes itself when its last owner leaves, and the commands when the
+last owner of a command or a setting and the console owner have left. Only those removals delete
 an object, so a module that has just acquired one keeps it until its first
 registration. The marks object stays when its provider leaves, because the
 stage reads it through the pointer it acquired when it was built (see
@@ -1119,7 +1123,8 @@ the cube's registries in child order with their layout numbers.
 
 `booth/stage/commands.h` owns a third shared object, `partyCommands`,
 one per registry layout (see [Registry layouts](#registry-layouts)). It deletes
-itself when its last command owner and its console owner have left.
+itself when the last owner of a command or a setting and its console owner
+have left.
 A module registers the commands it can carry out with itself as the owner; the
 desk lists, completes and dispatches whatever is registered at that moment.
 A command has a name, aliases, a usage line, a one-line help, a group and the
@@ -1128,10 +1133,25 @@ diacritics. A name or alias registered again replaces the older command, and an
 owner's commands leave with it, so a released or reloaded module takes its
 commands along without restarting the desk. The stage owns the speech, scene,
 caption, robot, countdown, photo, lyrics and playback commands, the dance owns
-`/ples` and `/konfeti`, and the desk owns `/pjesma`, `/pomoć` and the console
-commands. A command reports back once with whether it did what it says and a
+`/ples` and `/konfeti`, and the desk owns `/pjesma`, `/pomoć`, `/postavi` and the
+console commands. A command reports back once with whether it did what it says and a
 notice; a second reply is ignored. It may also write console output lines, before
-or after that reply.
+or after that reply. The desk completes a command's first argument from its
+`complete` function when it has one, given what was typed, and from its choices
+otherwise: `/pomoć` completes every command word, and `/postavi` the setting
+keys followed by `=`, then the values of the key typed.
+
+The registry also holds the modules' settings, with the same owners: a
+setting has a key, aliases, its values, a help line, a function that reads its
+value now and one that sets it and replies like a command. `/postavi` lists
+them with their values and `/postavi ključ=vrijednost` (or `ključ vrijednost`)
+sets one; the desk's `commands.settings` status reports the same list. The
+stage's switches are `govor` (the service's `speechEnabled`), `vicevi`
+(`autoJokes`), `slike` (`bookEnabled`) and `stihovi` (the lyrics view), and the
+dance's is `zumiranje` (the matrix board's enlarging). Each is set by the one
+function that `/govor`, `/vic`, `/slika`, Ctrl+L or `/matrica zumiraj` also
+calls, and accepts `uključeno`, `isključeno` and their short forms (`uključi`,
+`da`, `on`, `true`, `1` and the opposites).
 
 Service commands post to `/api/admin/<action>` with the local admin token and
 the `qtra-native` operator label; a remote service or a missing token refuses
@@ -1261,7 +1281,8 @@ restarts. The console's own commands:
 
 | Command | Effect |
 | --- | --- |
-| `/pomoć [naredba]` | lists every command in the console once, grouped, with its usage, help and the other words it answers to on the same row; or everything about one: names, usage, choices, group and module |
+| `/pomoć [naredba]` | lists every command in the console once, grouped, with its usage, help and the other words it answers to on the same row; or everything about one: names, usage, choices, group and module. Completes the command's name |
+| `/postavi [ključ=vrijednost]` | lists the modules' settings with their values and choices, or sets one |
 | `/povijest [broj]` | the last typed commands |
 | `/ponovi [#posao]` | runs the last command, or a numbered run, again, nested under itself |
 | `/prikaz sve\|razgovor\|konzola` | shows everything, only the conversation or only the console; the line above the transcript names a partial view and counts the messages it hides |

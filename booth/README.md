@@ -56,7 +56,7 @@ commands.
 | Izgled | `/scena roboti\|laseri\|orbita\|tiho\|auto`, `/stil grad\|slap\|prsten`, `/motiv <rekvizit>\|auto` (for the current song), `/energija 0–100`, `/paleta narančasta\|led`, `/veličina 75–200`, `/efekt ništa\|sfera\|möbius\|mreža` |
 | Ples | `/ples <ples>\|auto\|zadrži`, the direct jumps `/disko`, `/trake`, `/konga`, `/stadion`, `/kolo`, `/tramvaj`, `/matrica`, `/matrica zumiraj uključeno\|isključeno` (the matrix board's enlarging), and `/konfeti` |
 | Reprodukcija | `/pauza`, `/dalje`, `/natrag`, with the same guards as Ctrl+P, Ctrl+N and Ctrl+B |
-| Razgovor | `/pjesma <upit>` searches the catalogue even when the text reads like a message; `/pomoć [naredba]` lists every command, or everything about one, in the console |
+| Razgovor | `/pjesma <upit>` searches the catalogue even when the text reads like a message; `/pomoć [naredba]` lists every command, or everything about one, in the console, and completes the command's name; `/postavi` lists the modules' settings with their values, and `/postavi ključ=vrijednost` sets one: `govor`, `vicevi`, `slike`, `stihovi` and `zumiranje`, each `uključeno\|isključeno`, with Tab completing the key and then the value |
 | Konzola | `/povijest`, `/ponovi [#posao]`, `/prikaz sve\|razgovor\|konzola`, `/moduli`, `/ispiši <tekst>`, `/očisti`, `/kopiraj` |
 
 Speech needs `/govor uključi` and a playing song; without them the words still

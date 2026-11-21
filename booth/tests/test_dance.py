@@ -723,6 +723,15 @@ class PartyDance(unittest.TestCase):
         self.assertFalse(self.run_dance(handover=True)["lensZoom"])
         self.run_dance(lensZoom=True)
         self.assertTrue(self.run_dance()["lensButton"]["checked"])
+        # The same switch is the dance's setting for /postavi, listed with the
+        # stage's and set through the function /matrica zumiraj uses.
+        zoom = {s["key"]: s for s in self.stage.run_stage()["commands"]["settings"]}["zumiranje"]
+        self.assertEqual((zoom["value"], zoom["values"]), ("uključeno", ["uključeno", "isključeno"]))
+        self.stage.run_stage(runCommand="/postavi zumiranje=isključeno", sender="test")
+        self.stage.eventually(lambda: not self.run_dance()["lensZoom"], "/postavi zumiranje=isključeno did not turn the enlarging off")
+        self.assertFalse(self.run_dance()["lensButton"]["checked"])
+        self.stage.run_stage(runCommand="/postavi zoom on", sender="test")
+        self.stage.eventually(lambda: self.run_dance()["lensZoom"], "/postavi zoom on did not turn the enlarging on")
         self.run_dance(act="disco")
         self.stage.eventually(lambda: not self.run_dance()["lensButton"]["visible"], "the lens button stayed after the act changed")
         self.run_dance(restore=True)
@@ -1657,6 +1666,9 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual(set(theirs["commands"]["names"]), {"ples", "konfeti"})
         self.assertFalse({"ples", "konfeti"} & set(ours["commands"]["names"]))
         self.assertFalse({"ples", "konfeti"} & {c["name"] for c in stage["magicCommands"]["commands"]})
+        # Settings go with the commands: the dance's switch is in its own layout.
+        self.assertEqual(theirs["commands"]["settings"], ["zumiranje"])
+        self.assertNotIn("zumiranje", ours["commands"]["settings"])
         self.assertTrue(ours["commands"]["console"])
         self.assertFalse(theirs["commands"]["console"])
         self.assertFalse(ours["formations"]["active"])
@@ -1715,6 +1727,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         final = normal()
         self.assertEqual(final["scene"]["owners"], 1)
         self.assertEqual(set(final["commands"]["names"]), {"ples", "konfeti"})
+        self.assertEqual(final["commands"]["settings"], ["zumiranje"])
         self.assertTrue(final["formations"]["active"])
         self.assertFalse(shifted()["formations"]["active"])
         before = self.run_dance()["frames"]
@@ -1874,7 +1887,8 @@ void run(const RuntimeAgentHost* host) {
         result.insert("scene",scene->status());
     if(auto* commands=findRegistry<Commands>(cube,"partyCommands","partyCommandsAbi",Commands::abi)) {
         QJsonArray names; for(const auto* command:commands->list()) names.append(command->name);
-        result.insert("commands",QJsonObject{{"names",names},{"console",commands->hasConsole()}});
+        QJsonArray settings; for(const auto* setting:commands->settings()) settings.append(setting->key);
+        result.insert("commands",QJsonObject{{"names",names},{"settings",settings},{"console",commands->hasConsole()}});
     }
     if(auto* formations=findRegistry<Formations>(cube,"partyFormations","partyFormationAbi",Formations::abi))
         result.insert("formations",QJsonObject{{"active",formations->active()},
