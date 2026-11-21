@@ -152,6 +152,14 @@ such claims before sending them, and challenge them in reports you relay.
 - **One live step at a time:** a step that changes the running host or the
   party service waits for the lead's go, which the lead gives only while no
   other live step is in progress.
+- **Checks in a live procedure:** each check is one of two kinds. A check on
+  the host's state after a load, install, write or release fails into recovery.
+  A precondition of the next write (a planner's answer, a file's hash, an entry
+  that must exist) fails into writing nothing, keeping what is verified, and
+  reporting. A target of a live write is confirmed beforehand by the tool that
+  will perform the write, such as the patch service's `check` action, not by a
+  weaker rule of the procedure's own. A comparison with an earlier reading says
+  which fields may differ and why.
 - **Landing order is readiness:** each change lands when its own tests pass, and
   later ones rebase onto it. Never make one agent wait for another's landing.
 - **Waits:** never wait more than about 270 s in one go, whether in a
