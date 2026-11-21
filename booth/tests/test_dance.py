@@ -619,13 +619,15 @@ class PartyDance(unittest.TestCase):
         self.assertEqual(self.stage.run_stage()["sceneDepth"]["error"], "")
         self.run_dance(restore=True)
 
-    def test_the_board_covers_the_stages_panels_and_keeps_a_place_for_the_song_card(self):
-        # The matrix act's board takes the pane from its top down to the docks
-        # and covers the stage's own header and cards, the QR code included
-        # (Formation::covers): the stage leaves them out, shows its control
-        # buttons faintly over the board, and shows the song card in the box
-        # the board keeps free at its lower left (Formation::songCard), where
-        # nothing keeps clear of it. The robots stay in front of the board.
+    def test_the_board_covers_the_stages_panels_and_shows_the_song_card_in_its_cut(self):
+        # The matrix act's board stands at the top of the pane at its earlier
+        # size, so its arrangement is the one it had a quarter of the pane
+        # lower, and covers the stage's own header and cards, the QR code
+        # included (Formation::covers): the stage leaves them out, shows its
+        # control buttons faintly over the board, and shows the song card in
+        # the cut the board's outline leaves at its lower left
+        # (Formation::songCard), where nothing keeps clear of it. The board
+        # pushes no performer, and the robots stay in front of it.
         self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path, act="matrix")
 
         def view():
@@ -635,16 +637,20 @@ class PartyDance(unittest.TestCase):
             return (outer[0] - slack <= inner[0] and inner[0] + inner[2] <= outer[0] + outer[2] + slack
                     and outer[1] - slack <= inner[1] and inner[1] + inner[3] <= outer[1] + outer[3] + slack)
 
-        self.stage.eventually(lambda: self.stage.run_stage()["actCovers"], "the stage did not learn that the board covers it")
-        shown, stage = view(), self.stage.run_stage()
-        self.assertLess(shown["area"][1], self.run_dance()["height"] * .05, "the board does not start at the top of the pane")
+        self.stage.eventually(lambda: self.stage.run_stage()["actCovers"] and view()["cut"], "the stage did not learn that the board covers it")
+        dance = self.run_dance()
+        shown, stage = dance["matrix"], self.stage.run_stage()
+        self.assertLess(shown["area"][1], dance["height"] * .05, "the board does not start at the top of the pane")
+        self.assertAlmostEqual(shown["area"][3], dance["height"] * .488, delta=2, msg="the board's height changed")
         self.assertEqual([[round(v) for v in c] for c in stage["actCovers"]], [shown["area"]])
         self.assertEqual(stage["requestCardBounds"][2], 0, "the request card was drawn under the board")
         self.assertEqual(stage["qrBounds"][2], 0, "the QR code was drawn under the board")
         self.assertEqual([round(v) for v in stage["songCardPlace"]], shown["songCard"])
+        self.assertTrue(inside(shown["songCard"], shown["cut"]), "the song card's place is not inside the board's cut")
         self.assertTrue(inside(stage["playingCardBounds"], stage["songCardPlace"]), "the song card left its place")
-        self.stage.eventually(lambda: view()["kept"] == shown["songCard"] and view()["keptCrossed"] == [],
-                              "a flow, an enlarged flow or the board's outline reaches into the song card's place")
+        self.stage.eventually(lambda: view()["cutCrossed"] == [], "a flow or an enlarged flow reaches into the board's cut")
+        regions = {r["name"] for r in self.run_dance()["keepClear"]}
+        self.assertFalse({"dance.matrix.reading", "dance.matrix.focus"} & regions, f"the board still pushes performers: {regions}")
         panels = {r["name"] for r in self.run_dance()["keepClear"] if r["kind"] == "panel"}
         self.assertFalse(panels & {"stage.playing", "stage.request", "stage.qr"}, f"a covered card still repels: {panels}")
         self.assertIn("partyPlaybackButton", stage["faintControls"])

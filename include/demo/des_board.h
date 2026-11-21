@@ -120,16 +120,11 @@ public:
     };
     // Where the board goes, in window pixels: its rectangle, how far down the
     // flow with marked elements may reach (performers stand below it), the
-    // window pixels per unit of the board's measures, the actor's depth, and
-    // a box at the board's lower left, below dockedBottom, that the board
-    // leaves empty for something its application shows there: no flow and no
-    // enlarged flow reaches into it, and the board's outline is cut around it
-    // together with the space where the performers stand.
+    // window pixels per unit of the board's measures, and the actor's depth.
     struct Area {
         QRectF board;
         double dockedBottom = 0, unit = 1;
         float depth = 10;
-        QRectF keep;
         bool operator==(const Area&) const = default;
     };
     // What a layout is for: the model's structure, the area, the attributes
@@ -381,7 +376,11 @@ public:
     }
     // The top line, where the board reads its rules out, in window pixels.
     QRectF readingBox() const { return QRectF(readingLeft_, 0, readingWidth_, headerHeight_); }
-    QRectF readingArea() const { return QRectF(area_.board.topLeft(), QSizeF(area_.board.width(), headerHeight_)); }
+    // What the board's outline leaves out at its lower left, below the flow of
+    // the marked resources, in window pixels; empty while no flow holds
+    // marked resources. No flow and no enlarged flow reaches into it, so an
+    // application can show something there.
+    QRectF cutBox() const { return cut_.isEmpty() ? QRectF() : cut_.translated(area_.board.topLeft()); }
     QColor colourOf(Kind kind, int index) const
     {
         const int node = index >= 0 && std::size_t(index) < nodeOf_[kind].size() ? nodeOf_[kind][std::size_t(index)] : -1;
@@ -454,20 +453,19 @@ public:
             if (nodes_[i].placed) positions.insert(name(int(i)), QJsonArray{qRound(nodes_[i].at.x() + area_.board.x()), qRound(nodes_[i].at.y() + area_.board.y())});
         int arcs = 0, crossing = 0;
         for (const auto& arc : arcs_) { if (arc.path.size() >= 2) ++arcs; crossing += arc.cross; }
-        // The kept box, in window pixels, and what reaches into it: a flow, an
-        // enlarged flow or the board's outline.
-        QJsonArray kept, keptCrossed;
-        if (!keep_.isEmpty()) {
-            const QRectF box = keep_.translated(area_.board.topLeft());
-            kept = QJsonArray{qRound(box.x()), qRound(box.y()), qRound(box.width()), qRound(box.height())};
+        // The cut at the board's lower left, in window pixels, and what reaches
+        // into it: a flow or an enlarged flow.
+        QJsonArray cut, cutCrossed;
+        if (!cut_.isEmpty()) {
+            const QRectF box = cut_.translated(area_.board.topLeft());
+            cut = QJsonArray{qRound(box.x()), qRound(box.y()), qRound(box.width()), qRound(box.height())};
             for (std::size_t f = 0; f < flows_.size(); ++f) {
-                if (flows_[f].box.intersects(keep_)) keptCrossed.append(QStringLiteral("flow %1").arg(f));
-                if (f < lenses_.size() && lenses_[f].rect.intersects(keep_)) keptCrossed.append(QStringLiteral("lens %1").arg(f));
+                if (flows_[f].box.intersects(cut_)) cutCrossed.append(QStringLiteral("flow %1").arg(f));
+                if (f < lenses_.size() && lenses_[f].rect.intersects(cut_)) cutCrossed.append(QStringLiteral("lens %1").arg(f));
             }
-            if (panel_.intersects(keep_.adjusted(1, 1, -1, -1))) keptCrossed.append(QStringLiteral("outline"));
         }
         return {{QStringLiteral("placed"), placed}, {QStringLiteral("unplaced"), unplaced},
-                {QStringLiteral("kept"), kept}, {QStringLiteral("keptCrossed"), keptCrossed},
+                {QStringLiteral("cut"), cut}, {QStringLiteral("cutCrossed"), cutCrossed},
                 {QStringLiteral("arcs"), arcs}, {QStringLiteral("crossFlowArcs"), crossing}, {QStringLiteral("lamps"), int(lamps_.size())},
                 {QStringLiteral("overlaps"), QJsonArray::fromStringList(overlaps_)},
                 {QStringLiteral("flows"), flows}, {QStringLiteral("headers"), headers}, {QStringLiteral("positions"), positions},
@@ -2367,9 +2365,6 @@ private:
         // performers' docks, the others where the skyline is lowest.
         const QRectF region(pad, contentTop, W - 2 * pad - matrixWidth - 20 * U, contentBottom - contentTop);
         const double dockedBottom = std::min(region.bottom(), area_.dockedBottom - area_.board.top());
-        // The box the application keeps, in the board's own coordinates.
-        const QRectF keep = area_.keep.isEmpty() ? QRectF() : area_.keep.translated(-area_.board.topLeft()).intersected(QRectF(0, 0, W, H));
-        keep_ = keep;
         docked_ = -1;
         for (std::size_t f = 0; f < flows_.size(); ++f) {
             flows_[f].docked = false;
@@ -2425,7 +2420,7 @@ private:
                         return k == 1 ? p.height() > q.height() : k == 2 ? p.width() > q.width() : p.height() * p.width() > q.height() * q.width();
                     });
                 }
-                if (pack(local, placed, region, dockedBottom, gap, orders[std::size_t(k)], keep.isEmpty() ? region.left() : keep.right())) return true;
+                if (pack(local, placed, region, dockedBottom, gap, orders[std::size_t(k)])) return true;
             }
             return false;
         };
@@ -2440,7 +2435,7 @@ private:
             double best = 1e300; int chosen = -1;
             std::vector<QPointF> trial;
             for (int k = 0; k < int(orders.size()); ++k) {
-                if (!pack(local, trial, region, dockedBottom, gap, orders[std::size_t(k)], keep.isEmpty() ? region.left() : keep.right())) continue;
+                if (!pack(local, trial, region, dockedBottom, gap, orders[std::size_t(k)])) continue;
                 double cost = 0, bottom = 0;
                 for (std::size_t f = 0; f < flows_.size(); ++f) {
                     cost += local[f].width() * local[f].height() * (trial[f].y() + local[f].height() / 2);
@@ -2528,21 +2523,22 @@ private:
         equation_ = QRectF(readingLeft_ - 4 * U, 4 * U, readingWidth_ + 8 * U, headerHeight_ - 8 * U);
 
         // The board's outline: the top line, and the flows' space down to the
-        // docks where the performers stand and to the box the application
-        // keeps, or to the bottom elsewhere.
+        // docks where the performers stand, or to the bottom elsewhere. What
+        // the outline leaves out at the lower left, below the docked flow, is
+        // the cut (cutBox()).
         panel_ = QPainterPath();
         panel_.setFillRule(Qt::WindingFill);
+        cut_ = QRectF();
         const double radius = 12 * U;
-        if (docked_ >= 0 || (!keep.isEmpty() && dockedBottom > 0)) {
-            // The rest of the board starts two radii left of the split; the
-            // kept box ends before that.
-            double right = keep.isEmpty() ? 0 : keep.right() + 2 * radius;
-            if (docked_ >= 0) right = std::max(right, flows_[std::size_t(docked_)].box.right());
-            const double split = std::clamp(right + 7 * U, pad * 2, W - pad * 2);
+        if (docked_ >= 0) {
+            const QRectF docked = flows_[std::size_t(docked_)].box;
+            const double split = std::clamp(docked.right() + 7 * U, pad * 2, W - pad * 2);
+            const double upperBottom = dockedBottom + pad * .6;
             QPainterPath upper, rest;
-            upper.addRoundedRect(QRectF(.75, .75, split - .75, dockedBottom + pad * .6), radius, radius);
+            upper.addRoundedRect(QRectF(.75, .75, split - .75, upperBottom), radius, radius);
             rest.addRoundedRect(QRectF(split - radius * 2, .75, W - split + radius * 2 - 1.5, H - 1.5), radius, radius);
             panel_ = upper.united(rest);
+            if (upperBottom < H) cut_ = QRectF(0, upperBottom, split - radius * 2, H - upperBottom);
         } else panel_.addRoundedRect(QRectF(.75, .75, W - 1.5, H - 1.5), radius, radius);
         panel_ = panel_.simplified();
 
@@ -2555,8 +2551,8 @@ private:
             for (std::size_t f = 0; f < flows_.size(); ++f) {
                 const QRectF box = flows_[f].box;
                 const double label = measures(flows_[f].scale).font;
-                // The lens may reach over the docks: the stage keeps its
-                // performers clear of the lens (focusBox()).
+                // The lens may reach over the docks; the performers there
+                // are drawn in front of the board.
                 const auto fit = [&](const QRectF& room, double& zoom) {
                     zoom = std::clamp(std::min({lensLabel * U / std::max(1.0, label), room.width() / std::max(1.0, box.width()),
                                                 room.height() / std::max(1.0, box.height()), 3.0}), 1.0, 3.0);
@@ -2579,18 +2575,19 @@ private:
                     rect.moveTop(std::clamp(rect.top(), space.top(), std::max(space.top(), space.bottom() - rect.height())));
                     lenses_[f].window = true;
                 }
-                // An enlarged flow stays out of the kept box: it rises above
-                // it as far as the space lets it, then moves right of it, and
-                // when neither clears it, it is drawn smaller above it.
-                if (!keep.isEmpty() && rect.intersects(keep)) {
-                    const double above = keep.top() - 4 * U;
+                // An enlarged flow stays inside the board's outline, out of
+                // the cut: it rises above the cut as far as the space lets
+                // it, then moves right of it, and when neither clears it, it
+                // is drawn smaller above it.
+                if (!cut_.isEmpty() && rect.intersects(cut_)) {
+                    const double above = cut_.top() - 4 * U;
                     rect.moveBottom(std::max(space.top() + rect.height(), above));
-                    if (rect.intersects(keep)) {
+                    if (rect.intersects(cut_)) {
                         QRectF beside = rect;
-                        beside.moveLeft(std::max(rect.left(), keep.right() + 4 * U));
+                        beside.moveLeft(std::max(rect.left(), cut_.right() + 4 * U));
                         if (beside.right() <= space.right() + .5) rect = beside;
                     }
-                    if (rect.intersects(keep) && above > space.top() + 1) {
+                    if (rect.intersects(cut_) && above > space.top() + 1) {
                         const double scale = std::min(1.0, (above - space.top()) / std::max(1.0, rect.height()));
                         zoom *= scale;
                         const QPointF centre = rect.center();
@@ -2634,8 +2631,7 @@ private:
     // left, the rest largest first, each where it comes to lie highest. The
     // docked flow's columns end at dockedBottom; elsewhere the region's
     // bottom holds.
-    bool pack(const std::vector<QRectF>& boxes, std::vector<QPointF>& at, const QRectF& region, double dockedBottom, double gap, std::vector<int> order,
-              double keptRight) const
+    bool pack(const std::vector<QRectF>& boxes, std::vector<QPointF>& at, const QRectF& region, double dockedBottom, double gap, std::vector<int> order) const
     {
         struct Segment { double x0, x1, y; };
         std::vector<Segment> skyline{{region.left(), region.right(), region.top()}};
@@ -2645,12 +2641,9 @@ private:
             for (const auto& s : skyline) if (s.x0 < x1 - .01 && x0 < s.x1 - .01) y = std::max(y, s.y);
             return y;
         };
-        // Under the docked flow the performers stand, and under the kept box's
-        // span the application shows what it keeps, so a box that reaches into
-        // either span ends where the docked flow has to end.
-        const auto bottomOver = [&](double x0, double) {
-            return x0 < std::max(dockedRight, keptRight) + gap ? std::min(dockedBottom, region.bottom()) : region.bottom();
-        };
+        // Under the docked flow the performers stand, so a box that reaches
+        // into its span ends where the docked flow has to end.
+        const auto bottomOver = [&](double x0, double) { return x0 < dockedRight + gap ? std::min(dockedBottom, region.bottom()) : region.bottom(); };
         const auto raise = [&](double x0, double x1, double y) {
             std::vector<Segment> next;
             for (const auto& s : skyline) {
@@ -3304,7 +3297,7 @@ private:
     std::vector<std::pair<int, double>> refused_;
     QStringList overlaps_;
     QPainterPath panel_;
-    QRectF keep_;                      // Area::keep in the board's own coordinates, as the last layout used it
+    QRectF cut_;                       // what the outline leaves out at the lower left, in the board's own coordinates
     QRectF equation_;
     QPointF stepAt_;
     QRectF stepWordBox_;

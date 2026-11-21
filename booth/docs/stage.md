@@ -809,16 +809,17 @@ its status line and the shortcut row) at 8% opacity until the pointer is on
 one. An act that covers the song card's place can keep another place for it
 (`Formation::songCard`): the stage draws the card there, as wide as the place
 and as tall as the place allows, and does not publish it as a panel, so
-nothing keeps clear of it. The matrix act does both. Its board takes the pane
-from the top down to the docks and is drawn just behind the robots on the
-docks, so the set is behind it and the robots and their props are in front.
-At its lower left, between the flow of the robots' resources and their heads,
-the board keeps a box free for the song card (`DesBoard::Area::keep`): no flow
-and no enlarged flow reaches into it, and the board's outline is cut around
-it. Stage status reports `actCovers`, `songCardPlace` and `faintControls`; the
-dance's `matrix` status reports the board's `area`, the `songCard` box, its
-`depth`, and the board's `kept` box with whatever reaches into it as
-`keptCrossed`.
+nothing keeps clear of it. The matrix act does both. Its board stands at the
+top of the pane, at the size and in the arrangement it had when it stood a
+quarter of the pane lower, and is drawn just behind the robots on the docks,
+so the set is behind it and the robots and their props are in front. The
+board's outline leaves out a cut at its lower left, below the flow of the
+robots' resources (`DesBoard::cutBox`); no flow and no enlarged flow reaches
+into it, and the stage shows the song card there. The board pushes no
+performer: the robots cross it freely. Stage status reports `actCovers`,
+`songCardPlace` and `faintControls`; the dance's `matrix` status reports the
+board's `area`, the `songCard` box, its `depth`, and the board's `cut` with
+whatever reaches into it as `cutCrossed`.
 
 When a rule fires, the board shows its flow enlarged and holds still on the
 rule before its dots run: 1.1 seconds after the enlarged flow has risen
