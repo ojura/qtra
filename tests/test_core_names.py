@@ -21,15 +21,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 NAMES = re.compile(r"cube|Cube|CUBE|party|Party|LARICS|booth|Booth|\bstage\b|\bdance\b")
 CORE = ["tools/agentctl.py", "tools/compile_snippet.py", "tools/private_display.py", "tools/read_build_id.py",
-        "tools/analyze_coverage.py", "tools/pyattach.py", "tools/pyhandover.py",
+        "tools/analyze_coverage.py", "tools/pyattach.py", "tools/pyhandover.py", "tools/module_interface.py",
         "include/agent/**/*", "src/agent/**/*.h", "src/agent/**/*.cpp"]
 
 KNOWN = {
     "tools/agentctl.py": "the default socket repeats the cube application's default (src/main.cpp); a neutral "
-                         "default moves into src/agent, a host change that lands with the reworked build-id check",
-    "src/agent/module_registry.h": "a comment names cubes; a host source, so the edit lands with that check",
-    "src/agent/module_manager.h": "function patching is written against the cube's step function",
-    "src/agent/module_manager.cpp": "function patching is written against the cube's step function",
+                         "default moves into src/agent, and the cube passes its own",
 }
 
 
