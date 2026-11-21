@@ -57,6 +57,7 @@
 // installed, which clients have registered and which verbs pass.
 #include "agent/agent_abi.h"
 #include "agent/discrete_events.h"
+#include "agent/module_handover.h"
 
 #include <QCoreApplication>
 #include <QHash>
@@ -267,28 +268,43 @@ QByteArray refusal(const char* what)
         return QByteArray("Use an executor of the GUI thread to ") + what + ": the controller runs on the GUI thread";
     return {};
 }
+constexpr const char* descriptorName = "discrete-event controller endpoint";
+// The endpoint hands nothing over through the stash: its clients'
+// registrations belong to objects under the controller's port and stay there
+// through a reload, and the next generation finds them (see clientName). It
+// follows the module conventions (include/agent/module_handover.h): describe,
+// the installed mark, and an empty handover entry kept by the keeper.
+module_handover::Keeper keeper;
 void release(const RuntimeAgentHost* host)
 {
     if (!host || host->abi_version != RUNTIME_AGENT_ABI) return;
     if (const QByteArray reason = refusal("release the controller's endpoint"); !reason.isEmpty()) {
         host->fail(host->invocation_context, reason.constData()); return;
     }
+    if (!endpoint) { host->complete_json(host->invocation_context, "{\"removed\":false}"); return; }
+    keeper.writeLast({});
     delete endpoint.data();
+    module_handover::markReleased(host, descriptorName);
     host->complete_json(host->invocation_context, "{\"removed\":true}");
 }
 void run(const RuntimeAgentHost* host)
 {
     if (!host || host->abi_version != RUNTIME_AGENT_ABI) return;
+    const QJsonObject request = module_handover::request(host);
+    if (module_handover::answerDescribe(host, request, descriptorName, "gui", !endpoint.isNull())) return;
     if (const QByteArray reason = refusal("run the controller's endpoint"); !reason.isEmpty()) {
         host->fail(host->invocation_context, reason.constData()); return;
     }
+    if (request.value(QStringLiteral("handover")).toBool()) { module_handover::complete(host, {}); return; }
+    keeper.attach(host, descriptorName);
     eventHost = *host; eventHost.invocation_context = nullptr; eventHostSet = true;
-    const QJsonObject request = QJsonDocument::fromJson(QByteArray(host->request_json(host->invocation_context))).object();
     if (!endpoint) endpoint = new Endpoint();
     const QJsonObject reply = endpoint->handle(request);
-    host->complete_json(host->invocation_context, QJsonDocument(reply).toJson(QJsonDocument::Compact).constData());
+    module_handover::markInstalled(host, descriptorName);
+    keeper.write({});
+    module_handover::complete(host, reply);
 }
-const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnippet), "discrete-event controller endpoint", &run, &release};
+const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnippet), descriptorName, &run, &release};
 
 } // namespace
 
