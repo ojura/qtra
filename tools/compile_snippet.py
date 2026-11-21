@@ -495,6 +495,59 @@ def stale_inputs(compile_db: Path) -> list[Path]:
     return [path for path in cmake_inputs(compile_db.parent) if path.exists() and path.stat().st_mtime_ns > written]
 
 
+def autogen_step(build_dir: Path, unit: Path) -> str | None:
+    """The build tool's target that writes `unit`, when it is the unit CMake's
+    AUTOMOC generates for a target (<dir>/<target>_autogen/mocs_compilation.cpp
+    below the build directory), or None for any other unit. A target with
+    AUTOMOC off has no such unit."""
+    try:
+        relative = unit.resolve().relative_to(build_dir.resolve())
+    except ValueError:
+        return None
+    return relative.parent.as_posix() if relative.parent.name.endswith("_autogen") else None
+
+
+def refresh_autogen(build_dir: Path, step: str, guarded: Sequence[Path]) -> dict[str, Any]:
+    """Brings one target's AUTOMOC output up to date by building its autogen
+    step, the one producer of that output, every time: the step is
+    incremental, and output that exists can be older than the sources.
+
+    Nothing else may be built, because a host relinked in this tree is what a
+    crashed host is started again from. So the build tool is asked first for
+    every command the step's dependency chain consists of (ninja -t commands,
+    the build file's own commands, whatever is up to date), and the step is
+    refused when one of them is not that target's own autogen command. Then
+    the step runs with the host binaries read before and after, as around the
+    oracle's own configure, and a change stops the build."""
+    if not (build_dir / "build.ninja").is_file():
+        raise BuildOracleError(f"{build_dir} is not a Ninja build, so its autogen step {step} cannot be "
+                               "checked before it runs; build that step by hand, or configure with -G Ninja")
+    listed = subprocess.run(["ninja", "-C", str(build_dir), "-t", "commands", step],
+                            capture_output=True, text=True, check=False)
+    if listed.returncode != 0:
+        raise BuildOracleError(f"ninja does not know the autogen step {step}: {listed.stderr.strip()[-500:]}")
+    own = f"{Path(step).name}.dir/AutogenInfo.json"
+    others = [line for line in listed.stdout.splitlines()
+              if line.strip() and not (" -E cmake_autogen " in line and own in line)]
+    if others:
+        raise BuildOracleError(f"building the autogen step {step} would also run {len(others)} other command(s), "
+                               "so nothing was built: " + "; ".join(line[:240] for line in others[:5]))
+    generated = build_dir / step / "mocs_compilation.cpp"
+    earlier = generated.read_bytes() if generated.is_file() else None
+    before = {str(path): binary_reading(path) for path in guarded}
+    done = subprocess.run(["ninja", "-C", str(build_dir), step], capture_output=True, text=True, check=False)
+    after = {str(path): binary_reading(path) for path in guarded}
+    changed = [name for name in before if before[name] != after[name]]
+    if changed:
+        raise BuildOracleError(f"building the autogen step {step} changed the host binary {changed[0]} "
+                               f"(before {before[changed[0]]}, after {after[changed[0]]}); nothing was compiled")
+    if done.returncode != 0:
+        raise BuildOracleError(f"the autogen step {step} failed: {(done.stdout + done.stderr).strip()[-2000:]}")
+    now = generated.read_bytes() if generated.is_file() else None
+    return {"step": step, "ran": True, "created": earlier is None, "changed": now != earlier,
+            "hostBinaries": {name: {"before": before[name], "after": after[name]} for name in before}}
+
+
 def host_binaries(build_dir: Path, explicit: Path | None) -> list[Path]:
     """The host binaries a configure of `build_dir` must leave alone: every
     one the build's link records name, and `explicit`."""
@@ -583,6 +636,17 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
     it, so the module reads exactly the headers the host was built from. The
     module's record is then checked against the host's, and a source that needs
     a header newer than the host's fails to compile.
+
+    A module target of several units is built from all of them
+    (companion_entries). When one of them is the mocs_compilation.cpp CMake's
+    AUTOMOC writes, the target's autogen step is built first (refresh_autogen,
+    which refuses when that would build anything else), so a tree that is
+    configured and never built works. moc reads the working tree's headers, as
+    AUTOMOC's settings for the target name them, while under `host` the units
+    compile against the host's headers. A header with Q_OBJECT that differs
+    between the two would be compiled from the host's text and moc'ed from the
+    working tree's, and the oracle does not detect that today; the module's
+    record covers the headers the units read.
     """
     compile_db = compile_db.resolve()
     source = source.resolve()
@@ -642,6 +706,8 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
     # its own, with its own flags and its own dependency listing, and the
     # objects are linked. A module of one is compiled and linked in one step.
     units = [(entry, source), *((companion, companion.file) for companion in companion_entries(database, entry, record))]
+    # The compile database is written into the build directory it describes.
+    steps = [step for step in (autogen_step(compile_db.parent, unit_source) for _unit, unit_source in units[1:]) if step]
     objects = [staging.with_name(f"{staging.name}.{index}.o") for index in range(len(units))] if len(units) > 1 else []
     compiles = [derive_shared_object_command(unit, unit_source, unit_object, compile_only=True, **options)
                 for (unit, unit_source), unit_object in zip(units, objects)]
@@ -664,7 +730,12 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
     if configured:
         result["configured"] = configured
     if dry_run:
+        if steps:
+            result["autogen"] = [{"step": step, "ran": False} for step in steps]
         return result
+    if steps:
+        result["autogen"] = [refresh_autogen(compile_db.parent, step, host_binaries(compile_db.parent, host_binary))
+                             for step in steps]
     head = source_revision(entry.file.parent)
     started = time.time_ns()
     listings: list[tuple[Path, Path]] = []

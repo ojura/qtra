@@ -282,5 +282,85 @@ class CompileSnippetTests(unittest.TestCase):
             self.assertNotIn(link, derive_shared_object_command(module, snippet, output, extra=["-fvisibility=default"]))
 
 
+ROOT = TOOLS_DIR.parent
+BUILD = Path(__import__("os").environ.get("RUNTIME_AGENT_TEST_BUILD_DIR", ROOT / "build" / "release"))
+
+
+def configure_only(directory: Path) -> Path:
+    """A build directory of this checkout that CMake has configured and nothing
+    has built, which is the tree the oracle promises to work in: it runs its
+    own configure, and a tree under a freeze is never built. Qt is found as
+    the test build found it."""
+    import subprocess
+    options = []
+    cache = BUILD / "CMakeCache.txt"
+    if cache.is_file():
+        for line in cache.read_text(errors="replace").splitlines():
+            if line.startswith("Qt6_DIR:"):
+                options.append(f"-DQt6_DIR={line.partition('=')[2]}")
+    subprocess.run(["cmake", "-S", str(ROOT), "-B", str(directory), "-G", "Ninja",
+                    "-DCMAKE_BUILD_TYPE=Release", *options], check=True, capture_output=True, timeout=240)
+    return directory
+
+
+class ConfiguredTree(unittest.TestCase):
+    """Modules built through the oracle in a tree that was configured and
+    never built: no generated output exists there until the oracle asks the
+    build for it."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.scratch = tempfile.TemporaryDirectory(prefix="qtra-configured-")
+        cls.build = configure_only(Path(cls.scratch.name) / "build")
+        cls.out = Path(cls.scratch.name) / "out"
+        cls.out.mkdir()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.scratch.cleanup()
+
+    def test_a_module_of_several_units_builds_where_nothing_was_built(self) -> None:
+        import subprocess
+        autogen = self.build / "test_patch_tracer_autogen"
+        self.assertFalse(autogen.exists())
+        built = compile_module(ROOT / "tests" / "patch_tracer_module.cpp", self.build / "compile_commands.json",
+                               context="test_patch_tracer.dir/tests/patch_tracer_module.cpp.o",
+                               output=self.out / "tracer.so", stamp=False)
+        self.assertEqual([unit["contextFile"] for unit in built["units"]][2:],
+                         [str((ROOT / "src" / "agent" / "elf_object.cpp").resolve())], built["units"])
+        (step,) = built["autogen"]
+        self.assertEqual((step["step"], step["ran"], step["created"]), ("test_patch_tracer_autogen", True, True), step)
+        self.assertTrue((autogen / "mocs_compilation.cpp").is_file())
+        exports = subprocess.run(["nm", "-D", "--defined-only", str(self.out / "tracer.so")],
+                                 capture_output=True, text=True, check=True).stdout
+        self.assertIn("runtime_agent_snippet_init", exports)
+        # Nothing else was built: no host, and no object of any target.
+        self.assertFalse((self.build / "qt_runtime_cube").exists())
+        self.assertEqual(list(self.build.rglob("*.o")), [])
+
+        # Built again, the step runs and finds its output up to date.
+        again = compile_module(ROOT / "tests" / "patch_tracer_module.cpp", self.build / "compile_commands.json",
+                               context="test_patch_tracer.dir/tests/patch_tracer_module.cpp.o",
+                               output=self.out / "tracer.so", stamp=False)
+        self.assertEqual((again["autogen"][0]["created"], again["autogen"][0]["changed"]), (False, False), again)
+
+    def test_the_autogen_step_is_refused_when_it_would_build_more(self) -> None:
+        import compile_snippet
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Path(tmp)
+            (build / "build.ninja").write_text(
+                "rule run\n  command = $cmd\n"
+                "build lib.o: run\n  cmd = cc -c lib.c -o lib.o\n"
+                "build m_autogen/timestamp: run lib.o\n"
+                "  cmd = cmake -E cmake_autogen CMakeFiles/m_autogen.dir/AutogenInfo.json Release\n"
+                "build m_autogen: phony m_autogen/timestamp\n")
+            with self.assertRaisesRegex(BuildOracleError, "would also run 1 other command.*cc -c lib.c"):
+                compile_snippet.refresh_autogen(build, "m_autogen", [])
+            self.assertFalse((build / "lib.o").exists())
+            self.assertIsNone(compile_snippet.autogen_step(build, build / "src" / "m.cpp"))
+            self.assertEqual(compile_snippet.autogen_step(build, build / "sub" / "m_autogen" / "mocs_compilation.cpp"),
+                             "sub/m_autogen")
+
+
 if __name__ == "__main__":
     unittest.main()
