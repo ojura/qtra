@@ -771,8 +771,10 @@ public:
     static double smooth(double x) { x = std::clamp(x, 0.0, 1.0); return x * x * (3 - 2 * x); }
     // A sine wave between 0 and 1.
     static double wave(double phase) { return .5 + .5 * std::sin(phase); }
-    static double seconds(qint64 ms) { return double(ms) / 1000.0; }
-    static double milliseconds(const QElapsedTimer& clock) { return double(clock.nsecsElapsed()) / 1e6; }
+    static constexpr double msPerSecond = 1000;
+    static double seconds(qint64 ms) { return double(ms) / msPerSecond; }
+    static constexpr double nsPerMs = 1e6;
+    static double milliseconds(const QElapsedTimer& clock) { return double(clock.nsecsElapsed()) / nsPerMs; }
     // How bright the matrices' last step is, since the rule fired: rising to
     // half while its dots gather, full when it fires, then fading.
     static constexpr double flashGathering = .5;
@@ -837,7 +839,7 @@ private:
     // the lens stays up for one entry, how long each step of the tour lasts.
     static constexpr qint64 lensRiseMs = 900, lensSinkMs = 900, braceMs = 1100, hintMs = 600;
     // The glow of a rule in focus starts this long before its dots run.
-    static constexpr double braceSeconds = double(braceMs) / 1000.0;
+    static constexpr double braceSeconds = double(braceMs) / msPerSecond;
     // An entry needs entryMs once its dots run, and the lens stays up
     // lensHoldMs after that; both wait for the lens to close on another
     // flow, to open on this one, and the brace.
@@ -899,7 +901,7 @@ private:
             cursor = entry.start + showMs;
             kept.push_back(entry);
         }
-        for (std::size_t k = 0; k < kept.size(); ++k) kept[k].end = k + 1 < kept.size() ? kept[k + 1].start : kept[k].start + qint64(readingSeconds * 1000.0);
+        for (std::size_t k = 0; k < kept.size(); ++k) kept[k].end = k + 1 < kept.size() ? kept[k + 1].start : kept[k].start + qint64(readingSeconds * msPerSecond);
         const Focus before = focus_;
         focus_ = Focus();
         int current = -1;
@@ -973,8 +975,8 @@ private:
         if (lensLevel_ <= 0) lensFlow_ = wanted ? focus_.flow : -1;
         const double target = wanted && focus_.flow == lensFlow_ ? 1 : 0;
         const double before = lensLevel_;
-        if (target > lensLevel_) lensLevel_ = std::min(target, lensLevel_ + dt * 1000.0 / double(lensRiseMs));
-        else lensLevel_ = std::max(target, lensLevel_ - dt * 1000.0 / double(lensSinkMs));
+        if (target > lensLevel_) lensLevel_ = std::min(target, lensLevel_ + dt * msPerSecond / double(lensRiseMs));
+        else lensLevel_ = std::max(target, lensLevel_ - dt * msPerSecond / double(lensSinkMs));
         if (lensLevel_ >= 1 && before < 1) lensOpenedAt_ = now;
         if (lensLevel_ <= 0) lensFlow_ = -1;
         focus_.lens = smooth(lensLevel_);
@@ -3435,7 +3437,7 @@ private:
     Reading sentenceOf(const DesMirror& des, int index) const
     {
         Reading reading;
-        const QColor ink(QStringLiteral("#eaf6ff")), faint(QStringLiteral("#9fb6d1"));
+        const QColor ink = Ink::words(), faint = Ink::faint();
         const auto& rule = des.rules()[std::size_t(index)];
         const QColor colour = nodes_[std::size_t(nodeOf_[RuleNode][std::size_t(index)])].colour;
         reading.fired = true; reading.key = rule.key; reading.colour = colour;
