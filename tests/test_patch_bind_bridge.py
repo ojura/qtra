@@ -129,6 +129,14 @@ class BridgeIntoAnOlderHost(unittest.TestCase):
     def listed(self) -> dict[str, dict]:
         return {entry["id"]: entry for entry in self.host.ok("module.list")}
 
+    def release(self, module: str) -> dict:
+        """snippet.release, waited for: the host answers the request before
+        the release has run."""
+        started = self.host.ok("snippet.release", moduleId=module, executor="gui", request={})
+        finished = self.host.client.wait_for_operation(started["operationId"], timeout=20)
+        self.assertEqual(finished["data"].get("outcome"), "completed", finished)
+        return finished["data"].get("result") or {}
+
     def install(self, path: Path) -> tuple[str, dict]:
         module = self.host.ok("snippet.load", path=str(path))["moduleId"]
         return module, self.host.run(module, {})
@@ -173,8 +181,7 @@ class BridgeIntoAnOlderHost(unittest.TestCase):
         # answers as it did before the bridge.
         self.assertEqual(self.activate_step_patch(), own_path_before)
 
-        self.host.ok("snippet.release", moduleId=bridge, executor="gui", request={})
-        time.sleep(0.5)
+        self.release(bridge)
         again = self.bind()
         self.assertEqual(again["code"], -1, again)
 
@@ -245,7 +252,7 @@ class BridgeIntoAnOlderHost(unittest.TestCase):
 
         # Released, the entries are as the old host writes them.
         reported = self.listed()
-        self.host.ok("snippet.release", moduleId=bridge, executor="gui", request={})
+        self.release(bridge)
         after = self.listed()
         self.assertFalse(any("admittedBy" in entry for entry in after.values()), after)
         for module, entry in reported.items():
@@ -295,7 +302,7 @@ class BridgeIntoAnOlderHost(unittest.TestCase):
         # Released, the earlier bridge's redirects are selected again and its
         # verdicts are what module.list reports; the module the later one let
         # in is reported as the host writes it.
-        self.host.ok("snippet.release", moduleId=later, executor="gui", request={})
+        self.release(later)
         back = self.host.run(first, {"action": "status"})
         self.assertTrue(back["moduleCheck"] and back["moduleListAdmission"], back)
         bound = self.bind()
@@ -374,7 +381,7 @@ class BridgeIntoAnOlderHost(unittest.TestCase):
         # bridge decides again and publishes its record when its install
         # action runs, and the earliest bridge answers as before.
         reported = self.listed()
-        self.host.ok("snippet.release", moduleId=bridge, executor="gui", request={})
+        self.release(bridge)
         after = self.listed()
         for module, entry in reported.items():
             if module != bridge:
@@ -443,8 +450,7 @@ class BridgeIntoAnOlderHost(unittest.TestCase):
             self.assertEqual(listed[earlier]["admittedBy"], "unchecked")
 
         # Releasing the successor hands the redirects back to the earlier bridge.
-        self.host.ok("snippet.release", moduleId=successor, executor="gui", request={})
-        time.sleep(0.5)
+        self.release(successor)
         third = self.bind()
         self.assertEqual(third["code"], 0, third)
         self.assertEqual(self.host.run(self.tracer, {"action": "unbind", "oneByOne": True})["code"], 0)
