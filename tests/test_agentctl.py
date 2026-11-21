@@ -691,42 +691,44 @@ class UpAdmissionTests(unittest.TestCase):
 
 
 class AdmissionReport(unittest.TestCase):
-    """How agentctl reports a new generation's admission: from module.list on
-    a host with the module check, from the bridge's status on a host into
-    which the bridge installed it."""
+    """How agentctl reports a new generation's admission: from module.list,
+    the one source, and as not reported when module.list does not say."""
 
     class Host:
-        def __init__(self, modules, bridge_status=None):
-            self.modules, self.bridge_status, self.runs = modules, bridge_status, []
+        def __init__(self, modules):
+            self.modules, self.commands = modules, []
 
         def request(self, command, params=None, on_event=None):
+            self.commands.append(command)
             if command == "module.list":
                 return self.modules
-            if command == "snippet.run":
-                self.runs.append(params)
-                return {"operationId": 1}
-            raise AssertionError(command)
+            raise AssertionError(f"admission_of asked the host for {command}")
 
         def wait_for_operation(self, operation_id, *, timeout=None, on_event=None):
-            return {"data": {"outcome": "completed", "result": self.bridge_status}}
+            raise AssertionError("admission_of waited for an operation")
 
     def test_a_host_with_the_check_reports_it_in_module_list(self):
         from agentctl import admission_of
         host = self.Host([{"id": "7", "kind": "snippet", "path": "/m.so", "admittedBy": "interface",
                            "interfaceHeadersCompared": 650, "acceptedHeaders": []}])
         self.assertEqual(admission_of(host, "7"), {"by": "interface", "compared": 650, "accepted": [], "from": "module.list"})
-        self.assertEqual(host.runs, [])
+        self.assertEqual(host.commands, ["module.list"])
 
-    def test_an_older_host_reports_it_through_the_newest_bridge(self):
-        from agentctl import admission_of
-        modules = [{"id": "16", "kind": "snippet", "name": "general patch_bind bridge"},
-                   {"id": "34", "kind": "snippet", "name": "general patch_bind bridge"},
-                   {"id": "35", "kind": "snippet", "path": "/s.so", "stamped": True}]
-        host = self.Host(modules, {"admissions": [{"path": "/s.so", "admittedBy": "interface", "interfaceHeadersCompared": 639,
-                                                   "acceptedHeaders": [], "differing": []}]})
-        answer = admission_of(host, "35")
-        self.assertEqual((answer["by"], answer["compared"], answer["from"]), ("interface", 639, "bridge 34"))
-        self.assertEqual(host.runs[0]["moduleId"], "34")
+    def test_an_entry_without_the_fields_is_answered_as_not_reported(self):
+        from agentctl import ADMISSION_NOT_REPORTED, admission_of
+        modules = [{"id": "16", "kind": "snippet", "name": "general patch_bind bridge", "stamped": False},
+                   {"id": "34", "kind": "snippet", "name": "general patch_bind bridge", "stamped": False},
+                   {"id": "49", "kind": "snippet", "name": "general patch_bind bridge", "stamped": False},
+                   {"id": "50", "kind": "snippet", "path": "/s.so", "stamped": True},
+                   {"id": "51", "kind": "snippet", "path": "/d.so", "stamped": False}]
+        host = self.Host(modules)
+        for module in ("50", "51"):
+            answer = admission_of(host, module)
+            self.assertEqual(answer, {"by": None, "from": "module.list", "note": ADMISSION_NOT_REPORTED})
+            self.assertNotIn("stamp", json.dumps(answer["by"]))
+        # Only module.list was asked: no bridge's status, no stash.
+        self.assertEqual(set(host.commands), {"module.list"})
+        self.assertIsNone(admission_of(host, "99"))
 
 
 if __name__ == "__main__":

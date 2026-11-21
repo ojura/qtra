@@ -431,39 +431,30 @@ def loaded_snippet_modules(client: "AgentClient") -> list[JsonObject]:
     return [m for m in modules if isinstance(m, dict) and m.get("kind") == "snippet"]
 
 
-BRIDGE_NAME = "general patch_bind bridge"
+# What admission_of answers for a module whose module.list entry does not say
+# how it was let in.
+ADMISSION_NOT_REPORTED = (
+    "this host's module.list does not report how modules were let in. A host with the module check reports "
+    "it itself; on a host built before the check, the admission-report module "
+    "(src/agent/modules/admission_report.cpp) adds it from the verdicts the patch-service module's check keeps")
 
 
 def admission_of(client: "AgentClient", module_id: str, timeout: float = 10.0) -> JsonObject | None:
-    """How the host let a loaded module in: by its interface record or by its
-    stamp, with the number of headers compared and any accepted by hand, as
-    module.list reports it. The fallback below serves a host whose module.list
-    does not report admission: a host built before the module check, into
-    which a patch_bind bridge installed the check before bridges reported
-    their verdicts in module.list. There it reads the newest bridge's status,
-    by the path the module was loaded from."""
-    modules = loaded_snippet_modules(client)
-    module = next((m for m in modules if str(m.get("id")) == str(module_id)), None)
+    """How the host let a loaded module in, as module.list reports it, the one
+    source: by its interface record ("interface", or "accepted" with the headers
+    accepted by hand), "unchecked" when loaded without a comparison, or "stamp"
+    when a host built before records compared its build id; with the number of
+    headers compared. When the module's entry does not report it, the answer
+    says so: "by" is None and "note" says where it looked and what supplies it.
+    None when no such module is loaded."""
+    del timeout
+    module = next((m for m in loaded_snippet_modules(client) if str(m.get("id")) == str(module_id)), None)
     if module is None:
         return None
-    if "admittedBy" in module:
-        return {"by": module.get("admittedBy"), "compared": module.get("interfaceHeadersCompared"),
-                "accepted": module.get("acceptedHeaders", []), "from": "module.list"}
-    bridges = [m for m in modules if m.get("name") == BRIDGE_NAME]
-    if not bridges:
-        return None
-    bridge = max(bridges, key=lambda m: int(m["id"]))
-    try:
-        ran = run_snippet(client, str(bridge["id"]), "gui", {"action": "status"}, None, timeout)
-    except (ProtocolError, TimeoutError, ValueError):
-        return None
-    status = ((ran.get("finished") or {}).get("data") or {}).get("result") or {}
-    for entry in reversed(status.get("admissions") or []):
-        if entry.get("path") == module.get("path"):
-            return {"by": entry.get("admittedBy"), "compared": entry.get("interfaceHeadersCompared"),
-                    "accepted": entry.get("acceptedHeaders", []), "differing": entry.get("differing", []),
-                    "from": f"bridge {bridge['id']}"}
-    return {"by": "stamp" if module.get("stamped") else "unchecked", "from": f"bridge {bridge['id']} has no entry for it"}
+    if "admittedBy" not in module:
+        return {"by": None, "from": "module.list", "note": ADMISSION_NOT_REPORTED}
+    return {"by": module.get("admittedBy"), "compared": module.get("interfaceHeadersCompared"),
+            "accepted": module.get("acceptedHeaders", []), "from": "module.list"}
 
 
 def run_snippet(
