@@ -26,7 +26,7 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 
 # Run as a script, this file is also the module compile_snippet, so a module that
 # imports compile_snippet gets this one, with the same classes.
@@ -400,13 +400,16 @@ def build_id_definition(host_binary: Path | None) -> str | None:
 
 def record_interface(entry: CompileEntry, command: Sequence[str], source: Path, output: Path,
                      overlay: Path | None = None,
-                     units: Sequence[tuple[Sequence[str], Path, Path]] = ()) -> dict:
+                     units: Sequence[tuple[Sequence[str], Path, Path]] = (),
+                     options: Mapping[str, Any] | None = None) -> dict:
     """Writes the module's interface record into `output`, the file the
     compile made. The record (tools/module_interface.py) is what a host decides
     by whether the module may load. Headers read from `overlay`, a host's
     headers placed as in the source tree, are recorded as the source tree's.
     `units` are the compilations of a module of several translation units
     (command, directory, source), whose headers the record covers together.
+    `options` are the oracle's options the module was built with, recorded so
+    that agentctl can build the module again the same way (oracleOptions).
     Returns the record."""
     import module_interface
     build_dir = find_build_dir(entry)
@@ -416,10 +419,11 @@ def record_interface(entry: CompileEntry, command: Sequence[str], source: Path, 
     compilations = [(list(unit), directory, unit_source) for unit, directory, unit_source in units] \
         or [(list(command), entry.directory, source)]
     try:
-        interface = module_interface.record_for(compilations, places, build_dir)
-        if entry.file != source:
-            interface["context"] = module_interface.place_name(entry.file, places)
-        module_interface.embed(output, interface)
+        extra: dict[str, Any] = {"context": module_interface.place_name(entry.file, places)} \
+            if entry.file != source else {}
+        if options:
+            extra["oracleOptions"] = dict(options)
+        interface = module_interface.write_record(output, compilations, places, build_dir, extra)
     except (RuntimeError, OSError, subprocess.CalledProcessError) as exc:
         raise BuildOracleError(f"recording the module's interface failed: {exc}") from exc
     return interface
@@ -901,7 +905,8 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
         output = Path(record["output"])
     output = output.resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
-    tokens = list(extra)
+    requested = list(extra)
+    tokens = list(requested)
     built_for = None
     host_record = overlay = None
     found: dict[str, Any] = {}
@@ -990,7 +995,9 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
     if interface or host_record is not None:
         written = record_interface(entry, command, source, staging, overlay,
                                    units=[(unit_command, unit.directory, unit_source)
-                                          for unit_command, (unit, unit_source) in zip(compiles, units)])
+                                          for unit_command, (unit, unit_source) in zip(compiles, units)],
+                                   options={"extra": requested, "optimization": optimization,
+                                            "respectAccessControl": respect_access_control})
         result["interfaceHeaders"] = len(written["headers"])
         if host_record is not None:
             import module_interface

@@ -4,8 +4,10 @@
 #include "agent/build_id.h"
 #include "agent/declared_executor.h"
 #include "agent/errno_text.h"
+#include "agent/module_handover.h"
 #include "agent/module_interface.h"
 #include "agent/patch_service.h"
+#include "agent/shared_object.h"
 #include "agent/trap_gateway.h"
 
 #include <QAbstractButton>
@@ -1227,8 +1229,68 @@ void RuntimeAgent::handleModuleList(QLocalSocket* socket,
                                  const QJsonValue& requestId,
                                  const QJsonObject&)
 {
-    sendSuccess(socket, requestId, m_modules.list());
+    sendSuccess(socket, requestId, withShares(m_modules.list()));
     return;
+}
+
+QJsonArray RuntimeAgent::withShares(const QJsonArray& modules) const
+{
+    // The shared objects each module joins, from the core's index of joins
+    // (include/agent/shared_object.h), so the cost is the number of joins.
+    // The rule is equality of one identity per object name: a name joined at
+    // two identities is split. A join whose identity was never written is
+    // reported as a module built without the record step, and a join held by
+    // a generation that another generation of its name has replaced as the
+    // installed one (its "<name>/installed" mark, include/agent/module_handover.h)
+    // is a fault of that module, whose keeper outlived its release; neither
+    // counts towards a split.
+    const QList<qtra::Join> joins = qtra::joins();
+    if (joins.isEmpty()) return modules;
+    const auto superseded = [this](const QJsonObject& module) {
+        const QByteArray name = module.value(QStringLiteral("name")).toString().toUtf8();
+        const auto mark = m_stash.constFind(QString::fromUtf8(module_handover::key(name.constData(), "installed")));
+        return mark != m_stash.constEnd()
+            && QString::number(mark->moduleId) != module.value(QStringLiteral("id")).toString();
+    };
+    const auto unrecorded = [](const qtra::Join& join) {
+        return join.identity.startsWith(QLatin1String(qtra::unrecordedPrefix));
+    };
+    QHash<QString, QJsonObject> byPath;
+    for (const QJsonValue& value : modules) {
+        const QJsonObject module = value.toObject();
+        byPath.insert(module.value(QStringLiteral("path")).toString(), module);
+    }
+    QHash<QString, QSet<QString>> identities;
+    for (const qtra::Join& join : joins) {
+        const auto module = byPath.constFind(join.path);
+        if (!unrecorded(join) && module != byPath.constEnd() && !superseded(*module))
+            identities[join.object].insert(join.identity);
+    }
+    QJsonArray result;
+    for (const QJsonValue& value : modules) {
+        QJsonObject module = value.toObject();
+        const QString path = module.value(QStringLiteral("path")).toString();
+        const bool replaced = superseded(module);
+        QJsonArray shares;
+        for (const qtra::Join& join : joins) {
+            if (join.path != path) continue;
+            QJsonObject share{{QStringLiteral("object"), join.object}, {QStringLiteral("identity"), join.identity},
+                              {QStringLiteral("split"), !unrecorded(join) && !replaced
+                                                            && identities.value(join.object).size() > 1}};
+            if (unrecorded(join))
+                share.insert(QStringLiteral("problem"),
+                             QStringLiteral("built without the step that writes the interface record, so it "
+                                            "shares the object with no other module"));
+            else if (replaced)
+                share.insert(QStringLiteral("problem"),
+                             QStringLiteral("another generation of this module is installed, and this one still "
+                                            "holds its join: its keeper outlived its release"));
+            shares.append(share);
+        }
+        if (!shares.isEmpty()) module.insert(QStringLiteral("shares"), shares);
+        result.append(module);
+    }
+    return result;
 }
 
 void RuntimeAgent::handleSnippetLoad(QLocalSocket* socket,

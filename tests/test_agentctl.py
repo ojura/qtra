@@ -27,7 +27,9 @@ from agentctl import (
     persist_stash,
     release_snippet,
     reload_modules,
+    ordered_with,
     run_generation,
+    shared_closure,
     substitute,
 )
 
@@ -785,11 +787,199 @@ class ReloadOrderTests(unittest.TestCase):
             sources = [Path(directory) / f"{name}.so" for name in ("stage", "dance")]
             for source in sources:
                 source.write_bytes(b"\x7fELF")
-            code, results = reload_modules(host, sources, replace=["4", "5"], timeout=1.0)
+            code, results, _shared = reload_modules(host, sources, replace=["4", "5"], timeout=1.0)
         self.assertEqual(code, 0, results)
         self.assertEqual(host.sent, [("load", "6"), ("load", "7"), ("release", "5"), ("release", "4"),
                                      ("run", "6"), ("run", "7")])
         self.assertEqual([r["supersedes"] for r in results], ["4", "5"])
+
+
+SCENE_HEADER = "source:include/demo/party_scene.h"
+
+
+class SharedClosureTests(unittest.TestCase):
+    """shared_closure, which reload and up run before anything is loaded: a
+    module that stays in the host and joins an object of the reload at another
+    identity, or reaches it without a join because it was built before shares
+    were recorded, is rebuilt and reloaded with the rest; a join that a
+    released generation still holds is a fault and is left alone; and files or
+    rebuilt modules that disagree on an identity are refused unless a split is
+    allowed. The host is a fake that answers module.list, stash.get and
+    object.tree on the index; the module files are copies of an executable with
+    a record embedded, as a real module's is."""
+
+    def setUp(self) -> None:
+        import module_interface
+        self.module_interface = module_interface
+        folder = tempfile.TemporaryDirectory(prefix="qtra-shared-closure-")
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.tree = self.root / "tree"
+        self.build = self.root / "build"
+        self.tree.mkdir()
+        self.build.mkdir()
+        (self.build / "CMakeCache.txt").write_text(f"CMAKE_HOME_DIRECTORY:INTERNAL={self.tree}\n")
+        self.names = module_interface.index_names()
+        self.rebuilt: list[str] = []
+
+    def elf(self, name: str, record: dict) -> Path:
+        import shutil
+        path = self.root / name
+        shutil.copyfile(shutil.which("true"), path)
+        path.chmod(0o755)
+        self.module_interface.embed(path, record)
+        return path
+
+    def record(self, unit: str, shares: list[dict] | None, headers: tuple[str, ...] = ()) -> dict:
+        made = {"headers": {name: {"digest": "d"} for name in headers}, "layout": "L",
+                "digest": self.module_interface.DIGEST_METHOD, "sources": [f"source:{unit}"],
+                "buildDir": str(self.build)}
+        if shares is not None:
+            made["shares"] = shares
+        return made
+
+    @staticmethod
+    def scene(identity: str) -> list[dict]:
+        return [{"object": "partySceneDepth", "header": SCENE_HEADER, "identity": identity}]
+
+    class Host:
+        def __init__(self, modules: list[dict], installed: dict[str, str], index: list[tuple[str, str, list[str]]],
+                     names: dict[str, str]) -> None:
+            self.modules = modules
+            self.installed = installed
+            self.index = index
+            self.names = names
+            self.socket_path = "/fake.sock"
+
+        def request(self, command: str, params: dict | None = None, on_event: Any = None) -> Any:
+            params = params or {}
+            if command == "module.list":
+                return self.modules
+            if command == "stash.get":
+                name, _slash, what = params["key"].rpartition("/")
+                if what == "installed" and name in self.installed:
+                    return {"moduleId": self.installed[name], "base64": ""}
+                raise ProtocolError("no stash entry under that key", "stash_key_not_found")
+            if command == "object.tree":
+                if params.get("objectName") != self.names["sharedIndexName"] or not self.index:
+                    raise ProtocolError("no QObject named that", "object_not_found")
+                return {"objectName": self.names["sharedIndexName"], "children": [
+                    {"objectName": f"{self.names['sharedEntryPrefix']}{identity} {name}",
+                     "children": [{"objectName": self.names["joinerPrefix"] + path} for path in joiners]}
+                    for name, identity, joiners in self.index]}
+            raise AssertionError(command)
+
+    def module(self, module_id: str, name: str, unit: str, shares: list[dict] | None,
+               headers: tuple[str, ...] = ()) -> dict:
+        path = self.elf(f"{name}-{module_id}.so", self.record(unit, shares, headers))
+        return {"id": module_id, "kind": "snippet", "name": name, "path": str(path), "hadSuccessfulRun": True}
+
+    def rebuild_to(self, identity: str):
+        def rebuild(client: Any, module: dict, record: dict, checkout: Path, build_dir: Path) -> Path:
+            self.assertEqual((checkout, build_dir), (self.tree, self.build))
+            self.rebuilt.append(module["id"])
+            unit = record["sources"][0].partition(":")[2]
+            return self.elf(f"rebuilt-{module['id']}.so", self.record(unit, self.scene(identity), (SCENE_HEADER,)))
+        return rebuild
+
+    def test_joiners_that_stay_at_another_identity_are_rebuilt(self) -> None:
+        audio = self.module("1", "audio", "snippets/audio_pulse.cpp", self.scene("a" * 16), (SCENE_HEADER,))
+        stage = self.module("4", "stage", "booth/stage/stage.cpp", self.scene("a" * 16), (SCENE_HEADER,))
+        dance = self.module("5", "dance", "booth/stage/dance.cpp", self.scene("a" * 16), (SCENE_HEADER,))
+        other = self.module("6", "clock", "snippets/clock.cpp", [])
+        host = self.Host([audio, stage, dance, other], {"audio": "1", "stage": "4", "dance": "5", "clock": "6"},
+                         [("partySceneDepth", "a" * 16, [audio["path"], stage["path"], dance["path"]])], self.names)
+        new_stage = self.elf("stage.so", self.record("booth/stage/stage.cpp", self.scene("b" * 16), (SCENE_HEADER,)))
+        shared = shared_closure(host, [new_stage], ["4"], rebuild=self.rebuild_to("b" * 16))
+        self.assertNotIn("refused", shared)
+        self.assertEqual(sorted(self.rebuilt), ["1", "5"])
+        self.assertEqual([(a["replace"], a["action"]) for a in shared["added"]], [("1", "rebuilt"), ("5", "rebuilt")])
+        self.assertTrue(all("joins partySceneDepth at " + "a" * 16 in a["reasons"][0] for a in shared["added"]))
+        self.assertEqual(shared["objects"], {"partySceneDepth": "b" * 16})
+        self.assertEqual(shared["checkout"], str(self.tree))
+        self.assertEqual(shared["splits"], [])
+        # The set comes up in the order the host first loaded the modules.
+        ordered = ordered_with([{"name": "stage", "orderId": "4"}],
+                               [{"name": n, "orderId": a["replace"]} for n, a in zip(("audio", "dance"), shared["added"])])
+        self.assertEqual([e["name"] for e in ordered], ["audio", "stage", "dance"])
+
+    def test_a_plan_names_the_joiners_and_builds_nothing(self) -> None:
+        stage = self.module("4", "stage", "booth/stage/stage.cpp", self.scene("a" * 16), (SCENE_HEADER,))
+        dance = self.module("5", "dance", "booth/stage/dance.cpp", self.scene("a" * 16), (SCENE_HEADER,))
+        host = self.Host([stage, dance], {"stage": "4", "dance": "5"},
+                         [("partySceneDepth", "a" * 16, [stage["path"], dance["path"]])], self.names)
+        new_stage = self.elf("stage.so", self.record("booth/stage/stage.cpp", self.scene("b" * 16), (SCENE_HEADER,)))
+        shared = shared_closure(host, [new_stage], ["4"], plan_only=True, rebuild=self.rebuild_to("b" * 16))
+        self.assertEqual(self.rebuilt, [])
+        self.assertEqual([(a["replace"], a["action"]) for a in shared["added"]], [("5", "would rebuild")])
+
+    def test_a_module_built_before_shares_joins_when_it_read_the_header(self) -> None:
+        legacy = self.module("2", "orbit", "snippets/orbit_sphere.cpp", None, (SCENE_HEADER,))
+        unrelated = self.module("3", "clock", "snippets/clock.cpp", None, ("source:include/other.h",))
+        stage = self.module("4", "stage", "booth/stage/stage.cpp", None, (SCENE_HEADER,))
+        host = self.Host([legacy, unrelated, stage], {"orbit": "2", "clock": "3", "stage": "4"}, [], self.names)
+        new_stage = self.elf("stage.so", self.record("booth/stage/stage.cpp", self.scene("b" * 16), (SCENE_HEADER,)))
+        shared = shared_closure(host, [new_stage], ["4"], rebuild=self.rebuild_to("b" * 16))
+        self.assertNotIn("refused", shared)
+        self.assertEqual(self.rebuilt, ["2"])
+        self.assertIn("built before shares were recorded", shared["added"][0]["reasons"][0])
+
+    def test_a_join_a_released_generation_still_holds_is_a_fault(self) -> None:
+        old = self.module("2", "stage", "booth/stage/stage.cpp", self.scene("a" * 16), (SCENE_HEADER,))
+        stage = self.module("4", "stage", "booth/stage/stage.cpp", self.scene("b" * 16), (SCENE_HEADER,))
+        dance = self.module("5", "dance", "booth/stage/dance.cpp", self.scene("b" * 16), (SCENE_HEADER,))
+        host = self.Host([old, stage, dance], {"stage": "4", "dance": "5"},
+                         [("partySceneDepth", "a" * 16, [old["path"]]),
+                          ("partySceneDepth", "b" * 16, [stage["path"], dance["path"]])], self.names)
+        new_dance = self.elf("dance.so", self.record("booth/stage/dance.cpp", self.scene("b" * 16), (SCENE_HEADER,)))
+        shared = shared_closure(host, [new_dance], ["5"], rebuild=self.rebuild_to("b" * 16))
+        self.assertNotIn("refused", shared)
+        self.assertEqual(self.rebuilt, [])
+        self.assertEqual([(f["module"], f["identity"]) for f in shared["faults"]], [("2", "a" * 16)])
+        self.assertIn("keeper outlived its release", shared["faults"][0]["problem"])
+
+    def test_files_that_disagree_on_an_identity_are_refused_unless_a_split_is_allowed(self) -> None:
+        host = self.Host([], {}, [], self.names)
+        files = [self.elf("stage.so", self.record("booth/stage/stage.cpp", self.scene("a" * 16), (SCENE_HEADER,))),
+                 self.elf("dance.so", self.record("booth/stage/dance.cpp", self.scene("b" * 16), (SCENE_HEADER,)))]
+        refused = shared_closure(host, files, [None, None])
+        self.assertIn("built from different code of a shared object", refused["refused"])
+        self.assertEqual(refused["splits"][0]["object"], "partySceneDepth")
+        allowed = shared_closure(host, files, [None, None], allow_split=True)
+        self.assertNotIn("refused", allowed)
+        self.assertEqual(len(allowed["splits"]), 1)
+
+    def test_a_split_that_remains_after_the_rebuild_is_refused(self) -> None:
+        dance = self.module("5", "dance", "booth/stage/dance.cpp", self.scene("a" * 16), (SCENE_HEADER,))
+        host = self.Host([dance], {"dance": "5"}, [("partySceneDepth", "a" * 16, [dance["path"]])], self.names)
+        new_stage = self.elf("stage.so", self.record("booth/stage/stage.cpp", self.scene("b" * 16), (SCENE_HEADER,)))
+        refused = shared_closure(host, [new_stage], [None], rebuild=self.rebuild_to("c" * 16))
+        self.assertEqual(self.rebuilt, ["5"])
+        self.assertIn("still joined at two identities", refused["refused"])
+        allowed = shared_closure(host, [new_stage], [None], allow_split=True, rebuild=self.rebuild_to("c" * 16))
+        self.assertNotIn("refused", allowed)
+
+    def test_a_reload_refused_for_a_shared_object_hands_over_and_runs_nothing(self) -> None:
+        dance = self.module("5", "dance", "booth/stage/dance.cpp", self.scene("a" * 16), (SCENE_HEADER,))
+        host = self.Host([dance], {"dance": "5"}, [("partySceneDepth", "a" * 16, [dance["path"]])], self.names)
+        new_stage = self.elf("stage.so", self.record("booth/stage/stage.cpp", self.scene("b" * 16), (SCENE_HEADER,)))
+        host.subscribe = lambda prefixes, on_event=None: None
+        answer = host.request
+
+        def request(command: str, params: dict | None = None, on_event: Any = None) -> Any:
+            # A load registers the module, unrun; a release or run would
+            # reach the fake's AssertionError.
+            if command == "snippet.load":
+                host.modules.append({"id": "9", "kind": "snippet", "name": "stage", "path": params["path"]})
+                return {"moduleId": "9", "name": "stage"}
+            return answer(command, params, on_event)
+
+        host.request = request
+        code, results, shared = reload_modules(host, [new_stage], rebuild=self.rebuild_to("c" * 16))
+        self.assertEqual(code, 1)
+        self.assertIn("none was run", results[0]["note"])
+        self.assertFalse(results[0]["installed"])
+        self.assertIn("still joined at two identities", shared["refused"])
 
 
 class ManifestTests(unittest.TestCase):
@@ -880,6 +1070,9 @@ class UpAdmissionTests(unittest.TestCase):
                              "interfaceHeadersCompared": 1, "acceptedHeaders": []}] if self.loads else []
                 if command == "snippet.run":
                     return {"operationId": "1"}
+                if command == "stash.get":
+                    # up reads what a newly loaded module would come up from.
+                    raise ProtocolError("no stash entry under that key", "stash_key_not_found")
                 return super().request(command, params, on_event)
 
             def wait_for_operation(self, operation_id: str, *, timeout: float | None = None,

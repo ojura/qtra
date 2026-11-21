@@ -734,11 +734,12 @@ def run_generation(client: "AgentClient", module_id: str, outgoing: JsonObject |
     return {"executor": executor, **ran}
 
 
-def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[str] | None = None,
+def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[str | None] | None = None,
                    executor: str | None = None, target: JsonObject | None = None, request: Any = None,
                    fallback_requests: list[Any] | None = None, handover_request: str | None = None,
                    force: bool = False, timeout: float = 10.0, accept: list[str] | None = None,
-                   on_event: EventHandler | None = None) -> tuple[int, list[JsonObject]]:
+                   allow_split: bool = False, shared: JsonObject | None = None, rebuild: Rebuild | None = None,
+                   on_event: EventHandler | None = None) -> tuple[int, list[JsonObject], JsonObject]:
     """Replaces the installed generation of each module with a fresh copy of
     its rebuilt object, and returns an exit code and one result per module.
 
@@ -754,6 +755,15 @@ def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[
     predecessor handed nothing over, as a generation with no predecessor does.
     Each result's `handedOver` is that entry as read just before the new
     generation ran (handed_over), or None when there was none.
+
+    `replace` names the generation each source replaces, or None for one that
+    replaces the installed generation of its descriptor's name. Once the new
+    objects are loaded, and so the generations they replace are known, and
+    before any generation is handed over, shared_closure adds every module that
+    stays in the host and shares an object with them at another identity,
+    rebuilt, unless the caller passes the closure it planned (`shared`); after a
+    refusal there no generation is handed over or run. The third value is that
+    closure.
     """
     sources = [Path(source).resolve() for source in sources]
     for source in sources:
@@ -761,9 +771,13 @@ def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[
             raise ValueError(f"not a regular file: {source}")
     if replace and len(replace) != len(sources):
         raise ValueError("give --replace once for every module, or not at all")
+    replace = list(replace) if replace else [None] * len(sources)
     fallback_requests = fallback_requests or [None] * len(sources)
     client.subscribe(["operation."], on_event=on_event)
-    entries: list[JsonObject] = [{"source": source, "result": {}} for source in sources]
+    entries: list[JsonObject] = [
+        {"source": source, "result": {"source": str(source)}, "replaceId": wanted, "fallback": fallback,
+         "request": request}
+        for source, wanted, fallback in zip(sources, replace, fallback_requests)]
 
     def load(entry: JsonObject) -> None:
         fresh = fresh_object_path(entry["source"])
@@ -771,34 +785,70 @@ def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[
         entry["loaded"] = load_module(client, fresh, accept, on_event=on_event)
         entry["result"].update(copiedTo=str(fresh), loaded=entry["loaded"])
 
-    if replace:
+    def outgoing_by_id(batch: list[JsonObject]) -> None:
         modules = loaded_snippet_modules(client)
-        for entry, module_id in zip(entries, replace):
-            entry["outgoing"] = next((m for m in modules if str(m.get("id")) == str(module_id)), None)
+        for entry in batch:
+            if entry["replaceId"] is None:
+                continue
+            entry["outgoing"] = next((m for m in modules if str(m.get("id")) == str(entry["replaceId"])), None)
             if entry["outgoing"] is None:
-                raise ValueError(f"no loaded snippet module with id {module_id}")
-    # Every new object is loaded before any outgoing generation is handed
-    # over, so an object the host refuses, built for another host or missing a
-    # symbol, leaves every outgoing generation installed. Without explicit ids
-    # the new objects' descriptor names also identify the generations they
-    # replace. A new generation that is loaded and never run installed nothing,
-    # and current_generation passes over it.
+                raise ValueError(f"no loaded snippet module with id {entry['replaceId']}")
+
+    def load_all(batch: list[JsonObject]) -> str | None:
+        # Every new object is loaded before any outgoing generation is handed
+        # over, so an object the host refuses, built for another host or missing
+        # a symbol, leaves every outgoing generation installed. Without explicit
+        # ids the new objects' descriptor names also identify the generations
+        # they replace. A new generation that is loaded and never run installed
+        # nothing, and current_generation passes over it.
+        for entry in batch:
+            try:
+                load(entry)
+            except ProtocolError as exc:
+                return f"{entry['source'].name} did not load ({exc})"
+            if entry["replaceId"] is None:
+                others = [m for m in loaded_snippet_modules(client)
+                          if str(m.get("id")) != str(entry["loaded"]["moduleId"])]
+                entry["outgoing"], entry["result"]["outgoingFrom"] = current_generation(
+                    client, entry["loaded"].get("name", ""), others)
+        return None
+
+    def stop(batch: list[JsonObject], note: str) -> tuple[int, list[JsonObject], JsonObject]:
+        for each in batch:
+            each["result"]["installed"] = False
+            each["result"]["note"] = note
+        return 1, [each["result"] for each in batch], shared or {}
+
+    outgoing_by_id(entries)
+    failed = load_all(entries)
+    if failed:
+        return stop(entries, f"{failed}, so no generation was handed over or run")
+    # The generations the new ones replace are known now, so the modules that
+    # stay are too: every one of them that shares an object with the new ones
+    # at another identity is rebuilt and joins the reload.
+    if shared is None:
+        shared = shared_closure(client, sources, [str(e["outgoing"]["id"]) if e.get("outgoing") else None
+                                                  for e in entries],
+                                allow_split=allow_split, rebuild=rebuild)
+    if shared.get("refused"):
+        return stop(entries, f"the new files were loaded and none was run, and no generation was handed over: "
+                             f"{shared['refused']}")
+    # A module added for a shared object comes up from what its predecessor
+    # hands over; the caller's request was written for the caller's own modules.
+    added = [{"source": Path(extra["source"]).resolve(),
+              "result": {"source": str(Path(extra["source"]).resolve()), "sharedObject": extra["reasons"],
+                         "checkout": extra["checkout"]},
+              "replaceId": extra["replace"], "fallback": None, "request": None}
+             for extra in shared.get("added", []) if extra.get("source")]
+    outgoing_by_id(added)
+    failed = load_all(added)
+    if failed:
+        return stop(entries + added, f"{failed}, so no generation was handed over or run")
+    for entry in entries + added:
+        entry["orderId"] = entry["outgoing"]["id"] if entry.get("outgoing") else None
+    entries = ordered_with(entries, added)
     for entry in entries:
-        try:
-            load(entry)
-        except ProtocolError as exc:
-            for each in entries:
-                each["result"]["installed"] = False
-                each["result"]["note"] = (f"{entry['source'].name} did not load ({exc}), so no generation was "
-                                          "handed over or run")
-            return 1, [each["result"] for each in entries]
-        if not replace:
-            others = [m for m in loaded_snippet_modules(client)
-                      if str(m.get("id")) != str(entry["loaded"]["moduleId"])]
-            entry["outgoing"], entry["result"]["outgoingFrom"] = current_generation(
-                client, entry["loaded"].get("name", ""), others)
-    for entry in entries:
-        entry["result"]["supersedes"] = entry["outgoing"]["id"] if entry["outgoing"] else None
+        entry["result"]["supersedes"] = entry["outgoing"]["id"] if entry.get("outgoing") else None
         entry["result"]["admission"] = admission_of(client, str(entry["loaded"]["moduleId"]))
 
     for entry in reversed(entries):
@@ -813,11 +863,12 @@ def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[
                 each["result"]["installed"] = False
                 each["result"]["note"] = (f"module {entry['outgoing']['id']} did not release, so no new "
                                           "generation was run; pass --force to run them anyway")
-            return 1, [each["result"] for each in entries]
+            return 1, [each["result"] for each in entries], shared
 
     code = 0
-    for entry, fallback in zip(entries, fallback_requests):
-        run_request = request if request is not None else {}
+    for entry in entries:
+        fallback = entry["fallback"]
+        run_request = entry["request"] if entry["request"] is not None else {}
         name = entry["loaded"].get("name", "")
         # Read once, just before the new generation runs: the report shows
         # what it came up from, and the fallback applies when it is absent.
@@ -841,7 +892,7 @@ def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[
             entry["result"]["note"] = ("the new generation was loaded but its run did not complete, so it may "
                                        "have installed nothing; the handed-over state is still in the stash")
             code = 1
-    return code, [entry["result"] for entry in entries]
+    return code, [entry["result"] for entry in entries], shared
 
 
 def file_digest(path: Path) -> str:
@@ -859,6 +910,248 @@ def generations_of(source: Path, modules: list[JsonObject]) -> list[JsonObject]:
                               and path.stem.rsplit("-", 1)[0] == source.stem):
             found.append(module)
     return found
+
+
+# Objects that several modules share (include/agent/shared_object.h). Every
+# module joins such an object at the identity of the code it compiled it from,
+# so a change to the class changes the identity of every module that joins it,
+# and the modules that stay in the host would keep the object of the old code.
+# A reload therefore takes every joiner of a changed object along: shared_closure
+# plans the set before anything is loaded, rebuilding each joiner that stays
+# from its interface record's sources in the checkout the reload's own files
+# were built from, and reload_modules and bring_up both run it.
+
+def shared_index(client: "AgentClient") -> list[JsonObject]:
+    """The host's index of shared objects and their joins
+    (module_interface.index_joins), read with object.tree on the index alone.
+    Empty when the host holds no index: no module in it has joined a shared
+    object."""
+    import module_interface
+    names = module_interface.index_names()
+    try:
+        tree = client.request("object.tree", {"objectName": names["sharedIndexName"], "maxDepth": 2})
+    except ProtocolError as exc:
+        if exc.code == "object_not_found":
+            return []
+        raise
+    return module_interface.index_joins(tree or {}, names)
+
+
+def record_of(module: JsonObject) -> JsonObject | None:
+    """The interface record of a loaded module, read from the file it was
+    loaded from (a fresh copy keeps its bytes), or None when the file is gone
+    or holds no record."""
+    import module_interface
+    try:
+        return module_interface.read(Path(module.get("path") or ""))
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def rebuild_joiner(client: "AgentClient", module: JsonObject, record: JsonObject, checkout: Path,
+                   build_dir: Path) -> Path:
+    """Builds a module that stays in the host again, from its record's
+    translation unit, a unit of the source tree as `checkout` has it, against
+    the host's interface (compile --host on the client's socket), and returns
+    the file. A module target's unit goes to that target's output. A module the
+    build oracle built with a context goes to a fresh path beside the build's
+    copies, with that context and the oracle options its record lists."""
+    from compile_snippet import compile_module
+
+    def where(name: str) -> Path:
+        return checkout / name.partition(":")[2] if name.startswith("source:") else Path(name)
+
+    units = [name for name in record.get("sources", []) if not name.startswith(("build:", "include:"))]
+    if not units:
+        raise ValueError(f"the interface record of module {module.get('id')} ({module.get('name')}) lists no "
+                         "translation unit outside the build tree, so agentctl has no unit to rebuild it from")
+    source = where(units[0])
+    options = record.get("oracleOptions") or {}
+    context = record.get("context")
+    output = None
+    if context:
+        copies = build_dir / "runtime-snippets"
+        copies.mkdir(parents=True, exist_ok=True)
+        output = copies / f"{source.stem}-{hashlib.sha256(f'{source}{time.time_ns()}'.encode()).hexdigest()[:12]}.so"
+        context = str(where(context))
+    built = compile_module(source, build_dir / "compile_commands.json", context=context, output=output,
+                           optimization=options.get("optimization"), extra=options.get("extra") or (),
+                           respect_access_control=bool(options.get("respectAccessControl")),
+                           host=client.socket_path)
+    return Path(built["output"])
+
+
+Rebuild = Callable[["AgentClient", JsonObject, JsonObject, Path, Path], Path]
+
+
+def shared_closure(client: "AgentClient", files: list[Path], replaced: list[str | None], *,
+                   allow_split: bool = False, plan_only: bool = False,
+                   rebuild: Rebuild | None = None) -> JsonObject:
+    """The modules that must change together with `files` because they share
+    an object with them, rebuilt and ready to load, or a refusal.
+
+    `replaced` holds, per file, the id of the generation it replaces, or None
+    for a module with no installed generation. The objects
+    the files join, at the identities their records list, are the target. A
+    module that stays in the host joins in the same step when the host's index
+    shows it joined to a target object at another identity, or when its record
+    was made before shares were recorded and it read a target object's
+    defining header: such a module reaches the object without a join, so it
+    holds an object of its own. Each is rebuilt (`rebuild`, by default
+    rebuild_joiner) in the checkout the files' build tree was configured for,
+    and the objects it joins in turn join the target, until the set is closed.
+
+    The answer holds "objects" (the target identities), "added" (per rebuilt
+    module: the generation it replaces, the file, the checkout and the reasons),
+    "faults" (joins held by a generation that is not the installed one of its
+    name, or by a file that is not a loaded module: such a join is reported,
+    not rebuilt), "unrecorded" (joins whose module was built without the
+    record step) and "splits" (module_interface.shared_splits over the set and
+    the joiners that stay). It holds "refused" with the reason, and the caller
+    hands over and runs nothing, when the files disagree on an object's
+    identity, come from build trees whose headers differ, when a joiner has no
+    record or does not rebuild, or when a split remains and `allow_split` is
+    false. With `plan_only` nothing is built, and "added" lists the modules that
+    would be rebuilt in the first round."""
+    import compile_snippet
+    import module_interface
+    rebuild = rebuild or rebuild_joiner
+    records = [module_interface.read(Path(f)) if Path(f).is_file() else None for f in files]
+    report: JsonObject = {"objects": {}, "added": [], "faults": [], "unrecorded": [], "splits": []}
+    shares = [(str(f), (r or {}).get("shares") or []) for f, r in zip(files, records)]
+    if not any(each for _label, each in shares):
+        return report
+    splits = module_interface.shared_splits(shares)
+    if splits and not allow_split:
+        report["splits"] = splits
+        report["refused"] = ("the files of this reload were built from different code of a shared object they "
+                             "join: " + "; ".join(f"{s['object']} at {', '.join(s['identities'])}" for s in splits))
+        return report
+    built = [(f, r) for f, r in zip(files, records) if r and r.get("buildDir")]
+    if not built:
+        report["refused"] = "the files that share objects do not record the build tree they were built in"
+        return report
+    for other_file, other in built[1:]:
+        if other["buildDir"] != built[0][1]["buildDir"]:
+            differ = module_interface.header_differences(built[0][1], other)
+            if differ:
+                report["refused"] = (f"{built[0][0]} and {other_file} come from build trees whose headers differ "
+                                     f"({', '.join(differ[:8])}), so a rebuild of the modules that stay would "
+                                     "match only one of them")
+                return report
+    build_dir = Path(built[0][1]["buildDir"])
+    checkout = compile_snippet.configured_for(build_dir) or compile_snippet.checkout_of(build_dir)
+    if checkout is None:
+        report["refused"] = (f"{build_dir} has no CMake cache and is not in a git checkout, so agentctl does not "
+                             "know which source tree to rebuild the joiners in")
+        return report
+    report["checkout"] = str(checkout)
+    report["buildDir"] = str(build_dir)
+
+    target: dict[str, JsonObject] = {}
+    for label, each in shares:
+        for share in each:
+            target.setdefault(share["object"], {**share, "from": label})
+    modules = loaded_snippet_modules(client)
+    current: dict[str, JsonObject] = {}
+    for name in sorted({str(m.get("name")) for m in modules if m.get("name")}):
+        generation, _found = current_generation(client, name, modules)
+        if generation is not None:
+            current[str(generation["id"])] = generation
+    current_records = {module_id: record_of(module) for module_id, module in current.items()}
+    leaving = {str(r) for r in replaced if r is not None}
+    staying = {module_id: module for module_id, module in current.items() if module_id not in leaving}
+    by_path = {str(Path(m.get("path") or "")): m for m in modules}
+    joins: dict[str, list[JsonObject]] = {}
+    for entry in shared_index(client):
+        if entry["unrecorded"]:
+            report["unrecorded"].append({"object": entry["object"], "joiners": entry["joiners"],
+                                         "problem": "built without the step that writes the interface record"})
+        for path in entry["joiners"]:
+            module = by_path.get(path)
+            if module is None:
+                report["faults"].append({"object": entry["object"], "identity": entry["identity"], "path": path,
+                                         "problem": "the join's file is not a loaded module's"})
+            elif str(module["id"]) not in current:
+                report["faults"].append({"object": entry["object"], "identity": entry["identity"], "path": path,
+                                         "module": str(module["id"]), "name": module.get("name"),
+                                         "problem": "this generation is not the installed one of its name and "
+                                                    "still holds its join: its keeper outlived its release"})
+            else:
+                joins.setdefault(str(module["id"]), []).append(entry)
+
+    rebuilt: set[str] = set()
+    while True:
+        needed = []
+        for module_id, module in staying.items():
+            if module_id in rebuilt:
+                continue
+            reasons = [f"joins {e['object']} at {e['identity']}, and the reload brings it at "
+                       f"{target[e['object']]['identity']}"
+                       for e in joins.get(module_id, [])
+                       if e["object"] in target and e["identity"] != target[e["object"]]["identity"]]
+            record = current_records.get(module_id)
+            if record is not None and "shares" not in record:
+                read = set(record.get("headers", {}))
+                reasons += [f"built before shares were recorded, and it reads {share['header']}, which defines "
+                            f"{name}" for name, share in sorted(target.items()) if share.get("header") in read]
+            if reasons:
+                needed.append((module_id, module, record, reasons))
+        if not needed:
+            break
+        for module_id, module, record, reasons in needed:
+            rebuilt.add(module_id)
+            added: JsonObject = {"replace": module_id, "name": module.get("name"), "reasons": reasons,
+                                 "checkout": str(checkout)}
+            report["added"].append(added)
+            if plan_only:
+                added["action"] = "would rebuild"
+                continue
+            if record is None:
+                report["refused"] = (f"module {module_id} ({module.get('name')}) must change with this reload, and "
+                                     f"its file {module.get('path')} holds no interface record to rebuild it from")
+                return report
+            try:
+                output = rebuild(client, module, record, checkout, build_dir)
+            except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
+                report["refused"] = f"module {module_id} ({module.get('name')}) did not rebuild: {exc}"
+                return report
+            added.update(action="rebuilt", source=str(output))
+            rebuilt_shares = (module_interface.read(output) or {}).get("shares") or []
+            shares.append((str(output), rebuilt_shares))
+            for share in rebuilt_shares:
+                target.setdefault(share["object"], {**share, "from": str(output)})
+    report["objects"] = {name: share["identity"] for name, share in sorted(target.items())}
+    staying_shares = [(f"module {module_id}", [{"object": e["object"], "identity": e["identity"]}
+                                                for e in joins.get(module_id, []) if e["object"] in target])
+                      for module_id in staying if module_id not in rebuilt]
+    report["splits"] = module_interface.shared_splits(shares + staying_shares)
+    if report["splits"] and not allow_split:
+        report["refused"] = ("after the joiners were rebuilt, an object is still joined at two identities: "
+                             + "; ".join(f"{s['object']}: " + ", ".join(f"{i} by {', '.join(by)}"
+                                                                       for i, by in s["identities"].items())
+                                         for s in report["splits"])
+                             + "; pass --allow-layout-split to load them anyway")
+    return report
+
+
+def ordered_with(entries: list[JsonObject], added: list[JsonObject]) -> list[JsonObject]:
+    """`entries` with the modules a shared object added, each placed before the
+    first entry whose outgoing generation was loaded after the one it replaces
+    ("orderId"), so the set comes up in the order the host first brought those
+    modules up, and the caller's own entries keep their order."""
+    def loaded_at(entry: JsonObject) -> int | None:
+        value = str(entry.get("orderId") or "")
+        return int(value) if value.isdigit() else None
+
+    result = list(entries)
+    for extra in sorted(added, key=lambda each: loaded_at(each) or 0):
+        mine = loaded_at(extra)
+        position = next((i for i, entry in enumerate(result)
+                         if mine is not None and loaded_at(entry) is not None and loaded_at(entry) > mine),
+                        len(result))
+        result.insert(position, extra)
+    return result
 
 
 _UNSET = object()
@@ -885,6 +1178,7 @@ def substitute(value: Any, variables: Mapping[str, Any]) -> Any:
 
 def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables: Mapping[str, Any], *,
              reload: bool = True, force: bool = False, timeout: float = 30.0, plan_only: bool = False,
+             allow_split: bool = False, rebuild: Rebuild | None = None,
              on_event: EventHandler | None = None) -> tuple[int, JsonObject]:
     """Brings a manifest's modules up in the host.
 
@@ -896,6 +1190,12 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
     is the record of what it holds: a fresh copy keeps those bytes, while the
     build output's own path holds whatever was built last, so a generation
     loaded from it counts as changed.
+
+    The modules it loads or replaces bring the shared objects they join at
+    their identities, and shared_closure adds every module that stays and joins
+    one of them at another identity: a module of the manifest is replaced with
+    its rebuilt output, any other is added to the reload. The plan reports them,
+    and a refusal there loads nothing.
     """
     import module_interface
     modules = loaded_snippet_modules(client)
@@ -929,6 +1229,35 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
             plan["predicted"] = module_interface.admits(module_interface.read(source), host_record)
         plans.append(plan)
 
+    changing = [plan for plan in plans if plan["action"] != "reuse"]
+    shared = shared_closure(client, [plan["source"] for plan in changing],
+                            [str(plan["current"]["id"]) if plan["action"] == "replace" else None for plan in changing],
+                            allow_split=allow_split, plan_only=plan_only or not reload, rebuild=rebuild)
+    if shared.get("objects") or shared.get("faults") or shared.get("unrecorded") or shared.get("refused"):
+        report["sharedObjects"] = shared
+    if not reload and shared.get("added") and not shared.get("refused"):
+        kept = ", ".join(f"{extra['replace']} ({extra['name']})" for extra in shared["added"])
+        if allow_split:
+            shared = {**shared, "added": [], "kept": kept}
+        else:
+            shared["refused"] = (f"--no-reload keeps modules {kept}, which join a shared object at another identity "
+                                 "than the modules being loaded; pass --allow-layout-split to load them anyway")
+    if shared.get("refused"):
+        report["note"] = f"nothing was loaded: {shared['refused']}"
+        return 1, report
+    others = []
+    for extra in shared.get("added", []):
+        plan = next((p for p in plans if p["action"] == "reuse" and p["current"] is not None
+                     and str(p["current"]["id"]) == str(extra["replace"])), None)
+        if plan is None:
+            others.append(extra)
+            continue
+        plan.update(action="replace", sharedObject=extra["reasons"])
+        if extra.get("source"):
+            plan["source"] = Path(extra["source"])
+            plan["predicted"] = module_interface.admits(module_interface.read(plan["source"]), host_record)
+    shared = {**shared, "added": others}
+
     # Every module the host would refuse is reported before anything is
     # loaded, so a refusal leaves every installed generation as it was. A
     # verdict the records do not settle is left to the host's own check.
@@ -945,6 +1274,8 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
                 entry["currentFrom"] = plan["found"]
             if plan.get("predicted"):
                 entry["predictedAdmission"] = plan["predicted"]
+            if plan.get("sharedObject"):
+                entry["sharedObject"] = plan["sharedObject"]
             if plan["action"] == "load":
                 entry["request"] = plan["request"]
             report["modules"].append(entry)
@@ -967,13 +1298,14 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
 
     code = 0
     replacing = [plan for plan in plans if plan["action"] == "replace"]
-    if replacing:
-        code, results = reload_modules(client, [plan["source"] for plan in replacing],
-                                       replace=[str(plan["current"]["id"]) for plan in replacing],
-                                       fallback_requests=[plan["request"] for plan in replacing],
-                                       force=force, timeout=timeout, on_event=on_event)
-        for plan, result in zip(replacing, results):
-            plan["result"] = result
+    if replacing or shared["added"]:
+        code, results, _shared = reload_modules(client, [plan["source"] for plan in replacing],
+                                                replace=[str(plan["current"]["id"]) for plan in replacing],
+                                                fallback_requests=[plan["request"] for plan in replacing],
+                                                force=force, timeout=timeout, shared=shared, on_event=on_event)
+        for plan in replacing:
+            plan["result"] = next(r for r in results if r["source"] == str(Path(plan["source"]).resolve()))
+        report["addedForSharedObjects"] = [r for r in results if r.get("sharedObject")]
     for plan in plans:
         if plan["action"] != "load":
             continue
@@ -998,6 +1330,8 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
         if plan.get("predicted"):
             entry["predictedAdmission"] = {key: plan["predicted"][key]
                                            for key in ("admitted", "by", "compared", "reason")}
+        if plan.get("sharedObject"):
+            entry["sharedObject"] = plan["sharedObject"]
         if plan["current"] is not None:
             entry["current"] = str(plan["current"]["id"])
             entry["currentFrom"] = plan["found"]
@@ -1139,7 +1473,8 @@ def host_up(args: argparse.Namespace) -> int:
             if args.stash_file and not args.plan:
                 stash = persist_stash(client, Path(args.stash_file).expanduser().resolve(), restore=process is not None)
             code, report = bring_up(client, manifest, build, variables, reload=not args.no_reload,
-                                    force=args.force, timeout=args.timeout, plan_only=args.plan)
+                                    force=args.force, timeout=args.timeout, plan_only=args.plan,
+                                    allow_split=args.allow_layout_split)
             if stash is not None:
                 report["stash"] = stash
         except BaseException:
@@ -1414,6 +1749,13 @@ def build_parser() -> argparse.ArgumentParser:
                     help="the file the host keeps persisted stash entries in, such as the modules' handovers; a "
                          "host up starts takes them back from it, so its modules come up as they were before a crash")
 
+    for command in (reload_cmd, up):
+        command.add_argument(
+            "--allow-layout-split", action="store_true",
+            help="load the modules even when, after every joiner that stays was rebuilt, a shared object would "
+                 "still be joined at two identities (include/agent/shared_object.h); each identity then has its "
+                 "own object")
+
     return parser
 
 
@@ -1613,14 +1955,16 @@ def main(argv: list[str] | None = None) -> int:
                     target = {"id": args.target_id}
                 if args.executor == "object" and target is None:
                     raise ValueError("object executor requires --target-name or --target-id")
-                code, results = reload_modules(
+                code, results, shared = reload_modules(
                     client, [module_from(args, path)[0] for path in args.paths], replace=args.replace or None,
                     executor=args.executor, target=target, request=parse_json(args.request, args.request_file),
                     handover_request=args.handover_request, force=args.force, timeout=args.timeout,
-                    accept=args.accept_header, on_event=show_event)
-                print_json(results[0] if len(results) == 1 else
-                           {"reloads": results, "installed": all(r.get("installed") for r in results)},
-                           args.compact)
+                    accept=args.accept_header, allow_split=args.allow_layout_split, on_event=show_event)
+                report: JsonObject = (results[0] if len(results) == 1 else
+                                      {"reloads": results, "installed": all(r.get("installed") for r in results)})
+                if shared.get("objects") or shared.get("faults") or shared.get("unrecorded") or shared.get("refused"):
+                    report = {**report, "sharedObjects": shared}
+                print_json(report, args.compact)
                 return code
 
     except (ConnectionError, OSError, ProtocolError, TimeoutError, ValueError) as exc:

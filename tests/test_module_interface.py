@@ -192,6 +192,161 @@ class BuiltFrom(unittest.TestCase):
         self.assertNotIn("sourceBlobs", recorded)
 
 
+def qt_compile_arguments() -> list[str]:
+    """The compiler and the options of a core unit of the build, without its
+    source and output, so a scratch unit compiles against Qt and the core's
+    headers the way the build's do."""
+    entries = json.loads((BUILD / "compile_commands.json").read_text())
+    entry = next(e for e in entries if e["file"].endswith("src/agent/runtime_agent.cpp"))
+    tokens = entry["arguments"] if "arguments" in entry else shlex.split(entry["command"])
+    kept: list[str] = []
+    skip = False
+    for token in tokens:
+        if skip:
+            skip = False
+            continue
+        if token in ("-o", "-c", "-MF", "-MT", "-MQ"):
+            skip = True
+            continue
+        if token in ("-MD", "-MMD") or token.endswith("runtime_agent.cpp"):
+            continue
+        kept.append(token)
+    return kept
+
+
+SHARED_HEADER = """#pragma once
+#include "agent/shared_object.h"
+#include "shape_part.h"
+class Shape final : public QObject {
+    QTRA_SHARED_OBJECT("scratchShape");
+public:
+    explicit Shape(QObject* host) : QObject(host) {}
+    static Shape* acquire(QObject* host, QObject* keeper)
+    {
+        return qtra::join<Shape>(host, keeper, [host](const QList<QObject*>&) { return new Shape(host); });
+    }
+    Part part;
+};
+"""
+JOINING_UNIT = """#include "shape.h"
+extern "C" void* scratch_join(QObject* host, QObject* keeper) { return Shape::acquire(host, keeper); }
+"""
+READING_UNIT = """#include "shape.h"
+extern "C" int scratch_side() { return sizeof(Shape); }
+"""
+
+
+class SharedIdentities(unittest.TestCase):
+    """The identity of a shared class (include/agent/shared_object.h) as the
+    record step writes it: into the module's join record and under "shares" in
+    its interface record, from the class's header and the project headers that
+    header includes, in a scratch tree compiled with the build's options."""
+
+    def setUp(self) -> None:
+        scratch = tempfile.TemporaryDirectory(prefix="qtra-shared-identity-")
+        self.addCleanup(scratch.cleanup)
+        self.tree = Path(scratch.name)
+        (self.tree / "include").mkdir()
+        (self.tree / "include" / "shape.h").write_text(SHARED_HEADER)
+        (self.tree / "include" / "shape_part.h").write_text("#pragma once\nstruct Part { int side = 0; };\n")
+        (self.tree / "join.cpp").write_text(JOINING_UNIT)
+        (self.tree / "read.cpp").write_text(READING_UNIT)
+        self.arguments = qt_compile_arguments() + ["-I", str(self.tree / "include")]
+
+    def build(self, unit: str = "join.cpp", extra: tuple[str, ...] = ()) -> tuple[Path, dict]:
+        source = self.tree / unit
+        binary = self.tree / f"{Path(unit).stem}-{time.time_ns()}.so"
+        command = [*self.arguments, *extra, "-fPIC", "-c", str(source)]
+        subprocess.run([*self.arguments, *extra, "-fPIC", "-shared", str(source), "-o", str(binary)],
+                       cwd=self.tree, check=True)
+        written = module_interface.write_record(binary, [(command, self.tree, source)], [("source", self.tree)])
+        return binary, written
+
+    def test_the_identity_is_written_into_the_module_and_listed_in_its_record(self) -> None:
+        binary, written = self.build()
+        [share] = written["shares"]
+        self.assertEqual((share["object"], share["header"]), ("scratchShape", "source:include/shape.h"))
+        self.assertRegex(share["identity"], r"^[0-9a-f]{16}$")
+        [join] = module_interface.join_records(binary.read_bytes())
+        self.assertEqual(join["object"], "scratchShape")
+        self.assertEqual(join["identity"], share["identity"].encode())
+        self.assertEqual(module_interface.read(binary)["shares"], written["shares"])
+
+    def test_a_module_that_only_reads_the_header_joins_nothing(self) -> None:
+        binary, written = self.build("read.cpp")
+        self.assertEqual(written["shares"], [])
+        self.assertEqual(module_interface.join_records(binary.read_bytes()), [])
+
+    def test_the_identity_follows_the_header_and_the_headers_it_includes(self) -> None:
+        first = self.build()[1]["shares"][0]["identity"]
+        header = self.tree / "include" / "shape.h"
+        header.write_text(header.read_text().replace("Part part;", "Part part; // the part\n"))
+        self.assertEqual(self.build()[1]["shares"][0]["identity"], first)
+        part = self.tree / "include" / "shape_part.h"
+        part.write_text(part.read_text().replace("int side = 0;", "int side = 0; int depth = 0;"))
+        second = self.build()[1]["shares"][0]["identity"]
+        self.assertNotEqual(second, first)
+        header.write_text(header.read_text().replace("Part part;", "Part part; int extra = 0;"))
+        self.assertNotEqual(self.build()[1]["shares"][0]["identity"], second)
+
+    def test_a_variant_define_gives_a_second_identity_and_a_layout_option_a_third(self) -> None:
+        normal = self.build()[1]["shares"][0]["identity"]
+        variant = self.build(extra=(f"-D{module_interface.IDENTITY_VARIANT}=shift",))[1]["shares"][0]["identity"]
+        # Another standard is among the options that decide type layout.
+        standard = self.build(extra=("-std=gnu++23",))[1]["shares"][0]["identity"]
+        self.assertEqual(len({normal, variant, standard}), 3)
+
+    def test_units_of_one_module_that_compile_the_class_differently_are_refused(self) -> None:
+        binary = self.tree / "both.so"
+        units = [self.tree / "join.cpp", self.tree / "read.cpp"]
+        subprocess.run([*self.arguments, "-fPIC", "-shared", *map(str, units), "-o", str(binary)],
+                       cwd=self.tree, check=True)
+        compilations = [([*self.arguments, "-fPIC", "-c", str(units[0])], self.tree, units[0]),
+                        ([*self.arguments, f"-D{module_interface.IDENTITY_VARIANT}=shift", "-fPIC", "-c",
+                          str(units[1])], self.tree, units[1])]
+        with self.assertRaises(RuntimeError) as refused:
+            module_interface.write_record(binary, compilations, [("source", self.tree)])
+        self.assertIn("one shared class would have two definitions", str(refused.exception))
+
+
+class SharedComparisons(unittest.TestCase):
+    """The one comparison of identities (shared_splits), the one comparison of
+    two builds' headers (header_differences), and the reading of the host's
+    index of joins, whose names come from include/agent/shared_object.h."""
+
+    def test_an_object_joined_at_two_identities_is_split(self) -> None:
+        a = {"object": "scene", "identity": "a"}
+        b = {"object": "scene", "identity": "b"}
+        commands = {"object": "commands", "identity": "c"}
+        self.assertEqual(module_interface.shared_splits([("stage", [a, commands]), ("dance", [a, commands])]), [])
+        self.assertEqual(module_interface.shared_splits([("stage", [a]), ("dance", [b]), ("audio", [a])]),
+                         [{"object": "scene", "identities": {"a": ["stage", "audio"], "b": ["dance"]}}])
+
+    def test_header_differences_compares_the_headers_both_read(self) -> None:
+        first = record({"source:a.h": {"digest": "1"}, "source:b.h": {"digest": "2"}, "source:c.h": {"digest": "3"}})
+        second = record({"source:a.h": {"digest": "1"}, "source:b.h": {"digest": "9"}})
+        self.assertEqual(module_interface.header_differences(first, second), ["source:b.h"])
+        self.assertEqual(module_interface.header_differences(first, second, ["source:c.h"]), ["source:c.h"])
+
+    def test_the_index_names_come_from_the_header_and_its_entries_parse(self) -> None:
+        names = module_interface.index_names()
+        header = (ROOT / "include" / "agent" / "shared_object.h").read_text()
+        for value in names.values():
+            self.assertIn(f'"{value}"', header)
+        tree = {"objectName": names["sharedIndexName"], "children": [
+            {"objectName": f"{names['sharedEntryPrefix']}0123456789abcdef party scene",
+             "children": [{"objectName": f"{names['joinerPrefix']}/m/stage.so"},
+                          {"objectName": f"{names['joinerPrefix']}/m/dance.so"}]},
+            {"objectName": f"{names['sharedEntryPrefix']}{names['unrecordedPrefix']}7f00 partyCommands",
+             "children": []},
+            {"objectName": "unrelated"}]}
+        self.assertEqual(module_interface.index_joins(tree, names), [
+            {"object": "party scene", "identity": "0123456789abcdef", "joiners": ["/m/stage.so", "/m/dance.so"],
+             "unrecorded": False},
+            {"object": "partyCommands", "identity": f"{names['unrecordedPrefix']}7f00", "joiners": [],
+             "unrecorded": True}])
+
+
 class Digest(unittest.TestCase):
     def test_comments_and_spacing_leave_it_equal(self) -> None:
         base = "class A {\n    int x; // the x\n    /* the y */ int y;\n};\n"

@@ -6,6 +6,7 @@
 
 #include <QElapsedTimer>
 #include <QHash>
+#include <QSet>
 #include <QJsonObject>
 #include <QMap>
 #include <QMutex>
@@ -281,6 +282,7 @@ private:
     void handlePatchRelease(QLocalSocket* socket,
                             const QJsonValue& requestId,
                             const QJsonObject& parameters);
+    QJsonArray withShares(const QJsonArray& modules) const;
     void handleModuleList(QLocalSocket* socket,
                          const QJsonValue& requestId,
                          const QJsonObject& parameters);

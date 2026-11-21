@@ -10,7 +10,9 @@ in the same form, by this file and nothing else:
     {"headers": {path: {"digest": d, "blob": b, "as": [spelled, ...],
                         "compared": false}},
      "layout": digest, "digest": method, "sources": [path, ...], "buildDir": dir,
-     "sourceBlobs": {path: b}, "revision": {"commit": c, "differsFromCommit": [path, ...]}}
+     "context": path, "oracleOptions": {"extra": [...], "optimization": o, "respectAccessControl": b},
+     "sourceBlobs": {path: b}, "revision": {"commit": c, "differsFromCommit": [path, ...]},
+     "shares": [{"object": name, "header": path, "identity": i}, ...]}
 
   headers  every header the compiler read, keyed by where it is: its path in
            the source tree ("source:include/agent/patch_manager.h") or the
@@ -32,7 +34,10 @@ in the same form, by this file and nothing else:
   layout   the compiler and the options that decide type layout.
   sources  the translation units, named like headers, and buildDir the build
            directory they were compiled in: what a refusal needs to say how to
-           rebuild the module.
+           rebuild the module. A module the build oracle built also records
+           the unit whose flags it took (context, named like a header) and the
+           oracle's options (oracleOptions: extra, optimization,
+           respectAccessControl), with which agentctl builds it again.
   sourceBlobs  the git blob id of each translation unit in the source tree, written
            into the object database as the headers' are, so the exact text a
            binary was compiled from can be fetched again, also when it was never
@@ -43,6 +48,15 @@ in the same form, by this file and nothing else:
            commit's files as committed. A host reports it in hello as builtFrom.
            A tool that needs a function's code as the host has it takes the
            unit by its blob; the commit is for reading the history around it.
+  shares   the objects the module shares with other modules
+           (include/agent/shared_object.h), one per class it joins: the
+           object's name, the header that defines the class, and the identity
+           of that code as this module compiled it, which write_record also
+           writes into the module's join record. Empty when it joins none,
+           and absent from a record made before shares were recorded, whose
+           module reaches a shared object without a join (agentctl counts such
+           a module as a joiner of every shared object whose header it read).
+           shared_splits compares identities; admission does not.
 
 Two records agree when every header both read has the same digest, and the
 layouts agree. sourceBlobs and revision describe where a binary came from and
@@ -72,6 +86,7 @@ import concurrent.futures
 import hashlib
 import json
 import os
+import struct
 import re
 import shlex
 import shutil
@@ -79,7 +94,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 
 # Run as a script, this file is also the module module_interface, so a module that
 # imports module_interface gets this one, with the same classes.
@@ -88,6 +103,7 @@ if __name__ == "__main__":
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import compile_snippet  # noqa: E402
+import elf_file  # noqa: E402
 
 SECTION = ".qtra_interface"
 # How a header's digest is made. A running host keeps the record it was built
@@ -251,6 +267,173 @@ def built_from(repository: Path, blobs: dict[str, str]) -> dict | None:
                 at_head[path] = parts[2]
     differs = sorted(name for name, blob in blobs.items() if at_head.get(paths[name]) != blob)
     return {"commit": head.stdout.strip(), "differsFromCommit": differs}
+
+
+# Shared objects (include/agent/shared_object.h). A module that joins a shared
+# object carries a join record, qtra::detail::JoinRecordOf<Class>::record, for
+# each class it joins; write_record finds them by their symbols, computes each
+# object's identity from the headers this module's compilation read, writes it
+# into the record's placeholder and lists the object under "shares". The one
+# comparison of identities is shared_splits, and the one comparison of two
+# builds' headers is header_differences.
+
+JOIN_MAGIC = b"qtrajoin"
+JOIN_SYMBOL = "JoinRecordOf"
+IDENTITY_LENGTH = 16
+# The define on a compile command that gives a test build a second identity
+# (include/agent/shared_object.h).
+IDENTITY_VARIANT = "QTRA_SHARED_IDENTITY_VARIANT"
+UNWRITTEN_IDENTITY = b"?" * IDENTITY_LENGTH
+
+
+def join_records(data: bytes) -> list[dict]:
+    """The join records in a linked module's bytes: for each, its file offset,
+    its object's name, its defining header's path as the compilation found it,
+    and its identity bytes. The records are found by their symbols (a template's
+    static member is placed in a section of its own, so it is found by symbol and
+    not by section), and each must begin with its magic at its file offset, which
+    proves the placeholder is in the file and not filled in at load time."""
+    found = []
+    for symbol in elf_file.symbols(data, lambda name: JOIN_SYMBOL in name and name.endswith("6recordE")):
+        if symbol.table != ".symtab":
+            continue
+        offset = elf_file.file_offset(data, symbol)
+        if data[offset:offset + len(JOIN_MAGIC)] != JOIN_MAGIC:
+            raise RuntimeError(f"the join record {symbol.name} does not begin with its magic in the file, so its "
+                               "placeholder is not there to be written: the record must be constinit")
+        _size, name_length, header_length = struct.unpack_from("<III", data, offset + 8)
+        identity_at = offset + 20
+        name_at = identity_at + IDENTITY_LENGTH
+        header_at = name_at + name_length + 1
+        found.append({
+            "symbol": symbol.name, "offset": offset, "identityAt": identity_at,
+            "object": data[name_at:name_at + name_length].decode("utf-8"),
+            "header": data[header_at:header_at + header_length].decode("utf-8"),
+            "identity": data[identity_at:identity_at + IDENTITY_LENGTH],
+        })
+    return found
+
+
+def shared_identity(header: Path, compilation: tuple[Sequence[str], Path, Path], places: Places,
+                    layout: str) -> str:
+    """The identity of the code a shared object is made from, as one module's
+    compilation read it: the digests of the defining header and of every project
+    header it includes, with their places, and the layout digest of the options
+    that decide type layout. One -M run on the header with the compilation's own
+    command finds the headers, so under --host they are the host's. A
+    compilation that defines QTRA_SHARED_IDENTITY_VARIANT on its command line
+    adds that name, for a test build of a second identity from the same code."""
+    arguments, directory, source = compilation
+    unit = compile_snippet.CompileEntry(directory, source, None, ())
+    own = [token for token in arguments if not compile_snippet._same_file_argument(token, unit)]
+    read = headers_read([*own, "-x", "c++"], directory, header)
+    parts = [layout]
+    variant = next((token.partition("=")[2] for token in arguments if token.startswith(f"-D{IDENTITY_VARIANT}=")), "")
+    if variant:
+        parts.append(f"variant:{variant}")
+    # The defining header counts wherever it is; of the headers it includes,
+    # those of the project's trees, as the record's comparison does.
+    defining = Path(header).resolve()
+    for path in sorted({defining, *(Path(p).resolve() for p in read)}):
+        name = place_name(path, places)
+        if path == defining or name.startswith(("source:", "build:")):
+            parts.append(f"{name}:{declarations_digest(path.read_text(errors='replace'))}")
+    return hashlib.sha256("\n".join(parts).encode()).hexdigest()[:IDENTITY_LENGTH]
+
+
+def shared_splits(modules: Iterable[tuple[str, Sequence[dict]]]) -> list[dict]:
+    """Where modules that would be in one host together disagree about the code
+    of an object they share: the rule is equality of one identity per object
+    name, here and in the host. `modules` holds a label and the shares of each
+    (the interface record's "shares", or the joins read in the host). Returns
+    {"object", "identities": {identity: [labels]}} for each object name whose
+    modules hold more than one identity."""
+    seen: dict[str, dict[str, list[str]]] = {}
+    for label, shares in modules:
+        for share in shares or []:
+            seen.setdefault(share["object"], {}).setdefault(share["identity"], []).append(label)
+    return [{"object": name, "identities": by} for name, by in sorted(seen.items()) if len(by) > 1]
+
+
+def header_differences(first: dict | None, second: dict | None, names: Iterable[str] | None = None) -> list[str]:
+    """The headers whose declarations differ between two records, among `names`
+    or among those both hold: the one comparison of two builds' headers."""
+    a = (first or {}).get("headers", {})
+    b = (second or {}).get("headers", {})
+    wanted = names if names is not None else sorted(set(a) & set(b))
+    return [name for name in wanted if a.get(name, {}).get("digest") != b.get(name, {}).get("digest")]
+
+
+def write_record(binary: Path, compilations: Sequence[tuple[Sequence[str], Path, Path]], places: Places,
+                 build_dir: Path | None = None, extra: Mapping[str, Any] | None = None) -> dict:
+    """The one step that writes a linked module's interface record, for a CMake
+    build and the build oracle alike: the record of its compilations
+    (record_for), the identity of each shared object it joins written into the
+    join record's placeholder in the file and listed under "shares", and the
+    record embedded. The file is rewritten by copy and rename, never in place."""
+    record = record_for(compilations, places, build_dir)
+    record.update(extra or {})
+    data = bytearray(binary.read_bytes())
+    joins = join_records(bytes(data))
+    shares = []
+    if joins:
+        for join in joins:
+            header = Path(join["header"])
+            if not header.is_absolute():
+                header = (Path(compilations[0][1]) / header)
+            header = header.resolve()
+            readers = compilations if len(compilations) == 1 else [
+                c for c in compilations if header in {Path(p).resolve() for p in headers_read(*c)}]
+            identities = {shared_identity(header, c, places, record["layout"]): c for c in readers or compilations[:1]}
+            if len(identities) > 1:
+                raise RuntimeError(f"the units of one module read {place_name(header, places)} as different code, "
+                                   "so one shared class would have two definitions in it: "
+                                   + "; ".join(f"{place_name(c[2], places)} gives {i}" for i, c in identities.items()))
+            identity = next(iter(identities))
+            data[join["identityAt"]:join["identityAt"] + IDENTITY_LENGTH] = identity.encode("ascii")
+            shares.append({"object": join["object"], "header": place_name(header, places), "identity": identity})
+        scratch = binary.with_name(binary.name + ".shares")
+        scratch.write_bytes(bytes(data))
+        os.chmod(scratch, binary.stat().st_mode)
+        os.replace(scratch, binary)
+    record["shares"] = sorted(shares, key=lambda share: share["object"])
+    embed(binary, record)
+    return record
+
+
+SHARED_OBJECT_HEADER = Path(__file__).resolve().parents[1] / "include" / "agent" / "shared_object.h"
+INDEX_NAMES = ("sharedIndexName", "sharedEntryPrefix", "joinerPrefix", "unrecordedPrefix")
+
+
+def index_names(header: Path = SHARED_OBJECT_HEADER) -> dict[str, str]:
+    """The names the host's index of shared objects is made of, read from the
+    header that defines them, so the tools keep no copy: the index's object
+    name, the prefixes of its entries and of their joins, and the prefix of an
+    identity that was never written."""
+    found = dict(re.findall(r'inline constexpr const char\* (\w+) = "([^"]*)";', header.read_text()))
+    missing = [name for name in INDEX_NAMES if name not in found]
+    if missing:
+        raise RuntimeError(f"{header} does not define {', '.join(missing)} as an inline constexpr string")
+    return {name: found[name] for name in INDEX_NAMES}
+
+
+def index_joins(tree: Mapping[str, Any], names: Mapping[str, str]) -> list[dict]:
+    """The shared objects of an object.tree answer for the index (depth 2), one
+    per entry: its name, its identity and the paths of the modules joined to
+    it, in the form include/agent/shared_object.h writes them."""
+    found = []
+    for entry in tree.get("children") or []:
+        name = entry.get("objectName", "")
+        if not name.startswith(names["sharedEntryPrefix"]):
+            continue
+        identity, _space, object_name = name[len(names["sharedEntryPrefix"]):].partition(" ")
+        if not identity or not object_name:
+            continue
+        joiners = [child.get("objectName", "")[len(names["joinerPrefix"]):] for child in entry.get("children") or []
+                   if child.get("objectName", "").startswith(names["joinerPrefix"])]
+        found.append({"object": object_name, "identity": identity, "joiners": joiners,
+                      "unrecorded": identity.startswith(names["unrecordedPrefix"])})
+    return found
 
 
 def record_for(compilations: Sequence[tuple[Sequence[str], Path, Path]], places: Places,
@@ -585,10 +768,9 @@ def search_path_with(arguments: Sequence[str], overlay_root: Path, source_tree: 
 
 def record_target(build_dir: Path, target: str, binary: Path | None) -> dict:
     """The record of a CMake target, from the source tree as it is."""
-    record = record_for(compilations_of(build_dir, target), trees(build_dir), build_dir)
     if binary is not None:
-        embed(binary, record)
-    return record
+        return write_record(binary, compilations_of(build_dir, target), trees(build_dir), build_dir)
+    return record_for(compilations_of(build_dir, target), trees(build_dir), build_dir)
 
 
 def main() -> int:

@@ -5,7 +5,9 @@ The modules here are small "keepers" built in the test from one source: each
 holds one value, hands it over through the host's stash
 (include/agent/module_handover.h) and declares its executor. Built with
 KEEPER_NO_CONVENTIONS, a keeper does none of that, as a module built before the
-conventions does. `agentctl up` starts a host of
+conventions does. Built with KEEPER_SHARED, a keeper joins an object
+it shares with the other keepers (include/agent/shared_object.h), whose class is
+in the test's counter.h. `agentctl up` starts a host of
 the test's own on a private display, with freed memory poisoned so that a
 release that touches a destroyed object crashes the host in the test that
 releases it.
@@ -37,8 +39,16 @@ BUILD = Path(os.environ.get("RUNTIME_AGENT_TEST_BUILD_DIR", preset_tree(ROOT)))
 KEEPER = r"""#include "agent/agent_abi.h"
 #include "agent/module_handover.h"
 #include <QJsonObject>
+#ifdef KEEPER_SHARED
+#include "counter.h"
+#include <QCoreApplication>
+#endif
 namespace {
 QString value; bool installed = false, cameUp = false;
+#ifdef KEEPER_SHARED
+// Lives exactly as long as this generation's join.
+QObject* joinKeeper = nullptr;
+#endif
 module_handover::Keeper keeper;
 QJsonObject handover() { return {{"value", value}, {"installed", installed}}; }
 #ifdef KEEPER_NO_CONVENTIONS
@@ -60,6 +70,9 @@ void release(const RuntimeAgentHost* host)
     if (!installed) { host->complete_json(host->invocation_context, "{\"removed\":false}"); return; }
     if (conventions) keeper.writeLast(handover());
     installed = false; cameUp = false;
+#ifdef KEEPER_SHARED
+    delete joinKeeper; joinKeeper = nullptr;
+#endif
     if (conventions) module_handover::markReleased(host, KEEPER_NAME);
     host->complete_json(host->invocation_context, "{\"removed\":true}");
 }
@@ -76,6 +89,12 @@ void run(const RuntimeAgentHost* host)
     if (conventions && comingUp) request = module_handover::withHandover(module_handover::handed(host, KEEPER_NAME), request);
     if (request.contains("value")) value = request.value("value").toString();
     installed = true;
+#ifdef KEEPER_SHARED
+    if (!joinKeeper) {
+        joinKeeper = new QObject;
+        ++Counter::acquire(QCoreApplication::instance(), joinKeeper)->joins;
+    }
+#endif
     if (conventions) module_handover::markInstalled(host, KEEPER_NAME);
     cameUp = true;
     if (conventions) keeper.write(handover());
@@ -85,6 +104,23 @@ const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnipp
                                      declared};
 }
 extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet_init() { return &descriptor; }
+"""
+
+
+# The class the keepers built with KEEPER_SHARED share, a child of the
+# application object.
+COUNTER = r"""#pragma once
+#include "agent/shared_object.h"
+class Counter final : public QObject {
+    QTRA_SHARED_OBJECT("keeperCounter");
+public:
+    explicit Counter(QObject* host) : QObject(host) {}
+    static Counter* acquire(QObject* host, QObject* keeper)
+    {
+        return qtra::join<Counter>(host, keeper, [host](const QList<QObject*>&) { return new Counter(host); });
+    }
+    int joins = 0;
+};
 """
 
 
@@ -456,6 +492,72 @@ class ModuleReload(unittest.TestCase):
         self.assertEqual(self.run_module(client, installed, "render", handover=True), {"value": "live", "installed": False})
         self.assertEqual(self.run_module(client, entry["id"], "render", handover=True),
                          {"value": "from the manifest", "installed": True})
+
+    def shared_keepers(self) -> dict:
+        (self.folder / "counter.h").write_text(COUNTER)
+        self.build_keeper("a.so", "keeper a", "gui", "-DKEEPER_SHARED")
+        self.build_keeper("b.so", "keeper b", "gui", "-DKEEPER_SHARED")
+        return {"host": "qt_runtime_cube", "modules": [{"path": "a.so", "request": {"value": "a"}},
+                                                       {"path": "b.so", "request": {"value": "b"}}]}
+
+    def shares(self, client: AgentClient) -> dict:
+        return {str(m["id"]): m.get("shares") for m in client.request("module.list", {})}
+
+    def test_a_change_to_a_shared_class_reloads_every_module_that_joins_it(self) -> None:
+        ids = {m["path"]: m["id"] for m in self.up(self.shared_keepers())["modules"]}
+        client = self.client()
+        listed = self.shares(client)
+        identity = listed[ids["a.so"]][0]["identity"]
+        self.assertEqual(listed[ids["a.so"]], [{"object": "keeperCounter", "identity": identity, "split": False}])
+        self.assertEqual(listed[ids["b.so"]], listed[ids["a.so"]])
+
+        # The class changes and only a is rebuilt: the reload rebuilds b from
+        # its own record and brings both up together, each from its handover.
+        counter = self.folder / "counter.h"
+        counter.write_text(COUNTER.replace("int joins = 0;", "int joins = 0;\n    int extra = 0;"))
+        self.build_keeper("a.so", "keeper a", "gui", "-DKEEPER_SHARED")
+        code, report = agentctl(self.environment, self.socket, "reload", str(self.build / "a.so"))
+        self.assertEqual(code, 0, report)
+        reloads = report["reloads"]
+        self.assertEqual([r["supersedes"] for r in reloads], [ids["a.so"], ids["b.so"]])
+        self.assertEqual([bool(r.get("sharedObject")) for r in reloads], [False, True])
+        self.assertEqual([r["finished"]["data"]["result"]["value"] for r in reloads], ["a", "b"])
+        changed = report["sharedObjects"]["objects"]["keeperCounter"]
+        self.assertNotEqual(changed, identity)
+        listed = self.shares(client)
+        for reload in reloads:
+            self.assertEqual(listed[str(reload["loaded"]["moduleId"])],
+                             [{"object": "keeperCounter", "identity": changed, "split": False}])
+        # The released generations' keepers went with their release.
+        self.assertIsNone(listed[ids["a.so"]])
+        self.assertIsNone(listed[ids["b.so"]])
+
+    def test_a_split_is_listed_and_a_reload_keeps_one_only_when_allowed(self) -> None:
+        manifest = self.shared_keepers()
+        manifest["modules"] = manifest["modules"][:1]
+        ids = {m["path"]: m["id"] for m in self.up(manifest)["modules"]}
+        client = self.client()
+        variant = self.build_keeper("c.so", "keeper c", "gui", "-DKEEPER_SHARED",
+                                    "-DQTRA_SHARED_IDENTITY_VARIANT=other")
+        copies = self.build / "runtime-snippets"
+        copies.mkdir(exist_ok=True)
+        shutil.copy2(variant, copies / "c-000000000001.so")
+        c = str(client.request("snippet.load", {"path": str(copies / "c-000000000001.so")})["moduleId"])
+        self.run_module(client, c, value="c")
+        listed = self.shares(client)
+        self.assertEqual([s["split"] for s in listed[ids["a.so"]] + listed[c]], [True, True])
+        self.assertNotEqual(listed[ids["a.so"]][0]["identity"], listed[c][0]["identity"])
+
+        # Reloading c rebuilds a, which stays at its own identity, so the split
+        # remains: refused, with every generation as it was.
+        code, report = agentctl(self.environment, self.socket, "reload", str(variant))
+        self.assertEqual(code, 1, report)
+        self.assertIn("still joined at two identities", report["sharedObjects"]["refused"])
+        self.assertEqual(self.run_module(client, c, handover=True), {"value": "c", "installed": True})
+        code, report = agentctl(self.environment, self.socket, "reload", str(variant), "--allow-layout-split")
+        self.assertEqual(code, 0, report)
+        self.assertEqual([r["supersedes"] for r in report["reloads"]], [ids["a.so"], c])
+        self.assertTrue(all(s["split"] for module in self.shares(client).values() for s in module or []))
 
 
 if __name__ == "__main__":

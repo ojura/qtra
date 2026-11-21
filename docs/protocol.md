@@ -175,6 +175,20 @@ that has attempted a run without completing one also reports
 `lastAttemptedExecutor`, which is the interesting case: it installed something
 and then failed.
 
+A module that joins objects shared between modules (`include/agent/shared_object.h`)
+reports them under `shares`, one per join, read from the host's index of
+shared objects (the application object's child `qtraSharedObjects`): the
+object's name (`object`), the identity of the code the module compiled its
+class from (`identity`), and `split`, true when modules join that name at more
+than one identity. A join has `problem` instead of counting towards a split
+when the module was built without the step that writes the interface record, so
+its identity was never written, or when another generation of the module's
+name holds the installed mark (`<name>/installed`, see Module handover) and
+this one still holds its join, because its keeper outlived its release. The
+interface record lists the same identities under `shares`
+(`tools/module_interface.py`), and `agentctl.py reload` and `up` read the index
+with `object.tree` to reload every joiner of a changed object together.
+
 ### Byte stash
 
 - `stash.list`: the entries, the stash file and the names of its unreadable

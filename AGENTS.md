@@ -133,6 +133,13 @@ such claims before sending them, and challenge them in reports you relay.
   (`include/agent/agent_module.map`), so function-local statics in the headers
   it includes are private to each module generation. State that must outlive a
   generation goes through the host's stash or QObject properties.
+- **Shared classes:** an object that several modules use, such as a registry
+  one module creates and the others find by name, is reached through
+  `qtra::join` (`include/agent/shared_object.h`), whose class states
+  `QTRA_SHARED_OBJECT`. The build writes the identity of the class's code into
+  each module, and `agentctl reload` and `up` reload every module that joins a
+  changed class together, so change a shared class as freely as any other code;
+  never number its layout by hand or shape a change around keeping it.
 
 ## Tests
 
