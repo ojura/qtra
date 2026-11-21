@@ -26,6 +26,22 @@ relaunching its host.
   start, attach and recovery belong in `tools/agentctl.py`, with each
   application supplying only a manifest of its modules.
 
+## Look inside the running host
+
+qtra's hot patching lets an agent put a printf, a counter or a timer into any
+function of the running host, whenever it needs one, and take it out again: the
+replacement does the extra work and continues into the original. A snippet run
+in the host reads any object's state at any moment. Use them to see what the
+host does before you guess, restart it, or rebuild it with debug prints.
+
+The host still admits one target for `patch_bind` and `patch.activate`,
+`cube_step_builtin`. Its refusal (`src/agent/module_manager.cpp:397`) names
+what is missing: finding another function's patch area, and stopping whatever
+might be running it. The core already has the entry redirect, and a GOT
+redirect for functions the loader resolved (`tests/got_reach_selftest.cpp`).
+Making every host function a target is core work; when you need one that is
+refused, close the gap there.
+
 ## One source of truth for every fact
 
 Each fact has one owner, and everything else reads it there: a module's
