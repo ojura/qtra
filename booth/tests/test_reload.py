@@ -206,9 +206,6 @@ class PartyReload(unittest.TestCase):
         self.assertEqual(self.client.request("stash.get", {"key": "LARICS / LYRICS party stage/installed"})["moduleId"], stage)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
     def controller(self, stage: str) -> dict:
         """The stage's answer with the controller's model, checked against the
         controller's invariants (des_problems in the stage fixture)."""
@@ -241,6 +238,60 @@ if __name__ == "__main__":
         self.stage.eventually(lambda: any(d["kind"] == "VIV" for d in self.run_module(new, "gui")["deliveries"]), "VIV did not set off again")
         self.controller(new)
 
+    def test_a_reload_of_the_stage_hands_over_everything_it_keeps(self) -> None:
+        # The new generation hands over the record its predecessor did. The
+        # one difference is the composer's identity, which a reload renews by
+        # design (booth/docs/stage.md, the composer RPCs), so a cue the DJ's
+        # desk bound to the draft before the reload is refused after it.
+        stage = self.up()["agent_snippet_party_stage.so"]["id"]
+        self.run_module(stage, "gui", composerDraft={"text": "Pusti nešto veselo", "cursor": 4, "anchor": 4}, panel=True)
+        self.run_module(stage, "gui", runCommand="/pomoć", sender="test")
+        self.stage.eventually(lambda: self.run_module(stage, "gui")["console"]["jobs"], "the command made no console row")
+        before = self.run_module(stage, "gui", handover=True)
+        draft = self.run_module(stage, "gui", getComposerDraft=True)["composerDraft"]
+        report = self.reload("agent_snippet_party_stage.so")
+        self.assertEqual(report["handedOver"]["record"], before, "the stash did not hold what the stage handed over")
+        new = str(report["loaded"]["moduleId"])
+        after = self.run_module(new, "gui", handover=True)
+        self.assertNotEqual(after["composerDraft"].pop("composerId"), before["composerDraft"].pop("composerId"))
+        self.assertEqual(after, before)
+        binding = {key: draft[key] for key in ("guestId", "composerId", "draftRevision", "text", "editorMode")}
+        result = self.run_module(new, "gui", setSearchIntent={**binding, "intent": "chat"})["searchIntentResult"]
+        self.assertEqual(result, {"applied": False, "error": "Composer identity, revision, text or mode changed."})
+
+    def test_a_reload_of_the_dance_continues_the_rotation_where_it_was(self) -> None:
+        # The rotation moves on at least once, then waits ten minutes, so the
+        # reload happens mid-act with a cycle past the first act and a timer
+        # started in the past. The new generation dances the same act, on the
+        # floor, and keeps the cycle and the timer's start, whether the dance
+        # is reloaded alone or together with the stage.
+        ids = {path: module["id"] for path, module in self.up().items()}
+        stage, dance = ids["agent_snippet_party_stage.so"], ids["agent_snippet_party_dance.so"]
+        for files in (["agent_snippet_party_dance.so"], ["agent_snippet_party_stage.so", "agent_snippet_party_dance.so"]):
+            with self.subTest(files=files):
+                self.run_module(dance, "gui", act="auto", formSeconds=1)
+                self.stage.eventually(lambda: self.run_module(dance, "gui", handover=True)["resume"]["cycle"] > 0,
+                                      "the rotation did not move on")
+                self.run_module(dance, "gui", formSeconds=600)
+                time.sleep(.5)
+                before = self.run_module(dance, "gui", handover=True)["resume"]
+                act = self.run_module(dance, "gui")["act"]
+                self.assertGreater(before["cycle"], 0)
+                self.assertLess(before["formStartedAt"], time.time() * 1000)
+                report = self.reload(*files)
+                reloads = report["reloads"] if "reloads" in report else [report]
+                stage, dance = (str(r["loaded"]["moduleId"]) for r in reloads) if len(reloads) == 2 else (stage, str(reloads[0]["loaded"]["moduleId"]))
+                self.assertEqual(reloads[-1]["handedOver"]["record"]["resume"], before,
+                                 "the stash did not hold what the dance handed over")
+                status = self.run_module(dance, "gui")
+                self.assertEqual(status["act"], act)
+                after = self.run_module(dance, "gui", handover=True)["resume"]
+                self.assertEqual({key: after[key] for key in ("act", "cycle", "formStartedAt", "formIntervalMs")},
+                                 {key: before[key] for key in ("act", "cycle", "formStartedAt", "formIntervalMs")})
+                self.assertEqual(status["nextActAt"], before["formStartedAt"] + before["formIntervalMs"])
+                acts = lambda: {key for key in self.run_module(stage, "gui")["des"]["active"] if key.startswith("act.")}
+                self.stage.eventually(lambda: acts() == {"act." + act}, f"the new generation's {act} did not take the floor")
+
     def test_a_reload_of_the_dance_with_an_act_on_the_floor_keeps_the_floor_held_once(self) -> None:
         ids = {path: module["id"] for path, module in self.up().items()}
         stage, dance = ids["agent_snippet_party_stage.so"], ids["agent_snippet_party_dance.so"]
@@ -257,3 +308,7 @@ if __name__ == "__main__":
         after = self.controller(stage)
         self.assertGreaterEqual(after["desModel"]["returnedResources"], before["desModel"]["returnedResources"] + 1)
         self.assertEqual(next(r for r in after["desModel"]["resources"] if r["key"] == "floor")["holders"], ["kolo"])
+
+
+if __name__ == "__main__":
+    unittest.main()
