@@ -78,10 +78,25 @@ SECTION = ".qtra_interface"
 DIGEST_METHOD = "declarations without comments, whitespace collapsed"
 # Left out of the comparison, because struct_size versions its structures.
 NOT_COMPARED = frozenset({"source:include/agent/agent_abi.h"})
-# Where the patch_bind bridge puts the record of a host that was built before
-# records existed (src/agent/patch_bind_bridge.cpp): its descriptor name and
-# what it stores, by the stash's <module name>/<what> convention.
-BRIDGE_RECORD_KEY = "general patch_bind bridge/interface"
+
+
+def _bridge_name() -> str:
+    """The descriptor name of the patch-service module that brings the module
+    check into a host built before it (src/agent/patch_bind_bridge.cpp), as
+    src/agent/module_admission.h defines it for that module and the admission
+    report (checkModuleName)."""
+    header = Path(__file__).resolve().parents[1] / "src" / "agent" / "module_admission.h"
+    found = re.search(r'checkModuleName\s*=\s*"([^"]+)"', header.read_text(encoding="utf-8"))
+    if found is None:
+        raise RuntimeError(f"{header} defines no checkModuleName")
+    return found.group(1)
+
+
+# The patch-service module's name, by which tools find its generations in
+# module.list, and where it puts the record of a host built before records
+# existed, by the stash's <module name>/<what> convention.
+BRIDGE_NAME = _bridge_name()
+BRIDGE_RECORD_KEY = f"{BRIDGE_NAME}/interface"
 LAYOUT_FLAG_PREFIXES = (
     "-std=", "-m", "-fabi-version", "-fpack-struct", "-fshort-enums", "-fshort-wchar",
     "-D_GLIBCXX", "-U_GLIBCXX", "-D_FILE_OFFSET_BITS", "-D_TIME_BITS", "-frtti", "-fno-rtti",

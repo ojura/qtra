@@ -69,7 +69,7 @@ POINTER_STRING = "_ZN12_GLOBAL__N_113pointerStringEPKv"
 ADMISSION = ("admittedBy", "interfaceHeadersCompared", "acceptedHeaders")
 WORDS = ("bindReplacement", "releaseBinding", "open")
 RANGE = 1 << 48
-BRIDGE_NAME = "general patch_bind bridge"
+BRIDGE_NAME = module_interface.BRIDGE_NAME
 
 
 def setUpModule() -> None:

@@ -1336,7 +1336,9 @@ interface record and the host's (see the next section but one). When one would
 be refused, `up` loads nothing, leaves every installed generation as it is, and
 reports each module's verdict. A host whose record the records cannot settle
 against, because it has none or the module has none, decides for itself at
-load.
+load. Each module's entry in the report keeps the prediction under
+`predictedAdmission`, and, for a module it loaded or replaced, the host's own
+answer from `module.list` under `admission`.
 
 `{"$var": NAME}` in a request takes the value of `--var NAME=VALUE` (JSON, or
 else a string), or the object's `"default"`; a field whose variable is not set
@@ -1445,7 +1447,11 @@ whose difference is accepted (`agentctl.py reload --accept-header HEADER`, once
 per header, with the names the refusal printed). The host admits the module only
 if every difference is on the list; a difference in the layout options is never
 accepted. A host built before records existed takes the list through the
-bridge's `accept` action for that file, which `agentctl` runs for it.
+bridge's `accept` action for that file, which `agentctl` runs for it on the
+generation whose check decides loads now: it asks the generations for their
+status from the newest down and takes the first whose function
+`ModuleRegistry::open` selects, since a released generation's check decides
+nothing.
 
 A header committed anywhere stays fetchable by its blob id. Recording writes
 every source-tree header into the object database, so one that was only in the

@@ -683,11 +683,129 @@ class UpAdmissionTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(host.loads, [])
         self.assertEqual(report["hostRecord"]["from"], "stash")
-        verdicts = {m["path"]: m["admission"] for m in report["modules"]}
+        verdicts = {m["path"]: m["predictedAdmission"] for m in report["modules"]}
+        self.assertFalse(any("admission" in m for m in report["modules"]), report)
         self.assertTrue(verdicts["agrees.so"]["admitted"])
         self.assertFalse(verdicts["differs.so"]["admitted"])
         self.assertIn("source:src/w.h", verdicts["differs.so"]["reason"])
         self.assertIn("differs.so", report["note"])
+
+    def test_a_loaded_module_reports_the_prediction_and_the_hosts_answer_apart(self) -> None:
+        import module_interface
+
+        class Admitting(self.Host):
+            """Loads the module, runs it, and lists it as admitted by its
+            interface with one header compared."""
+
+            def request(self, command: str, params: dict | None = None, on_event: Any = None) -> Any:
+                if command == "snippet.load":
+                    self.loads.append(params)
+                    return {"moduleId": "7"}
+                if command == "module.list":
+                    return [{"id": "7", "kind": "snippet", "name": "w", "path": self.loads[-1]["path"],
+                             "declaredExecutor": "gui", "admittedBy": "interface",
+                             "interfaceHeadersCompared": 1, "acceptedHeaders": []}] if self.loads else []
+                if command == "snippet.run":
+                    return {"operationId": "1"}
+                return super().request(command, params, on_event)
+
+            def wait_for_operation(self, operation_id: str, *, timeout: float | None = None,
+                                   on_event: Any = None) -> dict:
+                return {"data": {"outcome": "completed", "result": {}}}
+
+        host = Admitting({**self.HOST, "digest": module_interface.DIGEST_METHOD})
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            self.module(folder, "agrees.so", "a")
+            code, report = bring_up(host, {"modules": [{"path": "agrees.so"}]}, folder, {})
+        self.assertEqual(code, 0, report)
+        (entry,) = report["modules"]
+        self.assertEqual(entry["action"], "loaded")
+        self.assertEqual((entry["predictedAdmission"]["admitted"], entry["predictedAdmission"]["by"]),
+                         (True, "interface"), entry)
+        self.assertEqual(entry["admission"], {"by": "interface", "compared": 1, "accepted": [],
+                                              "from": "module.list"})
+
+
+class AcceptRoute(unittest.TestCase):
+    """Where agentctl sends the headers a load accepts on a host built before
+    records existed: to the generation of the patch-service module whose check
+    decides loads now, asked from the newest down."""
+
+    # Statuses as the generations report them: 16 is built before the check,
+    # 34 from c3af3c4 (no `selected.open`), 49 and later from 27946cd on.
+    D889348 = {"redirected": True}
+
+    @staticmethod
+    def c3af3c4(selected: bool) -> dict:
+        return {"redirected": True, "stillSelected": selected, "moduleCheck": True}
+
+    @staticmethod
+    def later(ours: bool) -> dict:
+        return {"redirected": True, "moduleCheck": True,
+                "selected": {word: {"module": "49" if ours else "60", "ours": ours}
+                             for word in ("bindReplacement", "releaseBinding", "open")}}
+
+    class Host:
+        def __init__(self, statuses: dict[str, dict]) -> None:
+            import module_interface
+            self.statuses, self.runs, self.loads, self.operations = statuses, [], [], {}
+            self.modules = [{"id": module, "kind": "snippet", "name": module_interface.BRIDGE_NAME}
+                            for module in statuses] + [{"id": "50", "kind": "snippet", "name": "stage"}]
+
+        def request(self, command: str, params: dict | None = None, on_event: Any = None) -> Any:
+            import base64
+            if command == "hello":
+                return {"pid": os.getpid(), "uid": os.getuid(), "buildId": "b"}
+            if command == "stash.get":
+                # The record entry names the last generation that wrote it,
+                # which need not be the one that decides.
+                return {"key": params["key"], "moduleId": "49",
+                        "base64": base64.b64encode(json.dumps({"headers": {}}).encode()).decode()}
+            if command == "module.list":
+                return self.modules
+            if command == "snippet.run":
+                self.runs.append((params["moduleId"], params["request"].get("action")))
+                operation = str(len(self.runs))
+                result = (self.statuses[params["moduleId"]] if params["request"].get("action") == "status"
+                          else {"accepted": params["request"]["headers"]})
+                self.operations[operation] = {"data": {"outcome": "completed", "result": result}}
+                return {"operationId": operation}
+            if command == "snippet.load":
+                self.loads.append(params)
+                return {"moduleId": "61"}
+            raise AssertionError(command)
+
+        def wait_for_operation(self, operation_id: str, *, timeout: float | None = None,
+                               on_event: Any = None) -> dict:
+            return self.operations[operation_id]
+
+    def load(self, host: "AcceptRoute.Host") -> dict:
+        from agentctl import load_module
+        with tempfile.NamedTemporaryFile(suffix=".so") as module:
+            return load_module(host, Path(module.name), ["source:src/w.h"])
+
+    def test_the_newest_generation_that_decides_takes_the_accept(self) -> None:
+        host = self.Host({"16": self.D889348, "34": self.c3af3c4(False), "49": self.later(True)})
+        self.load(host)
+        self.assertEqual(host.runs, [("49", "status"), ("49", "accept")])
+        self.assertNotIn("acceptHeaders", host.loads[0])
+
+    def test_with_the_newest_released_the_check_below_takes_it(self) -> None:
+        # 49 released: its word no longer selects its function, and 34's
+        # check decides loads again, although 49 wrote the record entry.
+        host = self.Host({"16": self.D889348, "34": self.c3af3c4(True), "49": self.later(False)})
+        self.load(host)
+        self.assertEqual(host.runs, [("49", "status"), ("34", "status"), ("34", "accept")])
+
+    def test_without_a_deciding_generation_nothing_is_loaded(self) -> None:
+        host = self.Host({"16": self.D889348, "34": self.c3af3c4(False), "49": self.later(False)})
+        with self.assertRaises(ProtocolError) as refused:
+            self.load(host)
+        self.assertEqual(host.loads, [])
+        self.assertEqual([run for run in host.runs if run[1] == "accept"], [])
+        for module in ("16", "34", "49"):
+            self.assertIn(f'"id": "{module}"', str(refused.exception))
 
 
 class AdmissionReport(unittest.TestCase):
@@ -716,9 +834,11 @@ class AdmissionReport(unittest.TestCase):
 
     def test_an_entry_without_the_fields_is_answered_as_not_reported(self):
         from agentctl import ADMISSION_NOT_REPORTED, admission_of
-        modules = [{"id": "16", "kind": "snippet", "name": "general patch_bind bridge", "stamped": False},
-                   {"id": "34", "kind": "snippet", "name": "general patch_bind bridge", "stamped": False},
-                   {"id": "49", "kind": "snippet", "name": "general patch_bind bridge", "stamped": False},
+        import module_interface
+        bridge = module_interface.BRIDGE_NAME
+        modules = [{"id": "16", "kind": "snippet", "name": bridge, "stamped": False},
+                   {"id": "34", "kind": "snippet", "name": bridge, "stamped": False},
+                   {"id": "49", "kind": "snippet", "name": bridge, "stamped": False},
                    {"id": "50", "kind": "snippet", "path": "/s.so", "stamped": True},
                    {"id": "51", "kind": "snippet", "path": "/d.so", "stamped": False}]
         host = self.Host(modules)

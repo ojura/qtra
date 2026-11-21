@@ -401,24 +401,62 @@ def module_from(args: argparse.Namespace, path: str) -> tuple[Path, bool]:
     return Path(built["output"]), True
 
 
+def deciding_bridge(client: "AgentClient", timeout: float = 10.0,
+                    on_event: EventHandler | None = None) -> tuple[str | None, list[JsonObject]]:
+    """The generation of the patch-service module whose check decides loads
+    now, in a host built before the module check, and what each generation
+    asked answered. The generations are asked for their status from the newest
+    down, and the first whose function ModuleRegistry::open selects is the
+    one: `selected.open.ours` in a generation that reports whose function each
+    word selects, and `stillSelected` with `moduleCheck` in one that does not
+    (c3af3c4). A released generation's word no longer selects its function, so
+    an accept sent to it would be kept by a check that decides nothing."""
+    import module_interface
+    generations = sorted((m for m in loaded_snippet_modules(client) if m.get("name") == module_interface.BRIDGE_NAME
+                          and str(m.get("id", "")).isdigit()), key=lambda m: int(m["id"]), reverse=True)
+    asked: list[JsonObject] = []
+    for generation in generations:
+        module_id = str(generation["id"])
+        data = (run_snippet(client, module_id, "gui", {"action": "status"}, None, timeout, on_event)
+                .get("finished") or {}).get("data") or {}
+        status = data.get("result") if data.get("outcome") == "completed" else None
+        if not isinstance(status, dict):
+            asked.append({"id": module_id, "answer": data.get("error") or data.get("outcome")})
+            continue
+        opened = (status.get("selected") or {}).get("open")
+        decides = (opened.get("ours") is True if isinstance(opened, dict)
+                   else status.get("stillSelected") is True and status.get("moduleCheck") is True)
+        asked.append({"id": module_id, "decides": decides})
+        if decides:
+            return module_id, asked
+    return None, asked
+
+
 def load_module(client: "AgentClient", path: Path, accept: list[str] | None = None, *,
                 timeout: float = 10.0, on_event: EventHandler | None = None) -> JsonObject:
     """snippet.load of `path`, accepting the difference of the headers in
     `accept` (tools/module_interface.py). A host built before records existed
-    takes that list through the patch_bind bridge that installed the check in
-    it, which is run for that file first."""
+    takes that list through the generation of the patch-service module whose
+    check decides loads now (deciding_bridge), which is run for that file
+    first."""
     params: JsonObject = {"path": str(path)}
     if accept:
         import module_interface
         _record, found = module_interface.host_record(client=client)
         if found.get("from") == "stash":
-            ran = run_snippet(client, found["bridge"], "gui",
+            deciding, asked = deciding_bridge(client, timeout, on_event)
+            if deciding is None:
+                raise ProtocolError(f"no generation of the {module_interface.BRIDGE_NAME} module decides loads in "
+                                    f"this host, so nothing would read the accepted headers for {path}; asked: "
+                                    f"{json.dumps(asked)}", "accept_refused")
+            ran = run_snippet(client, deciding, "gui",
                               {"action": "accept", "path": str(path), "headers": list(accept)}, None, timeout,
                               on_event)
             data = (ran.get("finished") or {}).get("data") or {}
             if data.get("outcome") != "completed":
-                raise ProtocolError(f"the patch_bind bridge (module {found['bridge']}) did not take the accepted "
-                                    f"headers for {path}: {data.get('error') or data}", "accept_refused")
+                raise ProtocolError(f"the {module_interface.BRIDGE_NAME} module {deciding}, whose check decides "
+                                    f"loads, did not take the accepted headers for {path}: "
+                                    f"{data.get('error') or data}", "accept_refused")
         else:
             params["acceptHeaders"] = list(accept)
     return client.request("snippet.load", params, on_event=on_event)
@@ -439,7 +477,7 @@ ADMISSION_NOT_REPORTED = (
     "(src/agent/modules/admission_report.cpp) adds it from the verdicts the patch-service module's check keeps")
 
 
-def admission_of(client: "AgentClient", module_id: str, timeout: float = 10.0) -> JsonObject | None:
+def admission_of(client: "AgentClient", module_id: str) -> JsonObject | None:
     """How the host let a loaded module in, as module.list reports it, the one
     source: by its interface record ("interface", or "accepted" with the headers
     accepted by hand), "unchecked" when loaded without a comparison, or "stamp"
@@ -447,7 +485,6 @@ def admission_of(client: "AgentClient", module_id: str, timeout: float = 10.0) -
     headers compared. When the module's entry does not report it, the answer
     says so: "by" is None and "note" says where it looked and what supplies it.
     None when no such module is loaded."""
-    del timeout
     module = next((m for m in loaded_snippet_modules(client) if str(m.get("id")) == str(module_id)), None)
     if module is None:
         return None
@@ -743,7 +780,7 @@ def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[
                 client, entry["loaded"].get("name", ""), others)
     for entry in entries:
         entry["result"]["supersedes"] = entry["outgoing"]["id"] if entry["outgoing"] else None
-        entry["result"]["admission"] = admission_of(client, str(entry["loaded"]["moduleId"]), timeout)
+        entry["result"]["admission"] = admission_of(client, str(entry["loaded"]["moduleId"]))
 
     for entry in reversed(entries):
         if entry["outgoing"] is None:
@@ -867,13 +904,13 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
         plan = {"spec": spec, "source": source, "request": request, "current": current,
                 "found": found, "action": action}
         if action != "reuse":
-            plan["admission"] = module_interface.admits(module_interface.read(source), host_record)
+            plan["predicted"] = module_interface.admits(module_interface.read(source), host_record)
         plans.append(plan)
 
     # Every module the host would refuse is reported before anything is
     # loaded, so a refusal leaves every installed generation as it was. A
     # verdict the records do not settle is left to the host's own check.
-    refused = [plan for plan in plans if (plan.get("admission") or {}).get("admitted") is False]
+    refused = [plan for plan in plans if (plan.get("predicted") or {}).get("admitted") is False]
     if plan_only:
         # What this call would do, from the same decisions, without acting.
         report["plan"] = True
@@ -884,8 +921,8 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
             if plan["current"] is not None:
                 entry["current"] = str(plan["current"]["id"])
                 entry["currentFrom"] = plan["found"]
-            if plan.get("admission"):
-                entry["admission"] = plan["admission"]
+            if plan.get("predicted"):
+                entry["predictedAdmission"] = plan["predicted"]
             if plan["action"] == "load":
                 entry["request"] = plan["request"]
             report["modules"].append(entry)
@@ -896,8 +933,8 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
         report["hostRecord"] = host_found
         for plan in plans:
             entry = {"path": plan["spec"]["path"], "action": "none"}
-            if plan.get("admission"):
-                entry["admission"] = plan["admission"]
+            if plan.get("predicted"):
+                entry["predictedAdmission"] = plan["predicted"]
             if plan["current"] is not None:
                 entry["current"] = str(plan["current"]["id"])
             report["modules"].append(entry)
@@ -927,14 +964,15 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
             ran = {"note": str(exc)}
         outcome = ((ran.get("finished") or {}).get("data") or {}).get("outcome")
         plan["result"] = {"loaded": loaded, "copiedTo": str(fresh), **ran, "installed": outcome == "completed",
-                          "admission": admission_of(client, str(loaded["moduleId"]), timeout)}
+                          "admission": admission_of(client, str(loaded["moduleId"]))}
         if outcome != "completed":
             code = 1
     for plan in plans:
         entry: JsonObject = {"path": plan["spec"]["path"],
                              "action": {"load": "loaded", "replace": "replaced", "reuse": "reused"}[plan["action"]]}
-        if plan.get("admission"):
-            entry["admission"] = {key: plan["admission"][key] for key in ("admitted", "by", "compared", "reason")}
+        if plan.get("predicted"):
+            entry["predictedAdmission"] = {key: plan["predicted"][key]
+                                           for key in ("admitted", "by", "compared", "reason")}
         if plan["current"] is not None:
             entry["current"] = str(plan["current"]["id"])
             entry["currentFrom"] = plan["found"]
