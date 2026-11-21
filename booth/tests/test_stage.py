@@ -1622,6 +1622,58 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
                       result["magicCommands"]["commands"])
         self.assertIn("admin smije", self.run_stage(commands=[{"name": "x", "steps": [{"admin": "skip"}]}])["commandsError"])
 
+    def test_magic_box_rows_open_once_under_a_still_pointer(self):
+        # Two commands whose help takes several lines: opening one moves the
+        # rows under the pointer, which must not count as pointing at the other
+        # row. The popup opens the pointed row once, eases to it and stays.
+        long_help = ("Ova naredba ima dugačak opis koji se ne može smjestiti u jedan redak, pa se otvara na više "
+                     "redaka kad se na nju zastane, i ostaje otvorena dok se pokazivač ne pomakne.")
+        declared = self.folder / "magic-commands.json"
+        declared.write_text(json.dumps({"commands": [
+            {"name": "dugaprva", "help": long_help, "steps": [{"caption": "Prva"}]},
+            {"name": "dugadruga", "help": long_help + " Druga ima još jednu rečenicu.", "steps": [{"caption": "Druga"}]}]}))
+        windows = subprocess.check_output(["xdotool", "search", "--onlyvisible", "--pid", str(self.process.pid)],
+                                          env=self.environment, text=True).splitlines()
+        window = windows[-1]
+        subprocess.run(["xdotool", "windowsize", "--sync", window, "2200", "1400"], env=self.environment, check=True)
+        self.run_stage(stateFile=str(self.state_file), commandsFile=str(declared), fullscreen=False)
+        subprocess.run(["xdotool", "windowfocus", window], env=self.environment, check=True)
+        self.assertEqual(len(self.magic("/duga", enter=False)["commands"]["suggestions"]), 2)
+        expanded = lambda: self.run_stage()["commands"].get("expanded") or {}
+
+        # The pointer on the first row, then held still.
+        objects = self.client.request("object.list", {})
+        by_id = {item["id"]: item for item in objects}
+        item = next(item for item in objects if item.get("objectName") == "partyResults")
+        x, y = self.client.request("object.get", {"id": item["id"], "property": "width"}) // 2, 30
+        while item.get("objectName") != "mainWindow":
+            x += self.client.request("object.get", {"id": item["id"], "property": "x"}) or 0
+            y += self.client.request("object.get", {"id": item["id"], "property": "y"}) or 0
+            item = by_id[item["parentId"]]
+        subprocess.run(["xdotool", "mousemove", "--sync", "--window", window, str(x), str(y)], env=self.environment, check=True)
+        subprocess.run(["xdotool", "mousemove", "--sync", "--window", window, str(x + 2), str(y)], env=self.environment, check=True)
+        self.eventually(lambda: expanded().get("by") == "pointer" and expanded().get("level") == 1 and not expanded().get("opening"),
+                        "the pointed row did not open")
+        first = expanded()["row"]
+        # Held still for longer than two rests and two eases: the open row stays.
+        seen = set()
+        deadline = time.monotonic() + 4
+        while time.monotonic() < deadline:
+            seen.add(expanded().get("row")); time.sleep(.1)
+        self.assertEqual(seen, {first}, "the open row changed under a still pointer")
+
+        # The keyboard moves the selection: after its rest the other row opens
+        # while the first closes, in one motion, and the selection's row stays.
+        subprocess.run(["xdotool", "mousemove", "--sync", "--window", window, "40", "40"], env=self.environment, check=True)
+        self.key("Down")
+        rows = []
+        deadline = time.monotonic() + 4
+        while time.monotonic() < deadline:
+            rows.append(expanded().get("row")); time.sleep(.05)
+        changes = [b for a, b in zip(rows, rows[1:]) if a != b]
+        self.assertLessEqual(len(changes), 1, f"the open row changed more than once: {rows}")
+        self.assertFalse(expanded().get("opening"), "the rows were still moving")
+
     def test_console_multiplexes_runs_with_the_conversation(self):
         (self.folder / "admin-token").write_text("private-fixture-token")
         declared = self.folder / "magic-commands.json"

@@ -1174,11 +1174,20 @@ first one or the one the arrows picked, shows the key. A row that the selection
 or the pointer rests on for 650 ms opens, wrapped over as many lines as it
 takes by `party_text::fit`: a command row to its whole help, a choice row to
 its command's help below the choice, and a song row to its whole title and
-artist (two lines each) and how a description matched it. The row closes when
-the selection or the pointer moves to another row, and a list of one row keeps
-it open. The panel grows with the open row, and the stage's status names an
-open command row in `commands.expanded` with `by` (`single`, `selection` or
-`pointer`). The rows have no tooltips; the open row is where a row's text is
+artist (two lines each) and how a description matched it. An open row stays
+open until the selection or the pointer has rested on another row; then the
+two change in one motion, the old row closing while the new one opens at the
+fade's pace (`party_scene::Fade`), with their texts crossfaded inside the
+rows' heights, and the panel follows the rows in the same frame. The row the
+pointer or the selection is on keeps its place while rows above it change. A
+row is known by what it shows, so it stays open when typing replaces the list
+around it, and a list of one row keeps it open. Only the pointer moving counts
+as pointing: when rows move under a pointer that stands still, the row now
+under it does not start a rest, and a leave the list's own motion causes does
+not hand the rest back to the selection. The stage's status names an open
+command row in `commands.expanded` with `by` (`single`, `selection` or
+`pointer`), `level` (how far it has opened, eased) and `opening` (rows still
+moving). The rows have no tooltips; the open row is where a row's text is
 read in full. A song row says upravo svira for the song
 playing and već u redu for one in the queue, and how a description matched it.
 A command supplies its state through two optional callbacks, `now` and
