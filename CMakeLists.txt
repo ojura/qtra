@@ -467,6 +467,17 @@ agent_module(agent_snippet_window_capture)
 # Keeps a host built before the descriptor's executor field to the executor a
 # module declares there, by wrapping the handlers in the host's command table:
 # see the file. It reads the host's private types, so access control is off.
+# Keeps every event a host built before it kept them itself publishes, and
+# answers event.history from them; see the file. It reads the host's private
+# types, so access control is off.
+add_library(agent_snippet_event_history_keeper MODULE src/agent/modules/event_history_keeper.cpp)
+target_include_directories(agent_snippet_event_history_keeper PRIVATE include src)
+target_link_libraries(agent_snippet_event_history_keeper PRIVATE Qt6::Core)
+target_compile_options(agent_snippet_event_history_keeper PRIVATE -fno-access-control)
+set_target_properties(agent_snippet_event_history_keeper PROPERTIES
+    PREFIX "" OUTPUT_NAME "agent_snippet_event_history_keeper")
+agent_module(agent_snippet_event_history_keeper)
+
 add_library(agent_snippet_executor_check MODULE src/agent/modules/executor_check.cpp)
 target_include_directories(agent_snippet_executor_check PRIVATE include src)
 target_link_libraries(agent_snippet_executor_check PRIVATE Qt6::Core)
