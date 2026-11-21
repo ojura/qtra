@@ -102,6 +102,41 @@ class AgentClientTests(unittest.TestCase):
             self.assertEqual(result, {"running": True})
             self.assertEqual(seen, ["agent.connected", "cube.frame"])
 
+    def test_a_response_of_any_size_is_read_whole(self) -> None:
+        large = "x" * (5 * 1024 * 1024)
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "agent.sock"
+
+            def handler(agent: FakeAgent, connection: socket.socket) -> None:
+                request = agent.receive(connection)
+                agent.send(connection, {"id": request["id"], "ok": True, "result": {"text": large}})
+
+            with FakeAgent(path, handler):
+                with AgentClient(os.fspath(path), timeout=10) as client:
+                    result = client.request("event.history")
+            self.assertEqual(len(result["text"]), len(large))
+
+    def test_a_line_that_never_ends_is_bounded_by_the_timeout(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "agent.sock"
+            stop = threading.Event()
+
+            def handler(agent: FakeAgent, connection: socket.socket) -> None:
+                agent.receive(connection)
+                while not stop.is_set():
+                    try:
+                        connection.sendall(b"x" * 65536)
+                    except OSError:
+                        return
+
+            with FakeAgent(path, handler):
+                with AgentClient(os.fspath(path), timeout=1) as client:
+                    started = time.monotonic()
+                    with self.assertRaises(TimeoutError):
+                        client.request("event.history")
+                    self.assertLess(time.monotonic() - started, 5)
+                stop.set()
+
     def test_agent_error_becomes_protocol_error(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "agent.sock"

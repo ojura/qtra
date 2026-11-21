@@ -44,6 +44,9 @@ class AgentClient:
         self.timeout = timeout
         self._socket: socket.socket | None = None
         self._buffer = bytearray()
+        # How far the buffer has been searched for a newline, so a long message
+        # arriving in many chunks is searched once and not again per chunk.
+        self._searched = 0
         self._messages: Deque[JsonObject] = deque()
         # Events seen while waiting for a command response. Without this they
         # were dropped, so an operation.finished arriving during an unrelated
@@ -233,17 +236,19 @@ class AgentClient:
             chunk = self._socket.recv(64 * 1024)
             if not chunk:
                 raise ConnectionError("runtime agent closed the socket")
+            # A message is a line of JSON, of any length; a peer that never ends
+            # its line is bounded by the deadline above.
             self._buffer.extend(chunk)
-            if len(self._buffer) > 2 * 1024 * 1024:
-                raise ProtocolError("runtime-agent response buffer exceeded 2 MiB")
 
     def _extract_messages(self) -> None:
         while True:
-            newline = self._buffer.find(b"\n")
+            newline = self._buffer.find(b"\n", self._searched)
             if newline < 0:
+                self._searched = len(self._buffer)
                 return
             raw = bytes(self._buffer[:newline]).strip()
             del self._buffer[: newline + 1]
+            self._searched = 0
             if not raw:
                 continue
             try:
