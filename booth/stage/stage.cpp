@@ -7,6 +7,7 @@
 #include "formation.h"
 #include "demo/party_scene.h"
 #include "demo/party_text.h"
+#include "agent/module_handover.h"
 
 #include <QAction>
 #include <QApplication>
@@ -5567,23 +5568,56 @@ private:
 };
 
 QPointer<PartyStage> stage;
+// The commands the DJ agent last declared through a run request, which a new
+// generation declares again.
+QJsonArray agentCommands;
+constexpr const char* descriptorName = "LARICS / LYRICS party stage";
+// Everything a new generation needs to come up as this one is, in the fields
+// of a run request (module_handover.h). The console, the lyrics mode and the
+// window toggle configuration also travel in the window's properties.
+QJsonObject handover()
+{
+    QJsonObject configuration{{QStringLiteral("stateFile"), stage->stateFile_},
+        {QStringLiteral("windowToggle"), QJsonObject::fromVariantMap(stage->cube_->window()->property("partyWindowToggleConfig").toMap())},
+        {QStringLiteral("commandsFile"), stage->commandsFile_},
+        {QStringLiteral("panel"), stage->desk_ && stage->desk_->isVisible()},
+        {QStringLiteral("fullscreen"), stage->cube_->window()->isFullScreen()},
+        {QStringLiteral("lyricsMode"), stage->lyricsMode_}};
+    const QString base = stage->property("requestBaseUrl").toString();
+    if (!base.isEmpty()) configuration.insert(QStringLiteral("requestBaseUrl"), base);
+    const QJsonObject draft = stage->composerDraft();
+    if (!draft.isEmpty()) configuration.insert(QStringLiteral("composerDraft"), draft);
+    if (!agentCommands.isEmpty()) configuration.insert(QStringLiteral("commands"), agentCommands);
+    return configuration;
+}
 void release(const RuntimeAgentHost* host)
 {
     if (!host || host->abi_version != RUNTIME_AGENT_ABI) return;
     if (QThread::currentThread() != qApp->thread()) {
         host->fail(host->invocation_context, "Party stage release requires the GUI executor."); return;
     }
+    if (!stage) { host->complete_json(host->invocation_context, "{\"removed\":false}"); return; }
+    module_handover::handOver(host, descriptorName, handover());
     delete stage.data();
+    module_handover::markReleased(host, descriptorName);
     host->complete_json(host->invocation_context, "{\"removed\":true}");
 }
 void run(const RuntimeAgentHost* host)
 {
     if (!host || host->abi_version != RUNTIME_AGENT_ABI) return;
+    QJsonObject request = module_handover::request(host);
+    if (module_handover::answerDescribe(host, request, descriptorName, "gui", !stage.isNull())) return;
     if (QThread::currentThread() != qApp->thread()) {
         host->fail(host->invocation_context, "Party stage requires the GUI executor."); return;
     }
-    const QJsonObject request = QJsonDocument::fromJson(QByteArray(host->request_json(host->invocation_context))).object();
+    if (request.value(QStringLiteral("handover")).toBool()) {
+        module_handover::complete(host, stage ? handover() : module_handover::handed(host, descriptorName)); return;
+    }
     if (request.value(QStringLiteral("restore")).toBool()) { release(host); return; }
+    // A generation coming up takes what the previous one handed over as
+    // defaults under the request's own fields.
+    const bool comingUp = !stage;
+    if (comingUp) request = module_handover::withHandover(module_handover::handed(host, descriptorName), request);
     const bool composerRpc = request.value(QStringLiteral("getComposerDraft")).toBool() || request.contains(QStringLiteral("setSearchIntent"));
     if (composerRpc && (!stage || stage->composerDraft().isEmpty())) {
         host->fail(host->invocation_context, "Party stage editor is inactive; configure the stage before composer control.");
@@ -5591,6 +5625,9 @@ void run(const RuntimeAgentHost* host)
     }
     auto* cube = static_cast<CubeWidget*>(host->find_qobject(host->agent_context, "cubeView"));
     if (!cube) { host->fail(host->invocation_context, "cubeView was not found"); return; }
+    if (!stage && cube->findChild<QWidget*>(QStringLiteral("partyStage"), Qt::FindDirectChildrenOnly)) {
+        host->fail(host->invocation_context, "Release the previous party stage module first"); return;
+    }
     if (!stage) stage = new PartyStage(cube,
         text(request, "stateFile", QDir::homePath() + QStringLiteral("/.local/state/larics-dj/state.json")),
         text(request, "requestBaseUrl"));
@@ -5600,7 +5637,10 @@ void run(const RuntimeAgentHost* host)
     if (request.contains(QStringLiteral("windowToggle"))) stage->configureWindowToggle(request.value(QStringLiteral("windowToggle")).toObject());
     if (request.contains(QStringLiteral("commandsFile"))) stage->setCommandsFile(text(request, "commandsFile"));
     QString commandsProblem;
-    if (request.value(QStringLiteral("commands")).isArray()) commandsProblem = stage->setAgentCommands(request.value(QStringLiteral("commands")).toArray());
+    if (request.value(QStringLiteral("commands")).isArray()) {
+        agentCommands = request.value(QStringLiteral("commands")).toArray();
+        commandsProblem = stage->setAgentCommands(agentCommands);
+    }
     qint64 commandJob = -1;
     if (request.value(QStringLiteral("runCommand")).isString())
         commandJob = stage->runCommandLine(text(request, "runCommand"), text(request, "sender"));
@@ -5610,6 +5650,8 @@ void run(const RuntimeAgentHost* host)
     if (request.contains(QStringLiteral("fullscreen"))) {
         request.value(QStringLiteral("fullscreen")).toBool() ? cube->window()->showFullScreen() : cube->window()->showNormal();
     }
+    if (comingUp) module_handover::taken(host, descriptorName);
+    module_handover::markInstalled(host, descriptorName);
     if (request.contains(QStringLiteral("capture"))) {
         const QString filename = text(request, "capture");
         if (!cube->window()->grab().save(filename)) { host->fail(host->invocation_context, "Could not save the party window capture"); return; }
@@ -5623,6 +5665,6 @@ void run(const RuntimeAgentHost* host)
     if (request.value(QStringLiteral("getComposerDraft")).toBool()) result.insert(QStringLiteral("composerDraft"), stage->composerDraft());
     host->complete_json(host->invocation_context, QJsonDocument(result).toJson(QJsonDocument::Compact).constData());
 }
-const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnippet), "LARICS / LYRICS party stage", &run, &release};
+const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnippet), descriptorName, &run, &release};
 } // namespace
 extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet_init() { return &descriptor; }

@@ -10,9 +10,9 @@ or require every show to use robots, photographs or cocktail glasses.
 | Piece | Responsibility | Reuse seam |
 |---|---|---|
 | `booth/stage/dance.cpp` | Disco, streamers, conga, stadium wave, circular kolo and blue tram; large figures and props | GUI module requests, state file and `audio.beat` events |
-| `booth/stage/stage.cpp` | Track display, captions, robot fleet, optional photos, karaoke and guest desk | Existing state contracts and named controls |
+| `booth/stage/stage.cpp` | Track display, captions, robot fleet, optional photos, karaoke and guest desk | The state file's fields and named controls |
 | `snippets/audio_pulse.cpp` | Audio analysis and ring/city/waterfall renderer | Already-running `audio.beat` event stream |
-| `booth/stage/launch.py` | Explicit session startup and module registration | Recorded host/socket/module identities |
+| `booth/stage/modules.json` | The party's modules and their first-load requests, brought up by `agentctl up` | Each module's handover and installed entries in the host's stash |
 | `booth/tests/test_dance.py` | Private renderer fixture and synthetic beat source | Silent preview and regression entry point |
 
 The dance layer is mouse-transparent and confined to the free main pane. It
@@ -138,26 +138,23 @@ request a repaint.
 
 ## Replace only this layer during an agreed live change
 
-1. Read the session's `qtra-modules.json`, then verify the recorded socket with
-   `AgentClient.hello`. Use its actual `modules.party_dance` ID. Read the dance
-   status, `party_stage`'s `getComposerDraft:true`, the name/focus and window state.
-2. Build and inspect privately. Use `tools/agentctl.py reload` with the GUI
-   executor and the exact outgoing dance ID:
+1. Read the session's `qtra-host.json` and verify the recorded socket with
+   `AgentClient.hello`. Read the dance status, `party_stage`'s
+   `getComposerDraft:true`, the name/focus and window state.
+2. Build and inspect privately. Then reload the dance in the session's host:
 
    ```sh
    python3 tools/agentctl.py --socket "$DJ_SOCKET" --compact reload \
-     build/release/agent_snippet_party_dance.so --executor gui \
-     --replace "$DJ_DANCE_MODULE" \
-     --request '{"stateFile":"/path/to/session/state.json","agentSocket":"/path/to/session/agent.sock"}'
+     build/release/agent_snippet_party_dance.so
    ```
 
-   Set the two `DJ_` variables and JSON paths from the observed session metadata.
-   Do not run the session launcher for this operation: the launcher also shows
-   the main window and configures other modules.
-3. Require `installed:true`. Re-read the metadata and atomically replace only
-   its `modules.party_dance` key with `loaded.moduleId`; preserve concurrent
-   changes to other module keys. Verify the current act, effective song cue,
-   draft/selection/name, panel geometry, focus and visibility are retained.
+   `DJ_SOCKET` is the `socket` in `qtra-host.json`. The reload replaces the
+   generation the host reports as installed, runs the new one under the
+   executor it declares, and the dance comes up with the state its predecessor
+   handed over, so it needs no request.
+3. Require `installed:true` and `executor.source` `describe`. Verify the current
+   act, effective song cue, draft/selection/name, panel geometry, focus and
+   visibility are retained.
 4. Read real frame/beat progress when the stage is already visible. If the guest
    has switched away, leave the foreground choice intact. No playback command or
    live screenshot is needed for this handoff.
@@ -166,5 +163,5 @@ request a repaint.
    the host retains loaded modules until it exits.
 
 For a new session or a deliberate whole-stage start, use the launcher described
-in the maintained guide. Treat photo, caption, karaoke, audio and guest-control
-contracts as separate extension points rather than coupling them to this act.
+in the maintained guide. Treat the photo, caption, karaoke, audio and guest-control
+interfaces as separate extension points rather than coupling them to this act.

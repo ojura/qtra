@@ -1,0 +1,117 @@
+#pragma once
+
+// A module hands its configuration to its next generation through the host's
+// byte stash (include/agent/agent_abi.h), and records there which generation
+// is installed. Both entries are keyed by the module's descriptor name, and the
+// host stamps each with the id and name of the module that wrote it:
+//
+//   <descriptor name>/handover   the configuration as a JSON object, written
+//                                on release. A generation coming up takes its
+//                                fields as defaults under its run request's
+//                                own, and drops the entry once it has.
+//   <descriptor name>/installed  written by the installed generation and
+//                                dropped by its release, so the writer's
+//                                module id (stash.get) is the current
+//                                generation.
+//
+// The entries outlive a release that fails halfway and a reload whose new
+// generation does not run: running the previous generation again takes the
+// configuration back. stash.list and stash.get show what is being handed over.
+//
+// A request {"describe": true} is answered with {"name", "executor",
+// "installed"} before a module does anything else, under any executor, so a
+// tool can ask a freshly loaded generation which executor it needs. A request
+// {"handover": true} answers the configuration without changing anything.
+#include "agent/agent_abi.h"
+
+#include <QByteArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QString>
+
+namespace module_handover {
+
+inline QByteArray key(const char* descriptor, const char* what)
+{
+    return QByteArray(descriptor) + '/' + what;
+}
+
+inline QJsonObject request(const RuntimeAgentHost* host)
+{
+    return QJsonDocument::fromJson(QByteArray(host->request_json(host->invocation_context))).object();
+}
+
+inline void complete(const RuntimeAgentHost* host, const QJsonObject& result)
+{
+    host->complete_json(host->invocation_context, QJsonDocument(result).toJson(QJsonDocument::Compact).constData());
+}
+
+// Answers {"describe": true} and returns true; returns false for any other request.
+inline bool answerDescribe(const RuntimeAgentHost* host, const QJsonObject& request, const char* descriptor,
+                           const char* executor, bool installed)
+{
+    if (!request.value(QStringLiteral("describe")).toBool()) return false;
+    complete(host, {{QStringLiteral("name"), QString::fromUtf8(descriptor)},
+                    {QStringLiteral("executor"), QString::fromUtf8(executor)},
+                    {QStringLiteral("installed"), installed}});
+    return true;
+}
+
+// The configuration an earlier generation handed over, or {}.
+inline QJsonObject handed(const RuntimeAgentHost* host, const char* descriptor)
+{
+    const QByteArray name = key(descriptor, "handover");
+    const std::int64_t size = host->stash_get(host->agent_context, name.constData(), nullptr, 0);
+    if (size <= 0) return {};
+    QByteArray bytes(int(size), Qt::Uninitialized);
+    host->stash_get(host->agent_context, name.constData(), bytes.data(), size);
+    return QJsonDocument::fromJson(bytes).object();
+}
+
+// The handed-over fields as defaults, under the request's own.
+inline QJsonObject withHandover(QJsonObject defaults, const QJsonObject& request)
+{
+    for (auto field = request.begin(); field != request.end(); ++field) defaults.insert(field.key(), field.value());
+    return defaults;
+}
+
+inline void handOver(const RuntimeAgentHost* host, const char* descriptor, const QJsonObject& configuration)
+{
+    const QByteArray name = key(descriptor, "handover");
+    const QByteArray bytes = QJsonDocument(configuration).toJson(QJsonDocument::Compact);
+    host->stash_put(host->agent_context, name.constData(), bytes.constData(), bytes.size(), 1);
+}
+
+// Drops the handed-over configuration once this generation has taken it.
+inline void taken(const RuntimeAgentHost* host, const char* descriptor)
+{
+    host->stash_drop(host->agent_context, key(descriptor, "handover").constData());
+}
+
+// What this generation writes as its installed mark: the address of a static,
+// which is distinct in every loaded module because modules keep their statics
+// local (limit_module_exports in CMakeLists.txt) and are never unloaded.
+inline QByteArray generationMark()
+{
+    static const char mark = 0;
+    return QByteArray::number(quintptr(&mark), 16);
+}
+
+inline void markInstalled(const RuntimeAgentHost* host, const char* descriptor)
+{
+    const QByteArray mark = generationMark();
+    host->stash_put(host->agent_context, key(descriptor, "installed").constData(), mark.constData(), mark.size(), 1);
+}
+
+// Drops the installed mark when this generation wrote it, so releasing a
+// generation that is not the current one leaves the current one's mark alone.
+inline void markReleased(const RuntimeAgentHost* host, const char* descriptor)
+{
+    const QByteArray name = key(descriptor, "installed");
+    const QByteArray mine = generationMark();
+    QByteArray bytes(mine.size() + 1, Qt::Uninitialized);
+    const std::int64_t size = host->stash_get(host->agent_context, name.constData(), bytes.data(), bytes.size());
+    if (size == mine.size() && bytes.left(int(size)) == mine) host->stash_drop(host->agent_context, name.constData());
+}
+
+} // namespace module_handover

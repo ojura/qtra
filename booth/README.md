@@ -16,9 +16,15 @@ From the qtra repository:
 python3 booth/service/launch.py start --fullscreen
 ```
 
-The command reuses the running service and qtra host. Its JSON result gives the
-guest URL, service status and native module IDs. Phones must be on a network that
-can reach the laptop. Scan the QR on the display, or open the printed URL.
+The command reuses the running service, and brings the party's modules up in
+the qtra host on its socket through `tools/agentctl.py up` with the party's
+manifest, `stage/modules.json`, starting a host when none runs there. A module
+whose build output changed since it was loaded is replaced in the running host
+and comes up with its state (see
+[replacing modules](docs/stage.md#replacing-modules-in-a-running-host)).
+Its JSON result gives the guest URL, service status and, under `stage.modules`,
+what was done with each module: `loaded`, `replaced` or `reused`.
+Phones must be on a network that can reach the laptop. Scan the QR on the display, or open the printed URL.
 
 The laptop keeps its 600-pixel search and chat sidebar open, with 29-pixel text.
 Press **R** to focus the bottom Magic box, which accepts song searches or messages.
@@ -410,7 +416,7 @@ Runtime data lives in `~/.local/state/larics-dj/`:
 | `admin-token` | Local DJ control token |
 | `request-qr.png` | Generated guest URL QR |
 | `server.pid`, `server.log` | Request service process and diagnostics |
-| `qtra.pid`, `qtra-modules.json`, `qtra.log` | Native host and loaded modules |
+| `qtra.pid`, `qtra-host.json`, `qtra.log` | The native host the stage runs in, its socket and its output |
 | `book/cards.json` | Source-linked photographs and page previews |
 
 Requests move from `pending` to `sending` to `queued`, then `playing` and

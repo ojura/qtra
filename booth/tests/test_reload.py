@@ -1,0 +1,187 @@
+"""The party's five modules come up from its manifest and keep their state
+across a reload.
+
+Each test runs on the stage suite's private host (booth/tests/test_stage.py:
+a private display, a fake Pulse device, freed memory poisoned), which loads the
+orbit and Möbius modules from the build directory and the stage without running
+it, the way modules were loaded before agentctl up.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import time
+import unittest
+
+import test_stage as fixture
+
+sys.path.insert(0, str(fixture.ROOT / "tests"))
+from test_module_reload import agentctl  # noqa: E402
+
+ROOT = fixture.ROOT
+BUILD = fixture.BUILD
+MANIFEST = ROOT / "booth/stage/modules.json"
+FILES = [module["path"] for module in json.loads(MANIFEST.read_text())["modules"]]
+DECLARED = {"agent_snippet_audio_pulse.so": "render", "agent_snippet_orbit_sphere.so": "render",
+            "agent_snippet_mobius_ring.so": "render", "agent_snippet_party_stage.so": "gui",
+            "agent_snippet_party_dance.so": "gui"}
+
+
+@unittest.skipUnless(fixture.can_draw(), "a private display is required")
+class PartyReload(unittest.TestCase):
+    def setUp(self) -> None:
+        self.stage = fixture.PartyStage()
+        self.addCleanup(self.stage.doCleanups)
+        self.stage.setUp(audio_stub=True)
+        self.client = self.stage.client
+        self.socket = self.stage.folder / "agent.sock"
+
+    def agentctl(self, *args: str) -> tuple[int, dict]:
+        return agentctl(self.stage.environment, self.socket, *args)
+
+    def up(self) -> dict:
+        variables = {"stateFile": str(self.stage.state_file), "baseUrl": f"http://127.0.0.1:{self.stage.server.server_port}",
+                     "commandsFile": "", "python": sys.executable,
+                     "windowToggleScript": str(ROOT / "booth/service/window_toggle.py"),
+                     "dataDir": str(self.stage.folder), "audioDevice": self.stage.audio_device}
+        code, report = self.agentctl("up", str(MANIFEST), "--build-dir", str(BUILD),
+                                     *(f"--var={name}={value}" for name, value in variables.items()))
+        self.assertEqual(code, 0, report)
+        self.assertEqual(report["pid"], self.stage.process.pid)
+        return {module["path"]: module for module in report["modules"]}
+
+    def run_module(self, module: str, executor: str, **request) -> dict:
+        operation = self.client.request("snippet.run", {"moduleId": module, "executor": executor, "request": request})
+        result = self.client.wait_for_operation(operation["operationId"], timeout=20)["data"]
+        self.assertEqual(result["outcome"], "completed", result)
+        return result["result"]
+
+    def reload(self, *files: str, request: str | None = None, code: int = 0) -> dict:
+        status, report = self.agentctl("reload", *(str(BUILD / file) for file in files),
+                                       *(("--request", request) if request else ()))
+        self.assertEqual(status, code, report)
+        self.assertIsNone(self.stage.process.poll(), "the host ended during the reload")
+        return report
+
+    def executors(self) -> dict:
+        return {str(m["id"]): m.get("lastExecutor") for m in self.client.request("module.list", {})}
+
+    def test_the_manifest_brings_the_five_modules_up(self) -> None:
+        modules = self.up()
+        self.assertEqual({path: modules[path]["action"] for path in FILES},
+                         {"agent_snippet_audio_pulse.so": "loaded", "agent_snippet_orbit_sphere.so": "replaced",
+                          "agent_snippet_mobius_ring.so": "replaced", "agent_snippet_party_stage.so": "replaced",
+                          "agent_snippet_party_dance.so": "loaded"})
+        executors = self.executors()
+        for path in FILES:
+            with self.subTest(path=path):
+                self.assertTrue(modules[path]["installed"], modules[path])
+                self.assertEqual(executors[modules[path]["id"]], DECLARED[path])
+        stage = self.run_module(modules["agent_snippet_party_stage.so"]["id"], "gui")
+        self.assertEqual(stage["stateFile"], str(self.stage.state_file))
+        self.stage.eventually(lambda: self.run_module(modules["agent_snippet_party_stage.so"]["id"], "gui")
+                              ["sceneDepth"]["owners"] >= 2, "the stage and the dance do not share the scene")
+        self.assertEqual(sum(1 for o in self.client.request("object.list", {}) if o.get("objectName") == "partyDance"), 1)
+        again = self.up()
+        self.assertEqual({path: again[path]["action"] for path in FILES}, {path: "reused" for path in FILES})
+
+    def test_every_party_module_declares_its_executor_under_either_executor(self) -> None:
+        for path in FILES:
+            module = str(self.client.request("snippet.load", {"path": str(BUILD / path)})["moduleId"])
+            for executor in ("gui", "render"):
+                with self.subTest(path=path, executor=executor):
+                    answer = self.run_module(module, executor, describe=True)
+                    self.assertEqual(answer["executor"], DECLARED[path])
+                    self.assertEqual(set(answer), {"name", "executor", "installed"})
+
+    def test_each_party_module_comes_up_with_its_state_after_a_reload(self) -> None:
+        ids = {path: module["id"] for path, module in self.up().items()}
+        stage, dance = ids["agent_snippet_party_stage.so"], ids["agent_snippet_party_dance.so"]
+        audio = ids["agent_snippet_audio_pulse.so"]
+        self.run_module(stage, "gui", composerDraft={"text": "Nacrt ide u sljedeću generaciju.", "cursor": 5, "anchor": 1},
+                        panel=True)
+        draft = self.run_module(stage, "gui", getComposerDraft=True)["composerDraft"]
+        self.run_module(stage, "gui", runCommand="/pomoć", sender="test")
+        self.stage.eventually(lambda: self.run_module(stage, "gui")["console"]["jobs"], "the command made no console row")
+        rows = [job["line"] for job in self.run_module(stage, "gui")["console"]["jobs"]]
+        self.run_module(audio, "render", style="city")
+        self.run_module(dance, "gui", act="tram")
+        checks = {
+            "agent_snippet_audio_pulse.so": lambda new: self.assertEqual(self.run_module(new, "render")["style"], "city"),
+            "agent_snippet_party_stage.so": self.check_stage(draft, rows),
+            "agent_snippet_party_dance.so": lambda new: self.assertEqual(self.run_module(new, "gui")["act"], "tram"),
+        }
+        for path in checks:
+            with self.subTest(path=path):
+                report = self.reload(path)
+                self.assertEqual(report["supersedes"], ids[path])
+                self.assertEqual(report["executor"], {"executor": DECLARED[path], "source": "describe"})
+                new = str(report["loaded"]["moduleId"])
+                self.assertEqual(self.executors()[new], DECLARED[path])
+                checks[path](new)
+
+    def test_the_orbit_and_the_ring_come_up_as_they_were(self) -> None:
+        # The stage selects the scene's effects from the party state, so these
+        # two are reloaded on the fixture's host, where the stage has not run.
+        orbit, ring = self.stage.geometry_modules["orbit_sphere"], self.stage.geometry_modules["mobius_ring"]
+        self.run_module(orbit, "render")
+        self.run_module(ring, "render", radius=3.0)
+        for path, before in (("agent_snippet_orbit_sphere.so", orbit), ("agent_snippet_mobius_ring.so", ring)):
+            with self.subTest(path=path):
+                state = self.run_module(before, "render", handover=True)
+                self.assertTrue(state["installed"])
+                report = self.reload(path)
+                self.assertEqual(report["executor"], {"executor": "render", "source": "describe"})
+                self.assertEqual(self.run_module(str(report["loaded"]["moduleId"]), "render", handover=True), state)
+        self.assertEqual(state["radius"], 3.0)
+
+    def check_stage(self, draft: dict, rows: list):
+        def check(stage: str) -> None:
+            restored = self.run_module(stage, "gui", getComposerDraft=True)["composerDraft"]
+            for field in ("text", "cursor", "anchor"):
+                self.assertEqual(restored[field], draft[field], field)
+            status = self.run_module(stage, "gui")
+            self.assertTrue(status["panelVisible"])
+            self.assertEqual([job["line"] for job in status["console"]["jobs"]][:len(rows)], rows)
+        return check
+
+    def test_reloading_the_stage_runs_it_under_gui_and_the_host_lives(self) -> None:
+        # agentctl reload once ran a new stage generation under render, inside
+        # the cube's paint, while the dance was in the scene, and the live host
+        # aborted in free() from the stage's playback timer.
+        stage = self.up()["agent_snippet_party_stage.so"]["id"]
+        for _ in range(3):
+            report = self.reload("agent_snippet_party_stage.so")
+            self.assertEqual(report["executor"], {"executor": "gui", "source": "describe"})
+            stage = str(report["loaded"]["moduleId"])
+            self.assertEqual(self.executors()[stage], "gui")
+            time.sleep(3)
+            self.assertIsNone(self.stage.process.poll(), "the host ended after the reload")
+            self.assertEqual(self.run_module(stage, "gui")["sceneDepth"]["error"], "")
+
+    def test_a_reload_of_the_stage_and_the_dance_together_keeps_both_states(self) -> None:
+        ids = {path: module["id"] for path, module in self.up().items()}
+        self.run_module(ids["agent_snippet_party_stage.so"], "gui", composerDraft={"text": "Oboje odjednom.", "cursor": 3, "anchor": 3})
+        self.run_module(ids["agent_snippet_party_dance.so"], "gui", act="kolo")
+        report = self.reload("agent_snippet_party_stage.so", "agent_snippet_party_dance.so")
+        self.assertTrue(report["installed"], report)
+        stage, dance = (str(r["loaded"]["moduleId"]) for r in report["reloads"])
+        self.assertEqual(self.run_module(stage, "gui", getComposerDraft=True)["composerDraft"]["text"], "Oboje odjednom.")
+        self.assertEqual(self.run_module(dance, "gui")["act"], "kolo")
+        self.assertEqual(sum(1 for o in self.client.request("object.list", {}) if o.get("objectName") == "partyDance"), 1)
+
+    def test_a_stage_that_fails_to_come_up_leaves_its_state_for_the_previous_generation(self) -> None:
+        stage = self.up()["agent_snippet_party_stage.so"]["id"]
+        self.run_module(stage, "gui", composerDraft={"text": "Ovo se vraća.", "cursor": 2, "anchor": 2})
+        # A composer request to a generation that has no stage yet fails
+        # before it builds one.
+        report = self.reload("agent_snippet_party_stage.so", request='{"getComposerDraft": true}', code=1)
+        self.assertFalse(report["installed"])
+        self.assertEqual(self.run_module(stage, "gui")["active"], True)
+        self.assertEqual(self.run_module(stage, "gui", getComposerDraft=True)["composerDraft"]["text"], "Ovo se vraća.")
+        self.assertEqual(self.client.request("stash.get", {"key": "LARICS / LYRICS party stage/installed"})["moduleId"], stage)
+
+
+if __name__ == "__main__":
+    unittest.main()

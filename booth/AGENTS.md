@@ -2,9 +2,9 @@
 
 The DJ booth (the party, LARICS / LYRICS) is an application of qtra, and this
 folder holds all of it: the request service and its guest page in
-`booth/service/`, the stage and dance modules and their launcher in
-`booth/stage/`, their tests in `booth/tests/`, their docs in `booth/docs/`, and
-the DJ's desk, playbook and material at the top. The stage shares the scene
+`booth/service/`, the stage and dance modules and their manifest `modules.json`
+in `booth/stage/`, their tests in `booth/tests/`, their docs in `booth/docs/`,
+and the DJ's desk, playbook and material at the top. The stage shares the scene
 compositor with the cube demo (`include/demo/party_scene.h`, which includes
 `party_text.h` and `party_registry.h`). These rules apply to every booth file
 and to those shared headers, on top of the repository's `AGENTS.md`.
@@ -12,9 +12,11 @@ and to those shared headers, on top of the repository's `AGENTS.md`.
 ## Deploying
 
 - The stage runs in a qtra host, so the repository's rule holds: deploy into
-  the running host and never restart it. Until `tools/agentctl.py` can start
-  and recover hosts, `booth/service/launch.py start` does it for the party,
-  and only to recover a crashed host.
+  the running host and never restart it. `booth/service/launch.py start`
+  hands the booth's manifest to `tools/agentctl.py up`, which replaces changed
+  modules in the running host and starts a host only when none runs, to
+  recover a crashed one. A single module goes in with `agentctl reload`; each
+  stage module hands its state over through the host's stash.
 - Never deploy by restarting the party service. It reads its guest page files
   from the checkout on every request, so a page change goes live when it
   lands. A change to its Python code goes live with
@@ -39,7 +41,9 @@ act:
 
 ## Module code
 
-- **Executors:** the stage and dance modules build widgets and run under `gui`.
+- **Executors:** the stage and dance modules build widgets and declare `gui` in
+  their answer to `{"describe": true}`; the audio, orbit and Möbius modules
+  declare `render`.
 - **Teardown:** `cutConnectionsInto` (`booth/stage/stage.cpp`) cuts every
   connection into an object; call it first in the destructor of any party
   object whose children's signals reach its members.
@@ -49,8 +53,9 @@ act:
 
 ## Tests
 
-- The stage fixture fills freed memory with a pattern by default
-  (`poison_freed=True` in `booth/tests/test_stage.py`).
+- The stage fixture fills freed memory with a pattern by default, through
+  `child_environment` in `tools/private_display.py` (`poison_freed=True` in
+  `booth/tests/test_stage.py`).
 - While developing or testing, never send real playback or queue commands to
   Spotify; the user tests those. Running the party as its DJ follows
   `booth/PLAYBOOK.md`.

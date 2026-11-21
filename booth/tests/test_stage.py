@@ -293,17 +293,11 @@ class PartyStage(unittest.TestCase):
         self.addCleanup(self.display.stop)
         self.assertIsNotNone(self.display.server)
         self.assertIsNone(self.display.server.poll())
-        environment = child_environment(self.display)
+        environment = child_environment(self.display, poison_freed=poison_freed)
         self.assertEqual(environment["DISPLAY"], self.display.number)
         self.assertEqual(environment["QT_QPA_PLATFORM"], "xcb")
         self.assertNotIn("WAYLAND_DISPLAY", environment)
         environment["XDG_CONFIG_HOME"] = str(self.folder / "config")
-        if poison_freed:
-            # glibc fills freed memory with a pattern. Its per-thread cache
-            # skips that fill, so the cache is off. A module whose teardown
-            # reads or writes a destroyed object then crashes the host in the
-            # test that releases it, instead of corrupting the heap silently.
-            environment["GLIBC_TUNABLES"] = "glibc.malloc.tcache_count=0:glibc.malloc.perturb=165"
         if audio_stub:
             # Only this owned qtra child sees the fake Pulse symbols. The stub
             # rejects every device except its private token and never opens a

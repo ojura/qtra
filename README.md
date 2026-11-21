@@ -1173,9 +1173,10 @@ A real system would add generations and epoch/reference tracking before unload.
 
 `dlopen()` keys loaded objects by pathname, so asking for a path that is
 already loaded returns the resident handle and its code, whatever the file on
-disk now says. Rebuilding a snippet target and loading it again therefore runs
-the resident module, and reports success while doing it: a new module id comes
-back, `snippet.run` completes, and nothing says the edit was ignored.
+disk now says, and the agent answers with the module id that path already has.
+Rebuilding a snippet target and loading it again therefore runs the resident
+module, and reports success while doing it: `snippet.run` completes, and
+nothing says the edit was ignored.
 
 Getting the new code in takes two steps: tell the installed generation to
 release whatever it installed, and present the object under a pathname nothing
@@ -1194,9 +1195,40 @@ then runs the new one. The edited code is live in a process that was never
 restarted.
 
 The handover needs no payload and no executor, because the outgoing module
-declares a release entry point and the agent knows where it ran. `--executor`
-here names where the *new* generation runs; the handover follows the agent's
-own record instead, so the two never have to agree.
+declares a release entry point and the agent knows where it ran. The new
+generation runs under the executor it declares: every module answers a request
+`{"describe": true}` with `{"name", "executor", "installed"}` before it does
+anything else, under any executor, and `reload` asks the freshly loaded
+generation before it runs it. A module built before that request existed runs
+the question as an ordinary run, under the executor the agent recorded for the
+generation it replaces (`lastExecutor` in `module.list`, or else
+`lastAttemptedExecutor`); with no such record nothing names its executor, and
+`reload` stops and asks for `--executor`. The output's `executor` says which
+executor was used and why. `--executor` names one executor for the handover
+and the new generation, and skips the question.
+
+A widget module run under `render` builds its widgets inside the cube's
+`paintGL()`. The party stage, reloaded that way beside the dance, crashed its
+host within three reloads in most runs; `booth/tests/test_reload.py` reloads
+each party module and checks it ran under the executor it declares.
+
+The generation being replaced is the current one, which the host reports: an
+installed generation writes the stash entry `<descriptor name>/installed`, the
+host stamps it with the writer's module id (`stash.get`), and its release drops
+it. A module built before that rule writes no entry; then the newest generation
+of that name stands in, and the output's `outgoingFrom` says so.
+
+A module hands its state to its next generation through the same stash
+(`include/agent/module_handover.h`, [protocol](docs/protocol.md#module-handover)):
+its release writes `<descriptor name>/handover`, and a generation coming up
+takes those fields as defaults under its run request's own. So a reload needs
+no `--request` to bring a module up as its predecessor was, and the state
+survives a new generation that fails to run: running the previous generation
+again takes it back.
+
+Several paths in one call replace several modules for a change no single
+reload can carry: every outgoing generation is handed over first, in reverse
+order of the paths, and the new generations then run in order.
 
 `handover.outcome` is one of:
 
@@ -1237,6 +1269,34 @@ Two properties hold across a reload:
 
 Plain `agentctl.py snippet` on a path that is already loaded says so on stderr,
 naming the path and pointing at `reload`.
+
+### Bringing a set of modules up in a host
+
+`agentctl.py up MANIFEST` attaches to the host on `--socket`, after checking
+that it is this user's qtra host, or starts one from `--build-dir`, and brings
+the manifest's modules up in it:
+
+```json
+{"host": "qt_runtime_cube",
+ "modules": [{"path": "agent_snippet_orbit_sphere.so", "request": {"restore": true}},
+             {"path": "agent_snippet_party_stage.so", "request": {"stateFile": {"$var": "stateFile"}}}]}
+```
+
+A module with no installed generation is loaded from a fresh copy and run with
+the manifest's request. A module whose installed generation was loaded from
+bytes other than its build output's is replaced through `reload`, all such
+modules in one call, and comes up with what its predecessor handed over; the
+manifest's request applies only when the predecessor handed nothing over. The
+rest are left as they are. The file a generation was loaded from is the record
+of its bytes: a fresh copy keeps them, while the build output's own path holds
+whatever was built last, so a generation loaded from it counts as changed, once.
+
+`{"$var": NAME}` in a request takes the value of `--var NAME=VALUE` (JSON, or
+else a string), or the object's `"default"`; a field whose variable is not set
+and has no default is left out. `socket` and `buildDir` are always set. After a
+crash, `up` starts a new host and brings the same modules up with the
+manifest's requests, because the stash dies with the host. `--no-reload` reuses
+every installed generation; `--log` and `--pid-file` record the started host.
 
 Work queued for the `render` executor runs inside `paintGL()`, and `update()`
 only asks for a repaint. A window the compositor has stopped sending frame

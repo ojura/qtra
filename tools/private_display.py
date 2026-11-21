@@ -1,15 +1,15 @@
-"""Where the demo is shown when something automated runs it.
+"""Where an application is shown when something automated runs it.
 
 On a display of its own by default, so a test or a validation run does not put
 a window on somebody's screen while they are working. Set
 RUNTIME_AGENT_TEST_DISPLAY=host to use the display this shell already has,
-which is what to do when watching the cube is the point.
+which is what to do when watching the application is the point.
 
 The server is started here and stopped here, and the application is launched
 directly against it. Wrapping each launch in xvfb-run instead puts a wrapper
 between the caller and the process it has to stop, and terminating the wrapper
-leaves the application and the server behind. That is not hypothetical: it left
-five cubes and five Xvfb servers running.
+leaves the application and the server behind, which once left five
+applications and five Xvfb servers running.
 
 Both the activation tests and tools/smoke_test.py use this, so there is one
 answer to which display the application gets and one implementation that stops
@@ -137,14 +137,26 @@ class OwnDisplay:
         self.stop()
 
 
-def child_environment(display: OwnDisplay | None = None) -> dict[str, str]:
+# glibc fills freed memory with this byte, with its per-thread cache off,
+# because the cache skips the fill. A host whose code reads or writes a
+# destroyed object then crashes in the test that does it, instead of
+# corrupting its heap silently.
+POISON_FREED_MEMORY = "glibc.malloc.tcache_count=0:glibc.malloc.perturb=165"
+
+
+def child_environment(display: OwnDisplay | None = None, *, poison_freed: bool = True) -> dict[str, str]:
     """The environment to launch the application with.
+
+    Freed memory is poisoned (POISON_FREED_MEMORY) unless `poison_freed` is
+    false, for a test that needs the allocator as it ships.
 
     Raises RuntimeError when a private display was wanted and there is none.
     The alternative is using whichever display is around, which puts a window on
     somebody's screen at the moment something has already gone wrong.
     """
     environment = dict(os.environ)
+    if poison_freed:
+        environment["GLIBC_TUNABLES"] = POISON_FREED_MEMORY
     # A virtual display has no GPU behind it, and the host one may be remote.
     environment.setdefault("LIBGL_ALWAYS_SOFTWARE", "1")
     if on_host():

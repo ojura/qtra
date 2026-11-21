@@ -1,0 +1,18 @@
+{
+  "host": "qt_runtime_cube",
+  "name": "qt-runtime-cube",
+  "modules": [
+    {"path": "agent_snippet_audio_pulse.so",
+     "request": {"events": true, "stateFile": {"$var": "stateFile"}, "device": {"$var": "audioDevice"}}},
+    {"path": "agent_snippet_orbit_sphere.so", "request": {"restore": true}},
+    {"path": "agent_snippet_mobius_ring.so", "request": {"restore": true}},
+    {"path": "agent_snippet_party_stage.so",
+     "request": {"stateFile": {"$var": "stateFile"}, "requestBaseUrl": {"$var": "baseUrl"},
+                 "commandsFile": {"$var": "commandsFile"}, "fullscreen": {"$var": "fullscreen"},
+                 "panel": {"$var": "panel"},
+                 "windowToggle": {"program": {"$var": "python"}, "script": {"$var": "windowToggleScript"},
+                                  "socket": {"$var": "socket"}, "data": {"$var": "dataDir"}}}},
+    {"path": "agent_snippet_party_dance.so",
+     "request": {"stateFile": {"$var": "stateFile"}, "agentSocket": {"$var": "socket"}}}
+  ]
+}

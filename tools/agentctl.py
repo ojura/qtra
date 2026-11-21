@@ -10,16 +10,15 @@ import os
 import select
 import shutil
 import socket
+import stat
+import subprocess
 import sys
 import time
 from collections import deque
 from pathlib import Path
 from typing import Any, Callable, Deque, Mapping
 
-# The executor a reload runs the new generation under when the caller does not
-# say. It was spelled in three places, which is three places to disagree.
 EXECUTORS = ("gui", "object", "render")
-DEFAULT_RELOAD_EXECUTOR = "render"
 
 JsonObject = dict[str, Any]
 EventHandler = Callable[[JsonObject], None]
@@ -313,22 +312,6 @@ def loaded_snippet_modules(client: "AgentClient") -> list[JsonObject]:
     return [m for m in modules if isinstance(m, dict) and m.get("kind") == "snippet"]
 
 
-def previous_generation(modules: list[JsonObject], name: str, exclude_id: str) -> JsonObject | None:
-    """The newest other module reporting the same snippet name.
-
-    Generations of one snippet differ in path, since each reload needs a new one,
-    but the descriptor name is the same string in every build of that source,
-    which makes it the reliable way to recognise them as the same thing.
-    """
-    candidates = [
-        m for m in modules
-        if m.get("name") == name and str(m.get("id")) != str(exclude_id)
-    ]
-    if not candidates:
-        return None
-    return max(candidates, key=lambda m: int(m["id"]))
-
-
 def run_snippet(
     client: "AgentClient",
     module_id: str,
@@ -426,7 +409,7 @@ def hand_over(
     ran = run_snippet(
         client,
         outgoing["id"],
-        executor or DEFAULT_RELOAD_EXECUTOR,
+        executor or recorded_executor(outgoing) or "gui",
         parse_json(handover_request),
         target,
         timeout,
@@ -440,6 +423,437 @@ def hand_over(
         "note": "this module declares no release; the payload's effect is unverifiable",
         **ran,
     }
+
+
+def recorded_executor(module: JsonObject | None) -> str | None:
+    """The executor the agent recorded for a module: its last successful run,
+    or else its last attempted one, as snippet.release resolves it."""
+    if module is None:
+        return None
+    if module.get("hadSuccessfulRun") and module.get("lastExecutor"):
+        return module["lastExecutor"]
+    if module.get("hadAttemptedRun") and module.get("lastAttemptedExecutor"):
+        return module["lastAttemptedExecutor"]
+    return None
+
+
+def stash_entry(client: "AgentClient", key: str) -> JsonObject | None:
+    try:
+        return client.request("stash.get", {"key": key})
+    except ProtocolError as exc:
+        if exc.code == "stash_key_not_found":
+            return None
+        raise
+
+
+def current_generation(client: "AgentClient", name: str,
+                       modules: list[JsonObject] | None = None) -> tuple[JsonObject | None, str]:
+    """The installed generation of the snippet whose descriptor is `name`, and
+    how it was found.
+
+    A module records its installed generation in the host's stash under
+    "<name>/installed" (include/agent/module_handover.h), and the host stamps the
+    entry with the writer's module id, so the writer is the current generation
+    and every other generation of that name is superseded. A module built
+    before that rule writes no entry; then the newest generation of that name
+    stands in for it, and the second value says so.
+    """
+    modules = loaded_snippet_modules(client) if modules is None else modules
+    entry = stash_entry(client, f"{name}/installed")
+    if entry is not None:
+        writer = next((m for m in modules if str(m.get("id")) == str(entry.get("moduleId"))), None)
+        if writer is not None and writer.get("name") == name:
+            return writer, "installed entry"
+    candidates = [m for m in modules if m.get("name") == name and str(m.get("id", "")).isdigit()]
+    if not candidates:
+        return None, "none loaded"
+    return (max(candidates, key=lambda m: int(m["id"])),
+            "newest of that name: no generation has written an installed entry")
+
+
+def describe_generation(client: "AgentClient", module_id: str, executor: str, target: JsonObject | None,
+                        timeout: float, on_event: EventHandler | None = None) -> tuple[JsonObject | None, JsonObject]:
+    """Asks a generation {"describe": true}. Returns its answer, or None when
+    it does not answer that request, together with the run's record. A module
+    built before the request existed runs it as an ordinary run."""
+    ran = run_snippet(client, module_id, executor, {"describe": True}, target, timeout, on_event)
+    data = (ran.get("finished") or {}).get("data") or {}
+    answer = data.get("result") if data.get("outcome") == "completed" else None
+    if isinstance(answer, dict) and set(answer) == {"name", "executor", "installed"} and answer["executor"] in EXECUTORS:
+        return answer, ran
+    return None, ran
+
+
+def run_generation(client: "AgentClient", module_id: str, outgoing: JsonObject | None, explicit: str | None,
+                   target: JsonObject | None, request: Any, timeout: float,
+                   on_event: EventHandler | None = None) -> JsonObject:
+    """Runs a newly loaded generation under the executor it needs.
+
+    That is the executor the caller names, else the one the module declares
+    when asked {"describe": true}, which every module answers before it does
+    anything else. A module that does not answer it ran the question as an
+    ordinary run; it then counts as run under the executor of that run, which
+    is the one the agent recorded for the generation it replaces. Without such
+    a record nothing names an executor, and the caller has to.
+    """
+    if explicit:
+        executor: JsonObject = {"executor": explicit, "source": "request"}
+    else:
+        recorded = recorded_executor(outgoing)
+        probe = recorded or "gui"
+        if probe == "object" and target is None:
+            raise ValueError("the generation being replaced ran under the object executor, and module.list "
+                             "does not report the object it ran on; pass --target-name or --target-id")
+        answer, probed = describe_generation(client, module_id, probe, target, timeout, on_event)
+        if answer is not None:
+            executor = {"executor": answer["executor"], "source": "describe"}
+        elif recorded is not None:
+            executor = {"executor": recorded, "source": "recorded",
+                        "note": "the module does not answer describe, so that request ran as an ordinary run "
+                                "under the executor recorded for the generation it replaces"}
+            if not request:
+                return {"executor": executor, **probed}
+        else:
+            data = (probed.get("finished") or {}).get("data") or {}
+            raise ValueError(
+                "the module does not answer describe and the generation it replaces has no recorded run, so "
+                f"nothing names its executor; its describe request ran under gui ({data.get('outcome')}). "
+                "Pass --executor")
+    if executor["executor"] == "object" and target is None:
+        raise ValueError("this module runs under the object executor; pass --target-name or --target-id")
+    ran = run_snippet(client, module_id, executor["executor"], request,
+                      target if executor["executor"] == "object" else None, timeout, on_event)
+    return {"executor": executor, **ran}
+
+
+def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[str] | None = None,
+                   executor: str | None = None, target: JsonObject | None = None, request: Any = None,
+                   fallback_requests: list[Any] | None = None, handover_request: str | None = None,
+                   force: bool = False, timeout: float = 10.0,
+                   on_event: EventHandler | None = None) -> tuple[int, list[JsonObject]]:
+    """Replaces the installed generation of each module with a fresh copy of
+    its rebuilt object, and returns an exit code and one result per module.
+
+    Every outgoing generation is handed over first, in reverse order of
+    `sources`, and the new generations then run in order, so a change that
+    spans modules is never half installed beside the old generations. Each
+    module takes its state from what its predecessor handed over through the
+    stash. `fallback_requests` holds the request a new generation gets when its
+    predecessor handed nothing over, as a generation with no predecessor does.
+    """
+    sources = [Path(source).resolve() for source in sources]
+    for source in sources:
+        if not source.is_file():
+            raise ValueError(f"not a regular file: {source}")
+    if replace and len(replace) != len(sources):
+        raise ValueError("give --replace once for every module, or not at all")
+    fallback_requests = fallback_requests or [None] * len(sources)
+    client.subscribe(["operation."], on_event=on_event)
+    entries: list[JsonObject] = [{"source": source, "result": {}} for source in sources]
+
+    def load(entry: JsonObject) -> None:
+        fresh = fresh_object_path(entry["source"])
+        shutil.copy2(entry["source"], fresh)
+        entry["loaded"] = client.request("snippet.load", {"path": str(fresh)}, on_event=on_event)
+        entry["result"].update(copiedTo=str(fresh), loaded=entry["loaded"])
+
+    if replace:
+        # With explicit ids the outgoing generations are known before anything
+        # is loaded, so a failed handover leaves no new module resident.
+        modules = loaded_snippet_modules(client)
+        for entry, module_id in zip(entries, replace):
+            entry["outgoing"] = next((m for m in modules if str(m.get("id")) == str(module_id)), None)
+            if entry["outgoing"] is None:
+                raise ValueError(f"no loaded snippet module with id {module_id}")
+    else:
+        # The new objects are loaded first: their descriptor names identify
+        # the generations they replace.
+        for entry in entries:
+            load(entry)
+            others = [m for m in loaded_snippet_modules(client)
+                      if str(m.get("id")) != str(entry["loaded"]["moduleId"])]
+            entry["outgoing"], entry["result"]["outgoingFrom"] = current_generation(
+                client, entry["loaded"].get("name", ""), others)
+    for entry in entries:
+        entry["result"]["supersedes"] = entry["outgoing"]["id"] if entry["outgoing"] else None
+
+    for entry in reversed(entries):
+        if entry["outgoing"] is None:
+            continue
+        entry["result"]["handover"] = hand_over(client, entry["outgoing"], executor, target,
+                                                handover_request, timeout, on_event)
+        if entry["result"]["handover"]["outcome"] == "failed" and not force:
+            # A module is never unloaded. What is still avoidable is running
+            # a new generation on top of state the old one still holds.
+            for each in entries:
+                each["result"]["installed"] = False
+                each["result"]["note"] = (f"module {entry['outgoing']['id']} did not release, so no new "
+                                          "generation was run; pass --force to run them anyway")
+            return 1, [each["result"] for each in entries]
+
+    code = 0
+    for entry, fallback in zip(entries, fallback_requests):
+        if "loaded" not in entry:
+            load(entry)
+        run_request = request if request is not None else {}
+        name = entry["loaded"].get("name", "")
+        if fallback is not None and stash_entry(client, f"{name}/handover") is None:
+            run_request = {**fallback, **(run_request or {})}
+            entry["result"]["request"] = "the predecessor handed nothing over, so the fallback request applies"
+        try:
+            ran = run_generation(client, str(entry["loaded"]["moduleId"]), entry["outgoing"], executor, target,
+                                 run_request, timeout, on_event)
+        except ValueError as exc:
+            entry["result"].update(installed=False, note=str(exc))
+            code = 1
+            continue
+        entry["result"].update(ran)
+        outcome = ((ran.get("finished") or {}).get("data") or {}).get("outcome")
+        entry["result"]["installed"] = outcome == "completed"
+        if not entry["result"]["installed"]:
+            # The handover entry stays in the stash, so running the previous
+            # generation again takes its state back.
+            entry["result"]["note"] = ("the new generation was loaded but its run did not complete, so it may "
+                                       "have installed nothing; the handed-over state is still in the stash")
+            code = 1
+    return code, [entry["result"] for entry in entries]
+
+
+def file_digest(path: Path) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def generations_of(source: Path, modules: list[JsonObject]) -> list[JsonObject]:
+    """The generations loaded from `source` itself or from a fresh copy of it
+    (fresh_object_path)."""
+    copies = source.parent / "runtime-snippets"
+    found = []
+    for module in modules:
+        path = Path(module.get("path") or "")
+        if path == source or (path.parent == copies and path.suffix == source.suffix
+                              and path.stem.rsplit("-", 1)[0] == source.stem):
+            found.append(module)
+    return found
+
+
+_UNSET = object()
+
+
+def substitute(value: Any, variables: Mapping[str, Any]) -> Any:
+    """A manifest value with every {"$var": NAME} replaced by that variable's
+    value, or by its "default" when the variable is not set. A field whose
+    variable is not set and has no default is left out of its object."""
+    if isinstance(value, dict):
+        if "$var" in value:
+            name = value["$var"]
+            return variables[name] if name in variables else value.get("default", _UNSET)
+        result = {}
+        for key, item in value.items():
+            item = substitute(item, variables)
+            if item is not _UNSET:
+                result[key] = item
+        return result
+    if isinstance(value, list):
+        return [item for item in (substitute(item, variables) for item in value) if item is not _UNSET]
+    return value
+
+
+def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables: Mapping[str, Any], *,
+             reload: bool = True, force: bool = False, timeout: float = 30.0,
+             on_event: EventHandler | None = None) -> tuple[int, JsonObject]:
+    """Brings a manifest's modules up in the host.
+
+    A module with no installed generation is loaded from a fresh copy and run
+    with the manifest's request. A module whose installed generation was loaded
+    from bytes other than the build output's is replaced through reload_modules,
+    all such modules in one call, and comes up with what its predecessor handed
+    over. The rest are left as they are. The file a generation was loaded from
+    is the record of what it holds: a fresh copy keeps those bytes, while the
+    build output's own path holds whatever was built last, so a generation
+    loaded from it counts as changed.
+    """
+    modules = loaded_snippet_modules(client)
+    report: JsonObject = {"modules": []}
+    plans = []
+    for spec in manifest.get("modules", []):
+        source = (build / spec["path"]).resolve()
+        if not source.is_file():
+            raise ValueError(f"build the module first: {source}")
+        request = substitute(spec.get("request", {}), variables)
+        generations = generations_of(source, modules)
+        current, found = (None, "none loaded")
+        if generations:
+            name = max(generations, key=lambda m: int(m["id"])).get("name", "")
+            current, found = current_generation(client, name, modules)
+        if current is None:
+            action = "load"
+        elif not reload:
+            action = "reuse"
+        elif Path(current.get("path") or "").resolve() == source:
+            action = "replace"
+        else:
+            try:
+                action = "reuse" if file_digest(Path(current["path"])) == file_digest(source) else "replace"
+            except OSError:
+                action = "replace"
+        plans.append({"spec": spec, "source": source, "request": request, "current": current,
+                      "found": found, "action": action})
+
+    code = 0
+    replacing = [plan for plan in plans if plan["action"] == "replace"]
+    if replacing:
+        code, results = reload_modules(client, [plan["source"] for plan in replacing],
+                                       replace=[str(plan["current"]["id"]) for plan in replacing],
+                                       fallback_requests=[plan["request"] for plan in replacing],
+                                       force=force, timeout=timeout, on_event=on_event)
+        for plan, result in zip(replacing, results):
+            plan["result"] = result
+    for plan in plans:
+        if plan["action"] != "load":
+            continue
+        fresh = fresh_object_path(plan["source"])
+        shutil.copy2(plan["source"], fresh)
+        loaded = client.request("snippet.load", {"path": str(fresh)}, on_event=on_event)
+        try:
+            ran = run_generation(client, str(loaded["moduleId"]), None, None, None, plan["request"], timeout, on_event)
+        except ValueError as exc:
+            ran = {"note": str(exc)}
+        outcome = ((ran.get("finished") or {}).get("data") or {}).get("outcome")
+        plan["result"] = {"loaded": loaded, "copiedTo": str(fresh), **ran, "installed": outcome == "completed"}
+        if outcome != "completed":
+            code = 1
+    for plan in plans:
+        entry: JsonObject = {"path": plan["spec"]["path"],
+                             "action": {"load": "loaded", "replace": "replaced", "reuse": "reused"}[plan["action"]]}
+        if plan["current"] is not None:
+            entry["current"] = str(plan["current"]["id"])
+            entry["currentFrom"] = plan["found"]
+        result = plan.get("result") or {}
+        if plan["action"] != "reuse":
+            entry["id"] = str((result.get("loaded") or {}).get("moduleId", ""))
+            entry["installed"] = result.get("installed", False)
+            for key in ("executor", "handover", "request", "note"):
+                if key in result:
+                    entry[key] = result[key]
+            data = (result.get("finished") or {}).get("data") or {}
+            if "result" in data:
+                entry["result"] = data["result"]
+            elif data.get("error"):
+                entry["error"] = data["error"]
+        else:
+            entry["id"] = entry["current"]
+        report["modules"].append(entry)
+    return code, report
+
+
+def attach_host(socket_path: Path, timeout: float = 20.0) -> "AgentClient | None":
+    """A client of the host listening on `socket_path`, or None when nothing listens there."""
+    if socket_path.exists():
+        info = socket_path.stat()
+        if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
+            raise ValueError(f"not a socket owned by this user: {socket_path}")
+    client = AgentClient(str(socket_path), timeout)
+    try:
+        client.connect()
+    except (FileNotFoundError, ConnectionRefusedError):
+        client.close()
+        return None
+    return client
+
+
+def verify_host(client: "AgentClient", name: str | None = None) -> JsonObject:
+    """The host's hello, after checking that it runs as this user and, when
+    `name` is given, that it is that application."""
+    hello = client.request("hello", {})
+    if hello.get("uid") != os.getuid() or (name is not None and hello.get("name") != name):
+        raise ValueError(f"the socket does not identify this user's {name or 'agent'} host")
+    return hello
+
+
+def host_process(binary: Path, socket_path: Path) -> int | None:
+    """A same-user process running `binary` with this --agent-socket, if any."""
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            if entry.stat().st_uid != os.getuid():
+                continue
+            args = (entry / "cmdline").read_bytes().split(b"\0")
+            if not args or os.fsdecode(args[0]) != str(binary):
+                continue
+            index = args.index(b"--agent-socket")
+            if os.fsdecode(args[index + 1]) == str(socket_path):
+                return int(entry.name)
+        except (OSError, ValueError, IndexError):
+            continue
+    return None
+
+
+def host_up(args: argparse.Namespace) -> int:
+    """agentctl up: attach to the host on the socket, or start one, and bring
+    the manifest's modules up in it. Run again after a crash, it starts a new
+    host and brings the same modules up with the manifest's requests."""
+    import fcntl
+
+    manifest_path = Path(args.manifest).expanduser().resolve()
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    build = Path(args.build_dir).expanduser().resolve()
+    socket_path = Path(args.socket).expanduser().absolute()
+    if not manifest.get("host"):
+        raise ValueError("the manifest names no host binary")
+    binary = build / manifest["host"]
+    variables: dict[str, Any] = {"socket": str(socket_path), "buildDir": str(build)}
+    for item in args.var:
+        name, separator, text = item.partition("=")
+        if not separator:
+            raise ValueError(f"--var takes NAME=VALUE: {item}")
+        try:
+            variables[name] = json.loads(text)
+        except ValueError:
+            variables[name] = text
+    socket_path.parent.mkdir(parents=True, exist_ok=True)
+    process = None
+    # Starting a host and bringing its modules up belong to one invocation
+    # when two arrive together.
+    with os.fdopen(os.open(f"{socket_path}.launch.lock", os.O_CREAT | os.O_RDWR, 0o600), "a") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        client = attach_host(socket_path)
+        try:
+            if client is None:
+                existing = host_process(binary, socket_path)
+                if existing is None:
+                    if not binary.is_file():
+                        raise ValueError(f"build the host first: {binary}")
+                    log = open(args.log, "ab") if args.log else subprocess.DEVNULL
+                    try:
+                        process = subprocess.Popen([str(binary), "--agent-socket", str(socket_path)],
+                                                   cwd=str(build), stdout=log, stderr=log, start_new_session=True)
+                    finally:
+                        if args.log:
+                            log.close()
+                    if args.pid_file:
+                        Path(args.pid_file).write_text(f"{process.pid}\n")
+                deadline = time.monotonic() + args.wait
+                while client is None:
+                    if process is not None and process.poll() is not None:
+                        raise ValueError(f"the host exited during startup{'; read ' + args.log if args.log else ''}")
+                    if time.monotonic() >= deadline:
+                        raise ValueError(f"the host is running but its socket is unavailable: {socket_path}")
+                    time.sleep(.1)
+                    client = attach_host(socket_path)
+            hello = verify_host(client, manifest.get("name"))
+            code, report = bring_up(client, manifest, build, variables, reload=not args.no_reload,
+                                    force=args.force, timeout=args.timeout)
+        except BaseException:
+            if process is not None and process.poll() is None:
+                process.terminate()
+            raise
+        finally:
+            if client is not None:
+                client.close()
+    print_json({"pid": hello["pid"], "socket": str(socket_path), "started": process is not None, **report},
+               args.compact)
+    return code
 
 
 def is_finished_operation(message: Mapping[str, Any], operation_id: str | int) -> bool:
@@ -521,7 +935,7 @@ def build_parser() -> argparse.ArgumentParser:
     wait = subparsers.add_parser("wait", help="wait for operation.finished")
     wait.add_argument("operation_id")
 
-    patch = subparsers.add_parser("patch", help="load and activate a cube patch module")
+    patch = subparsers.add_parser("patch", help="load a patch module and activate its replacement")
     patch.add_argument("path")
     # One way to replace a function: rewrite its entry. The application holds
     # no pointer to swap.
@@ -542,6 +956,20 @@ def build_parser() -> argparse.ArgumentParser:
     snippet.add_argument("--request-file", help="path to JSON request")
     snippet.add_argument("--no-wait", action="store_true")
 
+    run_cmd = subparsers.add_parser(
+        "run", help="run a request on a loaded snippet, found by its descriptor name or its id",
+        description="--name runs the snippet's installed generation, which the host reports through the "
+                    "installed entry in its stash, under the executor the module declares.")
+    which = run_cmd.add_mutually_exclusive_group(required=True)
+    which.add_argument("--name", help="the snippet's descriptor name")
+    which.add_argument("--id", help="a module id")
+    run_cmd.add_argument("--executor", choices=EXECUTORS, default=None)
+    run_target = run_cmd.add_mutually_exclusive_group()
+    run_target.add_argument("--target-name")
+    run_target.add_argument("--target-id")
+    run_cmd.add_argument("--request", help="inline JSON request")
+    run_cmd.add_argument("--request-file", help="path to JSON request")
+
     reload_cmd = subparsers.add_parser(
         "reload",
         help="replace a loaded snippet with a rebuilt object of the same name",
@@ -549,11 +977,13 @@ def build_parser() -> argparse.ArgumentParser:
                     "under a path dlopen() has not seen, so the new code takes effect "
                     "in the running process.",
     )
-    reload_cmd.add_argument("path", help="the rebuilt shared object")
-    # No default, so that leaving it out can mean something. The new generation
-    # runs under render unless told otherwise, but the handover is left to the
-    # executor the agent recorded for the outgoing module, which is where its
-    # install actually ran. Naming one here overrides both.
+    reload_cmd.add_argument("paths", nargs="+", metavar="path",
+                            help="the rebuilt shared objects; every outgoing generation is handed over first, "
+                                 "in reverse order, then the new ones run in order")
+    # No default, so that leaving it out can mean something. Left out, both the
+    # handover and the new generation's run use the executor the agent
+    # recorded for the outgoing module, which is where its install actually
+    # ran (resolve_run_executor). Naming one here overrides both.
     reload_cmd.add_argument("--executor", choices=EXECUTORS, default=None)
     reload_target = reload_cmd.add_mutually_exclusive_group()
     reload_target.add_argument("--target-name")
@@ -561,7 +991,9 @@ def build_parser() -> argparse.ArgumentParser:
     reload_cmd.add_argument("--request", help="inline JSON request for the new generation")
     reload_cmd.add_argument("--request-file", help="path to JSON request")
     reload_cmd.add_argument(
-        "--replace", help="module id to hand over from, instead of matching by snippet name"
+        "--replace", action="append", default=[],
+        help="module id to hand over from, once per path in order, instead of the current generation "
+             "of each snippet's name"
     )
     # Only for modules that declare no release. What such a module has to be
     # told in order to let go is its own business; nothing in the ABI or the
@@ -577,6 +1009,25 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="run the new generation even if the outgoing one failed to release",
     )
+    up = subparsers.add_parser(
+        "up",
+        help="attach to the host on --socket, or start one, and bring a manifest's modules up in it",
+        description="Loads each module of the manifest that has no installed generation, replaces "
+                    "through reload each whose installed generation was loaded from other bytes than "
+                    "its build output, and leaves the rest. After a crash it starts a new host and "
+                    "brings the same modules up again.",
+    )
+    up.add_argument("manifest", help='JSON: {"host": <binary>, "name": <hello name>, "modules": [{"path", "request"}]}')
+    up.add_argument("--build-dir", default=str(Path(__file__).resolve().parents[1] / "build" / "release"),
+                    help="where the host and the manifest's module paths are")
+    up.add_argument("--var", action="append", default=[], metavar="NAME=VALUE",
+                    help='a value for {"$var": NAME} in the manifest\'s requests, JSON or else a string')
+    up.add_argument("--no-reload", action="store_true",
+                    help="reuse every installed generation, whatever the build output holds")
+    up.add_argument("--force", action="store_true",
+                    help="run new generations even if an outgoing one failed to release")
+    up.add_argument("--log", help="the started host's output file")
+    up.add_argument("--pid-file", help="where to write the started host's PID")
 
     return parser
 
@@ -590,6 +1041,8 @@ def main(argv: list[str] | None = None) -> int:
             print_json(message, args.compact, stream=sys.stderr)
 
     try:
+        if args.subcommand == "up":
+            return host_up(args)
         with connect_when_listening(args.socket, args.timeout, args.wait) as client:
             if args.subcommand == "call":
                 params = parse_json(args.params, args.params_file)
@@ -689,9 +1142,10 @@ def main(argv: list[str] | None = None) -> int:
             if args.subcommand == "snippet":
                 request = parse_json(args.request, args.request_file)
                 resolved = str(Path(args.path).resolve())
-                # Loading a path that is already loaded succeeds and returns a
-                # fresh module id, but dlopen() hands back the resident object,
-                # so a rebuilt file at that path runs its old code with nothing
+                # Loading a path that is already loaded succeeds and returns the
+                # module id it already has, because dlopen() hands back the
+                # resident object and the registry its existing record, so a
+                # rebuilt file at that path runs its old code with nothing
                 # reporting a problem. Say so, instead of letting it look like
                 # a rebuild that did not take.
                 if any(m.get("path") == resolved for m in loaded_snippet_modules(client)):
@@ -726,106 +1180,43 @@ def main(argv: list[str] | None = None) -> int:
                 print_json(result, args.compact)
                 return 0
 
-            if args.subcommand == "reload":
-                source = Path(args.path).resolve()
-                if not source.is_file():
-                    raise ValueError(f"not a regular file: {source}")
-                request = parse_json(args.request, args.request_file)
-                target: JsonObject | None = None
-                if args.executor == "object":
-                    if args.target_name:
-                        target = {"objectName": args.target_name}
-                    elif args.target_id:
-                        target = {"id": args.target_id}
-                    else:
-                        raise ValueError("object executor requires --target-name or --target-id")
-
+            if args.subcommand == "run":
+                modules = loaded_snippet_modules(client)
+                if args.id:
+                    module = next((m for m in modules if str(m.get("id")) == str(args.id)), None)
+                    found = "id"
+                else:
+                    module, found = current_generation(client, args.name, modules)
+                if module is None:
+                    raise ValueError(f"no loaded snippet module {args.id or args.name!r}")
+                target = ({"objectName": args.target_name} if args.target_name
+                          else {"id": args.target_id} if args.target_id else None)
                 client.subscribe(["operation."], on_event=show_event)
-                run_executor = args.executor or DEFAULT_RELOAD_EXECUTOR
-                result: JsonObject = {}
+                ran = run_generation(client, str(module["id"]), module, args.executor, target,
+                                     parse_json(args.request, args.request_file), args.timeout, show_event)
+                print_json({"moduleId": str(module["id"]), "found": found, **ran}, args.compact)
+                return 0 if ((ran.get("finished") or {}).get("data") or {}).get("outcome") == "completed" else 1
 
-                # With an explicit id the outgoing module is known before
-                # anything is loaded, so the handover runs first and a failure
-                # costs nothing at all: no copy, no load, no new module left
-                # resident. Without one, generations are recognised by descriptor
-                # name, and the name only exists once the new object is loaded.
-                outgoing: JsonObject | None = None
-                if args.replace:
-                    outgoing = next(
-                        (m for m in loaded_snippet_modules(client)
-                         if str(m.get("id")) == str(args.replace)),
-                        None,
-                    )
-                    if outgoing is None:
-                        raise ValueError(f"no loaded snippet module with id {args.replace}")
-                    result["handover"] = hand_over(
-                        client, outgoing, args.executor, target,
-                        args.handover_request, args.timeout, show_event,
-                    )
-                    if result["handover"]["outcome"] == "failed" and not args.force:
-                        result["installed"] = False
-                        result["note"] = ("the outgoing generation did not release, so nothing "
-                                          "was loaded; pass --force to install anyway")
-                        print_json(result, args.compact)
-                        return 1
-
-                fresh = fresh_object_path(source)
-                shutil.copy2(source, fresh)
-                loaded = client.request(
-                    "snippet.load", {"path": str(fresh)}, on_event=show_event
-                )
-                result["copiedTo"] = str(fresh)
-                result["loaded"] = loaded
-
-                if outgoing is None:
-                    outgoing = previous_generation(
-                        loaded_snippet_modules(client), loaded.get("name", ""), loaded["moduleId"]
-                    )
-                    if outgoing is not None:
-                        result["handover"] = hand_over(
-                            client, outgoing, args.executor, target,
-                            args.handover_request, args.timeout, show_event,
-                        )
-                result["supersedes"] = outgoing["id"] if outgoing else None
-
-                # A module is never unloaded, so a failed release cannot be
-                # undone by dropping the new object. What is still avoidable is
-                # running its install on top of state the old one still holds,
-                # which is the failure this whole path exists to prevent. The
-                # new module stays resident and inert, which costs almost
-                # nothing.
-                handover = result.get("handover") or {}
-                if handover.get("outcome") == "failed" and not args.force:
-                    result["installed"] = False
-                    result["note"] = ("the outgoing generation did not release, so the new one "
-                                      "was loaded but not run; pass --force to run it anyway")
-                    print_json(result, args.compact)
-                    return 1
-
-                ran = run_snippet(
-                    client,
-                    loaded["moduleId"],
-                    run_executor,
-                    request,
-                    target,
-                    args.timeout,
-                    show_event,
-                )
-                result.update(ran)
-
-                # The handover path exits non-zero when it goes wrong, and the
-                # install has to do the same. Otherwise a caller chaining on
-                # success carries on from a generation that refused to install,
-                # having been told the reload worked.
-                outcome = ((ran.get("finished") or {}).get("data") or {}).get("outcome")
-                result["installed"] = outcome == "completed"
-                if not result["installed"]:
-                    result["note"] = ("the new generation was loaded but its run did not "
-                                      "complete, so it may have installed nothing")
-                    print_json(result, args.compact)
-                    return 1
-                print_json(result, args.compact)
-                return 0
+            if args.subcommand == "reload":
+                if len(args.paths) > 1 and (args.request or args.request_file):
+                    raise ValueError("--request applies to one module; with several, each comes up "
+                                     "with what its predecessor handed over")
+                target: JsonObject | None = None
+                if args.target_name:
+                    target = {"objectName": args.target_name}
+                elif args.target_id:
+                    target = {"id": args.target_id}
+                if args.executor == "object" and target is None:
+                    raise ValueError("object executor requires --target-name or --target-id")
+                code, results = reload_modules(
+                    client, [Path(path) for path in args.paths], replace=args.replace or None,
+                    executor=args.executor, target=target, request=parse_json(args.request, args.request_file),
+                    handover_request=args.handover_request, force=args.force, timeout=args.timeout,
+                    on_event=show_event)
+                print_json(results[0] if len(results) == 1 else
+                           {"reloads": results, "installed": all(r.get("installed") for r in results)},
+                           args.compact)
+                return code
 
     except (ConnectionError, OSError, ProtocolError, TimeoutError, ValueError) as exc:
         print(f"agentctl: {exc}", file=sys.stderr)

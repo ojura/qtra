@@ -110,6 +110,41 @@ def reload_server(data, port):
     raise RuntimeError(f'The service did not report the reload within 120 s. Read {data / "server.log"}.')
 
 
+def start_stage(data, args):
+    """Brings the party's modules up in the host on the party's socket through
+    agentctl, which starts the host when none runs there. The manifest's
+    requests reach only a module with no predecessor; the others come up with
+    what their predecessor handed over."""
+    runtime = Path(os.environ.get('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}'))
+    socket = (runtime if runtime.is_dir() else data) / 'larics-dj-qtra.sock'
+    variables = {'stateFile': str(data / 'state.json'), 'baseUrl': f'http://127.0.0.1:{args.port}',
+                 'commandsFile': str(REPO / 'booth/plugins/magic-commands.json'), 'python': sys.executable,
+                 'windowToggleScript': str(ROOT / 'window_toggle.py'), 'dataDir': str(data)}
+    if args.fullscreen:
+        variables['fullscreen'] = True
+    if args.panel:
+        variables['panel'] = True
+    command = [sys.executable, str(REPO / 'tools/agentctl.py'), '--socket', str(socket), '--timeout', '30', '--compact',
+               'up', str(REPO / 'booth/stage/modules.json'), '--log', str(data / 'qtra.log'),
+               '--pid-file', str(data / 'qtra.pid')]
+    for name, value in variables.items():
+        command += ['--var', f'{name}={json.dumps(value) if isinstance(value, bool) else value}']
+    process = subprocess.run(command, cwd=REPO, capture_output=True, text=True)
+    if not process.stdout.strip():
+        raise RuntimeError('The request service is running, but the native stage needs attention: ' + process.stderr.strip())
+    stage = json.loads(process.stdout)
+    # Which host the party's stage is on is the one thing only this launcher
+    # knows; the desk reads it here and asks the host for everything else.
+    (data / 'qtra-host.json').write_text(json.dumps({'pid': stage['pid'], 'socket': stage['socket']}) + '\n')
+    toggle = subprocess.run([sys.executable, str(ROOT / 'window_toggle.py'), 'start', '--data', str(data),
+                             '--socket', str(socket)], capture_output=True, text=True, timeout=8)
+    stage['windowToggle'] = json.loads(toggle.stdout) if toggle.returncode == 0 else {'ok': False, 'error': toggle.stderr.strip()}
+    if process.returncode:
+        raise RuntimeError('The request service is running, but the native stage needs attention: '
+                           + json.dumps([m for m in stage.get('modules', []) if not m.get('installed', True)], ensure_ascii=False))
+    return stage
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', nargs='?', choices=['start', 'status', 'stop', 'reload'], default='start')
@@ -182,17 +217,7 @@ def main():
                 json.load(response)
         result = {'pid': pid, 'reused': reused, 'service': health(args.port), 'stateFile': str(data / 'state.json')}
         if not args.service_only:
-            command = [sys.executable, str(REPO / 'booth/stage/launch.py'),
-                '--state-file', str(data / 'state.json'), '--runtime-dir', str(data),
-                '--base-url', f'http://127.0.0.1:{args.port}']
-            if args.fullscreen:
-                command.append('--fullscreen')
-            if args.panel:
-                command.append('--panel')
-            process = subprocess.run(command, cwd=REPO, capture_output=True, text=True)
-            if process.returncode:
-                raise RuntimeError('The request service is running, but the native stage needs attention: ' + process.stderr.strip())
-            result['stage'] = json.loads(process.stdout)
+            result['stage'] = start_stage(data, args)
         state = json.loads((data / 'state.json').read_text())
         result['requestUrl'] = state['requestUrl']
         print(json.dumps(result, ensure_ascii=False, indent=2))

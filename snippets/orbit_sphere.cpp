@@ -11,6 +11,7 @@
 #include "agent/agent_abi.h"
 #include "cube_widget.h"
 #include "demo/party_scene.h"
+#include "agent/module_handover.h"
 #include "scene_toggle.h"
 
 #include <QApplication>
@@ -292,6 +293,17 @@ void ensureToggleAction(CubeWidget* cube)
 
 // Release runs synchronously with the cube's own OpenGL context current, so
 // completion follows owner deregistration and GL resource destruction.
+constexpr const char* descriptorName = "draw a sphere orbiting the cube";
+// Whether this generation has taken what the previous one handed over.
+bool cameUp = false;
+
+// Everything a new generation needs to come up as this one is, in the fields
+// of a run request (module_handover.h).
+QJsonObject handover()
+{
+    return {{QStringLiteral("installed"), orbit != nullptr}};
+}
+
 void release(const RuntimeAgentHost* host)
 {
     if (host == nullptr || host->abi_version != RUNTIME_AGENT_ABI) {
@@ -308,6 +320,9 @@ void release(const RuntimeAgentHost* host)
         return;
     }
     if (orbit == nullptr) {
+        if (cameUp) module_handover::handOver(host, descriptorName, handover());
+        module_handover::markReleased(host, descriptorName);
+        cameUp = false;
         host->complete_json(host->invocation_context,
                             "{\"removed\":false,\"note\":\"nothing was installed\"}");
         return;
@@ -319,14 +334,21 @@ void release(const RuntimeAgentHost* host)
         return;
     }
 
+    module_handover::handOver(host, descriptorName, handover());
     QString error;
     setSphereEnabled(cube, false, error);
+    module_handover::markReleased(host, descriptorName);
+    cameUp = false;
     host->complete_json(host->invocation_context, "{\"removed\":true}");
 }
 
 void run(const RuntimeAgentHost* host)
 {
     if (host == nullptr || host->abi_version != RUNTIME_AGENT_ABI) {
+        return;
+    }
+    QJsonObject request = module_handover::request(host);
+    if (module_handover::answerDescribe(host, request, descriptorName, "render", orbit != nullptr)) {
         return;
     }
     if (!qApp || QThread::currentThread() != qApp->thread()) {
@@ -346,11 +368,28 @@ void run(const RuntimeAgentHost* host)
         return;
     }
 
-    const QJsonObject request =
-        QJsonDocument::fromJson(QByteArray(host->request_json(host->invocation_context))).object();
+    if (request.value(QStringLiteral("handover")).toBool()) {
+        module_handover::complete(host, cameUp ? handover() : module_handover::handed(host, descriptorName));
+        return;
+    }
+    // A generation coming up takes what the previous one handed over as
+    // defaults under the request's own fields. When the outgoing generation's
+    // visual was off, the new one only takes the menu entry.
+    const bool comingUp = !cameUp;
+    if (comingUp) {
+        QJsonObject handed = module_handover::handed(host, descriptorName);
+        if (handed.contains(QStringLiteral("installed")) && !handed.value(QStringLiteral("installed")).toBool())
+            handed.insert(QStringLiteral("restore"), true);
+        handed.remove(QStringLiteral("installed"));
+        request = module_handover::withHandover(handed, request);
+    }
     ensureToggleAction(cube);
 
-    const auto complete = [host](QJsonObject result) {
+    // Every run that completes leaves this generation the current one.
+    const auto complete = [host, comingUp](QJsonObject result) {
+        if (comingUp) module_handover::taken(host, descriptorName);
+        module_handover::markInstalled(host, descriptorName);
+        cameUp = true;
         result.insert(QStringLiteral("menuToggle"), toggleAction != nullptr);
         host->complete_json(host->invocation_context,
                             QJsonDocument(result).toJson(QJsonDocument::Compact).constData());
@@ -402,7 +441,7 @@ void run(const RuntimeAgentHost* host)
 const RuntimeAgentSnippet descriptor{
     RUNTIME_AGENT_ABI,
     sizeof(RuntimeAgentSnippet),
-    "draw a sphere orbiting the cube",
+    descriptorName,
     &run,
     &release,
 };

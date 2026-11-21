@@ -76,15 +76,25 @@ class DeskTests(unittest.TestCase):
         native.start()
         self.addCleanup(native.stop)
 
-    def native_fixture(self, result, *, pid=731, module_name='LARICS / LYRICS party stage', extra_modules=()):
-        (self.data / 'qtra-modules.json').write_text(json.dumps({
-            'pid': 731, 'socket': str(self.data / 'fixture.sock'), 'modules': {'party_stage': '55'}}))
+    def native_fixture(self, result, *, pid=731, module_name='LARICS / LYRICS party stage', extra_modules=(),
+                       installed='55'):
+        """A host whose stage generation 55 ran under gui and, by default,
+        wrote the stage's installed entry."""
+        (self.data / 'qtra-host.json').write_text(json.dumps({'pid': 731, 'socket': str(self.data / 'fixture.sock')}))
         client = MagicMock()
         client.__enter__.return_value = client
         responses = {'hello': {'pid': pid, 'uid': desk.os.getuid(), 'name': 'qt-runtime-cube'},
-                     'module.list': [{'id': '55', 'name': module_name}, *extra_modules],
+                     'module.list': [{'id': '55', 'name': module_name, 'kind': 'snippet', 'hadSuccessfulRun': True,
+                                      'lastExecutor': 'gui'}, *extra_modules],
                      'snippet.run': {'operationId': 'fixture-op'}}
-        client.request.side_effect = lambda command, params: copy.deepcopy(responses[command])
+
+        def request(command, params=None, **_):
+            if command == 'stash.get':
+                if installed is None:
+                    raise desk.ProtocolError('no stash entry under that key', 'stash_key_not_found')
+                return {'key': params['key'], 'moduleId': installed}
+            return copy.deepcopy(responses[command])
+        client.request.side_effect = request
         client.wait_for_operation.return_value = {'data': {'outcome': 'completed', 'result': result}}
         return client
 
@@ -144,7 +154,7 @@ class DeskTests(unittest.TestCase):
         payload = setter.request.call_args_list[-1].args[1]
         self.assertEqual(payload, {'moduleId': '55', 'executor': 'gui', 'request': {
             'setSearchIntent': {key: draft[key] for key in desk.COMPOSER_FIELDS} | {'intent': 'chat'}}})
-        self.assertEqual([call.args[0] for call in setter.request.call_args_list], ['hello', 'module.list', 'snippet.run'])
+        self.assertEqual([call.args[0] for call in setter.request.call_args_list], ['hello', 'module.list', 'stash.get', 'snippet.run'])
 
     def test_stale_intent_is_reported_without_reading_or_rebinding_a_new_draft(self):
         draft = {'guestId': 'g', 'composerId': 'editor-A', 'draftRevision': 3, 'text': 'A', 'editorMode': 'message'}
@@ -155,7 +165,7 @@ class DeskTests(unittest.TestCase):
             self.assertEqual(desk.main(['--data', str(self.data), 'intent', 'music', '--draft', str(saved)]), 1)
         self.assertEqual(json.loads(output.getvalue()), {'applied': False, 'error': 'Composer changed.'})
         self.assertEqual(client.wait_for_operation.call_count, 1)
-        self.assertEqual([call.args[0] for call in client.request.call_args_list], ['hello', 'module.list', 'snippet.run'])
+        self.assertEqual([call.args[0] for call in client.request.call_args_list], ['hello', 'module.list', 'stash.get', 'snippet.run'])
 
     def test_stale_native_process_or_module_stops_before_invocation(self):
         for fields in ({'pid': 732}, {'module_name': 'Unrelated module'}):
@@ -175,12 +185,23 @@ class DeskTests(unittest.TestCase):
         with patch.object(desk, 'AgentClient', return_value=client), self.assertRaises(desk.DeskError):
             desk.read_composer(self.data)
 
-    def test_older_resident_stage_is_rejected_even_when_newer_generation_has_not_run(self):
-        client = self.native_fixture({}, extra_modules=[{
-            'id': '56', 'name': 'LARICS / LYRICS party stage', 'hadSuccessfulRun': False, 'hadAttemptedRun': False}])
-        with patch.object(desk, 'AgentClient', return_value=client), self.assertRaisesRegex(desk.DeskError, 'newer'):
+    def test_the_installed_stage_generation_is_addressed_and_a_newer_one_that_never_ran_is_not(self):
+        draft = {'guestId': 'fixture-guest', 'composerId': 'fixture-editor', 'draftRevision': 1,
+                 'text': 'Nacrt', 'editorMode': 'message'}
+        client = self.native_fixture({'composerDraft': draft}, extra_modules=[{
+            'id': '56', 'name': 'LARICS / LYRICS party stage', 'kind': 'snippet',
+            'hadSuccessfulRun': False, 'hadAttemptedRun': False}])
+        with patch.object(desk, 'AgentClient', return_value=client):
+            self.assertEqual(desk.read_composer(self.data), draft)
+        self.assertEqual(client.request.call_args_list[-1].args[1]['moduleId'], '55')
+
+    def test_without_an_installed_entry_the_newest_stage_stands_in_and_one_that_never_ran_is_refused(self):
+        client = self.native_fixture({}, installed=None, extra_modules=[{
+            'id': '56', 'name': 'LARICS / LYRICS party stage', 'kind': 'snippet',
+            'hadSuccessfulRun': False, 'hadAttemptedRun': False}])
+        with patch.object(desk, 'AgentClient', return_value=client), self.assertRaisesRegex(desk.DeskError, 'has not run'):
             desk.read_composer(self.data)
-        self.assertEqual([call.args[0] for call in client.request.call_args_list], ['hello', 'module.list'])
+        self.assertNotIn('snippet.run', [call.args[0] for call in client.request.call_args_list])
         client.wait_for_operation.assert_not_called()
 
     def test_front_plan_uses_occurrences_and_preserves_remaining_order(self):

@@ -23,17 +23,30 @@ cmake --build build/release --target runtime_agent_coverage \
 The coverage target matters after the host is relinked. The audio step binding
 uses the generated report for that exact executable.
 
-Start or reuse qtra, register its scene modules, and show the stage:
+Start the party's request service and bring the stage up in qtra:
 
 ```sh
-python3 booth/stage/launch.py --fullscreen
+python3 booth/service/launch.py start --fullscreen
 ```
 
-The launcher reuses the exact existing socket and recorded module IDs. It checks
-for a same-user process with the requested binary and socket before starting a
-new host. It writes `qtra.pid`, `qtra-modules.json`, and `qtra.log` beside the state
-file. The native request desk is always open (`--panel` remains compatible). `--state-file`, `--base-url`,
-`--socket`, `--runtime-dir`, and `--build-dir` select an alternative local setup.
+`launch.py` manages the request service and hands the stage to
+`tools/agentctl.py up` with the party's manifest,
+`booth/stage/modules.json`: the five modules in launch order and the
+request each gets when it has no predecessor. `agentctl up` attaches to the host
+on the party's socket, or starts one, and brings the modules up: it loads a
+module that is not loaded, replaces through `agentctl reload` a module whose
+loaded generation holds other bytes than its build output, and leaves the rest
+(see the README's
+[Bringing a set of modules up in a host](../../README.md#bringing-a-set-of-modules-up-in-a-host)).
+The values `launch.py` decides when it runs (the state file, the base URL, the
+commands file, fullscreen, panel and the window toggle's paths) reach the
+manifest's requests as `--var` values for its `{"$var": NAME}` fields. They
+reach a module only when it is first loaded; after that a module's state travels
+in its handover. `launch.py` then starts the window toggle helper and writes
+`qtra-host.json` beside the state file, the host's PID and socket, which
+`booth/service/desk.py` reads; it asks the host for everything else. The host's
+output goes to `qtra.log` and its PID to `qtra.pid`. The native request desk is
+always open (`--panel` remains compatible).
 
 The Ctrl+Tab switch to native Spotify needs `python-xlib`, one of the booth's
 Python dependencies ([installing them](../README.md#prerequisites)).
@@ -63,8 +76,10 @@ Use the [runtime protocol](../../docs/protocol.md) or `tools/agentctl.py` to loa
 | `agent_snippet_party_stage.so` | `gui` | `{"stateFile":"/home/juraj/.local/state/larics-dj/state.json"}` |
 
 Calling the two scene modules with `restore` registers their named actions and
-leaves them inactive. The party state selects them afterwards. Modules are loaded
-once and remain resident. Releasing the party module removes its widgets and
+leaves them inactive. The party state selects them afterwards. A loaded module
+stays resident; new code arrives as a new generation loaded from a fresh copy
+(see [Replacing modules in a running host](#replacing-modules-in-a-running-host)).
+Releasing the party module removes its widgets and
 shortcuts, restores the prior menu/status-bar visibility, title and window cursor,
 and restores the effect actions to the states they had when the stage took control.
 
@@ -78,8 +93,10 @@ status, panel state, and state-file or missing-effect errors.
 `getComposerDraft:true` also returns `composerDraft`, containing the multiline
 text, cursor/anchor positions, selected track, saved query, latest successfully
 sent message ID, and any alternate draft saved during recall. An active descriptive
-search retains its text and request UUID for an idempotent resume. Pass that object
-as `composerDraft` to restore the active Magic box intent during a hot reload.
+search retains its text and request UUID for an idempotent resume. The stage hands
+that object to its next generation itself (see
+[Replacing modules in a running host](#replacing-modules-in-a-running-host));
+passing it as `composerDraft` in a run request restores a draft explicitly.
 The name field remains `partyName`; the composer is `partyMessage` and exposes
 Qt's `plainText` property.
 
@@ -466,7 +483,7 @@ delayed canonical HTTP reply racing a newer state file.
 The follow-up fixtures also read actual XFixes cursor pixels through a stationary
 click/busy/disabled transition, exercise Ctrl+P/Ctrl+K, reject stale exact-draft
 intent cues, expire unchanged LLM leases and cancel stale result thumbnails.
-`python3 -m unittest discover -s tests -p test_window_toggle.py -v` runs the
+`python3 -m unittest discover -s booth/tests -p test_window_toggle.py -v` runs the
 separate private Ctrl+Tab/F11 lifecycle fixture.
 
 ## Procedural dance act
@@ -790,19 +807,53 @@ are described under [Registry layouts](#registry-layouts).
 All inputs, rendering and synthetic events stay in the fixture-owned display
 and host.
 
-For a live replacement, load unique resident library paths and snapshot the
-current editor/window state plus each enabled geometry action/configuration.
-Release old owners with their required GUI/render executor, install the new
-owners and rebind even disabled actions without enabling them. Audio requires
-its actual capture device/options/events/style/stateFile; its normal replacement
-rebuilds FFT/visual history while retaining that configuration. After a completed
-QAction handover, rollback loads the preserved prior binary at a fresh path so
-its new module statics can reconnect the old action. A retained module ID whose
-action pointer already exists is insufficient for that handover. Update only
-the replaced metadata keys after verifying the new owners and preserved state.
-The modules can be replaced one at a time even when the reload changes a
-registry layout: each new module uses or creates the registries of its own
-layout, as described next.
+### Replacing modules in a running host
+
+Rebuild the modules, then run the launcher, or `agentctl reload` for the
+modules you mean:
+
+```sh
+python3 booth/service/launch.py start
+python3 tools/agentctl.py --socket "$XDG_RUNTIME_DIR/larics-dj-qtra.sock" reload \
+  build/release/agent_snippet_party_dance.so
+```
+
+The launcher replaces every module whose loaded generation holds other bytes
+than its build output, all of them in one `reload`. `reload` hands each
+outgoing generation over and releases it, in reverse order, and then runs each
+new generation in order under the executor it declares. Each of the five
+modules hands over its own state through the host's stash
+([protocol](../../docs/protocol.md#module-handover)), so a new generation comes up without
+a request as its predecessor was:
+
+| Module | Handed over |
+|---|---|
+| stage | state file, base URL, commands file, window toggle configuration, composer draft, panel, fullscreen, lyrics mode, the commands the DJ agent declared |
+| dance | state file, agent socket, act, cycle and form interval |
+| audio | capture device, sensitivity, dynamic range, style, beat events, state file, whether the visualizer was on |
+| orbit | whether the sphere was on |
+| Möbius | whether the ring was on, and its radius, width, tilt, spin, alpha and edge inset |
+
+The console, the lyrics mode and the window toggle configuration also travel in
+the window's properties, and so do the dance's act, cycle and form timer; the
+dance applies a handed-over act only when it differs from them, because setting
+it again would restart the timer. The stage selects the orbit and the ring from
+the party state, and releasing the stage puts their actions back as they were
+when it took control. A stage refuses to run beside a live stage of another
+generation, as the dance does, and a release of a generation with nothing
+installed answers `{"removed": false}`.
+
+After a crash, `launch.py start` starts a new host and the manifest's requests
+bring the modules back. The stash dies with the host, so a crash loses what
+travels only in a handover: the composer draft, the panel and fullscreen state,
+the commands the DJ agent declared, the audio settings, the Möbius parameters
+and whether the orbit and the ring were on. The console and the window's
+properties die with the window too.
+
+`python3 -m unittest discover -s booth/tests -p test_reload.py -v` brings the
+five modules up from the manifest on a private host and reloads each with its
+state, and `tests/test_module_reload.py` tests `agentctl up` and `reload` with
+small modules of its own.
 
 ### Registry layouts
 

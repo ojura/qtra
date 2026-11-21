@@ -5,6 +5,7 @@
 #include "commands.h"
 #include "formation.h"
 #include "demo/party_scene.h"
+#include "agent/module_handover.h"
 
 #include <QApplication>
 #include <QDateTime>
@@ -1019,21 +1020,61 @@ private:
 };
 
 QPointer<PartyDance> dance;
+constexpr const char* descriptorName = "LARICS procedural party dance";
+// Everything a new generation needs to come up as this one is, in the fields
+// of a run request (module_handover.h). The act, its cycle and the form timer
+// also travel in the window's properties.
+QJsonObject handover()
+{
+    return {{QStringLiteral("stateFile"), dance->stateFile_}, {QStringLiteral("agentSocket"), dance->socketPath_},
+            {QStringLiteral("act"), dance->act_},
+            {QStringLiteral("startAct"), danceActs().value(dance->cycle_)},
+            {QStringLiteral("formSeconds"), double(dance->formIntervalMs_ / 1000)}};
+}
 void release(const RuntimeAgentHost* host)
 {
     if (!host || host->abi_version != RUNTIME_AGENT_ABI) return;
     if (!qApp || QThread::currentThread() != qApp->thread()) {
         host->fail(host->invocation_context, "Use the GUI executor to release party dance"); return;
     }
-    delete dance.data(); host->complete_json(host->invocation_context, "{\"removed\":true}");
+    if (!dance) { host->complete_json(host->invocation_context, "{\"removed\":false}"); return; }
+    module_handover::handOver(host, descriptorName, handover());
+    delete dance.data();
+    module_handover::markReleased(host, descriptorName);
+    host->complete_json(host->invocation_context, "{\"removed\":true}");
 }
 void run(const RuntimeAgentHost* host)
 {
     if (!host || host->abi_version != RUNTIME_AGENT_ABI) return;
-    const auto request = QJsonDocument::fromJson(QByteArray(host->request_json(host->invocation_context))).object();
+    auto request = module_handover::request(host);
+    if (module_handover::answerDescribe(host, request, descriptorName, "gui", !dance.isNull())) return;
     auto* cube = static_cast<CubeWidget*>(host->find_qobject(host->agent_context, "cubeView"));
     if (!cube || QThread::currentThread() != cube->thread()) { host->fail(host->invocation_context, "Use the GUI executor with cubeView available"); return; }
+    if (request.value(QStringLiteral("handover")).toBool()) {
+        module_handover::complete(host, dance ? handover() : module_handover::handed(host, descriptorName)); return;
+    }
     if (request.value(QStringLiteral("restore")).toBool()) { release(host); return; }
+    // A generation coming up takes what the previous one handed over as
+    // defaults under the request's own fields. The window's properties bring
+    // the act, its cycle and the form timer back already, and setting them
+    // again would restart the timer, so only handed-over values that differ
+    // from them are applied.
+    const bool comingUp = !dance;
+    if (comingUp) {
+        QJsonObject handed = module_handover::handed(host, descriptorName);
+        const QWidget* window = cube->window();
+        const QString windowAct = window->property("partyDanceAct").toString();
+        if (handed.value(QStringLiteral("act")).toString() == (danceActs().contains(windowAct) ? windowAct : QStringLiteral("auto")))
+            handed.remove(QStringLiteral("act"));
+        const int windowCycle = std::max(0, window->property("partyDanceCycle").toInt()) % int(danceActs().size());
+        if (danceActs().indexOf(handed.value(QStringLiteral("startAct")).toString()) == windowCycle)
+            handed.remove(QStringLiteral("startAct"));
+        const qint64 windowInterval = window->property("partyDanceFormIntervalMs").toLongLong();
+        if (qRound64(handed.value(QStringLiteral("formSeconds")).toDouble() * 1000)
+                == (windowInterval >= 1000 && windowInterval <= 600000 ? windowInterval : 60000))
+            handed.remove(QStringLiteral("formSeconds"));
+        request = module_handover::withHandover(handed, request);
+    }
     if (request.contains(QStringLiteral("act"))) {
         const QString act = request.value(QStringLiteral("act")).toString();
         if (act != QStringLiteral("auto") && !danceActs().contains(act)) {
@@ -1064,8 +1105,10 @@ void run(const RuntimeAgentHost* host)
         dance = new PartyDance(cube, scene);
     }
     if (!request.isEmpty()) dance->configure(request);
+    if (comingUp) module_handover::taken(host, descriptorName);
+    module_handover::markInstalled(host, descriptorName);
     host->complete_json(host->invocation_context, QJsonDocument(dance->status()).toJson(QJsonDocument::Compact).constData());
 }
-const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnippet), "LARICS procedural party dance", &run, &release};
+const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnippet), descriptorName, &run, &release};
 }
 extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet_init() { return &descriptor; }

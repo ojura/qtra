@@ -26,9 +26,7 @@ GUEST_LISTENER_CURSOR = 'guest-listener-cursor.json'
 REORDER_FIELDS = ('orderedQueuedUids', 'expectedQueuedUids', 'expectedCurrentUid', 'expectedDeviceId')
 COMPOSER_FIELDS = ('guestId', 'composerId', 'draftRevision', 'text', 'editorMode')
 sys.path.insert(0, str(REPO / 'tools'))
-sys.path.insert(0, str(REPO / 'booth'))
-from agentctl import AgentClient
-from stage.launch import invoke
+from agentctl import AgentClient, ProtocolError, current_generation, recorded_executor, run_snippet
 
 
 class DeskError(Exception):
@@ -187,32 +185,39 @@ def set_presence(client, state, agent_session, sequence, lease_seconds=60):
     return result
 
 
+STAGE = 'LARICS / LYRICS party stage'
+
+
 def native_stage(data, request):
-    """Address only the existing stage recorded by its launcher; never start it."""
-    metadata = json.loads((Path(data) / 'qtra-modules.json').read_text(encoding='utf-8'))
-    if not isinstance(metadata, dict) or not isinstance(metadata.get('modules'), dict):
-        raise DeskError('The existing native stage metadata is unavailable.')
-    socket_path, pid = metadata.get('socket'), metadata.get('pid')
-    module = metadata['modules'].get('party_stage')
-    if (not isinstance(socket_path, str) or not Path(socket_path).is_absolute()
-            or type(pid) is not int or pid <= 0 or not isinstance(module, str) or not module.isdigit()):
-        raise DeskError('The existing native stage metadata is incomplete.')
+    """Address only the stage generation the host reports as installed, on the
+    host its launcher recorded; never start it."""
+    try:
+        host = json.loads((Path(data) / 'qtra-host.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        raise DeskError('The native stage host record is unavailable.') from None
+    socket_path, pid = host.get('socket') if isinstance(host, dict) else None, host.get('pid') if isinstance(host, dict) else None
+    if not isinstance(socket_path, str) or not Path(socket_path).is_absolute() or type(pid) is not int or pid <= 0:
+        raise DeskError('The native stage host record is incomplete.')
     try:
         with AgentClient(socket_path, timeout=10) as client:
             hello = client.request('hello', {})
             if (not isinstance(hello, dict) or hello.get('name') != 'qt-runtime-cube' or hello.get('uid') != os.getuid()
                     or hello.get('pid') != pid):
-                raise DeskError('The native stage process changed; inspect its current launcher metadata.')
-            modules = client.request('module.list', {})
-            if not isinstance(modules, list) or not any(isinstance(item, dict)
-                    and str(item.get('id')) == module and item.get('name') == 'LARICS / LYRICS party stage'
-                    for item in modules):
-                raise DeskError('The recorded native stage module is no longer loaded.')
-            if any(isinstance(item, dict) and item.get('name') == 'LARICS / LYRICS party stage'
-                    and str(item.get('id', '')).isdigit() and int(item['id']) > int(module)
-                    for item in modules):
-                raise DeskError('A newer native stage generation is loaded; refresh launcher metadata before composer control.')
-            result = invoke(client, module, 'gui', request)
+                raise DeskError('The native stage process changed; inspect its launcher record.')
+            # The host says which generation is installed: the writer of the
+            # stage's installed entry, or, for generations that write none, the
+            # newest. A generation that has not run has no stage to address.
+            current, _ = current_generation(client, STAGE)
+            if current is None:
+                raise DeskError('The native stage module is not loaded.')
+            executor = recorded_executor(current)
+            if executor is None:
+                raise DeskError('The current native stage generation has not run; start the stage before composer control.')
+            ran = run_snippet(client, str(current['id']), executor, request, None, 25)
+            data = (ran.get('finished') or {}).get('data') or {}
+            if data.get('outcome') != 'completed':
+                raise DeskError(str(data.get('error', data)))
+            result = data.get('result')
             if not isinstance(result, dict):
                 raise DeskError('The native stage returned an invalid response.')
             return result

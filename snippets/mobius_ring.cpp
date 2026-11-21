@@ -21,6 +21,7 @@
 #include "agent/agent_abi.h"
 #include "cube_widget.h"
 #include "demo/party_scene.h"
+#include "agent/module_handover.h"
 #include "scene_toggle.h"
 
 #include <QApplication>
@@ -441,6 +442,20 @@ QJsonObject describe(const RingState* state)
 // completion before the scene is actually back, and a handover sequenced on
 // that completion would hand the next generation state this one still owns. So
 // this refuses; it does not defer.
+constexpr const char* descriptorName = "rotating translucent Mobius strip around the scene";
+// Whether this generation has taken what the previous one handed over.
+bool cameUp = false;
+
+// Everything a new generation needs to come up as this one is, in the fields
+// of a run request (module_handover.h).
+QJsonObject handover()
+{
+    return {{QStringLiteral("installed"), ring != nullptr},
+            {QStringLiteral("radius"), rememberedParams.radius}, {QStringLiteral("width"), rememberedParams.width},
+            {QStringLiteral("tilt"), rememberedParams.tiltDegrees}, {QStringLiteral("spin"), rememberedParams.spinDegreesPerSecond},
+            {QStringLiteral("alpha"), rememberedParams.alpha}, {QStringLiteral("edgeInset"), rememberedParams.edgeInset}};
+}
+
 void release(const RuntimeAgentHost* host)
 {
     if (host == nullptr || host->abi_version != RUNTIME_AGENT_ABI) {
@@ -456,6 +471,9 @@ void release(const RuntimeAgentHost* host)
         return;
     }
     if (ring == nullptr) {
+        if (cameUp) module_handover::handOver(host, descriptorName, handover());
+        module_handover::markReleased(host, descriptorName);
+        cameUp = false;
         host->complete_json(host->invocation_context,
                             "{\"removed\":false,\"note\":\"nothing was installed\"}");
         return;
@@ -467,14 +485,21 @@ void release(const RuntimeAgentHost* host)
         return;
     }
 
+    module_handover::handOver(host, descriptorName, handover());
     QString error;
     setRingEnabled(cube, false, error);
+    module_handover::markReleased(host, descriptorName);
+    cameUp = false;
     host->complete_json(host->invocation_context, "{\"removed\":true}");
 }
 
 void run(const RuntimeAgentHost* host)
 {
     if (host == nullptr || host->abi_version != RUNTIME_AGENT_ABI) {
+        return;
+    }
+    QJsonObject request = module_handover::request(host);
+    if (module_handover::answerDescribe(host, request, descriptorName, "render", ring != nullptr)) {
         return;
     }
     if (!qApp || QThread::currentThread() != qApp->thread()) {
@@ -493,11 +518,28 @@ void run(const RuntimeAgentHost* host)
         return;
     }
 
-    const QJsonObject request =
-        QJsonDocument::fromJson(QByteArray(host->request_json(host->invocation_context))).object();
+    if (request.value(QStringLiteral("handover")).toBool()) {
+        module_handover::complete(host, cameUp ? handover() : module_handover::handed(host, descriptorName));
+        return;
+    }
+    // A generation coming up takes what the previous one handed over as
+    // defaults under the request's own fields. When the outgoing generation's
+    // visual was off, the new one only takes the menu entry.
+    const bool comingUp = !cameUp;
+    if (comingUp) {
+        QJsonObject handed = module_handover::handed(host, descriptorName);
+        if (handed.contains(QStringLiteral("installed")) && !handed.value(QStringLiteral("installed")).toBool())
+            handed.insert(QStringLiteral("restore"), true);
+        handed.remove(QStringLiteral("installed"));
+        request = module_handover::withHandover(handed, request);
+    }
     ensureToggleAction(cube);
 
-    const auto complete = [host](QJsonObject result) {
+    // Every run that completes leaves this generation the current one.
+    const auto complete = [host, comingUp](QJsonObject result) {
+        if (comingUp) module_handover::taken(host, descriptorName);
+        module_handover::markInstalled(host, descriptorName);
+        cameUp = true;
         result.insert(QStringLiteral("menuToggle"), toggleAction != nullptr);
         host->complete_json(host->invocation_context,
                             QJsonDocument(result).toJson(QJsonDocument::Compact).constData());
@@ -551,7 +593,7 @@ void run(const RuntimeAgentHost* host)
 const RuntimeAgentSnippet descriptor{
     RUNTIME_AGENT_ABI,
     sizeof(RuntimeAgentSnippet),
-    "rotating translucent Mobius strip around the scene",
+    descriptorName,
     &run,
     &release,
 };

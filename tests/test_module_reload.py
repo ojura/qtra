@@ -1,0 +1,270 @@
+"""agentctl brings a manifest's modules up in a host, and reloads them with
+their state.
+
+The modules here are small "keepers" built in the test from one source: each
+holds one value, hands it over through the host's stash
+(include/agent/module_handover.h) and declares its executor. `agentctl up` starts a host of
+the test's own on a private display, with freed memory poisoned so that a
+release that touches a destroyed object crashes the host in the test that
+releases it.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+
+from agentctl import AgentClient  # noqa: E402
+from private_display import OwnDisplay, can_draw, child_environment  # noqa: E402
+
+BUILD = Path(os.environ.get("RUNTIME_AGENT_TEST_BUILD_DIR", ROOT / "build" / "release"))
+
+KEEPER = r"""#include "agent/agent_abi.h"
+#include "agent/module_handover.h"
+#include <QJsonObject>
+namespace {
+QString value; bool installed = false, cameUp = false;
+QJsonObject handover() { return {{"value", value}, {"installed", installed}}; }
+void release(const RuntimeAgentHost* host)
+{
+    if (!installed) { host->complete_json(host->invocation_context, "{\"removed\":false}"); return; }
+    module_handover::handOver(host, KEEPER_NAME, handover());
+    installed = false; cameUp = false;
+    module_handover::markReleased(host, KEEPER_NAME);
+    host->complete_json(host->invocation_context, "{\"removed\":true}");
+}
+void run(const RuntimeAgentHost* host)
+{
+    QJsonObject request = module_handover::request(host);
+#ifndef KEEPER_NO_DESCRIBE
+    if (module_handover::answerDescribe(host, request, KEEPER_NAME, KEEPER_EXECUTOR, installed)) return;
+#endif
+    if (request.value("handover").toBool()) { module_handover::complete(host, handover()); return; }
+    if (request.value("fail").toBool()) { host->fail(host->invocation_context, "asked to fail"); return; }
+    const bool comingUp = !cameUp;
+    if (comingUp) request = module_handover::withHandover(module_handover::handed(host, KEEPER_NAME), request);
+    if (request.contains("value")) value = request.value("value").toString();
+    installed = true;
+    if (comingUp) module_handover::taken(host, KEEPER_NAME);
+    module_handover::markInstalled(host, KEEPER_NAME);
+    cameUp = true;
+    module_handover::complete(host, {{"value", value}});
+}
+const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnippet), KEEPER_NAME, &run, &release};
+}
+extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet_init() { return &descriptor; }
+"""
+
+
+def private_environment(display: OwnDisplay, folder: Path) -> dict:
+    environment = child_environment(display)
+    environment["XDG_CONFIG_HOME"] = str(folder / "config")
+    return environment
+
+
+def agentctl(environment: dict, socket: Path, *args: str) -> tuple[int, dict]:
+    done = subprocess.run([sys.executable, str(ROOT / "tools/agentctl.py"), "--socket", str(socket), "--timeout", "30",
+                           "--compact", *args], env=environment, capture_output=True, text=True, timeout=200)
+    try:
+        return done.returncode, json.loads(done.stdout)
+    except ValueError:
+        return done.returncode, {"stdout": done.stdout, "stderr": done.stderr}
+
+
+@unittest.skipUnless(can_draw(), "a private display is required")
+class ModuleReload(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory(prefix="qtra-reload-")
+        self.addCleanup(directory.cleanup)
+        self.folder = Path(directory.name)
+        self.build = self.folder / "build"
+        self.build.mkdir()
+        (self.build / "qt_runtime_cube").symlink_to(BUILD / "qt_runtime_cube")
+        (self.folder / "keeper.cpp").write_text(KEEPER)
+        self.display = OwnDisplay()
+        self.assertIsNotNone(self.display.start())
+        self.addCleanup(self.display.stop)
+        self.environment = private_environment(self.display, self.folder)
+        self.socket = self.folder / "agent.sock"
+        self.pids: set[int] = set()
+        self.addCleanup(self.stop_hosts)
+
+    def build_keeper(self, file: str, name: str, executor: str = "gui", *extra: str) -> Path:
+        output = self.build / file
+        compiled = subprocess.run(
+            [sys.executable, str(ROOT / "tools/compile_snippet.py"), "--compile-db", str(BUILD / "compile_commands.json"),
+             "--context", "snippets/inspect_cube.cpp", "--source", str(self.folder / "keeper.cpp"),
+             "--output", str(output), f'--extra=-DKEEPER_NAME="{name}"',
+             f'--extra=-DKEEPER_EXECUTOR="{executor}"', *(f"--extra={token}" for token in extra), "--compact"],
+            capture_output=True, text=True, timeout=200)
+        self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
+        return output
+
+    def stop_hosts(self) -> None:
+        for pid in self.pids:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+    def up(self, manifest: dict, *variables: str, code: int = 0) -> dict:
+        path = self.folder / "manifest.json"
+        path.write_text(json.dumps(manifest))
+        status, report = agentctl(self.environment, self.socket, "up", str(path), "--build-dir", str(self.build),
+                                  "--log", str(self.folder / "host.log"), *(f"--var={v}" for v in variables))
+        self.assertEqual(status, code, report)
+        self.pids.add(report["pid"])
+        return report
+
+    def client(self) -> AgentClient:
+        client = AgentClient(str(self.socket), timeout=20)
+        client.connect()
+        self.addCleanup(client.close)
+        return client
+
+    def run_module(self, client: AgentClient, module: str, executor: str = "gui", **request) -> dict:
+        operation = client.request("snippet.run", {"moduleId": module, "executor": executor, "request": request})
+        result = client.wait_for_operation(operation["operationId"], timeout=20)["data"]
+        self.assertEqual(result["outcome"], "completed", result)
+        return result["result"]
+
+    def change(self, *files: str) -> None:
+        for file in files:
+            with (self.build / file).open("ab") as module:
+                module.write(b"\0")
+
+    def keepers(self) -> dict:
+        for file, name, executor in (("a.so", "keeper a", "gui"), ("b.so", "keeper b", "render"), ("c.so", "keeper c", "gui")):
+            self.build_keeper(file, name, executor)
+        return {"host": "qt_runtime_cube",
+                "modules": [{"path": "a.so", "request": {"value": {"$var": "a"}}},
+                            {"path": "b.so", "request": {"value": "from the manifest"}},
+                            {"path": "c.so", "request": {"value": {"$var": "unset"}}}]}
+
+    def test_up_loads_reuses_replaces_and_recovers_after_a_crash(self) -> None:
+        manifest = self.keepers()
+        first = self.up(manifest, "a=first")
+        self.assertTrue(first["started"])
+        self.assertEqual([m["action"] for m in first["modules"]], ["loaded"] * 3)
+        client = self.client()
+        modules = {str(m["id"]): m for m in client.request("module.list", {})}
+        ids = {m["path"]: m["id"] for m in first["modules"]}
+        for module in first["modules"]:
+            with self.subTest(module=module["path"]):
+                record = modules[module["id"]]
+                self.assertEqual(Path(record["path"]).parent, self.build / "runtime-snippets")
+                self.assertEqual(record["lastExecutor"], {"a.so": "gui", "b.so": "render", "c.so": "gui"}[module["path"]])
+                self.assertEqual(module["executor"]["source"], "describe")
+                name = record["name"]
+                self.assertEqual(client.request("stash.get", {"key": f"{name}/installed"})["moduleId"], module["id"])
+        self.assertEqual([m["result"]["value"] for m in first["modules"]], ["first", "from the manifest", ""])
+
+        second = self.up(manifest)
+        self.assertFalse(second["started"])
+        self.assertEqual([(m["action"], m["id"]) for m in second["modules"]],
+                         [("reused", ids["a.so"]), ("reused", ids["b.so"]), ("reused", ids["c.so"])])
+
+        self.run_module(client, ids["b.so"], "render", value="changed live")
+        self.change("b.so")
+        third = self.up(manifest, "a=ignored, a has a predecessor")
+        actions = {m["path"]: m for m in third["modules"]}
+        self.assertEqual(actions["b.so"]["action"], "replaced")
+        self.assertEqual(actions["b.so"]["current"], ids["b.so"])
+        self.assertEqual(actions["b.so"]["result"]["value"], "changed live")
+        self.assertEqual((actions["a.so"]["action"], actions["c.so"]["action"]), ("reused", "reused"))
+
+        self.change("a.so", "b.so", "c.so")
+        fourth = self.up(manifest, "a=ignored")
+        self.assertEqual([m["action"] for m in fourth["modules"]], ["replaced"] * 3)
+        self.assertEqual([m["result"]["value"] for m in fourth["modules"]], ["first", "changed live", ""])
+
+        # A crash takes the stash with the host; the manifest's requests
+        # bring the modules back.
+        os.kill(fourth["pid"], signal.SIGKILL)
+        time.sleep(.5)
+        recovered = self.up(manifest, "a=after the crash")
+        self.assertTrue(recovered["started"])
+        self.assertNotEqual(recovered["pid"], fourth["pid"])
+        self.assertEqual([m["action"] for m in recovered["modules"]], ["loaded"] * 3)
+        self.assertEqual([m["result"]["value"] for m in recovered["modules"]], ["after the crash", "from the manifest", ""])
+
+    def test_a_reload_of_several_modules_hands_all_over_before_any_new_one_runs(self) -> None:
+        manifest = self.keepers()
+        ids = {m["path"]: m["id"] for m in self.up(manifest, "a=one")["modules"]}
+        client = self.client()
+        self.run_module(client, ids["c.so"], value="three")
+        code, report = agentctl(self.environment, self.socket, "reload", str(self.build / "a.so"), str(self.build / "c.so"))
+        self.assertEqual(code, 0, report)
+        first, second = report["reloads"]
+        self.assertEqual((first["supersedes"], second["supersedes"]), (ids["a.so"], ids["c.so"]))
+        self.assertEqual([r["finished"]["data"]["result"]["value"] for r in report["reloads"]], ["one", "three"])
+        # c was handed over before a: its release came first.
+        released = {r["handover"]["moduleId"]: int(r["handover"]["started"]["operationId"]) for r in report["reloads"]}
+        self.assertLess(released[ids["c.so"]], released[ids["a.so"]])
+
+    def test_a_new_generation_that_fails_leaves_the_state_for_the_previous_one(self) -> None:
+        ids = {m["path"]: m["id"] for m in self.up(self.keepers(), "a=kept")["modules"]}
+        code, report = agentctl(self.environment, self.socket, "reload", str(self.build / "a.so"), "--request", '{"fail": true}')
+        self.assertEqual(code, 1, report)
+        self.assertFalse(report["installed"])
+        client = self.client()
+        self.assertEqual(client.request("stash.get", {"key": "keeper a/handover"})["moduleId"], ids["a.so"])
+        # The previous generation runs again and takes its state back.
+        self.assertEqual(self.run_module(client, ids["a.so"])["value"], "kept")
+        self.assertEqual(client.request("stash.get", {"key": "keeper a/installed"})["moduleId"], ids["a.so"])
+
+    def test_the_installed_generation_is_the_one_the_host_reports_not_the_newest(self) -> None:
+        manifest = self.keepers()
+        ids = {m["path"]: m["id"] for m in self.up(manifest, "a=one")["modules"]}
+        code, report = agentctl(self.environment, self.socket, "reload", str(self.build / "a.so"))
+        self.assertEqual(code, 0, report)
+        new = str(report["loaded"]["moduleId"])
+        # A generation loaded and never run is newer, and not current.
+        client = self.client()
+        stray_path = self.build / "runtime-snippets" / "a-000000000000.so"
+        shutil.copy2(self.build / "a.so", stray_path)
+        stray = str(client.request("snippet.load", {"path": str(stray_path)})["moduleId"])
+        again = self.up(manifest)
+        entry = next(m for m in again["modules"] if m["path"] == "a.so")
+        self.assertEqual((entry["action"], entry["id"], entry["currentFrom"]), ("reused", new, "installed entry"))
+        self.assertNotEqual(stray, new)
+        self.assertNotEqual(ids["a.so"], new)
+        # A request by name reaches the installed generation.
+        code, by_name = agentctl(self.environment, self.socket, "run", "--name", "keeper a", "--request", '{"value": "by name"}')
+        self.assertEqual(code, 0, by_name)
+        self.assertEqual((by_name["moduleId"], by_name["found"]), (new, "installed entry"))
+        self.assertEqual(by_name["finished"]["data"]["result"]["value"], "by name")
+
+    def test_a_module_that_does_not_declare_its_executor_runs_where_its_predecessor_ran(self) -> None:
+        self.build_keeper("old.so", "old keeper", "render", "-DKEEPER_NO_DESCRIBE")
+        report = self.up({"host": "qt_runtime_cube", "modules": []})
+        client = self.client()
+        loaded = str(client.request("snippet.load", {"path": str(self.build / "old.so")})["moduleId"])
+        self.run_module(client, loaded, "render", value="v")
+        code, reload = agentctl(self.environment, self.socket, "reload", str(self.build / "old.so"))
+        self.assertEqual(code, 0, reload)
+        self.assertEqual(reload["executor"]["source"], "recorded")
+        self.assertEqual(reload["executor"]["executor"], "render")
+        modules = {str(m["id"]): m for m in client.request("module.list", {})}
+        self.assertEqual(modules[str(reload["loaded"]["moduleId"])]["lastExecutor"], "render")
+        # With no predecessor, nothing names the executor.
+        self.build_keeper("lone.so", "lone keeper", "render", "-DKEEPER_NO_DESCRIBE")
+        code, lone = agentctl(self.environment, self.socket, "reload", str(self.build / "lone.so"))
+        self.assertEqual(code, 1, lone)
+        self.assertIn("--executor", lone["note"])
+        self.assertTrue(report["started"])
+
+
+if __name__ == "__main__":
+    unittest.main()

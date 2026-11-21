@@ -39,6 +39,9 @@ target_compile_options(test_party_dance_layout_shift PRIVATE -fno-access-control
 set_target_properties(test_party_dance_layout_shift PROPERTIES
     PREFIX "" OUTPUT_NAME "test_party_dance_layout_shift")
 stamp_with_host_build_id(test_party_dance_layout_shift)
+# tests/test_dance.py requires the variant to be newer than the dance it is
+# built from, so it links after the dance.
+add_dependencies(test_party_dance_layout_shift agent_snippet_party_dance)
 
 if(BUILD_TESTING AND Python3_Interpreter_FOUND)
     # The booth's Python packages are where service/deps.py says, which is the

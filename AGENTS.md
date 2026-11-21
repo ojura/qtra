@@ -24,8 +24,9 @@ relaunching its host.
   that the agent can read, rewire, extend and take part in everything while it
   runs.
 - Starting a new host process is only for recovering a crashed host. Host
-  start, attach and recovery belong in `tools/agentctl.py`, with each
-  application supplying only a manifest of its modules.
+  start, attach and recovery are `tools/agentctl.py up`, with each application
+  supplying only a manifest of its modules (README, "Bringing a set of modules
+  up in a host").
 
 ## Look inside the running host
 
@@ -66,10 +67,10 @@ an application of it:
 - the DJ booth (the party), which runs inside the cube's host: everything in
   `booth/`.
 
-Core code and core tools name no application, the cube included. Where they
-still do (`src/agent/module_manager.cpp`, the defaults of `agentctl.py`,
-`compile_snippet.py` and `analyze_coverage.py`), move the name out into the
-application when you work there.
+Core code and core tools name no application, the cube included.
+`tests/test_core_names.py` fails when one does; its list of the core files
+that still do says what moving each name out takes. Move it when you work
+there, and shorten the list.
 
 - When application work runs into a gap in the core, such as a missing verb, a
   step that only one application's script performs, or a check that blocks a
@@ -110,9 +111,13 @@ such claims before sending them, and challenge them in reports you relay.
 
 ## Module code
 
-- **Executors:** a module that builds widgets runs under the `gui` executor.
-  Building them inside the host's paint callback, under `render`, corrupted a
-  live host's heap.
+- **Executors:** a module declares the executor it needs in its answer to
+  `{"describe": true}` (`docs/protocol.md`, "Module handover"), and tools run it
+  there. A module that builds widgets declares `gui`: building them inside the
+  host's paint callback, under `render`, corrupted a live host's heap.
+- **Handover:** a module hands its state to its next generation through the
+  host's stash and marks its installed generation there
+  (`include/agent/module_handover.h`); tools read both from the host.
 - **Teardown:** a QObject's children are deleted after its own members. An
   object whose children's signals reach its members must cut those connections
   first in its destructor.
@@ -126,9 +131,9 @@ such claims before sending them, and challenge them in reports you relay.
 - Run tests on private displays (`tools/private_display.py`), never on the
   user's screen.
 - Run test hosts with freed memory filled with a pattern, so a teardown that
-  touches destroyed memory fails inside the test. Only the party's stage
-  fixture does this today (`booth/tests/test_stage.py`); it belongs in the
-  core's private-host tooling.
+  touches destroyed memory fails inside the test. `child_environment` in
+  `tools/private_display.py` sets it for every private host, unless a test
+  passes `poison_freed=False`.
 - Report a frame-rate measurement together with the load average it was taken
   at; other agents' software-rendered test hosts load the machine heavily.
 

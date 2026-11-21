@@ -23,6 +23,7 @@
 #include "audio_acts.h"
 #include "cube_widget.h"
 #include "demo/party_scene.h"
+#include "agent/module_handover.h"
 #include "scene_toggle.h"
 
 #include <QApplication>
@@ -1379,6 +1380,23 @@ void ensureToggleAction(CubeWidget* cube)
 // Entry points
 // ---------------------------------------------------------------------------
 
+constexpr const char* descriptorName = "drive the cube from the system audio mix";
+// Whether this generation has taken what the previous one handed over.
+bool cameUp = false;
+
+// Everything a new generation needs to come up as this one is, in the fields
+// of a run request (module_handover.h).
+QJsonObject handover()
+{
+    QJsonObject configuration{{QStringLiteral("sensitivity"), currentOptions.sensitivity},
+                              {QStringLiteral("dynamicRangeDb"), currentOptions.dynamicRangeDb},
+                              {QStringLiteral("style"), styleName()}, {QStringLiteral("events"), emitBeatEvents},
+                              {QStringLiteral("stateFile"), visualStateFile}, {QStringLiteral("installed"), viz != nullptr}};
+    if (!currentOptions.device.empty())
+        configuration.insert(QStringLiteral("device"), QString::fromStdString(currentOptions.device));
+    return configuration;
+}
+
 void release(const RuntimeAgentHost* host)
 {
     if (host == nullptr || host->abi_version != RUNTIME_AGENT_ABI) {
@@ -1395,6 +1413,10 @@ void release(const RuntimeAgentHost* host)
         return;
     }
     if (viz == nullptr) {
+        // The options still describe this generation, installed or not.
+        if (cameUp) module_handover::handOver(host, descriptorName, handover());
+        module_handover::markReleased(host, descriptorName);
+        cameUp = false;
         host->complete_json(host->invocation_context,
                             "{\"removed\":false,\"note\":\"nothing was installed\"}");
         return;
@@ -1409,9 +1431,12 @@ void release(const RuntimeAgentHost* host)
                    "executor=render so the scene is back before this reports completion");
         return;
     }
+    module_handover::handOver(host, descriptorName, handover());
     const std::uint64_t frames = viz->framesDrawn;
     remove(cube);
     syncToggleAction();
+    module_handover::markReleased(host, descriptorName);
+    cameUp = false;
     host->complete_json(
         host->invocation_context,
         QJsonDocument(QJsonObject{
@@ -1427,8 +1452,16 @@ void run(const RuntimeAgentHost* host)
     if (host == nullptr || host->abi_version != RUNTIME_AGENT_ABI) {
         return;
     }
+    QJsonObject request = module_handover::request(host);
+    if (module_handover::answerDescribe(host, request, descriptorName, "render", viz != nullptr)) {
+        return;
+    }
     if (qApp == nullptr || QThread::currentThread() != qApp->thread()) {
         host->fail(host->invocation_context, "audio mutation must run on the GUI thread");
+        return;
+    }
+    if (request.value(QStringLiteral("handover")).toBool()) {
+        module_handover::complete(host, cameUp ? handover() : module_handover::handed(host, descriptorName));
         return;
     }
 
@@ -1453,8 +1486,17 @@ void run(const RuntimeAgentHost* host)
         hookHostValid = true;
     }
 
-    const QJsonObject request =
-        QJsonDocument::fromJson(QByteArray(host->request_json(host->invocation_context))).object();
+    // A generation coming up takes what the previous one handed over as
+    // defaults under the request's own fields. When the outgoing generation's
+    // visualizer was off, the new one only takes the menu entry.
+    const bool comingUp = !cameUp;
+    if (comingUp) {
+        QJsonObject handed = module_handover::handed(host, descriptorName);
+        if (handed.contains(QStringLiteral("installed")) && !handed.value(QStringLiteral("installed")).toBool())
+            handed.insert(QStringLiteral("restore"), true);
+        handed.remove(QStringLiteral("installed"));
+        request = module_handover::withHandover(handed, request);
+    }
 
     // Parameters persist across an off/on cycle, so switching the effect back on
     // from the menu reuses whatever it was last given.
@@ -1487,7 +1529,11 @@ void run(const RuntimeAgentHost* host)
 
     if (viz != nullptr && visualStyle != VisualStyle::Ring) cube->m_scale = 0.0F;
 
-    const auto complete = [host,cube](QJsonObject result) {
+    // Every run that completes leaves this generation the current one.
+    const auto complete = [host,cube,comingUp](QJsonObject result) {
+        if (comingUp) module_handover::taken(host, descriptorName);
+        module_handover::markInstalled(host, descriptorName);
+        cameUp = true;
         result.insert(QStringLiteral("menuToggle"), toggleAction != nullptr);
         result.insert(QStringLiteral("configuredDevice"),
             QString::fromStdString(currentOptions.device.empty()
@@ -1575,7 +1621,7 @@ void run(const RuntimeAgentHost* host)
 const RuntimeAgentSnippet descriptor{
     RUNTIME_AGENT_ABI,
     sizeof(RuntimeAgentSnippet),
-    "drive the cube from the system audio mix",
+    descriptorName,
     &run,
     &release,
 };

@@ -8,13 +8,13 @@ socket. The implementation limits a pending request buffer to 1 MiB.
 Request:
 
 ```json
-{"id":1,"command":"cube.state","params":{}}
+{"id":1,"command":"hello","params":{}}
 ```
 
 Success:
 
 ```json
-{"id":1,"ok":true,"result":{"running":true}}
+{"id":1,"ok":true,"result":{"pid":4242}}
 ```
 
 Failure:
@@ -45,16 +45,6 @@ are encoded as decimal strings.
 - `help`
 - `process.quit`
 - `symbol.resolve {name}`
-
-### Cube
-
-- `cube.state`
-- `cube.pause`
-- `cube.resume`
-- `cube.reset`
-- `cube.speed {degreesPerSecond}`
-- `cube.wireframe {enabled}`
-- `cube.capture {path?}`
 
 ### QObject and widgets
 
@@ -95,7 +85,8 @@ Executors:
 
 - `gui`: queued on the main window;
 - `object`: queued on the selected QObject;
-- `render`: queued for `CubeWidget::paintGL()`, with its context current.
+- `render`: queued for the application's next OpenGL paint, with its context current
+  (the cube demo's is `CubeWidget::paintGL()`).
 
 `snippet.run` immediately returns an operation ID. Completion is reported through
 `operation.finished` with kind `snippet`.
@@ -184,38 +175,39 @@ reload gives the same source a new id. Reads are not restricted, which is what
 keeps a module written later to repair an earlier one able to fetch what it
 saved.
 
-### Displacement records
+### Module handover
 
-The snippets that overwrite part of the widget's vertex buffer use the stash to
-say so, under two keys per region:
+These conventions let a tool replace any module with a rebuilt generation that
+comes up as its predecessor was, without knowing the module.
+`include/agent/module_handover.h` implements them for a Qt module;
+`tools/agentctl.py reload` and `up` rely on them and handle a module that does
+not follow them.
 
-```text
-cube.vertexBuffer/<offset>+<length>           the displaced originals
-cube.vertexBuffer/<offset>+<length>/claimed   a displacement is in effect
-```
-
-Installing queries the claims and refuses when one overlaps the region it wants,
-which is arithmetic over records, not a pattern read out of the vertex
-values. A six-vertex displacement and a thirty-six-vertex one therefore see each
-other, and a module can be excluded by another it has never heard of.
-
-A byte record outlives its claim, so a region can be free while its record still
-names the snippet that last displaced it. A different snippet taking that region
-is then refused: its own snapshot cannot be recorded, and displacing the region
-while the record describes somebody else's displacement would be worse than not
-displacing it. The remedy is a `stash.drop` of the stale byte record, which is
-safe precisely because nothing claims the region, and which is left to the
-driver because deciding a record is stale is an observation no module can make.
-
-The two keys exist because the two facts have different lifetimes. The bytes
-persist after release, since deciding a restore worked takes an observation no
-module can make about itself. The claim is dropped on release, because its whole
-meaning is "right now"; if the bytes carried both meanings, the first install
-would block every later one forever. A claim whose module never released successfully blocks its
-region until a `stash.drop`. A process crash is not that case: the stash lives
-in the process, so a crash takes the claims, the bytes and the displaced buffer
-together. Where the region still holds the zeros, dropping the claim alone
-leaves it collapsed and unclaimed, so the restore has to come first.
+- **Executor.** A run request `{"describe": true}` is answered with
+  `{"name": <descriptor name>, "executor": "gui" | "render" | "object",
+  "installed": <bool>}` before the module does anything else, under any
+  executor, and changes nothing. `reload` asks a freshly loaded generation and
+  runs it under the executor it declares. A module that does not answer runs
+  the question as an ordinary run; `reload` then treats that run as the new
+  generation's, under the executor recorded for the generation it replaces,
+  and with no such record it asks for `--executor`. A field of the snippet
+  descriptor would be the general home of this declaration; the request is the
+  convention until the host reads one.
+- **Installed generation.** The installed generation writes
+  `<descriptor name>/installed`, and its release drops the entry when it wrote
+  it. The host stamps the entry with the writer's module id, so `stash.get`
+  answers which generation is current, and every other generation of that name
+  is superseded. For modules that write no entry, tools take the newest
+  generation of that name and say so.
+- **State.** A release writes `<descriptor name>/handover`: a JSON object in the
+  fields of the module's run request, holding everything a new generation needs
+  to come up as this one is. A generation coming up takes those fields as
+  defaults under its run request's own, and drops the entry once it has. The
+  entry outlives a new generation that fails to run, so running the previous
+  generation again takes the state back. `{"handover": true}` answers the
+  object without changing anything. When a predecessor handed nothing over,
+  `agentctl up` gives the new generation the manifest's request. The stash
+  lives in the host process, so a crash takes these entries with it.
 
 ### Function patches
 
@@ -232,7 +224,7 @@ leaves it collapsed and unclaimed, so the restore has to come first.
 
   | field | meaning |
   |---|---|
-  | `mode` | what is driving the cube, `builtin` or `entry` |
+  | `mode` | what runs the patched function, `builtin` or `entry` |
   | `entryState` | what the entry holds: `pristine`, `original`, `replacement` |
   | `gatewaySlot` | the address the gateway loads its destination from |
   | `quiescedBy` | the policy that made the one code write safe |
@@ -254,22 +246,5 @@ Available only with `QT_RUNTIME_AGENT_UNSAFE=1` or `--unsafe-agent`:
 
 Memory transfers are capped at 65,536 bytes per request.
 
-## Events emitted by the demo
-
-- `agent.connected`
-- `cube.stateChanged`
-- `cube.frame` (throttled)
-- `cube.capture.finished`
-- `action.triggered`
-- `operation.started`
-- `operation.progress`
-- `operation.finished`
-- `snippet.loaded`
-- `snippet.log`
-- arbitrary snippet-defined events
-- `patch.loaded`
-- `patch.activated`
-- `patch.changed`
-- `patch.rolledBack`
-- `render.glInitialized`
-- `render.glMessage`
+The cube demo's own commands, events and stash records are in
+[cube-protocol.md](cube-protocol.md).

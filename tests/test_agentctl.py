@@ -16,7 +16,16 @@ from typing import Any
 TOOLS_DIR = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS_DIR))
 
-from agentctl import AgentClient, ProtocolError, hand_over, main, release_snippet
+from agentctl import (
+    AgentClient,
+    ProtocolError,
+    current_generation,
+    hand_over,
+    main,
+    release_snippet,
+    run_generation,
+    substitute,
+)
 
 
 class FakeAgent:
@@ -504,6 +513,97 @@ class HandoverTests(unittest.TestCase):
         result = hand_over(Client(), {"id": "1"}, None, None, '{"restore": true}', 1.0)
         self.assertEqual(result["outcome"], "never-ran")
         self.assertEqual(sent, [("snippet.release", None)])
+
+
+
+class ScriptedClient:
+    """Answers module.list, stash.get and snippet.run from tables; a run's
+    answer is looked up by module and request and given the executor."""
+
+    def __init__(self, modules: list[dict], stash: dict | None = None, answers: dict | None = None) -> None:
+        self.modules, self.stash, self.answers, self.runs = modules, stash or {}, answers or {}, []
+
+    def request(self, command: str, params: dict | None = None, on_event: Any = None) -> Any:
+        if command == "module.list":
+            return self.modules
+        if command == "stash.get":
+            if params["key"] in self.stash:
+                return {"key": params["key"], "moduleId": self.stash[params["key"]]}
+            raise ProtocolError("no stash entry under that key", "stash_key_not_found")
+        if command == "snippet.run":
+            self.runs.append((params["moduleId"], params["executor"], params["request"]))
+            return {"operationId": str(len(self.runs))}
+        raise AssertionError(command)
+
+    def wait_for_operation(self, operation_id: str, timeout: float = 0, on_event: Any = None) -> dict:
+        module, executor, request = self.runs[int(operation_id) - 1]
+        return {"data": self.answers[module](executor, request)}
+
+
+def describes(executor: str):
+    """A module that answers describe with `executor` and completes any other run."""
+    def answer(ran_under: str, request: dict) -> dict:
+        if request.get("describe"):
+            return {"outcome": "completed", "result": {"name": "m", "executor": executor, "installed": False}}
+        return {"outcome": "completed", "result": {"ranUnder": ran_under}}
+    return answer
+
+
+def ignores_describe(ran_under: str, request: dict) -> dict:
+    return {"outcome": "completed", "result": {"ranUnder": ran_under}}
+
+
+class CurrentGenerationTests(unittest.TestCase):
+    def test_the_writer_of_the_installed_entry_is_current_and_the_newest_stands_in_without_one(self) -> None:
+        modules = [{"id": i, "name": n, "kind": "snippet"} for i, n in (("3", "m"), ("7", "m"), ("9", "other"))]
+        client = ScriptedClient(modules, stash={"m/installed": "3"})
+        self.assertEqual(current_generation(client, "m"), (modules[0], "installed entry"))
+        current, found = current_generation(ScriptedClient(modules), "m")
+        self.assertEqual(current, modules[1])
+        self.assertIn("newest", found)
+        self.assertEqual(current_generation(ScriptedClient(modules), "absent"), (None, "none loaded"))
+
+
+class RunGenerationTests(unittest.TestCase):
+    """Where a newly loaded generation runs when --executor is not given."""
+
+    def test_a_module_runs_under_the_executor_it_declares(self) -> None:
+        # The live crash: a reloaded stage ran under render inside the cube's
+        # paint. It declares gui, whatever the outgoing generation recorded.
+        for declared in ("gui", "render"):
+            with self.subTest(declared=declared):
+                client = ScriptedClient([], answers={"12": describes(declared)})
+                ran = run_generation(client, "12", {"id": "9", "hadSuccessfulRun": True, "lastExecutor": "render"},
+                                     None, None, {"stateFile": "s"}, 5)
+                self.assertEqual(ran["executor"], {"executor": declared, "source": "describe"})
+                self.assertEqual(client.runs[-1], ("12", declared, {"stateFile": "s"}))
+
+    def test_an_explicit_executor_skips_the_question(self) -> None:
+        client = ScriptedClient([], answers={"12": describes("gui")})
+        ran = run_generation(client, "12", None, "render", None, {}, 5)
+        self.assertEqual(ran["executor"], {"executor": "render", "source": "request"})
+        self.assertEqual(client.runs, [("12", "render", {})])
+
+    def test_a_module_without_describe_runs_where_the_outgoing_generation_ran(self) -> None:
+        client = ScriptedClient([], answers={"12": ignores_describe})
+        outgoing = {"id": "9", "hadSuccessfulRun": False, "hadAttemptedRun": True, "lastAttemptedExecutor": "render"}
+        ran = run_generation(client, "12", outgoing, None, None, {"x": 1}, 5)
+        self.assertEqual(ran["executor"]["source"], "recorded")
+        self.assertEqual(client.runs, [("12", "render", {"describe": True}), ("12", "render", {"x": 1})])
+
+    def test_without_a_declaration_or_a_record_the_caller_has_to_name_the_executor(self) -> None:
+        client = ScriptedClient([], answers={"12": ignores_describe})
+        with self.assertRaisesRegex(ValueError, "--executor"):
+            run_generation(client, "12", None, None, None, {}, 5)
+
+
+class ManifestTests(unittest.TestCase):
+    def test_variables_fill_a_request_and_unset_ones_leave_their_field_out(self) -> None:
+        request = {"stateFile": {"$var": "stateFile"}, "fullscreen": {"$var": "fullscreen"},
+                   "panel": {"$var": "panel", "default": False}, "nested": {"socket": {"$var": "socket"}},
+                   "list": [{"$var": "missing"}, 1]}
+        self.assertEqual(substitute(request, {"stateFile": "/s.json", "socket": "/a.sock"}),
+                         {"stateFile": "/s.json", "panel": False, "nested": {"socket": "/a.sock"}, "list": [1]})
 
 
 if __name__ == "__main__":
