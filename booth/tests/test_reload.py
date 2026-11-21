@@ -144,6 +144,21 @@ class PartyReload(unittest.TestCase):
                 self.assertEqual(self.run_module(str(report["loaded"]["moduleId"]), "render", handover=True), state)
         self.assertEqual(state["radius"], 3.0)
 
+    def test_the_ring_keeps_its_shape_while_it_is_off(self) -> None:
+        # A radius set before the ring was switched off stays the ring's own: a
+        # generation that comes up with the ring off hands it on, reload after
+        # reload, and the ring comes back with it.
+        ring = self.stage.geometry_modules["mobius_ring"]
+        self.run_module(ring, "render", radius=4.5)
+        self.run_module(ring, "render", remove=True)
+        state = self.run_module(ring, "render", handover=True)
+        self.assertEqual((state["installed"], state["radius"]), (False, 4.5))
+        for generation in range(2):
+            with self.subTest(reload=generation + 1):
+                ring = str(self.reload("agent_snippet_mobius_ring.so")["loaded"]["moduleId"])
+                self.assertEqual(self.run_module(ring, "render", handover=True), state)
+        self.assertEqual(self.run_module(ring, "render")["radius"], 4.5)
+
     def check_stage(self, draft: dict, rows: list):
         def check(stage: str) -> None:
             restored = self.run_module(stage, "gui", getComposerDraft=True)["composerDraft"]

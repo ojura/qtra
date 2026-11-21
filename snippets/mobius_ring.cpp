@@ -408,23 +408,31 @@ void ensureToggleAction(CubeWidget* cube)
     syncToggleAction();
 }
 
-void applyRequest(RingState* state, const QJsonObject& request)
+// Takes the shape values a request names, clamped, into the remembered ones;
+// a value the request leaves out stays as it was.
+void remember(const QJsonObject& request)
 {
     const auto number = [&request](const QString& key, const float fallback) {
         return static_cast<float>(request.value(key).toDouble(static_cast<double>(fallback)));
     };
-    state->radius = std::clamp(number(QStringLiteral("radius"), state->radius), 0.5F, 12.0F);
-    state->width = std::clamp(number(QStringLiteral("width"), state->width), 0.02F, 3.0F);
-    state->tiltDegrees = number(QStringLiteral("tilt"), state->tiltDegrees);
-    state->spinDegreesPerSecond = number(QStringLiteral("spin"), state->spinDegreesPerSecond);
-    state->alpha = std::clamp(number(QStringLiteral("alpha"), state->alpha), 0.0F, 1.0F);
-    state->edgeInset = std::clamp(
-        number(QStringLiteral("edgeInset"), state->edgeInset), 0.002F, 1.0F);
+    RingParams& p = rememberedParams;
+    p.radius = std::clamp(number(QStringLiteral("radius"), p.radius), 0.5F, 12.0F);
+    p.width = std::clamp(number(QStringLiteral("width"), p.width), 0.02F, 3.0F);
+    p.tiltDegrees = number(QStringLiteral("tilt"), p.tiltDegrees);
+    p.spinDegreesPerSecond = number(QStringLiteral("spin"), p.spinDegreesPerSecond);
+    p.alpha = std::clamp(number(QStringLiteral("alpha"), p.alpha), 0.0F, 1.0F);
+    p.edgeInset = std::clamp(number(QStringLiteral("edgeInset"), p.edgeInset), 0.002F, 1.0F);
+}
 
-    rememberedParams = RingParams{
-        state->radius, state->width, state->tiltDegrees,
-        state->spinDegreesPerSecond, state->alpha, state->edgeInset,
-    };
+void applyRequest(RingState* state, const QJsonObject& request)
+{
+    remember(request);
+    state->radius = rememberedParams.radius;
+    state->width = rememberedParams.width;
+    state->tiltDegrees = rememberedParams.tiltDegrees;
+    state->spinDegreesPerSecond = rememberedParams.spinDegreesPerSecond;
+    state->alpha = rememberedParams.alpha;
+    state->edgeInset = rememberedParams.edgeInset;
 }
 
 QJsonObject describe(const RingState* state)
@@ -532,11 +540,13 @@ void run(const RuntimeAgentHost* host)
         return;
     }
     // A generation coming up takes what the previous one handed over as
-    // defaults under the request's own fields. When the outgoing generation's
-    // visual was off, the new one only takes the menu entry.
+    // defaults under the request's own fields. The handed shape is its own
+    // whether or not it builds the strip: when the outgoing generation's visual
+    // was off, the new one only takes the menu entry, and hands the shape on.
     const bool comingUp = !cameUp;
     if (comingUp) {
         QJsonObject handed = module_handover::handed(host, descriptorName);
+        remember(handed);
         if (handed.contains(QStringLiteral("installed")) && !handed.value(QStringLiteral("installed")).toBool())
             handed.insert(QStringLiteral("restore"), true);
         handed.remove(QStringLiteral("installed"));
