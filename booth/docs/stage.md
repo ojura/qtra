@@ -823,7 +823,7 @@ marks get an engine that is never deleted, would remove it too.
 | --- | --- | --- | --- |
 | disco | dance on the floor in front of the fans | circles the disco ball, passing in front of and behind it | in front of the fans |
 | streamers | dance between the fans | weaves along the ribbons | in front of the fans |
-| conga | join the end of the line | leads the line with a record | in front of the line |
+| conga | join the end of the line | leads the line with a record, in front of it | in front of the line |
 | stadium | stand in the aisle between the rows | sweeps above the crowd | the aisle |
 | kolo | turn a small ring inside the kolo, against its direction | circles above the dancers with a record | in front of the ring |
 | tram | wait on the platform in front of the tram | patrols above the roof, in front of the wire | the platform |
@@ -840,7 +840,13 @@ every kind. The stage's visiting performers on the floor keep clear of the text
 and of the props, kind `prop`. One that flies, a flying robot or a delivered
 record in the air, keeps clear of the text only and passes in front of and
 behind the props and the scenery by depth: EagleRed circles the disco ball
-through the fans' raised props instead of steering around them. The stage
+through the fans' raised props instead of steering around them. It changes
+sides only beside a performer or prop, never while drawn over it, so its floor
+point keeps one side of the floor of whatever it overlaps. In the conga it is
+drawn over the line's wavy path, where a floor point on the path would swap
+sides with the leader twice in every wave while hovering over the leader's
+prop; its floor point runs on one row in front of the whole line instead, and
+its height makes up the difference. The stage
 reports what each performer keeps clear of in `keepClear.avoids`. A region
 never pushes a performer off the stage, and the stage does not hold one on it
 either: a performer whose own path leaves the stage, as EagleRed's does in the

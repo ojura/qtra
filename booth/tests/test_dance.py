@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import socket
@@ -1336,6 +1337,49 @@ class PartyDance(unittest.TestCase):
         # The carried props were among the regions in the acts whose
         # performers carry them, so the check covered them too.
         self.assertIn("stadium", props, props)
+        self.run_dance(restore=True)
+
+    def test_a_flyer_changes_sides_of_a_performer_only_beside_it(self):
+        # A flying fleet robot passes in front of and behind the act's
+        # performers and their props by depth (booth/docs/stage.md, "Fleet
+        # marks"), so the nearer of the two changes only where their boxes
+        # do not overlap: in two samples in a row in which both overlap, the
+        # same one is nearer. The conga starts 15 s into its clock: about 3 s
+        # later the drone hovers over the leader's raised prop where the
+        # line's wavy path would swap their floor points.
+        self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path)
+        self.stage.eventually(lambda: self.stage.run_stage()["marks"]["active"], "the stage did not read the dance's marks")
+
+        def overlaps(a, b):
+            return a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]
+
+        performer = re.compile(r"^dance\.(?:[a-z]+\.)?(?:fan|robot|dancer)\.\d+$")
+        plan = [("disco", None, 8), ("streamers", None, 6), ("conga", 15, 8), ("stadium", None, 6)]
+        for act, clock, seconds in plan:
+            request = {"act": act}
+            if clock is not None:
+                request["clockSeconds"] = clock
+            self.run_dance(**request)
+            previous, compared, start = {}, 0, time.monotonic()
+            while time.monotonic() - start < seconds:
+                status = self.stage.run_stage()
+                # The stage says which performers fly: those that keep clear of text only.
+                flyers = [name for name, kinds in status["keepClear"]["avoids"].items()
+                          if kinds == ["text"] and name.startswith("fleet-") and "delivery" not in name]
+                actors = {a["name"]: a for a in status["sceneDepth"]["actors"] if not a.get("ground")}
+                current = {}
+                for flyer in (f for f in flyers if f in actors):
+                    for name, actor in actors.items():
+                        if performer.match(name) and overlaps(actors[flyer]["bounds"], actor["bounds"]):
+                            current[(flyer, name)] = actors[flyer]["depth"] < actor["depth"]
+                for key, nearer in current.items():
+                    if key in previous:
+                        compared += 1
+                        self.assertEqual(previous[key], nearer, f"{act}: {key[0]} swapped sides of {key[1]} while drawn over it")
+                previous = current
+                time.sleep(.05)
+            if act == "conga":
+                self.assertTrue(compared, "conga: the drone never overlapped a robot of the line, so nothing was compared")
         self.run_dance(restore=True)
 
     def test_shared_scene_budget_and_independent_generation_release(self):
