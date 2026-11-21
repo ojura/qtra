@@ -632,6 +632,75 @@ class PartyDance(unittest.TestCase):
         self.stage.release_endpoint(endpoint)
         self.run_dance(restore=True)
 
+    def test_board_lays_changes_out_off_the_frame_path(self):
+        # A change to the controller's structure is laid out on a worker
+        # thread. The frames go on: the longest frame the board takes while the
+        # structure changes again and again stays within the budget, the GUI
+        # thread spends little on each change, the board ends with the newest
+        # structure, every element placed and no overlaps, and a layout that a
+        # newer change overtook is dropped instead of shown.
+        self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path, act="matrix")
+
+        def board():
+            return self.run_dance()["matrix"]
+
+        self.stage.eventually(lambda: board()["placed"] > 0 and not board()["layoutPending"], "the controller's board did not render")
+        # The budget: one frame at the stage's 62.5 frames a second, or twice
+        # the longest frame the board took in a quiet second on a loaded machine.
+        quiet = 0.0
+        until = time.monotonic() + 1.5
+        while time.monotonic() < until:
+            quiet = max(quiet, board()["frameMs"])
+        budget = max(16.0, 2 * quiet)
+        builds = board()["builds"]
+        endpoint = self.stage.load_endpoint()
+        longest, changes = 0.0, 0
+
+        def watch():
+            nonlocal longest
+            shown = board()
+            longest = max(longest, shown["frameMs"])
+            return shown
+
+        for _ in range(3):
+            self.assertTrue(self.stage.run_stage(rules={"brings.quiet.{R}": "news ⊗ robot.{R} → arrive.{R}"}, sets={"R": ["MORUS"]})["rulesEdit"]["applied"])
+            watch()
+            for kind, key, label in (("input", "toast", "/zdravica"), ("resource", "glasses", "čaše"), ("job", "cheers", "nazdravlja")):
+                self.assertNotIn("error", endpoint(verb="declare", arguments={"kind": kind, "key": key, "label": label, "group": "gosti"}, client="zdravica"))
+                watch()
+            self.assertNotIn("error", endpoint(verb="rules", arguments={"text": "raise: toast ⊗ glasses → cheers", "group": "gosti"}, client="zdravica"))
+            watch()
+            endpoint(verb="forget", client="zdravica")
+            watch()
+            self.assertTrue(self.stage.run_stage(rules={})["rulesEdit"]["applied"])
+            watch()
+            changes += 7
+
+        def settled():
+            model, keys = self.board_model()
+            shown = watch()
+            return (not shown["layoutPending"] and shown["structure"] == model["structure"] and shown["placed"] == len(keys)
+                    and set(shown["positions"]) == keys and shown["unplaced"] == [])
+
+        self.stage.eventually(settled, "the board did not end with the newest structure", seconds=10)
+        shown = board()
+        self.assertEqual(shown["overlaps"], [])
+        self.assertLessEqual(longest, budget, f"a frame took {longest} ms against a budget of {budget} ms")
+        self.assertLessEqual(shown["structureMs"], budget)
+        # One layout per structure shown; changes that came faster than a
+        # layout were laid out once, for the newest of them.
+        self.assertGreaterEqual(shown["builds"] - builds, 1)
+        self.assertLessEqual(shown["builds"] - builds, changes)
+        # A module that leaves while a layout is under way waits for it and
+        # leaves no pointer into the board; the host, which poisons freed
+        # memory, goes on.
+        self.stage.run_stage(rules={"brings.quiet.{R}": "news ⊗ robot.{R} → arrive.{R}"}, sets={"R": ["MORUS"]})
+        self.run_dance(restore=True)
+        self.assertIsNone(self.stage.process.poll(), "the host exited when the dance left during a layout")
+        self.assertEqual(self.stage.run_stage()["sceneDepth"]["error"], "")
+        self.stage.run_stage(rules={})
+        self.stage.release_endpoint(endpoint)
+
     def test_confetti_cover_a_photograph_on_screen(self):
         # Only the composited screen shows what the front layer adds: Qt blends
         # the layer's texture over the stage's widgets when it presents the

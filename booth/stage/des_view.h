@@ -84,6 +84,14 @@ public:
         for (std::size_t r = 0; r < des.resources().size(); ++r)
             if (des.resources()[r].attrs.value(QStringLiteral("floor")).toString() == QStringLiteral("centre")) { centre = int(r); break; }
         centre_ = centre;
+        // While the board lays a new model out, its own records of who holds
+        // and who waits are for the old one; the floor then shows only the
+        // mirror's own state, and finds each dock's resource by its key.
+        const bool fresh = board_.fresh(des);
+        const auto resourceOf = [&](const QString& key) {
+            for (std::size_t r = 0; r < des.resources().size(); ++r) if (des.resources()[r].key == key) return int(r);
+            return -1;
+        };
 
         // The floor: the lane the deliveries cross, the stage centre they
         // share with the photographs, and the docks.
@@ -110,7 +118,7 @@ public:
                 }
             };
             bool out = false;
-            for (const auto& dock : docks_) out = out || des.resources()[std::size_t(dock.resource)].idle <= 0;
+            for (const auto& dock : docks_) if (const int r = resourceOf(dock.key); r >= 0) out = out || des.resources()[std::size_t(r)].idle <= 0;
             const double lane = out ? 1.0 : .55;
             p.setPen(Qt::NoPen); p.setBrush(QColor(99, 239, 255, int(14 * lane)));
             p.drawRect(QRectF(0, g.laneY - 11 * k, w, 22 * k));
@@ -119,7 +127,7 @@ public:
             if (centre >= 0) {
                 const auto& resource = des.resources()[std::size_t(centre)];
                 const bool idle = resource.up && resource.idle > 0;
-                const int holder = board_.holderOf(centre);
+                const int holder = fresh ? board_.holderOf(centre) : -1;
                 const QColor colour = !idle && holder >= 0 ? board_.colourOf(DesBoard::JobNode, holder) : white;
                 const QPointF middle(w / 2, g.laneY);
                 const double swing = .5 + .5 * std::sin(t * 4);
@@ -135,7 +143,7 @@ public:
                 const auto& name = board_.words(resource.label, 19 * k, white, ratio);
                 p.drawImage(QRectF(QPointF(w / 2 + 86 * k, g.laneY + 6 * k), name.size), name.image);
                 // The parts that wait for the centre, in their own colours.
-                const std::vector<QColor> waiting = board_.waitingFor(centre);
+                const std::vector<QColor> waiting = fresh ? board_.waitingFor(centre) : std::vector<QColor>();
                 for (std::size_t i = 0; i < waiting.size(); ++i) {
                     QColor dot = waiting[i]; dot.setAlphaF(.65 + .3 * std::sin(t * 5 + double(i)));
                     p.setPen(Qt::NoPen); p.setBrush(dot);
@@ -143,14 +151,16 @@ public:
                 }
             }
             for (const auto& dock : docks_) {
-                const auto& resource = des.resources()[std::size_t(dock.resource)];
+                const int index = resourceOf(dock.key);
+                if (index < 0) continue;
+                const auto& resource = des.resources()[std::size_t(index)];
                 const bool home = resource.up && resource.idle > 0;
                 const QPointF c(dock.x, g.dockY);
                 ellipse(c, 50 * k, 10 * k, dock.colour, home ? .85 : .40, home ? .14 : .03, home ? 2.0 : 1.5, !home);
                 ripples(c, 50 * k, 10 * k, dock.colour, resource);
                 if (home) { p.setPen(Qt::NoPen); p.setBrush(QColor(248, 253, 255, 220)); p.drawEllipse(c, 8 * k, 2.6 * k); }
                 // While its robot is away, the job it is in.
-                const int holder = board_.holderOf(dock.resource);
+                const int holder = fresh ? board_.holderOf(index) : -1;
                 if (holder >= 0) words(des.jobs()[std::size_t(holder)].label, c - QPointF(0, 26 * k), dock.colour.lighter(130), 18);
             }
         });

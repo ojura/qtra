@@ -103,8 +103,10 @@ inline Fit fit(const QString& source, const QFont& base, const QRectF& box, int 
                double gap = 0, const QList<QTextLayout::FormatRange>& formats = {})
 {
     // Measuring costs a few layouts, and the overlay repaints the same boxes,
-    // so recent fits are kept. The key holds everything a fit depends on.
-    static QHash<QString, Fit> recent;
+    // so recent fits are kept. The key holds everything a fit depends on. Each
+    // thread keeps its own, so text can be fitted on a worker thread that
+    // paints an image while the GUI thread fits its own.
+    static thread_local QHash<QString, Fit> recent;
     QString key = source + QChar(0) + base.toString() + QStringLiteral("|%1|%2|%3|%4|%5|%6|%7|%8|%9")
         .arg(base.pixelSize()).arg(box.x()).arg(box.y()).arg(box.width()).arg(box.height())
         .arg(alignment).arg(maxLines).arg(minimumPixels).arg(gap);

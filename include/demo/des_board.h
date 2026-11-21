@@ -78,12 +78,16 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPolygonF>
+#include <QSet>
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <climits>
 #include <cmath>
+#include <future>
 #include <limits>
+#include <memory>
 #include <map>
 #include <numeric>
 #include <tuple>
@@ -126,13 +130,87 @@ public:
         words_ = words; built_ = false;
     }
 
-    // Lays the board out and paints both images, when the model's structure,
-    // the area or the words changed since the last time.
+    // Lays the board out again when the model's structure, the area or the
+    // words changed. The layout and both images are made on a worker thread,
+    // from a copy of the mirror taken here; until the worker is done the board
+    // keeps drawing the layout it has. A finished layout is taken when it is
+    // for the structure and the area of the moment; one that a newer change
+    // overtook is dropped, and the newest is laid out next.
     void prepare(const DesMirror& des, const Area& area, double ratio)
     {
+        QElapsedTimer clock; clock.start();
         const QSize pixels(std::max(1, qRound(area.board.width() * ratio)), std::max(1, qRound(area.board.height() * ratio)));
-        if (built_ && des.structure() == structure_ && area == area_ && pixels == dim_.size()) return;
-        structure_ = des.structure(); area_ = area; built_ = true;
+        bool worked = collect(des, area, pixels);
+        const bool current = built_ && des.structure() == structure_ && area == area_ && pixels == dim_.size();
+        if (!current && !work_->layout.valid()) {
+            auto next = std::make_shared<DesBoard>();
+            next->name_ = name_; next->words_ = words_; next->groupColours_ = groupColours_;
+            next->area_ = area; next->structure_ = des.structure(); next->work_.reset();
+            work_->layout = std::async(std::launch::async, [next, snapshot = des, pixels, ratio]() {
+                next->rebuild(snapshot, pixels, ratio);
+                return next;
+            });
+            worked = true;
+        }
+        if (worked) structureMs_ = std::max(structureMs_, clock.nsecsElapsed() / 1e6);
+    }
+    // Whether the layout on show is the mirror's: while a new one is made,
+    // the elements of the mirror and of the layout differ.
+    bool fresh(const DesMirror& des) const { return built_ && structure_ == des.structure(); }
+
+    void submit(Frame& frame, const DesMirror& des, double t, double pulse, double ratio)
+    {
+        QElapsedTimer clock; clock.start();
+        if (!built_) return;
+        collectLenses();
+        const QPointF origin = area_.board.topLeft();
+        if (!fresh(des)) {
+            // The layout lags the mirror while the worker lays the new model
+            // out: the old layout shows as it stands, without the marking,
+            // whose elements are the new model's.
+            frame.add(name_, area_.depth, [&](QPainter& p) {
+                p.setRenderHint(QPainter::SmoothPixmapTransform);
+                p.translate(origin);
+                p.drawImage(QRectF(QPointF(), area_.board.size()), dim_);
+                patch(p, equation_, 1, ratio);
+            });
+            frameMax_ = std::max(frameMax_, clock.nsecsElapsed() / 1e6);
+            return;
+        }
+        const qint64 now = des.now();
+        const double beat = std::clamp(pulse, 0.0, 1.0);
+        readState(des, now, t, beat);
+        read(des, now);
+        lastFiredAge_ = double(now - des.lastFiredAt()) / 1000.0;
+        schedule(des, now);
+        flying_ = 0;
+        frame.add(name_, area_.depth, [&](QPainter& p) {
+            p.setRenderHint(QPainter::SmoothPixmapTransform);
+            p.translate(origin);
+            drawMap(p, des, now, t, beat, ratio);
+            if (focus_.lens > .01 && focus_.flow >= 0) drawLens(p, des, now, t, ratio);
+            drawTopLine(p, des, now, ratio);
+        });
+        frameMax_ = std::max(frameMax_, clock.nsecsElapsed() / 1e6);
+    }
+    // A patch of the lit image over the same place of the unlit one.
+    void patch(QPainter& p, const QRectF& local, double opacity, double ratio) const
+    {
+        if (opacity <= .02 || local.width() <= 0 || local.height() <= 0) return;
+        p.setOpacity(std::min(1.0, opacity));
+        p.drawImage(local, lit_, QRectF(local.topLeft() * ratio, local.size() * ratio));
+        p.setOpacity(1);
+    }
+    // The flow in the lens, in window pixels, while it shows; empty otherwise.
+    QRectF focusBox() const
+    {
+        if (focus_.lens <= .05 || focus_.flow < 0 || std::size_t(focus_.flow) >= lenses_.size()) return {};
+        return lensRect().translated(area_.board.topLeft());
+    }
+
+    // The layout and its images, on the worker thread.
+    void rebuild(const DesMirror& des, QSize pixels, double ratio)
+    {
         QElapsedTimer clock; clock.start();
         layout(des);
         layoutMs_ = clock.nsecsElapsed() / 1e6;
@@ -141,34 +219,59 @@ public:
         // The tour ends with the terms of the rule base the top line shows.
         for (int k = 0; k < int(terms_.size()); ++k) tour_.push_back({TourTerm, -1, -1, k});
         buildMs_ = clock.nsecsElapsed() / 1e6;
-        patches_.clear(); ++builds_;
+        built_ = true;
     }
-
-    // Reads the marking and submits the board's actor.
-    void submit(Frame& frame, const DesMirror& des, double t, double pulse, double ratio)
+    // Takes a finished layout when it is for this structure and area; returns
+    // whether there was one.
+    bool collect(const DesMirror& des, const Area& area, QSize pixels)
     {
-        prepare(des, area_, ratio);
-        const qint64 now = des.now();
-        const double beat = std::clamp(pulse, 0.0, 1.0);
-        readState(des, now, t, beat);
-        read(des, now);
-        lastFiredAge_ = double(now - des.lastFiredAt()) / 1000.0;
-        schedule(des, now);
-        flying_ = 0;
-        const QPointF origin = area_.board.topLeft();
-        frame.add(name_, area_.depth, [&](QPainter& p) {
-            p.setRenderHint(QPainter::SmoothPixmapTransform);
-            p.translate(origin);
-            drawMap(p, des, now, t, beat, ratio);
-            if (focus_.lens > .01 && focus_.flow >= 0) drawLens(p, des, now, t, ratio);
-            drawTopLine(p, des, now, ratio);
-        });
+        if (!work_->layout.valid() || work_->layout.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
+        const std::shared_ptr<DesBoard> next = work_->layout.get();
+        if (next->structure_ == des.structure() && next->area_ == area && next->dim_.size() == pixels) adopt(std::move(*next));
+        else ++dropped_;
+        return true;
     }
-    // The flow in the lens, in window pixels, while it shows; empty otherwise.
-    QRectF focusBox() const
+    // Puts a finished layout on show. What the frames count and keep stays;
+    // the old unlit image fades out over the new one, and the elements the
+    // new layout has and the old one had not glow for a moment.
+    void adopt(DesBoard&& next)
     {
-        if (focus_.lens <= .05 || focus_.flow < 0 || std::size_t(focus_.flow) >= lenses_.size()) return {};
-        return lensRect().translated(area_.board.topLeft());
+        QSet<QString> before;
+        for (const auto& node : nodes_) before.insert(QString::number(node.kind) + QLatin1Char(':') + node.key);
+        const bool had = built_;
+        QImage previous = dim_;
+        const QRectF previousArea = area_.board;
+        auto work = std::move(work_);
+        auto recent = std::move(recent_);
+        const QString reading = lastReading_, readingKey = lastReadingKey_;
+        const int builds = builds_, focusChanges = focusChanges_, lensBuilds = lensBuilds_, dropped = dropped_;
+        const double lensMs = lensBuildMs_, structureMs = structureMs_, frameMax = frameMax_;
+        *this = std::move(next);
+        work_ = std::move(work); recent_ = std::move(recent); lastReading_ = reading; lastReadingKey_ = readingKey;
+        builds_ = builds + 1; focusChanges_ = focusChanges; lensBuilds_ = lensBuilds; dropped_ = dropped;
+        lensBuildMs_ = lensMs; structureMs_ = structureMs; frameMax_ = frameMax;
+        patches_.clear(); focus_ = Focus();
+        added_.clear();
+        if (had) {
+            for (const auto& node : nodes_)
+                if (!before.contains(QString::number(node.kind) + QLatin1Char(':') + node.key)) added_.push_back(int(&node - nodes_.data()));
+            fadeFrom_ = std::move(previous); fadeArea_ = previousArea;
+        }
+        adoptedAt_ = std::chrono::steady_clock::now();
+    }
+    // Takes the enlarged flows' images that are done, when they are for the
+    // layout on show.
+    void collectLenses()
+    {
+        for (auto it = work_->lenses.begin(); it != work_->lenses.end();) {
+            if (it->second.wait_for(std::chrono::seconds(0)) != std::future_status::ready) { ++it; continue; }
+            Lens lens = it->second.get();
+            if (lens.structure == structure_ && std::size_t(it->first) < lenses_.size() && lenses_[std::size_t(it->first)].rect == lens.rect) {
+                lenses_[std::size_t(it->first)] = std::move(lens);
+                ++lensBuilds_; lensBuildMs_ = lenses_[std::size_t(it->first)].buildMs;
+            }
+            it = work_->lenses.erase(it);
+        }
     }
 
     // The resources with a "mark" attribute, in the order the model lists
@@ -273,6 +376,9 @@ public:
                 {QStringLiteral("refused"), refused}, {QStringLiteral("tour"), focus_.kind == TourTerm ? focus_.term : -1},
                 {QStringLiteral("reading"), lastReading_}, {QStringLiteral("readingRule"), lastReadingKey_}, {QStringLiteral("readings"), readings},
                 {QStringLiteral("focus"), focus}, {QStringLiteral("lensImages"), lensImages}, {QStringLiteral("lensBytes"), lensBytes},
+                {QStringLiteral("layoutPending"), work_ && work_->layout.valid()}, {QStringLiteral("structure"), qint64(structure_)},
+                {QStringLiteral("droppedLayouts"), dropped_}, {QStringLiteral("structureMs"), structureMs_},
+                {QStringLiteral("frameMs"), std::exchange(frameMax_, 0.0)}, {QStringLiteral("added"), int(added_.size())},
                 {QStringLiteral("lensBuilds"), lensBuilds_}, {QStringLiteral("lensBuildMs"), lensBuildMs_}};
     }
 
@@ -350,7 +456,7 @@ private:
     // places it marks; how long its arcs, its column and its sentence stay;
     // how long a refused event flashes; how long the tour stays on a term.
     static constexpr double gathers = .42, arrives = 1.0, glows = 2.2, columnSeconds = 2.8, readingSeconds = 6.5,
-                            refusedSeconds = 1.8, termSeconds = 4.5, focusSeconds = 3.5, lensLabel = 32;
+                            refusedSeconds = 1.8, termSeconds = 4.5, focusSeconds = 3.5, lensLabel = 32, fadeSeconds = .5, addedSeconds = 2.5;
     static double smooth(double x) { x = std::clamp(x, 0.0, 1.0); return x * x * (3 - 2 * x); }
     static double flash(double since) { return std::clamp(since < gathers ? since / gathers * .5 : 1 - (since - gathers) / 1.4, 0.0, 1.0); }
     static QFont font(double pixels, bool bold = true)
@@ -386,7 +492,15 @@ private:
         QString key, label, detail;
         double lens = 0;   // how far the flow has lifted out of the map, 0 to 1
     };
-    struct Lens { QImage dim, lit; QRectF rect; double zoom = 1; bool built = false; };
+    struct Lens { QImage dim, lit; QRectF rect; double zoom = 1; bool built = false; quint64 structure = 0; double buildMs = 0; };
+    // The layouts and the enlarged flows' images under way on worker threads.
+    // A future of std::async waits for its task when it is destroyed, so a
+    // board that goes away waits for its workers; the workers own copies of
+    // what they read and hold no pointer into the board.
+    struct Work {
+        std::future<std::shared_ptr<DesBoard>> layout;
+        std::map<int, std::future<Lens>> lenses;   // by flow
+    };
     struct TourStep { int kind = TourRule, rule = -1, flow = -1, term = -1; };
     // How long an entry stays at least, how far the queue may fall behind a
     // firing, how long the lens stays up for one entry, how long each step
@@ -537,6 +651,13 @@ private:
         };
         const double u = unit_;
         p.drawImage(QRectF(QPointF(), area_.board.size()), dim_);
+        // A new layout fades in over the one before it.
+        const double adopted = std::chrono::duration<double>(std::chrono::steady_clock::now() - adoptedAt_).count();
+        if (!fadeFrom_.isNull() && adopted < fadeSeconds) {
+            p.setOpacity(1 - smooth(adopted / fadeSeconds));
+            p.drawImage(QRectF(fadeArea_.topLeft() - area_.board.topLeft(), fadeArea_.size()), fadeFrom_);
+            p.setOpacity(1);
+        } else if (!fadeFrom_.isNull()) fadeFrom_ = QImage();
         // The board's edge keeps the music's beat.
         p.setPen(pen(QColor(99, 239, 255), .14 + .30 * beat, (1.2 + 1.6 * beat) * area_.unit)); p.setBrush(Qt::NoBrush);
         p.drawPath(panel_);
@@ -565,6 +686,16 @@ private:
         }
         for (const auto& lamp : lamps_) patch(lamp.box, levels_[std::size_t(lamp.condition)]);
         p.setOpacity(1);
+        // What the new layout added glows for a moment.
+        if (adopted < addedSeconds) {
+            const double glow = 1 - smooth(adopted / addedSeconds);
+            for (const int i : added_) {
+                const Node& node = nodes_[std::size_t(i)];
+                p.setPen(pen(node.colour.lighter(140), .9 * glow * (.6 + .4 * std::sin(t * 6)), 2.6 * u)); p.setBrush(Qt::NoBrush);
+                if (node.kind == RuleNode) p.drawRoundedRect(node.glyph.adjusted(-4 * u, -4 * u, 4 * u, 4 * u), 3 * u, 3 * u);
+                else p.drawEllipse(node.at, node.size + 7 * u, node.size + 7 * u);
+            }
+        }
         // A term of the rule base on the tour: its block of the matrices and
         // the places its rows stand for.
         if (focus_.kind == TourTerm && focus_.term >= 0 && std::size_t(focus_.term) < terms_.size()) {
@@ -650,7 +781,9 @@ private:
     // entry's rule firing again from the moment its entry began.
     void drawLens(QPainter& p, const DesMirror& des, qint64 now, double t, double ratio)
     {
-        Lens& lens = lensOf(des, focus_.flow, ratio);
+        const Lens* ready = lensOf(des, focus_.flow, ratio);
+        if (!ready) return;
+        const Lens& lens = *ready;
         const Flow& flow = flows_[std::size_t(focus_.flow)];
         const double e = focus_.lens, U = area_.unit;
         const QRectF rect = lensRect();
@@ -712,11 +845,25 @@ private:
         p.restore();
         p.setOpacity(1);
     }
-    Lens& lensOf(const DesMirror& des, int f, double ratio)
+    // The flow's images for the lens, or null while a worker paints them: the
+    // first focus on a flow starts it, on a copy of the board.
+    const Lens* lensOf(const DesMirror& des, int f, double ratio)
     {
-        Lens& lens = lenses_[std::size_t(f)];
-        if (!lens.built) paintLens(des, lens, f, ratio);
-        return lens;
+        const Lens& lens = lenses_[std::size_t(f)];
+        if (lens.built) return &lens;
+        if (!work_->lenses.count(f)) {
+            QElapsedTimer clock; clock.start();
+            auto copy = std::make_shared<DesBoard>(*this);
+            copy->work_.reset(); copy->patches_.clear();
+            work_->lenses[f] = std::async(std::launch::async, [copy, f, ratio, structure = structure_]() {
+                Lens lens = copy->lenses_[std::size_t(f)];
+                copy->paintLens(DesMirror(), lens, f, ratio);
+                lens.structure = structure;
+                return lens;
+            });
+            structureMs_ = std::max(structureMs_, clock.nsecsElapsed() / 1e6);
+        }
+        return nullptr;
     }
 
     // The motion of the marking, in board pixels, for every flow or one:
@@ -2460,8 +2607,8 @@ private:
         }
 
     }
-    // One flow's images for the lens, at its zoom.
-    void paintLens(const DesMirror& des, Lens& lens, int f, double ratio)
+    // One flow's images for the lens, at its zoom, on a worker thread.
+    void paintLens(const DesMirror& des, Lens& lens, int f, double ratio) const
     {
         QElapsedTimer clock; clock.start();
         const QRectF box = flows_[std::size_t(f)].box;
@@ -2483,8 +2630,7 @@ private:
             paintNet(p, des, lit, f);
         }
         lens.built = true;
-        lensBuildMs_ = clock.nsecsElapsed() / 1e6;
-        ++lensBuilds_;
+        lens.buildMs = clock.nsecsElapsed() / 1e6;
     }
     // The rule base as runs of text; each term knows its number for the tour.
     std::vector<Run> equation(const DesMirror& des) const
@@ -2779,6 +2925,14 @@ private:
     std::vector<TourStep> tour_;
     double lensBuildMs_ = 0;
     int lensBuilds_ = 0, focusChanges_ = 0;
+    std::shared_ptr<Work> work_ = std::make_shared<Work>();
+    int dropped_ = 0;                  // layouts a newer change overtook
+    double structureMs_ = 0;           // the longest the GUI thread spent on one structure change
+    mutable double frameMax_ = 0;      // the longest frame since status was last read
+    std::vector<int> added_;           // nodes the layout on show added
+    QImage fadeFrom_;                  // the unlit image of the layout before
+    QRectF fadeArea_;
+    std::chrono::steady_clock::time_point adoptedAt_;
     std::vector<Arc> arcs_;
     std::vector<std::vector<int>> arcsOf_;
     std::vector<Lamp> lamps_;
