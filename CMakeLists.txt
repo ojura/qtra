@@ -34,13 +34,17 @@ endif()
 
 # The manifests a coverage decision is read from, written after the link
 # because each names the build id of the binary it describes: one file per
-# build id in patch-coverage beside the executable, so a rebuild leaves the
-# manifest of a host that is still running in place. The file named here
-# records which build was analysed last, for the build to depend on.
-if(PATCH_READY)
-    set(RUNTIME_AGENT_COVERAGE_DIR "${CMAKE_BINARY_DIR}/patch-coverage")
-    set(RUNTIME_AGENT_COVERAGE_MANIFEST "${RUNTIME_AGENT_COVERAGE_DIR}/last-build-id")
-endif()
+# build id in a folder beside the executable, so a rebuild leaves the manifest
+# of a host that is still running in place. The folder's name is stated here
+# once: the runtime reads it as a compile definition of coverage_manifest.cpp
+# (coverageManifestPath), and the build writes each executable's manifests into
+# that folder beside the executable ($<TARGET_FILE_DIR:...>), where the runtime
+# looks. last-build-id in it records which build was analysed last, for the
+# build to depend on.
+set(RUNTIME_AGENT_COVERAGE_FOLDER "patch-coverage" CACHE STRING
+    "Folder beside an executable that holds its coverage manifests")
+set_property(SOURCE src/agent/coverage_manifest.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+             "RUNTIME_AGENT_COVERAGE_FOLDER=\"${RUNTIME_AGENT_COVERAGE_FOLDER}\"")
 
 # Branch protection, stated in both directions.
 #
@@ -311,7 +315,7 @@ if(Python3_Interpreter_FOUND)
                     --binary $<TARGET_FILE:qt_runtime_cube>
                     --build-dir ${CMAKE_BINARY_DIR}
                     --all
-                    --output-dir ${RUNTIME_AGENT_COVERAGE_DIR}
+                    --output-dir $<TARGET_FILE_DIR:qt_runtime_cube>/${RUNTIME_AGENT_COVERAGE_FOLDER}
                     --declare-domain cube_step_builtin declared
                     "the GUI thread only: the sole caller is\
  CubeWidget::advanceAnimation, connected to a QTimer owned by the widget, and the\
@@ -321,7 +325,7 @@ if(Python3_Interpreter_FOUND)
  frame of the target, or of something holding the patch region, is still active. This\
  target is arithmetic that returns before any modal path runs, so a dialog does not\
  reach it; a target that pumps events would need this restated"
-                    --output ${RUNTIME_AGENT_COVERAGE_MANIFEST}
+                    --output $<TARGET_FILE_DIR:qt_runtime_cube>/${RUNTIME_AGENT_COVERAGE_FOLDER}/last-build-id
             COMMENT "Deciding, for every function, whether replacing it can be complete"
             VERBATIM)
     endif()
@@ -992,7 +996,7 @@ if(BUILD_TESTING)
                     --binary $<TARGET_FILE:inline_fixture_host>
                     --build-dir ${CMAKE_BINARY_DIR}
                     --all
-                    --output-dir ${RUNTIME_AGENT_COVERAGE_DIR}
+                    --output-dir $<TARGET_FILE_DIR:inline_fixture_host>/${RUNTIME_AGENT_COVERAGE_FOLDER}
             COMMENT "Recording what the compiler inlined in the inline fixture host"
             VERBATIM)
     endif()

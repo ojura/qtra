@@ -152,5 +152,63 @@ class CoverageAnalyzer(unittest.TestCase):
             self.assertTrue(declared["callerExecutionDomain"]["authorizesRequestBoundary"])
 
 
+    def test_local_functions_of_one_name_are_reported_apart(self):
+        """Two translation units each define a static function of one name.
+
+        The runtime reaches either through .symtab and names it by its value in
+        the file (PatchService::coverageFor), so the manifest has to hold one
+        report per function under "<name>@0x<offset>", each with its own
+        offset, and neither under the bare name, which would answer for both.
+        """
+        with tempfile.TemporaryDirectory() as raw:
+            directory = pathlib.Path(raw)
+            twin = "__attribute__((noinline)) static int twin(int x){{return x+{n};}}\n"
+            binary = build({"a.c": twin.format(n=1) + "int a(int x){return twin(x);}\n",
+                            "b.c": twin.format(n=2) + "int a(int);\n"
+                                   "int main(void){return a(1)+twin(2);}\n"},
+                           PREPARED, directory)
+            output = directory / "coverage"
+            subprocess.run(["python3", str(ANALYZER), "--binary", str(binary),
+                            "--build-dir", str(directory), "--all",
+                            "--output-dir", str(output)], check=True, cwd=REPO)
+            manifest = json.loads(next(p for p in output.glob("*.json")
+                                       if not p.name.endswith(".inline-graph.json"))
+                                  .read_text())
+            symbols = subprocess.run(["nm", "--defined-only", str(binary)],
+                                     capture_output=True, text=True, check=True).stdout
+            offsets = sorted(int(line.split()[0], 16) for line in symbols.splitlines()
+                             if line.split()[1:] == ["t", "twin"])
+            self.assertEqual(len(offsets), 2)
+            targets = manifest["targets"]
+            self.assertNotIn("twin", targets)
+            for offset in offsets:
+                report = targets[f"twin@0x{offset:x}"]
+                self.assertEqual(report["name"], "twin")
+                self.assertEqual(report["offset"], f"0x{offset:x}")
+                self.assertTrue(report["local"])
+
+
+class CoverageFolder(unittest.TestCase):
+    """The folder beside an executable that holds its coverage manifests has one
+    statement, RUNTIME_AGENT_COVERAGE_FOLDER in CMakeLists.txt, which the build
+    writes into and passes to coverage_manifest.cpp."""
+
+    def test_the_build_passes_its_folder_to_the_reader(self):
+        import sys
+        sys.path.insert(0, str(REPO / "tools"))
+        from compile_snippet import preset_tree
+        tree = preset_tree(REPO)
+        cache = (tree / "CMakeCache.txt").read_text().splitlines()
+        folder = next(line.split("=", 1)[1] for line in cache
+                      if line.startswith("RUNTIME_AGENT_COVERAGE_FOLDER:"))
+        entries = [entry for entry in json.loads((tree / "compile_commands.json").read_text())
+                   if entry["file"].endswith("src/agent/coverage_manifest.cpp")]
+        self.assertTrue(entries)
+        for entry in entries:
+            command = entry.get("command") or " ".join(entry.get("arguments", []))
+            self.assertIn(f'-DRUNTIME_AGENT_COVERAGE_FOLDER=\\"{folder}\\"', command,
+                          entry["output"])
+
+
 if __name__ == "__main__":
     unittest.main()

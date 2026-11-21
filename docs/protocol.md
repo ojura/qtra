@@ -350,9 +350,14 @@ event says why for that function and what would supply it; a refused release
 publishes `patch.unbindRefused`.
 
 Whether a replacement reaches every call is answered per target by the
-manifest the build wrote beside the executable,
-`patch-coverage/<build id>.json`, for the build id of the object the target is
-in. A target whose coverage is not complete, including one the manifest says
+manifest the build wrote in the coverage folder beside the executable,
+`<folder>/<build id>.json`, for the build id of the object the target is in.
+The folder is `patch-coverage` unless the build's `RUNTIME_AGENT_COVERAGE_FOLDER`
+names another; `hello`'s `coverageManifest` gives the host's own path. A
+function the manifest names by its dynamic name is reported under that name; a
+local function, found in `.symtab`, under `<name>@0x<offset>` with its offset in
+the file, since one local name can belong to functions of several translation
+units, and the decision looks up that key first and the bare name after it. A target whose coverage is not complete, including one the manifest says
 nothing about, is refused unless the module passes
 `RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE`. Where there is no manifest, the
 reason lists the copies of the function the compiler made that the object's

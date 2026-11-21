@@ -1,5 +1,13 @@
 #include "agent/coverage_manifest.h"
 
+// The folder beside the executable that holds its coverage manifests. Its one
+// statement is RUNTIME_AGENT_COVERAGE_FOLDER in CMakeLists.txt, which passes it
+// to this file; a build that compiles it without that definition is refused
+// here, not given a second copy of the name.
+#ifndef RUNTIME_AGENT_COVERAGE_FOLDER
+#error "RUNTIME_AGENT_COVERAGE_FOLDER is set by CMakeLists.txt for this file"
+#endif
+
 #include <QFile>
 #include <QFileInfo>
 #include <QRegularExpression>
@@ -156,8 +164,9 @@ QString coverageManifestPath(const QString& buildId)
     // rebuild has replaced the file, followed by " (deleted)".
     QString executable = QFile::symLinkTarget(QStringLiteral("/proc/self/exe"));
     executable.remove(QRegularExpression(QStringLiteral(" \\(deleted\\)$")));
-    return QStringLiteral("%1/patch-coverage/%2.json")
-        .arg(QFileInfo(executable).absolutePath(), buildId);
+    return QStringLiteral("%1/%2/%3.json")
+        .arg(QFileInfo(executable).absolutePath(),
+             QStringLiteral(RUNTIME_AGENT_COVERAGE_FOLDER), buildId);
 }
 
 CoverageEvidence& CoverageEvidence::instance()

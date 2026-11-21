@@ -64,8 +64,9 @@ struct CoverageDecision {
                                                     const QString& target);
 
 // Where the build left the manifest for one build of the executable: a
-// directory patch-coverage beside the running executable, holding one file per
-// build id. A rebuild writes a new file and leaves the one a running process
+// folder beside the running executable, holding one file per build id. The
+// folder's name is RUNTIME_AGENT_COVERAGE_FOLDER, stated once in
+// CMakeLists.txt, which also writes the manifests there. A rebuild writes a new file and leaves the one a running process
 // was built with in place, so the process can still read its own.
 //
 // The path is fixed, never taken from whoever asks. Anyone who could name a

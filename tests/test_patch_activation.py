@@ -44,8 +44,20 @@ from private_display import OwnDisplay, can_draw, child_environment
 from compile_snippet import preset_tree  # noqa: E402
 BUILD = Path(os.environ.get("RUNTIME_AGENT_TEST_BUILD_DIR", preset_tree(ROOT)))
 BINARY = BUILD / "qt_runtime_cube"
-# The build analyses every function and writes one manifest per build id.
-MANIFEST = BUILD / "patch-coverage" / "last-build-id"
+# The build analyses every function and writes one manifest per build id,
+# into the folder whose name CMakeLists.txt states once as
+# RUNTIME_AGENT_COVERAGE_FOLDER; read from the build's cache, not restated.
+def coverage_folder(build: Path) -> str:
+    try:
+        for line in (build / "CMakeCache.txt").read_text().splitlines():
+            if line.startswith("RUNTIME_AGENT_COVERAGE_FOLDER:"):
+                return line.split("=", 1)[1]
+    except OSError:
+        pass
+    return ""
+
+
+MANIFEST = BUILD / coverage_folder(BUILD) / "last-build-id"
 PATCH_MODULE = BUILD / "cube_patch_wobble.so"
 BINDER = BUILD / "agent_snippet_bind_probe.so"
 
@@ -192,6 +204,19 @@ class PatchActivation(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.agent = Agent(Path(directory.name) / "agent.sock")
         self.addCleanup(self.agent.close)
+
+    def test_the_host_reads_its_manifest_from_the_folder_the_build_wrote(self) -> None:
+        """The folder's name is stated once, as RUNTIME_AGENT_COVERAGE_FOLDER in
+        CMakeLists.txt: the build writes the manifests there and passes the
+        name to the runtime. A host built with another folder than the default
+        reads its manifest from that folder, beside itself."""
+        folder = coverage_folder(BUILD)
+        self.assertTrue(folder, "the build's cache names no RUNTIME_AGENT_COVERAGE_FOLDER")
+        path = Path(self.agent.ok("hello")["coverageManifest"])
+        self.assertEqual(path.parent.name, folder)
+        self.assertEqual(path.parent.parent.resolve(), BINARY.resolve().parent)
+        self.assertTrue(path.is_file(), f"no manifest at {path}")
+        self.assertEqual(path.stem, MANIFEST.read_text().strip())
 
     def test_activate_and_roll_back_a_replacement(self) -> None:
         module = self.agent.ok("patch.load", path=str(PATCH_MODULE))["moduleId"]

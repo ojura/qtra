@@ -462,6 +462,13 @@ def defined_functions(objects: list[dict[str, object]],
     return defined_in
 
 
+def local_key(name: str, offset: int) -> str:
+    """The key a local function's report is kept under: its name and its value
+    in the file, as the runtime forms it for a function found in .symtab
+    (PatchService::coverageFor, with hexText's form of the offset)."""
+    return f"{name}@0x{offset:x}"
+
+
 def graph_path(output_dir: pathlib.Path, build: str) -> pathlib.Path:
     """Where the inline graph of one build is kept, beside its manifest."""
     return output_dir / f"{build}.inline-graph.json"
@@ -475,12 +482,16 @@ def analyze_all(binary: pathlib.Path,
     """One report for every function a running host can name as a target.
 
     Every function in the dynamic symbol table is a target, and so is every
-    function with a prepared area; these are the ones reported. The runtime
-    also takes a function with local binding from the binary's .symtab
-    (src/agent/elf_object.h), and for one of those this manifest records
-    nothing, so its coverage stays not recorded. A local name can belong to
-    several functions of different translation units, which a manifest keyed
-    by name does not tell apart. Each report answers the coverage question for that
+    function with a prepared area; each is reported under its name. The
+    runtime also takes a function with local binding from the binary's
+    .symtab (src/agent/elf_object.h), and a local name can belong to several
+    functions of different translation units, so each local function is
+    reported under "<name>@0x<offset>", its value in the file, which is the
+    key the runtime's decision looks up first for a function found in .symtab
+    (PatchService::coverageFor). Its owning objects and clone records are
+    found by name, so for a local name defined in several translation units
+    they cover all of them together, which can only make the answer more
+    cautious. Each report answers the coverage question for that
     function alone: whether the compiler left copies of it (inlined into a
     caller, or specialized into a clone) that a redirect of its entry does not
     reach. The answer comes from every object's clone dump, because a function
@@ -493,9 +504,11 @@ def analyze_all(binary: pathlib.Path,
     objects, dumps = objects_and_dumps(binary, build_dir, compile_db)
 
     table = symbols(binary)
-    functions = {name: address for address, kind, name in table if kind in "TtWwi"}
+    function_symbols = [(address, kind, name) for address, kind, name in table
+                        if kind in "TtWwi"]
+    functions = {name: address for address, _, name in function_symbols}
     by_address: dict[int, list[str]] = {}
-    for name, address in functions.items():
+    for address, _, name in function_symbols:
         by_address.setdefault(address, []).append(name)
     dynamic = {line.split()[2] for line in run(["nm", "-D", "--defined-only", str(binary)])
                .splitlines() if len(line.split()) == 3 and line.split()[1] in "TWi"}
@@ -521,13 +534,19 @@ def analyze_all(binary: pathlib.Path,
                     "recordedIn": dump.name,
                 })
 
-    names = sorted(name for name in functions
+    named = sorted(name for name in functions
                    if name in dynamic
                    or functions[name] in prepared_addresses
                    or functions[name] + 4 in prepared_addresses)
+    entries: list[tuple[str, str, int, bool]] = [
+        (name, name, functions[name], False) for name in named]
+    named_set = set(named)
+    entries.extend(sorted(
+        (local_key(name, address), name, address, True)
+        for address, kind, name in function_symbols
+        if kind == "t" and name not in named_set and ".cold" not in name))
     targets: dict[str, object] = {}
-    for name in names:
-        address = functions[name]
+    for key, name, address, local in entries:
         owners = defined_in.get(name, [])
         aliases = sorted(other for other in by_address.get(address, []) if other != name)
         undumped = [owner for owner in owners if dumps.get(owner) is None]
@@ -556,9 +575,12 @@ def analyze_all(binary: pathlib.Path,
                                                   "target replaces it too"}
                            for alias in aliases)
         coverage = "unknown" if unknown else "incomplete" if skipped else "complete"
-        claim, strength, caveat = domains.get(name, (None, "unknown", None))
-        targets[name] = {
-            "target": name,
+        claim, strength, caveat = domains.get(key, (None, "unknown", None))
+        targets[key] = {
+            "target": key,
+            "name": name,
+            "offset": f"0x{address:x}",
+            "local": local,
             "coverage": coverage,
             "decision": "allow" if coverage == "complete" else "refuse",
             "skipped": skipped,

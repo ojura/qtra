@@ -232,15 +232,35 @@ CoverageDecision PatchService::coverageFor(void* target)
     FunctionSymbol function;
     std::string ignored;
     const bool named = functionAt(target, function, ignored);
-    const QString key = named ? QString::fromStdString(function.name) : addressText(target);
+    const QString name = named ? QString::fromStdString(function.name) : addressText(target);
     // The manifest of the object the target is in, found by that object's
     // build id: a module's function is not decided by the host's manifest.
     const QString buildId = named && function.object != nullptr && !function.object->buildId.empty()
         ? QString::fromStdString(function.object->buildId)
         : hostBuildId();
-    CoverageDecision decision = CoverageEvidence::instance().refresh(
-        QStringLiteral("%1/%2").arg(buildId, key),
-        readCoverageManifest(coverageManifestPath(buildId), buildId, key));
+    const QString manifest = coverageManifestPath(buildId);
+    // A function found in .symtab can share its name with local functions of
+    // other translation units, so the manifest keeps it under its name and its
+    // value in the file (tools/analyze_coverage.py, local_key); that key is
+    // looked up first, and the bare name after it for a manifest written
+    // before local functions were reported.
+    QString key = name;
+    CoverageDecision decision;
+    if (named && function.table == ".symtab") {
+        key = QStringLiteral("%1@%2").arg(name, hexText(function.offset));
+        decision = readCoverageManifest(manifest, buildId, key);
+        if (!decision.describesThisTarget) {
+            const CoverageDecision byName = readCoverageManifest(manifest, buildId, name);
+            if (byName.describesThisTarget) {
+                key = name;
+                decision = byName;
+            }
+        }
+    } else {
+        decision = readCoverageManifest(manifest, buildId, key);
+    }
+    decision = CoverageEvidence::instance().refresh(QStringLiteral("%1/%2").arg(buildId, key),
+                                                    decision);
     if (!decision.describesThisTarget && !function.clones.empty()) {
         QStringList clones;
         for (const std::string& clone : function.clones) {
