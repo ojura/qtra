@@ -1136,7 +1136,10 @@ class PartyDance(unittest.TestCase):
             return (inner[0] >= outer[0] - 1 and inner[1] >= outer[1] - 1 and inner[0] + inner[2] <= outer[0] + outer[2] + 1
                     and inner[1] + inner[3] <= outer[1] + outer[3] + 1)
 
-        plan = [("disco", "EagleRed", None), ("streamers", "VIV", None), ("conga", "Navines", None), ("kolo", "MORUS", None),
+        # The conga starts at its clock's zero, where the flying leader of
+        # the line is about to leave the stage on the right and comes back on
+        # the left about 13 s later.
+        plan = [("disco", "EagleRed", None), ("streamers", "VIV", None), ("conga", "Navines", 0), ("kolo", "MORUS", None),
                 ("tram", "MORUS", None), ("tram", "VIV", None), ("stadium", "MORUS", 22 * 5 - 4.6)]
         moved, props = {}, set()
         for act, kind, clock in plan:
@@ -1145,7 +1148,7 @@ class PartyDance(unittest.TestCase):
                 request["clockSeconds"] = clock
             self.run_dance(**request)
             self.stage.magic(f"/robot {kind} Dostava za ekipu")
-            start, passed = time.monotonic(), set()
+            start, passed, last = time.monotonic(), set(), {}
             while time.monotonic() - start < 17.5:
                 status = self.stage.run_stage()
                 regions = [r for r in status["keepClear"]["regions"] if r["shown"]]
@@ -1179,9 +1182,20 @@ class PartyDance(unittest.TestCase):
                         if region.get("kind") == "prop" and (on_its_way(name) or not avoided(name, region)):
                             continue
                         self.assertFalse(overlaps(bounds, region["box"]), f"{label} is covered by {name} {bounds}")
+                # Only a region moves a performer off its own path: a flyer
+                # with no text announced drifts back toward its mark, and
+                # follows its path off the stage and back instead of being
+                # held at the edge. The first two seconds let a drift from
+                # the previous act's text come to a stop.
+                text_announced = any(r.get("kind", "text") == "text" for r in status["keepClear"]["regions"])
                 for key, (dx, dy) in status["keepClear"]["shifts"].items():
                     if regions and abs(dx) + abs(dy) > 1:
                         moved.setdefault(act, set()).add(key)
+                    size = abs(dx) + abs(dy)
+                    if avoids.get(key) == ["text"] and not text_announced and time.monotonic() - start > 2:
+                        self.assertLessEqual(size, last.get(key, size) + 1,
+                                             f"{act}: {key} was moved {dx:.0f}, {dy:.0f} with no text in its way")
+                    last[key] = size
                 time.sleep(.08)
             if act in ("tram", "stadium"):
                 # The stage reported the text as shown in a frame where the

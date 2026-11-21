@@ -5300,10 +5300,13 @@ private:
     // it through a potential field (party_scene::clearPush) and a weak spring
     // (keepClearSpring) draws it back toward its mark, so it drifts around a
     // region that moves, such as a dancer's raised prop, instead of flipping
-    // between exits; the drift follows party_motion's rule and stays on the
-    // stage. Text that is shown is never covered: when the drift has not got
-    // far enough, or text appears shown already, as when the act changes, the
-    // performer moves off it at once (party_scene::clearOffset).
+    // between exits; the drift follows party_motion's rule. The drift never
+    // takes a performer off the stage, and it does not hold one on it either:
+    // a performer whose own path leaves the stage, as EagleRed's does in the
+    // conga and a delivery robot's does as it arrives and leaves, follows that
+    // path off and back. Text that is shown is never covered: when the drift
+    // has not got far enough, or text appears shown already, as when the act
+    // changes, the performer moves off it at once (party_scene::clearOffset).
     QPointF clearShift(const QString& key, const std::function<QRectF(QPointF)>& cover, double approach, const QRectF& limit,
                        bool flies, double now, QPointF prefer = {}) const
     {
@@ -5314,9 +5317,10 @@ private:
         const QPointF from = state.motion.placed() ? state.offset : QPointF();
         QPointF target = from + party_scene::clearPush(cover(from), announced, gap, approach, prefer.isNull() ? from : prefer)
             - from * keepClearSpring;
-        const QRectF drawn = cover(target);
-        target += QPointF(std::max(limit.left() - drawn.left(), std::min(0.0, limit.right() - drawn.right())),
-                          std::max(limit.top() - drawn.top(), std::min(0.0, limit.bottom() - drawn.bottom())));
+        // The stage, widened by where the performer's own path puts it.
+        const QRectF drawn = cover(target), allowed = limit.united(cover(QPointF()));
+        target += QPointF(std::max(allowed.left() - drawn.left(), std::min(0.0, allowed.right() - drawn.right())),
+                          std::max(allowed.top() - drawn.top(), std::min(0.0, allowed.bottom() - drawn.bottom())));
         state.offset = party_motion::follow(state.motion, target, now, width());
         if (!party_scene::keepsClear(cover(state.offset), text, kept))
             state.offset = party_motion::place(

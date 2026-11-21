@@ -771,8 +771,11 @@ and of the props, kind `prop`. One that flies, a flying robot or a delivered
 record in the air, keeps clear of the text only and passes in front of and
 behind the props and the scenery by depth: EagleRed circles the disco ball
 through the fans' raised props instead of steering around them. The stage
-reports what each performer keeps clear of in `keepClear.avoids`. An act that
-adds text or scenery publishes it the same way.
+reports what each performer keeps clear of in `keepClear.avoids`. A region
+never pushes a performer off the stage, and the stage does not hold one on it
+either: a performer whose own path leaves the stage, as EagleRed's does in the
+conga and a delivery robot's does as it arrives and leaves, follows it off and
+back. An act that adds text or scenery publishes it the same way.
 
 The act does not know how large the cast draws its performers, so the stage
 places them. Every frame it measures what each robot draws, carried record
