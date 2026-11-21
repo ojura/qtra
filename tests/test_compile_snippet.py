@@ -145,6 +145,39 @@ class CompileSnippetTests(unittest.TestCase):
             with self.assertRaisesRegex(BuildOracleError, "name --output"):
                 compile_module(root / "snippet.cpp", database, context="src/widget.cpp", dry_run=True)
 
+    def test_a_module_of_several_units_compiles_each_and_links_them(self) -> None:
+        """Every translation unit of the context's module target is compiled
+        with its own flags to an object of its own, and the objects are
+        linked; the source built takes the context's place."""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            database = self.make_database(root)
+            entries = json.loads(database.read_text(encoding="utf-8"))
+            entries[0]["output"] = "CMakeFiles/app_module.dir/src/widget.cpp.o"
+            helper = root / "src" / "helper.cpp"
+            helper.write_text("int helper() { return 2; }\n", encoding="utf-8")
+            entries.append({"directory": str(root), "file": str(helper),
+                            "output": "CMakeFiles/app_module.dir/src/helper.cpp.o",
+                            "arguments": ["/usr/bin/c++", "-DHELPER=1", "-O2", "-c", str(helper),
+                                          "-o", "helper.o"]})
+            database.write_text(json.dumps(entries), encoding="utf-8")
+            self.write_link_record(root, hostBinary="", sources=["src/widget.cpp", "src/helper.cpp", "src/helper.h"])
+            built = compile_module(root / "src" / "widget.cpp", database, stamp=False, dry_run=True)
+            units = built["units"]
+            self.assertEqual([unit["contextFile"] for unit in units],
+                             [str((root / "src" / "widget.cpp").resolve()), str(helper.resolve())])
+            for unit in units:
+                self.assertIn("-c", unit["arguments"])
+                self.assertTrue(unit["arguments"][-1].endswith(".o"), unit["arguments"])
+            self.assertIn("-DHELPER=1", units[1]["arguments"])
+            self.assertNotIn("-DHELPER=1", units[0]["arguments"])
+            arguments = built["arguments"]
+            self.assertIn("-shared", arguments)
+            for unit in units:
+                self.assertIn(unit["output"], arguments)
+            self.assertLess(arguments.index(units[1]["output"]), arguments.index("-lpulse-simple"))
+            self.assertEqual(arguments[-1], str((root / "app_module.so.new").resolve()))
+
     def test_agentctl_compile_stamps_with_the_host_binary_it_names(self) -> None:
         # The command line gives --host-binary as text; the oracle reads it as
         # the file whose build id stamps the module, over the link record's.

@@ -160,17 +160,22 @@ def _same_file_argument(token: str, entry: CompileEntry) -> bool:
 
 def derive_shared_object_command(
     entry: CompileEntry,
-    source: Path,
+    source: Path | Sequence[Path],
     output: Path,
     *,
     optimization: str | None = None,
     disable_access_control: bool = True,
     extra: Iterable[str] = (),
     link: Iterable[str] = (),
+    compile_only: bool = False,
 ) -> list[str]:
     """The compile-and-link command. `optimization` None keeps the context's
     own level, so a module built for a running host is the module its tests
-    ran; `link` follows the source, where the linker resolves it."""
+    ran; `link` follows the source, where the linker resolves it.
+
+    With `compile_only` the command compiles the one source to the object
+    `output`; without it, `source` may also be several inputs (the objects of a
+    module of several translation units), which it links into the module."""
     if optimization is not None and optimization not in {"O0", "Og", "O1", "O2", "O3", "Os", "Oz"}:
         raise BuildOracleError(f"unsupported optimization setting: {optimization}")
 
@@ -231,8 +236,35 @@ def derive_shared_object_command(
     visibility = [token for token in retained if token.startswith("-fvisibility=")]
     if visibility and visibility[-1] == "-fvisibility=hidden":
         retained.append(f"-Wl,--version-script={AGENT_MODULE_MAP}")
-    retained.extend(["-shared", str(source.resolve()), *link, "-o", str(output.resolve())])
+    inputs = [source] if isinstance(source, Path) else list(source)
+    if compile_only:
+        retained.extend(["-c", str(inputs[0].resolve()), "-o", str(output.resolve())])
+    else:
+        retained.extend(["-shared", *(str(item.resolve()) for item in inputs), *link, "-o", str(output.resolve())])
     return retained
+
+
+# The suffixes of a translation unit in a target's list of sources; the rest
+# of that list is headers.
+UNIT_SUFFIXES = {".c", ".cc", ".cpp", ".cxx", ".c++", ".C"}
+
+
+def companion_entries(database: Sequence[CompileEntry], entry: CompileEntry,
+                      record: dict[str, Any] | None) -> list[CompileEntry]:
+    """The other translation units of the module target the context belongs
+    to, as the database compiles them. A module of several units is built from
+    all of them, with the source being built in the context's place."""
+    if record is None or not record.get("target"):
+        return []
+    marker = f"CMakeFiles/{record['target']}.dir/"
+    if not entry.output or marker not in entry.output:
+        return []
+    base = Path(record.get("sourceDir", ""))
+    units = {(base / item).resolve() for item in record.get("sources", [])
+             if item and Path(item).suffix in UNIT_SUFFIXES}
+    return [candidate for candidate in database
+            if candidate.output and marker in candidate.output and candidate.file != entry.file
+            and candidate.file.resolve() in units]
 
 
 def derive_unit_command(
@@ -353,19 +385,24 @@ def build_id_definition(host_binary: Path | None) -> str | None:
 
 
 def record_interface(entry: CompileEntry, command: Sequence[str], source: Path, output: Path,
-                     overlay: Path | None = None) -> dict:
+                     overlay: Path | None = None,
+                     units: Sequence[tuple[Sequence[str], Path, Path]] = ()) -> dict:
     """Writes the module's interface record into `output`, the file the
     compile made. The record (tools/module_interface.py) is what a host decides
     by whether the module may load. Headers read from `overlay`, a host's
     headers placed as in the source tree, are recorded as the source tree's.
+    `units` are the compilations of a module of several translation units
+    (command, directory, source), whose headers the record covers together.
     Returns the record."""
     import module_interface
     build_dir = find_build_dir(entry)
     places = module_interface.trees(build_dir)
     if overlay is not None:
         places = [("source", overlay), *places]
+    compilations = [(list(unit), directory, unit_source) for unit, directory, unit_source in units] \
+        or [(list(command), entry.directory, source)]
     try:
-        interface = module_interface.record_for([(list(command), entry.directory, source)], places, build_dir)
+        interface = module_interface.record_for(compilations, places, build_dir)
         if entry.file != source:
             interface["context"] = module_interface.place_name(entry.file, places)
         module_interface.embed(output, interface)
@@ -577,7 +614,8 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
             if changed:
                 raise BuildOracleError(f"configuring {compile_db.parent} changed the host binary {changed[0]} "
                                        f"(before {before[changed[0]]}, after {after[changed[0]]}); nothing was built")
-    entry = select_entry(load_database(compile_db), context or str(source))
+    database = load_database(compile_db)
+    entry = select_entry(database, context or str(source))
     record = load_link_record(compile_db, entry.file)
     if output is None:
         # Only the target's own source goes to the target's output; another
@@ -599,33 +637,58 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
         tokens.append(definition)
         built_for = read_build_id(binary)
     staging = output.with_name(output.name + ".new")
-    command = derive_shared_object_command(entry, source, staging, optimization=optimization,
-                                           disable_access_control=not respect_access_control,
-                                           extra=tokens, link=link_arguments(record))
+    options = dict(optimization=optimization, disable_access_control=not respect_access_control, extra=tokens)
+    # A module of several translation units: each is compiled to an object of
+    # its own, with its own flags and its own dependency listing, and the
+    # objects are linked. A module of one is compiled and linked in one step.
+    units = [(entry, source), *((companion, companion.file) for companion in companion_entries(database, entry, record))]
+    objects = [staging.with_name(f"{staging.name}.{index}.o") for index in range(len(units))] if len(units) > 1 else []
+    compiles = [derive_shared_object_command(unit, unit_source, unit_object, compile_only=True, **options)
+                for (unit, unit_source), unit_object in zip(units, objects)]
+    command = derive_shared_object_command(entry, objects or source, staging, link=link_arguments(record), **options)
     host_record = overlay = None
     if host is not None:
         import module_interface
         host_record, found, overlay = host_overlay(entry, host)
         source_tree = dict(module_interface.trees(find_build_dir(entry)))["source"]
         command = module_interface.search_path_with(command, overlay, source_tree, entry.directory)
+        compiles = [module_interface.search_path_with(unit_command, overlay, source_tree, unit.directory)
+                    for unit_command, (unit, _unit_source) in zip(compiles, units)]
     result = command_record(entry, command, output)
     result.update(target=(record or {}).get("target"), buildId=built_for)
+    if compiles:
+        result["units"] = [command_record(unit, unit_command, unit_object)
+                           for unit_command, (unit, _unit_source), unit_object in zip(compiles, units, objects)]
     if overlay is not None:
         result["hostInterface"] = {**found, "overlay": str(overlay)}
     if configured:
         result["configured"] = configured
     if dry_run:
         return result
-    listing = staging.with_name(staging.name + ".d")
     head = source_revision(entry.file.parent)
     started = time.time_ns()
-    completed = subprocess.run([*command, "-MD", "-MF", str(listing)], cwd=entry.directory, check=False)
-    if completed.returncode != 0:
-        raise BuildOracleError(f"compiler exited with status {completed.returncode}")
+    listings: list[tuple[Path, Path]] = []
+    steps = [(unit_command, unit.directory) for unit_command, (unit, _unit_source) in zip(compiles, units)] \
+        or [(command, entry.directory)]
+    for index, (step, directory) in enumerate(steps):
+        listing = staging.with_name(f"{staging.name}.{index}.d")
+        listings.append((listing, directory))
+        completed = subprocess.run([*step, "-MD", "-MF", str(listing)], cwd=directory, check=False)
+        if completed.returncode != 0:
+            raise BuildOracleError(f"compiler exited with status {completed.returncode}"
+                                   + (f" compiling {units[index][1]}" if compiles else ""))
+    if compiles:
+        completed = subprocess.run(command, cwd=entry.directory, check=False)
+        for unit_object in objects:
+            unit_object.unlink(missing_ok=True)
+        if completed.returncode != 0:
+            raise BuildOracleError(f"linking the {len(objects)} objects exited with status {completed.returncode}")
     if not staging.is_file():
         raise BuildOracleError(f"compiler succeeded but did not create {staging}")
     if interface or host_record is not None:
-        written = record_interface(entry, command, source, staging, overlay)
+        written = record_interface(entry, command, source, staging, overlay,
+                                   units=[(unit_command, unit.directory, unit_source)
+                                          for unit_command, (unit, unit_source) in zip(compiles, units)])
         result["interfaceHeaders"] = len(written["headers"])
         if host_record is not None:
             import module_interface
@@ -638,8 +701,10 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
                                        f"refuse it: {verdict['reason']}")
     # A file the compiler read that changed after the compile started may be
     # in the module in either version, and the record may describe the other.
-    changed = [path for path in dependencies(listing, entry.directory) if path.exists() and path.stat().st_mtime_ns > started]
-    listing.unlink(missing_ok=True)
+    changed = [path for listing, directory in listings for path in dependencies(listing, directory)
+               if path.exists() and path.stat().st_mtime_ns > started]
+    for listing, _directory in listings:
+        listing.unlink(missing_ok=True)
     if changed:
         staging.unlink(missing_ok=True)
         raise BuildOracleError(f"{changed[0]} changed while {source.name} was compiled" + (f", and {len(changed) - 1} more files" if len(changed) > 1 else "")
