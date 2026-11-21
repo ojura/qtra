@@ -2294,10 +2294,16 @@ public:
     // test passes an object of its own.
     static Des* acquire(QObject* host = QCoreApplication::instance())
     {
-        auto* port = static_cast<Des*>(host->findChild<QObject*>(QStringLiteral("qtraDes"), Qt::FindDirectChildrenOnly));
+        Des* port = find(host);
         if (!port) port = new Des(host);
         if (port->property("qtraDesEngineVersion").toInt() < DesMachine::version) DesMachine::install(port);
         return port;
+    }
+    // The port when a module has created it, or null. Unlike acquire it
+    // creates nothing and installs no engine, for a caller that only reads.
+    static Des* find(QObject* host = QCoreApplication::instance())
+    {
+        return host ? static_cast<Des*>(host->findChild<QObject*>(QString::fromLatin1(portName), Qt::FindDirectChildrenOnly)) : nullptr;
     }
     // One verb to the engine that is installed now.
     QJsonObject call(const QString& verb, const QJsonObject& arguments = {}, const DesHooks* hooks = nullptr)
@@ -2490,7 +2496,9 @@ public:
     QJsonObject status() { return call(QStringLiteral("status")); }
 
 private:
-    explicit Des(QObject* host) : QObject(host) { setObjectName(QStringLiteral("qtraDes")); }
+    // The port's object name, which every module's header finds it by.
+    static constexpr const char* portName = "qtraDes";
+    explicit Des(QObject* host) : QObject(host) { setObjectName(QString::fromLatin1(portName)); }
     // What an answer of post or of ask("lacking") says is missing.
     static DesOffer offerOf(const QJsonObject& answer, const QString& labels)
     {

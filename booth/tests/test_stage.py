@@ -37,6 +37,12 @@ BUILD = Path(os.environ.get("RUNTIME_AGENT_TEST_BUILD_DIR", preset_tree(ROOT)))
 # The controller's endpoint module.
 ENDPOINT = BUILD / "agent_snippet_des.so"
 WINDOW_CAPTURE = BUILD / "agent_snippet_window_capture.so"
+# Reads what qtra::drawingWidget() answers, the GL state beside it and the
+# controller's refusal, and shows or hides the cube's window
+# (tests/drawing_probe_module.cpp).
+DRAWING_PROBE = BUILD / "test_drawing_probe.so"
+# The Möbius module's descriptor name, the prefix of its handover entry.
+MOBIUS_NAME = "rotating translucent Mobius strip around the scene"
 
 
 def cover_png(rgb, width=64, height=64):
@@ -1469,6 +1475,89 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertIn("inside the cube's paint", model["guardReason"])
         self.assertIn("partyStage", [guard["owner"] for guard in model["guards"]])
         self.assertEqual(run(endpoint, "gui", {})["outcome"], "completed")
+
+    def drawing_probe(self):
+        """Loads the drawing probe and returns a function that runs it under an
+        executor and returns the finished operation's data."""
+        probe = self.client.request("snippet.load", {"path": str(DRAWING_PROBE)})["moduleId"]
+
+        def run(executor, request):
+            started = self.client.request("snippet.run", {"moduleId": probe, "executor": executor, "request": request})
+            return self.client.wait_for_operation(started["operationId"], timeout=10)["data"]
+
+        return run
+
+    def hide_the_cube_window(self, probe):
+        """Hides the cube's window, so no paint arrives and queued render work
+        runs only in the frame the cube forces through grabFramebuffer(); shows
+        it again when the test ends."""
+        self.assertEqual(probe("gui", {"action": "window", "shown": False})["outcome"], "completed")
+        self.addCleanup(lambda: self.process.poll() is not None or probe("gui", {"action": "window", "shown": True}))
+
+    def test_a_render_run_in_a_forced_frame_leaves_the_controller_and_the_stage_working(self):
+        # The case that froze the controller: render work ran in the frame the
+        # cube forced while its window got no paints, grabFramebuffer() left the
+        # cube's context current with its framebuffer bound, and every later
+        # call on the GUI thread read as inside the cube's paint.
+        self.run_stage(stateFile=str(self.state_file))
+        probe = self.drawing_probe()
+        self.hide_the_cube_window(probe)
+        inside = probe("render", {})
+        self.assertEqual(inside["outcome"], "completed", inside)
+        reading = inside["result"]
+        self.assertEqual(reading["drawingWidget"], "cubeView", reading)
+        cube = next(w for w in reading["openglWidgets"] if w["name"] == "cubeView")
+        self.assertFalse(cube["inPaintEvent"], "the window is hidden, so the render run ran in a forced frame")
+        self.assertTrue(cube["paintingActive"], cube)
+
+        after = probe("gui", {})
+        self.assertEqual(after["outcome"], "completed", after)
+        self.assertIsNone(after["result"]["drawingWidget"], after)
+        self.assertEqual(after["result"]["controller"]["refusal"], "", after)
+        self.assertEqual(self.des_model()["guardReason"], "")
+        # A command to the stage under gui runs, and the render executor is
+        # still refused, by the same check.
+        self.run_stage()
+        refused = self.client.request("snippet.run", {"moduleId": self.module, "executor": "render",
+                                                      "request": {"stateFile": str(self.state_file)}})
+        refused = self.client.wait_for_operation(refused["operationId"], timeout=10)["data"]
+        self.assertEqual(refused["outcome"], "failed", refused)
+        self.assertIn("executor=gui", json.dumps(refused))
+        self.run_stage()
+
+    def test_the_stages_own_effect_change_in_a_forced_frame_leaves_the_controller_working(self):
+        # The stage puts render work on the cube by itself: a change of the
+        # scene's effect triggers the Möbius module's action, whose handler
+        # queues the install for the cube's next frame (snippets/mobius_ring.cpp).
+        def handover():
+            try:
+                return self.client.request("stash.get", {"key": MOBIUS_NAME + "/handover"})
+            except RuntimeError:
+                return {}
+
+        self.run_stage(stateFile=str(self.state_file))
+        probe = self.drawing_probe()
+        self.hide_the_cube_window(probe)
+        # The handler takes the queue only while the cube's context is not
+        # current on the GUI thread; with it current it installs at once.
+        released = probe("gui", {"action": "releaseCurrentContext"})
+        self.assertEqual(released["outcome"], "completed", released)
+        before = probe("gui", {})["result"]
+        self.assertFalse(next(w for w in before["openglWidgets"] if w["name"] == "cubeView")["contextCurrent"], before)
+        self.assertFalse(handover().get("installed", False), "the ring is off before the effect changes")
+
+        self.state["revision"] += 1
+        self.state["scene"]["effect"] = 2
+        self.write_state()
+        # The ring is installed only by the queued callback, which with the
+        # window hidden runs in the frame the cube forces.
+        self.eventually(lambda: handover().get("installed") is True, "the ring's queued install did not run")
+
+        after = probe("gui", {})
+        self.assertEqual(after["outcome"], "completed", after)
+        self.assertIsNone(after["result"]["drawingWidget"], after)
+        self.assertEqual(after["result"]["controller"]["refusal"], "", after)
+        self.run_stage()
 
     def magic(self, words, enter=True):
         """Types into the Magic box and, by default, presses Enter and waits for

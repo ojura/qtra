@@ -27,9 +27,12 @@ namespace party_scene {
 
 // The guard the stage and the dance register with the controller, and the
 // check their run and release make: inside a widget's drawing
-// (qtra::drawingWidget()), such as the cube's paint that the render executor
-// runs in, their callbacks would build or delete widgets in the middle of Qt's
-// repaint. `whose` starts the reason, as in "the stage's".
+// (qtra::drawingWidget()), such as the cube's paintGL() that the render
+// executor runs in, their callbacks would build or delete widgets in the middle
+// of Qt's repaint. The function reads Qt's own marks of a drawing in progress,
+// so it names the cube inside every paintGL(), a paint event's or a frame the
+// cube forces through grabFramebuffer(), and stops naming it when paintGL()
+// returns. `whose` starts the reason, as in "the stage's".
 inline std::function<QString()> drawingGuard(const QString& whose, QPointer<QWidget> cube)
 {
     return [whose, cube] {

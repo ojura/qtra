@@ -201,7 +201,11 @@ The stage's and the dance's callbacks build and delete widgets, which must not
 happen inside Qt's repaint. Both modules register the same guard,
 `party_scene::drawingGuard()` (`booth/stage/des_commands.h`): it refuses while
 `qtra::drawingWidget()` names a widget, and says whether that widget is the
-cube, whose paint the render executor runs in. While it refuses, the engine holds
+cube, whose paint the render executor runs in. `drawingWidget()` reads Qt's own
+marks of a drawing in progress (`include/agent/painting.h`): it names the cube
+inside every `paintGL()`, also one the cube forces through `grabFramebuffer()`
+while its window gets no frames, and stops naming it as soon as `paintGL()` has
+returned. While it refuses, the engine holds
 evaluations back as [Guards](../../docs/discrete-events.md#guards) describes.
 The modules' run and release refuse the render executor by the same check. The
 controller's model lists the two guards by their owners, `partyStage` and

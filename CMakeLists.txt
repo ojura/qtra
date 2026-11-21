@@ -858,6 +858,16 @@ if(BUILD_TESTING)
     set_target_properties(test_local_target PROPERTIES PREFIX "" OUTPUT_NAME "test_local_target")
     agent_module(test_local_target)
 
+    # Reads what qtra::drawingWidget() answers with the GL state beside it, and
+    # releases a context left current outside a drawing, for
+    # tests/test_drawing_widget.py and for an application's host: see the file.
+    add_library(test_drawing_probe MODULE tests/drawing_probe_module.cpp)
+    target_include_directories(test_drawing_probe PRIVATE include src)
+    target_link_libraries(test_drawing_probe PRIVATE
+        Qt6::Core Qt6::Gui Qt6::Widgets Qt6::OpenGL Qt6::OpenGLWidgets)
+    set_target_properties(test_drawing_probe PROPERTIES PREFIX "" OUTPUT_NAME "test_drawing_probe")
+    agent_module(test_drawing_probe)
+
     # The general patch_bind, the operator's release and the module check, for a
     # host built before them: see the file. It contains the interface record of
     # the host it is meant for, built from that host's build directory, which

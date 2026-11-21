@@ -130,8 +130,8 @@ class WindowCapture(unittest.TestCase):
         self.assertIsNone(self.process.poll(), "the host exited")
 
     def test_refuses_to_capture_inside_a_paint(self) -> None:
-        # The host's render executor runs a call with its OpenGL widget's
-        # context current and framebuffer bound, inside the widget's drawing.
+        # The host's render executor runs a call inside its OpenGL widget's
+        # paintGL(), where Qt marks the widget's painting active.
         refused = self.run_module({"bytes": True}, executor="render")
         self.assertEqual(refused["outcome"], "failed", refused)
         self.assertIn("executor=gui", str(refused))

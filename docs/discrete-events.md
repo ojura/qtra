@@ -631,7 +631,8 @@ only the engine depends on the engine's memory layout.
 
 - **The port.** `Des` is a QObject child of the application object named
   `qtraDes`, whose only state is two properties. `Des::acquire()` finds it or
-  creates it. Its property `qtraDesEngine` holds the installed engine and
+  creates it, and installs its own engine when that is newer; `Des::find()`
+  only finds it, for a caller that reads and must not install an engine. Its property `qtraDesEngine` holds the installed engine and
   `qtraDesEngineVersion` that engine's version. Every module, whichever version
   of the header it was built from, sees the same object, and the port outlives
   every module and every window.
