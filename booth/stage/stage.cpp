@@ -73,9 +73,7 @@
 #include <QStyledItemDelegate>
 #include <QStatusBar>
 #include <QTextBrowser>
-#include <QTextBlock>
 #include <QTextCursor>
-#include <QTextDocument>
 #include <QTextLayout>
 #include <QTimer>
 #include <QThread>
@@ -1157,42 +1155,25 @@ struct ConsoleStyle {
     static inline const QString warning = deskPalette().warning.name();
 };
 
-// A link in a browser that does not act when clicked, such as a work mark,
-// only explains itself in a tooltip. It gets a dotted underline in its own
-// colour, so it reads as "hover for more" next to links that act. Which links
-// act is the browser's partyClickableLinkSchemes property, the list its click
-// handler and the cursor scope read; Qt's HTML import has no dotted underline,
-// so the format is set on the document after each render.
-static void underlineExplainingLinks(QTextBrowser* browser)
-{
-    // Without the property every link acts (the cursor scope's reading too).
-    const QVariant listed = browser->property("partyClickableLinkSchemes");
-    if (!listed.isValid()) return;
-    const QStringList clickable = listed.toStringList();
-    QTextDocument* document = browser->document();
-    // Collected first: merging a format splits fragments under an iterator.
-    struct Span { int position, length; QColor colour; };
-    std::vector<Span> spans;
-    for (QTextBlock block = document->begin(); block.isValid(); block = block.next())
-        for (auto it = block.begin(); !it.atEnd(); ++it) {
-            const QTextFragment fragment = it.fragment();
-            const QTextCharFormat format = fragment.charFormat();
-            if (format.isAnchor() && !clickable.contains(QUrl(format.anchorHref()).scheme()))
-                spans.push_back({fragment.position(), fragment.length(), format.foreground().color()});
-        }
-    QTextCursor cursor(document);
-    for (const Span& span : spans) {
-        QTextCharFormat dotted;
-        dotted.setUnderlineStyle(QTextCharFormat::DotLine);
-        dotted.setUnderlineColor(span.colour);
-        cursor.setPosition(span.position);
-        cursor.setPosition(span.position + span.length, QTextCursor::KeepAnchor);
-        cursor.mergeCharFormat(dotted);
-    }
-}
-
 class RequestDesk final : public QDockWidget {
 public:
+    // The transcript's links that act when clicked. The click handler, the
+    // cursor scope (through the chat's partyClickableLinkSchemes property) and
+    // chatLink read this list; a work mark only explains itself in a tooltip.
+    static const QStringList& clickableChatSchemes()
+    {
+        static const QStringList schemes{QStringLiteral("recall"), QStringLiteral("job"), QStringLiteral("insert")};
+        return schemes;
+    }
+    // Every link in the transcript. One that acts has no underline; one that
+    // only explains itself in a tooltip gets a dotted underline in its own
+    // colour, which Qt's HTML import reads from text-underline-style.
+    static QString chatLink(const QString& scheme, const QString& target, const QString& style, const QString& text)
+    {
+        const QString decoration = clickableChatSchemes().contains(scheme) ? QStringLiteral("text-decoration:none")
+                                                                           : QStringLiteral("text-underline-style:dotted");
+        return QStringLiteral("<a href='%1:%2' style='%3;%4'>%5</a>").arg(scheme, target, style, decoration, text);
+    }
     // `console` is the console the previous stage generation kept in its
     // handover entry (consoleState()).
     RequestDesk(QMainWindow* window, const QString& baseUrl, party_scene::Commands* commands, const QJsonObject& console)
@@ -1250,13 +1231,9 @@ public:
         presence_->setFixedHeight(73); presence_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         chat_ = new QTextBrowser(body); chat_->setObjectName(QStringLiteral("partyChat"));
         chat_->setOpenLinks(false);
-        // The transcript's links that act when clicked, read by the cursor scope
-        // too, so the hand shows over these and nowhere else. A work mark only
-        // explains itself in a tooltip.
-        static const QStringList clickableLinks{QStringLiteral("recall"), QStringLiteral("job"), QStringLiteral("insert")};
-        chat_->setProperty("partyClickableLinkSchemes", clickableLinks);
+        chat_->setProperty("partyClickableLinkSchemes", clickableChatSchemes());
         connect(chat_, &QTextBrowser::anchorClicked, this, [this](const QUrl& url) {
-            if (!clickableLinks.contains(url.scheme())) return;
+            if (!clickableChatSchemes().contains(url.scheme())) return;
             if (url.scheme() == QStringLiteral("recall") && url.path().toLongLong() == lastSentId_) recallMessage();
             // A console job's line, or a command named in the console, goes
             // back into the Magic box for editing.
@@ -2270,8 +2247,8 @@ private:
             if (!command) continue;
             const QString inserted = QStringLiteral("/") + match.captured(2) + (command->usage.isEmpty() ? QString() : QStringLiteral(" "));
             html += words.mid(last, match.capturedStart(2) - 1 - last).toHtmlEscaped();
-            html += QStringLiteral("<a href='insert:%1' style='color:%2;text-decoration:none'>/%3</a>")
-                .arg(QString::fromUtf8(QUrl::toPercentEncoding(inserted)), ConsoleStyle::command, match.captured(2).toHtmlEscaped());
+            html += chatLink(QStringLiteral("insert"), QString::fromUtf8(QUrl::toPercentEncoding(inserted)), QStringLiteral("color:") + ConsoleStyle::command,
+                             QStringLiteral("/") + match.captured(2).toHtmlEscaped());
             last = match.capturedEnd(2);
         }
         return html + words.mid(last).toHtmlEscaped();
@@ -2303,12 +2280,12 @@ private:
                                                                      : QStringLiteral("#%1&nbsp;&nbsp;%2").arg(job.id).arg(job.sender.toHtmlEscaped()))
             : QStringLiteral("#%1&nbsp;&nbsp;%2&nbsp;&nbsp;%3").arg(job.id)
                   .arg(QDateTime::fromMSecsSinceEpoch(job.started).toString(QStringLiteral("HH:mm:ss")), job.sender.toHtmlEscaped());
-        QString html = QStringLiteral("<p style='margin:%1px 0 2px %2px;font-family:\"DejaVu Sans Mono\",monospace;font-size:%3px'>"
-                                      "<a href='job:%4' style='color:%5;text-decoration:none'>%6 /%7</a>%8"
-                                      "<span style='color:%9;font-size:%10px'>&nbsp;&nbsp;%11</span></p>")
-            .arg(depth ? 2 : 9).arg(depth ? 14 + 22 * depth - 18 : 0).arg(UiMetrics::secondary)
-            .arg(job.id).arg(ConsoleStyle::command, depth ? QStringLiteral("↳") : QStringLiteral("›"), parsed.word.toHtmlEscaped(), arguments,
-                 ConsoleStyle::muted).arg(UiMetrics::small).arg(meta);
+        const QString link = chatLink(QStringLiteral("job"), QString::number(job.id), QStringLiteral("color:") + ConsoleStyle::command,
+                                      (depth ? QStringLiteral("↳") : QStringLiteral("›")) + QStringLiteral(" /") + parsed.word.toHtmlEscaped());
+        QString html = QStringLiteral("<p style='margin:%1px 0 2px %2px;font-family:\"DejaVu Sans Mono\",monospace;font-size:%3px'>%4%5"
+                                      "<span style='color:%6;font-size:%7px'>&nbsp;&nbsp;%8</span></p>")
+            .arg(QString::number(depth ? 2 : 9), QString::number(depth ? 14 + 22 * depth - 18 : 0), QString::number(UiMetrics::secondary),
+                 link, arguments, ConsoleStyle::muted, QString::number(UiMetrics::small), meta);
         // Output lines and the runs this run started, in the order they happened;
         // a step's announcement comes before the run it starts.
         struct Item { quint64 seq; const ConsoleLine* line; const ConsoleJob* child; };
@@ -2784,7 +2761,7 @@ private:
         });
         QString html;
         for (const auto& entry : entries) html += entry.html;
-        chat_->setHtml(html); underlineExplainingLinks(chat_); scroll->setValue(oldScroll); workPresentation_ = workStates();
+        chat_->setHtml(html); scroll->setValue(oldScroll); workPresentation_ = workStates();
         renderedAt_ = consoleClock_.elapsed();
         if (atBottom) animateChatToBottom();
     }
@@ -2808,11 +2785,13 @@ private:
             else if (state == QStringLiteral("unconfirmed")) { mark = QStringLiteral("?"); colour = QStringLiteral("#f2c476"); }
             else if (state == QStringLiteral("completed")) { mark = QStringLiteral("◆"); colour = QStringLiteral("#8ed8bd"); }
             else if (state == QStringLiteral("cancelled")) { mark = QStringLiteral("–"); colour = QStringLiteral("#8593a6"); }
-            work = recorded ? QStringLiteral(" <a href='work:%1' style='font-family:monospace;color:%2;text-decoration:none'>%3</a>").arg(id.toHtmlEscaped(), colour, mark)
+            work = recorded ? QStringLiteral(" ") + chatLink(QStringLiteral("work"), id.toHtmlEscaped(), QStringLiteral("font-family:monospace;color:") + colour, mark)
                 : QStringLiteral(" <span style='font-family:monospace;color:%1'>%2</span>").arg(colour, mark);
         }
         const QString recall = dj ? QString() : canRecall(message)
-            ? QStringLiteral(" <a href='recall:%1' style='color:#b3f4fa;font-family:monospace;font-size:%2px;font-weight:bold;text-decoration:none'>&nbsp;×&nbsp;</a>").arg(lastSentId_).arg(UiMetrics::icon)
+            ? QStringLiteral(" ") + chatLink(QStringLiteral("recall"), QString::number(lastSentId_),
+                                             QStringLiteral("color:#b3f4fa;font-family:monospace;font-size:%1px;font-weight:bold").arg(UiMetrics::icon),
+                                             QStringLiteral("&nbsp;×&nbsp;"))
             : QStringLiteral(" <span style='font-family:monospace;font-size:%1px'>&nbsp;&nbsp;&nbsp;</span>").arg(UiMetrics::icon);
         return QStringLiteral("<p style='margin:8px 0 13px'><b style='color:%1'>%2</b>%3%4%5<br><span style='color:#f0f2f7'>%6</span></p>")
             .arg(dj ? QStringLiteral("#ff9a58") : QStringLiteral("#7de4ed"), author.toHtmlEscaped(), receipt,
