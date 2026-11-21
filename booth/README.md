@@ -405,6 +405,34 @@ display range only after interpolation, so the note holds until that start.
 `waiting`, `paused`, `held` and `finished` hold the note. Cue text and bounds stay fixed
 while the note and highlight progress through each syllable.
 
+### External karaoke tracks
+
+Every track can show its source lyrics ([Current-track lyrics](#current-track-lyrics)).
+An external karaoke track is one sung from a timing file an agent prepares and
+loads, as above. Declare it as soon as a guest asks for it, before the file
+exists:
+
+```sh
+python3 booth/service/djctl.py karaoke --json '{"command":"external","trackUri":"spotify:track:…","title":"Rasputin"}'
+python3 booth/service/djctl.py karaoke --json '{"command":"release","trackUri":"spotify:track:…"}'
+```
+
+A declared track, and the track a loaded Spotify timing file belongs to, may enter
+the Spotify queue or start only when the timing file for that exact recording
+(and occurrence, once bound) is loaded and the stage reports showing its karaoke.
+Until then the service keeps its request pending while later requests go on, and
+refuses at once a next, skip, previous or resume that would start it: HTTP 409
+with `dispatched:false` and the missing conditions, `timing` and `stage`. A pause
+is never held. A declared track is released once it has played, or with `release`.
+
+`state.externalKaraoke` publishes the gate: `next`, `current` and `previous` (the
+tracks those commands would start, each with `external`, `ready` and `missing`),
+`tracks` (the external karaoke tracks with their held requests) and `stage` (the
+stage's last report and whether it still counts). The stage reports with
+`{"command":"stage","active":true,"trackUri":…}` at least every 10 seconds while
+it shows a timing file, and `active:false` when it stops; a report older than 30
+seconds does not count.
+
 ## State and recovery
 
 Runtime data lives in `~/.local/state/larics-dj/`:

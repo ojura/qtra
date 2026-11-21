@@ -56,6 +56,11 @@ WORK_STATES = ('active', 'waiting', 'blocked', 'completed', 'cancelled')
 # modules embed when they are built.
 SONG_THEMES = tuple(theme['id'] for theme in json.loads(
     (Path(__file__).resolve().parent.parent / 'plugins/song-themes.json').read_text(encoding='utf-8'))['themes'])
+# The stage reports what its karaoke panel shows at least every 10 s while it
+# shows a prepared timing file; an older report does not count.
+KARAOKE_STAGE_REPORT_MS = 30000
+EXTERNAL_KARAOKE_MISSING = {'timing': 'its prepared timing file for this exact recording is not loaded',
+                            'stage': 'the stage has not reported showing its karaoke'}
 
 
 def now_ms():
@@ -101,6 +106,16 @@ def lyrics_request(query):
     if not TRACK.fullmatch(result['expectedUri']):
         raise ValueError('expectedUri must be the actual canonical Spotify track URI.')
     return result
+
+
+class ExternalKaraokeNotReady(Exception):
+    """A command would put an external karaoke track in the queue or start it
+    before it is ready. It is refused at once; nothing is queued or retried."""
+    def __init__(self, action, entry):
+        self.action, self.entry = action, entry
+        name = entry.get('title') or entry.get('uri')
+        super().__init__(f'{name} is an external karaoke track and is not ready to start: '
+                         + '; '.join(EXTERNAL_KARAOKE_MISSING[item] for item in entry['missing']) + '.')
 
 
 class SearchRejected(ValueError):
@@ -260,6 +275,12 @@ class Party:
             self.scene['effect'] = 0
         self.scene_manual_until = 0
         self.karaoke = Karaoke(self.setting('karaoke'))
+        # External karaoke tracks the DJ has declared, by URI: performances
+        # sung from a timing file an agent prepares and loads, not from the
+        # source lyrics every track has. And what the stage last reported
+        # about its karaoke panel.
+        self.external_karaoke = self.setting('externalKaraoke', {})
+        self.karaoke_stage = {'active': False, 'trackUri': None, 'reportedAt': 0}
         self.mood_votes = {}
         self.captions = self._load_captions()
         self.caption_index = 0
@@ -662,12 +683,71 @@ class Party:
                 'bookEnabled': self.book_enabled, 'bookMoment': self.book_moment,
                 'speech': self.audio.snapshot() if self.audio else {'available': False, 'enabled': False},
                 'karaoke': self.karaoke.snapshot(now_playing, self.spotify['connected'], now_ms()),
+                'externalKaraoke': self._karaoke_gate(),
                 'title': 'LARICS / LYRICS'}
             return result
 
     def _publish(self):
         self.revision += 1
         atomic_json(self.data / 'state.json', self.snapshot())
+
+    # The external karaoke gate. An external karaoke track is sung from a
+    # timing file an agent prepares and loads (the karaoke sheet), not from the
+    # source lyrics every track has: one the DJ declared (karaoke command
+    # external) or the one the loaded timing file belongs to. It may enter the
+    # Spotify queue or start only when the timing file for that exact
+    # recording is loaded and the stage reports showing its karaoke. Every
+    # queue dispatch, next, skip and resume passes _require_karaoke; the state
+    # publishes the same facts as externalKaraoke, which the stage's transport
+    # conditions read.
+    def _karaoke_entry(self, item):
+        """Whether the track `item` (an occurrence, or a request's URI) may start."""
+        uri, uid = (item or {}).get('uri'), (item or {}).get('uid')
+        sheet = self.karaoke.sheet if self.karaoke.sheet and self.karaoke.sheet.get('source') == 'spotify' else None
+        declared = self.external_karaoke.get(uri) if uri else None
+        external = bool(uri) and (declared is not None or bool(sheet and sheet.get('trackUri') == uri))
+        missing = []
+        if external:
+            if not (sheet and sheet.get('trackUri') == uri
+                    and (not sheet.get('trackUid') or not uid or sheet['trackUid'] == uid)):
+                missing.append('timing')
+            stage = self.karaoke_stage
+            if not (stage['active'] and stage['trackUri'] == uri
+                    and now_ms() - stage['reportedAt'] <= KARAOKE_STAGE_REPORT_MS):
+                missing.append('stage')
+        title = (declared or {}).get('title') or (item or {}).get('title')
+        return {'uri': uri, 'uid': uid, 'title': title, 'external': external, 'ready': not missing, 'missing': missing}
+
+    def _previous_track(self):
+        rows = self.db.execute("SELECT payload FROM events WHERE kind='track' ORDER BY id DESC LIMIT 2").fetchall()
+        return json.loads(rows[1]['payload']) if len(rows) > 1 else None
+
+    def _karaoke_gate(self):
+        queue = self.playback.get('queue') or []
+        sheet = self.karaoke.sheet if self.karaoke.sheet and self.karaoke.sheet.get('source') == 'spotify' else None
+        uris = list(self.external_karaoke)
+        if sheet and sheet.get('trackUri') not in uris:
+            uris.append(sheet['trackUri'])
+        held = collections.defaultdict(list)
+        for row in self.db.execute("SELECT id, uri FROM requests WHERE status='pending' ORDER BY created_at"):
+            held[row['uri']].append(row['id'])
+        tracks = []
+        for uri in uris:
+            entry = self._karaoke_entry({'uri': uri})
+            tracks.append({**entry, 'heldRequests': held.get(uri, []) if not entry['ready'] else []})
+        stage = self.karaoke_stage
+        return {'next': self._karaoke_entry(queue[0] if queue else None),
+                'current': self._karaoke_entry(self.playback.get('nowPlaying')),
+                'previous': self._karaoke_entry(self._previous_track()),
+                'tracks': tracks,
+                'stage': {'active': stage['active'], 'trackUri': stage['trackUri'],
+                          'fresh': now_ms() - stage['reportedAt'] <= KARAOKE_STAGE_REPORT_MS}}
+
+    def _require_karaoke(self, action, item):
+        entry = self._karaoke_entry(item)
+        if not entry['ready']:
+            raise ExternalKaraokeNotReady(action, entry)
+        return entry
 
     def _lyrics_recording(self, target, generation=None):
         """Check the accepted observation while the caller holds Party.lock."""
@@ -1256,6 +1336,17 @@ class Party:
                 if direction not in ('next', 'previous') or not all(isinstance(value, str) and value.strip() and len(value) <= 512
                                                                   for value in (current_uid, device_id)):
                     raise ValueError('Supply next or previous direction and the expected current occurrence/device IDs.')
+            # What each command would start, checked before anything is sent.
+            # A pause never starts a track.
+            if action == 'next' or (action == 'skip' and direction == 'next'):
+                self._require_karaoke(action, (self.playback.get('queue') or [None])[0])
+            if action == 'resume' or (action == 'playback' and paused is False):
+                self._require_karaoke(action, self.playback.get('nowPlaying'))
+            if action == 'skip' and direction == 'previous':
+                # Spotify restarts the current track or returns to the one
+                # before it, depending on how far the current one has played.
+                self._require_karaoke(action, self.playback.get('nowPlaying'))
+                self._require_karaoke(action, self._previous_track())
             if action == 'scene' and 'songVisual' in body:
                 visual = body['songVisual']
                 if visual is not None and (not isinstance(visual, dict) or set(visual) != {'trackUid', 'theme'}
@@ -1336,6 +1427,26 @@ class Party:
                 self.set_setting('scene', self.scene)
                 self._event('scene', self.scene)
                 result = {'scene': self.scene}
+            elif action == 'karaoke' and body.get('command') in ('external', 'release'):
+                uri = body.get('trackUri')
+                if not isinstance(uri, str) or not TRACK.fullmatch(uri) or set(body) - {'command', 'trackUri', 'title'}:
+                    raise ValueError('Declare or release an external karaoke track with its exact trackUri '
+                                     '(and an optional title).')
+                if body['command'] == 'external':
+                    title = clean(body.get('title', ''), 180) if body.get('title') is not None else ''
+                    self.external_karaoke[uri] = {'title': title or None, 'declaredAt': now_ms()}
+                else:
+                    self.external_karaoke.pop(uri, None)
+                self.set_setting('externalKaraoke', self.external_karaoke)
+                self._event('karaoke', {'command': body['command'], 'trackUri': uri})
+                result = {'externalKaraoke': self._karaoke_gate()}
+            elif action == 'karaoke' and body.get('command') == 'stage':
+                active, uri = body.get('active'), body.get('trackUri')
+                if (type(active) is not bool or set(body) - {'command', 'active', 'trackUri'}
+                        or (active and (not isinstance(uri, str) or not TRACK.fullmatch(uri)))):
+                    raise ValueError('The stage reports active true with the trackUri it shows, or active false.')
+                self.karaoke_stage = {'active': active, 'trackUri': uri if active else None, 'reportedAt': now_ms()}
+                result = {'externalKaraoke': self._karaoke_gate()}
             elif action == 'karaoke':
                 self.karaoke.control(body, self.snapshot()['nowPlaying'], now_ms())
                 self.set_setting('karaoke', self.karaoke.saved())
@@ -1463,6 +1574,7 @@ class Party:
     def _apply_observation(self, status):
         """Reconcile one Spotify observation while the caller holds self.lock."""
         connected_before = self.spotify['connected']
+        previous_uri = (self.playback.get('nowPlaying') or {}).get('uri')
         self.playback = status
         self.spotify = {'connected': True, 'error': None, 'mode': self.client.mode,
                         'observedAt': status.get('observedAt'),
@@ -1476,6 +1588,10 @@ class Party:
         if uri and current_key != self.last_track:
             self.last_track = current_key
             self._event('track', current)
+            if previous_uri in self.external_karaoke and previous_uri != uri:
+                self.external_karaoke.pop(previous_uri)
+                self.set_setting('externalKaraoke', self.external_karaoke)
+                self._event('karaoke', {'command': 'played', 'trackUri': previous_uri})
         for pending in self.db.execute("SELECT * FROM requests WHERE status IN ('queued','uncertain','playing','removed')").fetchall():
             rid = pending['id']
             track = json.loads(pending['track'])
@@ -1569,7 +1685,11 @@ class Party:
         with self.lock:
             if self.stop.is_set() or not self.spotify['connected'] or now_ms() < self.next_dispatch_at:
                 return
-            row = self.db.execute("SELECT * FROM requests WHERE status='pending' ORDER BY created_at LIMIT 1").fetchone()
+            # An external karaoke request that is not ready stays pending; the
+            # ones after it go on.
+            row = next((pending for pending in
+                        self.db.execute("SELECT * FROM requests WHERE status='pending' ORDER BY created_at")
+                        if self._karaoke_entry({'uri': pending['uri']})['ready']), None)
             if not row:
                 return
             self.db.execute("UPDATE requests SET status='sending',updated_at=? WHERE id=?", (now_ms(), row['id']))
@@ -1775,6 +1895,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(self.party.mood(body))
             else:
                 self.send_json({'error': 'Unknown endpoint.'}, 404)
+        except ExternalKaraokeNotReady as error:
+            self.send_json({'error': str(error), 'karaoke': error.entry, 'dispatched': False}, 409)
         except SearchRejected as error:
             self.send_json({'tracks': [], 'searchId': error.search_id, 'error': str(error)}, error.status)
         except (ValueError, TypeError) as error:

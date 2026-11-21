@@ -210,7 +210,7 @@ Bind an automatic dedication to the selected requested occurrence. Cancel it if 
 
 Prepare a complete turn before inviting the singer: participant order, exact recording, usable lyric/timing material, actual display, one playback clock and a clear finish action. Keep background music flowing while preparation is incomplete.
 
-For Spotify karaoke, bind the cue sheet to the exact recording and occurrence. Follow actual play, pause and seek observations. Check the note position after a pause, resumed playback, a seek and an occurrence change. If the lyric material is missing, state that plainly and continue preparing; do not describe an ordinary track start as karaoke.
+When a guest asks to sing a song from a prepared timing file, declare it an external karaoke track at once (`djctl.py karaoke --json '{"command":"external",…}'`, [README](README.md#external-karaoke-tracks)); the service then keeps it out of the queue and refuses to start it until its timing file is loaded and the stage shows it. Every other track keeps its source lyrics and needs nothing. For Spotify karaoke, bind the cue sheet to the exact recording and occurrence. Follow actual play, pause and seek observations. Check the note position after a pause, resumed playback, a seek and an occurrence change. If the lyric material is missing, state that plainly and continue preparing; do not describe an ordinary track start as karaoke.
 
 ### A rare external source
 
