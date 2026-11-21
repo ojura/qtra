@@ -619,6 +619,39 @@ class PartyDance(unittest.TestCase):
         self.assertEqual(self.stage.run_stage()["sceneDepth"]["error"], "")
         self.run_dance(restore=True)
 
+    def test_an_act_fades_in_and_the_one_it_replaces_fades_out(self):
+        # Each act is a fade group of the scene (party_scene::Fade): the act
+        # that comes on fades in, and the one it replaces keeps its last
+        # actors on screen, fading out, until it has gone. The stage's panels
+        # fade under the matrix act's board and back after it, and its control
+        # buttons grow faint with them.
+        self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path, act="disco")
+
+        def fades():
+            return self.stage.run_stage()["sceneDepth"]["fades"]
+
+        def actors(group):
+            return [a for a in self.stage.run_stage()["sceneDepth"]["actors"] if a["group"] == group]
+
+        self.stage.eventually(lambda: fades().get("dance.act.disco", {}).get("shown") == 1, "disco did not fade in fully")
+        self.run_dance(act="matrix")
+        # Right after the change both groups are on screen, the old one leaving.
+        self.stage.eventually(lambda: "dance.act.matrix" in fades() and fades().get("dance.act.disco", {}).get("present") is False,
+                              "the act change did not start a crossfade", seconds=2)
+        leaving = fades().get("dance.act.disco")
+        if leaving:
+            self.assertGreater(leaving["retained"], 0, "the leaving act kept no actors to fade out")
+            self.assertTrue(all(a["opacity"] < 1 for a in actors("dance.act.disco")), "a leaving actor is drawn in full")
+        self.stage.eventually(lambda: "dance.act.disco" not in fades(), "disco did not finish fading out", seconds=3)
+        self.stage.eventually(lambda: fades()["dance.act.matrix"]["shown"] == 1, "the matrix act did not finish fading in", seconds=3)
+        self.stage.eventually(lambda: self.stage.run_stage()["covered"] == 1, "the stage's panels did not fade out under the board", seconds=3)
+        # Leaving the matrix act brings the panels back gradually.
+        self.run_dance(act="disco")
+        self.stage.eventually(lambda: 0 < self.stage.run_stage()["covered"] < 1, "the panels came back at once", seconds=1)
+        self.stage.eventually(lambda: self.stage.run_stage()["covered"] == 0, "the panels did not come back", seconds=3)
+        self.assertEqual(self.stage.run_stage()["faintControls"], [])
+        self.run_dance(restore=True)
+
     def test_the_board_covers_the_stages_panels_and_shows_the_song_card_in_its_cut(self):
         # The matrix act's board stands at the top of the pane at its earlier
         # size, so its arrangement is the one it had a quarter of the pane

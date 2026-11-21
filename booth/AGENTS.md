@@ -38,6 +38,10 @@ act:
   (`party_scene::placeTag`);
 - an act publishes its text areas with its marks, from the same boxes it draws
   them with, and visiting performers keep clear of them.
+- whatever comes onto the party screen or leaves it does so by
+  `party_scene::Fade` (`include/demo/party_scene.h`): a scene actor through a
+  fade group (`Frame::group`), anything the stage paints or shows over the
+  scene through `Fade::Level`; nothing states a fade's own duration.
 
 ## Module code
 

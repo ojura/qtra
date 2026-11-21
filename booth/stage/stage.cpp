@@ -1373,18 +1373,29 @@ public:
         if (!isVisible()) { grow_.stop(); apply(target); return; }
         grow_.stop(); grow_.setStartValue(surface_); grow_.setEndValue(target); grow_.start();
     }
-    // Showing fades the panel in while it unfolds; hiding is immediate.
+    // Showing fades the panel in while it unfolds, and hiding fades it out,
+    // at the pace of an answer to the user's own input
+    // (party_scene::Fade::responseSeconds).
     void setShown(bool shown)
     {
-        if (shown == isVisible()) return;
-        if (!shown) { grow_.stop(); setVisible(false); return; }
-        apply(std::max(56.0, target_ * .6)); setVisible(true);
-        grow_.stop(); grow_.setStartValue(surface_); grow_.setEndValue(target_); grow_.start();
-        auto* fade = new QGraphicsOpacityEffect(this); fade->setOpacity(0); setGraphicsEffect(fade);
+        if (shown == (isVisible() && !hiding_)) return;
+        auto* fade = qobject_cast<QGraphicsOpacityEffect*>(graphicsEffect());
+        const double from = fade ? fade->opacity() : (isVisible() ? 1.0 : 0.0);
+        if (!fade) { fade = new QGraphicsOpacityEffect(this); fade->setOpacity(from); setGraphicsEffect(fade); }
+        if (shown && !isVisible()) {
+            apply(std::max(56.0, target_ * .6)); setVisible(true);
+            grow_.stop(); grow_.setStartValue(surface_); grow_.setEndValue(target_); grow_.start();
+        }
+        hiding_ = !shown;
         auto* opacity = new QPropertyAnimation(fade, QByteArrayLiteral("opacity"), fade);
-        opacity->setDuration(170); opacity->setStartValue(0.0); opacity->setEndValue(1.0); opacity->setEasingCurve(QEasingCurve::OutCubic);
-        connect(opacity, &QPropertyAnimation::finished, this, [this, fade] { if (graphicsEffect() == fade) setGraphicsEffect(nullptr); });
-        opacity->start();
+        opacity->setDuration(int(party_scene::Fade::responseSeconds * 1000 * std::abs((shown ? 1.0 : 0.0) - from)));
+        opacity->setStartValue(from); opacity->setEndValue(shown ? 1.0 : 0.0); opacity->setEasingCurve(QEasingCurve::InOutQuad);
+        connect(opacity, &QPropertyAnimation::finished, this, [this, fade, shown] {
+            if (graphicsEffect() != fade) return;
+            if (!shown && hiding_) { grow_.stop(); setVisible(false); hiding_ = false; }
+            setGraphicsEffect(nullptr);
+        });
+        opacity->start(QAbstractAnimation::DeleteWhenStopped);
     }
     QRectF surface() const { return {double(side), height() - below - surface_, double(width() - 2 * side), surface_}; }
 protected:
@@ -1424,6 +1435,7 @@ private:
     }
     QVariantAnimation grow_;
     double surface_ = 0, target_ = 120;
+    bool hiding_ = false;   // fading out after setShown(false); hidden when the fade ends
 };
 
 // Colours of the desk console's rows, from the desk's one palette. The console
@@ -3682,6 +3694,7 @@ public:
         result.insert(QStringLiteral("actCovers"), covers);
         result.insert(QStringLiteral("songCardPlace"), bounds(songCard_));
         result.insert(QStringLiteral("faintControls"), QJsonArray::fromStringList(faintControls_));
+        result.insert(QStringLiteral("covered"), covered_.value());
         result.insert(QStringLiteral("trackProgressMs"), trackProgress());
         result.insert(QStringLiteral("trackClockValid"), trackClockKnown_ && trackClockTrusted_
             && (!trackClockPlaying_ || QDateTime::currentMSecsSinceEpoch() <= trackClockStamp_ + 10000));
@@ -3938,6 +3951,8 @@ protected:
     {
         return countdownToken_ || finaleToken_;
     }
+    // How long the finale word stays after the count reaches zero.
+    static constexpr double finaleSeconds = 2.2;
     QRectF countdownRect(double w, double h, double u) const
     {
         const double side = std::min({560 * u, w * .8, h * .7});
@@ -3952,7 +3967,11 @@ protected:
         const QPointF centre = area.center();
         const double radius = area.height() * .40;
         p.save();
+        // The count fades in at the scene's pace (party_scene::Fade); the
+        // finale pops in, then fades out at that pace.
+        using party_scene::Fade;
         if (left > 0) {
+            p.setOpacity(Fade::ease(age / Fade::seconds));
             const double second = left - std::floor(left);                     // 1 → 0 within each second
             const double beat = std::pow(second, 6);                         // a short swell at each tick
             const QString digits = QString::number(int(std::ceil(left)));
@@ -3965,8 +3984,8 @@ protected:
                        QRectF(centre - QPointF(radius * .95, radius * .95), QSizeF(radius * 1.9, radius * 1.9)), Qt::AlignCenter, 1,
                        radius * .3);
         } else {
-            const double finale = -left;                                      // 0 → 2.2 s
-            const double grow = smooth(std::min(1.0, finale / .25)), fade = smooth(std::min(1.0, (2.2 - finale) / .5));
+            const double finale = -left;                                      // 0 → finaleSeconds
+            const double grow = smooth(std::min(1.0, finale / .25)), fade = Fade::ease((finaleSeconds - finale) / Fade::seconds);
             const auto card = finaleCard(w, h, u);
             p.setOpacity(fade);
             // The entrance scales the finished card, so the words keep the
@@ -4002,24 +4021,27 @@ protected:
         const double u = playingUnit_;
         return QRectF(playingBounds_.x() + 17 * u, playingBounds_.bottom() - 5 * u, playingBounds_.width() - 34 * u, 3 * u);
     }
-    // Whether an act covers `box` (Formation::covers).
-    bool coveredByAct(const QRectF& box) const
+    // How far an act covers `box` (Formation::covers): 0 where it does not,
+    // and where it does, how far the cover has faded in (covered_).
+    double coverOver(const QRectF& box) const
     {
-        return std::any_of(covers_.begin(), covers_.end(), [&](const QRectF& cover) { return cover.intersects(box); });
+        const bool under = std::any_of(covers_.begin(), covers_.end(), [&](const QRectF& cover) { return cover.intersects(box); });
+        return under ? covered_.value() : 0;
     }
     // Over an act that covers the stage's panels, the control buttons are
     // faint until the pointer is on one of them; the playback status follows
-    // its button. Elsewhere they are drawn in full.
+    // its button. Elsewhere they are drawn in full. They grow faint and come
+    // back as the cover fades.
     void applyControlCover()
     {
         faintControls_ = {};
         const auto dim = [&](QWidget* widget, bool hovered) {
             if (!widget) return;
-            const bool faint = coveredByAct(QRectF(widget->geometry())) && !hovered;
+            const double faint = hovered ? 0 : coverOver(QRectF(widget->geometry()));
             auto* effect = qobject_cast<QGraphicsOpacityEffect*>(widget->graphicsEffect());
-            if (!faint) { if (effect) widget->setGraphicsEffect(nullptr); return; }
+            if (faint <= 0) { if (effect) widget->setGraphicsEffect(nullptr); return; }
             if (!effect) { effect = new QGraphicsOpacityEffect(widget); widget->setGraphicsEffect(effect); }
-            effect->setOpacity(faintControlOpacity);
+            effect->setOpacity(1 - (1 - faintControlOpacity) * faint);
             faintControls_.append(widget->objectName());
         };
         const bool playbackHovered = playbackButton_ && playbackButton_->underMouse();
@@ -4063,12 +4085,13 @@ protected:
         const double margin = 34 * u;
         {
             // An act that covers the stage's panels (Formation::covers) is
-            // drawn where the header, the cards and their shade would be.
+            // drawn where the header, the cards and their shade would be;
+            // they fade out under it and back after it (coverOver).
             const QRectF shade(0, 0, w, h * .34);
-            if (!coveredByAct(shade)) {
+            if (const double shown = 1 - coverOver(shade); shown > 0) {
                 QLinearGradient top(0, 0, 0, h * .34);
                 top.setColorAt(0, QColor(6, 10, 22, 235)); top.setColorAt(1, QColor(6, 10, 22, 0));
-                p.fillRect(shade, top);
+                p.save(); p.setOpacity(shown); p.fillRect(shade, top); p.restore();
             }
             // The bottom shade only backs the queue strip. Above it the scene's
             // actors keep their full brightness.
@@ -4079,13 +4102,15 @@ protected:
 
 
             const QRectF titleBox(margin, 22 * u, w * .55, 28 * u), subtitleBox(margin, 49 * u, w * .55, 21 * u);
-            if (!coveredByAct(titleBox.united(subtitleBox))) {
+            if (const double shown = 1 - coverOver(titleBox.united(subtitleBox)); shown > 0) {
+                p.save(); p.setOpacity(shown);
                 p.setPen(orange);
                 drawFitted(p, QStringLiteral("header.title"), QStringLiteral("LARICS / LYRICS"), uiFont(u, UiMetrics::body, true),
                            titleBox, Qt::AlignLeft | Qt::AlignVCenter);
                 p.setPen(QColor("#b7bfd1"));
                 drawFitted(p, QStringLiteral("header.subtitle"), QStringLiteral("after hours, robots have requests too"),
                            uiFont(u, UiMetrics::small), subtitleBox, Qt::AlignLeft | Qt::AlignVCenter);
+                p.restore();
             }
 
             const auto now = state_.value(QStringLiteral("nowPlaying")).toObject();
@@ -4096,15 +4121,11 @@ protected:
             // While an act keeps a place for the card (Formation::songCard),
             // the card is drawn there, as wide as the place and at the scale
             // its height allows; while an act only covers the usual place,
-            // the card is left out. `cu` is the card's own layout unit.
-            double cu = u;
-            QRectF playing = usual;
-            if (!songCard_.isEmpty()) {
-                cu = std::min(u, songCard_.height() / 105.0);
-                playing = QRectF(QPointF(songCard_.left(), songCard_.center().y() - 52.5 * cu), QSizeF(songCard_.width(), 105 * cu));
-            } else if (coveredByAct(usual)) playing = QRectF();
-            playingBounds_ = playing; playingUnit_ = cu;
-            if (!playing.isEmpty()) {
+            // the card is left out there. As the cover fades in, the card
+            // fades out of its usual place and into the act's; as it fades
+            // out, back. `cu` is a card's own layout unit.
+            const auto drawCard = [&](const QRectF& playing, double cu, double shown) {
+                p.save(); p.setOpacity(shown);
                 panel(p, playing, orange);
                 const QRectF cover(playing.x() + 10 * cu, playing.y() + 11 * cu, 82 * cu, 82 * cu);
                 p.setPen(QPen(alpha(orange, .35), 1)); p.setBrush(QColor("#142135")); p.drawRoundedRect(cover, 7 * cu, 7 * cu);
@@ -4132,13 +4153,27 @@ protected:
                     p.setPen(Qt::NoPen); p.setBrush(alpha(orange, .14));
                     p.drawRoundedRect(QRectF(playing.x() + 17 * cu, playing.bottom() - 5 * cu, playing.width() - 34 * cu, 3 * cu), 1.5, 1.5);
                 }
-            }
+                p.restore();
+            };
+            const double usualShown = 1 - coverOver(usual), placeShown = songCard_.isEmpty() ? 0 : covered_.value();
+            const double placeUnit = songCard_.isEmpty() ? u : std::min(u, songCard_.height() / 105.0);
+            const QRectF place = songCard_.isEmpty() ? QRectF()
+                : QRectF(QPointF(songCard_.left(), songCard_.center().y() - 52.5 * placeUnit), QSizeF(songCard_.width(), 105 * placeUnit));
+            if (usualShown > 0) drawCard(usual, u, usualShown);
+            if (placeShown > 0) drawCard(place, placeUnit, placeShown);
+            // The card counts where it shows more: its status, its progress
+            // line and the panel the act's props keep clear of.
+            if (placeShown > usualShown) { playingBounds_ = place; playingUnit_ = placeUnit; }
+            else if (usualShown > 0) { playingBounds_ = usual; playingUnit_ = u; }
+            else { playingBounds_ = QRectF(); playingUnit_ = u; }
 
             const double requestWidth = requestCardWidth(w, u);
             requestRect_ = QRectF(w - margin - requestWidth, usual.y(), requestWidth, 180 * u);
             qrBounds_ = QRectF();
-            if (coveredByAct(requestRect_)) requestRect_ = QRectF();
+            const double requestShown = 1 - coverOver(requestRect_);
+            if (requestShown <= 0) requestRect_ = QRectF();
             else {
+                p.save(); p.setOpacity(requestShown);
                 const bool wideQr = requestWidth >= 300 * u;
                 const double qrSide = std::min((wideQr ? 152 : 116) * u, requestWidth - 28 * u);
                 panel(p, requestRect_, cyan);
@@ -4180,6 +4215,7 @@ protected:
                     drawFitted(p, QStringLiteral("request.url"), guestUrl, uiFont(u, UiMetrics::small),
                                QRectF(requestHeading.x(), requestRect_.y() + 151 * u, labelWidth, 22 * u), Qt::AlignLeft | Qt::AlignVCenter);
                 }
+                p.restore();
             }
 
         }
@@ -5119,8 +5155,10 @@ private:
         // its time-driven parts change, so only their regions are repainted; the
         // previous regions are included so that finished elements are erased.
         const QRegion animated = animatedRegion(t);
-        const bool book = bookVisible();
-        if (book != bookShown_) { bookShown_ = book; invalidateLayer(); }
+        // The photograph fades in and out at the scene's pace
+        // (party_scene::Fade); the layer is drawn again while it moves.
+        const double bookElapsed = bookClock_.isValid() ? bookClock_.restart() / 1000.0 : (bookClock_.start(), 0.0);
+        if (bookShown_.advance(bookVisible(), bookElapsed)) invalidateLayer();
         else if (!(animated + animated_).isEmpty()) update(animated + animated_);
         animated_ = animated;
     }
@@ -5138,7 +5176,7 @@ private:
         // Captions fade in and out; between the fades they hold still.
         if (!cue_.text.isEmpty()) {
             const double age = t - cueStart_;
-            if (age < .7 || cue_.seconds - age < .75) add(captionRect(w, h, u));
+            if (age < party_scene::Fade::seconds + .1 || cue_.seconds - age < party_scene::Fade::seconds + .1) add(captionRect(w, h, u));
         }
         // The delivery bubble's pointer follows its moving robot.
         for (const auto& delivery : deliveries_) {
@@ -5191,7 +5229,8 @@ private:
     {
         if (cue_.text.isEmpty()) return;
         const double age = seconds() - cueStart_;
-        const double opacity = std::min(smooth(age / .6), smooth((cue_.seconds - age) / .65));
+        using party_scene::Fade;
+        const double opacity = std::min(Fade::ease(age / Fade::seconds), Fade::ease((cue_.seconds - age) / Fade::seconds));
         p.save(); p.setOpacity(opacity);
         const QRectF card = captionRect(w, h, u);
         panel(p, card, orange, .93);
@@ -5215,29 +5254,34 @@ private:
         const double pulse = unit((cube_->m_tint.y() - .5) * 2.2), reaction = .20 + energy * .8;
         // Ambient marks live on one far plane. Bodies are separate submissions,
         // so foreground dancers and the existing 3-D depth can cross the fleet.
-        if (mode != QStringLiteral("quiet")) frame.add(QStringLiteral("fleet-ambience"), 35.F, [&](QPainter& p) {
-            if (mode == QStringLiteral("laser")) {
-                p.save(); p.setCompositionMode(QPainter::CompositionMode_Plus);
-                for (int i = 0; i < 12; ++i) {
-                    const double a = t * .11 + i * pi / 6;
-                    const QPointF start(w * (i % 2 ? .92 : .08), h * .78);
-                    const QPointF end(w * .5 + std::sin(a) * w * .62, h * (.19 + .18 * std::cos(a * 1.3)));
-                    line(p, start, end, alpha(i % 2 ? cyan : orange, (.05 + pulse * .10) * reaction), 2 * u);
+        // The ambience and the fleet are fade groups of the scene
+        // (party_scene::Fade): a change of scene mode fades them in and out.
+        if (mode != QStringLiteral("quiet")) {
+            const auto ambience = frame.group(QStringLiteral("stage.ambience.") + mode);
+            frame.add(QStringLiteral("fleet-ambience"), 35.F, [&](QPainter& p) {
+                if (mode == QStringLiteral("laser")) {
+                    p.save(); p.setCompositionMode(QPainter::CompositionMode_Plus);
+                    for (int i = 0; i < 12; ++i) {
+                        const double a = t * .11 + i * pi / 6;
+                        const QPointF start(w * (i % 2 ? .92 : .08), h * .78);
+                        const QPointF end(w * .5 + std::sin(a) * w * .62, h * (.19 + .18 * std::cos(a * 1.3)));
+                        line(p, start, end, alpha(i % 2 ? cyan : orange, (.05 + pulse * .10) * reaction), 2 * u);
+                    }
+                    p.restore();
+                } else if (mode != QStringLiteral("quiet")) {
+                    p.save(); p.setCompositionMode(QPainter::CompositionMode_Plus);
+                    for (int i = 0; i < 38; ++i) {
+                        const double a = i * 2.399963 + t * (.04 + (i % 4) * .009);
+                        const double r = .20 + .26 * ((i * 17) % 37) / 37.0;
+                        const QPointF v(w * .5 + std::cos(a) * w * r, h * .49 + std::sin(a) * h * r * .7);
+                        p.setPen(Qt::NoPen); p.setBrush(alpha(i % 3 ? cyan : orange, .18 + pulse * .22));
+                        p.drawEllipse(v, (1.0 + i % 3 + pulse) * u, (1.0 + i % 3 + pulse) * u);
+                    }
+                    p.restore();
                 }
-                p.restore();
-            } else if (mode != QStringLiteral("quiet")) {
-                p.save(); p.setCompositionMode(QPainter::CompositionMode_Plus);
-                for (int i = 0; i < 38; ++i) {
-                    const double a = i * 2.399963 + t * (.04 + (i % 4) * .009);
-                    const double r = .20 + .26 * ((i * 17) % 37) / 37.0;
-                    const QPointF v(w * .5 + std::cos(a) * w * r, h * .49 + std::sin(a) * h * r * .7);
-                    p.setPen(Qt::NoPen); p.setBrush(alpha(i % 3 ? cyan : orange, .18 + pulse * .22));
-                    p.drawEllipse(v, (1.0 + i % 3 + pulse) * u, (1.0 + i % 3 + pulse) * u);
-                }
-                p.restore();
-            }
 
-        });
+            });
+        }
         const auto formation = formations_ ? formations_->current() : party_scene::Formation{};
         // Visiting performers keep clear of the act's text, and those on the
         // floor also of the props its performers carry; a flyer passes props
@@ -5249,15 +5293,24 @@ private:
         marksActive_ = formations_ && formations_->active();
         marks_ = formation;
         // The act may cover the stage's panels and keep a place for the song
-        // card; the layer is drawn again when that changes, and the control
-        // buttons follow after this frame.
-        if (formation.covers != covers_ || formation.songCard != songCard_) {
-            covers_ = formation.covers; songCard_ = formation.songCard;
-            layerDirty_ = true; update();
-            QMetaObject::invokeMethod(this, [this] { applyControlCover(); }, Qt::QueuedConnection);
+        // card. The panels fade out under it and back after it at the
+        // scene's pace (party_scene::Fade), the act's own actors with them;
+        // the last covers stay known while the panels come back. The layer
+        // is drawn again while the cover moves, and the control buttons
+        // follow after this frame.
+        const bool covering = !formation.covers.empty();
+        if (covering && (formation.covers != covers_ || formation.songCard != songCard_)) {
+            covers_ = formation.covers; songCard_ = formation.songCard; layerDirty_ = true;
         }
+        const double coverElapsed = coverClock_.isValid() ? coverClock_.restart() / 1000.0 : (coverClock_.start(), 0.0);
+        if (covered_.advance(covering, coverElapsed)) layerDirty_ = true;
+        if (!covering && covered_.hidden() && (!covers_.empty() || !songCard_.isEmpty())) {
+            covers_.clear(); songCard_ = QRectF(); layerDirty_ = true;
+        }
+        if (layerDirty_) { update(); QMetaObject::invokeMethod(this, [this] { applyControlCover(); }, Qt::QueuedConnection); }
         const QRectF stageArea(0, 0, w, h);
         if (mode == QStringLiteral("robots")) {
+            const auto fleet = frame.group(QStringLiteral("stage.fleet"));
             for (int kind = 0; kind < 3; ++kind) {
                 // A robot that is out on a delivery has left its mark.
                 const double present = fleetPresence(kind, t);
@@ -5540,7 +5593,8 @@ private:
     double fleetPresence(int kind, double t) const
     {
         const double away = awaySince_[std::size_t(kind)];
-        return away >= 0 ? 1 - smooth((t - away) / .4) : smooth((t - backSince_[std::size_t(kind)]) / .6);
+        using party_scene::Fade;
+        return away >= 0 ? 1 - Fade::ease((t - away) / Fade::seconds) : Fade::ease((t - backSince_[std::size_t(kind)]) / Fade::seconds);
     }
     // A record or a message delivered automatically, by whichever robot the
     // dispatcher picks. A newer one replaces one that is still waiting.
@@ -5754,14 +5808,20 @@ private:
     }
     // The bubble is open while its robot holds the stage centre, which it
     // shares with the photographs; the two are never on screen together.
+    // The bubble fades in as the robot starts telling and out before it
+    // stops, at the scene's pace (party_scene::Fade).
     void drawDeliveryBubble(QPainter& p, double w, double h, double u, QColor orange, const Delivery& delivery, double t)
     {
+        using party_scene::Fade;
+        const double told = t - delivery.phaseStart;
         const auto bubble = deliveryBubble(w, h, u, delivery, t);
+        p.save(); p.setOpacity(std::min(Fade::ease(told / Fade::seconds), Fade::ease((tellSeconds - told) / Fade::seconds)));
         panel(p, bubble.box, orange, .94);
         line(p, bubble.anchor, bubble.tip, alpha(orange, .55), 1.2);
         p.setPen(QColor("#ffe4cc"));
         drawFitted(p, QStringLiteral("bubble"), bubbleWords(delivery, t), uiFont(u, UiMetrics::secondary, true),
                    bubble.box.adjusted(14 * u, 5 * u, -14 * u, -5 * u), Qt::AlignCenter, 3);
+        p.restore();
     }
     // An authenticated call to the local party service as the native operator.
     // Only a loopback service with a readable admin token qualifies. The
@@ -5872,7 +5932,7 @@ private:
     {
         finaleToken_ = part.id;
         countdownCall_.say(countdownFinale_, party_scene::Output::Progress);
-        QTimer::singleShot(2200, this, [this, token = part.id] {
+        QTimer::singleShot(int(finaleSeconds * 1000), this, [this, token = part.id] {
             if (token != finaleToken_) return;
             finaleToken_ = 0;
             if (des_) des_->complete(QStringLiteral("finale"), token);
@@ -6900,7 +6960,7 @@ private:
     QRectF drawBook(QPainter& p, double w, double h, double u, QColor orange)
     {
         bookImage_ = bookCaption_ = QRectF();
-        if (!bookVisible()) return {};
+        if (book_.isNull() || bookShown_.hidden()) return {};
         const auto book = state_.value(QStringLiteral("bookMoment")).toObject();
         const QRectF card(0, 0, w, h);
         // The caption has its own dark band between the photograph and the queue
@@ -6913,7 +6973,7 @@ private:
         const double bandBottom = h - 80 * u, imageBottom = bandBottom - bandHeight - 6 * u;
         const QSizeF imageSize = QSizeF(book_.size()).scaled(QSizeF(w * .75, std::max(1.0, imageBottom)), Qt::KeepAspectRatio);
         const QRectF destination((w - imageSize.width()) / 2, imageBottom - imageSize.height(), imageSize.width(), imageSize.height());
-        p.save();
+        p.save(); p.setOpacity(bookShown_.value());
         p.setRenderHint(QPainter::SmoothPixmapTransform); p.drawImage(destination, book_);
         const double textWidth = std::max(titleMetrics.horizontalAdvance(title), sourceMetrics.horizontalAdvance(source)) + 36 * u;
         const double bandWidth = std::min(std::max(destination.width(), textWidth), w - 32 * u);
@@ -7020,7 +7080,9 @@ private:
     QAction *previousAction_ = nullptr, *nextAction_ = nullptr, *lyricsAction_ = nullptr;
     QRectF requestRect_, qrBounds_, playingBounds_, bookImage_, bookCaption_;
     double playingUnit_ = 1;           // the card's own layout unit, smaller in an act's place
-    std::vector<QRectF> covers_;       // where the act covers the stage's panels (Formation::covers)
+    std::vector<QRectF> covers_;       // where the act covers the stage's panels (Formation::covers), kept while they fade back
+    party_scene::Fade::Level covered_; // how far the act's cover has faded in
+    QElapsedTimer coverClock_;
     QRectF songCard_;                  // where the act keeps a place for the song card (Formation::songCard)
     QStringList faintControls_;        // the control buttons drawn faint over the act
     static constexpr double faintControlOpacity = .08;
@@ -7038,7 +7100,9 @@ private:
     double paintMs_ = 0;
     QRegion animated_;
     QImage layer_;
-    bool bookShown_ = false, layerDirty_ = true;
+    party_scene::Fade::Level bookShown_;   // how far the photograph has faded in
+    QElapsedTimer bookClock_;
+    bool layerDirty_ = true;
     int progressPixels_ = -1;
     quint64 layerPaints_ = 0;
     bool menuWasVisible_ = true, statusWasVisible_ = true;

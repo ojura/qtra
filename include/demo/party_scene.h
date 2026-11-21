@@ -38,8 +38,10 @@
 #include <climits>
 #include <cmath>
 #include <functional>
+#include <map>
 #include <memory>
 #include <numeric>
+#include <utility>
 #include <vector>
 
 namespace party_scene {
@@ -48,7 +50,39 @@ namespace party_scene {
 // 5: Frame and Scene carry fitted text records besides the tags.
 // 6: a sprite can be a front actor, drawn by the scene's front layer.
 // 7: front actors are rasterized into the atlas and the front layer copies them out.
-enum : int { sceneLayout = 7 + PARTY_REGISTRY_ABI_SHIFT };
+// 8: a sprite has an opacity and a fade group, and the scene fades groups (Fade).
+enum : int { sceneLayout = 8 + PARTY_REGISTRY_ABI_SHIFT };
+
+// How things come onto the party screen and leave it: one rule for every fade
+// there, whether the scene composites it (a fade group, Frame::group) or the
+// stage paints it over the scene (Fade::Level). A fade takes `seconds` from
+// hidden to shown and back, eased at both ends.
+struct Fade {
+    static constexpr double seconds = .8;
+    // The pace of an element that answers the user's own input, such as a
+    // panel opening as they type: shorter, so the answer is not held back.
+    static constexpr double responseSeconds = .17;
+    static double ease(double x) { x = std::clamp(x, 0.0, 1.0); return x * x * (3 - 2 * x); }
+    // A level that moves towards shown or hidden at the fade's pace, from
+    // where it stands, so a change of mind halfway never jumps.
+    class Level {
+    public:
+        explicit Level(bool shown = false) : level_(shown ? 1 : 0) {}
+        // Moves the level by `elapsed` seconds towards `shown`; true while it
+        // is still moving.
+        bool advance(bool shown, double elapsed)
+        {
+            const double before = level_, step = std::max(0.0, elapsed) / seconds;
+            level_ = std::clamp(level_ + (shown ? step : -step), 0.0, 1.0);
+            return level_ != before || (level_ > 0 && level_ < 1);
+        }
+        double value() const { return ease(level_); }   // eased, 0 hidden to 1 shown
+        bool hidden() const { return level_ <= 0; }
+        bool shown() const { return level_ >= 1; }
+    private:
+        double level_;
+    };
+};
 
 // One tilted ground plane under the host's perspective camera. Its reciprocal
 // view depth is affine in screen y (a fraction of the height): at cubeRow it
@@ -485,6 +519,8 @@ struct Sprite {
     float depth = cubeViewDistance;
     bool ground = false;
     bool front = false;     // drawn above every widget of the stage pane, not in scene depth
+    QString group;          // the fade group it was added in (Frame::group), or empty
+    float opacity = 1;      // multiplies the drawing's alpha when the scene composites it
     int page = -1;          // atlas page and its device-pixel rectangle
     QRect slot;
 };
@@ -516,6 +552,23 @@ public:
     // actors keep their submission order and take no part in scene depth.
     void front(const QString& name, const std::function<void(QPainter&)>& draw)
     { record(name, cubeViewDistance, draw, false, true); }
+    // Actors added while a group is open belong to it, until the returned
+    // guard closes it. The scene fades a group in when it starts to appear and
+    // fades the actors it last had out when it stops appearing (Fade), so an
+    // owner that stops submitting a group, such as a dance changing its act,
+    // has it leave gradually without drawing it any longer. Actors outside
+    // every group appear and go at once.
+    class [[nodiscard]] Group {
+    public:
+        Group(Frame& frame, QString name) : frame_(frame), previous_(std::exchange(frame.group_, std::move(name))) {}
+        ~Group() { frame_.group_ = std::move(previous_); }
+        Group(const Group&) = delete;
+        Group& operator=(const Group&) = delete;
+    private:
+        Frame& frame_;
+        QString previous_;
+    };
+    Group group(const QString& name) { return Group(*this, name); }
     QSize size() const { return size_; }
     // What `draw` would cover, measured as add() records it, without adding an
     // actor. A cast measures a performer this way before it places it.
@@ -545,11 +598,12 @@ private:
         const QRect bounds = drawing->bounds.toAlignedRect().adjusted(-2, -2, 2, 2).intersected(QRect(QPoint(), size_));
         if (bounds.isEmpty()) return;
         Sprite sprite{name, bounds, std::move(drawing), depth, ground};
-        sprite.front = front; fronts_ += front ? 1 : 0;
+        sprite.front = front; sprite.group = group_; fronts_ += front ? 1 : 0;
         sprites.push_back(std::move(sprite));
     }
     QSize size_;
     int fronts_ = 0;
+    QString group_;
     detail::RecordingDevice device_;
 };
 
@@ -557,7 +611,7 @@ namespace detail {
 
 // One front actor's quad: where it goes in the layer, in logical pixels, and
 // where the scene rasterized it, in atlas texture coordinates.
-struct FrontQuad { QRectF target; QRectF source; };
+struct FrontQuad { QRectF target; QRectF source; float opacity = 1; };
 
 // The stage pane's top layer. The stage's widgets live in Qt's backing store,
 // which Qt composites above the cube's OpenGL frame, so nothing drawn inside
@@ -571,6 +625,8 @@ struct FrontQuad { QRectF target; QRectF source; };
 // in one window, which is what lets this layer sample the cube's atlas texture.
 class FrontLayer final : public QOpenGLWidget {
 public:
+    // Floats per vertex: position, atlas coordinates, opacity.
+    static constexpr int frontVertexFloats = 5;
     explicit FrontLayer(QWidget* parent) : QOpenGLWidget(parent)
     {
         setObjectName(QStringLiteral("partySceneFront"));
@@ -628,8 +684,9 @@ protected:
             const float top = float(1 - 2 * quad.target.top() / height), bottom = float(1 - 2 * quad.target.bottom() / height);
             const float u0 = float(quad.source.left()), u1 = float(quad.source.right());
             const float v0 = float(quad.source.top()), v1 = float(quad.source.bottom());
-            vertices_.insert(vertices_.end(), {left, top, u0, v0, left, bottom, u0, v1, right, bottom, u1, v1,
-                                               left, top, u0, v0, right, bottom, u1, v1, right, top, u1, v0});
+            const float a = quad.opacity;
+            vertices_.insert(vertices_.end(), {left, top, u0, v0, a, left, bottom, u0, v1, a, right, bottom, u1, v1, a,
+                                               left, top, u0, v0, a, right, bottom, u1, v1, a, right, top, u1, v0, a});
         }
         gl->glDisable(GL_DEPTH_TEST); gl->glDisable(GL_CULL_FACE); gl->glDisable(GL_STENCIL_TEST);
         // The atlas holds premultiplied colour, as Qt's paint engine writes it,
@@ -645,7 +702,7 @@ protected:
         gl->glActiveTexture(GL_TEXTURE0); gl->glBindSampler(0, 0); gl->glBindTexture(GL_TEXTURE_2D, atlas_);
         gl->glBindVertexArray(vao_); gl->glBindBuffer(GL_ARRAY_BUFFER, vbo_);
         gl->glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(vertices_.size() * sizeof(float)), vertices_.data(), GL_STREAM_DRAW);
-        gl->glDrawArrays(GL_TRIANGLES, 0, GLsizei(vertices_.size() / 4));
+        gl->glDrawArrays(GL_TRIANGLES, 0, GLsizei(vertices_.size() / frontVertexFloats));
         gl->glBindVertexArray(0); gl->glBindTexture(GL_TEXTURE_2D, 0); program_->release();
     }
 private:
@@ -657,18 +714,21 @@ private:
 #version 330 core
 layout(location=0) in vec2 position;
 layout(location=1) in vec2 uv;
+layout(location=2) in float fade;
 noperspective out vec2 texCoord;
-void main() { gl_Position = vec4(position, 0.0, 1.0); texCoord = uv; }
+noperspective out float opacity;
+void main() { gl_Position = vec4(position, 0.0, 1.0); texCoord = uv; opacity = fade; }
 )glsl";
         static constexpr auto fragment = R"glsl(
 #version 330 core
 uniform sampler2D image;
 noperspective in vec2 texCoord;
+noperspective in float opacity;
 out vec4 color;
 void main() {
     vec4 sampled = texture(image, texCoord);
-    if (sampled.a < 0.002) discard;
-    color = vec4(min(sampled.rgb / sampled.a, vec3(1.0)), sampled.a);
+    if (sampled.a * opacity < 0.002) discard;
+    color = vec4(min(sampled.rgb / sampled.a, vec3(1.0)), sampled.a * opacity);
 }
 )glsl";
         if (!program->addShaderFromSourceCode(QOpenGLShader::Vertex, vertex)
@@ -676,9 +736,12 @@ void main() {
         program_ = std::move(program);
         gl->glGenVertexArrays(1, &vao_); gl->glGenBuffers(1, &vbo_);
         gl->glBindVertexArray(vao_); gl->glBindBuffer(GL_ARRAY_BUFFER, vbo_);
-        gl->glEnableVertexAttribArray(0); gl->glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), nullptr);
+        constexpr GLsizei stride = frontVertexFloats * sizeof(float);
+        gl->glEnableVertexAttribArray(0); gl->glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, stride, nullptr);
         gl->glEnableVertexAttribArray(1);
-        gl->glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), reinterpret_cast<void*>(2 * sizeof(float)));
+        gl->glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(2 * sizeof(float)));
+        gl->glEnableVertexAttribArray(2);
+        gl->glVertexAttribPointer(2, 1, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(4 * sizeof(float)));
         gl->glBindVertexArray(0);
         return true;
     }
@@ -837,6 +900,7 @@ public:
             for (const auto& sprite : sprites) actors.append(QJsonObject{
                 {QStringLiteral("name"), sprite.name}, {QStringLiteral("depth"), sprite.depth},
                 {QStringLiteral("ground"), sprite.ground}, {QStringLiteral("front"), sprite.front},
+                {QStringLiteral("group"), sprite.group}, {QStringLiteral("opacity"), sprite.opacity},
                 {QStringLiteral("bounds"), QJsonArray{sprite.bounds.x(), sprite.bounds.y(), sprite.bounds.width(), sprite.bounds.height()}}});
         };
         list(sprites_);
@@ -850,8 +914,12 @@ public:
                                                                : tag.box.top() - tag.ownerBounds.bottom()},
             {QStringLiteral("overlaps"), tag.overlaps}, {QStringLiteral("box"), rect(tag.box)},
             {QStringLiteral("ownerBounds"), rect(tag.ownerBounds)}});
+        QJsonObject fades;
+        for (const auto& [name, group] : groups_)
+            fades.insert(name, QJsonObject{{QStringLiteral("shown"), group.level.value()}, {QStringLiteral("present"), group.present},
+                                           {QStringLiteral("retained"), group.present ? 0 : int(group.last.size())}});
         return {{QStringLiteral("owners"), int(owners_.size())}, {QStringLiteral("frames"), qint64(frames_)},
-                {QStringLiteral("tags"), tags},
+                {QStringLiteral("tags"), tags}, {QStringLiteral("fades"), fades},
                 {QStringLiteral("rasterFrames"), qint64(rasterFrames_)}, {QStringLiteral("rasterPixels"), rasterPixels_},
                 {QStringLiteral("rasterScale"), rasterScale_}, {QStringLiteral("transparentDraws"), transparentDraws_},
                 {QStringLiteral("atlas"), QJsonObject{{QStringLiteral("pages"), pagesUsed_}, {QStringLiteral("capacity"), atlasPages_},
@@ -972,11 +1040,15 @@ void main() { gl_Position = projection * vec4(position, 1.0); texCoord = uvRect.
 uniform sampler2D image;
 uniform int translucent;
 uniform int groundSurface;
+uniform float opacity;
 noperspective in vec2 texCoord;
 out vec4 color;
 void main() {
     if (groundSurface != 0 ? partyOutsideGroundInterval() : partyOutsideDepthSlice()) discard;
-    vec4 sampled = texture(image, texCoord);
+    // The atlas holds premultiplied colour, so the sprite's opacity scales
+    // all four channels. A fading sprite has no opaque pixels: it is drawn
+    // in the translucent passes only.
+    vec4 sampled = texture(image, texCoord) * opacity;
     if (sampled.a < 0.01 || (translucent == 0 && sampled.a < 0.98) || (translucent != 0 && sampled.a >= 0.98)) discard;
     color = sampled;
 }
@@ -1215,6 +1287,7 @@ void main() {
             recordClock_.restart(); phase.restart();
             Frame frame(size);
             for (const auto& owner : owners_) if (owner.object && owner.paint) owner.paint(frame);
+            fadeGroups(frame.sprites);
             std::stable_sort(frame.sprites.begin(), frame.sprites.end(), [](const Sprite& a, const Sprite& b) {
                 return a.depth > b.depth;
             });
@@ -1274,6 +1347,7 @@ void main() {
             gl_->glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
             program_->bind(); program_->setUniformValue("projection", cube_->m_projection); program_->setUniformValue("image", 0);
             program_->setUniformValue("translucent", translucent ? 1 : 0); program_->setUniformValue("groundSurface", sprite.ground ? 1 : 0);
+            program_->setUniformValue("opacity", sprite.opacity);
             program_->setUniformValue("uvRect", QVector4D(sprite.slot.x() / atlasWidth,
                 (double(sprite.page) * pageSize_.height() + sprite.slot.y()) / atlasHeight,
                 sprite.slot.width() / atlasWidth, sprite.slot.height() / atlasHeight));
@@ -1351,6 +1425,31 @@ void main() {
     // created when the first front actor arrives, not with the scene. Created
     // while the stage builds its window, any child widget made the window's
     // later fullscreen relayout paint the cube without a current OpenGL context.
+    // A fade group's level, whether it appeared in the last frame, and the
+    // actors it had then, which it shows fading out once it stops appearing.
+    struct FadeGroup { Fade::Level level; bool present = false; std::vector<Sprite> last; };
+    // Fades each group of `sprites` in from where it stands, and adds the last
+    // actors of each group that stopped appearing, fading out, until it has
+    // gone. The groups' pace is the scene's own record clock.
+    void fadeGroups(std::vector<Sprite>& sprites)
+    {
+        const double elapsed = fadeClock_.isValid() ? fadeClock_.restart() / 1000.0 : (fadeClock_.start(), 0.0);
+        for (auto& [name, group] : groups_) group.present = false;
+        for (const auto& sprite : sprites) if (!sprite.group.isEmpty()) groups_[sprite.group].present = true;
+        std::vector<Sprite> leaving;
+        for (auto it = groups_.begin(); it != groups_.end();) {
+            FadeGroup& group = it->second;
+            group.level.advance(group.present, elapsed);
+            const float shown = float(group.level.value());
+            if (group.present) {
+                group.last.clear();
+                for (auto& sprite : sprites) if (sprite.group == it->first) { group.last.push_back(sprite); sprite.opacity *= shown; }
+            } else if (group.level.hidden()) { it = groups_.erase(it); continue; }
+            else for (Sprite sprite : group.last) { sprite.opacity *= shown; leaving.push_back(std::move(sprite)); }
+            ++it;
+        }
+        sprites.insert(sprites.end(), std::make_move_iterator(leaving.begin()), std::make_move_iterator(leaving.end()));
+    }
     void presentFront()
     {
         if (!front_ && frontSprites_.empty()) return;
@@ -1362,7 +1461,8 @@ void main() {
             if (sprite.page < 0 || atlasWidth <= 0 || atlasHeight <= 0) continue;
             quads.push_back({QRectF(sprite.bounds),
                              QRectF(sprite.slot.x() / atlasWidth, (double(sprite.page) * pageSize_.height() + sprite.slot.y()) / atlasHeight,
-                                    sprite.slot.width() / atlasWidth, sprite.slot.height() / atlasHeight)});
+                                    sprite.slot.width() / atlasWidth, sprite.slot.height() / atlasHeight),
+                             sprite.opacity});
         }
         // A fence after the atlas writes, flushed so that it is submitted,
         // orders the layer's reads after them. The previous fence is deleted
@@ -1393,6 +1493,8 @@ void main() {
     QSize pageSize_; int atlasPages_ = 0, pagesUsed_ = 0, samples_ = 4, maxTextureSize_ = 4096;
     std::vector<Owner> owners_;
     std::vector<Sprite> sprites_, frontSprites_;
+    std::map<QString, FadeGroup> groups_;
+    QElapsedTimer fadeClock_;
     std::vector<TagPlacement> tags_;
     QMetaObject::Connection drawConnection_, contextConnection_;
     QTimer timer_; QElapsedTimer recordClock_; QSize size_;

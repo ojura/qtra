@@ -751,6 +751,37 @@ recording, page painting and compositing, transparent draw counts and errors. Au
 `sliceDraws`. Entry points reject a wrong QObject thread before touching their
 owner; releases that need GL also require the cube's own current context.
 
+### Coming on and going off
+
+Everything that comes onto the party screen or leaves it gradually does so by
+one rule, `party_scene::Fade` in `include/demo/party_scene.h`: 0.8 seconds
+from hidden to shown and back, eased at both ends, from wherever it stands, so
+a change of mind halfway never jumps. Interface elements that answer the
+user's own typing, such as the Magic box's panel, use the rule's shorter
+`responseSeconds` (0.17 s).
+
+The scene composites with it. A sprite has an opacity, and an owner opens a
+fade group (`Frame::group`) around the actors that come and go together. The
+scene fades a group in when it starts to appear, and when it stops appearing
+it keeps the actors the group last had on screen, fading them out where they
+stood, until they have gone; actors outside every group appear and go at once.
+The dance's acts are groups (`dance.act.<act>`), so an act change is a
+crossfade and the matrix act's board fades in and out with its act. The
+stage's ambience (`stage.ambience.<mode>`) and its fleet (`stage.fleet`) are
+groups, so a change of scene mode fades them. Scene status lists each actor's
+`group` and `opacity`, and each group under `fades` with how far it is
+`shown`, whether it is `present`, and how many actors it keeps while leaving
+(`retained`).
+
+What the stage paints over the scene follows the same rule through
+`Fade::Level`: the panels an act covers (header, song card, request card and
+QR code) fade out under it and back after it, the song card fading out of its
+usual place and into the act's place for it, and the control buttons growing
+faint and coming back with the cover (stage status `covered`); the
+photograph; the delivery's speech bubble; captions; the count of the
+countdown, and the finale word's end; and a fleet robot leaving its mark for a
+delivery and coming back.
+
 ### Fleet marks
 
 `booth/stage/formation.h` owns a second shared object, `partyFormations`.
@@ -999,7 +1030,9 @@ object has the layout of the module that created it. Each class has a layout
 number (`Scene::abi`, `Formations::abi`, `Commands::abi`) that its objects
 carry in a property (`partySceneAbi`, `partyFormationAbi`, `partyCommandsAbi`).
 The number changes whenever the layout of the class, or of a type it holds,
-changes. `include/demo/party_registry.h` states the rule the three share.
+changes. The scene's is 8 since sprites gained their opacity and fade group,
+so the audio, orbit, Möbius, stage and dance modules go live together after
+that change. `include/demo/party_registry.h` states the rule the three share.
 
 A module's `acquire` returns the cube's direct child with the registry's name
 and the module's own layout number, and creates one when there is none, so a

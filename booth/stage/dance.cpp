@@ -298,17 +298,22 @@ private:
         regions_ = actRegions(currentAct(), cast_, w, h, u, t);
         placeProps(t);
         // Frame::add executes each painter callback immediately and records its drawing.
-        // The controller itself is the seventh act.
-        if (currentAct() == QStringLiteral("matrix") && des_) { mirror_.refresh(des_); view_.submit(frame, mirror_, w, h, t, pulse_, devicePixelRatioF()); }
-        else if (currentAct() == QStringLiteral("kolo")) submitKolo(frame, w, h, u, t);
-        else if (currentAct() == QStringLiteral("tram")) submitTram(frame, w, h, u, t);
-        else if (currentAct() == QStringLiteral("stadium")) submitStadium(frame, w, h, u, t);
-        else if (currentAct() == QStringLiteral("conga")) submitConga(frame, w, h, u, t);
-        else if (currentAct() == QStringLiteral("streamers")) submitStreamers(frame, w, h, u, t);
-        else submitDisco(frame, w, h, u, t);
-        if (currentAct() == QStringLiteral("disco") || currentAct() == QStringLiteral("streamers"))
-            for (const auto& fan : cast_)
-                frame.add(fan.name, party_scene::groundDepth(fan.at.y() / h), [&](QPainter& p) { drawFan(p, fan, placementOf(fan), t); });
+        // The controller itself is the seventh act. Each act is a fade group
+        // of the scene (party_scene::Fade): the act that comes on fades in,
+        // and the one it replaces fades out where it last stood.
+        {
+            const auto act = frame.group(actGroup(currentAct()));
+            if (currentAct() == QStringLiteral("matrix") && des_) { mirror_.refresh(des_); view_.submit(frame, mirror_, w, h, t, pulse_, devicePixelRatioF()); }
+            else if (currentAct() == QStringLiteral("kolo")) submitKolo(frame, w, h, u, t);
+            else if (currentAct() == QStringLiteral("tram")) submitTram(frame, w, h, u, t);
+            else if (currentAct() == QStringLiteral("stadium")) submitStadium(frame, w, h, u, t);
+            else if (currentAct() == QStringLiteral("conga")) submitConga(frame, w, h, u, t);
+            else if (currentAct() == QStringLiteral("streamers")) submitStreamers(frame, w, h, u, t);
+            else submitDisco(frame, w, h, u, t);
+            if (currentAct() == QStringLiteral("disco") || currentAct() == QStringLiteral("streamers"))
+                for (const auto& fan : cast_)
+                    frame.add(fan.name, party_scene::groundDepth(fan.at.y() / h), [&](QPainter& p) { drawFan(p, fan, placementOf(fan), t); });
+        }
         submitConfetti(frame, w, h, u, t);
         placeLensButton();
         submitBurst(frame, w, h, u, t);
@@ -316,6 +321,8 @@ private:
     }
     // The act on the floor: the one the controller started last.
     QString currentAct() const { return onStage_; }
+    // The scene's fade group of an act's actors.
+    static QString actGroup(const QString& act) { return QStringLiteral("dance.act.") + act; }
     // Whether the matrix act's lens enlarges the flow in focus (DesBoard::
     // setLensZoom). The button and /matrica zumiraj set it, the handover
     // carries it.
