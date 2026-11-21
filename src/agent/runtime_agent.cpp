@@ -667,7 +667,7 @@ void RuntimeAgent::registerCoreCommands()
     add("event.history", {"afterSequence", "limit", "prefixes"}, &RuntimeAgent::handleEventHistory);
     add("module.list", {}, &RuntimeAgent::handleModuleList);
     add("patch.entries", {}, &RuntimeAgent::handlePatchEntries);
-    add("patch.release", {"bindingIds", "entry", "removeGateways"},
+    add("patch.release", {"bindingIds", "entry", "object", "offset", "removeGateways"},
         &RuntimeAgent::handlePatchRelease);
     add("patch.check", {"symbols"}, &RuntimeAgent::handlePatchCheck);
     add("snippet.load", {"path", "acceptUnchecked", "acceptHeaders"}, &RuntimeAgent::handleSnippetLoad);
@@ -677,7 +677,7 @@ void RuntimeAgent::registerCoreCommands()
     add("stash.get", {"key"}, &RuntimeAgent::handleStashGet);
     add("stash.drop", {"key"}, &RuntimeAgent::handleStashDrop);
     add("stash.persist", {"path", "restore"}, &RuntimeAgent::handleStashPersist);
-    add("symbol.resolve", {"name"}, &RuntimeAgent::handleSymbolResolve);
+    add("symbol.resolve", {"name", "object", "offset"}, &RuntimeAgent::handleSymbolResolve);
     add("unsafe.status", {}, &RuntimeAgent::handleUnsafeStatus);
     add("unsafe.memory.read", {"address", "size"}, &RuntimeAgent::handleUnsafeMemoryRead);
     add("unsafe.memory.write", {"address", "base64"}, &RuntimeAgent::handleUnsafeMemoryWrite);
@@ -1078,13 +1078,13 @@ void RuntimeAgent::handlePatchRelease(QLocalSocket* socket,
     std::int32_t code = RUNTIME_AGENT_PATCH_UNBIND_REFUSED;
     if (parameters.contains(QStringLiteral("entry"))) {
         const QString name = parameters.value(QStringLiteral("entry")).toString();
-        bool isAddress = false;
-        void* entry = name.startsWith(QStringLiteral("0x"))
-            ? reinterpret_cast<void*>(name.mid(2).toULongLong(&isAddress, 16))
-            : ::dlsym(RTLD_DEFAULT, name.toUtf8().constData());
+        QString unknown;
+        void* entry = runtime_agent::PatchService::targetFrom(
+            name, parameters.value(QStringLiteral("object")).toString(),
+            parameters.value(QStringLiteral("offset")), unknown);
         if (entry == nullptr) {
             sendError(socket, requestId, QStringLiteral("unknown_entry"),
-                      QStringLiteral("%1 names no function of this process").arg(name));
+                      QStringLiteral("%1: %2").arg(name, unknown));
             return;
         }
         code = service.releaseEntry(entry, removeGateways, released, error);
@@ -1130,19 +1130,29 @@ void RuntimeAgent::handlePatchCheck(QLocalSocket* socket,
     const QJsonValue symbols = parameters.value(QStringLiteral("symbols"));
     if (!symbols.isArray()) {
         sendError(socket, requestId, QStringLiteral("invalid_params"),
-                  QStringLiteral("symbols must be an array of dynamic symbol names"));
+                  QStringLiteral("symbols must be an array of symbol names, \"0x\" addresses, or "
+                                 "{symbol, object, offset} objects"));
         return;
     }
     QJsonArray result;
     for (const QJsonValue& value : symbols.toArray()) {
-        const QByteArray name = value.toString().toUtf8();
-        void* address = name.isEmpty() ? nullptr : ::dlsym(RTLD_DEFAULT, name.constData());
+        // A name, an address, or a name in one object, picked by offset among
+        // several local functions of that name.
+        const QJsonObject named = value.isObject() ? value.toObject() : QJsonObject{};
+        const QString name = value.isObject() ? named.value(QStringLiteral("symbol")).toString()
+                                              : value.toString();
+        QString unknown;
+        void* address = name.isEmpty()
+            ? nullptr
+            : runtime_agent::PatchService::targetFrom(
+                  name, named.value(QStringLiteral("object")).toString(),
+                  named.value(QStringLiteral("offset")), unknown);
         if (address == nullptr) {
             result.append(QJsonObject{
-                {QStringLiteral("symbol"), value.toString()},
+                {QStringLiteral("symbol"), name},
                 {QStringLiteral("code"), RUNTIME_AGENT_PATCH_BIND_TARGET_UNPATCHABLE},
                 {QStringLiteral("error"),
-                 QStringLiteral("no dynamic symbol of this name is loaded")},
+                 unknown.isEmpty() ? QStringLiteral("a symbol name is required") : unknown},
             });
             continue;
         }
@@ -1527,13 +1537,23 @@ void RuntimeAgent::handleSymbolResolve(QLocalSocket* socket,
                                  const QJsonObject& parameters)
 {
     const QByteArray name = parameters.value(QStringLiteral("name")).toString().toUtf8();
-    ::dlerror();
-    void* address = ::dlsym(RTLD_DEFAULT, name.constData());
-    const char* loaderError = ::dlerror();
-    if (loaderError != nullptr) {
-        sendError(socket, requestId, QStringLiteral("symbol_not_found"),
-                  QString::fromLocal8Bit(loaderError));
-        return;
+    const QString object = parameters.value(QStringLiteral("object")).toString();
+    void* address = nullptr;
+    if (object.isEmpty() && !parameters.contains(QStringLiteral("offset"))) {
+        // Any dynamic symbol, data as well as functions.
+        ::dlerror();
+        address = ::dlsym(RTLD_DEFAULT, name.constData());
+    }
+    if (address == nullptr) {
+        // A function by the one rule patch targets are named by, which also
+        // reads the .symtab.
+        QString unknown;
+        address = runtime_agent::PatchService::targetFrom(
+            QString::fromUtf8(name), object, parameters.value(QStringLiteral("offset")), unknown);
+        if (address == nullptr) {
+            sendError(socket, requestId, QStringLiteral("symbol_not_found"), unknown);
+            return;
+        }
     }
     sendSuccess(socket, requestId, QJsonObject{
         {QStringLiteral("name"), QString::fromUtf8(name)},
@@ -2109,7 +2129,16 @@ void* RuntimeAgent::hostFindQObject(void* agentContext, const char* objectName)
 void* RuntimeAgent::hostFindSymbol(void*, const char* symbolName)
 {
     ::dlerror();
-    return ::dlsym(RTLD_DEFAULT, symbolName != nullptr ? symbolName : "");
+    if (void* found = ::dlsym(RTLD_DEFAULT, symbolName != nullptr ? symbolName : "")) {
+        return found;
+    }
+    // A function of the main program known only to its .symtab, when the name
+    // is that of exactly one.
+    QString ignored;
+    return symbolName != nullptr && symbolName[0] != '\0'
+        ? runtime_agent::PatchService::targetFrom(QString::fromUtf8(symbolName), QString(),
+                                                  QJsonValue(), ignored)
+        : nullptr;
 }
 
 const char* RuntimeAgent::hostRequestJson(void* invocationContext)

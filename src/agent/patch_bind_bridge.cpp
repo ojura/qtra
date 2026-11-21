@@ -101,9 +101,12 @@
 //                                          of these headers for the next load
 //                                          of that file; a difference in the
 //                                          layout options is never accepted
-//   {"action": "release", "bindingIds": [...]} or {"entry": symbol},
-//       optionally "removeGateways": true  the operator's release, for
-//                                          bindings made through this bridge
+//   {"action": "release", "bindingIds": [...]} or {"entry": symbol or
+//       "0x<address>", "object": path, "offset": ...}, optionally
+//       "removeGateways": true             the operator's release, for
+//                                          bindings made through this bridge;
+//                                          a symbol is resolved as the host's
+//                                          patch.release resolves it
 // release (snippet.release) takes this bridge's redirects out again.
 
 #include "agent/agent_abi.h"
@@ -834,10 +837,13 @@ void operatorRelease(const RuntimeAgentHost* host, const QJsonObject& request)
     QString error;
     std::int32_t code = RUNTIME_AGENT_PATCH_UNBIND_NOT_LIVE;
     if (request.contains(QStringLiteral("entry"))) {
-        void* entry = ::dlsym(RTLD_DEFAULT,
-                              request.value(QStringLiteral("entry")).toString().toUtf8().constData());
+        QString unknown;
+        void* entry = runtime_agent::PatchService::targetFrom(
+            request.value(QStringLiteral("entry")).toString(),
+            request.value(QStringLiteral("object")).toString(), request.value(QStringLiteral("offset")),
+            unknown);
         if (entry == nullptr) {
-            fail(host, QStringLiteral("the entry names no function of this process"));
+            fail(host, unknown);
             return;
         }
         code = service.releaseEntry(entry, removeGateways, released, error);

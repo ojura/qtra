@@ -1,13 +1,13 @@
 #include "agent/module_interface.h"
 
+#include "agent/elf_object.h"
+
 #include <QCoreApplication>
 #include <QFile>
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 
-#include <cstring>
-#include <elf.h>
 
 namespace runtime_agent {
 namespace {
@@ -49,61 +49,24 @@ InterfaceRecord parseInterfaceRecord(const QByteArray& json)
 InterfaceRecord readInterfaceRecord(const QString& path)
 {
     InterfaceRecord record;
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly)) {
-        record.absence = QStringLiteral("%1 cannot be read").arg(path);
+    const ElfFile file = ElfFile::fromPath(QFile::encodeName(path).toStdString());
+    if (!file.valid()) {
+        record.absence = QString::fromStdString(file.error());
         return record;
     }
-    const QByteArray data = file.readAll();
-    Elf64_Ehdr header{};
-    if (data.size() < static_cast<qsizetype>(sizeof header)) {
-        record.absence = QStringLiteral("%1 is too short to be an ELF file").arg(path);
+    std::string text;
+    if (!file.section(sectionName, text)) {
+        record.absence = QStringLiteral("%1 contains no interface record").arg(path);
         return record;
     }
-    std::memcpy(&header, data.constData(), sizeof header);
-    if (std::memcmp(header.e_ident, ELFMAG, SELFMAG) != 0 || header.e_ident[EI_CLASS] != ELFCLASS64
-        || header.e_shoff == 0 || header.e_shstrndx == SHN_UNDEF) {
-        record.absence = QStringLiteral("%1 is not a 64-bit ELF file with section headers")
-                             .arg(path);
-        return record;
+    QByteArray bytes = QByteArray::fromStdString(text);
+    while (bytes.endsWith('\0')) {
+        bytes.chop(1);
     }
-    const auto section = [&](const int index, Elf64_Shdr& out) {
-        const qsizetype offset =
-            static_cast<qsizetype>(header.e_shoff) + qsizetype(index) * header.e_shentsize;
-        if (offset < 0 || offset + static_cast<qsizetype>(sizeof out) > data.size()) {
-            return false;
-        }
-        std::memcpy(&out, data.constData() + offset, sizeof out);
-        return true;
-    };
-    Elf64_Shdr names{};
-    if (!section(header.e_shstrndx, names)) {
-        record.absence = QStringLiteral("%1 has no readable section names").arg(path);
-        return record;
+    record = parseInterfaceRecord(bytes);
+    if (!record.present) {
+        record.absence = QStringLiteral("the interface record in %1 is unreadable").arg(path);
     }
-    for (int index = 0; index < header.e_shnum; ++index) {
-        Elf64_Shdr candidate{};
-        if (!section(index, candidate)) {
-            break;
-        }
-        const qsizetype at = static_cast<qsizetype>(names.sh_offset) + candidate.sh_name;
-        if (at >= data.size()
-            || std::strncmp(data.constData() + at, sectionName,
-                            static_cast<std::size_t>(data.size() - at)) != 0) {
-            continue;
-        }
-        QByteArray bytes = data.mid(static_cast<qsizetype>(candidate.sh_offset),
-                                    static_cast<qsizetype>(candidate.sh_size));
-        while (bytes.endsWith('\0')) {
-            bytes.chop(1);
-        }
-        record = parseInterfaceRecord(bytes);
-        if (!record.present) {
-            record.absence = QStringLiteral("the interface record in %1 is unreadable").arg(path);
-        }
-        return record;
-    }
-    record.absence = QStringLiteral("%1 contains no interface record").arg(path);
     return record;
 }
 

@@ -156,8 +156,12 @@ struct RuntimeAgentHost {
     // thread-affinity and lifetime rules.
     void* (*find_qobject)(void* agent_context, const char* object_name_utf8);
 
-    // Uses dlsym(RTLD_DEFAULT, ...). This only sees dynamically visible symbols;
-    // the external build oracle can provide addresses for other symbols.
+    // A dynamic symbol of this name (dlsym(RTLD_DEFAULT, ...)), and otherwise
+    // the main program's function of this name in its .symtab when there is
+    // exactly one. A host built before that answers dynamic symbols only. A
+    // module that names a local function of another object, or one of several
+    // of the same name, resolves it with resolveFunction (src/agent/elf_object.h),
+    // which it can compile in.
     void* (*find_symbol)(void* agent_context, const char* symbol_name_utf8);
 
     // Valid until the invocation returns.

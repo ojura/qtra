@@ -7,16 +7,28 @@
 // drained_target in a loop throughout, half of them with every signal blocked,
 // as Mesa's worker threads run, so a stop that needs signals delivered could
 // not stop them.
+//
+// local_target and the functions after it have local binding: they are in the
+// executable's .symtab and not in its dynamic symbol table, which is where
+// PatchService finds a static function. local_target.constprop.0 stands for a
+// copy the compiler made of it, local_target.cold for a fragment moved out of
+// line, local_sizeless for a function without a recorded size, and local_twin
+// has a namesake in patch_service_selftest_twin.cpp.
 
 #include "agent/agent_abi.h"
+#include "agent/elf_object.h"
 #include "agent/patch_service.h"
 
 #include <QCoreApplication>
 #include <QJsonArray>
 #include <QJsonObject>
 
+#include <QJsonDocument>
+
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <csignal>
 #include <cstdio>
 #include <thread>
@@ -58,11 +70,60 @@ one_byte_first:
     popq %rbx
     ret
     .size one_byte_first, .-one_byte_first
+
+    .type local_target, @function
+    .p2align 4
+local_target:
+    movq %rdi, %rax
+    addq $11, %rax
+    imulq $2, %rax, %rax
+    subq $1, %rax
+    ret
+    .size local_target, .-local_target
+
+    .type local_target.constprop.0, @function
+    .p2align 4
+local_target.constprop.0:
+    movq $21, %rax
+    nop
+    nop
+    nop
+    ret
+    .size local_target.constprop.0, .-local_target.constprop.0
+
+    .type local_target.cold, @function
+    .p2align 4
+local_target.cold:
+    ud2
+    ud2
+    ud2
+    ud2
+    .size local_target.cold, .-local_target.cold
+
+    .type local_sizeless, @function
+    .p2align 4
+local_sizeless:
+    movq %rdi, %rax
+    addq $1, %rax
+    ret
+
+    .type local_twin, @function
+    .p2align 4
+local_twin:
+    movq %rdi, %rax
+    addq $100, %rax
+    nop
+    nop
+    ret
+    .size local_twin, .-local_twin
 )");
 
 extern "C" long drained_target(long x);   // 3x + 1
 extern "C" long drained_partner(long x);  // 5x + 32
 extern "C" long one_byte_first(long x);   // x + 5
+extern "C" long local_target(long x);     // 2x + 21, local binding
+extern "C" long local_twin(long x);       // x + 100, local binding
+extern "C" long twin_in_second(long x);   // its namesake's x + 200, called from the other file
 
 namespace {
 
@@ -78,6 +139,8 @@ using Function = long (*)(long);
 std::atomic<Function> targetOriginal{nullptr};
 std::atomic<Function> partnerOriginal{nullptr};
 std::atomic<Function> oneByteOriginal{nullptr};
+std::atomic<Function> localOriginal{nullptr};
+std::atomic<long> localCalls{0};
 
 constexpr long shift = 1000000;
 
@@ -94,6 +157,13 @@ long partnerReplacement(const long x)
 long oneByteReplacement(const long x)
 {
     return oneByteOriginal.load(std::memory_order_acquire)(x) + shift;
+}
+
+// Counts its calls and continues into the original.
+long localReplacement(const long x)
+{
+    localCalls.fetch_add(1);
+    return localOriginal.load(std::memory_order_acquire)(x);
 }
 
 struct Worker {
@@ -280,6 +350,124 @@ int main(int argc, char** argv)
                                                                          : ": " + error));
         check(drained_partner(1) == 37 && drained_target(1) == 4,
               QStringLiteral("and both run as before"));
+    }
+
+    std::printf("a static function, known only to the .symtab, is bound, counted and released\n");
+    {
+        auto* const local = reinterpret_cast<void*>(&local_target);
+        runtime_agent::FunctionSymbol found;
+        std::string why;
+        runtime_agent::FunctionQuery query;
+        query.name = "local_target";
+        check(runtime_agent::resolveFunction(query, found, why) && found.entry == local
+                  && found.table == ".symtab",
+              QStringLiteral("resolved by name from the .symtab: %1").arg(QString::fromStdString(why)));
+        check(std::find(found.clones.begin(), found.clones.end(), "local_target.constprop.0")
+                  != found.clones.end()
+                  && std::find(found.clones.begin(), found.clones.end(), "local_target.cold")
+                         == found.clones.end(),
+              QStringLiteral("its copy is listed as a clone and its cold part is not (%1 clones)")
+                  .arg(found.clones.size()));
+        check(service.coverageFor(local).reason.contains(QStringLiteral("local_target.constprop.0")),
+              QStringLiteral("and the coverage decision names the copy: %1")
+                  .arg(service.coverageFor(local).reason));
+        unsigned char before[16];
+        std::memcpy(before, local, sizeof before);
+        std::vector<runtime_agent::PatchBinding> out;
+        std::size_t failed = 0;
+        QString error;
+        const std::int32_t code = service.bind(
+            {{local, reinterpret_cast<void*>(&localReplacement)}}, 11, true, out, failed, error,
+            [](const std::vector<runtime_agent::PatchBinding>& prepared) {
+                localOriginal.store(reinterpret_cast<Function>(prepared[0].original));
+            });
+        check(code == RUNTIME_AGENT_PATCH_OK, QStringLiteral("bound: %1 %2").arg(code).arg(error));
+        const QJsonObject entry = entryFor(local);
+        check(entry.value(QStringLiteral("symbol")).toString() == QStringLiteral("local_target")
+                  && entry.value(QStringLiteral("symbolTable")).toString() == QStringLiteral(".symtab")
+                  && !entry.value(QStringLiteral("symbolsReadBy")).toString().isEmpty()
+                  && entry.value(QStringLiteral("clones")).toArray().contains(
+                      QStringLiteral("local_target.constprop.0")),
+              QStringLiteral("its entry is listed with its .symtab name, how its file was read and "
+                             "its clone: %1")
+                  .arg(QString::fromUtf8(QJsonDocument(entry).toJson(QJsonDocument::Compact))));
+        check(local_target(1) == 23 && local_target(2) == 25 && localCalls.load() == 2,
+              QStringLiteral("each call passes through the replacement and answers as before (%1 calls)")
+                  .arg(localCalls.load()));
+        std::vector<std::uint64_t> released;
+        error.clear();
+        check(service.release({out.front().id}, true, released, error) == RUNTIME_AGENT_PATCH_OK
+                  && error.isEmpty(),
+              QStringLiteral("released with removeGateways: %1").arg(error));
+        check(std::memcmp(before, local, sizeof before) == 0 && entryFor(local).isEmpty(),
+              QStringLiteral("and its own bytes are back"));
+        check(local_target(1) == 23 && localCalls.load() == 2,
+              QStringLiteral("so a call no longer passes through the replacement"));
+    }
+
+    std::printf("an address that is not a function's entry is refused, and why\n");
+    {
+        runtime_agent::FunctionSymbol found;
+        std::string why;
+        auto* const middle = reinterpret_cast<unsigned char*>(&local_target) + 3;
+        check(!runtime_agent::functionAt(middle, found, why)
+                  && why.find("inside 'local_target'") != std::string::npos
+                  && why.find("0x3 bytes past its entry") != std::string::npos,
+              QStringLiteral("the middle of a function: %1").arg(QString::fromStdString(why)));
+        std::vector<runtime_agent::PatchBinding> out;
+        std::size_t failed = 0;
+        QString error;
+        check(service.bind({{middle, reinterpret_cast<void*>(&localReplacement)}}, 11, true, out,
+                           failed, error)
+                  != RUNTIME_AGENT_PATCH_OK
+                  && entryFor(reinterpret_cast<void*>(&local_target)).isEmpty(),
+              QStringLiteral("and bind refuses it without writing: %1").arg(error));
+        runtime_agent::FunctionQuery cold;
+        cold.name = "local_target.cold";
+        check(!runtime_agent::resolveFunction(cold, found, why)
+                  && why.find("moved out of line") != std::string::npos,
+              QStringLiteral("a cold part: %1").arg(QString::fromStdString(why)));
+        runtime_agent::FunctionQuery sizeless;
+        sizeless.name = "local_sizeless";
+        check(!runtime_agent::resolveFunction(sizeless, found, why)
+                  && why.find("records no size") != std::string::npos,
+              QStringLiteral("a function without a size: %1").arg(QString::fromStdString(why)));
+    }
+
+    std::printf("a local name two files use is refused until the request says which\n");
+    {
+        runtime_agent::FunctionSymbol found;
+        std::string why;
+        runtime_agent::FunctionQuery query;
+        query.name = "local_twin";
+        check(!runtime_agent::resolveFunction(query, found, why)
+                  && why.find("2 functions are called local_twin") != std::string::npos,
+              QStringLiteral("ambiguous: %1").arg(QString::fromStdString(why)));
+        const auto object = runtime_agent::loadedObjectAt(reinterpret_cast<void*>(&local_twin), why);
+        const std::uint64_t offset = reinterpret_cast<std::uintptr_t>(&local_twin) - object->bias;
+        char shown[32];
+        std::snprintf(shown, sizeof shown, "0x%llx", static_cast<unsigned long long>(offset));
+        check(why.empty() || why.find(shown) != std::string::npos,
+              QStringLiteral("each candidate is listed with its offset, %1 among them").arg(shown));
+        QString error;
+        void* named = runtime_agent::PatchService::targetFrom(
+            QStringLiteral("local_twin"), QString(), QJsonValue(QString::fromLatin1(shown)), error);
+        check(named == reinterpret_cast<void*>(&local_twin),
+              QStringLiteral("and the one at %1 is taken when the request names it: %2").arg(shown, error));
+        std::vector<runtime_agent::PatchBinding> out;
+        std::size_t failed = 0;
+        localCalls.store(0);
+        const std::int32_t code = service.bind(
+            {{named, reinterpret_cast<void*>(&localReplacement)}}, 11, true, out, failed, error,
+            [](const std::vector<runtime_agent::PatchBinding>& prepared) {
+                localOriginal.store(reinterpret_cast<Function>(prepared[0].original));
+            });
+        check(code == RUNTIME_AGENT_PATCH_OK && local_twin(1) == 101 && twin_in_second(1) == 201
+                  && localCalls.load() == 1,
+              QStringLiteral("bound, it redirects that function and not its namesake: %1").arg(error));
+        std::vector<std::uint64_t> released;
+        check(service.release({out.front().id}, true, released, error) == RUNTIME_AGENT_PATCH_OK,
+              QStringLiteral("released: %1").arg(error));
     }
 
     std::printf("patching from another thread is refused\n");

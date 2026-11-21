@@ -1590,10 +1590,10 @@ covering everything a snippet might do, and that contradicts snippets being able
 to do almost anything.
 
 Not everything needs saving. `cubeVertices` is `constexpr` in an anonymous
-namespace, so it is absent from `.dynsym` and `symbol.resolve` misses it, but it
-is still in `.symtab` and readable from the live process with
-`unsafe.memory.read` at a load base derived from any resolvable symbol, and it
-is in the repository as source besides. The rule is to save what you overwrite
+namespace, so it is absent from `.dynsym` and `symbol.resolve` misses it (which
+reads `.symtab` for functions only), but it is still in `.symtab` and readable
+from the live process with `unsafe.memory.read` at a load base derived from any
+resolvable symbol, and it is in the repository as source besides. The rule is to save what you overwrite
 *unless it is reconstructible from the binary or the source*.
 
 ## Replacing a function
@@ -1716,9 +1716,11 @@ sees them. None of that survives into an optimised binary.
 
 So the build works it out and writes it down. `PATCH_READY` keeps split DWARF
 and GCC's clone dumps, and `tools/analyze_coverage.py --all` combines them with
-the final ELF symbols into one report per function the host can name as a
-target, every function in its dynamic symbol table, in a manifest keyed by the
-binary's build id. Each build writes its own file, so a rebuild leaves the
+the final ELF symbols into one report per function in its dynamic symbol table
+or with a prepared area, in a manifest keyed by the binary's build id. A
+function with local binding, which the host takes from its `.symtab`, is not in
+the manifest, so its coverage is not recorded and binding it needs
+`RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE`. Each build writes its own file, so a rebuild leaves the
 manifest of a host that is still running in place:
 
 ```bash
@@ -1849,7 +1851,9 @@ idle.
 ## Unsafe memory and symbols
 
 The executable is linked with `--export-dynamic`, so dynamically visible host
-symbols can be resolved by name:
+symbols can be resolved by name, and a function with local binding is found in
+the `.symtab` of the host or of the module named by `object` (`offset` picks one
+of several of the same name):
 
 ```bash
 python3 tools/agentctl.py call symbol.resolve \

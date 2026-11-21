@@ -1,6 +1,7 @@
 #include "agent/patch_service.h"
 
 #include "agent/build_id.h"
+#include "agent/elf_object.h"
 #include "agent/patch_area.h"
 #include "agent/patch_registry.h"
 #include "agent/patch_site.h"
@@ -9,6 +10,7 @@
 #include "agent/write_admission.h"
 
 #include <QCoreApplication>
+#include <QFile>
 #include <QStringList>
 #include <QThread>
 
@@ -128,12 +130,89 @@ PatchService& PatchService::instance()
 
 QString PatchService::symbolAt(const void* address)
 {
-    Dl_info info{};
-    if (address == nullptr || ::dladdr(address, &info) == 0 || info.dli_saddr != address
-        || info.dli_sname == nullptr) {
-        return {};
+    FunctionSymbol function;
+    std::string ignored;
+    return functionAt(address, function, ignored) ? QString::fromStdString(function.name) : QString();
+}
+
+void* PatchService::targetFrom(const QString& name, const QString& object, const QJsonValue& offset,
+                               QString& error)
+{
+    const auto address = [](const QString& text, bool& ok) {
+        ok = text.startsWith(QStringLiteral("0x"));
+        return ok ? text.mid(2).toULongLong(&ok, 16) : 0ULL;
+    };
+    bool isAddress = false;
+    const quint64 direct = address(name, isAddress);
+    if (isAddress) {
+        return reinterpret_cast<void*>(direct);
     }
-    return QString::fromLatin1(info.dli_sname);
+    FunctionQuery query;
+    query.name = name.toStdString();
+    if (!object.isEmpty()) {
+        bool inside = false;
+        const quint64 at = address(object, inside);
+        if (inside) {
+            query.inObject = reinterpret_cast<const void*>(at);
+        } else {
+            query.path = QFile::encodeName(object).toStdString();
+        }
+    }
+    if (offset.isString()) {
+        bool ok = false;
+        const QString text = offset.toString();
+        const quint64 value = text.startsWith(QStringLiteral("0x")) ? text.mid(2).toULongLong(&ok, 16)
+                                                                    : text.toULongLong(&ok, 10);
+        if (!ok) {
+            error = QStringLiteral("offset %1 is not a number").arg(text);
+            return nullptr;
+        }
+        query.offset = value;
+    } else if (offset.isDouble()) {
+        query.offset = static_cast<std::uint64_t>(offset.toDouble());
+    }
+    FunctionSymbol function;
+    std::string why;
+    if (!resolveFunction(query, function, why)) {
+        error = QString::fromStdString(why);
+        return nullptr;
+    }
+    return const_cast<void*>(function.entry);
+}
+
+QJsonObject PatchService::describeFunction(const void* address)
+{
+    FunctionSymbol function;
+    std::string why;
+    if (!functionAt(address, function, why)) {
+        return QJsonObject{{QStringLiteral("symbol"), QString()},
+                           {QStringLiteral("symbolError"), QString::fromStdString(why)}};
+    }
+    QJsonArray clones;
+    for (const std::string& clone : function.clones) {
+        clones.append(QString::fromStdString(clone));
+    }
+    QJsonObject described{
+        {QStringLiteral("symbol"), QString::fromStdString(function.name)},
+        {QStringLiteral("symbolTable"), QString::fromStdString(function.table)},
+        {QStringLiteral("offset"), QStringLiteral("0x%1").arg(function.offset, 0, 16)},
+        {QStringLiteral("size"), static_cast<qint64>(function.size)},
+    };
+    if (function.object != nullptr) {
+        described.insert(QStringLiteral("object"), QString::fromStdString(function.object->path));
+        described.insert(QStringLiteral("objectBuildId"),
+                         QString::fromStdString(function.object->buildId));
+        // How the file the .symtab was read from was opened: "map_files",
+        // "exe" or "path", or why it was not.
+        described.insert(QStringLiteral("symbolsReadBy"),
+                         function.object->openedBy.empty()
+                             ? QJsonValue(QString::fromStdString(function.object->readError))
+                             : QJsonValue(QString::fromStdString(function.object->openedBy)));
+    }
+    if (!clones.isEmpty()) {
+        described.insert(QStringLiteral("clones"), clones);
+    }
+    return described;
 }
 
 QThread* PatchService::patchingThread() const
@@ -158,11 +237,31 @@ bool PatchService::onPatchingThread(QString& error) const
 
 CoverageDecision PatchService::coverageFor(void* target)
 {
-    const QString symbol = symbolAt(target);
-    const QString key = symbol.isEmpty() ? pointerString(target) : symbol;
-    const QString buildId = hostBuildId();
-    return CoverageEvidence::instance().refresh(
-        key, readCoverageManifest(coverageManifestPath(buildId), buildId, key));
+    FunctionSymbol function;
+    std::string ignored;
+    const bool named = functionAt(target, function, ignored);
+    const QString key = named ? QString::fromStdString(function.name) : pointerString(target);
+    // The manifest of the object the target is in, found by that object's
+    // build id: a module's function is not decided by the host's manifest.
+    const QString buildId = named && function.object != nullptr && !function.object->buildId.empty()
+        ? QString::fromStdString(function.object->buildId)
+        : hostBuildId();
+    CoverageDecision decision = CoverageEvidence::instance().refresh(
+        QStringLiteral("%1/%2").arg(buildId, key),
+        readCoverageManifest(coverageManifestPath(buildId), buildId, key));
+    if (!decision.describesThisTarget && !function.clones.empty()) {
+        QStringList clones;
+        for (const std::string& clone : function.clones) {
+            clones.append(QString::fromStdString(clone));
+        }
+        decision.reason += QStringLiteral(
+                               ". The object's .symtab has %1 copy or copies of this function "
+                               "that the compiler made (%2), and calls into them do not pass "
+                               "through this entry")
+                               .arg(clones.size())
+                               .arg(clones.join(QStringLiteral(", ")));
+    }
+    return decision;
 }
 
 std::int32_t PatchService::routeEntry(void* target,
@@ -200,8 +299,8 @@ QJsonObject PatchService::check(void* target)
 {
     const QString symbol = symbolAt(target);
     const QString name = symbol.isEmpty() ? pointerString(target) : symbol;
-    QJsonObject result{{QStringLiteral("entry"), pointerString(target)},
-                       {QStringLiteral("symbol"), symbol}};
+    QJsonObject result = describeFunction(target);
+    result.insert(QStringLiteral("entry"), pointerString(target));
     // Asked without making a manager for an entry nothing was bound at.
     PatchRegistry& registry = PatchRegistry::instance();
     for (void* entry : registry.entries()) {
@@ -551,17 +650,18 @@ QJsonArray PatchService::entries()
         if (status.state == PatchState::NoGateway) {
             continue;
         }
-        QJsonObject item{
-            {QStringLiteral("entry"), pointerString(entry)},
-            {QStringLiteral("symbol"), symbolAt(entry)},
-            {QStringLiteral("state"), QString::fromLatin1(describe(status.state))},
-            {QStringLiteral("liveBindings"), static_cast<qint64>(status.liveBindings)},
-            {QStringLiteral("selectedBinding"), status.selectedBinding == 0
-                 ? QJsonValue() : QJsonValue(QString::number(status.selectedBinding))},
-            {QStringLiteral("selectedOwner"), status.selectedOwner == 0
-                 ? QJsonValue() : QJsonValue(QString::number(status.selectedOwner))},
-            {QStringLiteral("mappingLeftWritable"), status.mappingLeftWritable},
-        };
+        // The function's name and where it came from, then the entry's state.
+        QJsonObject item = describeFunction(entry);
+        item.insert(QStringLiteral("entry"), pointerString(entry));
+        item.insert(QStringLiteral("state"), QString::fromLatin1(describe(status.state)));
+        item.insert(QStringLiteral("liveBindings"), static_cast<qint64>(status.liveBindings));
+        item.insert(QStringLiteral("selectedBinding"),
+                    status.selectedBinding == 0 ? QJsonValue()
+                                                : QJsonValue(QString::number(status.selectedBinding)));
+        item.insert(QStringLiteral("selectedOwner"),
+                    status.selectedOwner == 0 ? QJsonValue()
+                                              : QJsonValue(QString::number(status.selectedOwner)));
+        item.insert(QStringLiteral("mappingLeftWritable"), status.mappingLeftWritable);
         if (status.installedUnder.has_value()) {
             item.insert(QStringLiteral("installedUnder"),
                         describeAdmission(*status.installedUnder));

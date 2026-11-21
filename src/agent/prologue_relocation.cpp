@@ -1,5 +1,7 @@
 #include "agent/prologue_relocation.h"
 
+#include "agent/elf_object.h"
+
 #include "agent/errno_text.h"
 #include "agent/page_span.h"
 #include "agent/patch_site.h"
@@ -626,61 +628,27 @@ std::uint64_t digestOf(const std::uint8_t* const from, const std::size_t bytes) 
     return hash;
 }
 
-// The function's extent, which the sweep needs and nothing else provides.
+// The function's extent, which the sweep needs and nothing else provides:
+// from the dynamic symbol table, or from the .symtab of the object the
+// address is mapped from (elf_object.h).
+//
+// The symbol has to start where the caller pointed, and has to be a function.
+// An address partway into a function is refused and not answered with that
+// function's entry: everything downstream would then plan against an entry
+// nobody asked for, so the sweep would measure the wrong body, the bytes taken
+// would come from the wrong place, and the jump would be written at the start
+// of a function the caller did not name. A pointer into data is refused for
+// the same reason, since relocating a prologue there would decode whatever the
+// bytes happen to be as instructions.
 bool extentOf(void* const function, const std::uint8_t*& entry, std::size_t& bytes,
               std::string& error)
 {
-    ::Dl_info info{};
-    void* symbolPointer = nullptr;
-    if (::dladdr1(function, &info, &symbolPointer, RTLD_DL_SYMENT) == 0
-        || symbolPointer == nullptr) {
-        error = "the loader cannot name the function at this address, so there is no way to "
-                "learn where its body ends. Only a symbol in the dynamic table can be swept, "
-                "so a static function, or one in a binary linked without exported symbols, "
-                "is refused";
+    runtime_agent::FunctionSymbol found;
+    if (!runtime_agent::functionAt(function, found, error)) {
         return false;
     }
-
-    const auto* symbol = static_cast<const ElfW(Sym)*>(symbolPointer);
-
-    // The symbol has to start where the caller pointed, and has to be a
-    // function.
-    //
-    // dladdr reports the nearest symbol at or before an address, not the symbol
-    // containing it. Without this, an address partway into a function is
-    // answered with that function's entry, and everything downstream then plans
-    // against an entry nobody asked for: the sweep measures the wrong body, the
-    // bytes taken come from the wrong place, and the jump is written at the
-    // start of a function the caller did not name. A caller that arrived at the
-    // address by arithmetic, or through an alias that resolved elsewhere, gets a
-    // refusal rather than a patched neighbour.
-    //
-    // The type check is the same argument for data. A pointer into a table sits
-    // after some object symbol, and relocating a prologue there would decode
-    // whatever the bytes happen to be as instructions.
-    if (info.dli_saddr != function) {
-        error = std::string("this address is inside '")
-            + (info.dli_sname != nullptr ? info.dli_sname : "?")
-            + "' rather than at its entry, and what would be patched is that entry and not "
-              "what was asked for";
-        return false;
-    }
-    if (ELF64_ST_TYPE(symbol->st_info) != STT_FUNC) {
-        error = std::string("'") + (info.dli_sname != nullptr ? info.dli_sname : "?")
-            + "' is not a function, so its bytes are not instructions to relocate";
-        return false;
-    }
-
-    if (symbol->st_size == 0) {
-        error = std::string("the symbol '")
-            + (info.dli_sname != nullptr ? info.dli_sname : "?")
-            + "' records no size, so where its body ends is unknown and it cannot be swept "
-              "for branches into the bytes that would be taken";
-        return false;
-    }
-
-    entry = static_cast<const std::uint8_t*>(info.dli_saddr);
-    bytes = static_cast<std::size_t>(symbol->st_size);
+    entry = static_cast<const std::uint8_t*>(found.entry);
+    bytes = found.size;
     return true;
 }
 

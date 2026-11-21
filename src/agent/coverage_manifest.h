@@ -48,9 +48,11 @@ struct CoverageDecision {
     [[nodiscard]] bool present() const noexcept { return !coverage.isEmpty(); }
 };
 
-// Reads one target's report from a manifest and checks it describes this
-// process. A manifest is {"buildId": ..., "targets": {symbol: report}}, with
-// the dynamic symbol name of each target as its key.
+// Reads one target's report from a manifest and checks it describes the
+// object it is about. A manifest is {"buildId": ..., "targets": {symbol:
+// report}} for one object, the host's executable or a loaded module, with the
+// symbol name of each target as its key; PatchService reads the manifest of
+// the object that contains the target, by that object's build id.
 //
 // Refuses on anything it cannot establish: no manifest, unreadable, a different
 // build id, a different target, or a verdict other than complete. Absence is a
@@ -58,7 +60,7 @@ struct CoverageDecision {
 // question, and treating silence as approval is the failure this exists to
 // prevent.
 [[nodiscard]] CoverageDecision readCoverageManifest(const QString& manifestPath,
-                                                    const QString& hostBuildId,
+                                                    const QString& objectBuildId,
                                                     const QString& target);
 
 // Where the build left the manifest for one build of the executable: a

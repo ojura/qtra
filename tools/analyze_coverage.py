@@ -469,9 +469,13 @@ def analyze_all(binary: pathlib.Path,
                 accept_aliases: bool) -> dict[str, object]:
     """One report for every function a running host can name as a target.
 
-    The runtime finds a target by its dynamic symbol (dladdr), so every
-    function in the dynamic symbol table is one, and so is every function with
-    a prepared area. Each report answers the coverage question for that
+    Every function in the dynamic symbol table is a target, and so is every
+    function with a prepared area; these are the ones reported. The runtime
+    also takes a function with local binding from the binary's .symtab
+    (src/agent/elf_object.h), and for one of those this manifest records
+    nothing, so its coverage stays not recorded. A local name can belong to
+    several functions of different translation units, which a manifest keyed
+    by name does not tell apart. Each report answers the coverage question for that
     function alone: whether the compiler left copies of it (inlined into a
     caller, or specialized into a clone) that a redirect of its entry does not
     reach. The answer comes from every object's clone dump, because a function

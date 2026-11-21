@@ -8,15 +8,19 @@
 // its entry can be redirected and how the one write that takes is made safe,
 // and it binds several targets as one set.
 //
+// The target is a function's entry, named by the dynamic symbol table or by
+// the .symtab of the object it is mapped from (elf_object.h), so a static
+// function, one in an anonymous namespace and one a version script hides are
+// targets as well as exported ones.
+//
 // How an entry is redirected, in the order tried:
 //   - a prepared area, reserved by -fpatchable-function-entry when its
 //     translation unit was compiled (resolvePatchSite);
 //   - the prologue relocation: the opening instructions are moved to a copy
 //     near the function and a jump through a word written over them
 //     (planPrologueRelocation). This needs nothing from the build beyond the
-//     symbol being in the dynamic symbol table, which --export-dynamic gives
-//     every function with external linkage, so it reaches a host as it was
-//     already built.
+//     function's extent, from the dynamic symbol table or the .symtab, so it
+//     reaches a host as it was already built.
 // A function reachable by neither is refused, and the refusal says why each
 // failed and what would supply one.
 //
@@ -136,8 +140,27 @@ public:
     // what, and the bindings live on it.
     [[nodiscard]] QJsonArray entries();
 
-    // The dynamic symbol at exactly this address, or empty.
+    // The name of the function whose entry is at this address, from the
+    // dynamic symbol table or the containing object's .symtab
+    // (functionAt, elf_object.h), or empty.
     [[nodiscard]] static QString symbolAt(const void* address);
+
+    // The function a request names. "0x<hex>" is its address. Any other text
+    // is a symbol name, resolved by one rule (resolveFunction, elf_object.h):
+    // a dynamic symbol first, then the .symtab of `object`, which is the path
+    // a module was loaded from or "0x<hex>", an address inside it, and when
+    // empty means the whole process's dynamic symbols and then the main
+    // program's .symtab. `offset` ("0x<hex>" or a number, the "offset" status
+    // reports) picks one of several local functions of that name. Null with
+    // error set when there is no such function or the name is ambiguous.
+    [[nodiscard]] static void* targetFrom(const QString& name, const QString& object,
+                                          const QJsonValue& offset, QString& error);
+
+    // That function as status reports it: symbol, symbolTable, offset, size,
+    // object, objectBuildId, symbolsReadBy (how its file was opened, or why it
+    // was not) and clones (copies the compiler made of it, which calls reach
+    // without passing through this entry); symbolError when it has none.
+    [[nodiscard]] static QJsonObject describeFunction(const void* address);
 
 private:
     PatchService() = default;

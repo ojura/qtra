@@ -10,7 +10,7 @@
 namespace runtime_agent {
 
 CoverageDecision readCoverageManifest(const QString& manifestPath,
-                                      const QString& hostBuildId,
+                                      const QString& objectBuildId,
                                       const QString& target)
 {
     CoverageDecision decision;
@@ -51,15 +51,15 @@ CoverageDecision readCoverageManifest(const QString& manifestPath,
 
     // Identity first. A verdict about another build describes another binary's
     // entries and offsets, and agreeing with it would be worse than having none.
-    if (decision.manifestBuildId.isEmpty() || hostBuildId.isEmpty()
-        || decision.manifestBuildId != hostBuildId) {
+    if (decision.manifestBuildId.isEmpty() || objectBuildId.isEmpty()
+        || decision.manifestBuildId != objectBuildId) {
         decision.allow = false;
         decision.reason = QStringLiteral(
-            "the coverage manifest describes build %1 and this process is build %2, so "
-            "its verdict is about a different binary")
+            "the coverage manifest describes build %1 and the object the target is in is "
+            "build %2, so its verdict is about a different binary")
             .arg(decision.manifestBuildId.isEmpty() ? QStringLiteral("(none)")
                                                     : decision.manifestBuildId,
-                 hostBuildId.isEmpty() ? QStringLiteral("(none)") : hostBuildId);
+                 objectBuildId.isEmpty() ? QStringLiteral("(none)") : objectBuildId);
         return decision;
     }
 

@@ -1,0 +1,716 @@
+#include "agent/elf_object.h"
+
+#include <algorithm>
+#include <cerrno>
+#include <cstdio>
+#include <cstring>
+#include <map>
+#include <mutex>
+
+#include <dlfcn.h>
+#include <elf.h>
+#include <fcntl.h>
+#include <link.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
+#include <unistd.h>
+
+namespace runtime_agent {
+namespace {
+
+std::string hex(const unsigned char* bytes, const std::size_t size)
+{
+    static constexpr char digits[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(size * 2);
+    for (std::size_t index = 0; index < size; ++index) {
+        out.push_back(digits[bytes[index] >> 4U]);
+        out.push_back(digits[bytes[index] & 0x0FU]);
+    }
+    return out;
+}
+
+std::string hexNumber(const std::uint64_t value)
+{
+    char text[24];
+    std::snprintf(text, sizeof text, "0x%llx", static_cast<unsigned long long>(value));
+    return text;
+}
+
+// The GNU build id in a run of note records, as hex, or empty.
+std::string buildIdInNotes(const char* cursor, const char* const end)
+{
+    while (cursor + sizeof(Elf64_Nhdr) <= end) {
+        Elf64_Nhdr note{};
+        std::memcpy(&note, cursor, sizeof note);
+        const char* name = cursor + sizeof note;
+        const char* description = name + ((note.n_namesz + 3U) & ~3U);
+        if (description + note.n_descsz > end) {
+            break;
+        }
+        if (note.n_type == NT_GNU_BUILD_ID && note.n_namesz == 4 && std::memcmp(name, "GNU", 4) == 0) {
+            return hex(reinterpret_cast<const unsigned char*>(description), note.n_descsz);
+        }
+        cursor = description + ((note.n_descsz + 3U) & ~3U);
+    }
+    return {};
+}
+
+} // namespace
+
+ElfFile ElfFile::fromDescriptor(const int descriptor, const std::string& name)
+{
+    ElfFile file;
+    file.m_name = name;
+    char buffer[1 << 16];
+    for (;;) {
+        const ssize_t got = ::read(descriptor, buffer, sizeof buffer);
+        if (got < 0 && errno == EINTR) {
+            continue;
+        }
+        if (got < 0) {
+            file.m_error = name + " could not be read: " + std::strerror(errno);
+            return file;
+        }
+        if (got == 0) {
+            break;
+        }
+        file.m_data.append(buffer, static_cast<std::size_t>(got));
+    }
+    file.parse();
+    return file;
+}
+
+ElfFile ElfFile::fromPath(const std::string& path)
+{
+    const int descriptor = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (descriptor < 0) {
+        ElfFile file;
+        file.m_name = path;
+        file.m_error = path + " cannot be opened: " + std::strerror(errno);
+        return file;
+    }
+    ElfFile file = fromDescriptor(descriptor, path);
+    ::close(descriptor);
+    return file;
+}
+
+void ElfFile::parse()
+{
+    Elf64_Ehdr header{};
+    if (m_data.size() < sizeof header) {
+        m_error = m_name + " is too short to be an ELF file";
+        return;
+    }
+    std::memcpy(&header, m_data.data(), sizeof header);
+    if (std::memcmp(header.e_ident, ELFMAG, SELFMAG) != 0 || header.e_ident[EI_CLASS] != ELFCLASS64
+        || header.e_shoff == 0 || header.e_shstrndx == SHN_UNDEF
+        || header.e_shentsize < sizeof(Elf64_Shdr)) {
+        m_error = m_name + " is not a 64-bit ELF file with section headers";
+        return;
+    }
+    for (std::size_t index = 0; index < header.e_shnum; ++index) {
+        const std::uint64_t at = header.e_shoff + index * header.e_shentsize;
+        if (at + sizeof(Elf64_Shdr) > m_data.size()) {
+            m_error = m_name + "'s section headers run past the end of the file";
+            m_sections.clear();
+            return;
+        }
+        Elf64_Shdr raw{};
+        std::memcpy(&raw, m_data.data() + at, sizeof raw);
+        m_sections.push_back(Section{raw.sh_name, raw.sh_type, raw.sh_offset, raw.sh_size, raw.sh_link,
+                                     raw.sh_entsize});
+    }
+    if (header.e_shstrndx >= m_sections.size()) {
+        m_error = m_name + " has no readable section names";
+        m_sections.clear();
+        return;
+    }
+    m_names = header.e_shstrndx;
+}
+
+std::string ElfFile::sectionName(const Section& section) const
+{
+    const Section& names = m_sections[m_names];
+    const std::uint64_t at = names.offset + section.nameOffset;
+    if (at >= m_data.size()) {
+        return {};
+    }
+    const char* begin = m_data.data() + at;
+    return std::string(begin, ::strnlen(begin, m_data.size() - at));
+}
+
+const ElfFile::Section* ElfFile::find(const char* name) const
+{
+    for (const Section& candidate : m_sections) {
+        if (sectionName(candidate) == name) {
+            return &candidate;
+        }
+    }
+    return nullptr;
+}
+
+bool ElfFile::hasSection(const char* name) const
+{
+    return find(name) != nullptr;
+}
+
+bool ElfFile::section(const char* name, std::string& bytes) const
+{
+    const Section* found = find(name);
+    if (found == nullptr || found->type == SHT_NOBITS || found->offset > m_data.size()
+        || found->size > m_data.size() - found->offset) {
+        return false;
+    }
+    bytes.assign(m_data.data() + found->offset, found->size);
+    return true;
+}
+
+std::vector<ElfSymbol> ElfFile::symbols(const char* table) const
+{
+    std::vector<ElfSymbol> out;
+    const Section* found = find(table);
+    if (found == nullptr || found->link >= m_sections.size() || found->entrySize < sizeof(Elf64_Sym)
+        || found->offset > m_data.size() || found->size > m_data.size() - found->offset) {
+        return out;
+    }
+    const Section& strings = m_sections[found->link];
+    if (strings.offset > m_data.size() || strings.size > m_data.size() - strings.offset) {
+        return out;
+    }
+    const std::uint64_t count = found->size / found->entrySize;
+    out.reserve(count);
+    for (std::uint64_t index = 0; index < count; ++index) {
+        Elf64_Sym raw{};
+        std::memcpy(&raw, m_data.data() + found->offset + index * found->entrySize, sizeof raw);
+        std::string name;
+        if (raw.st_name < strings.size) {
+            const char* begin = m_data.data() + strings.offset + raw.st_name;
+            name.assign(begin, ::strnlen(begin, strings.size - raw.st_name));
+        }
+        out.push_back(ElfSymbol{std::move(name), raw.st_value, raw.st_size,
+                                static_cast<unsigned char>(ELF64_ST_TYPE(raw.st_info)),
+                                static_cast<unsigned char>(ELF64_ST_BIND(raw.st_info)), raw.st_shndx});
+    }
+    return out;
+}
+
+std::string ElfFile::buildId() const
+{
+    for (const Section& candidate : m_sections) {
+        if (candidate.type != SHT_NOTE || candidate.offset > m_data.size()
+            || candidate.size > m_data.size() - candidate.offset) {
+            continue;
+        }
+        const char* begin = m_data.data() + candidate.offset;
+        std::string found = buildIdInNotes(begin, begin + candidate.size);
+        if (!found.empty()) {
+            return found;
+        }
+    }
+    return {};
+}
+
+namespace {
+
+// The object the loader has mapped an address in: its bias, its name, and the
+// build id in its memory.
+struct ImageSearch {
+    std::uintptr_t address = 0;
+    bool found = false;
+    bool mainProgram = false;
+    std::uintptr_t bias = 0;
+    std::string name;
+    std::string buildId;
+};
+
+int visitImage(dl_phdr_info* info, std::size_t, void* data)
+{
+    auto* search = static_cast<ImageSearch*>(data);
+    bool contains = false;
+    for (int index = 0; index < info->dlpi_phnum; ++index) {
+        const ElfW(Phdr)& header = info->dlpi_phdr[index];
+        const std::uintptr_t from = info->dlpi_addr + header.p_vaddr;
+        if (header.p_type == PT_LOAD && search->address >= from
+            && search->address < from + header.p_memsz) {
+            contains = true;
+        }
+    }
+    if (!contains) {
+        return 0;
+    }
+    search->found = true;
+    search->bias = info->dlpi_addr;
+    search->name = info->dlpi_name != nullptr ? info->dlpi_name : "";
+    for (int index = 0; index < info->dlpi_phnum && search->buildId.empty(); ++index) {
+        const ElfW(Phdr)& header = info->dlpi_phdr[index];
+        if (header.p_type == PT_NOTE) {
+            const auto* begin = reinterpret_cast<const char*>(info->dlpi_addr + header.p_vaddr);
+            search->buildId = buildIdInNotes(begin, begin + header.p_memsz);
+        }
+    }
+    return 1;
+}
+
+// The /proc/self/maps line of the mapping that contains an address.
+struct Mapping {
+    bool found = false;
+    std::uintptr_t start = 0;
+    std::uintptr_t end = 0;
+    dev_t device = 0;
+    ino_t inode = 0;
+    std::string path;
+};
+
+Mapping mappingAt(const std::uintptr_t address)
+{
+    Mapping mapping;
+    std::FILE* maps = std::fopen("/proc/self/maps", "re");
+    if (maps == nullptr) {
+        return mapping;
+    }
+    char line[4096];
+    while (std::fgets(line, sizeof line, maps) != nullptr) {
+        unsigned long long start = 0;
+        unsigned long long end = 0;
+        unsigned int major = 0;
+        unsigned int minor = 0;
+        unsigned long long inode = 0;
+        int consumed = 0;
+        char permissions[8] = {};
+        unsigned long long offset = 0;
+        if (std::sscanf(line, "%llx-%llx %7s %llx %x:%x %llu %n", &start, &end, permissions, &offset,
+                        &major, &minor, &inode, &consumed)
+            < 7) {
+            continue;
+        }
+        if (address < start || address >= end) {
+            continue;
+        }
+        mapping.found = true;
+        mapping.start = static_cast<std::uintptr_t>(start);
+        mapping.end = static_cast<std::uintptr_t>(end);
+        mapping.device = makedev(major, minor);
+        mapping.inode = static_cast<ino_t>(inode);
+        std::string path = line + consumed;
+        while (!path.empty() && (path.back() == '\n' || path.back() == ' ')) {
+            path.pop_back();
+        }
+        mapping.path = path;
+        break;
+    }
+    std::fclose(maps);
+    return mapping;
+}
+
+// Opens the file a mapping was made from, and checks it is that file.
+// Returns the descriptor, or -1 with why set.
+int openMappedFile(const Mapping& mapping, const bool mainProgram, std::string& openedBy,
+                   std::string& why)
+{
+    std::vector<std::pair<std::string, std::string>> ways;
+    char mapFile[96];
+    std::snprintf(mapFile, sizeof mapFile, "/proc/self/map_files/%llx-%llx",
+                  static_cast<unsigned long long>(mapping.start),
+                  static_cast<unsigned long long>(mapping.end));
+    ways.emplace_back("map_files", mapFile);
+    if (mainProgram) {
+        ways.emplace_back("exe", "/proc/self/exe");
+    }
+    const std::string deleted = " (deleted)";
+    const bool unlinked = mapping.path.size() > deleted.size()
+        && mapping.path.compare(mapping.path.size() - deleted.size(), deleted.size(), deleted) == 0;
+    if (!unlinked && !mapping.path.empty() && mapping.path.front() == '/') {
+        ways.emplace_back("path", mapping.path);
+    }
+    std::string tried;
+    for (const auto& [way, path] : ways) {
+        const int descriptor = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+        if (descriptor < 0) {
+            const int code = errno;
+            tried += "; " + path + ": " + std::strerror(code)
+                + (code == EPERM && way == "map_files"
+                       ? " (opening a map_files link needs CAP_CHECKPOINT_RESTORE)"
+                       : "");
+            continue;
+        }
+        struct stat status {};
+        if (::fstat(descriptor, &status) != 0 || status.st_dev != mapping.device
+            || status.st_ino != mapping.inode) {
+            tried += "; " + path + " is another file than the one mapped (inode "
+                + std::to_string(static_cast<unsigned long long>(status.st_ino)) + ", mapped inode "
+                + std::to_string(static_cast<unsigned long long>(mapping.inode))
+                + "): it was replaced, by a rebuild or by copy and rename";
+            ::close(descriptor);
+            continue;
+        }
+        openedBy = way;
+        return descriptor;
+    }
+    why = "the file this object was mapped from could not be opened"
+        + (unlinked ? std::string(": its path was unlinked (") + mapping.path + ")" : std::string())
+        + tried
+        + ". CAP_CHECKPOINT_RESTORE for the process (which lets it open /proc/self/map_files) or "
+          "a copy of the mapped file kept at its path would supply its symbols";
+    return -1;
+}
+
+std::mutex objectsLock;
+std::map<std::uintptr_t, std::shared_ptr<const LoadedObject>> objects;
+
+std::shared_ptr<const LoadedObject> readObject(const ImageSearch& image, const std::uintptr_t address)
+{
+    auto object = std::make_shared<LoadedObject>();
+    object->mainProgram = image.mainProgram;
+    object->bias = image.bias;
+    object->buildId = image.buildId;
+    const Mapping mapping = mappingAt(address);
+    object->path = mapping.found ? mapping.path : image.name;
+    if (!mapping.found) {
+        object->readError = "no line of /proc/self/maps contains this address";
+        return object;
+    }
+    std::string openedBy;
+    std::string why;
+    const int descriptor = openMappedFile(mapping, image.mainProgram, openedBy, why);
+    if (descriptor < 0) {
+        object->readError = why;
+        return object;
+    }
+    const ElfFile file = ElfFile::fromDescriptor(descriptor, mapping.path);
+    ::close(descriptor);
+    if (!file.valid()) {
+        object->readError = file.error();
+        return object;
+    }
+    const std::string fileBuildId = file.buildId();
+    if (image.buildId.empty() || fileBuildId != image.buildId) {
+        object->readError = image.buildId.empty()
+            ? mapping.path + " has no build-id note in its loaded image, so the file read cannot be "
+                  "shown to be the one mapped; linking it with a build id (-Wl,--build-id) supplies it"
+            : mapping.path + " has build id " + (fileBuildId.empty() ? "(none)" : fileBuildId)
+                  + " and the loaded image " + image.buildId
+                  + ": the file was rewritten in place since it was mapped";
+        return object;
+    }
+    object->openedBy = openedBy;
+    object->hasSymtab = file.hasSection(".symtab");
+    for (ElfSymbol& symbol : file.symbols(".symtab")) {
+        if (symbol.type == STT_FUNC && symbol.section != SHN_UNDEF) {
+            object->functions.push_back(std::move(symbol));
+        }
+    }
+    return object;
+}
+
+bool isColdPart(const std::string& name)
+{
+    const std::string cold = ".cold";
+    return name.size() > cold.size() && (name.compare(name.size() - cold.size(), cold.size(), cold) == 0
+                                         || name.find(".cold.") != std::string::npos);
+}
+
+// The function a compiler-made copy was made from: the name up to the first
+// suffix GCC gives a copy.
+std::string cloneBase(const std::string& name)
+{
+    std::size_t cut = name.size();
+    for (const char* suffix : {".constprop.", ".isra.", ".part.", ".lto_priv.", ".cold"}) {
+        const std::size_t at = name.find(suffix);
+        if (at != std::string::npos && at > 0) {
+            cut = std::min(cut, at);
+        }
+    }
+    return name.substr(0, cut);
+}
+
+void addClones(FunctionSymbol& function)
+{
+    if (function.object == nullptr) {
+        return;
+    }
+    const std::string base = cloneBase(function.name);
+    for (const ElfSymbol& symbol : function.object->functions) {
+        if (symbol.name == function.name || isColdPart(symbol.name) || symbol.size == 0
+            || symbol.value == function.offset || cloneBase(symbol.name) != base) {
+            continue;
+        }
+        if (std::find(function.clones.begin(), function.clones.end(), symbol.name) == function.clones.end()) {
+            function.clones.push_back(symbol.name);
+        }
+    }
+}
+
+std::string describeSymbol(const ElfSymbol& symbol)
+{
+    return symbol.name + " at offset " + hexNumber(symbol.value) + ", " + std::to_string(symbol.size)
+        + " bytes";
+}
+
+// Prefers an exported name, then one that is not a copy's.
+int preference(const ElfSymbol& symbol)
+{
+    int rank = symbol.binding == STB_GLOBAL ? 0 : symbol.binding == STB_WEAK ? 1 : 2;
+    return rank * 2 + (cloneBase(symbol.name) == symbol.name ? 0 : 1);
+}
+
+} // namespace
+
+std::string objectName(const LoadedObject& object)
+{
+    return object.mainProgram ? "the main program (" + object.path + ")" : object.path;
+}
+
+std::shared_ptr<const LoadedObject> loadedObjectAt(const void* address, std::string& error)
+{
+    ImageSearch search;
+    search.address = reinterpret_cast<std::uintptr_t>(address);
+    ::dl_iterate_phdr(&visitImage, &search);
+    if (!search.found) {
+        error = "the address " + hexNumber(search.address) + " is in no object the loader mapped";
+        return nullptr;
+    }
+    // dl_iterate_phdr reports the main program first and with an empty name.
+    ImageSearch first;
+    first.address = 0;
+    ::dl_iterate_phdr(
+        [](dl_phdr_info* info, std::size_t, void* data) {
+            static_cast<ImageSearch*>(data)->bias = info->dlpi_addr;
+            return 1;
+        },
+        &first);
+    search.mainProgram = search.bias == first.bias && search.name.empty();
+    const std::lock_guard<std::mutex> hold(objectsLock);
+    const auto known = objects.find(search.bias);
+    if (known != objects.end() && known->second->buildId == search.buildId) {
+        return known->second;
+    }
+    auto object = readObject(search, search.address);
+    objects[search.bias] = object;
+    return object;
+}
+
+bool functionAt(const void* address, FunctionSymbol& function, std::string& error)
+{
+    function = FunctionSymbol{};
+    if (address == nullptr) {
+        error = "a function address is required";
+        return false;
+    }
+    std::string objectError;
+    function.object = loadedObjectAt(address, objectError);
+
+    // The dynamic symbol table, as the loader answers it. dladdr names the
+    // nearest dynamic symbol at or before the address, which is the function
+    // containing it only when the address is within that symbol's size.
+    Dl_info info{};
+    void* symbolPointer = nullptr;
+    if (::dladdr1(address, &info, &symbolPointer, RTLD_DL_SYMENT) != 0 && symbolPointer != nullptr
+        && info.dli_saddr != nullptr) {
+        const auto* symbol = static_cast<const ElfW(Sym)*>(symbolPointer);
+        const auto start = reinterpret_cast<std::uintptr_t>(info.dli_saddr);
+        const auto at = reinterpret_cast<std::uintptr_t>(address);
+        const std::string name = info.dli_sname != nullptr ? info.dli_sname : "?";
+        if (info.dli_saddr == address) {
+            if (ELF64_ST_TYPE(symbol->st_info) != STT_FUNC) {
+                error = "'" + name + "' is not a function, so its bytes are not instructions to relocate";
+                return false;
+            }
+            if (symbol->st_size == 0) {
+                error = "the symbol '" + name + "' records no size, so where its body ends is unknown "
+                        "and it cannot be swept for branches into the bytes that would be taken";
+                return false;
+            }
+            function.entry = info.dli_saddr;
+            function.size = static_cast<std::size_t>(symbol->st_size);
+            function.name = name;
+            function.table = ".dynsym";
+            function.offset = function.object != nullptr ? start - function.object->bias : 0;
+            addClones(function);
+            return true;
+        }
+        if (ELF64_ST_TYPE(symbol->st_info) == STT_FUNC && at < start + symbol->st_size) {
+            error = "this address is inside '" + name + "', " + hexNumber(at - start)
+                + " bytes past its entry, and what would be patched is that entry and not what was asked for";
+            return false;
+        }
+    }
+
+    // The .symtab of the file the object was mapped from.
+    if (function.object == nullptr) {
+        error = objectError;
+        return false;
+    }
+    const LoadedObject& object = *function.object;
+    if (!object.readError.empty()) {
+        error = "no dynamic symbol names this address, and the .symtab of " + objectName(object)
+            + " was not read: " + object.readError;
+        return false;
+    }
+    if (!object.hasSymtab) {
+        error = objectName(object) + " has no .symtab: it was stripped, and no dynamic symbol names this "
+            "address. Building it without stripping supplies the local functions' names and sizes";
+        return false;
+    }
+    const std::uint64_t value = reinterpret_cast<std::uintptr_t>(address) - object.bias;
+    const ElfSymbol* atEntry = nullptr;
+    const ElfSymbol* sizeless = nullptr;
+    const ElfSymbol* inside = nullptr;
+    for (const ElfSymbol& symbol : object.functions) {
+        if (symbol.value == value) {
+            if (symbol.size == 0) {
+                sizeless = &symbol;
+            } else if (atEntry == nullptr || preference(symbol) < preference(*atEntry)
+                       || (isColdPart(atEntry->name) && !isColdPart(symbol.name))) {
+                atEntry = &symbol;
+            }
+        } else if (symbol.size != 0 && value > symbol.value && value < symbol.value + symbol.size) {
+            inside = &symbol;
+        }
+    }
+    if (atEntry == nullptr) {
+        if (sizeless != nullptr) {
+            error = "the symbol '" + sizeless->name + "' in the .symtab of " + objectName(object)
+                + " records no size, so where its body ends is unknown and it cannot be swept";
+        } else if (inside != nullptr) {
+            error = "this address is inside '" + inside->name + "' (.symtab of " + objectName(object) + "), "
+                + hexNumber(value - inside->value) + " bytes past its entry at offset "
+                + hexNumber(inside->value) + ", and what would be patched is that entry and not what was asked for";
+        } else {
+            error = "this address, offset " + hexNumber(value) + " in " + objectName(object)
+                + ", is in no function of its .symtab";
+        }
+        return false;
+    }
+    if (isColdPart(atEntry->name)) {
+        error = "'" + atEntry->name + "' is a part of '" + cloneBase(atEntry->name)
+            + "' the compiler moved out of line, entered only by jumps from that function's body; "
+              "it is not an entry. Bind the function itself";
+        return false;
+    }
+    function.entry = address;
+    function.size = static_cast<std::size_t>(atEntry->size);
+    function.name = atEntry->name;
+    function.table = ".symtab";
+    function.offset = atEntry->value;
+    addClones(function);
+    return true;
+}
+
+bool resolveFunction(const FunctionQuery& query, FunctionSymbol& function, std::string& error)
+{
+    function = FunctionSymbol{};
+    if (query.name.empty()) {
+        error = "a function name is required";
+        return false;
+    }
+    // The object, as a handle the loader knows it by.
+    void* handle = query.handle;
+    bool opened = false;
+    if (handle == nullptr && !query.path.empty()) {
+        handle = ::dlopen(query.path.c_str(), RTLD_LAZY | RTLD_NOLOAD);
+        if (handle == nullptr) {
+            error = query.path + " is not loaded in this process";
+            return false;
+        }
+        opened = true;
+    }
+    const void* inObject = query.inObject;
+    if (inObject == nullptr && handle != nullptr) {
+        link_map* map = nullptr;
+        if (::dlinfo(handle, RTLD_DI_LINKMAP, &map) != 0 || map == nullptr) {
+            error = "the loader does not describe this handle";
+            if (opened) {
+                ::dlclose(handle);
+            }
+            return false;
+        }
+        inObject = map->l_ld;
+    }
+    const bool wholeProcess = inObject == nullptr;
+    if (wholeProcess) {
+        // The main program's own dynamic section is inside it.
+        ::dl_iterate_phdr(
+            [](dl_phdr_info* info, std::size_t, void* data) {
+                for (int index = 0; index < info->dlpi_phnum; ++index) {
+                    if (info->dlpi_phdr[index].p_type == PT_LOAD) {
+                        *static_cast<const void**>(data) =
+                            reinterpret_cast<const void*>(info->dlpi_addr + info->dlpi_phdr[index].p_vaddr);
+                        break;
+                    }
+                }
+                return 1;
+            },
+            &inObject);
+    }
+    std::string objectError;
+    std::shared_ptr<const LoadedObject> object = loadedObjectAt(inObject, objectError);
+
+    // A dynamic symbol of that name, unless the query picks by offset.
+    if (!query.offset.has_value()) {
+        void* found = ::dlsym(wholeProcess ? RTLD_DEFAULT : handle, query.name.c_str());
+        std::string ignored;
+        const auto foundIn = found != nullptr ? loadedObjectAt(found, ignored) : nullptr;
+        if (found != nullptr && (wholeProcess || (foundIn != nullptr && object != nullptr
+                                                  && foundIn->bias == object->bias))) {
+            if (opened) {
+                ::dlclose(handle);
+            }
+            return functionAt(found, function, error);
+        }
+    }
+    if (opened) {
+        ::dlclose(handle);
+    }
+    if (object == nullptr) {
+        error = objectError;
+        return false;
+    }
+    if (!object->readError.empty()) {
+        error = "no dynamic symbol is called " + query.name + ", and the .symtab of " + objectName(*object)
+            + " was not read: " + object->readError;
+        return false;
+    }
+    if (!object->hasSymtab) {
+        error = "no dynamic symbol is called " + query.name + ", and " + objectName(*object)
+            + " has no .symtab: it was stripped. Building it without stripping supplies the local "
+              "functions' names and sizes";
+        return false;
+    }
+    std::vector<const ElfSymbol*> candidates;
+    for (const ElfSymbol& symbol : object->functions) {
+        if (symbol.name == query.name) {
+            candidates.push_back(&symbol);
+        }
+    }
+    if (candidates.empty()) {
+        error = "neither the dynamic symbols nor the .symtab of " + objectName(*object)
+            + " have a function called " + query.name;
+        return false;
+    }
+    const ElfSymbol* chosen = nullptr;
+    if (query.offset.has_value()) {
+        for (const ElfSymbol* candidate : candidates) {
+            if (candidate->value == *query.offset) {
+                chosen = candidate;
+            }
+        }
+    } else if (candidates.size() == 1) {
+        chosen = candidates.front();
+    }
+    if (chosen == nullptr) {
+        std::string list;
+        for (const ElfSymbol* candidate : candidates) {
+            list += (list.empty() ? "" : "; ") + describeSymbol(*candidate);
+        }
+        error = (query.offset.has_value()
+                     ? "no function called " + query.name + " is at offset " + hexNumber(*query.offset)
+                     : std::to_string(candidates.size()) + " functions are called " + query.name)
+            + " in the .symtab of " + objectName(*object) + ": " + list
+            + ". Name the one meant by its offset";
+        return false;
+    }
+    return functionAt(reinterpret_cast<const void*>(object->bias + chosen->value), function, error);
+}
+
+} // namespace runtime_agent

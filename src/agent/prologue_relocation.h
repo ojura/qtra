@@ -217,9 +217,10 @@ struct ProloguePlan {
 
 // Whether this function's opening instructions can be moved, and which ones.
 //
-// The extent comes from the dynamic symbol table through dladdr, so a function
-// the loader cannot name is refused: without knowing where the body ends there
-// is no way to sweep it, and no way to answer the third hazard.
+// The extent comes from the dynamic symbol table, or from the .symtab of the
+// object the function is mapped from (functionAt, elf_object.h). A function
+// neither names is refused: without knowing where the body ends there is no
+// way to sweep it, and no way to answer the third hazard.
 [[nodiscard]] bool planPrologueRelocation(void* function,
                                           ProloguePlan& plan,
                                           std::string& error);

@@ -44,7 +44,9 @@ are encoded as decimal strings.
 - `hello`
 - `help`
 - `process.quit`
-- `symbol.resolve {name}`
+- `symbol.resolve {name, object, offset}`: a dynamic symbol of that name, data
+  or function, or a function by the rule `patch.release` names entries by
+  (below)
 
 ### QObject and widgets
 
@@ -282,6 +284,17 @@ replacement that does its work and calls the original. `patch_unbind` selects
 the original again. `patch_bind_set` and `patch_unbind_set` do the same for
 several targets at once: every redirect is selected, or none is.
 
+A target is a function's entry. Its name and extent come from the dynamic
+symbol table, or, for a function with local binding (a static function, one in
+an anonymous namespace, one a version script hides), from the `.symtab` of the
+host or the loaded module it is in. That section is read from the file the
+object was mapped from, which is opened through `/proc/self/map_files` where
+the process may, through `/proc/self/exe` for the host, and otherwise by its
+path, and used only when its device, inode and build id are the mapped
+image's. `src/agent/elf_object.h` gives every refusal: a stripped object, an
+address inside a function or in none, a function of size 0, a `.cold`
+fragment, a file replaced or rewritten since it was mapped.
+
 The host redirects a target's entry through a prepared area where the build
 reserved one, and otherwise by moving the function's opening instructions to a
 copy and writing a jump through a word over them. It writes the entry while the
@@ -295,20 +308,33 @@ publishes `patch.unbindRefused`.
 
 Whether a replacement reaches every call is answered per target by the
 manifest the build wrote beside the executable,
-`patch-coverage/<build id>.json`. A target whose coverage is not complete,
-including one the manifest says nothing about, is refused unless the module
-passes `RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE`.
+`patch-coverage/<build id>.json`, for the build id of the object the target is
+in. A target whose coverage is not complete, including one the manifest says
+nothing about, is refused unless the module passes
+`RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE`. Where there is no manifest, the
+reason lists the copies of the function the compiler made that the object's
+`.symtab` holds (`name.constprop.0`, `name.isra.0`, `name.part.0`), since calls
+into them do not pass through the entry.
 
-- `patch.entries` lists every entry the host has redirected: its symbol, its
-  state (`original` or `replacement`), the live `bindings` with the module that
-  owns each, what admitted the write (`installedUnder`), how long the write held
-  threads arriving at the entry (`write`), and the coverage decision.
-- `patch.release {bindingIds}` or `patch.release {entry}` releases bindings
-  without their modules' help, by id or every binding on one entry (named by its
-  dynamic symbol or `0x` address): every one, or none if any is not live.
+- `patch.entries` lists every entry the host has redirected: its `symbol`, the
+  table it came from (`symbolTable`, `.dynsym` or `.symtab`), its `offset` and
+  `size` in the `object` it is in, that object's build id, how the object's
+  file was opened for its symbols (`symbolsReadBy`), the compiler's `clones` of
+  the function, its state (`original` or `replacement`), the live `bindings`
+  with the module that owns each, what admitted the write (`installedUnder`),
+  how long the write held threads arriving at the entry (`write`), and the
+  coverage decision.
+- `patch.release {bindingIds}` or `patch.release {entry, object, offset}`
+  releases bindings without their modules' help, by id or every binding on one
+  entry: every one, or none if any is not live. An entry is a `0x` address or a
+  symbol name, resolved by one rule: a dynamic symbol first, then the `.symtab`
+  of `object` (the path a module was loaded from, or a `0x` address inside it;
+  without one, the host's). A local name several functions share is refused
+  with each one's offset and size, and `offset` names the one meant.
   `removeGateways: true` also puts the function's own opening bytes back at each
   relocated entry left with nothing bound. Published as `patch.released`.
-- `patch.check {symbols}` answers, for each dynamic symbol, what binding a
+- `patch.check {symbols}` answers, for each item (a name or `0x` address, or
+  `{symbol, object, offset}` named by the same rule), what binding a
   replacement for it would do at its entry, decided the way `patch_bind`
   decides it and without writing anything: `redirect` (`prepared area`,
   `relocated prologue`, or `installed` for an entry that already has a

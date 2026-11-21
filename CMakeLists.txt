@@ -136,6 +136,7 @@ if(BUILD_HOTPATCH_SELFTEST)
         src/agent/patch_site.cpp
         src/agent/got_site.cpp
         src/agent/prologue_relocation.cpp
+        src/agent/elf_object.cpp
         src/agent/patch_manager.cpp
         src/agent/patch_registry.cpp
         src/agent/write_admission.cpp
@@ -172,6 +173,7 @@ if(BUILD_HOTPATCH_SELFTEST)
         src/agent/patch_site.cpp
         src/agent/patch_manager.cpp
         src/agent/prologue_relocation.cpp
+        src/agent/elf_object.cpp
         src/agent/patch_registry.cpp
         src/agent/write_admission.cpp
         src/agent/quiescence_providers.cpp
@@ -219,6 +221,8 @@ qt_add_executable(qt_runtime_cube
     src/agent/got_site.cpp
     src/agent/prologue_relocation.h
     src/agent/prologue_relocation.cpp
+    src/agent/elf_object.cpp
+    src/agent/elf_object.h
     src/agent/gateway_record.h
     src/agent/quiescence.h
     src/agent/quiescence_providers.h
@@ -612,6 +616,7 @@ if(BUILD_TESTING)
         src/agent/got_site.cpp
         src/agent/patch_manager.cpp
         src/agent/prologue_relocation.cpp
+        src/agent/elf_object.cpp
         src/agent/patch_registry.cpp
         src/agent/write_admission.cpp
         src/agent/quiescence_providers.cpp
@@ -655,6 +660,7 @@ if(BUILD_TESTING)
         src/agent/module_registry.h
         src/agent/module_registry.cpp
         src/agent/module_interface.cpp
+        src/agent/elf_object.cpp
         src/agent/object_registry.h
         src/agent/object_registry.cpp
         src/agent/coverage_manifest.h
@@ -687,6 +693,7 @@ if(BUILD_TESTING)
         tests/unstamped_host_selftest.cpp
         src/agent/module_registry.cpp
         src/agent/module_interface.cpp
+        src/agent/elf_object.cpp
         src/agent/build_id.cpp
     )
     target_include_directories(unstamped_host_selftest PRIVATE include src)
@@ -789,11 +796,13 @@ if(BUILD_TESTING)
     # relocation backend finds a function's extent in the dynamic symbol table.
     add_executable(patch_service_selftest
         tests/patch_service_selftest.cpp
+        tests/patch_service_selftest_twin.cpp
         src/agent/patch_service.cpp
         src/agent/spin_drain.cpp
         src/agent/patch_manager.cpp
         src/agent/patch_registry.cpp
         src/agent/prologue_relocation.cpp
+        src/agent/elf_object.cpp
         src/agent/patch_site.cpp
         src/agent/entry_hotpatch.cpp
         src/agent/write_admission.cpp
@@ -863,6 +872,7 @@ if(BUILD_TESTING)
         ${BRIDGE_HOST_RECORD}
         src/agent/patch_bind_bridge.cpp
         src/agent/module_interface.cpp
+        src/agent/elf_object.cpp
         src/agent/patch_service.cpp
         src/agent/spin_drain.cpp
         src/agent/patch_manager.cpp
@@ -898,6 +908,7 @@ if(BUILD_TESTING)
         src/agent/runtime_agent.cpp
         src/agent/module_registry.cpp
         src/agent/module_interface.cpp
+        src/agent/elf_object.cpp
         src/agent/object_registry.cpp
         src/agent/coverage_manifest.cpp
         src/agent/build_id.cpp
