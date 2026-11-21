@@ -41,9 +41,6 @@ act:
 
 ## Module code
 
-- **Executors:** the stage and dance modules build widgets and declare `gui` in
-  their answer to `{"describe": true}`; the audio, orbit and Möbius modules
-  declare `render`.
 - **Teardown:** `cutConnectionsInto` (`booth/stage/stage.cpp`) cuts every
   connection into an object; call it first in the destructor of any party
   object whose children's signals reach its members.

@@ -21,7 +21,8 @@ from test_module_reload import agentctl  # noqa: E402
 
 ROOT = fixture.ROOT
 BUILD = fixture.BUILD
-MANIFEST = ROOT / "booth/stage/modules.json"
+sys.path.insert(0, str(ROOT / "booth/service"))
+from stage_host import MANIFEST  # noqa: E402
 FILES = [module["path"] for module in json.loads(MANIFEST.read_text())["modules"]]
 DECLARED = {"agent_snippet_audio_pulse.so": "render", "agent_snippet_orbit_sphere.so": "render",
             "agent_snippet_mobius_ring.so": "render", "agent_snippet_party_stage.so": "gui",

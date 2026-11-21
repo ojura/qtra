@@ -346,7 +346,7 @@ class WindowToggleKeys(unittest.TestCase):
     def ready_client(self):
         client = Mock()
         client.request.side_effect = lambda method, body: (
-            {'name': 'qt-runtime-cube', 'uid': os.getuid()} if method == 'hello' else True)
+            {'name': window_toggle.host_name(), 'uid': os.getuid()} if method == 'hello' else True)
         return client
 
     def test_f11_conflict_does_not_remove_ctrl_tab_and_can_recover_independently(self):

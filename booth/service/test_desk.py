@@ -83,7 +83,7 @@ class DeskTests(unittest.TestCase):
         (self.data / 'qtra-host.json').write_text(json.dumps({'pid': 731, 'socket': str(self.data / 'fixture.sock')}))
         client = MagicMock()
         client.__enter__.return_value = client
-        responses = {'hello': {'pid': pid, 'uid': desk.os.getuid(), 'name': 'qt-runtime-cube'},
+        responses = {'hello': {'pid': pid, 'uid': desk.os.getuid(), 'name': desk.host_name()},
                      'module.list': [{'id': '55', 'name': module_name, 'kind': 'snippet', 'hadSuccessfulRun': ran,
                                       **({'lastExecutor': 'gui'} if ran else {})}, *extra_modules],
                      'snippet.run': {'operationId': 'fixture-op'}}

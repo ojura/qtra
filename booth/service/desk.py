@@ -27,6 +27,7 @@ REORDER_FIELDS = ('orderedQueuedUids', 'expectedQueuedUids', 'expectedCurrentUid
 COMPOSER_FIELDS = ('guestId', 'composerId', 'draftRevision', 'text', 'editorMode')
 sys.path.insert(0, str(REPO / 'tools'))
 from agentctl import AgentClient, ProtocolError, current_generation, recorded_executor, run_snippet
+from stage_host import host_name
 
 
 class DeskError(Exception):
@@ -201,7 +202,7 @@ def native_stage(data, request):
     try:
         with AgentClient(socket_path, timeout=10) as client:
             hello = client.request('hello', {})
-            if (not isinstance(hello, dict) or hello.get('name') != 'qt-runtime-cube' or hello.get('uid') != os.getuid()
+            if (not isinstance(hello, dict) or hello.get('name') != host_name() or hello.get('uid') != os.getuid()
                     or hello.get('pid') != pid):
                 raise DeskError('The native stage process changed; inspect its launcher record.')
             # The host says which generation is installed: the writer of the

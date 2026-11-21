@@ -15,6 +15,7 @@ import urllib.error
 import urllib.request
 
 import deps
+from stage_host import MANIFEST
 
 ROOT = Path(__file__).resolve().parent
 REPO = ROOT.parents[1]
@@ -143,7 +144,7 @@ def start_stage(data, args):
     if args.panel:
         variables['panel'] = True
     command = [sys.executable, str(REPO / 'tools/agentctl.py'), '--socket', str(socket), '--timeout', '30', '--compact',
-               'up', str(REPO / 'booth/stage/modules.json'), '--log', str(data / 'qtra.log'),
+               'up', str(MANIFEST), '--log', str(data / 'qtra.log'),
                '--pid-file', str(data / 'qtra.pid')]
     for name, value in variables.items():
         command += ['--var', f'{name}={json.dumps(value) if isinstance(value, bool) else value}']

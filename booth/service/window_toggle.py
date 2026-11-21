@@ -15,6 +15,7 @@ import sys
 import time
 
 import deps
+from stage_host import host_name
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / 'tools'))
@@ -69,7 +70,7 @@ class Desktop:
         try:
             with AgentClient(self.agent_socket, timeout=.5) as client:
                 hello = client.request('hello', {})
-                ready = hello.get('name') == 'qt-runtime-cube' and hello.get('uid') == os.getuid()
+                ready = hello.get('name') == host_name() and hello.get('uid') == os.getuid()
                 ready = ready and client.request('object.get', {'objectName': 'partyReturnAction', 'property': 'enabled'})
         except (OSError, RuntimeError):
             ready = False
