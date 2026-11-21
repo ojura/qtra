@@ -2592,8 +2592,8 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         time.sleep(.25)
         self.client.request("object.set", {"objectName": "partyResults", "property": "currentRow", "value": 0})
         self.assertEqual(self.run_stage()["selectedTrack"], "Song exact replacement", "a stale semantic reply replaced the current query")
-        self.assertNotIn("Procjena podudaranja", self.client.request("object.get", {"objectName": "partySelectedTitle", "property": "toolTip"}),
-                         "a plain catalogue result acquired an invented confidence")
+        self.assertEqual(self.client.request("object.get", {"objectName": "partySelectedMatch", "property": "text"}), "",
+                         "a plain catalogue result acquired an invented explanation")
         self.client.request("widget.click", {"objectName": "partyCancelSong"})
         self.set_text("partyMessage", description)
         self.client.request("widget.click", {"objectName": "partyDescribeButton"})
@@ -2617,16 +2617,17 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual(self.run_stage()["selectedTrack"], "Roboti pod kišobranom")
         self.assertEqual(self.run_stage()["composerMode"], "dedication")
         self.assertEqual(self.editor_draft()["selectedTrack"], resolved, "selection dropped the resolver explanation")
-        tooltip = self.client.request("object.get", {"objectName": "partySelectedTitle", "property": "toolTip"})
-        for expected in ("Po značenju", "&lt;not markup&gt;", "73%", "Fixture &amp; source", "https://example.invalid/reference?x=1&amp;y=2"):
-            self.assertIn(expected, tooltip)
-        self.assertNotIn("javascript:", tooltip)
-        self.assertNotIn("<not markup>", tooltip)
+        # The selected song's page shows how the description matched it, as
+        # plain text: supplied words appear as written and are never markup.
+        explanation = self.client.request("object.get", {"objectName": "partySelectedMatch", "property": "text"})
+        for expected in ("Po značenju", "<not markup>", "73%", "Fixture & source", "https://example.invalid/reference?x=1&y=2"):
+            self.assertIn(expected, explanation)
+        self.assertNotIn("javascript:", explanation)
         flat = {key: resolved[key] for key in ("uri", "title", "artist")}
         flat.update(matchBasis=match["basis"], **{key: match[key] for key in ("rationale", "confidence", "sources")})
         selected = self.editor_draft()
         self.run_stage(composerDraft={**selected, "selectedTrack": flat})
-        self.assertEqual(self.client.request("object.get", {"objectName": "partySelectedTitle", "property": "toolTip"}), tooltip,
+        self.assertEqual(self.client.request("object.get", {"objectName": "partySelectedMatch", "property": "text"}), explanation,
                          "explicit flat match details did not retain the same explanation")
         self.assertFalse(self.server.requests, "a resolved candidate was enqueued without selection and send")
         self.client.request("widget.click", {"objectName": "partyCancelSong"})

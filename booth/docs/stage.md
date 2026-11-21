@@ -160,11 +160,13 @@ showing its error; the client never retries that GET automatically.
   to the ordinary catalogue path; a late descriptive reply cannot replace it.
   Resolved candidates still require selection and Send.
   When the resolver supplies a match basis, the row labels it as title, literal
-  lyric or semantic matching. Its tooltip shows the supplied rationale, optional
-  confidence, and up to four HTTP(S) source labels/URLs; the selected song retains
-  the same explanation and complete track data. Ordinary catalogue results do not
-  acquire an inferred basis or confidence. Tooltips escape supplied text and do
-  not fetch or open source links.
+  lyric or semantic matching. A row that the pointer or the selection rests on
+  opens to the supplied rationale, optional confidence, and up to four HTTP(S)
+  source labels/URLs (see "The popup"); the selected song's page shows the same
+  explanation below its artist (`partySelectedMatch`) and keeps the complete
+  track data. Ordinary catalogue results do not acquire an inferred basis or
+  confidence. The explanation is plain text, so supplied words are shown as
+  written, and source links are not fetched or opened.
 - Selecting a result shows the chosen song in the floating suggestion panel and turns
   the box into an optional dedication. **Pošalji pjesmu** sends that song and
   dedication. **Odustani od pjesme** restores the original query and cursor.
@@ -1071,14 +1073,16 @@ svira, as the console does. Each choice row asks for itself, so only the choices
 that need the missing resource are marked: while the scene keeps photographs
 away, `/slika` iduća and prethodna show ⊗ živa scena, and uključi, isključi and
 stanje, which only ask the service, stay clear. The row that Tab completes, the
-first one or the one the arrows picked, shows the key. A command or choice row
-that the selection or the pointer rests on for 650 ms opens to its whole help,
-wrapped over as many lines as it takes by `party_text::fit`; an open choice
-row shows its command's help below the choice. The row closes when the
-selection or the pointer moves to another row, and a list of one row keeps it
-open. The panel grows with the open row, and the stage's status names it in
-`commands.expanded` with `by` (`single`, `selection` or `pointer`). The rows
-have no tooltips; the open row is where a command's help is read in full. A song row says upravo svira for the song
+first one or the one the arrows picked, shows the key. A row that the selection
+or the pointer rests on for 650 ms opens, wrapped over as many lines as it
+takes by `party_text::fit`: a command row to its whole help, a choice row to
+its command's help below the choice, and a song row to its whole title and
+artist (two lines each) and how a description matched it. The row closes when
+the selection or the pointer moves to another row, and a list of one row keeps
+it open. The panel grows with the open row, and the stage's status names an
+open command row in `commands.expanded` with `by` (`single`, `selection` or
+`pointer`). The rows have no tooltips; the open row is where a row's text is
+read in full. A song row says upravo svira for the song
 playing and već u redu for one in the queue, and how a description matched it.
 A command supplies its state through two optional callbacks, `now` and
 `blocked`; `blocked` receives the choice, or what was typed after the name, and

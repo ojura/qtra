@@ -704,7 +704,8 @@ enum MagicRole {
     MagicNowRole,                        // a setting's current value, or "sada" on the active choice
     MagicTagRole,                        // "upravo svira" or "već u redu" on a song
     MagicLiveRole,                       // the tag belongs to the song playing now
-    MagicBlockedRole                     // why the command cannot take effect in this state
+    MagicBlockedRole,                    // why the command cannot take effect in this state
+    MagicMoreRole                        // what an open song row adds below its artist: how a description matched it
 };
 enum MagicKind { MagicSong = 1, MagicCommand, MagicChoice };
 
@@ -873,14 +874,14 @@ public:
     std::function<void()> layoutChanged;
     void setCompletion(bool completion) { completion_ = completion; retarget(false); }
     int targetRow() const { return currentRow() >= 0 ? currentRow() : completion_ && count() > 0 ? 0 : -1; }
-    // The row drawn open with its whole description, or -1. A list of one
-    // command or choice keeps it open; otherwise it is the row the selection
-    // or the pointer rested on. Song rows do not open.
+    // The row drawn open with its whole text, or -1. A list of one row keeps
+    // it open; otherwise it is the row the selection or the pointer rested on.
+    // A command or choice row opens to its whole help; a song row to its whole
+    // title and artist and how a description matched it.
     int expandedRow() const
     {
-        const auto opens = [this](int row) { return row >= 0 && row < count() && item(row)->data(MagicKindRole).toInt() != MagicSong; };
-        if (count() == 1) return opens(0) ? 0 : -1;
-        return opens(expanded_) ? expanded_ : -1;
+        if (count() == 1) return 0;
+        return expanded_ >= 0 && expanded_ < count() ? expanded_ : -1;
     }
     // Why that row is open: "single", "selection" or "pointer".
     QString expandedBy() const
@@ -982,7 +983,7 @@ private:
         if (row == restRow_) return;
         restRow_ = row; restBy_ = by; rest_.stop();
         if (expanded_ >= 0 && expanded_ != row) setExpanded(-1);
-        if (row >= 0 && row < count() && item(row)->data(MagicKindRole).toInt() != MagicSong) rest_.start();
+        if (row >= 0 && row < count()) rest_.start();
     }
     void setExpanded(int row)
     {
@@ -1017,8 +1018,10 @@ public:
         const int kind = index.data(MagicKindRole).toInt();
         const auto* list = dynamic_cast<const MagicList*>(option.widget);
         const QString detail = index.data(MagicDetailRole).toString();
-        if (!list || list->expandedRow() != index.row() || detail.isEmpty()) return {0, closedHeight(kind)};
+        if (!list || list->expandedRow() != index.row()) return {0, closedHeight(kind)};
         const QRectF row = QRectF(0, 0, list->viewport()->width(), closedHeight(kind)).adjusted(4, 2, -4, -2);
+        if (kind == MagicSong) return {0, std::max(closedHeight(kind), int(std::ceil(4 + openSong(row, index).height)))};
+        if (detail.isEmpty()) return {0, closedHeight(kind)};
         const auto help = openHelp(detail, helpBox(row, kind));
         // The row's margins, the help's top inside it, its lines and a gap below.
         return {0, std::max(closedHeight(kind), int(std::ceil(4 + helpTop(kind) + help.bounds.height() + 10)))};
@@ -1047,7 +1050,8 @@ public:
         // The leading mark (icon or cover) and where the text starts.
         double left = row.left() + 14;
         if (kind == MagicSong) {
-            const QRectF cover(left - 4, row.center().y() - 31, 62, 62);
+            // Centred on the closed row, so an open row keeps it beside its title.
+            const QRectF cover(left - 4, row.top() + (closedHeight(kind) - 4) / 2.0 - 31, 62, 62);
             QPainterPath round; round.addRoundedRect(cover, 11, 11);
             const QIcon icon = qvariant_cast<QIcon>(index.data(Qt::DecorationRole));
             p.save(); p.setClipPath(round);
@@ -1076,6 +1080,24 @@ public:
             return fit;
         };
         const double right = row.right() - 14;
+        // An open song row shows its title and artist over up to two lines each
+        // and how a description matched it below them; the same layout gives
+        // the row its height (sizeHint).
+        if (kind == MagicSong && list && list->expandedRow() == index.row()) {
+            const auto song = openSong(row, index);
+            const QString tag = index.data(MagicTagRole).toString();
+            if (!song.time.text.isEmpty()) {
+                p.setPen(tag.isEmpty() ? palette.faint : index.data(MagicLiveRole).toBool() ? palette.warm : palette.accent);
+                party_text::draw(p, song.time); list->noteText(index.row(), QStringLiteral("time"), song.time);
+            }
+            p.setPen(palette.text); party_text::draw(p, song.title); list->noteText(index.row(), QStringLiteral("title"), song.title);
+            p.setPen(palette.muted); party_text::draw(p, song.artist); list->noteText(index.row(), QStringLiteral("artist"), song.artist);
+            if (!song.more.text.isEmpty()) {
+                p.setPen(palette.accent); party_text::draw(p, song.more); list->noteText(index.row(), QStringLiteral("match"), song.more);
+            }
+            p.restore();
+            return;
+        }
         if (kind == MagicSong) {
             const QFont titleFont = font(25, true), artistFont = font(22), timeFont = font(20);
             // A song that plays now or already waits in the queue says so where
@@ -1166,6 +1188,39 @@ public:
         p.restore();
     }
 private:
+    // An open song row: the time or tag at the top right, the title over up to
+    // two lines beside it, the artist over up to two lines, then how a
+    // description matched the song (MagicMoreRole). `height` is the row's
+    // height from its top margin to the gap below the last line.
+    struct OpenSong { party_text::Fit time, title, artist, more; double height = 0; };
+    static OpenSong openSong(const QRectF& row, const QModelIndex& index)
+    {
+        OpenSong song;
+        const double left = row.left() + 14 + 58 + 16, right = row.right() - 14, room = std::max(1.0, right - left);
+        const QString tag = index.data(MagicTagRole).toString();
+        const QString time = tag.isEmpty() ? index.data(MagicTimeRole).toString() : tag;
+        double titleRight = right;
+        if (!time.isEmpty()) {
+            const QFont timeFont = stageFont(20, !tag.isEmpty());
+            const double width = std::min(QFontMetricsF(timeFont).horizontalAdvance(time) + 1, room * .4);
+            song.time = party_text::fit(time, timeFont, QRectF(right - width, row.top() + 12, width, 30), Qt::AlignRight | Qt::AlignVCenter, 1, 20);
+            titleRight -= width + 14;
+        }
+        const auto wrapped = [](const QString& words, const QFont& f, const QRectF& box, int lines) {
+            return party_text::fit(words, f, box, Qt::AlignLeft | Qt::AlignTop, lines, f.pixelSize());
+        };
+        double y = row.top() + 12;
+        song.title = wrapped(index.data(MagicNameRole).toString(), stageFont(25, true), QRectF(left, y, std::max(1.0, titleRight - left), 1e6), 2);
+        y += std::max(32.0, song.title.bounds.height()) + 2;
+        song.artist = wrapped(index.data(MagicUsageRole).toString(), stageFont(22), QRectF(left, y, room, 1e6), 2);
+        y += std::max(28.0, song.artist.bounds.height());
+        if (const QString more = index.data(MagicMoreRole).toString(); !more.isEmpty()) {
+            song.more = wrapped(more, stageFont(20), QRectF(left, y + 8, room, 1e6), 14);
+            y += 8 + song.more.bounds.height();
+        }
+        song.height = std::max(double(closedHeight(MagicSong) - 4), y + 12 - row.top());
+        return song;
+    }
     // Where the help starts below a row's top: the second line of a command
     // row, or under the name of an open choice row.
     static double helpTop(int kind) { return kind == MagicChoice ? 46 : 42; }
@@ -1313,6 +1368,7 @@ public:
             "QLabel#partySuggestionHint { color:#aebcce; padding:14px 18px; }"
             "QLabel#partySelectedTitle { color:#f0f2f7; font-weight:600; }"
             "QLabel#partySelectedArtist { color:#8593a6; }"
+            "QLabel#partySelectedMatch { color:#7de4ed; }"
             "QPushButton#partyCancelSong { background:transparent; color:#d6e1ef; border:1px solid #3c4b63; font-weight:400; font-size:%2px; }"
             "QPushButton#partyCancelSong:hover { border-color:#ffbc75; color:#ffffff; background:transparent; }"
             "QLineEdit:focus,QPlainTextEdit:focus { border-color:#7de4ed; }"
@@ -1414,10 +1470,18 @@ public:
         selectedTitle_ = new FitLabel(selectedPage_, 2); selectedTitle_->setObjectName(QStringLiteral("partySelectedTitle"));
         selectedTitle_->setFixedHeight(73);
         selectedTitle_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed); selectedLayout->addWidget(selectedTitle_);
-        selectedArtist_ = new FitLabel(selectedPage_); selectedArtist_->setObjectName(QStringLiteral("partySelectedArtist"));
+        selectedArtist_ = new FitLabel(selectedPage_, 2); selectedArtist_->setObjectName(QStringLiteral("partySelectedArtist"));
         selectedArtist_->setFixedHeight(36);
         selectedArtist_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed); selectedLayout->addWidget(selectedArtist_);
-        selectedLayout->addStretch(1);
+        // How a description matched the selected song, in the page itself; it
+        // takes the room between the artist and the button, and the fitting
+        // rule shrinks it there before it cuts a word.
+        selectedMatch_ = new FitLabel(selectedPage_, 14, .7); selectedMatch_->setObjectName(QStringLiteral("partySelectedMatch"));
+        selectedMatch_->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+        selectedMatch_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored); selectedMatch_->hide();
+        // The match text takes any extra room; without it the spacer does.
+        selectedLayout->addWidget(selectedMatch_, 1);
+        selectedLayout->addStretch();
         cancelSong_ = new QPushButton(QStringLiteral("Odustani od pjesme"), selectedPage_);
         cancelSong_->setObjectName(QStringLiteral("partyCancelSong")); selectedLayout->addWidget(cancelSong_);
         suggestions_->addWidget(selectedPage_);
@@ -1590,6 +1654,7 @@ public:
         note(QStringLiteral("desk.title"), title_); note(QStringLiteral("desk.online"), onlineBadge_);
         note(QStringLiteral("desk.presence"), presence_); note(QStringLiteral("desk.hint"), suggestionHint_);
         note(QStringLiteral("desk.song.title"), selectedTitle_); note(QStringLiteral("desk.song.artist"), selectedArtist_);
+        note(QStringLiteral("desk.song.match"), selectedMatch_);
         for (std::size_t i = 0; i < keys_.size(); ++i) note(QStringLiteral("desk.keys.%1").arg(i + 1), keys_[i]);
         note(QStringLiteral("notice"), notice_);
         return result;
@@ -1818,6 +1883,8 @@ private:
                                      composer.width() + 2 * MagicPanel::side, height);
         const bool compact = height < 230;
         selectedTitle_->setFixedHeight(compact ? 36 : 73);
+        // The artist takes a second line when it needs one, as an open song row does.
+        selectedArtist_->setFixedHeight(std::max(36, selectedArtist_->heightForWidth(std::max(1, suggestions_->width() - 30))));
         auto* selectedLayout = selectedPage_->layout();
         selectedLayout->setContentsMargins(15, compact ? 6 : 13, 15, compact ? 6 : 13);
         selectedLayout->setSpacing(compact ? 4 : 6);
@@ -1855,7 +1922,10 @@ private:
         }
         if (suggestions_->currentWidget() == suggestionHint_)
             return suggestionHint_->heightForWidth(width) + searchActivity_->height();
-        return selectedPage_->sizeHint().height() + searchActivity_->height();
+        // The match text's label is left out of the layout's size hint
+        // (Ignored); its natural height is added here.
+        const int match = selectedMatch_->isVisibleTo(selectedPage_) ? selectedMatch_->heightForWidth(std::max(1, width - 30)) + 6 : 0;
+        return selectedPage_->sizeHint().height() + match + searchActivity_->height();
     }
     // The notice floats over the chat at the height its message takes there.
     void setNotice(const QString& words)
@@ -1911,9 +1981,8 @@ private:
         if (song) {
             searchActivity_->setRange(0, 1); searchActivity_->setValue(0);
             selectedTitle_->setText(text(selectedTrack_, "title"));
-            selectedTitle_->setToolTip(trackTooltip(selectedTrack_));
             selectedArtist_->setText(text(selectedTrack_, "artist"));
-            selectedArtist_->setToolTip(text(selectedTrack_, "artist"));
+            selectedMatch_->setText(matchText(selectedTrack_)); selectedMatch_->setVisible(!selectedMatch_->text().isEmpty());
             suggestions_->setCurrentWidget(selectedPage_); suggestionState_ = QStringLiteral("selected");
         }
         updateSuggestionOverlay();
@@ -2666,29 +2735,31 @@ private:
         if (basis == QStringLiteral("semantic")) return QStringLiteral("Po značenju");
         return {};
     }
-    static QString trackTooltip(const QJsonObject& track)
+    // How a description matched a song, as plain text for an open song row and
+    // the selected song's page: the basis, the resolver's rationale, its
+    // confidence and up to four http(s) sources. Empty for a plain catalogue
+    // result, which gets no invented explanation. Plain text, so supplied
+    // words are shown as written and never read as markup.
+    static QString matchText(const QJsonObject& track)
     {
-        QString html = QStringLiteral("<qt><b>%1</b><br>%2")
-            .arg(text(track, "title").toHtmlEscaped(), text(track, "artist").toHtmlEscaped());
         const QString basis = matchBasis(track);
-        if (!basis.isEmpty()) {
-            const auto match = matchDetails(track);
-            html += QStringLiteral("<br><br><b>%1</b><br>%2").arg(basis,
-                text(match, "rationale").left(1200).toHtmlEscaped().replace(QChar('\n'), QStringLiteral("<br>")));
-            const auto confidence = match.value(QStringLiteral("confidence"));
-            if (confidence.isDouble() && std::isfinite(confidence.toDouble()) && confidence.toDouble() >= 0 && confidence.toDouble() <= 1)
-                html += QStringLiteral("<br>Procjena podudaranja: %1%").arg(qRound(confidence.toDouble() * 100));
-            int shown = 0;
-            for (const auto& value : match.value(QStringLiteral("sources")).toArray()) {
-                const auto source = value.toObject(); const QUrl url(text(source, "url"), QUrl::StrictMode);
-                if (!url.isValid() || url.host().isEmpty() || !url.userInfo().isEmpty()
-                    || (url.scheme() != QStringLiteral("https") && url.scheme() != QStringLiteral("http"))) continue;
-                html += QStringLiteral("<br><br>%1<br>%2").arg(text(source, "label", url.host()).left(160).toHtmlEscaped(),
-                    url.toDisplayString(QUrl::FullyEncoded).toHtmlEscaped());
-                if (++shown == 4) break;
-            }
+        if (basis.isEmpty()) return {};
+        const auto match = matchDetails(track);
+        QString words = basis;
+        if (const QString rationale = text(match, "rationale").left(1200).trimmed(); !rationale.isEmpty())
+            words += QStringLiteral(": ") + rationale;
+        const auto confidence = match.value(QStringLiteral("confidence"));
+        if (confidence.isDouble() && std::isfinite(confidence.toDouble()) && confidence.toDouble() >= 0 && confidence.toDouble() <= 1)
+            words += QStringLiteral("\nProcjena podudaranja: %1%").arg(qRound(confidence.toDouble() * 100));
+        int shown = 0;
+        for (const auto& value : match.value(QStringLiteral("sources")).toArray()) {
+            const auto source = value.toObject(); const QUrl url(text(source, "url"), QUrl::StrictMode);
+            if (!url.isValid() || url.host().isEmpty() || !url.userInfo().isEmpty()
+                || (url.scheme() != QStringLiteral("https") && url.scheme() != QStringLiteral("http"))) continue;
+            words += QStringLiteral("\n%1 %2").arg(text(source, "label", url.host()).left(160), url.toDisplayString(QUrl::FullyEncoded));
+            if (++shown == 4) break;
         }
-        return html + QStringLiteral("</qt>");
+        return words;
     }
     void showTracks(const QJsonArray& tracks, const QString& note = {})
     {
@@ -2717,8 +2788,8 @@ private:
             item->setIcon(QIcon(cached ? QPixmap::fromImage(*cached) : placeholder));
             item->setData(Qt::UserRole + 1, cached != nullptr);
             item->setData(Qt::UserRole, track.toVariantMap());
-            item->setToolTip(trackTooltip(track));
             item->setData(MagicKindRole, MagicSong); item->setData(MagicNameRole, text(track, "title"));
+            item->setData(MagicMoreRole, matchText(track));
             // Asking for the song that plays, or one already queued, gets nothing new.
             const QString uri = text(track, "uri");
             if (uri == playingUri_) { item->setData(MagicTagRole, QStringLiteral("upravo svira")); item->setData(MagicLiveRole, true); }
@@ -3188,7 +3259,7 @@ private:
     QWidget* selectedPage_;
     MagicPanel* suggestionArea_;
     QPushButton *send_, *cancelSong_, *describe_, *alternate_;
-    FitLabel *title_, *presence_, *notice_, *suggestionHint_, *selectedTitle_, *selectedArtist_, *onlineBadge_ = nullptr;
+    FitLabel *title_, *presence_, *notice_, *suggestionHint_, *selectedTitle_, *selectedArtist_, *selectedMatch_ = nullptr, *onlineBadge_ = nullptr;
     QWidget* magicHelp_;
     std::array<FitLabel*, 4> keys_{};
     QTextBrowser* chat_;
