@@ -3,12 +3,15 @@
 // follow the LARICS Spomenar robots; their cargo tonight is a record.
 #include "agent/agent_abi.h"
 #include "cube_widget.h"
+#include "agent/discrete_events.h"
 #include "commands.h"
+#include "des_commands.h"
 #include "formation.h"
 #include "themes.h"
 #include "demo/party_scene.h"
 #include "demo/party_text.h"
 #include "agent/module_handover.h"
+#include "scene_toggle.h"
 
 #include <QAction>
 #include <QApplication>
@@ -526,12 +529,31 @@ const QStringList& commandJokes()
     return jokes;
 }
 
+// The fleet: robots 0 to fleetSize - 1, each with its name, its way of moving
+// and its colour.
+constexpr int fleetSize = 4;
 QString robotName(int kind)
 {
     return kind == 0 ? QStringLiteral("EagleRed") : kind == 1 ? QStringLiteral("VIV")
         : kind == 2 ? QStringLiteral("Navines") : QStringLiteral("MORUS");
 }
+QStringList fleetNames()
+{
+    QStringList names;
+    for (int kind = 0; kind < fleetSize; ++kind) names << robotName(kind);
+    return names;
+}
+// A robot's elements in the controller: the resource that is the robot, and
+// its delivery's jobs "arrive", "tell" and "leave".
+QString robotResource(int kind) { return QStringLiteral("robot.") + robotName(kind); }
+QString deliveryJob(const char* step, int kind) { return QLatin1String(step) + QLatin1Char('.') + robotName(kind); }
 bool robotFlies(int kind) { return kind == 0 || kind == 3; }
+// A robot's own colour: its body here, and its track and dock wherever the
+// controller's model is drawn.
+QColor robotTint(int kind)
+{
+    return kind == 0 ? QColor("#d9534f") : kind == 1 ? QColor("#f17c75") : kind == 2 ? QColor("#729bef") : QColor("#ffbd70");
+}
 
 // Vehicle coordinates are independent of the view. The name tag is a separate
 // scene item (see fleetTag), so it keeps its readable screen size and depth.
@@ -540,8 +562,7 @@ void robot(QPainter& p, int kind, QPointF at, double scale, double time,
 {
     const bool air = kind == 0 || kind == 3;
     const QColor ink("#0a1728"), steel("#647b95"), light("#e6f4ff");
-    const QColor colour = kind == 0 ? QColor("#d9534f") : kind == 1 ? QColor("#f17c75")
-        : kind == 2 ? QColor("#729bef") : QColor("#ffbd70");
+    const QColor colour = robotTint(kind);
     p.save(); p.translate(at); p.scale(scale, scale);
     const double bob = air ? std::sin(time * 2.4 + kind) * 2.5 : -pulse * 2.0;
     p.translate(0, bob);
@@ -3071,6 +3092,12 @@ public:
         window->setWindowTitle(QStringLiteral("LARICS / LYRICS after hours"));
         // The desk lists the shared commands, so the registry exists before it.
         commands_ = party_scene::Commands::acquire(cube_);
+        // The controller exists before the commands: a command is an input to it.
+        des_ = qtra::Des::acquire();
+        // At host exit the window deletes this stage as one of its children;
+        // the window is half destroyed then, so it is not restored.
+        connect(qApp, &QCoreApplication::aboutToQuit, this, [this] { quitting_ = true; });
+        registerDes();
         registerCommands();
         connect(&commandsWatcher_, &QFileSystemWatcher::fileChanged, this, [this] { scheduleCommandsReload(); });
         connect(&commandsWatcher_, &QFileSystemWatcher::directoryChanged, this, [this] { scheduleCommandsReload(); });
@@ -3086,6 +3113,7 @@ public:
     }
     ~PartyStage() override
     {
+        if (des_) des_->removeOwner(this);
         if (scene_) scene_->removeOwner(this);
         delete cursorScope_;
         clearSourceLyrics();
@@ -3096,7 +3124,7 @@ public:
         delete playbackStatus_;
         for (const auto& button : shortcutButtons_) delete button.data();
         delete desk_.data();
-        if (cube_) {
+        if (cube_ && !quitting_) {
             for (auto it = effectBefore_.begin(); it != effectBefore_.end(); ++it) {
                 if (auto* action = cube_->window()->findChild<QAction*>(it.key())) {
                     if (action->isChecked() != it.value()) action->trigger();
@@ -3128,6 +3156,11 @@ public:
     void applyState(const QJsonObject& state)
     {
         state_ = state;
+        // The scene's state is a condition the rules read: while the scene is
+        // quiet the stage shows nothing unprompted. It is set before this
+        // state's events are posted, and dropping it asks the photograph and
+        // the aside that started under it to finish.
+        reportScene();
         const auto caption = state.value(QStringLiteral("caption")).toObject();
         const QString id = text(caption, "id");
         const QString words = text(caption, "text");
@@ -3136,10 +3169,11 @@ public:
             const qint64 created = static_cast<qint64>(number(caption, "createdAt", QDateTime::currentMSecsSinceEpoch()));
             // An old state file can survive a restart. A caption is a live cue,
             // so a cue from more than three minutes ago is already finished.
-            if (QDateTime::currentMSecsSinceEpoch() - created < 180000) {
-                Cue cue{id, words, std::max(number(caption, "seconds", 7), words.size() / 17.0 + 1.8), created};
-                cue.seconds = std::max(cue.seconds, 4.5);
-                pending_.enqueue(cue); lastExternalCue_ = clock_.elapsed() / 1000.0;
+            if (QDateTime::currentMSecsSinceEpoch() - created < 180000 && des_) {
+                const double shown = std::max({number(caption, "seconds", 7), words.size() / 17.0 + 1.8, 4.5});
+                des_->post(QStringLiteral("cue"), {{QStringLiteral("id"), id}, {QStringLiteral("text"), words},
+                                                   {QStringLiteral("seconds"), shown}, {QStringLiteral("createdAt"), double(created)}});
+                lastExternalCue_ = clock_.elapsed() / 1000.0;
             }
         }
         const QJsonObject now = state.value(QStringLiteral("nowPlaying")).toObject();
@@ -3148,25 +3182,23 @@ public:
         const QString track = text(now, "uri", text(now, "id", text(now, "title") + text(now, "artist")));
         if (!text(now, "title").isEmpty() && track != lastTrack_) {
             lastTrack_ = track;
-            missionStart_ = seconds(); missionKind_ = (missionKind_ + 1) % 4; missionHoldsText_ = false;
-            missionText_ = QStringLiteral("Posebna dostava: ") + text(now, "title");
+            announce(QStringLiteral("Posebna dostava: ") + text(now, "title"));
         }
         const auto queue = state.value(QStringLiteral("queue")).toArray();
         if (!queue.isEmpty()) {
             const auto last = queue.last().toObject();
             const QString key = text(last, "id", text(last, "uri", text(last, "title") + text(last, "requestedBy")));
             if (key != lastRequest_) {
-                if (seconds() - missionStart_ > 10) {
-                    missionStart_ = seconds(); missionKind_ = (missionKind_ + 1) % 4; missionHoldsText_ = false;
-                    missionText_ = text(last, "requestedBy", QStringLiteral("Ekipa"))
-                        + QStringLiteral(" šalje: ") + text(last, "title");
-                }
+                if (seconds() - lastAnnounced_ > 10)
+                    announce(text(last, "requestedBy", QStringLiteral("Ekipa")) + QStringLiteral(" šalje: ") + text(last, "title"));
                 lastRequest_ = key;
             }
         }
         loadImage(text(state, "qrPath"), qrPath_, qr_, QSize(320, 320));
         const auto book = state.value(QStringLiteral("bookMoment")).toObject();
         loadImage(text(book, "imagePath"), bookPath_, book_, QSize(2200, 1600));
+        observePhoto();
+        reportVoice();
         if (desk_) {
             desk_->setBase(requestUrl());
             QSet<QString> queued;
@@ -3189,7 +3221,7 @@ public:
                 {QStringLiteral("scene"), sceneMode()}, {QStringLiteral("graphicsScale"), graphicsScale()},
                 {QStringLiteral("captionId"), cue_.id},
                 {QStringLiteral("caption"), cue_.text}, {QStringLiteral("captionSeconds"), cue_.seconds},
-                {QStringLiteral("pendingCaptions"), pending_.size()},
+                {QStringLiteral("pendingCaptions"), des_ ? des_->waiting(QStringLiteral("cue")) : 0},
                 {QStringLiteral("effect"), effectIndex_}, {QStringLiteral("effectError"), effectError_},
                 {QStringLiteral("fileError"), fileError_}, {QStringLiteral("paintCount"), QString::number(paints_)}, {QStringLiteral("overlayPaintMs"), paintMs_}, {QStringLiteral("overlayLayerPaints"), qint64(layerPaints_)},
                 {QStringLiteral("requestUrl"), requestUrl()},
@@ -3205,7 +3237,7 @@ public:
         const QRect r = playbackButton_->geometry();
         result.insert(QStringLiteral("playbackControl"), QJsonObject{{QStringLiteral("enabled"), control.enabled},
             {QStringLiteral("paused"), control.paused}, {QStringLiteral("known"), control.known},
-            {QStringLiteral("busy"), playbackBusy_}, {QStringLiteral("reason"), control.reason},
+            {QStringLiteral("busy"), transportBusy()}, {QStringLiteral("reason"), control.reason},
             {QStringLiteral("label"), playbackButton_->text()}, {QStringLiteral("verification"), playbackStatus_->text()},
             {QStringLiteral("cursorPixels"), playbackButton_->cursor().pixmap().width()},
             {QStringLiteral("bounds"), QJsonArray{r.x(), r.y(), r.width(), r.height()}}});
@@ -3305,15 +3337,28 @@ public:
                 {QStringLiteral("overflow"), overflow}, {QStringLiteral("shortened"), shortened}});
         }
         {
-            const double age = seconds() - missionStart_;
-            QJsonObject delivery{{QStringLiteral("kind"), robotName(missionKind_)},
-                {QStringLiteral("text"), missionText_}, {QStringLiteral("age"), age}};
-            if (age > 4.5 && age < 11 && !bookShown_ && width() > 0 && height() > 0) {
-                const double w = width(), h = height(), u = layoutUnit(w, h);
-                const QRectF box = deliveryBubble(w, h, u, age).box;
-                delivery.insert(QStringLiteral("bubble"), QJsonArray{box.x(), box.y(), box.width(), box.height()});
+            // The delivery that set off last, the bubble of the robot telling
+            // its message, and everyone on the lane.
+            const double t = seconds();
+            QJsonObject last{{QStringLiteral("kind"), robotName(lastDeliveryKind_)},
+                {QStringLiteral("text"), lastDeliveryText_}, {QStringLiteral("age"), t - lastDeliveryStart_}};
+            QJsonArray lane;
+            static const char* const phases[] = {"arriving", "waiting", "telling", "leaving", "told"};
+            for (const auto& delivery : deliveries_) {
+                QJsonObject entry{{QStringLiteral("kind"), robotName(delivery.kind)}, {QStringLiteral("text"), delivery.words},
+                    {QStringLiteral("phase"), QLatin1String(phases[std::clamp(delivery.phase, 0, 4)])},
+                    {QStringLiteral("place"), lanePlace(delivery, t)}, {QStringLiteral("token"), qint64(delivery.token)}};
+                if (telling(delivery, t) && width() > 0 && height() > 0) {
+                    const double w = width(), h = height(), u = layoutUnit(w, h);
+                    const QRectF box = deliveryBubble(w, h, u, delivery, t).box;
+                    entry.insert(QStringLiteral("bubble"), QJsonArray{box.x(), box.y(), box.width(), box.height()});
+                    last.insert(QStringLiteral("bubble"), entry.value(QStringLiteral("bubble")));
+                }
+                lane.append(entry);
             }
-            result.insert(QStringLiteral("delivery"), delivery);
+            result.insert(QStringLiteral("delivery"), last);
+            result.insert(QStringLiteral("deliveries"), lane);
+            result.insert(QStringLiteral("des"), desStatus());
             // The act's keep-clear regions as the last scene frame used them,
             // and how far each performer moved out of them.
             QJsonArray regions;
@@ -3437,16 +3482,14 @@ protected:
             p.setPen(Qt::NoPen); p.setBrush(orange);
             p.drawRoundedRect(QRectF(bar.topLeft(), QSizeF(bar.width() * progressFraction(), bar.height())), 1.5, 1.5);
         }
-        const double mission = t - missionStart_;
-        if (mission >= 0 && mission < 17) drawDeliveryBubble(p, w, h, u, orange, mission);
+        for (const auto& delivery : deliveries_) if (telling(delivery, t)) drawDeliveryBubble(p, w, h, u, orange, delivery, t);
         drawKaraoke(p, w, h, u, orange);
         drawCaption(p, w, h, u, QColor("#f7f2ea"), orange);
         if (countdownActive()) drawCountdown(p, w, h, u, orange);
     }
     bool countdownActive() const
     {
-        const double age = seconds() - countdownStart_;
-        return age >= 0 && age < countdownSeconds_ + 2.2;
+        return countdownToken_ || finaleToken_;
     }
     QRectF countdownRect(double w, double h, double u) const
     {
@@ -3732,11 +3775,27 @@ private:
             trackClockDuration_ = std::max(0.0, number(track, "durationMs", 0)); trackClockPlaying_ = running;
         } else { trackClockPosition_ = held; trackClockPlaying_ = false; }
     }
+    // A transport command: its binding, the job that sends it, the job's
+    // label, and the direction the service's request names (none for pause).
+    struct Transport { party_scene::DesCommand command; QString job, label, direction; };
+    static const std::array<Transport, 3>& transports()
+    {
+        static const std::array<Transport, 3> all{{
+            {{QStringLiteral("pauza"), QStringLiteral("pause")}, QStringLiteral("pausing"), QStringLiteral("pauza ili nastavak"), QString()},
+            {{QStringLiteral("dalje"), QStringLiteral("next")}, QStringLiteral("skipping"), QStringLiteral("sljedeća pjesma"), QStringLiteral("next")},
+            {{QStringLiteral("natrag"), QStringLiteral("previous")}, QStringLiteral("returning"), QStringLiteral("prethodna pjesma"), QStringLiteral("previous")}}};
+        return all;
+    }
     struct PlaybackView {
         bool enabled = false, known = false, paused = true;
         QString uid, device, reason;
     };
-    PlaybackView playbackView() const
+    // A transport command holds Spotify from its dispatch until the canonical
+    // state has been read again.
+    bool transportBusy() const { return transportToken_ != 0; }
+    // What the playback controls may do now. ready leaves out the command in
+    // flight: it is the resource's own state, which the controller is told.
+    PlaybackView playbackView(bool ready = false) const
     {
         PlaybackView view;
         const auto now = state_.value(QStringLiteral("nowPlaying")).toObject();
@@ -3750,7 +3809,7 @@ private:
         const QUrl base(requestUrl());
         const bool local = (base.scheme() == QStringLiteral("http") || base.scheme() == QStringLiteral("https"))
             && (base.host() == QStringLiteral("127.0.0.1") || base.host() == QStringLiteral("localhost") || base.host() == QStringLiteral("::1"));
-        if (playbackBusy_) view.reason = QStringLiteral("Provjeravam promjenu reprodukcije…");
+        if (!ready && transportBusy()) view.reason = QStringLiteral("Provjeravam promjenu reprodukcije…");
         else if (!spotify.value(QStringLiteral("connected")).toBool()) view.reason = QStringLiteral("Spotify nije povezan.");
         else if (!stampValue.isDouble() || !std::isfinite(stamp) || age < -1000 || age > 10000 || stamp < playbackRefreshAfter_
                  || spotify.value(QStringLiteral("stale")).toBool()) view.reason = QStringLiteral("Čekam svježe stanje Spotifyja.");
@@ -3772,6 +3831,7 @@ private:
         const double infoWidth = std::min(width() * .53, 690 * u);
         playbackButton_->setGeometry(qRound(34 * u + infoWidth - 190 * u), qRound(27 * u), qRound(190 * u), qRound(43 * u));
         playbackStatus_->setGeometry(qRound(34 * u + infoWidth - 240 * u), qRound(70 * u), qRound(240 * u), qRound(19 * u));
+        reportSpotify();
         const auto control = playbackView();
         playbackButton_->setEnabled(control.enabled);
         playbackAction_->setEnabled(control.enabled);
@@ -3784,7 +3844,7 @@ private:
         playbackButton_->setStyleSheet(controlStyle(u));
         playbackStatus_->setFont(uiFont(u, UiMetrics::small));
         playbackStatus_->setStyleSheet(QStringLiteral("color:#9eafc2; background:transparent;"));
-        playbackStatus_->setText(playbackBusy_ ? QStringLiteral("Provjeravam…") : control.enabled ? QString() : QStringLiteral("Čekam potvrđeno stanje"));
+        playbackStatus_->setText(transportBusy() ? QStringLiteral("Provjeravam…") : control.enabled ? QString() : QStringLiteral("Čekam potvrđeno stanje"));
         playbackStatus_->setToolTip(control.reason);
         playbackStatus_->setVisible(isVisible()); playbackStatus_->raise();
         playbackButton_->setVisible(isVisible()); playbackButton_->raise();
@@ -3833,28 +3893,52 @@ private:
                 || (spotify.value(QStringLiteral("observedAt")).isDouble() && number(spotify, "observedAt", -1) >= previousStamp);
             if (reply->error() == QNetworkReply::NoError && document.isObject() && !spotify.isEmpty()
                 && revisionCurrent && observationCurrent) applyState(incoming);
-            playbackBusy_ = false; reply->deleteLater(); updatePlaybackControl();
+            // The job is complete: its rule releases Spotify.
+            if (const quint64 part = std::exchange(transportToken_, 0); part && des_) des_->complete(transportJob_, part);
+            reply->deleteLater(); updatePlaybackControl();
         });
     }
     void setPlaybackPaused()
     {
-        dispatchPlayback(QString());
+        dispatchPlayback(transports()[0]);
     }
     void navigatePlayback(const QString& direction)
     {
-        if (direction != QStringLiteral("next") && direction != QStringLiteral("previous")) return;
-        dispatchPlayback(direction);
+        for (const auto& each : transports()) if (!direction.isEmpty() && each.direction == direction) dispatchPlayback(each);
     }
     // The verified outcome goes to done when a command asked for it, and to
     // the desk's notice for the shortcuts.
     using PlaybackDone = std::function<void(bool ok, const QString& notice)>;
-    void dispatchPlayback(const QString& direction, PlaybackDone done = {})
+    // A shortcut, a button or a command asks for a transport change. The
+    // request is an input that may not wait: while Spotify is out of service
+    // or another command is being confirmed it is refused, because a decision
+    // taken on an older observation must not be sent later. A command's run
+    // lists what was missing; the refusal says why.
+    // Returns whether the transport job started.
+    bool dispatchPlayback(const Transport& transport, PlaybackDone done = {}, const party_scene::CommandCall* call = nullptr)
     {
-        const auto report = [this, done](bool ok, const QString& notice) {
+        reportSpotify();
+        const qint64 run = keepRun({{}, {}, done});
+        const QJsonObject data{{QStringLiteral("run"), run}};
+        const auto offer = call ? transport.command.post(des_, *call, data)
+            : des_ ? des_->post(transport.command.input(), data) : qtra::DesOffer{};
+        if (offer.started) return true;
+        runs_.remove(run);
+        if (done) done(false, party_scene::DesCommand::refusalSentence(offer));
+        return false;
+    }
+    // The transport job: one guarded request to the service, never repeated.
+    // It is complete when the service has answered and the canonical state has
+    // been read again.
+    void sendTransport(const Transport& transport, const qtra::DesToken& part)
+    {
+        const PlaybackDone done = takeRun(part).done;
+        const QString job = transport.job, direction = transport.direction;
+        const auto report = [this, done, job, part](bool ok, const QString& notice) {
             if (done) done(ok, notice); else if (desk_) desk_->showNotice(notice);
+            if (des_) des_->complete(job, part.id);
         };
-        const auto control = playbackView();
-        if (!control.enabled) { if (done) done(false, control.reason.isEmpty() ? QStringLiteral("Spotify trenutno nije spreman.") : control.reason); return; }
+        const auto control = playbackView(true);
         QFile file(QFileInfo(stateFile_).dir().filePath(QStringLiteral("admin-token")));
         if (!file.open(QIODevice::ReadOnly)) { report(false, QStringLiteral("Privatna DJ kontrola nije dostupna.")); return; }
         const QByteArray token = file.read(4097).trimmed();
@@ -3870,7 +3954,8 @@ private:
         request.setRawHeader("Authorization", "Bearer " + token); request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
         request.setRawHeader("X-DJ-Operator", "qtra-native");
         request.setTransferTimeout(12000); request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
-        playbackBusy_ = true; const qint64 started = QDateTime::currentMSecsSinceEpoch(); updatePlaybackControl();
+        transportJob_ = job; transportToken_ = part.id;
+        const qint64 started = QDateTime::currentMSecsSinceEpoch(); updatePlaybackControl();
         auto* reply = controlNetwork_.post(request, QJsonDocument(data).toJson(QJsonDocument::Compact));
         connect(reply, &QNetworkReply::finished, this, [this, reply, started, direction, done, desired = !control.paused, uid = control.uid, device = control.device] {
             const auto document = QJsonDocument::fromJson(reply->readAll()); const auto result = document.object();
@@ -4125,7 +4210,7 @@ private:
         const bool current = !text(target, "uid").isEmpty() && !text(target, "uri").isEmpty()
             && !text(target, "deviceId").isEmpty() && target == sourceLyricsTarget_
             && sourceLyricsBase_ == requestUrl() && sourceLyricsFile_ == stateFile_
-            && spotify.value(QStringLiteral("connected")).toBool() && fileError_.isEmpty() && !playbackBusy_;
+            && spotify.value(QStringLiteral("connected")).toBool() && fileError_.isEmpty() && !transportBusy();
         if (!current) {
             frame.state = QStringLiteral("waiting"); frame.reason = QStringLiteral("Čekam potvrđenu pjesmu i Spotify vezu."); return frame;
         }
@@ -4509,21 +4594,16 @@ private:
     {
         const double t = seconds();
         if (t >= nextEffectCheck_) { applyEffect(); nextEffectCheck_ = t + 1; }
-        if (!cue_.text.isEmpty() && t - cueStart_ >= cue_.seconds) {
-            cue_ = {}; setProperty("captionId", QString()); setProperty("captionText", QString());
-        }
-        if (cue_.text.isEmpty() && !pending_.isEmpty()) {
-            cue_ = pending_.dequeue(); cueStart_ = t;
-            setProperty("captionId", cue_.id); setProperty("captionText", cue_.text);
-        }
-        if (cue_.text.isEmpty() && pending_.isEmpty() && t > nextAside_
-            && t - lastExternalCue_ > 42 && state_.value(QStringLiteral("autoJokes")).toBool(true)) {
-            const auto& asides = partyAsides();
-            const QString words = asides[aside_++ % asides.size()];
-            cue_ = {QStringLiteral("aside-%1").arg(aside_), words, std::max(6.0, words.size() / 17.0 + 2.0), 0};
-            cueStart_ = t; nextAside_ = t + 48 + (aside_ % 4) * 11;
-            setProperty("captionId", cue_.id); setProperty("captionText", cue_.text);
-        }
+        // A caption's time is up: the job is complete, and its rule frees the
+        // band for the next cue.
+        if (cueToken_ && t - cueStart_ >= cue_.seconds) endCaption();
+        // The stage offers an aside of its own when it has been quiet; the
+        // controller takes it only while the band is free.
+        if (des_ && !cueToken_ && t > nextAside_ && t - lastExternalCue_ > 42
+            && state_.value(QStringLiteral("autoJokes")).toBool(true) && des_->lacking(QStringLiteral("aside")).isEmpty())
+            des_->post(QStringLiteral("aside"), {{QStringLiteral("aside"), true}});
+        advanceDeliveries(t);
+        if ((photoToken_ || photoWaiting_) && photoExpires_ > 0 && QDateTime::currentMSecsSinceEpoch() >= photoExpires_) endPhoto();
         // The overlay is screen UI above the GL scene. Between state updates only
         // its time-driven parts change, so only their regions are repainted; the
         // previous regions are included so that finished elements are erased.
@@ -4550,9 +4630,9 @@ private:
             if (age < .7 || cue_.seconds - age < .75) add(captionRect(w, h, u));
         }
         // The delivery bubble's pointer follows its moving robot.
-        const double mission = t - missionStart_;
-        if (mission > 4.4 && mission < 11.1 && !bookShown_) {
-            const auto bubble = deliveryBubble(w, h, u, mission);
+        for (const auto& delivery : deliveries_) {
+            if (!telling(delivery, t, .12)) continue;
+            const auto bubble = deliveryBubble(w, h, u, delivery, t);
             add(bubble.box.united(QRectF(bubble.anchor, bubble.tip).normalized()));
         }
         // Lyrics advance with the playback clock.
@@ -4562,9 +4642,8 @@ private:
     }
     bool bookVisible() const
     {
-        const auto book = state_.value(QStringLiteral("bookMoment")).toObject();
-        const qint64 expires = static_cast<qint64>(number(book, "expiresAt", 0));
-        return !book_.isNull() && (expires <= 0 || QDateTime::currentMSecsSinceEpoch() < expires);
+        // A photograph is on screen while its job holds the stage centre.
+        return photoToken_ != 0 && !book_.isNull();
     }
     QRectF lyricsCard(double w, double h, double u) const
     {
@@ -4658,6 +4737,9 @@ private:
         const QRectF stageArea(0, 0, w, h);
         if (mode == QStringLiteral("robots")) {
             for (int kind = 0; kind < 3; ++kind) {
+                // A robot that is out on a delivery has left its mark.
+                const double present = fleetPresence(kind, t);
+                if (present <= 0) continue;
                 const QString id = QStringLiteral("fleet-") + robotName(kind);
                 // The robot as drawn, carried record included, moves out of the
                 // act's text (clearShift).
@@ -4669,57 +4751,59 @@ private:
                                                         std::max(drawn.width() * .5, 120 * u), stageArea, t), h);
                 if (pose.flying) frame.ground(id + QStringLiteral("-shadow"), [&](QPainter& p) {
                     // A flyer's shadow marks the floor point that sets its depth.
-                    p.setPen(Qt::NoPen); p.setBrush(QColor(0, 0, 0, 72));
+                    p.setPen(Qt::NoPen); p.setBrush(QColor(0, 0, 0, int(72 * present)));
                     p.drawEllipse(pose.floor, 30 * pose.scale, 6 * pose.scale);
                 });
                 frame.add(id, pose.depth, [&](QPainter& p) {
+                    p.setOpacity(present);
                     robot(p, kind, pose.at, pose.scale, t + kind, t * 18, pose.facing, pulse, pose.carrying);
                 });
-                fleetTag(frame, id, kind, pose, h, u, orange);
+                if (present > .5) fleetTag(frame, id, kind, pose, h, u, orange);
             }
         }
-        const double mission = t - missionStart_;
-        if (mission >= 0 && mission < 17) {
-            // The delivery actor flies or drives on the act's crossing lane. Its
+        for (auto& delivery : deliveries_) {
+            // A delivery robot flies or drives on the act's crossing lane. Its
             // speech bubble remains screen UI, independent of scene depth, but
             // it belongs to the robot: from shortly before it shows, the robot
             // and its bubble move out of the act's text together. The lane's
             // move is vertical and starts well before the robot reaches the
             // text, so it rises or sinks smoothly as it crosses.
-            fitDelivery(frame, w, h, u, mission, formation, t);
-            const auto raw = deliveryPose(w, h, u, mission, formation);
-            const bool carrying = mission < 7.5, talking = mission >= 3.5 && mission < 11.5 && !bookShown_;
+            const QString id = QStringLiteral("fleet-delivery-") + robotName(delivery.kind);
+            fitDelivery(frame, w, h, u, delivery, formation, t);
+            const auto raw = deliveryPose(w, h, u, delivery, t, formation);
+            const bool talking = telling(delivery, t, 1.0);
             const QRectF drawn = frame.measure([&](QPainter& p) {
-                robot(p, missionKind_, raw.at, raw.scale, t, raw.at.x(), 1, pulse, carrying);
+                robot(p, delivery.kind, raw.at, raw.scale, t, raw.at.x(), 1, pulse, raw.carrying);
             });
-            const auto pose = moved(raw, clearShift(QStringLiteral("fleet-delivery"), [&](QPointF shift) {
+            const auto pose = moved(raw, clearShift(id, [&](QPointF shift) {
                 const QRectF robotBox = drawn.translated(shift);
-                return talking ? robotBox.united(bubbleAt(w, h, u, mission, moved(raw, shift, h)).box) : robotBox;
+                return talking ? robotBox.united(bubbleAt(w, h, u, delivery, t, moved(raw, shift, h)).box) : robotBox;
             }, 240 * u, stageArea, t), h);
-            frame.add(QStringLiteral("fleet-delivery"), pose.depth, [&](QPainter& p) {
-                robot(p, missionKind_, pose.at, pose.scale, t, pose.at.x(), 1, pulse, carrying);
+            frame.add(id, pose.depth, [&](QPainter& p) {
+                robot(p, delivery.kind, pose.at, pose.scale, t, pose.at.x(), 1, pulse, pose.carrying);
             });
-            if (mission >= 7.5 && mission < 13) {
+            const double handed = t - handoverAt(delivery);
+            if (handed >= 0 && handed < 5.5) {
                 // The delivered record flies from the robot to the deck. When
                 // the deck lies on the act's text, the record lands next to it,
                 // on the side it comes from, so its flight does not cross it.
-                const double fade = std::min(1.0, (13 - mission) / 2), delivered = smooth((mission - 7.5) / 1.3);
+                const double fade = std::min(1.0, (5.5 - handed) / 2), delivered = smooth(handed / 1.3);
                 const double radius = 28 * u * graphicsScale(), turn = t * 36;
-                const QPointF pickup(pose.at.x() + (missionKind_ == 2 ? 47 * pose.scale : 0),
-                                     pose.at.y() + (robotFlies(missionKind_) ? 54 : missionKind_ == 2 ? -12 : -39) * pose.scale);
+                const QPointF pickup(pose.at.x() + (delivery.kind == 2 ? 47 * pose.scale : 0),
+                                     pose.at.y() + (robotFlies(delivery.kind) ? 54 : delivery.kind == 2 ? -12 : -39) * pose.scale);
                 const QPointF deck(w * .5, h * .57);
                 const QRectF record = frame.measure([&](QPainter& p) { disc(p, deck, radius, orange, turn); });
-                const QPointF landing = deck + clearShift(QStringLiteral("fleet-delivery-record"),
+                const QPointF landing = deck + clearShift(id + QStringLiteral("-record"),
                     [&](QPointF shift) { return record.translated(shift); }, 0, stageArea, t, QPointF(0, pickup.y() - deck.y()));
                 QPointF at = pickup * (1 - delivered) + landing * delivered;
                 const auto shown = keepClearBoxes(true);
                 if (!party_scene::keepsClear(record.translated(at - deck), shown, keepClearKept))
                     at += party_scene::clearOffset(record.translated(at - deck), shown, keepClearGap, stageArea, QPointF(0, pickup.y() - at.y()));
-                frame.add(QStringLiteral("fleet-delivery-record"), pose.depth, [&](QPainter& p) {
+                frame.add(id + QStringLiteral("-record"), pose.depth, [&](QPainter& p) {
                     p.save(); p.setOpacity(fade); disc(p, at, radius, orange, turn); p.restore();
                 });
             }
-            fleetTag(frame, QStringLiteral("fleet-delivery"), missionKind_, pose, h, u, orange);
+            fleetTag(frame, id, delivery.kind, pose, h, u, orange);
         }
     }
     // Where a fleet robot stands this frame. An act's marks take precedence;
@@ -4761,29 +4845,197 @@ private:
         const QFont font = stageFont(std::clamp(pose.scale * 10, 14.0, 32.0), true);
         const double widest = font.pixelSize() * 12.0;
         const bool flies = robotFlies(kind);
+        // The gap grows with the robot, up to a bound in screen units, so the
+        // tag of a large robot such as MORUS still sits against it.
         const auto placed = party_scene::placeTag(frame, id + QStringLiteral("-tag"), id, pose.at.x(),
             party_scene::tagSize(font, name, widest), flies ? party_scene::TagSide::Above : party_scene::TagSide::Below,
-            3 * pose.scale, QRectF(0, 0, width(), h - 78 * u), keepClearBoxes(false));
+            std::min(3 * pose.scale, 5.5 * u), QRectF(0, 0, width(), h - 78 * u), keepClearBoxes(false));
         if (placed.box.isEmpty()) return;
         const bool onFloor = !flies && placed.side == party_scene::TagSide::Below;
         const float depth = onFloor ? party_scene::groundDepth(placed.box.bottom() / h) : pose.depth;
         party_scene::addTag(frame, placed.name, depth, QPointF(placed.box.center().x(), placed.box.top()), name, font,
                             QColor("#eaf6ff"), alpha(accent, .55), widest);
     }
-    // The delivery robot crosses the set: in from the left, a pause at the
-    // centre, then out to the right.
-    FleetPose deliveryPose(double w, double h, double u, double age, const party_scene::Formation& formation) const
+    // A delivery on stage. Its three jobs are the controller's: the robot
+    // arrives, tells its message at the stage centre and leaves. Its place on
+    // the lane is a number: 0 is off stage on the left, 1 the centre and 2 off
+    // stage on the right.
+    // A delivery robot's largest scale on the act's lane (fitDelivery).
+    struct DeliveryFit { double scale = std::numeric_limits<double>::infinity(), at = -1; QStringList regions; };
+    struct Delivery {
+        quint64 token = 0;
+        DeliveryFit fit;
+        int kind = 0, phase = 0;      // 0 arriving, 1 waiting for the centre, 2 telling, 3 leaving, 4 told
+        QString words;
+        bool holdsText = false;       // a message keeps its words; a record delivery turns to the chorus call
+        double from = 0, to = 0, moveStart = 0, moveSeconds = 1;   // its current move along the lane
+        double phaseStart = 0, handover = 1e12;
+    };
+    static constexpr double tellSeconds = 6.5, handoverAfter = 3.0;
+    double lanePlace(const Delivery& delivery, double t) const
+    {
+        return delivery.from + (delivery.to - delivery.from) * smooth((t - delivery.moveStart) / std::max(.05, delivery.moveSeconds));
+    }
+    void moveDelivery(Delivery& delivery, double to, double t, double secondsPerLength)
+    {
+        const double here = lanePlace(delivery, t);
+        delivery.from = here; delivery.to = to; delivery.moveStart = t;
+        delivery.moveSeconds = std::max(.9, std::abs(to - here) * secondsPerLength);
+    }
+    // The robot holds its record until it has spoken for a moment.
+    double handoverAt(const Delivery& delivery) const
+    {
+        return delivery.phase == 2 ? delivery.phaseStart + handoverAfter : delivery.handover;
+    }
+    // Whether the robot is telling its message now, with a margin for repaints.
+    bool telling(const Delivery& delivery, double t, double margin = 0) const
+    {
+        return delivery.phase == 2 && t - delivery.phaseStart > -margin && t - delivery.phaseStart < tellSeconds + margin;
+    }
+    Delivery* delivery(quint64 token)
+    {
+        for (auto& candidate : deliveries_) if (candidate.token == token) return &candidate;
+        return nullptr;
+    }
+    // Robots that have not told their message yet line up left of the centre,
+    // in the order they set off. The first one goes straight to the centre
+    // while nobody holds it.
+    void placeDeliveries(double t)
+    {
+        const bool free = des_ && des_->idle(QStringLiteral("centre"));
+        int rank = 0;
+        for (auto& delivery : deliveries_) {
+            if (delivery.phase > 1) continue;
+            const int slot = free ? rank - 1 : rank;
+            const double target = slot < 0 ? 1.0 : std::max(.08, 1.0 - .30 * (slot + 1));
+            // A robot still arriving heads for its new place; one that waits moves up.
+            if (std::abs(target - delivery.to) > 1e-6) moveDelivery(delivery, target, t, 4.5);
+            ++rank;
+        }
+    }
+    // Jobs end where their motion or their time ends; the controller hears it
+    // as a completion event and decides what follows.
+    void advanceDeliveries(double t)
+    {
+        if (!des_ || deliveries_.empty()) return;
+        placeDeliveries(t);
+        struct Done { QString job; quint64 token; bool left; };
+        std::vector<Done> complete;
+        // The controller gives the centre to the robot that reported arriving
+        // first, so robots report in the order they set off: one sent later
+        // that reaches a nearer place in the queue first reports once those
+        // ahead of it have.
+        bool aheadArriving = false;
+        for (auto& delivery : deliveries_) {
+            if (delivery.phase == 0 && (aheadArriving || t < delivery.moveStart + delivery.moveSeconds)) aheadArriving = true;
+            else if (delivery.phase == 0) {
+                delivery.phase = 1; delivery.phaseStart = t;
+                complete.push_back({deliveryJob("arrive", delivery.kind), delivery.token, false});
+            } else if (delivery.phase == 2 && t - delivery.phaseStart >= tellSeconds) {
+                delivery.handover = delivery.phaseStart + handoverAfter; delivery.phase = 4;
+                complete.push_back({deliveryJob("tell", delivery.kind), delivery.token, false});
+            } else if (delivery.phase == 3 && t >= delivery.moveStart + delivery.moveSeconds) {
+                complete.push_back({deliveryJob("leave", delivery.kind), delivery.token, true});
+            }
+        }
+        for (const auto& [job, token, left] : complete) {
+            if (left) {
+                // Off stage: the robot is back with the fleet once its rule releases it.
+                const auto gone = std::find_if(deliveries_.begin(), deliveries_.end(), [&](const Delivery& d) { return d.token == token; });
+                if (gone != deliveries_.end()) { backSince_[std::size_t(gone->kind)] = t; awaySince_[std::size_t(gone->kind)] = -1; deliveries_.erase(gone); }
+            }
+            des_->complete(job, token);
+        }
+    }
+    // v_s: a robot sets off. The dispatcher chose it, or a command named it.
+    void deliveryArrives(int kind, const qtra::DesToken& part)
+    {
+        const double t = seconds();
+        Delivery delivery; delivery.token = part.id; delivery.kind = kind; delivery.words = text(part.data, "text");
+        delivery.holdsText = part.data.value(QStringLiteral("holdsText")).toBool();
+        delivery.phaseStart = delivery.moveStart = t;
+        deliveries_.push_back(delivery);
+        if (!part.data.contains(QStringLiteral("named"))) lastCarrier_ = kind;
+        awaySince_[std::size_t(kind)] = t;
+        lastDeliveryKind_ = kind; lastDeliveryText_ = delivery.words; lastDeliveryStart_ = t;
+        placeDeliveries(t);
+        const Run run = takeRun(part);
+        if (run.reply) run.reply(true, robotName(kind) + text(part.data, "said", QStringLiteral(" je krenuo.")));
+    }
+    // v_s: the stage centre is this robot's; it moves in and its bubble opens.
+    void deliveryTells(const qtra::DesToken& part)
+    {
+        auto* found = delivery(part.id);
+        if (!found) return;
+        const double t = seconds();
+        const double distance = std::abs(1.0 - lanePlace(*found, t));
+        moveDelivery(*found, 1.0, t, 4.0);
+        found->phase = 2; found->phaseStart = distance > .02 ? t + found->moveSeconds - .5 : t;
+        placeDeliveries(t);
+    }
+    // v_s: the message is told and the centre released; the robot leaves.
+    void deliveryLeaves(const qtra::DesToken& part)
+    {
+        auto* found = delivery(part.id);
+        if (!found) return;
+        const double t = seconds();
+        found->phase = 3; found->phaseStart = t;
+        found->from = lanePlace(*found, t); found->to = 2.0; found->moveStart = t; found->moveSeconds = 5.5;
+        placeDeliveries(t);
+    }
+    // The dispatching rule for deliveries that name no robot: the robot the
+    // part prefers when it is free, otherwise the next free one in turn.
+    int chooseCarrier(const qtra::DesToken& part, const std::vector<qtra::DesChoice>& choices) const
+    {
+        // A candidate is known by the robot it needs, whatever its rule is called.
+        const auto candidate = [&](int kind) {
+            for (std::size_t i = 0; i < choices.size(); ++i)
+                if (choices[i].needs.contains(robotResource(kind))) return int(i);
+            return -1;
+        };
+        const auto preferred = part.data.value(QStringLiteral("prefer"));
+        if (preferred.isDouble()) if (const int pick = candidate(preferred.toInt()); pick >= 0) return pick;
+        for (int step = 1; step <= fleetSize; ++step)
+            if (const int pick = candidate((lastCarrier_ + step) % fleetSize); pick >= 0) return pick;
+        return -1;
+    }
+    // 1 while a fleet robot stands on its mark, 0 while it is out on a
+    // delivery, with a short fade as it goes and as it returns.
+    double fleetPresence(int kind, double t) const
+    {
+        const double away = awaySince_[std::size_t(kind)];
+        return away >= 0 ? 1 - smooth((t - away) / .4) : smooth((t - backSince_[std::size_t(kind)]) / .6);
+    }
+    // A record or a message delivered automatically, by whichever robot the
+    // dispatcher picks. A newer one replaces one that is still waiting.
+    void announce(const QString& words)
+    {
+        if (!des_) return;
+        lastAnnounced_ = seconds();
+        des_->post(QStringLiteral("news"), {{QStringLiteral("text"), words}});
+    }
+    // A delivery asked for by a command. The run answers when the robot sets
+    // off; until then its console row says what it waits for.
+    void askDelivery(const party_scene::DesCommand& command, QJsonObject data, const party_scene::CommandCall& call, party_scene::CommandReply reply)
+    {
+        const qint64 run = keepRun({call, reply, {}});
+        data.insert(QStringLiteral("run"), run); data.insert(QStringLiteral("holdsText"), true);
+        const auto offer = command.post(des_, call, data);
+        if (offer.accepted) return;
+        runs_.remove(run);
+        reply(false, QStringLiteral("Dostava nije krenula: ") + party_scene::DesCommand::refusal(offer) + QLatin1Char('.'));
+    }
+    FleetPose deliveryPose(double w, double h, double u, const Delivery& delivery, double t, const party_scene::Formation& formation) const
     {
         FleetPose pose;
-        const bool flies = robotFlies(missionKind_);
-        const double approach = smooth(age / 5.5), leaving = smooth((age - 11.0) / 5.5);
+        const bool flies = robotFlies(delivery.kind);
         const double top = contentTop(u), bottom = graphicsBottom(w, h, u);
-        pose.scale = std::min({(missionKind_ == 3 ? 3.3 : 1.45) * u * graphicsScale(),
-                               std::max(smallestDelivery, (bottom - top - 36) / (flies ? 112 : 90)), deliveryFit_.scale});
-        const double offscreen = 78 * pose.scale;
-        const double x = age < 11 ? (-offscreen + approach * (w * .5 + offscreen)) : w * .5 + leaving * (w * .5 + offscreen);
-        const double hop = flies ? std::sin(approach * pi) * 32 * u : 0;
-        pose.facing = 1; pose.carrying = age < 7.5; pose.flying = flies;
+        pose.scale = std::min({(delivery.kind == 3 ? 3.3 : 1.45) * u * graphicsScale(),
+                               std::max(smallestDelivery, (bottom - top - 36) / (flies ? 112 : 90)), delivery.fit.scale});
+        const double offscreen = 78 * pose.scale, place = lanePlace(delivery, t);
+        const double x = place <= 1 ? -offscreen + place * (w * .5 + offscreen) : w * .5 + (place - 1) * (w * .5 + offscreen);
+        const double hop = flies ? std::sin(std::clamp(place, 0.0, 1.0) * pi) * 32 * u : 0;
+        pose.facing = 1; pose.carrying = t < handoverAt(delivery); pose.flying = flies;
         if (formation.laneY >= 0) {
             pose.floor = QPointF(x, formation.laneY);
             pose.at = QPointF(x, formation.laneY - (flies ? formation.laneAltitude + hop : 23 * pose.scale));
@@ -4800,21 +5052,21 @@ private:
     // the frame's height, below the header, that the text leaves free where the
     // robot is. A robot that fits keeps its size. The size eases toward its
     // target, and changes at once when text appears already shown.
-    void fitDelivery(party_scene::Frame& frame, double w, double h, double u, double age,
+    void fitDelivery(party_scene::Frame& frame, double w, double h, double u, Delivery& delivery,
                      const party_scene::Formation& formation, double now)
     {
-        auto& fit = deliveryFit_;
+        auto& fit = delivery.fit;
         const double held = fit.scale;
         fit.scale = std::numeric_limits<double>::infinity();
-        const auto natural = deliveryPose(w, h, u, age, formation);
+        const auto natural = deliveryPose(w, h, u, delivery, now, formation);
         fit.scale = held;
         const QRectF drawn = frame.measure([&](QPainter& p) {
-            robot(p, missionKind_, natural.at, natural.scale, now, natural.at.x(), 1, 0, true);
+            robot(p, delivery.kind, natural.at, natural.scale, now, natural.at.x(), 1, 0, true);
         });
         // The bubble rises bubbleRise above the robot's reference point, and
         // the drawing reaches `below` robot units under it.
         const double below = (drawn.bottom() - natural.at.y()) / natural.scale, gap = keepClearGap;
-        const double bubbleHeight = bubbleAt(w, h, u, age, natural).box.height();
+        const double bubbleHeight = bubbleAt(w, h, u, delivery, now, natural).box.height();
         const auto extent = [&](double scale) {
             FleetPose pose = natural; pose.scale = scale;
             return bubbleRise(pose, bubbleHeight, u) + below * scale;
@@ -4908,19 +5160,19 @@ private:
     // The speech bubble and its pointer to the delivery robot, in screen space.
     struct Bubble { QRectF box; QPointF anchor, tip; };
     // A robot message keeps its words for the whole bubble; an automatic
-    // delivery turns to the chorus call halfway.
-    QString bubbleWords(double age) const
+    // delivery turns to the chorus call when the record is handed over.
+    QString bubbleWords(const Delivery& delivery, double t) const
     {
-        return age < 7.5 || missionHoldsText_ ? missionText_ : QStringLiteral("Na tri!  Jedan, dva... refren.");
+        return t < handoverAt(delivery) || delivery.holdsText ? delivery.words : QStringLiteral("Na tri!  Jedan, dva... refren.");
     }
     // The bubble where the delivery robot is this frame: its lane, moved out of
     // the act's text as the scene placed it. A shown text the bubble would
     // still cover pushes the bubble away from it.
-    Bubble deliveryBubble(double w, double h, double u, double age) const
+    Bubble deliveryBubble(double w, double h, double u, const Delivery& delivery, double t) const
     {
-        const auto raw = deliveryPose(w, h, u, age, formations_ ? formations_->current() : party_scene::Formation{});
-        const auto clearing = clearings_.find(QStringLiteral("fleet-delivery"));
-        Bubble bubble = bubbleAt(w, h, u, age, clearing == clearings_.end() ? raw : moved(raw, clearing->second.offset, h));
+        const auto raw = deliveryPose(w, h, u, delivery, t, formations_ ? formations_->current() : party_scene::Formation{});
+        const auto clearing = clearings_.find(QStringLiteral("fleet-delivery-") + robotName(delivery.kind));
+        Bubble bubble = bubbleAt(w, h, u, delivery, t, clearing == clearings_.end() ? raw : moved(raw, clearing->second.offset, h));
         const auto shown = keepClearBoxes(true);
         if (!party_scene::keepsClear(bubble.box, shown, keepClearKept)) {
             const QPointF away = party_scene::clearOffset(bubble.box, shown, keepClearGap, QRectF(0, 0, w, h));
@@ -4934,13 +5186,13 @@ private:
     {
         return 42 * pose.scale + 58 * u + (height - 49 * u);
     }
-    Bubble bubbleAt(double w, double h, double u, double age, const FleetPose& pose) const
+    Bubble bubbleAt(double w, double h, double u, const Delivery& delivery, double t, const FleetPose& pose) const
     {
         // The bubble widens and wraps up to three lines for a robot message.
-        const double width = (missionHoldsText_ ? 560 : 410) * u;
+        const double width = (delivery.holdsText ? 560 : 410) * u;
         const QFont font = uiFont(u, UiMetrics::secondary, true);
         const double line = QFontMetricsF(font).lineSpacing();
-        const auto words = party_text::fit(bubbleWords(age), font, QRectF(0, 0, width - 28 * u, 39 * u + 2 * line), Qt::AlignCenter, 3,
+        const auto words = party_text::fit(bubbleWords(delivery, t), font, QRectF(0, 0, width - 28 * u, 39 * u + 2 * line), Qt::AlignCenter, 3,
                                            std::max(11.0, font.pixelSize() * .8));
         const double height = 49 * u + (words.lines - 1) * QFontMetricsF(words.font).lineSpacing();
         // Screen UI that moves does so on whole pixels: the raster engine puts
@@ -4951,15 +5203,15 @@ private:
         return {box, QPointF(std::clamp(pose.at.x(), box.left() + 12, box.right() - 12), box.bottom()),
                 QPointF(pose.at.x(), pose.at.y() - 28 * pose.scale)};
     }
-    void drawDeliveryBubble(QPainter& p, double w, double h, double u, QColor orange, double age)
+    // The bubble is open while its robot holds the stage centre, which it
+    // shares with the photographs; the two are never on screen together.
+    void drawDeliveryBubble(QPainter& p, double w, double h, double u, QColor orange, const Delivery& delivery, double t)
     {
-        // The bubble belongs to the scene below a book photograph.
-        if (age <= 4.5 || age >= 11 || bookShown_) return;
-        const auto bubble = deliveryBubble(w, h, u, age);
+        const auto bubble = deliveryBubble(w, h, u, delivery, t);
         panel(p, bubble.box, orange, .94);
         line(p, bubble.anchor, bubble.tip, alpha(orange, .55), 1.2);
         p.setPen(QColor("#ffe4cc"));
-        drawFitted(p, QStringLiteral("bubble"), bubbleWords(age), uiFont(u, UiMetrics::secondary, true),
+        drawFitted(p, QStringLiteral("bubble"), bubbleWords(delivery, t), uiFont(u, UiMetrics::secondary, true),
                    bubble.box.adjusted(14 * u, 5 * u, -14 * u, -5 * u), Qt::AlignCenter, 3);
     }
     // An authenticated call to the local party service as the native operator.
@@ -4987,20 +5239,39 @@ private:
             done(object, error); reply->deleteLater();
         });
     }
-    // Speaks over the playing song through the service's mixer. The service
-    // always shows the words as a caption; speech needs /govor uključi and a
-    // fresh playing occurrence.
-    // A run that asked for speech and got only the caption names the missing
-    // resource in its console row.
+    // Speaks over the playing song through the service's mixer. The voice is
+    // a resource that is in service only while speech is switched on, so a
+    // line asked for while it is off is not sent to the mixer at all: the
+    // words go on screen as a caption, and the run names the missing resource
+    // in its console row.
     void speakLine(const QString& words, party_scene::CommandReply reply, const party_scene::CommandCall* call = nullptr)
     {
+        const party_scene::CommandCall run = call ? *call : party_scene::CommandCall{};
+        const qint64 id = keepRun({run, reply, {}});
+        // A refused line names on its run what the voice lacked; it is shown anyway.
+        const auto offer = sayCommand_.post(des_, run, {{QStringLiteral("run"), id}, {QStringLiteral("text"), words}});
+        if (offer.started) return;
+        runs_.remove(id);
+        const QString why = party_scene::DesCommand::refusal(offer);
+        adminPost(QStringLiteral("cue"), {{QStringLiteral("text"), words}}, [reply, why](QJsonObject, QString error) {
+            if (!error.isEmpty()) { reply(false, QStringLiteral("Nije izgovoreno: ") + error); return; }
+            reply(true, QStringLiteral("Tekst je na ekranu, bez izgovora: ") + why + QLatin1Char('.'));
+        });
+    }
+    // v_s: the speech job. The service shows the words as a caption and
+    // speaks them when a fresh playing occurrence allows it.
+    void speak(const qtra::DesToken& part)
+    {
+        const Run run = takeRun(part);
         adminPost(QStringLiteral("speak"), {{QStringLiteral("requestId"), QStringLiteral("magic-") + QUuid::createUuid().toString(QUuid::WithoutBraces)},
-                                            {QStringLiteral("text"), words}, {QStringLiteral("caption"), true}},
-            [reply, run = call ? *call : party_scene::CommandCall{}](QJsonObject data, QString error) {
-                if (!error.isEmpty()) { reply(false, QStringLiteral("Nije izgovoreno: ") + error); return; }
-                if (data.value(QStringLiteral("queued")).toBool()) { reply(true, QStringLiteral("Izgovaram, a tekst je i na ekranu.")); return; }
-                run.say(QStringLiteral("govor"), party_scene::Output::Missing);
-                reply(true, QStringLiteral("Tekst je na ekranu, bez izgovora: ") + text(data, "error", QStringLiteral("govor nije dostupan.")));
+                                            {QStringLiteral("text"), text(part.data, "text")}, {QStringLiteral("caption"), true}},
+            [this, run, token = part.id](QJsonObject data, QString error) {
+                if (des_) des_->complete(QStringLiteral("speaking"), token);
+                if (!run.reply) return;
+                if (!error.isEmpty()) { run.reply(false, QStringLiteral("Nije izgovoreno: ") + error); return; }
+                if (data.value(QStringLiteral("queued")).toBool()) { run.reply(true, QStringLiteral("Izgovaram, a tekst je i na ekranu.")); return; }
+                run.call.say(voiceLabel(), party_scene::Output::Missing);
+                run.reply(true, QStringLiteral("Tekst je na ekranu, bez izgovora: ") + text(data, "error", voiceLabel() + QStringLiteral(" nije dostupan.")));
             });
     }
     void caption(const QString& words, double secondsShown, party_scene::CommandReply reply)
@@ -5016,29 +5287,388 @@ private:
             reply(error.isEmpty(), error.isEmpty() ? done : QStringLiteral("Prizor nije promijenjen: ") + error);
         });
     }
-    // A fleet robot flies or drives in with a message in its bubble.
-    void startDelivery(int kind, const QString& words)
+    // v_s: the countdown has the dial. Each second is a console line under its
+    // run; at zero the job is complete, and the input that says it reached
+    // zero lets the finale's rule fire.
+    void countdownStarts(const qtra::DesToken& part)
     {
-        missionStart_ = seconds(); missionKind_ = ((kind % 4) + 4) % 4;
-        missionText_ = words; missionHoldsText_ = true;
-    }
-    void startCountdown(int secondsLeft, const QString& finale, const party_scene::CommandCall& call)
-    {
-        countdownStart_ = seconds(); countdownSeconds_ = secondsLeft; countdownFinale_ = finale;
-        const double started = countdownStart_;
-        // Each second is a console line under the countdown's run. The finale
-        // fires the confetti through whichever module owns /konfeti, as a run
-        // nested under the countdown.
+        const Run run = takeRun(part);
+        const int secondsLeft = part.data.value(QStringLiteral("seconds")).toInt(10);
+        countdownStart_ = seconds(); countdownSeconds_ = secondsLeft; countdownFinale_ = text(part.data, "finale");
+        countdownToken_ = part.id; countdownCall_ = run.call;
         for (int left = secondsLeft - 1; left >= 1; --left)
-            QTimer::singleShot((secondsLeft - left) * 1000, this, [this, call, left, started] {
-                if (started == countdownStart_) call.say(QString::number(left), party_scene::Output::Progress);
+            QTimer::singleShot((secondsLeft - left) * 1000, this, [this, call = run.call, left, token = part.id] {
+                if (token == countdownToken_) call.say(QString::number(left), party_scene::Output::Progress);
             });
-        QTimer::singleShot(secondsLeft * 1000, this, [this, call, finale, started] {
-            if (!commands_ || started != countdownStart_) return;
-            call.say(finale, party_scene::Output::Progress);
-            commands_->run(QStringLiteral("/konfeti"), call.sender, {}, &call);
+        QTimer::singleShot(secondsLeft * 1000, this, [this, token = part.id] {
+            if (token != countdownToken_ || !des_) return;
+            countdownToken_ = 0;
+            qtra::Des::Together together(des_);
+            des_->post(QStringLiteral("zero")); des_->complete(QStringLiteral("counting"), token);
+        });
+        if (run.reply) run.reply(true, QStringLiteral("Odbrojavam od %1.").arg(secondsLeft));
+    }
+    // Another countdown wants the dial: this one is cut short, without a finale.
+    void countdownGivesWay(const qtra::DesToken& part)
+    {
+        if (part.id != countdownToken_ || !des_) return;
+        countdownToken_ = 0;
+        countdownCall_.say(QStringLiteral("prekinuto novim odbrojavanjem"), party_scene::Output::Warning);
+        qtra::Des::Together together(des_);
+        des_->post(QStringLiteral("cut")); des_->complete(QStringLiteral("counting"), part.id);
+    }
+    // v_s: the finale word. The same rule feeds the confetti's input, so the
+    // cannons fire with it when the dance module is loaded.
+    void finaleStarts(const qtra::DesToken& part)
+    {
+        finaleToken_ = part.id;
+        countdownCall_.say(countdownFinale_, party_scene::Output::Progress);
+        QTimer::singleShot(2200, this, [this, token = part.id] {
+            if (token != finaleToken_) return;
+            finaleToken_ = 0;
+            if (des_) des_->complete(QStringLiteral("finale"), token);
         });
     }
+    // The caption's job is complete; its rule frees the band.
+    void endCaption()
+    {
+        const quint64 part = std::exchange(cueToken_, 0);
+        if (!part) return;
+        cue_ = {}; setProperty("captionId", QString()); setProperty("captionText", QString());
+        invalidateLayer();
+        if (des_) des_->complete(QStringLiteral("caption"), part);
+    }
+    // v_s: a caption has the band.
+    void showCaption(const qtra::DesToken& part)
+    {
+        const double t = seconds();
+        if (part.data.value(QStringLiteral("aside")).toBool()) {
+            const auto& asides = partyAsides();
+            const QString words = asides[aside_++ % asides.size()];
+            cue_ = {QStringLiteral("aside-%1").arg(aside_), words, std::max(6.0, words.size() / 17.0 + 2.0), 0};
+            nextAside_ = t + 48 + (aside_ % 4) * 11;
+        } else {
+            cue_ = {text(part.data, "id"), text(part.data, "text"), number(part.data, "seconds", 7), qint64(number(part.data, "createdAt", 0))};
+        }
+        cueStart_ = t; cueToken_ = part.id;
+        setProperty("captionId", cue_.id); setProperty("captionText", cue_.text);
+    }
+    // A photograph from the service, whether its timer or /foto chose it, is
+    // a cue for the stage centre. The controller shows it when the centre is
+    // free and the scene is awake; until then it waits, and a newer cue
+    // replaces it.
+    void observePhoto()
+    {
+        if (!des_) return;
+        const auto book = state_.value(QStringLiteral("bookMoment")).toObject();
+        const qint64 expires = qint64(number(book, "expiresAt", 0));
+        const bool wanted = !book_.isNull() && (expires <= 0 || QDateTime::currentMSecsSinceEpoch() < expires);
+        const QString key = wanted ? text(book, "imagePath") + QLatin1Char('|') + QString::number(expires) : QString();
+        if (key == photoKey_) return;
+        photoKey_ = key;
+        endPhoto();
+        if (!wanted) return;
+        photoExpires_ = expires;
+        const auto offer = des_->post(photoCommand_.input(), {{QStringLiteral("key"), key}});
+        photoWaiting_ = offer.started ? 0 : offer.token;
+    }
+    // The photograph's time is up, or its cue was withdrawn.
+    void endPhoto()
+    {
+        if (const quint64 part = std::exchange(photoToken_, 0)) { invalidateLayer(); des_->complete(QStringLiteral("showing"), part); }
+        else if (photoWaiting_) des_->withdraw(photoCommand_.input(), photoWaiting_);
+        photoWaiting_ = 0;
+    }
+    // What a command's run waits for: its console call and reply, kept until
+    // the job the controller starts for it picks them up.
+    struct Run { party_scene::CommandCall call; party_scene::CommandReply reply; std::function<void(bool, const QString&)> done; };
+    qint64 keepRun(Run run) { runs_.insert(++runIds_, std::move(run)); return runIds_; }
+    Run takeRun(const qtra::DesToken& part) { return runs_.take(qint64(part.data.value(QStringLiteral("run")).toDouble())); }
+    void reportSpotify()
+    {
+        if (!des_) return;
+        const auto ready = playbackView(true);
+        des_->setUp(QStringLiteral("spotify"), ready.enabled, ready.reason);
+    }
+    // The stage's part of the party's discrete-event model. Everything it
+    // shows or sends that needs something shared is a job here: it starts when
+    // the controller's rule fires, and the stage reports when it is over. The
+    // elements are declared in code, because each has code behind it; the
+    // rules are text, and the overlay can replace any of them while the stage
+    // runs.
+    void registerDes()
+    {
+        if (!des_) return;
+        using namespace Qt::StringLiterals;
+        // The stage's callbacks build and delete widgets, which must not
+        // happen inside the cube's paint: a request through the agent's
+        // endpoint is refused while the cube's own context is current.
+        des_->guard(this, [cube = QPointer<CubeWidget>(cube_)] {
+            return cube && scene_toggle::ownContextIsCurrent(cube)
+                ? QStringLiteral("the stage's callbacks would run inside the cube's paint (the render executor)") : QString();
+        });
+        using qtra::DesInput;
+        using qtra::DesToken;
+
+        // The scene's state. While the scene is quiet the stage does nothing
+        // unprompted: the rules for a photograph, for the stage's own aside
+        // and for the playlist's news read this condition, and a job that
+        // started under it is asked to finish when it drops.
+        des_->addInput(this, {u"awake"_s, u"živa scena"_s, u"pozornica"_s, DesInput::Condition});
+        reportScene();
+
+        // Captions share the band at the bottom. A caption keeps the band for
+        // its whole time; only an aside ends early, when the scene turns quiet.
+        const QString captions = u"natpisi"_s;
+        des_->addResource(this, {u"band"_s, u"traka natpisa"_s, captions, 1});
+        des_->addInput(this, {u"cue"_s, u"najava"_s, captions, DesInput::Queue});
+        des_->addInput(this, {u"aside"_s, u"dosjetka"_s, captions, DesInput::Now});
+        des_->addJob(this, {u"caption"_s, u"natpis"_s, captions, [this](const DesToken& part) { showCaption(part); },
+                            [this](const DesToken& part) { if (part.id == cueToken_) endCaption(); }, false});
+        des_->addOutput(this, {u"captions"_s, u"pročitano"_s, captions, {}});
+
+        // The fleet. A robot is held from the moment it sets off until it is
+        // off stage again. A delivery comes from a command (/dostava,
+        // /posveta), from a command that names its robot (/robot), or from the
+        // playlist: a new song or a new request, of which only the newest waits.
+        const QString fleet = u"flota"_s;
+        // What a view needs to know about an element and the model does not
+        // say is declared with it: a tint, the kind of mark a fleet robot
+        // stands on, and which resource is the stage centre on the floor.
+        des_->addResource(this, {u"centre"_s, u"sredina pozornice"_s, fleet, 1, {{u"floor"_s, u"centre"_s}}});
+        deliveryCommand_.declare(des_, this, fleet, DesInput::Queue);
+        des_->addInput(this, {u"news"_s, u"nova pjesma ili želja"_s, fleet, DesInput::Latest});
+        des_->addOutput(this, {u"deliveries"_s, u"dostavljeno"_s, fleet, {}});
+        for (int kind = 0; kind < fleetSize; ++kind) {
+            const QString name = robotName(kind);
+            QJsonObject about{{u"tint"_s, robotTint(kind).name()}};
+            // The three robots the stage stands on an act's marks; MORUS only delivers.
+            if (kind < 3) about.insert(u"mark"_s, robotFlies(kind) ? u"flyer"_s : u"walker"_s);
+            des_->addResource(this, {robotResource(kind), name, fleet, 1, about});
+            robotCommand(kind).declare(des_, this, fleet, DesInput::Queue);
+            des_->addJob(this, {deliveryJob("arrive", kind), name + u" dolazi"_s, fleet, [this, kind](const DesToken& part) { deliveryArrives(kind, part); }, {}});
+            des_->addJob(this, {deliveryJob("tell", kind), name + u" javlja"_s, fleet, [this](const DesToken& part) { deliveryTells(part); }, {}});
+            des_->addJob(this, {deliveryJob("leave", kind), name + u" odlazi"_s, fleet, [this](const DesToken& part) { deliveryLeaves(part); }, {}});
+        }
+        // Which robot takes a delivery that names none: the one the part
+        // prefers when it is free, otherwise the next free one in turn.
+        const auto carrier = [this](const DesToken& part, const std::vector<qtra::DesChoice>& choices) { return chooseCarrier(part, choices); };
+        des_->setPolicy(this, deliveryCommand_.input(), carrier);
+        des_->setPolicy(this, u"news"_s, carrier);
+
+        // A photograph keeps the stage centre for its time: a waiting robot
+        // does not end it, the scene turning quiet does. Its cue comes from the
+        // service's own rotation as well as from /foto, so the input keeps a
+        // label of its own.
+        const QString photos = u"fotografije"_s;
+        des_->addInput(this, {photoCommand_.input(), u"fotografija iz knjige"_s, photos, DesInput::Latest});
+        des_->addJob(this, {u"showing"_s, u"fotografija"_s, photos,
+                            [this](const DesToken& part) { photoToken_ = part.id; photoWaiting_ = 0; invalidateLayer(); },
+                            [this](const DesToken& part) { if (part.id == photoToken_) endPhoto(); }, false});
+        des_->addOutput(this, {u"photos"_s, u"pokazano"_s, photos, {}});
+
+        // The countdown has the dial to itself and gives way to a newer one;
+        // the inputs zero and cut say how it ended.
+        const QString counting = u"odbrojavanje"_s;
+        des_->addResource(this, {u"dial"_s, u"brojčanik"_s, counting, 1});
+        countdownCommand_.declare(des_, this, counting, DesInput::Queue);
+        des_->addInput(this, {u"zero"_s, u"nula"_s, counting, DesInput::Queue});
+        des_->addInput(this, {u"cut"_s, u"prekid"_s, counting, DesInput::Queue});
+        des_->addJob(this, {u"counting"_s, u"odbrojavanje"_s, counting, [this](const DesToken& part) { countdownStarts(part); },
+                            [this](const DesToken& part) { countdownGivesWay(part); }});
+        des_->addJob(this, {u"finale"_s, u"finale"_s, counting, [this](const DesToken& part) { finaleStarts(part); }, {}});
+        des_->addOutput(this, {u"countdowns"_s, u"odbrojano"_s, counting, {}});
+
+        // Spotify takes one transport command at a time, and none while its
+        // state is unconfirmed. A command that cannot start now is refused.
+        const QString transport = u"reprodukcija"_s;
+        des_->addResource(this, {u"spotify"_s, u"Spotify"_s, transport, 1});
+        des_->addOutput(this, {u"transport"_s, u"potvrđeno"_s, transport, {}});
+        for (const auto& each : transports()) {
+            each.command.declare(des_, this, transport, DesInput::Now);
+            des_->addJob(this, {each.job, each.label, transport, [this, &each](const DesToken& part) { sendTransport(each, part); }, {}});
+        }
+        reportSpotify();
+
+        // The voice is out of service until the service says speech is on.
+        const QString speech = voiceLabel();
+        des_->addResource(this, {u"voice"_s, voiceLabel(), speech, 1});
+        sayCommand_.declare(des_, this, speech, DesInput::Now);
+        des_->addJob(this, {u"speaking"_s, u"izgovor"_s, speech, [this](const DesToken& part) { speak(part); }, {}});
+        des_->addOutput(this, {u"speeches"_s, u"izgovoreno"_s, speech, {}});
+        reportVoice();
+
+        // The rules. A name on the left is a job that must be complete, a
+        // resource that must be idle or an input that must be present; a name
+        // on the right is a job to start, a resource to release, an output to
+        // produce or an input to feed. A cue from the service comes before the
+        // stage's own aside, a named robot before one the dispatcher picks,
+        // and a photograph takes the centre before a waiting robot does. The
+        // finale feeds the confetti's input, which the dance module owns.
+        // What is wrong with them is in the controller's problems.
+        des_->addRules(this, u"R = "_s + fleetNames().join(QLatin1Char(' ')) + uR"(
+            caption.cue:    cue ⊗ band → caption [1]
+            caption.aside:  aside ⊗ awake ⊗ band → caption
+            caption.end:    caption → band, captions
+
+            called.{R}:     call.{R} ⊗ robot.{R} → arrive.{R} [1]
+            carry.{R}:      delivery ⊗ robot.{R} → arrive.{R}
+            brings.{R}:     news ⊗ awake ⊗ robot.{R} → arrive.{R}
+            tells.{R}:      arrive.{R} ⊗ centre → tell.{R}
+            leaves.{R}:     tell.{R} → leave.{R}, centre
+            home.{R}:       leave.{R} → robot.{R}, deliveries
+
+            photo.begin:    photo ⊗ awake ⊗ centre → showing [1]
+            photo.end:      showing → centre, photos
+
+            count.begin:    countdown ⊗ dial → counting
+            count.zero:     counting ⊗ zero → finale, confetti
+            count.cut:      counting ⊗ cut → dial
+            count.end:      finale → dial, countdowns
+
+            pause.begin:    pause ⊗ spotify → pausing
+            pause.end:      pausing → spotify, transport
+            next.begin:     next ⊗ spotify → skipping
+            next.end:       skipping → spotify, transport
+            previous.begin: previous ⊗ spotify → returning
+            previous.end:   returning → spotify, transport
+
+            say.begin:      say ⊗ voice → speaking
+            say.end:        speaking → voice, speeches
+        )"_s, u"pozornica"_s);
+
+        // The overlay's file stands beside the commands' file, unless the
+        // request names another. What a reading of it did is said on the desk.
+        des_->onRuleFile(this, [this](const qtra::DesEdit& edit) {
+            const QString file = QFileInfo(ruleFile()).fileName();
+            reportRuleEdit(file.isEmpty() ? ruleFileName() : file, edit);
+        });
+    }
+    // The scene's condition, the voice and Spotify as the controller sees
+    // them, from the service's state.
+    void reportScene() { if (des_) des_->setLevel(QStringLiteral("awake"), sceneMode() != QStringLiteral("quiet")); }
+    void reportVoice()
+    {
+        if (!des_) return;
+        const auto speech = state_.value(QStringLiteral("speech")).toObject();
+        const bool available = speech.value(QStringLiteral("available")).toBool();
+        des_->setUp(QStringLiteral("voice"), available && speech.value(QStringLiteral("enabled")).toBool(),
+                    voiceLabel() + (available ? QStringLiteral(" je isključen.") : QStringLiteral(" nije dostupan.")));
+    }
+    static QString voiceLabel() { return QStringLiteral("govor"); }
+    // The overlay's file name when the request names none.
+    static QString ruleFileName() { return QStringLiteral("des-rules.json"); }
+    // The Magic box commands whose runs are events for the controller, each
+    // with its input. registerDes() declares the inputs and registerCommands()
+    // the commands, both from these bindings.
+    const party_scene::DesCommand deliveryCommand_{QStringLiteral("dostava"), QStringLiteral("delivery")};
+    const party_scene::DesCommand countdownCommand_{QStringLiteral("odbrojavanje"), QStringLiteral("countdown")};
+    const party_scene::DesCommand sayCommand_{QStringLiteral("reci"), QStringLiteral("say")};
+    // /foto asks the service for a photograph, which comes back as a cue on
+    // this input like the ones the service's own rotation chooses.
+    const party_scene::DesCommand photoCommand_{QStringLiteral("foto"), QStringLiteral("photo")};
+    // /robot with one input per robot.
+    static party_scene::DesCommand robotCommand(int kind)
+    {
+        return {QStringLiteral("robot"), QStringLiteral("call.") + robotName(kind), robotName(kind)};
+    }
+    // The file the engine reads its overlay from: the request's rulesFile, or
+    // des-rules.json beside the commands file. Empty while neither is known.
+    QString ruleFile() const
+    {
+        if (!rulesFile_.isEmpty()) return rulesFile_;
+        return commandsFile_.isEmpty() ? QString() : QFileInfo(commandsFile_).dir().filePath(ruleFileName());
+    }
+    void setRulesFile(const QString& file) { rulesFile_ = file; useRuleFile(); }
+    void useRuleFile()
+    {
+        if (const QString path = ruleFile(); des_ && !path.isEmpty()) des_->useRuleFile(path);
+    }
+    void reportRuleEdit(const QString& source, const qtra::DesEdit& edit)
+    {
+        QStringList notes, errors;
+        for (const auto& problem : edit.notes) notes << croatian(problem);
+        for (const auto& problem : edit.errors) errors << croatian(problem);
+        const QString said = edit.applied
+            ? (notes.isEmpty() ? QStringLiteral("Pravila iz %1 su na snazi.").arg(source)
+                               : QStringLiteral("Pravila iz %1 su na snazi; ").arg(source) + notes.join(QStringLiteral("; ")))
+            : QStringLiteral("Pravila iz %1 nisu primijenjena: ").arg(source) + errors.join(QStringLiteral("; "));
+        if (desk_) desk_->showNotice(said);
+    }
+    // A problem of the controller, as the desk and the console say it. The
+    // engine gives a code and the names involved (qtra::DesProblem).
+    static QString croatian(const qtra::DesProblem& problem)
+    {
+        const QStringList& n = problem.names;
+        const auto name = [&](int i) { return i < n.size() ? n.at(i) : QString(); };
+        const auto from = [&](int i) { return n.mid(i).join(QStringLiteral(", ")); };
+        const auto circuit = [&] { return n.mid(1).join(QStringLiteral(" → ")); };
+        const QString& code = problem.code;
+        if (code == QLatin1String("notRuleOrSet")) return QStringLiteral("„%1” nije ni pravilo ni skup").arg(name(0));
+        if (code == QLatin1String("badRuleName")) return QStringLiteral("„%1” nije ime pravila").arg(name(0));
+        if (code == QLatin1String("badElementName")) return QStringLiteral("%1: „%2” nije ime elementa").arg(name(0), name(1));
+        if (code == QLatin1String("noArrow")) return QStringLiteral("%1: pravilo se piše kao uvjeti → posljedice").arg(name(0));
+        if (code == QLatin1String("noCondition")) return QStringLiteral("%1 nema uvjet").arg(name(0));
+        if (code == QLatin1String("notText")) return QStringLiteral("%1: pravilo je tekst, ili null da se isključi").arg(name(0));
+        if (code == QLatin1String("kindTaken")) return QStringLiteral("„%1” je već ime elementa druge vrste, pa druga prijava nije napravljena").arg(name(0));
+        if (code == QLatin1String("noSuchKind")) return QStringLiteral("„%1” nije vrsta elementa").arg(name(0));
+        if (code == QLatin1String("noSuchAdmit")) return QStringLiteral("ulaz „%1” prima događaje kao „%2”, a to nije queue, now, latest ni condition").arg(name(0), name(1));
+        if (code == QLatin1String("noEvent")) return QStringLiteral("%1 je izostavljeno: treba završetak posla ili događaj, ne samo uvjete i resurse").arg(name(0));
+        if (code == QLatin1String("circularWait")) return QStringLiteral("%1 je izostavljeno: zatvorilo bi kružno čekanje resursa (%2)").arg(name(0), circuit());
+        if (code == QLatin1String("endlessFeed")) return QStringLiteral("%1 je izostavljeno: njegovi bi se događaji hranili bez kraja (%2)").arg(name(0), circuit());
+        if (code == QLatin1String("deadEnd"))
+            return QStringLiteral("%1 je izostavljeno: završetak posla %2 ne preuzima nijedno pravilo na snazi, a njegovi bi dijelovi zadržali %3").arg(name(0), name(1), from(2));
+        if (code == QLatin1String("unregistered")) return QStringLiteral("%1 čeka elemente koje još nijedan modul nije prijavio: %2").arg(name(0), from(1));
+        if (code == QLatin1String("fileUnreadable")) return QStringLiteral("datoteka pravila se ne može pročitati");
+        if (code == QLatin1String("fileNotJson")) return QStringLiteral("datoteka pravila nije JSON objekt (%1)").arg(name(0));
+        if (code == QLatin1String("notTaken"))
+            return QStringLiteral("posao %1 ima završenih dijelova: %2, a njih ne preuzima nijedno pravilo na snazi").arg(name(0), name(1))
+                + (n.size() > 2 ? QStringLiteral("; drže ") + from(2) : QString());
+        // A code this stage does not know yet: the engine's own sentence.
+        return problem.text;
+    }
+    // The agent's overlay, from the stage's run request. The agent gets the
+    // engine's answer as it is, codes and English sentences.
+    QJsonObject setAgentRules(const QJsonObject& document)
+    {
+        if (!des_) return {{QStringLiteral("error"), QStringLiteral("The discrete-event controller is unavailable.")}};
+        return des_->call(QStringLiteral("overlay"), {{QStringLiteral("source"), QStringLiteral("agent")}, {QStringLiteral("document"), document}});
+    }
+    // What the controller holds now, briefly; the whole model on request.
+    QJsonObject desStatus() const
+    {
+        if (!des_) return {{QStringLiteral("error"), QStringLiteral("The discrete-event controller is unavailable.")}};
+        const QJsonObject all = des_->status();
+        QJsonObject active, waiting; QJsonArray held, down, off;
+        for (const auto& value : all.value(QStringLiteral("jobs")).toArray()) {
+            const QJsonObject job = value.toObject();
+            const qsizetype parts = job.value(QStringLiteral("active")).toArray().size() + job.value(QStringLiteral("done")).toArray().size();
+            if (parts) active.insert(job.value(QStringLiteral("key")).toString(), int(parts));
+        }
+        for (const auto& value : all.value(QStringLiteral("inputs")).toArray()) {
+            const QJsonObject input = value.toObject();
+            const QString key = input.value(QStringLiteral("key")).toString();
+            if (const qsizetype events = input.value(QStringLiteral("waiting")).toArray().size()) waiting.insert(key, int(events));
+            if (input.value(QStringLiteral("admit")).toString() == qtra::DesInput::name(qtra::DesInput::Condition) && !input.value(QStringLiteral("on")).toBool()) off.append(key);
+        }
+        for (const auto& value : all.value(QStringLiteral("resources")).toArray()) {
+            const QJsonObject resource = value.toObject();
+            if (resource.value(QStringLiteral("idle")).toInt() < resource.value(QStringLiteral("capacity")).toInt()) held.append(resource.value(QStringLiteral("key")));
+            if (!resource.value(QStringLiteral("up")).toBool()) down.append(resource.value(QStringLiteral("key")));
+        }
+        // The port and the engine object, by address: the port stays while
+        // modules come and go, and an installed engine replaces the object.
+        const auto address = [](const void* object) { return QStringLiteral("0x") + QString::number(quintptr(object), 16); };
+        return {{QStringLiteral("port"), address(des_.data())}, {QStringLiteral("engineObject"), address(des_->property("qtraDesEngine").value<void*>())},
+                {QStringLiteral("engine"), all.value(QStringLiteral("engine"))}, {QStringLiteral("structure"), all.value(QStringLiteral("structure"))},
+                {QStringLiteral("steps"), all.value(QStringLiteral("steps"))},
+                {QStringLiteral("jobs"), int(all.value(QStringLiteral("jobs")).toArray().size())}, {QStringLiteral("resources"), int(all.value(QStringLiteral("resources")).toArray().size())},
+                {QStringLiteral("inputs"), int(all.value(QStringLiteral("inputs")).toArray().size())}, {QStringLiteral("rules"), int(all.value(QStringLiteral("rules")).toArray().size())},
+                {QStringLiteral("active"), active}, {QStringLiteral("waiting"), waiting}, {QStringLiteral("held"), held},
+                {QStringLiteral("outOfService"), down}, {QStringLiteral("conditionsOff"), off}, {QStringLiteral("problems"), all.value(QStringLiteral("problems"))},
+                {QStringLiteral("ruleFile"), all.value(QStringLiteral("ruleFile"))}, {QStringLiteral("overlays"), all.value(QStringLiteral("overlays"))}};
+    }
+    QJsonObject desModel() const { return des_ ? des_->status() : desStatus(); }
     // Runs a command line for another program, such as the DJ agent. The
     // console shows the run under the given sender, and its outcome lands
     // there. Returns the run's console number, or 0 without a console.
@@ -5067,6 +5697,13 @@ private:
             commands_->add(this, {std::move(name), std::move(aliases), std::move(usage), std::move(help), std::move(group), std::move(choices),
                                   std::move(run), std::move(now), std::move(blocked)});
         };
+        // A command bound to an input: its name and its blocked hook come from
+        // the binding.
+        const auto bound = [this](const party_scene::DesCommand& command, QStringList aliases, QString usage, QString help, QString group,
+                                  QStringList choices, std::function<void(const CommandCall&, CommandReply)> run, std::function<QString()> now = {}) {
+            commands_->add(this, {command.name(), std::move(aliases), std::move(usage), std::move(help), std::move(group), std::move(choices),
+                                  std::move(run), std::move(now), command.blockedHook(des_)});
+        };
         // Live values for the Magic box, in the same words the choices use.
         const auto sceneValue = [this](const char* key) { return state_.value(QStringLiteral("scene")).toObject().value(QLatin1String(key)); };
         const auto named = [](const QString& value, const QList<QPair<QString, QString>>& names) {
@@ -5086,10 +5723,13 @@ private:
                 const QString words = call.arguments.simplified();
                 if (words.isEmpty()) { reply(false, QStringLiteral("Napiši posvetu: /posveta Ova je za ekipu iz C-11!")); return; }
                 const bool named = !call.sender.isEmpty() && call.sender != QStringLiteral("Gost") && call.sender != QStringLiteral("Laptop");
-                startDelivery(0, words);
+                // Any free robot brings it, EagleRed for preference; the speech answers the run.
+                if (des_) des_->post(deliveryCommand_.input(), {{QStringLiteral("text"), words}, {QStringLiteral("holdsText"), true}, {QStringLiteral("prefer"), 0}});
                 speakLine((named ? call.sender + QStringLiteral(" šalje posvetu: ") : QStringLiteral("Posveta: ")) + words, reply, &call);
             }, aloud);
-        add(QStringLiteral("reci"), {QStringLiteral("say"), QStringLiteral("kazi")}, QStringLiteral("<tekst>"),
+        // A line the voice cannot take still goes on screen, so /reci is never
+        // blocked; aloud says which of the two it will do.
+        add(sayCommand_.name(), {QStringLiteral("say"), QStringLiteral("kazi")}, QStringLiteral("<tekst>"),
             QStringLiteral("DJ izgovara tekst preko pjesme"), speech, {},
             [this](const CommandCall& call, CommandReply reply) {
                 if (call.arguments.simplified().isEmpty()) { reply(false, QStringLiteral("Što da kažem? /reci Dobro došli u laboratorij!")); return; }
@@ -5130,37 +5770,55 @@ private:
                 if (words.isEmpty()) { reply(false, QStringLiteral("Napiši natpis: /natpis Sljedeća stanica: refren.")); return; }
                 caption(words, std::clamp(words.size() / 14.0 + 3.0, 6.0, 20.0), reply);
             });
-        QStringList fleet; for (int kind = 0; kind < 4; ++kind) fleet << robotName(kind);
-        add(QStringLiteral("robot"), {}, QStringLiteral("<ime> [poruka]"), QStringLiteral("Robot dolijeće ili dolazi s porukom"), stage, fleet,
-            [this](const CommandCall& call, CommandReply reply) {
+        const QStringList fleet = fleetNames();
+        // One input per robot, so the robot is known only from the argument.
+        add(robotCommand(0).name(), {}, QStringLiteral("<ime> [poruka]"), QStringLiteral("Robot dolijeće ili dolazi s porukom"), stage, fleet,
+            [this, fleet](const CommandCall& call, CommandReply reply) {
                 const QString first = call.arguments.section(QLatin1Char(' '), 0, 0);
                 int kind = -1;
-                for (int candidate = 0; candidate < 4; ++candidate)
+                for (int candidate = 0; candidate < fleetSize; ++candidate)
                     if (party_scene::foldCommand(robotName(candidate)) == party_scene::foldCommand(first)) kind = candidate;
-                if (kind < 0) { reply(false, QStringLiteral("Odaberi robota: EagleRed, VIV, Navines ili MORUS.")); return; }
+                if (kind < 0) {
+                    reply(false, QStringLiteral("Odaberi robota: ") + fleet.mid(0, fleetSize - 1).join(QStringLiteral(", ")) + QStringLiteral(" ili ")
+                                     + fleet.last() + QLatin1Char('.'));
+                    return;
+                }
                 const QString words = call.arguments.section(QLatin1Char(' '), 1).simplified();
-                startDelivery(kind, words.isEmpty() ? robotName(kind) + QStringLiteral(" javlja: sve sustave pokreće ritam.") : words);
-                reply(true, robotName(kind) + QStringLiteral(" je krenuo."));
+                askDelivery(robotCommand(kind), {{QStringLiteral("named"), true},
+                    {QStringLiteral("text"), words.isEmpty() ? robotName(kind) + QStringLiteral(" javlja: sve sustave pokreće ritam.") : words}}, call, reply);
             });
-        add(QStringLiteral("dostava"), {QStringLiteral("delivery")}, QStringLiteral("[poruka]"), QStringLiteral("Sljedeći robot dostavlja poruku ili ploču"), stage, {},
+        bound(deliveryCommand_, {QStringLiteral("delivery")}, QStringLiteral("[poruka]"), QStringLiteral("Sljedeći robot dostavlja poruku ili ploču"), stage, {},
             [this](const CommandCall& call, CommandReply reply) {
                 const QString title = text(state_.value(QStringLiteral("nowPlaying")).toObject(), "title");
                 const QString words = call.arguments.simplified();
-                startDelivery(missionKind_ + 1, words.isEmpty() ? QStringLiteral("Posebna dostava: ") + (title.isEmpty() ? QStringLiteral("ritam") : title) : words);
-                reply(true, robotName(missionKind_) + QStringLiteral(" dostavlja."));
+                askDelivery(deliveryCommand_, {{QStringLiteral("said"), QStringLiteral(" dostavlja.")},
+                    {QStringLiteral("text"), words.isEmpty() ? QStringLiteral("Posebna dostava: ") + (title.isEmpty() ? QStringLiteral("ritam") : title) : words}}, call, reply);
             });
-        add(QStringLiteral("odbrojavanje"), {QStringLiteral("countdown")}, QStringLiteral("[sekunde] [završni tekst]"),
+        bound(countdownCommand_, {QStringLiteral("countdown")}, QStringLiteral("[sekunde] [završni tekst]"),
             QStringLiteral("Veliko odbrojavanje, na nuli konfeti"), stage, {QStringLiteral("10"), QStringLiteral("5"), QStringLiteral("3")},
             [this](const CommandCall& call, CommandReply reply) {
                 bool number = false; const int count = call.arguments.section(QLatin1Char(' '), 0, 0).toInt(&number);
                 const int secondsLeft = number ? count : 10;
                 if (secondsLeft < 1 || secondsLeft > 60) { reply(false, QStringLiteral("Odbrojavanje traje od 1 do 60 sekundi.")); return; }
                 const QString finale = (number ? call.arguments.section(QLatin1Char(' '), 1) : call.arguments).simplified();
-                startCountdown(secondsLeft, finale.isEmpty() ? QStringLiteral("SADA!") : finale.left(40), call);
-                reply(true, QStringLiteral("Odbrojavam od %1.").arg(secondsLeft));
+                // The run answers when the countdown has the dial; a countdown in progress gives way.
+                const qint64 run = keepRun({call, reply, {}});
+                const auto offer = countdownCommand_.post(des_, call, {{QStringLiteral("run"), run}, {QStringLiteral("seconds"), secondsLeft},
+                    {QStringLiteral("finale"), finale.isEmpty() ? QStringLiteral("SADA!") : finale}});
+                if (offer.accepted) return;
+                runs_.remove(run);
+                reply(false, QStringLiteral("Odbrojavanje nije počelo: ") + party_scene::DesCommand::refusal(offer) + QLatin1Char('.'));
             });
-        add(QStringLiteral("foto"), {QStringLiteral("photo"), QStringLiteral("slika")}, QString(), QStringLiteral("Fotografija iz knjige 30 godina LARICS-a"), stage, {},
-            [this](const CommandCall&, CommandReply reply) {
+        // A photograph whose cue would only wait for what will not come by
+        // itself, such as the scene's condition, is not asked of the service.
+        // A busy stage centre does not block it: the photograph waits for it.
+        bound(photoCommand_, {QStringLiteral("photo"), QStringLiteral("slika")}, QString(), QStringLiteral("Fotografija iz knjige 30 godina LARICS-a"), stage, {},
+            [this](const CommandCall& call, CommandReply reply) {
+                const auto lack = des_ ? des_->lack(photoCommand_.input()) : qtra::DesOffer{};
+                if (!des_ || party_scene::DesCommand::blocks(lack)) {
+                    party_scene::DesCommand::missing(call, lack);
+                    reply(false, QStringLiteral("Fotografija nije prikazana: ") + party_scene::DesCommand::refusal(lack) + QLatin1Char('.')); return;
+                }
                 adminPost(QStringLiteral("book"), {}, [reply](QJsonObject data, QString error) {
                     const auto book = data.value(QStringLiteral("bookMoment")).toObject();
                     reply(error.isEmpty(), error.isEmpty() ? QStringLiteral("Fotografija: ") + text(book, "title", text(book, "caption", QStringLiteral("iz knjige")))
@@ -5171,6 +5829,35 @@ private:
             [this](const CommandCall&, CommandReply reply) {
                 setLyricsMode(!lyricsMode_); reply(true, lyricsMode_ ? QStringLiteral("Stihovi su otvoreni.") : QStringLiteral("Stihovi su zatvoreni."));
             }, [this] { return lyricsMode_ ? QStringLiteral("otvoreni → zatvoreni") : QStringLiteral("zatvoreni → otvoreni"); });
+        // The controller's rule base: a count, with the problems as warnings,
+        // or the rules whose key or text contains the argument.
+        add(QStringLiteral("pravila"), {QStringLiteral("rules")}, QStringLiteral("[tekst]"),
+            QStringLiteral("Pravila upravljača: popis, ili filtar po tekstu"), stage, {},
+            [this](const CommandCall& call, CommandReply reply) {
+                if (!des_) { reply(false, QStringLiteral("Upravljač događajima nije dostupan.")); return; }
+                const QJsonArray rules = des_->status().value(QStringLiteral("rules")).toArray();
+                const QString filter = call.arguments.simplified();
+                if (filter.isEmpty()) {
+                    int live = 0, out = 0;
+                    for (const auto& value : rules) {
+                        const QJsonObject rule = value.toObject();
+                        if (!rule.value(QStringLiteral("source")).toString().isEmpty()) ++live;
+                        if (rule.value(QStringLiteral("refused")).toBool()) ++out;
+                    }
+                    for (const auto& problem : des_->problemList()) call.say(croatian(problem), party_scene::Output::Warning);
+                    reply(true, QStringLiteral("Pravila na snazi: %1, uživo izmijenjena: %2, izostavljena: %3.").arg(rules.size() - out).arg(live).arg(out));
+                    return;
+                }
+                int shown = 0;
+                for (const auto& value : rules) {
+                    const QJsonObject rule = value.toObject();
+                    const QString key = rule.value(QStringLiteral("key")).toString(), body = rule.value(QStringLiteral("text")).toString();
+                    if (!key.contains(filter, Qt::CaseInsensitive) && !body.contains(filter, Qt::CaseInsensitive)) continue;
+                    call.say(key + QStringLiteral(": ") + body, party_scene::Output::Info);
+                    ++shown;
+                }
+                reply(true, QStringLiteral("Pravila koja sadrže „%1”: %2.").arg(filter).arg(shown));
+            });
 
         add(QStringLiteral("scena"), {QStringLiteral("scene")}, QStringLiteral("roboti|laseri|orbita|tiho|auto"), QStringLiteral("Što radi pozadina pozornice"), look,
             {QStringLiteral("roboti"), QStringLiteral("laseri"), QStringLiteral("orbita"), QStringLiteral("tiho"), QStringLiteral("auto")},
@@ -5278,40 +5965,41 @@ private:
 
         // The same guarded dispatch as the shortcuts; the run stays open in the
         // console until Spotify has confirmed or refused.
-        const auto playbackCommand = [this](QString direction, QString started) {
-            return [this, direction, started](const CommandCall& call, CommandReply reply) {
-                const auto control = playbackView();
-                if (!control.enabled) {
-                    call.say(QStringLiteral("Spotify"), party_scene::Output::Missing);
-                    reply(false, control.reason.isEmpty() ? QStringLiteral("Spotify trenutno nije spreman.") : control.reason); return;
-                }
-                call.say(started, party_scene::Output::Progress);
-                dispatchPlayback(direction, [reply](bool ok, const QString& notice) { reply(ok, notice); });
+        // The run's console lists what Spotify's rule lacked, and the reply says why.
+        const auto playbackCommand = [this](const Transport& transport, QString started) {
+            return [this, &transport, started](const CommandCall& call, CommandReply reply) {
+                // A request that is on its way says so; one that failed before sending has replied.
+                if (dispatchPlayback(transport, [reply](bool ok, const QString& notice) { reply(ok, notice); }, &call) && transportBusy())
+                    call.say(started, party_scene::Output::Progress);
             };
         };
+        const auto& [pause, next, previous] = transports();
         // Playback rows name the transition they cause, and say why when
-        // Spotify cannot take it now.
-        const auto spotifyBlocked = [this] { return playbackView().enabled ? QString() : QStringLiteral("Spotify"); };
-        add(QStringLiteral("pauza"), {QStringLiteral("pause"), QStringLiteral("play"), QStringLiteral("pusti")}, QString(),
-            QStringLiteral("Pauza ili nastavak (Ctrl+P)"), playback, {}, playbackCommand(QString(), QStringLiteral("Šaljem Spotifyju…")),
+        // Spotify cannot take it now. The blocked hook reads Spotify's state
+        // as the controller has it; the stage reports it first.
+        const auto playbackBlocked = [this](const party_scene::DesCommand& command) {
+            return [this, hook = command.blockedHook(des_)] { reportSpotify(); return hook(); };
+        };
+        add(pause.command.name(), {QStringLiteral("pause"), QStringLiteral("play"), QStringLiteral("pusti")}, QString(),
+            QStringLiteral("Pauza ili nastavak (Ctrl+P)"), playback, {}, playbackCommand(pause, QStringLiteral("Šaljem Spotifyju…")),
             [this] {
                 const auto now = state_.value(QStringLiteral("nowPlaying")).toObject();
                 if (text(now, "title").isEmpty()) return QString();
                 return now.value(QStringLiteral("playing")).toBool() ? QStringLiteral("svira → stoji") : QStringLiteral("stoji → svira");
-            }, spotifyBlocked);
-        add(QStringLiteral("dalje"), {QStringLiteral("next"), QStringLiteral("skip"), QStringLiteral("sljedeća")}, QString(),
-            QStringLiteral("Sljedeća pjesma (Ctrl+N)"), playback, {}, playbackCommand(QStringLiteral("next"), QStringLiteral("Tražim sljedeću pjesmu…")),
+            }, playbackBlocked(pause.command));
+        add(next.command.name(), {QStringLiteral("next"), QStringLiteral("skip"), QStringLiteral("sljedeća")}, QString(),
+            QStringLiteral("Sljedeća pjesma (Ctrl+N)"), playback, {}, playbackCommand(next, QStringLiteral("Tražim sljedeću pjesmu…")),
             [this] {
                 const QString next = text(state_.value(QStringLiteral("queue")).toArray().at(0).toObject(), "title");
                 return next.isEmpty() ? QString() : QStringLiteral("→ ") + next;
-            }, spotifyBlocked);
+            }, playbackBlocked(next.command));
         // Spotify's previous restarts a song that has played for a while.
-        add(QStringLiteral("natrag"), {QStringLiteral("back"), QStringLiteral("prev"), QStringLiteral("previous")}, QString(),
-            QStringLiteral("Prethodna pjesma ili početak ove (Ctrl+B)"), playback, {}, playbackCommand(QStringLiteral("previous"), QStringLiteral("Vraćam pjesmu…")),
+        add(previous.command.name(), {QStringLiteral("back"), QStringLiteral("prev"), QStringLiteral("previous")}, QString(),
+            QStringLiteral("Prethodna pjesma ili početak ove (Ctrl+B)"), playback, {}, playbackCommand(previous, QStringLiteral("Vraćam pjesmu…")),
             [this] {
                 if (!trackClockKnown_) return QString();
                 return trackProgress() > 3000 ? QStringLiteral("→ početak pjesme") : QStringLiteral("→ prethodna");
-            }, spotifyBlocked);
+            }, playbackBlocked(previous.command));
     }
     // Declared commands are data: a name, help and steps that run other
     // commands, call a service action, show a caption or speak. {args} and
@@ -5418,6 +6106,7 @@ private:
         if (!commandsWatcher_.files().isEmpty()) commandsWatcher_.removePaths(commandsWatcher_.files());
         if (!commandsWatcher_.directories().isEmpty()) commandsWatcher_.removePaths(commandsWatcher_.directories());
         commandsFile_ = file; loadCommandsFile();
+        useRuleFile();
     }
     void scheduleCommandsReload() { commandsReload_.start(); }
     void loadCommandsFile()
@@ -5501,15 +6190,25 @@ private:
     bool marksActive_ = false;
     struct Clearing { QPointF offset; double at = -1; QStringList regions; };
     mutable std::map<QString, Clearing> clearings_;
-    // The delivery robot's largest scale on the act's lane (fitDelivery).
-    struct DeliveryFit { double scale = std::numeric_limits<double>::infinity(), at = -1; QStringList regions; } deliveryFit_;
     QPointer<party_scene::Commands> commands_;
     QPointer<QObject> fileCommands_, agentCommands_;   // owners of declared commands
     QFileSystemWatcher commandsWatcher_;
     QTimer commandsReload_;
-    QString commandsFile_, commandsError_;
+    QString commandsFile_, commandsError_, rulesFile_;
     int commandsDeclared_ = 0;
-    bool missionHoldsText_ = false;
+    QPointer<qtra::Des> des_;
+    bool quitting_ = false;   // the application is about to quit (aboutToQuit)
+    QHash<qint64, Run> runs_;
+    qint64 runIds_ = 0;
+    std::vector<Delivery> deliveries_;
+    std::array<double, fleetSize> awaySince_{-1, -1, -1, -1}, backSince_{-100, -100, -100, -100};
+    int lastCarrier_ = 2, lastDeliveryKind_ = -1;   // MORUS, the cargo drone, takes the first delivery
+    QString lastDeliveryText_;
+    double lastDeliveryStart_ = -100, lastAnnounced_ = -100;
+    quint64 cueToken_ = 0, countdownToken_ = 0, finaleToken_ = 0, photoToken_ = 0, photoWaiting_ = 0, transportToken_ = 0;
+    QString transportJob_, photoKey_;
+    qint64 photoExpires_ = 0;
+    party_scene::CommandCall countdownCall_;
     int jokeIndex_ = 0;
     double countdownStart_ = -100, countdownSeconds_ = 0;
     QString countdownFinale_;
@@ -5534,13 +6233,13 @@ private:
     QString artworkUrl_, artworkError_;
     quint64 artworkVersion_ = 0;
     qint64 artworkRetryAt_ = 0, playbackRefreshAfter_ = 0;
-    bool playbackBusy_ = false, lyricsMode_ = false;
+    bool lyricsMode_ = false;
     QJsonArray queuePreview_;
     QString trackClockKey_;
     double trackClockPosition_ = 0, trackClockStamp_ = 0, trackClockDuration_ = 0;
     bool trackClockKnown_ = false, trackClockPlaying_ = false, trackClockTrusted_ = false;
     DjCursorScope* cursorScope_ = nullptr;
-    QString originalTitle_, stateFile_, fileError_, qrPath_, bookPath_, lastTrack_, lastRequest_, missionText_, effectError_;
+    QString originalTitle_, stateFile_, fileError_, qrPath_, bookPath_, lastTrack_, lastRequest_, effectError_;
     QHash<QString, bool> effectBefore_;
     QJsonObject state_, karaokeGeometry_, windowToggle_;
     // The console the previous generation kept, until the desk takes it.
@@ -5561,10 +6260,8 @@ private:
     QMap<QString, QJsonObject> layerText_, animatedText_;
     QMap<QString, QJsonObject>* textPass_ = &layerText_;
     QSet<QString> seenCues_;
-    QQueue<Cue> pending_;
     Cue cue_;
-    double cueStart_ = 0, lastExternalCue_ = -100, nextAside_ = 18, missionStart_ = -100;
-    int missionKind_ = -1;
+    double cueStart_ = 0, lastExternalCue_ = -100, nextAside_ = 18;
     int effectIndex_ = 0;
     double nextEffectCheck_ = 0;
     std::size_t aside_ = 0;
@@ -5596,6 +6293,10 @@ QJsonObject handover()
         {QStringLiteral("lyricsMode"), stage->lyricsMode_}};
     const QString base = stage->property("requestBaseUrl").toString();
     if (!base.isEmpty()) configuration.insert(QStringLiteral("requestBaseUrl"), base);
+    // A rule file named by a request; without it a new generation would make
+    // the controller read the file beside the commands file instead. The
+    // rules themselves, the file's and the agent's, stay in the controller.
+    if (!stage->rulesFile_.isEmpty()) configuration.insert(QStringLiteral("rulesFile"), stage->rulesFile_);
     const QJsonObject draft = stage->composerDraft();
     if (!draft.isEmpty()) configuration.insert(QStringLiteral("composerDraft"), draft);
     if (!agentCommands.isEmpty()) configuration.insert(QStringLiteral("commands"), agentCommands);
@@ -5608,6 +6309,13 @@ void release(const RuntimeAgentHost* host)
     if (!host || host->abi_version != RUNTIME_AGENT_ABI) return;
     if (QThread::currentThread() != qApp->thread()) {
         host->fail(host->invocation_context, "Party stage release requires the GUI executor."); return;
+    }
+    // The render executor runs on the GUI thread as well, inside the cube's
+    // paintGL with the cube's own context current; widgets deleted there go in
+    // the middle of Qt's repaint.
+    if (auto* cube = static_cast<CubeWidget*>(host->find_qobject(host->agent_context, "cubeView")); cube && scene_toggle::ownContextIsCurrent(cube)) {
+        host->fail(host->invocation_context, "Party stage release requires the GUI executor (executor=gui); under the render executor it would delete "
+                                             "its widgets in the middle of the cube's paint."); return;
     }
     if (!stage) { host->complete_json(host->invocation_context, "{\"removed\":false}"); return; }
     keeper.writeLast(handover());
@@ -5627,6 +6335,15 @@ void run(const RuntimeAgentHost* host)
     if (request.value(QStringLiteral("handover")).toBool()) {
         module_handover::complete(host, stage ? handover() : module_handover::handed(host, descriptorName)); return;
     }
+    // The render executor runs on the GUI thread as well, inside the cube's
+    // paintGL with the cube's own context current. Widgets built and shown
+    // there go in the middle of Qt's repaint, and the heap is corrupted a
+    // moment later.
+    auto* cube = static_cast<CubeWidget*>(host->find_qobject(host->agent_context, "cubeView"));
+    if (cube && scene_toggle::ownContextIsCurrent(cube)) {
+        host->fail(host->invocation_context, "Party stage requires the GUI executor (executor=gui); under the render executor it would build "
+                                             "and show its widgets in the middle of the cube's paint."); return;
+    }
     if (request.value(QStringLiteral("restore")).toBool()) { release(host); return; }
     // A generation coming up takes what the previous one handed over as
     // defaults under the request's own fields.
@@ -5637,7 +6354,6 @@ void run(const RuntimeAgentHost* host)
         host->fail(host->invocation_context, "Party stage editor is inactive; configure the stage before composer control.");
         return;
     }
-    auto* cube = static_cast<CubeWidget*>(host->find_qobject(host->agent_context, "cubeView"));
     if (!cube) { host->fail(host->invocation_context, "cubeView was not found"); return; }
     if (!stage && cube->findChild<QWidget*>(QStringLiteral("partyStage"), Qt::FindDirectChildrenOnly)) {
         host->fail(host->invocation_context, "Release the previous party stage module first"); return;
@@ -5649,7 +6365,18 @@ void run(const RuntimeAgentHost* host)
     if (request.contains(QStringLiteral("state"))) stage->applyState(request.value(QStringLiteral("state")).toObject());
     if (request.contains(QStringLiteral("requestBaseUrl"))) stage->setRequestBaseUrl(text(request, "requestBaseUrl"));
     if (request.contains(QStringLiteral("windowToggle"))) stage->configureWindowToggle(request.value(QStringLiteral("windowToggle")).toObject());
+    // An explicit rule file goes first, so a commands file in the same request
+    // does not make the engine read the file beside it before this one.
+    if (request.contains(QStringLiteral("rulesFile"))) stage->setRulesFile(text(request, "rulesFile"));
     if (request.contains(QStringLiteral("commandsFile"))) stage->setCommandsFile(text(request, "commandsFile"));
+    // The agent's overlay: "rules" holds the rules by key, "sets" the sets
+    // they expand over, as in the rule file.
+    QJsonObject rulesEdit;
+    if (request.value(QStringLiteral("rules")).isObject()) {
+        QJsonObject document{{QStringLiteral("rules"), request.value(QStringLiteral("rules"))}};
+        if (request.value(QStringLiteral("sets")).isObject()) document.insert(QStringLiteral("sets"), request.value(QStringLiteral("sets")));
+        rulesEdit = stage->setAgentRules(document);
+    }
     QString commandsProblem;
     if (request.value(QStringLiteral("commands")).isArray()) {
         agentCommands = request.value(QStringLiteral("commands")).toArray();
@@ -5677,6 +6404,8 @@ void run(const RuntimeAgentHost* host)
     QJsonObject intentResult;
     if (request.contains(QStringLiteral("setSearchIntent"))) intentResult = stage->setSearchIntent(request.value(QStringLiteral("setSearchIntent")).toObject());
     QJsonObject result = stage->status();
+    if (request.value(QStringLiteral("desModel")).toBool()) result.insert(QStringLiteral("desModel"), stage->desModel());
+    if (!rulesEdit.isEmpty()) result.insert(QStringLiteral("rulesEdit"), rulesEdit);
     if (!commandsProblem.isEmpty()) result.insert(QStringLiteral("commandsError"), commandsProblem);
     if (commandJob >= 0) result.insert(QStringLiteral("commandJob"), commandJob);
     if (!intentResult.isEmpty()) result.insert(QStringLiteral("searchIntentResult"), intentResult);

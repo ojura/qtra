@@ -11,6 +11,7 @@ import copy
 import ctypes
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import struct
 import sys
@@ -28,6 +29,8 @@ from agentctl import AgentClient
 from private_display import OwnDisplay, can_draw, child_environment
 
 BUILD = Path(os.environ.get("RUNTIME_AGENT_TEST_BUILD_DIR", ROOT / "build" / "release"))
+# The controller's endpoint module.
+ENDPOINT = BUILD / "agent_snippet_des.so"
 
 
 def cover_png(rgb, width=64, height=64):
@@ -36,6 +39,37 @@ def cover_png(rgb, width=64, height=64):
     pixels = (b"\0" + bytes(rgb) * width) * height
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
             + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b""))
+
+
+def des_problems(model, deliveries=None):
+    """What is wrong with the discrete-event controller, read from the stage's
+    desModel reply, as sentences; empty when it is consistent. Each resource is
+    taken as often as parts in jobs hold it, every release went through a part
+    that held the resource, no evaluation was cut short, the resources wait
+    for one another without a circuit, and the problem list is empty. Given the
+    stage's delivery lane, each robot on it also has exactly one part in its
+    arrive, tell or leave job."""
+    problems = [f"{key} is {model[key]}" for key in ("strayReleases", "depthLimited") if model[key]]
+    if model["circularWaits"]:
+        problems.append(f"circular waits {model['circularWaits']}")
+    problems += [f"problem: {problem}" for problem in model["problems"]]
+    held = {}
+    for job in model["jobs"]:
+        for part in job["active"] + job["done"]:
+            for key in part["holds"]:
+                held[key] = held.get(key, 0) + 1
+    for resource in model["resources"]:
+        taken = resource["capacity"] - resource["idle"]
+        if taken != held.get(resource["key"], 0):
+            problems.append(f"{resource['key']} is taken {taken} times and held by {held.get(resource['key'], 0)} parts")
+    if deliveries is not None:
+        parts = {job["key"]: len(job["active"]) + len(job["done"]) for job in model["jobs"]}
+        lane = [delivery["kind"] for delivery in deliveries]
+        for name in (resource["key"].split(".", 1)[1] for resource in model["resources"] if resource["key"].startswith("robot.")):
+            jobs = sum(parts.get(f"{step}.{name}", 0) for step in ("arrive", "tell", "leave"))
+            if lane.count(name) != jobs or jobs > 1:
+                problems.append(f"{name} is on the lane {lane.count(name)} times with {jobs} parts in its jobs")
+    return problems
 
 
 class Service(BaseHTTPRequestHandler):
@@ -217,6 +251,8 @@ class Service(BaseHTTPRequestHandler):
             if self.headers.get("Authorization") != "Bearer private-fixture-token":
                 return self.reply({"error": "DJ access required."}, 401)
             if action == "speak":
+                if self.server.speak_reply_gate:
+                    self.server.speak_reply_gate.wait(10)
                 return self.reply({"queued": False, "error": "Croatian speech is unavailable; the text stays on screen."})
             if action == "configure":
                 return self.reply({"speech": {"available": True, "enabled": bool(data.get("speechEnabled", False))}})
@@ -391,6 +427,7 @@ void pa_simple_free(pa_simple *stream) { free(stream); }
         self.server.message_work = {}
         self.server.lyrics_requests = []
         self.server.admin_actions = []
+        self.server.speak_reply_gate = None
         self.server.lyrics_results, self.server.lyrics_gates, self.server.lyrics_statuses, self.server.lyrics_mutators = {}, {}, {}, {}
         self.server.state_reads = 0
         self.server.state_snapshot = {}
@@ -418,6 +455,32 @@ void pa_simple_free(pa_simple *stream) { free(stream); }
                       "scene": {"mode": "robots", "energy": .7}, "mood": {"label": "Dobra frekvencija"}}
         self.state_file = self.folder / "state.json"
         self.write_state()
+        # Every test that ran the stage ends with the controller consistent.
+        # The dance suite turns this off and runs the check from its own
+        # cleanup, because this instance's cleanup failures are not reported there.
+        self.check_controller = True
+        self.addCleanup(self.check_controller_after_test)
+
+    def check_controller_after_test(self):
+        if not self.check_controller or self.process.poll() is not None:
+            return
+        # A run request would make a new stage where the test released it.
+        if "partyStage" not in {item.get("objectName") for item in self.client.request("object.list", {})}:
+            return
+        self.assert_des_consistent("at the end of the test")
+
+    def des_model(self):
+        return self.run_stage(desModel=True)["desModel"]
+
+    def assert_des_consistent(self, where=""):
+        status = self.run_stage(desModel=True)
+        problems = des_problems(status["desModel"], status["deliveries"])
+        self.assertEqual(problems, [], f"controller {where}: {json.dumps(status['des'], ensure_ascii=False)}")
+        return status
+
+    def fired(self):
+        """How often each of the controller's rules has fired."""
+        return {rule["key"]: rule["fired"] for rule in self.des_model()["rules"]}
 
     def stop(self):
         if self.process.poll() is None:
@@ -756,6 +819,529 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         for x in (caption[0] + 8, caption[0] + caption[2] - 8):
             self.assertLess(luminance(x, middle), 60, "the caption band does not back its text")
 
+    def test_controller_shares_the_centre_and_follows_the_scene(self):
+        (self.folder / "admin-token").write_text("private-fixture-token")
+        self.run_stage(stateFile=str(self.state_file))
+        des = lambda: self.run_stage()["des"]
+        model = self.des_model()
+        # Every rule the stage declared is in the matrices, and no resource
+        # waits for another in a circle.
+        self.assertEqual((model["circularWaits"], model["refusedRules"], des()["problems"]), ([], [], []))
+        rules, jobs, resources = len(model["rules"]), len(model["jobs"]), len(model["resources"])
+        matrices = model["matrices"]
+        self.assertEqual((matrices["Fv"]["rows"], matrices["Fv"]["columns"]), (rules, jobs))
+        self.assertEqual((matrices["Sr"]["rows"], matrices["Sr"]["columns"]), (resources, rules))
+        self.assertEqual([len(line) for line in matrices["Fv"]["cells"]], [jobs] * rules)
+        # A robot keeps itself while it waits for the stage centre, and the
+        # robots are the only resources that wait.
+        fleet = [r["key"].split(".", 1)[1] for r in model["resources"] if r["key"].startswith("robot.")]
+        self.assertEqual(fleet, ["EagleRed", "VIV", "Navines", "MORUS"])
+        self.assertEqual(sorted(map(tuple, model["waits"])), sorted((f"robot.{name}", "centre") for name in fleet))
+        # The inputs that Magic box commands post are labelled with the command.
+        labels = {i["key"]: i["label"] for i in model["inputs"]}
+        self.assertEqual([labels[key] for key in ("delivery", "countdown", "say", "pause", "next", "previous", "call.VIV")],
+                         ["/dostava", "/odbrojavanje", "/reci", "/pauza", "/dalje", "/natrag", "/robot VIV"])
+
+        # The first song's delivery is under way. A second robot sets off at
+        # once, since it needs only itself, and waits its turn for the centre.
+        lane = lambda: {d["kind"]: d["phase"] for d in self.run_stage()["deliveries"]}
+        self.eventually(lambda: len(lane()) == 1, "the first song was not announced")
+        first = next(iter(lane()))
+        self.assertEqual(lane()[first], "arriving")
+        second = "Navines" if first == "VIV" else "VIV"
+        self.run_stage(runCommand=f"/robot {second} Čekam red.", sender="test")
+        self.eventually(lambda: "telling" in lane().values(), "neither robot reached the stage centre", seconds=14)
+        self.assertEqual([name for name, phase in lane().items() if phase == "telling"], [first],
+                         "the robot that set off second took the stage centre first")
+        self.eventually(lambda: lane().get(second) == "waiting", "the second robot did not wait for the stage centre", seconds=10)
+        self.assertTrue({"centre", f"robot.{first}", f"robot.{second}"} <= set(des()["held"]), des())
+        self.assert_des_consistent("while one robot waits for the centre")
+        self.eventually(lambda: lane().get(second) == "telling" and lane().get(first) in ("leaving", None),
+                        "the centre did not pass to the waiting robot", seconds=14)
+        self.eventually(lambda: not lane(), "the lane did not clear", seconds=24)
+        self.assertEqual(des()["held"], [])
+
+        # While the scene is quiet the stage shows nothing unprompted: the
+        # service's photograph and the new song's delivery wait.
+        photo = self.folder / "quiet.ppm"
+        photo.write_bytes(b"P6\n8 8\n255\n" + bytes([90, 120, 160]) * 64)
+        shown = lambda: self.run_stage()["bookCaptionBounds"][3] > 0
+        self.state["scene"]["mode"] = "quiet"
+        self.state["bookMoment"] = {"imagePath": str(photo), "title": "Tiha fotografija", "expiresAt": int(time.time() * 1000) + 90000}
+        self.state["nowPlaying"]["title"] = "Uspavanka"
+        self.state["revision"] += 1
+        self.write_state()
+        self.eventually(lambda: des()["conditionsOff"] == ["awake"] and self.run_stage()["bookLoaded"], "the quiet scene did not reach the controller")
+        time.sleep(.6)
+        self.assertFalse(shown(), "a photograph showed in the quiet scene")
+        self.assertEqual(self.run_stage()["deliveries"], [], "the new song's delivery set off in the quiet scene")
+        self.assertEqual(des()["waiting"], {"news": 1, "photo": 1})
+        # /foto names the missing condition and does not ask the service.
+        before = len(self.server.admin_actions)
+        self.magic("/foto")
+        refused = self.console_job("/foto", "failed")
+        self.assertIn({"kind": "missing", "text": "živa scena"}, refused["output"])
+        self.assertEqual(refused["notice"], "Fotografija nije prikazana: nedostaje živa scena.")
+        self.assertEqual(len(self.server.admin_actions), before, "a refused photograph reached the service")
+        # A command still gets its robot.
+        self.magic("/robot MORUS Laku noć!")
+        self.eventually(lambda: "MORUS" in lane(), "a commanded delivery did not start in the quiet scene")
+        # When the scene wakes, the waiting photograph takes the centre (at
+        # once if MORUS has not reached it, otherwise after MORUS), and the
+        # song's delivery sets off with the next free robot.
+        self.state["scene"]["mode"] = "robots"
+        self.state["revision"] += 1
+        self.write_state()
+        self.eventually(lambda: any(d["text"] == "Posebna dostava: Uspavanka" for d in self.run_stage()["deliveries"]),
+                        "the waiting song's delivery did not set off when the scene woke")
+        self.eventually(shown, "the photograph did not show when the scene woke", seconds=20)
+        self.assertNotEqual(lane().get("MORUS"), "telling", "a robot told its message over the photograph")
+        self.assertEqual(des()["waiting"], {})
+        self.assert_des_consistent("while the photograph has the centre")
+        # Entering the quiet scene takes the photograph down although the
+        # service still offers it, and a waiting robot takes the centre.
+        self.state["scene"]["mode"] = "quiet"
+        self.state["revision"] += 1
+        self.write_state()
+        self.eventually(lambda: not shown() and "telling" in lane().values(), "the quiet scene left the photograph on screen", seconds=12)
+        self.assertTrue(self.run_stage()["bookLoaded"], "the photograph is still offered")
+        self.assertNotIn("showing", des()["active"])
+        self.assertTrue(any(e["kind"] == "askedToFinish" and e["key"] == "showing" for e in self.des_model()["events"]))
+
+        # A newer countdown takes the dial: the one in progress is cut short
+        # and has no finale.
+        self.magic("/odbrojavanje 9")
+        self.magic("/odbrojavanje 1 Kraj")
+        self.assertIn({"kind": "warning", "text": "prekinuto novim odbrojavanjem"}, self.console_job("/odbrojavanje 9")["output"])
+        self.eventually(lambda: self.fired()["count.end"] == 1, "the second countdown did not reach its finale", seconds=10)
+        counts = self.fired()
+        self.assertEqual((counts["count.begin"], counts["count.cut"], counts["count.zero"]), (2, 1, 1))
+        self.assertFalse(self.run_stage()["countdown"]["active"])
+        after = self.assert_des_consistent("after the countdowns")["desModel"]
+        # No module left, so every resource went back through a rule.
+        self.assertEqual(after["returnedResources"], 0)
+
+    def test_deliveries_queue_for_the_centre_and_follow_the_dispatcher(self):
+        (self.folder / "admin-token").write_text("private-fixture-token")
+        self.run_stage(stateFile=str(self.state_file))
+        lane = lambda: [(d["kind"], d["phase"], d["text"]) for d in self.run_stage()["deliveries"]]
+        told = []
+
+        def watch(until, message, seconds):
+            """Follows the lane until the condition holds. The stage centre has
+            one robot at a time; told records each robot and its words in the
+            order the robots reach the centre."""
+            deadline = time.monotonic() + seconds
+            while time.monotonic() < deadline:
+                current = lane()
+                telling = [(kind, words) for kind, phase, words in current if phase == "telling"]
+                self.assertLessEqual(len(telling), 1, f"two robots at the stage centre: {current}")
+                if telling and (not told or told[-1] != telling[0]):
+                    told.append(telling[0])
+                if until(current):
+                    return
+                time.sleep(.1)
+            self.fail(message)
+
+        # The first song's delivery takes MORUS, the first in turn. Three
+        # commands follow at once: /robot names EagleRed, /dostava takes the
+        # next free robot after MORUS, which is VIV since EagleRed is out, and
+        # /posveta prefers EagleRed but takes the next free one in turn while
+        # EagleRed is out, which is Navines.
+        self.eventually(lambda: [kind for kind, _, _ in lane()] == ["MORUS"], "the first song did not send MORUS")
+        for line in ("/robot EagleRed Prva poruka", "/dostava Druga poruka", "/posveta Treća poruka"):
+            self.run_stage(runCommand=line, sender="test")
+        sent = [("MORUS", "Posebna dostava: Atomic Song"), ("EagleRed", "Prva poruka"), ("VIV", "Druga poruka"), ("Navines", "Treća poruka")]
+        self.assertEqual([(kind, words) for kind, _, words in lane()], sent, "the robots did not set off as the dispatcher chose")
+        self.assertEqual(self.console_job("/dostava Druga poruka", "ok")["notice"], "VIV dostavlja.")
+
+        # With every robot out, a delivery that names none waits for any of
+        # them, one that names its robot waits for that robot, and of a burst
+        # of song changes only the newest waits.
+        self.run_stage(runCommand="/dostava Četvrta poruka", sender="test")
+        self.run_stage(runCommand="/robot VIV Peta poruka", sender="test")
+        self.assertIn({"kind": "progress", "text": "čeka: EagleRed ili VIV ili Navines ili MORUS"},
+                      self.console_job("/dostava Četvrta poruka", "running")["output"])
+        self.assertIn({"kind": "progress", "text": "čeka: VIV"}, self.console_job("/robot VIV Peta poruka", "running")["output"])
+        for number in (1, 2, 3):
+            self.state["nowPlaying"].update(title=f"Pjesma {number}", uid=f"burst-{number}")
+            self.state["revision"] += 1
+            self.write_state()
+            self.eventually(lambda: self.run_stage()["trackTitle"] == f"Pjesma {number}", "the song change did not arrive")
+            self.assertEqual(self.run_stage()["des"]["waiting"], {"delivery": 1, "call.VIV": 1, "news": 1},
+                             "a song change did not replace the waiting one")
+        self.assert_des_consistent("while three deliveries wait for robots")
+
+        # Each robot tells its own words at the centre, one at a time, in the
+        # order the robots set off. MORUS is back first and takes the waiting
+        # /dostava, which came before the song; EagleRed then takes the song;
+        # VIV, named by /robot, takes its own run although free robots came
+        # back before it.
+        watch(lambda current: not current and not self.run_stage()["des"]["waiting"], "the deliveries did not finish", 150)
+        self.assertEqual(told, sent + [("MORUS", "Četvrta poruka"), ("EagleRed", "Posebna dostava: Pjesma 3"), ("VIV", "Peta poruka")])
+        self.assertEqual(self.console_job("/dostava Četvrta poruka", "ok")["notice"], "MORUS dostavlja.")
+        self.assertEqual(self.console_job("/robot VIV Peta poruka", "ok")["notice"], "VIV je krenuo.")
+        fired = self.fired()
+        for name in ("EagleRed", "VIV", "Navines", "MORUS"):
+            started = fired[f"carry.{name}"] + fired[f"brings.{name}"] + fired[f"called.{name}"]
+            self.assertEqual((fired[f"tells.{name}"], fired[f"leaves.{name}"], fired[f"home.{name}"]), (started, started, started), name)
+        self.assertEqual(sum(fired[f"brings.{name}"] for name in ("EagleRed", "VIV", "Navines", "MORUS")), 2)
+        self.assertEqual(self.run_stage()["des"]["held"], [])
+
+    def test_captions_queue_for_the_band_and_asides_follow_the_scene(self):
+        self.run_stage(stateFile=str(self.state_file))
+        endpoint = self.load_endpoint()
+
+        def cue(identifier, words):
+            self.state["caption"] = {"id": identifier, "text": words, "seconds": 4.5, "createdAt": int(time.time() * 1000)}
+            self.state["revision"] += 1
+            self.write_state()
+
+        def scene(mode):
+            self.state["scene"]["mode"] = mode
+            self.state["revision"] += 1
+            self.write_state()
+            self.eventually(lambda: self.run_stage()["des"]["conditionsOff"] == (["awake"] if mode == "quiet" else []),
+                            f"the {mode} scene did not reach the controller")
+
+        caption = lambda: self.run_stage()["captionId"]
+        aside = lambda: endpoint(verb="post", arguments={"key": "aside", "data": {"aside": True}})
+        # Cues from the service take the band one after another.
+        cue("cue-1", "Prva najava")
+        self.eventually(lambda: caption() == "cue-1", "the first cue did not take the band")
+        cue("cue-2", "Druga najava")
+        self.eventually(lambda: self.run_stage()["pendingCaptions"] == 1, "the second cue did not wait for the band")
+        # An aside may not wait: while a cue has the band it is refused, and
+        # the answer says it lacks the band, held by a caption.
+        refused = aside()
+        self.assertEqual((refused["accepted"], refused["lacking"], refused["holders"]), (False, ["traka natpisa"], {"traka natpisa": ["natpis"]}))
+        self.assertEqual(caption(), "cue-1")
+        self.eventually(lambda: caption() == "cue-2", "the second cue did not follow the first", seconds=8)
+        self.eventually(lambda: caption() == "", "the second cue did not end", seconds=8)
+        # With the band free the aside starts at once.
+        self.assertTrue(aside()["started"])
+        self.assertTrue(caption().startswith("aside-"), caption())
+        # A cue waits while the aside has the band; the quiet scene asks the
+        # aside to finish, and the cue takes the band in the same evaluation.
+        cue("cue-3", "Treća najava")
+        self.eventually(lambda: self.run_stage()["pendingCaptions"] == 1, "the cue did not wait for the aside")
+        scene("quiet")
+        self.eventually(lambda: caption() == "cue-3", "the quiet scene did not end the aside")
+        asked = lambda: sum(e["kind"] == "askedToFinish" and e["key"] == "caption" for e in self.des_model()["events"])
+        self.assertEqual(asked(), 1)
+        # The cue did not start under the scene's condition, so the scene
+        # waking and turning quiet again does not end it.
+        scene("robots")
+        scene("quiet")
+        self.assertEqual((caption(), asked()), ("cue-3", 1))
+        # In the quiet scene an aside lacks the condition.
+        quiet = aside()
+        self.assertFalse(quiet["accepted"])
+        self.assertIn("živa scena", quiet["lacking"])
+        fired = self.fired()
+        self.assertEqual((fired["caption.aside"], fired["caption.cue"]), (1, 3))
+        status = self.run_stage(desModel=True)
+        self.assertEqual(next(i for i in status["desModel"]["inputs"] if i["key"] == "aside")["refused"], 2)
+        scene("robots")
+        self.release_endpoint(endpoint)
+
+    def test_transport_and_the_voice_take_one_request_at_a_time(self):
+        (self.folder / "admin-token").write_text("private-fixture-token")
+        self.state["spotify"] = {"connected": False}
+        self.state["playbackState"] = {"paused": False, "buffering": False, "device": {"id": "fixture-device"}}
+        self.state["nowPlaying"].update(uid="fixture-current", uri="spotify:track:current", paused=False, playing=True, clockValid=True)
+        self.write_state()
+        self.run_stage(stateFile=str(self.state_file))
+        # While Spotify is not ready the command is refused, its run lists
+        # the resource it lacks, the reply says why, and no request is sent.
+        self.assertIn("spotify", self.run_stage()["des"]["outOfService"])
+        self.magic("/dalje")
+        refused = self.console_job("/dalje", "failed")
+        self.assertIn({"kind": "missing", "text": "Spotify"}, refused["output"])
+        self.assertEqual(refused["notice"], "Spotify nije povezan.")
+        self.assertEqual((self.server.skip_requests, self.fired()["next.begin"]), ([], 0))
+        # The command's blocked hook reports Spotify, as /pomoć shows it.
+        self.magic("/pomoć dalje")
+        self.assertIn({"kind": "missing", "text": "Spotify"}, self.console_job("/pomoć dalje", "ok")["output"])
+
+        stamp = int(time.time() * 1000)
+        self.state["spotify"] = {"connected": True, "observedAt": stamp}
+        self.state["nowPlaying"]["observedAt"] = stamp
+        self.state["revision"] += 1
+        self.write_state()
+        self.eventually(lambda: self.run_stage()["playbackControl"]["enabled"], "fresh playback did not become ready")
+        self.assertEqual(self.run_stage()["des"]["outOfService"], ["voice"])
+        # One command at a time: while the first is in flight, the others are
+        # refused, their runs list Spotify, the replies say which job holds
+        # it, and none of them sends a request.
+        self.server.skip_reply_gate = threading.Event()
+        try:
+            self.run_stage(runCommand="/dalje", sender="test")
+            self.eventually(lambda: len(self.server.skip_requests) == 1 and "spotify" in self.run_stage()["des"]["held"],
+                            "the first command was not dispatched")
+            self.assertIn({"kind": "progress", "text": "Tražim sljedeću pjesmu…"}, self.console_job("/dalje", "running")["output"])
+            for line in ("/next", "/pauza", "/natrag"):
+                self.run_stage(runCommand=line, sender="test")
+                busy = self.console_job(line, "failed")
+                self.assertIn({"kind": "missing", "text": "Spotify"}, busy["output"], line)
+                self.assertEqual(busy["notice"], "Spotify je u upotrebi (sljedeća pjesma).", line)
+            self.assertEqual((len(self.server.skip_requests), self.server.playback_requests), (1, []))
+        finally:
+            self.server.skip_reply_gate.set()
+        self.assertEqual(self.console_job("/dalje", "ok")["notice"], "Spotify je prešao na sljedeću pjesmu.")
+        self.eventually(lambda: "spotify" not in self.run_stage()["des"]["held"], "Spotify stayed held after the confirmed command")
+        fired = self.fired()
+        self.assertEqual([fired[key] for key in ("next.begin", "next.end", "pause.begin", "previous.begin")], [1, 1, 0, 0])
+        # /dalje while Spotify was not ready, and its alias /next while a request was in flight.
+        self.assertEqual(next(i for i in self.des_model()["inputs"] if i["key"] == "next")["refused"], 2)
+        self.assert_one_request_per_transport_job()
+
+        # Speech off: the voice is out of service, and a line goes on screen
+        # as a caption only, with the reason.
+        self.magic("/reci Bez glasa")
+        quiet = self.console_job("/reci Bez glasa", "ok")
+        self.assertEqual(quiet["notice"], "Tekst je na ekranu, bez izgovora: govor nije dostupan.")
+        self.assertIn({"kind": "missing", "text": "govor"}, quiet["output"])
+        self.assertFalse([a for a in self.server.admin_actions if a["action"] == "speak"])
+        # Speech on: the voice takes one line at a time. While a line is with
+        # the mixer, another goes on screen as a caption only, and its run
+        # lists the voice, and the reply says which job holds it.
+        self.state["speech"] = {"available": True, "enabled": True}
+        self.state["revision"] += 1
+        self.write_state()
+        self.eventually(lambda: "voice" not in self.run_stage()["des"]["outOfService"], "the voice did not come into service")
+        spoken = lambda: [a["body"]["text"] for a in self.server.admin_actions if a["action"] == "speak"]
+        self.server.speak_reply_gate = threading.Event()
+        try:
+            self.run_stage(runCommand="/reci Prva rečenica", sender="test")
+            self.eventually(lambda: spoken() == ["Prva rečenica"] and "voice" in self.run_stage()["des"]["held"], "the first line did not reach the mixer")
+            self.run_stage(runCommand="/reci Druga rečenica", sender="test")
+            second = self.console_job("/reci Druga rečenica", "ok")
+            self.assertEqual(second["notice"], "Tekst je na ekranu, bez izgovora: govor je u upotrebi (izgovor).")
+            self.assertIn({"kind": "missing", "text": "govor"}, second["output"])
+            self.assertEqual([a["body"] for a in self.server.admin_actions if a["action"] == "cue"], [{"text": "Bez glasa"}, {"text": "Druga rečenica"}])
+            self.assertEqual(spoken(), ["Prva rečenica"])
+        finally:
+            self.server.speak_reply_gate.set()
+        self.console_job("/reci Prva rečenica", "ok")
+        self.eventually(lambda: "voice" not in self.run_stage()["des"]["held"], "the voice stayed held after the line")
+        fired = self.fired()
+        self.assertEqual((fired["say.begin"], fired["say.end"]), (1, 1))
+
+    def assert_one_request_per_transport_job(self):
+        """Each transport job sends one request to the service, and each
+        request comes from one job: a refused command does not send a request,
+        and an uncertain one is not sent again."""
+        fired = self.fired()
+        self.assertEqual(fired["pause.begin"], len(self.server.playback_requests), fired)
+        self.assertEqual(fired["next.begin"] + fired["previous.begin"], len(self.server.skip_requests), fired)
+
+    def test_rules_change_through_the_request_and_the_file(self):
+        (self.folder / "admin-token").write_text("private-fixture-token")
+        rules_file = self.folder / "des-rules.json"
+        self.state["scene"]["mode"] = "quiet"
+        self.write_state()
+        self.run_stage(stateFile=str(self.state_file), rulesFile=str(rules_file))
+        des = lambda: self.run_stage()["des"]
+        lane = lambda: [(d["kind"], d["text"]) for d in self.run_stage()["deliveries"]]
+        rule = lambda key: next((r for r in self.des_model()["rules"] if r["key"] == key), None)
+        # In the quiet scene the first song's delivery waits for the scene.
+        self.eventually(lambda: des()["waiting"] == {"news": 1}, "the song's delivery did not wait in the quiet scene")
+        self.assertEqual(lane(), [])
+        # The agent adds a rule through the request: MORUS brings the
+        # playlist's news in the quiet scene too. It takes effect at once.
+        edit = self.run_stage(rules={"brings.quiet.{R}": "news ⊗ robot.{R} → arrive.{R}"}, sets={"R": ["MORUS"]})["rulesEdit"]
+        self.assertEqual(edit, {"applied": True, "errors": [], "notes": []})
+        self.assertEqual(lane(), [("MORUS", "Posebna dostava: Atomic Song")])
+        self.assertEqual((rule("brings.quiet.MORUS")["source"], rule("brings.quiet.MORUS")["family"]), ("agent", "brings.quiet.{R}"))
+        # A bad edit through the request is refused whole, and the rules in
+        # force stay as they were.
+        before = [(r["key"], r["text"], r["source"]) for r in self.des_model()["rules"]]
+        bad = self.run_stage(rules={"brings.quiet.MORUS": "news robot.MORUS", "also": "news ⊗ robot.VIV → arrive.VIV"})["rulesEdit"]
+        self.assertFalse(bad["applied"])
+        self.assertEqual(len(bad["errors"]), 1, bad)
+        self.assertEqual([(r["key"], r["text"], r["source"]) for r in self.des_model()["rules"]], before)
+        self.assertEqual(des()["problems"], [])
+
+        # The file beside the commands switches the carry rules of three
+        # robots off; a /dostava then waits for MORUS alone.
+        rules_file.write_text(json.dumps({"rules": {f"carry.{name}": None for name in ("EagleRed", "VIV", "Navines")}}))
+        self.eventually(lambda: rule("carry.VIV") is None, "the rule file was not read")
+        self.assertEqual(self.run_stage()["panelNotice"], "Pravila iz des-rules.json su na snazi.")
+        self.run_stage(runCommand="/dostava Samo MORUS", sender="test")
+        self.assertIn({"kind": "progress", "text": "čeka: MORUS"}, self.console_job("/dostava Samo MORUS", "running")["output"])
+        # A bad edit of the file is refused and said on the desk; the rules
+        # in force stay, and the controller's problem list has the file's error.
+        rules_file.write_text("{ not json")
+        self.eventually(lambda: self.run_stage()["panelNotice"].startswith("Pravila iz des-rules.json nisu primijenjena: datoteka pravila nije JSON objekt"),
+                        "the bad edit was not reported in Croatian")
+        self.assertEqual([p["code"] for p in des()["problems"]], ["fileNotJson"])
+        self.assertIsNone(rule("carry.VIV"))
+        self.assertEqual(len(des()["problems"]), 1)
+        # /pravila counts the rules and lists the problems; with a word it
+        # lists the rules that contain it.
+        model = self.des_model()
+        live = sum(bool(r["source"]) for r in model["rules"])
+        out = sum(r["refused"] for r in model["rules"])
+        self.magic("/pravila")
+        listing = self.console_job("/pravila", "ok")
+        self.assertEqual(listing["notice"], f"Pravila na snazi: {len(model['rules']) - out}, uživo izmijenjena: {live}, izostavljena: {out}.")
+        self.assertEqual([line["kind"] for line in listing["output"] if line["text"].startswith("datoteka pravila nije JSON objekt")], ["warning"])
+        self.magic("/pravila tells")
+        tells = self.console_job("/pravila tells", "ok")
+        self.assertEqual(tells["notice"], "Pravila koja sadrže „tells”: 4.")
+        self.assertIn({"kind": "info", "text": "tells.VIV: arrive.VIV ⊗ centre → tell.VIV"}, tells["output"])
+        # The file mended, then emptied: its overlay goes, the carry rules come
+        # back, and the waiting /dostava takes a free robot.
+        rules_file.write_text(json.dumps({"rules": {}}))
+        self.eventually(lambda: rule("carry.VIV") is not None and des()["problems"] == [], "the emptied file did not take its overlay away")
+        self.eventually(lambda: self.console_job("/dostava Samo MORUS")["state"] == "ok", "the waiting delivery did not take a free robot", seconds=12)
+        self.assertEqual(self.run_stage(rules={})["rulesEdit"]["applied"], True)
+        self.assertIsNone(rule("brings.quiet.MORUS"))
+        self.assertEqual(self.des_model()["overlays"], [])
+
+    def load_endpoint(self, library=None):
+        """Loads the controller's endpoint module, or a copy of it as a new
+        generation; returns a function that sends it one request and returns
+        its reply."""
+        module = self.client.request("snippet.load", {"path": str(library or ENDPOINT)})["moduleId"]
+
+        def call(**request):
+            if "client" in request:
+                request["as"] = request.pop("client")
+            started = self.client.request("snippet.run", {"moduleId": module, "executor": "gui", "request": request})
+            finished = self.client.wait_for_operation(started["operationId"], timeout=10)["data"]
+            self.assertEqual(finished["outcome"], "completed", finished)
+            return finished["result"]
+        call.module = module
+        return call
+
+    def release_endpoint(self, endpoint):
+        started = self.client.request("snippet.release", {"moduleId": endpoint.module, "executor": "gui"})
+        self.assertEqual(self.client.wait_for_operation(started["operationId"], timeout=10)["data"]["outcome"], "completed")
+
+    def test_endpoint_serves_a_client_and_installs_its_engine(self):
+        (self.folder / "admin-token").write_text("private-fixture-token")
+        self.run_stage(stateFile=str(self.state_file))
+        endpoint = self.load_endpoint()
+        status = endpoint()
+        self.assertEqual((status["engine"], status["clients"]), (2, []))
+        self.assertTrue({"post", "complete", "declare", "rules", "overlay", "listen", "status"} <= set(status["verbs"]))
+        self.assertFalse({"policy", "retire"} & set(status["verbs"]))
+        self.assertIn("error", endpoint(verb="policy", arguments={"place": "delivery"}))
+        listener = AgentClient(str(self.folder / "agent.sock"), timeout=10)
+        listener.connect()
+        self.addCleanup(listener.close)
+        listener.subscribe(["des."])
+
+        def heard(name, seconds=10):
+            deadline = time.monotonic() + seconds
+            while True:
+                message = listener.receive(deadline=deadline)
+                if message.get("event") == name:
+                    return message["data"]
+
+        band = lambda: next(r for r in self.des_model()["resources"] if r["key"] == "band")
+        # A client declares a job that shares the stage's caption band, an
+        # input, and the rules that take the band and give it back.
+        for declaration in ({"kind": "job", "key": "wave", "label": "val", "group": "gost", "leaseMs": 1500},
+                            {"kind": "input", "key": "go", "label": "kreni", "group": "gost"}):
+            self.assertNotIn("error", endpoint(verb="declare", arguments=declaration, client="guest"))
+        self.assertEqual(endpoint(verb="rules", arguments={"text": "wave.begin: go ⊗ band → wave\nwave.end: wave → band", "group": "gost"},
+                                  client="guest")["problems"], [])
+        self.assertEqual(endpoint()["clients"], ["guest"])
+        # The controller starts the job as an event on the socket, and the
+        # client reports the completion.
+        posted = endpoint(verb="post", arguments={"key": "go", "data": {"hello": 1}})
+        self.assertTrue(posted["started"])
+        start = heard("des.start")
+        self.assertEqual(start, {"as": "guest", "job": "wave", "part": {"id": posted["token"], "data": {"hello": 1}, "holds": ["band"]}})
+        self.assertEqual(band()["holders"], ["val"])
+        self.assertEqual(endpoint(verb="complete", arguments={"key": "wave", "token": start["part"]["id"]}), {"done": True})
+        self.assertEqual(band()["idle"], 1)
+        # A client that does not complete its job: the lease completes it.
+        posted = endpoint(verb="post", arguments={"key": "go"})
+        self.assertEqual(heard("des.start")["part"]["id"], posted["token"])
+        timeout = heard("des.timeout", seconds=5)
+        self.assertEqual((timeout["job"], timeout["part"]["id"]), ("wave", posted["token"]))
+        self.assertEqual(band()["idle"], 1)
+        # Several calls in one request are evaluated together; a bare batch is refused.
+        self.assertIn("error", endpoint(verb="batch", arguments={"open": True}))
+        answers = endpoint(calls=[{"verb": "post", "arguments": {"key": "go"}}, {"verb": "ask", "arguments": {"what": "idle", "key": "band"}}])["answers"]
+        self.assertEqual((answers[0]["accepted"], answers[0]["started"], answers[1]["value"]), (True, False, True))
+        self.assertEqual(heard("des.start")["part"]["id"], answers[0]["token"])
+        self.assertEqual(endpoint(verb="complete", arguments={"key": "wave", "token": answers[0]["token"]}), {"done": True})
+        # A new generation of the endpoint finds the client's registrations
+        # under the controller's port; the client's job still runs, and its
+        # completion through the new generation ends the lease.
+        self.release_endpoint(endpoint)
+        copy = self.folder / "party-des-next.so"
+        shutil.copyfile(ENDPOINT, copy)
+        endpoint = self.load_endpoint(copy)
+        self.assertEqual(endpoint()["clients"], ["guest"])
+        posted = endpoint(verb="post", arguments={"key": "go"})
+        self.assertEqual(heard("des.start")["part"]["id"], posted["token"])
+        self.assertEqual(endpoint(verb="complete", arguments={"key": "wave", "token": posted["token"]}), {"done": True})
+        with self.assertRaises(TimeoutError):
+            heard("des.timeout", seconds=2.5)
+        self.assertEqual(band()["idle"], 1)
+        # A client that leaves with a part in its job: the band returns.
+        returned = self.des_model()["returnedResources"]
+        self.assertTrue(endpoint(verb="post", arguments={"key": "go"})["started"])
+        endpoint(verb="forget", client="guest")
+        model = self.des_model()
+        self.assertEqual((model["returnedResources"], band()["idle"], endpoint()["clients"]), (returned + 1, 1, []))
+        self.assertFalse({"wave", "go", "wave.begin"} & {e["key"] for kind in ("jobs", "inputs", "rules") for e in model[kind]})
+
+        # The endpoint installs its own engine while a delivery is on its way;
+        # the part stays in its job, and the delivery finishes under the new
+        # engine through the stage's callbacks.
+        self.run_stage(runCommand="/robot VIV Na putu.", sender="test")
+        self.eventually(lambda: any(d["kind"] == "VIV" for d in self.run_stage()["deliveries"]), "VIV did not set off")
+        ids = lambda: {key: self.run_stage()["des"][key] for key in ("port", "engineObject")}
+        before, part = ids(), next(j for j in self.des_model()["jobs"] if j["key"] == "arrive.VIV")["active"]
+        installed = endpoint(install=True)
+        self.assertEqual((installed["installed"], installed["replaced"], installed["status"]["problems"]), (2, 2, []))
+        after = ids()
+        self.assertEqual(after["port"], before["port"])
+        self.assertNotEqual(after["engineObject"], before["engineObject"])
+        self.assertEqual(next(j for j in self.des_model()["jobs"] if j["key"] == "arrive.VIV")["active"], part)
+        self.assertIn("robot.VIV", self.run_stage()["des"]["held"])
+        self.eventually(lambda: self.fired()["home.VIV"] == 1 and not self.run_stage()["deliveries"], "the delivery did not finish under the new engine", seconds=30)
+        self.assert_des_consistent("after the engine was installed")
+        self.release_endpoint(endpoint)
+
+    def test_stage_refuses_and_the_controller_defers_the_render_executor(self):
+        endpoint = self.client.request("snippet.load", {"path": str(ENDPOINT)})["moduleId"]
+
+        def run(module, executor, request):
+            started = self.client.request("snippet.run", {"moduleId": module, "executor": executor, "request": request})
+            return self.client.wait_for_operation(started["operationId"], timeout=10)["data"]
+
+        # The stage refuses the render executor by its own check.
+        refused = run(self.module, "render", {"stateFile": str(self.state_file)})
+        self.assertEqual(refused["outcome"], "failed", refused)
+        self.assertIn("executor=gui", json.dumps(refused))
+        self.assertNotIn("partyStage", {o.get("objectName") for o in self.client.request("object.list", {})})
+        # The core endpoint does not know when the application paints: with no
+        # module's guard registered, a request under the render executor runs.
+        self.assertEqual(run(endpoint, "render", {})["outcome"], "completed")
+        # The stage registers its guard. A request through the endpoint under
+        # the render executor is served, but the engine evaluates nothing inside
+        # the cube's paint: the reply says the delivery has not started and why,
+        # and it starts from the event loop right after.
+        self.run_stage(stateFile=str(self.state_file))
+        served = run(endpoint, "render", {"verb": "post", "arguments": {"key": "delivery", "data": {"text": "Iz iscrtavanja"}}})
+        self.assertEqual(served["outcome"], "completed", served)
+        answer = served["result"]
+        self.assertEqual((answer["accepted"], answer["started"]), (True, False), answer)
+        self.assertIn("inside the cube's paint", answer["reason"])
+        self.eventually(lambda: any(d["text"] == "Iz iscrtavanja" for d in self.run_stage()["deliveries"]), "the held-back delivery did not start")
+        model = self.des_model()
+        self.assertGreaterEqual(model["deferred"], 1)
+        self.assertIn("inside the cube's paint", model["guardReason"])
+        self.assertEqual(run(endpoint, "gui", {})["outcome"], "completed")
+
     def magic(self, words, enter=True):
         """Types into the Magic box and, by default, presses Enter and waits for
         the command's reply (or, for "//" text, the sent message)."""
@@ -822,11 +1408,15 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual(self.composer_text(), "", "a completed command stayed in the box")
 
         status = self.magic("/posveta Ova je za C-11")
-        self.assertEqual(acted("speak")["body"]["text"], "Posveta: Ova je za C-11")
-        self.assertTrue(acted("speak")["body"]["caption"])
-        self.assertEqual(status["delivery"]["text"], "Ova je za C-11")
+        # Speech is off, so the voice is out of service: the controller refuses
+        # the speech job, the mixer hears nothing, and the words go on screen.
+        self.assertEqual(acted("cue", 2)["body"], {"text": "Posveta: Ova je za C-11"})
+        self.assertFalse([a for a in self.server.admin_actions if a["action"] == "speak"], "a line reached the mixer while speech is off")
+        self.assertIn("voice", status["des"]["outOfService"])
+        # EagleRed is free and brings the dedication.
+        self.assertEqual(status["delivery"], {**status["delivery"], "kind": "EagleRed", "text": "Ova je za C-11"})
         dedication = self.console_job("/posveta Ova je za C-11", "ok")
-        self.assertTrue(dedication["notice"].startswith("Tekst je na ekranu, bez izgovora"), "speech without a playing occurrence was not explained")
+        self.assertEqual(dedication["notice"], "Tekst je na ekranu, bez izgovora: govor nije dostupan.")
         # The run names the resource it lacked.
         self.assertIn({"kind": "missing", "text": "govor"}, dedication["output"])
 
@@ -836,6 +1426,20 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual(acted("scene", 3)["body"], {"songVisual": {"trackUid": "fixture-occurrence", "theme": "cocktail"}})
         self.magic("/govor uključi"); self.assertEqual(acted("configure")["body"], {"speechEnabled": True})
         self.assertEqual(self.console_job("/govor uključi", "ok")["notice"], "Govor je uključen.")
+        # Once the service's state says speech is on, the voice is in service
+        # and a line is a job: one request to the mixer, with its caption.
+        self.state["speech"] = {"available": True, "enabled": True}
+        self.write_state()
+        self.eventually(lambda: "voice" not in self.run_stage()["des"]["outOfService"], "the voice did not come into service")
+        self.magic("/reci Dobro došli")
+        spoken = acted("speak")
+        self.assertEqual((spoken["body"]["text"], spoken["body"]["caption"]), ("Dobro došli", True))
+        said = self.console_job("/reci Dobro došli", "ok")
+        self.assertTrue(said["notice"].startswith("Tekst je na ekranu, bez izgovora: Croatian speech"), said)
+        self.assertIn({"kind": "missing", "text": "govor"}, said["output"])
+        del self.state["speech"]
+        self.write_state()
+        self.eventually(lambda: "voice" in self.run_stage()["des"]["outOfService"], "the voice stayed in service")
 
         before = len(self.server.admin_actions)
         status = self.magic("/xyz")
@@ -847,6 +1451,17 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
 
         status = self.magic("/robot VIV Pozdrav iz C-11!")
         self.assertEqual(status["delivery"], {**status["delivery"], "kind": "VIV", "text": "Pozdrav iz C-11!"})
+        self.assertEqual(self.console_job("/robot VIV Pozdrav iz C-11!", "ok")["notice"], "VIV je krenuo.")
+        # VIV is on the lane now, so a second message for VIV waits for VIV:
+        # the run stays open and says what it waits for.
+        self.set_text("partyMessage", "/robot VIV Opet ja"); self.key("Return")
+        self.eventually(lambda: {"kind": "progress", "text": "čeka: VIV"} in self.console_job("/robot VIV Opet ja")["output"],
+                        "a message for a busy robot did not say what it waits for")
+        waiting = self.run_stage()
+        self.assertEqual(self.console_job("/robot VIV Opet ja")["state"], "running")
+        self.assertEqual(waiting["des"]["waiting"], {"call.VIV": 1})
+        self.assertIn("robot.VIV", waiting["des"]["held"])
+        self.assertEqual(waiting["delivery"]["text"], "Pozdrav iz C-11!", "a waiting delivery showed as started")
         status = self.magic("/odbrojavanje 3 REFREN!")
         self.assertEqual(status["countdown"], {"active": True, "seconds": 3, "finale": "REFREN!"})
         short = status["countdownCard"]["pixels"]

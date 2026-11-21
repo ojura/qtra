@@ -2,11 +2,15 @@
 // stream and submits its actors to the shared scene.
 #include "agent/agent_abi.h"
 #include "cube_widget.h"
+#include "agent/discrete_events.h"
 #include "commands.h"
+#include "des_commands.h"
+#include "des_view.h"
 #include "formation.h"
 #include "themes.h"
 #include "demo/party_scene.h"
 #include "agent/module_handover.h"
+#include "scene_toggle.h"
 
 #include <QApplication>
 #include <QDateTime>
@@ -38,11 +42,25 @@ namespace {
 constexpr double pi = 3.14159265358979323846;
 double fraction(double value) { return value - std::floor(value); }
 QColor opacity(QColor color, double value) { color.setAlphaF(std::clamp(value, 0.0, 1.0)); return color; }
+// The acts in the order of the rotation, each with its Croatian name. The
+// rotation, the controller's jobs and rules, and the Magic box's names are all
+// built from this table.
+struct DanceAct { QString key, label; };
+const std::vector<DanceAct>& danceActTable()
+{
+    static const std::vector<DanceAct> acts{{QStringLiteral("disco"), QStringLiteral("disko")}, {QStringLiteral("streamers"), QStringLiteral("trake")},
+        {QStringLiteral("conga"), QStringLiteral("konga")}, {QStringLiteral("stadium"), QStringLiteral("stadion")}, {QStringLiteral("kolo"), QStringLiteral("kolo")},
+        {QStringLiteral("tram"), QStringLiteral("tramvaj")}, {QStringLiteral("matrix"), QStringLiteral("matrica")}};
+    return acts;
+}
 const QStringList& danceActs()
 {
-    static const QStringList acts{QStringLiteral("disco"), QStringLiteral("streamers"), QStringLiteral("conga"),
-        QStringLiteral("stadium"), QStringLiteral("kolo"), QStringLiteral("tram")};
-    return acts;
+    static const QStringList keys = [] {
+        QStringList all;
+        for (const auto& act : danceActTable()) all << act.key;
+        return all;
+    }();
+    return keys;
 }
 // The song props come from booth/plugins/song-themes.json (themes.h). A held
 // prop is drawn upward from a grip at its base and stands beside its
@@ -99,17 +117,34 @@ public:
             audioError_ = socket_.errorString();
         });
         poll_.setInterval(500);
-        connect(&poll_, &QTimer::timeout, this, [this] { rotateForms(); readState(); connectAudio(); });
+        connect(&poll_, &QTimer::timeout, this, [this] {
+            rotateForms(); readState(); connectAudio();
+            // The controller's board is drawn ahead of its act, when the model
+            // or the window changed, so the act starts without a pause.
+            if (des_ && isVisible() && width() > 2 && height() > 2) { mirror_.refresh(des_); view_.prepare(mirror_, width(), height(), devicePixelRatioF()); }
+        });
         scene_->addOwner(this, [this](party_scene::Frame& frame) { submit(frame); });
         formations_ = party_scene::Formations::acquire(cube);
         if (formations_) formations_->setProvider(this, [this] { return formation(); });
         commands_ = party_scene::Commands::acquire(cube);
+        des_ = qtra::Des::acquire();
+        connect(qApp, &QCoreApplication::aboutToQuit, this, [this] { quitting_ = true; });
+        registerDes();
         registerCommands();
+        // The act this module had on stage, or the first of the rotation.
+        callAct(act_ == QStringLiteral("auto") ? danceActs().at(cycle_) : act_);
         poll_.start(); show(); stackBelowStage();
     }
     ~PartyDance() override
     {
         poll_.stop();
+        if (des_) des_->removeOwner(this);
+        // A /konfeti run whose volley still waited leaves with the cannons; its
+        // console row ends here instead of running for good.
+        // At host exit the console that would show the answer is going too.
+        if (!quitting_)
+            for (const auto& reply : std::as_const(volleyReplies_)) reply(false, QStringLiteral("Konfeti nisu ispaljeni: modul plesa je uklonjen."));
+        volleyReplies_.clear();
         if (formations_) formations_->clear(this);
         if (commands_) commands_->removeOwner(this);
         if (scene_) scene_->removeOwner(this);
@@ -128,9 +163,9 @@ public:
         }
         if (request.contains(QStringLiteral("act"))) {
             act_ = request.value(QStringLiteral("act")).toString();
-            if (act_ != QStringLiteral("auto")) cycle_ = danceActs().indexOf(act_);
+            if (act_ != QStringLiteral("auto")) callAct(act_);
         }
-        if (request.contains(QStringLiteral("startAct"))) cycle_ = danceActs().indexOf(request.value(QStringLiteral("startAct")).toString());
+        if (request.contains(QStringLiteral("startAct"))) callAct(request.value(QStringLiteral("startAct")).toString());
         if (request.contains(QStringLiteral("formSeconds"))) formIntervalMs_ = qRound64(request.value(QStringLiteral("formSeconds")).toDouble() * 1000);
         if (request.contains(QStringLiteral("clockSeconds")))
             clockOffset_ = request.value(QStringLiteral("clockSeconds")).toDouble() - clock_.elapsed() / 1000.0;
@@ -162,7 +197,7 @@ public:
                 {QStringLiteral("burstActive"), seconds() - burstStart_ < 4.6},
                 {QStringLiteral("clockSeconds"), seconds()},
                 {QStringLiteral("props"), propReport_}, {QStringLiteral("propThemes"), propThemeReport()},
-                {QStringLiteral("keepClear"), regionReport_}};
+                {QStringLiteral("keepClear"), regionReport_}, {QStringLiteral("matrix"), view_.status()}};
     }
 protected:
     bool eventFilter(QObject* object, QEvent* event) override
@@ -228,7 +263,9 @@ private:
         regions_ = actRegions(currentAct(), cast_, w, h, u, t);
         placeProps();
         // Frame::add executes each painter callback immediately and records its drawing.
-        if (currentAct() == QStringLiteral("kolo")) submitKolo(frame, w, h, u, t);
+        // The controller itself is the seventh act.
+        if (currentAct() == QStringLiteral("matrix") && des_) { mirror_.refresh(des_); view_.submit(frame, mirror_, w, h, t, pulse_, devicePixelRatioF()); }
+        else if (currentAct() == QStringLiteral("kolo")) submitKolo(frame, w, h, u, t);
         else if (currentAct() == QStringLiteral("tram")) submitTram(frame, w, h, u, t);
         else if (currentAct() == QStringLiteral("stadium")) submitStadium(frame, w, h, u, t);
         else if (currentAct() == QStringLiteral("conga")) submitConga(frame, w, h, u, t);
@@ -241,9 +278,90 @@ private:
         submitBurst(frame, w, h, u, t);
         ++frames_; drawMs_ = work.nsecsElapsed() / 1000000.0;
     }
-    QString currentAct() const
+    // The act on the floor: the one the controller started last.
+    QString currentAct() const { return onStage_; }
+    // Asks for an act, or for the next one in turn when none is named. The act
+    // on the floor gives way, its rule releases the floor, and the dispatcher
+    // lets the wanted act take it.
+    // A run that asked for the act gets its console lines from the binding.
+    qtra::DesOffer callAct(const QString& act = {}, const party_scene::CommandCall* call = nullptr)
     {
-        return act_ == QStringLiteral("auto") ? danceActs().at(cycle_) : act_;
+        qtra::DesOffer offer; offer.accepted = offer.started = true;
+        if (!act.isEmpty() && act == onStage_ && actToken_) return offer;
+        if (!des_) {
+            // Without the controller the module still dances.
+            onStage_ = act.isEmpty() ? nextAct() : act;
+            cycle_ = std::max(0, int(danceActs().indexOf(onStage_))); saveFormCycle(); invalidateScene();
+            return offer;
+        }
+        const QJsonObject data = act.isEmpty() ? QJsonObject() : QJsonObject{{QStringLiteral("act"), act}};
+        return call ? danceCommand_.post(des_, *call, data) : des_->post(danceCommand_.input(), data);
+    }
+    // The act after the one on the floor, in the rotation's order.
+    QString nextAct() const { return danceActs().at((danceActs().indexOf(onStage_) + 1) % danceActs().size()); }
+    // The Magic box commands whose runs are events for the controller, each
+    // with its input.
+    const party_scene::DesCommand danceCommand_{QStringLiteral("ples"), QStringLiteral("dance")};
+    const party_scene::DesCommand confettiCommand_{QStringLiteral("konfeti"), QStringLiteral("confetti")};
+    // The dance's part of the party's discrete-event model: the acts share the
+    // floor, and the confetti cannons fire one volley at a time.
+    void registerDes()
+    {
+        if (!des_) return;
+        // A request through the agent's endpoint is refused while the cube's
+        // own context is current: the act's callbacks must not run inside its paint.
+        des_->guard(this, [cube = QPointer<CubeWidget>(cube_)] {
+            return cube && scene_toggle::ownContextIsCurrent(cube)
+                ? QStringLiteral("the dance's callbacks would run inside the cube's paint (the render executor)") : QString();
+        });
+        using namespace Qt::StringLiterals;
+        using qtra::DesInput;
+        using qtra::DesToken;
+        const QString dance = u"ples"_s;
+        des_->addResource(this, {u"floor"_s, u"podij"_s, dance, 1});
+        danceCommand_.declare(des_, this, dance, DesInput::Queue);
+        des_->addOutput(this, {u"acts"_s, u"otplesano"_s, dance, {}});
+        for (const auto& [act, label] : danceActTable()) {
+            const QString job = u"act."_s + act;
+            des_->addJob(this, {job, label, dance,
+                [this, act](const DesToken& part) {
+                    onStage_ = act; actToken_ = part.id;
+                    cycle_ = std::max(0, int(danceActs().indexOf(act))); saveFormCycle(); invalidateScene();
+                },
+                // An act lasts until another is called; then it leaves the floor.
+                [this, job](const DesToken& part) { if (part.id == actToken_) actToken_ = 0; des_->complete(job, part.id); }});
+        }
+        // The dispatching rule for the floor: the act that was called, or the
+        // next one in the rotation. It finds the act by the job a rule starts.
+        des_->setPolicy(this, danceCommand_.input(), [this](const DesToken& part, const std::vector<qtra::DesChoice>& choices) {
+            QString wanted = part.data.value(QStringLiteral("act")).toString();
+            if (wanted.isEmpty()) wanted = nextAct();
+            for (std::size_t i = 0; i < choices.size(); ++i) if (choices[i].marks.contains(u"act."_s + wanted)) return int(i);
+            return -1;
+        });
+        const QString confetti = u"konfeti"_s;
+        des_->addResource(this, {u"cannons"_s, u"topovi konfeta"_s, confetti, 1});
+        confettiCommand_.declare(des_, this, confetti, DesInput::Queue);
+        des_->addOutput(this, {u"volleys"_s, u"ispaljeno"_s, confetti, {}});
+        des_->addJob(this, {u"volley"_s, u"salva"_s, confetti, [this](const DesToken& part) {
+            burstStart_ = seconds(); ++bursts_; invalidateScene();
+            // /konfeti waits for this answer; a volley that a rule fed, such
+            // as the countdown's finale, has no run to answer.
+            if (part.data.contains(u"run"_s))
+                if (const auto reply = volleyReplies_.take(qint64(part.data.value(u"run"_s).toDouble()))) reply(true, u"Konfeti!"_s);
+            // The cannons are busy while the pieces leave them and they reload.
+            QTimer::singleShot(2000, this, [this, token = part.id] { if (des_) des_->complete(QStringLiteral("volley"), token); });
+        }, {}});
+        // The rules. Every act takes the floor from the dance input and gives
+        // it back when it ends; the confetti's input is also fed by the
+        // stage's countdown finale.
+        // What is wrong with them is in the controller's problems.
+        des_->addRules(this, u"A = "_s + danceActs().join(QLatin1Char(' ')) + uR"(
+            {A}.on:  dance ⊗ floor → act.{A}
+            {A}.off: act.{A} → floor, acts
+            fire:    confetti ⊗ cannons → volley
+            reload:  volley → cannons, volleys
+        )"_s, dance);
     }
     void saveFormCycle() { keep(); }
     // Writes the handover entry (module_handover.h), once this generation has
@@ -257,8 +375,11 @@ private:
         if (now < formStartedAt_) { formStartedAt_ = now; saveFormCycle(); return; }
         const qint64 elapsed = (now - formStartedAt_) / formIntervalMs_;
         if (!elapsed) return;
-        cycle_ = (cycle_ + elapsed % danceActs().size()) % danceActs().size();
         formStartedAt_ += elapsed * formIntervalMs_;
+        // One interval: the next act in turn, which the dispatcher picks. More
+        // than one, after a pause: the act that would be on by now.
+        if (elapsed == 1) callAct();
+        else callAct(danceActs().at((cycle_ + elapsed % danceActs().size()) % danceActs().size()));
         saveFormCycle(); invalidateScene();
     }
     void stackBelowStage()
@@ -330,18 +451,16 @@ private:
     void registerCommands()
     {
         if (!commands_) return;
-        static const QList<QPair<QString, QString>> names{{QStringLiteral("disko"), QStringLiteral("disco")},
-            {QStringLiteral("trake"), QStringLiteral("streamers")}, {QStringLiteral("konga"), QStringLiteral("conga")},
-            {QStringLiteral("stadion"), QStringLiteral("stadium")}, {QStringLiteral("kolo"), QStringLiteral("kolo")},
-            {QStringLiteral("tramvaj"), QStringLiteral("tram")}};
+        QList<QPair<QString, QString>> names;
+        for (const auto& [act, croatian] : danceActTable()) names.append({croatian, act});
         QStringList aliases{QStringLiteral("dance")}, choices;
         for (const auto& [croatian, act] : names) { aliases << croatian; choices << croatian; }
         choices << QStringLiteral("auto") << QStringLiteral("zadrži");
-        commands_->add(this, {QStringLiteral("ples"), aliases, QStringLiteral("<ples>|auto|zadrži"),
+        commands_->add(this, {danceCommand_.name(), aliases, QStringLiteral("<ples>|auto|zadrži"),
             QStringLiteral("Mijenja ples; /kolo, /tramvaj i ostali odmah skaču na njega"), QStringLiteral("Ples"), choices,
-            [this](const party_scene::CommandCall& call, party_scene::CommandReply reply) {
+            [this, names, choices](const party_scene::CommandCall& call, party_scene::CommandReply reply) {
                 // "/kolo" names the act itself; "/ples kolo" names it as an argument.
-                const QString word = party_scene::foldCommand(call.word) == QStringLiteral("ples")
+                const QString word = party_scene::foldCommand(call.word) == party_scene::foldCommand(danceCommand_.name())
                     || party_scene::foldCommand(call.word) == QStringLiteral("dance") ? call.arguments : call.word;
                 const QString folded = party_scene::foldCommand(word.simplified());
                 QString act;
@@ -350,7 +469,9 @@ private:
                 const qint64 now = QDateTime::currentMSecsSinceEpoch();
                 if (!act.isEmpty()) {
                     // Jump to the act; the automatic rotation continues from it.
-                    act_ = QStringLiteral("auto"); cycle_ = danceActs().indexOf(act); formStartedAt_ = now;
+                    act_ = QStringLiteral("auto"); formStartedAt_ = now;
+                    const auto offer = callAct(act, &call);
+                    if (!offer.accepted) { reply(false, QStringLiteral("Ples nije promijenjen: ") + party_scene::DesCommand::refusal(offer) + QLatin1Char('.')); return; }
                     reply(true, QStringLiteral("Ples: %1. Sljedeća promjena za %2 s.").arg(word.simplified()).arg(formIntervalMs_ / 1000));
                 } else if (folded == QStringLiteral("auto")) {
                     act_ = QStringLiteral("auto"); formStartedAt_ = now;
@@ -359,21 +480,28 @@ private:
                     act_ = currentAct();
                     reply(true, QStringLiteral("Ples ostaje: %1. /ples auto nastavlja izmjenu.").arg(act_));
                 } else {
-                    reply(false, QStringLiteral("Odaberi ples: disko, trake, konga, stadion, kolo, tramvaj, auto ili zadrži.")); return;
+                    reply(false, QStringLiteral("Odaberi ples: ") + choices.mid(0, choices.size() - 1).join(QStringLiteral(", "))
+                                     + QStringLiteral(" ili ") + choices.last() + QLatin1Char('.')); return;
                 }
                 saveFormCycle(); invalidateScene();
-            }, [this] {
+            }, [this, names] {
                 // The act on stage, or "samo kolo" while one is held.
                 QString shown = currentAct();
                 for (const auto& [croatian, act] : names) if (act == shown) shown = croatian;
                 return act_ == QStringLiteral("auto") ? shown : QStringLiteral("samo ") + shown;
-            }});
-        commands_->add(this, {QStringLiteral("konfeti"), {QStringLiteral("confetti"), QStringLiteral("bum")}, QString(),
+            }, danceCommand_.blockedHook(des_)});
+        commands_->add(this, {confettiCommand_.name(), {QStringLiteral("confetti"), QStringLiteral("bum")}, QString(),
             QStringLiteral("Topovi konfeta iz oba donja kuta"), QStringLiteral("Ples"), {},
-            [this](const party_scene::CommandCall&, party_scene::CommandReply reply) {
-                burstStart_ = seconds(); ++bursts_; invalidateScene();
-                reply(true, QStringLiteral("Konfeti!"));
-            }});
+            [this](const party_scene::CommandCall& call, party_scene::CommandReply reply) {
+                if (!des_) { burstStart_ = seconds(); ++bursts_; invalidateScene(); reply(true, QStringLiteral("Konfeti!")); return; }
+                // The volley's job answers the run when the cannons fire.
+                const qint64 run = ++volleyRuns_;
+                volleyReplies_.insert(run, reply);
+                const auto offer = confettiCommand_.post(des_, call, {{QStringLiteral("run"), run}});
+                if (offer.accepted) return;
+                volleyReplies_.remove(run);
+                reply(false, QStringLiteral("Konfeti nisu ispaljeni: ") + party_scene::DesCommand::refusal(offer) + QLatin1Char('.'));
+            }, {}, confettiCommand_.blockedHook(des_)});
     }
     // Two confetti cannons in the bottom corners. Each piece leaves its cannon
     // at its own moment, angle and speed; air drag slows it, gravity turns it
@@ -543,6 +671,7 @@ private:
         if (!isVisible() || w < 2 || h < 2) return result;
         const auto facing = [](double velocity) { return velocity < 0 ? -1.0 : 1.0; };
         const QString act = currentAct();
+        if (act == QStringLiteral("matrix") && des_) return view_.formation(w, h, t);
         if (act == QStringLiteral("kolo")) {
             // Two walkers turn a small ring inside the kolo, against its
             // direction; the flyer circles above the dancers with a record.
@@ -1132,6 +1261,14 @@ private:
     QPointer<party_scene::Scene> scene_;
     QPointer<party_scene::Formations> formations_;
     QPointer<party_scene::Commands> commands_;
+    QPointer<qtra::Des> des_;
+    bool quitting_ = false;   // the application is about to quit (aboutToQuit)
+    party_scene::DesView view_;
+    qtra::DesMirror mirror_;   // the controller as the board reads it
+    QString onStage_ = QStringLiteral("disco");
+    quint64 actToken_ = 0;
+    QHash<qint64, party_scene::CommandReply> volleyReplies_;
+    qint64 volleyRuns_ = 0;
     double burstStart_ = -100; int bursts_ = 0;
     QTimer poll_; QElapsedTimer clock_, frameClock_; QLocalSocket socket_;
     double clockOffset_ = 0;
@@ -1173,6 +1310,13 @@ void release(const RuntimeAgentHost* host)
     if (!qApp || QThread::currentThread() != qApp->thread()) {
         host->fail(host->invocation_context, "Use the GUI executor to release party dance"); return;
     }
+    // The render executor runs on the GUI thread as well, inside the cube's
+    // paintGL with the cube's own context current; a widget deleted there goes
+    // in the middle of Qt's repaint.
+    if (auto* cube = static_cast<CubeWidget*>(host->find_qobject(host->agent_context, "cubeView")); cube && scene_toggle::ownContextIsCurrent(cube)) {
+        host->fail(host->invocation_context, "Use the GUI executor (executor=gui) to release party dance; under the render executor it would "
+                                             "delete its widget in the middle of the cube's paint"); return;
+    }
     if (!dance) { host->complete_json(host->invocation_context, "{\"removed\":false}"); return; }
     keeper.writeLast(handover(*dance));
     delete dance.data();
@@ -1188,6 +1332,13 @@ void run(const RuntimeAgentHost* host)
     if (!cube || QThread::currentThread() != cube->thread()) { host->fail(host->invocation_context, "Use the GUI executor with cubeView available"); return; }
     if (request.value(QStringLiteral("handover")).toBool()) {
         module_handover::complete(host, dance ? handover(*dance) : module_handover::handed(host, descriptorName)); return;
+    }
+    // The render executor runs on the GUI thread as well, inside the cube's
+    // paintGL with the cube's own context current. A widget built and shown
+    // there goes in the middle of Qt's repaint.
+    if (scene_toggle::ownContextIsCurrent(cube)) {
+        host->fail(host->invocation_context, "Use the GUI executor (executor=gui) to run party dance; under the render executor it would build "
+                                             "and show its widget in the middle of the cube's paint"); return;
     }
     if (request.value(QStringLiteral("restore")).toBool()) { release(host); return; }
     keeper.attach(host, descriptorName);
@@ -1208,7 +1359,7 @@ void run(const RuntimeAgentHost* host)
     if (request.contains(QStringLiteral("act"))) {
         const QString act = request.value(QStringLiteral("act")).toString();
         if (act != QStringLiteral("auto") && !danceActs().contains(act)) {
-            host->fail(host->invocation_context, "act must be auto, disco, streamers, conga, stadium, kolo or tram"); return;
+            host->fail(host->invocation_context, ("act must be auto or one of " + danceActs().join(QStringLiteral(", "))).toUtf8().constData()); return;
         }
     }
     if (request.contains(QStringLiteral("startAct")) && !danceActs().contains(request.value(QStringLiteral("startAct")).toString())) {

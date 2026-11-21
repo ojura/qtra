@@ -1,5 +1,5 @@
-"""The party's five modules come up from its manifest and keep their state
-across a reload.
+"""The party's modules come up from its manifest and keep their state across
+a reload, and the discrete-event controller they share stays consistent.
 
 Each test runs on the stage suite's private host (booth/tests/test_stage.py:
 a private display, a fake Pulse device, freed memory poisoned), which loads the
@@ -26,7 +26,7 @@ from stage_host import MANIFEST  # noqa: E402
 FILES = [module["path"] for module in json.loads(MANIFEST.read_text())["modules"]]
 DECLARED = {"agent_snippet_audio_pulse.so": "render", "agent_snippet_orbit_sphere.so": "render",
             "agent_snippet_mobius_ring.so": "render", "agent_snippet_party_stage.so": "gui",
-            "agent_snippet_party_dance.so": "gui"}
+            "agent_snippet_party_dance.so": "gui", "agent_snippet_des.so": "gui"}
 
 
 @unittest.skipUnless(fixture.can_draw(), "a private display is required")
@@ -37,6 +37,10 @@ class PartyReload(unittest.TestCase):
         self.stage.setUp(audio_stub=True)
         self.client = self.stage.client
         self.socket = self.stage.folder / "agent.sock"
+        # The stage fixture's own end-of-test check runs the fixture's stage
+        # module, which these tests leave unrun; they check the controller
+        # through the installed generations instead.
+        self.stage.check_controller = False
 
     def agentctl(self, *args: str) -> tuple[int, dict]:
         return agentctl(self.stage.environment, self.socket, *args)
@@ -68,7 +72,7 @@ class PartyReload(unittest.TestCase):
     def executors(self) -> dict:
         return {str(m["id"]): m.get("lastExecutor") for m in self.client.request("module.list", {})}
 
-    def test_the_manifest_brings_the_five_modules_up(self) -> None:
+    def test_the_manifest_brings_every_module_up(self) -> None:
         modules = self.up()
         # The fixture ran the orbit and Möbius modules from their build
         # outputs, and loaded the stage without running it: a generation that
@@ -76,7 +80,7 @@ class PartyReload(unittest.TestCase):
         self.assertEqual({path: modules[path]["action"] for path in FILES},
                          {"agent_snippet_audio_pulse.so": "loaded", "agent_snippet_orbit_sphere.so": "replaced",
                           "agent_snippet_mobius_ring.so": "replaced", "agent_snippet_party_stage.so": "loaded",
-                          "agent_snippet_party_dance.so": "loaded"})
+                          "agent_snippet_party_dance.so": "loaded", "agent_snippet_des.so": "loaded"})
         executors = self.executors()
         for path in FILES:
             with self.subTest(path=path):
@@ -189,3 +193,52 @@ class PartyReload(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def controller(self, stage: str) -> dict:
+        """The stage's answer with the controller's model, checked against the
+        controller's invariants (des_problems in the stage fixture)."""
+        status = self.run_module(stage, "gui", desModel=True)
+        self.assertEqual(fixture.des_problems(status["desModel"], status["deliveries"]), [], status["des"])
+        return status
+
+    def test_a_reload_of_the_stage_with_a_delivery_in_progress_returns_its_resources(self) -> None:
+        ids = {path: module["id"] for path, module in self.up().items()}
+        stage = ids["agent_snippet_party_stage.so"]
+        # The agent's rule and the robot on its way belong to different owners:
+        # the rule is the controller's, the delivery the stage generation's.
+        edit = self.run_module(stage, "gui", rules={"carry.MORUS": None})["rulesEdit"]
+        self.assertTrue(edit["applied"], edit)
+        self.run_module(stage, "gui", runCommand="/robot VIV Na putu kroz zamjenu.", sender="test")
+        self.stage.eventually(lambda: any(d["kind"] == "VIV" for d in self.run_module(stage, "gui")["deliveries"]), "VIV did not set off")
+        before = self.controller(stage)
+        self.assertIn("robot.VIV", before["des"]["held"])
+        report = self.reload("agent_snippet_party_stage.so")
+        new = str(report["loaded"]["moduleId"])
+        after = self.controller(new)
+        # The old generation's part left with it and returned the robot; the
+        # port, the engine and the agent's rule stayed.
+        self.assertGreaterEqual(after["desModel"]["returnedResources"], before["desModel"]["returnedResources"] + 1)
+        self.assertEqual((after["des"]["port"], after["des"]["engineObject"]), (before["des"]["port"], before["des"]["engineObject"]))
+        self.assertNotIn("carry.MORUS", {rule["key"] for rule in after["desModel"]["rules"]})
+        self.assertEqual([o["source"] for o in after["desModel"]["overlays"]], ["agent"])
+        # The new generation sends its own robots.
+        self.run_module(new, "gui", runCommand="/robot VIV Opet ja.", sender="test")
+        self.stage.eventually(lambda: any(d["kind"] == "VIV" for d in self.run_module(new, "gui")["deliveries"]), "VIV did not set off again")
+        self.controller(new)
+
+    def test_a_reload_of_the_dance_with_an_act_on_the_floor_keeps_the_floor_held_once(self) -> None:
+        ids = {path: module["id"] for path, module in self.up().items()}
+        stage, dance = ids["agent_snippet_party_stage.so"], ids["agent_snippet_party_dance.so"]
+        acts = lambda: {key for key in self.run_module(stage, "gui")["des"]["active"] if key.startswith("act.")}
+        self.run_module(dance, "gui", act="kolo")
+        self.stage.eventually(lambda: acts() == {"act.kolo"}, "the kolo did not take the floor")
+        before = self.controller(stage)
+        report = self.reload("agent_snippet_party_dance.so")
+        new = str(report["loaded"]["moduleId"])
+        self.assertEqual(self.run_module(new, "gui")["act"], "kolo")
+        # The old generation's act left with it and returned the floor; the new
+        # generation's kolo holds it now.
+        self.stage.eventually(lambda: acts() == {"act.kolo"}, "the new generation's kolo did not take the floor")
+        after = self.controller(stage)
+        self.assertGreaterEqual(after["desModel"]["returnedResources"], before["desModel"]["returnedResources"] + 1)
+        self.assertEqual(next(r for r in after["desModel"]["resources"] if r["key"] == "floor")["holders"], ["kolo"])

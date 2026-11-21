@@ -1,0 +1,117 @@
+#pragma once
+
+// A Magic box command whose run is an event on one input of the party's
+// discrete-event controller. A module states each such command's input once,
+// in a DesCommand, and everything else about the pair comes from that binding
+// and from the controller's answer:
+//
+//   - the input's label in the controller's model is the command line, such as
+//     "/dostava" or "/robot VIV";
+//   - the command's blocked hook names what its input lacks when the run would
+//     do nothing now: the event would be refused, or what it lacks will not
+//     come by itself (a condition that does not hold, a resource out of
+//     service);
+//   - a run whose event waits writes "čeka: …" on its console, with " ili "
+//     between alternatives when any one of several rules would take it;
+//   - a run whose event is refused writes a Missing line for each element it
+//     lacked, and its reply says why, from the controller's answer.
+#include "agent/discrete_events.h"
+#include "commands.h"
+
+namespace party_scene {
+
+class DesCommand {
+public:
+    DesCommand() = default;
+    // The command /name, posting to input. A command that posts to one input
+    // per argument, such as /robot with one input per robot, gives the
+    // argument too.
+    DesCommand(QString name, QString input, QString argument = {})
+        : name_(std::move(name)), input_(std::move(input)), argument_(std::move(argument)) {}
+
+    const QString& name() const { return name_; }
+    const QString& input() const { return input_; }
+    // The command as it is typed: "/dostava", "/robot VIV".
+    QString line() const { return QLatin1Char('/') + name_ + (argument_.isEmpty() ? QString() : QLatin1Char(' ') + argument_); }
+
+    // Declares the input, labelled with the command line.
+    void declare(qtra::Des* des, QObject* owner, const QString& group, qtra::DesInput::Kind kind, const QJsonObject& attrs = {}) const
+    {
+        if (des) des->addInput(owner, {input_, line(), group, kind, attrs});
+    }
+
+    // Whether a run would do nothing now, by the controller's answer for the
+    // input: the event would be refused, or what it lacks will not come by
+    // itself.
+    static bool blocks(const qtra::DesOffer& offer) { return !offer.accepted || offer.down; }
+    // The blocked hook for the command registry.
+    std::function<QString()> blockedHook(qtra::Des* des) const
+    {
+        return [des = QPointer<qtra::Des>(des), input = input_] {
+            if (!des) return QStringLiteral("upravljač");
+            const qtra::DesOffer offer = des->lack(input);
+            return blocks(offer) ? joined(offer) : QString();
+        };
+    }
+
+    // Posts the run's event and writes on the run's console what came of it.
+    // The caller replies; refusal() says why a refused event was refused.
+    qtra::DesOffer post(qtra::Des* des, const CommandCall& call, const QJsonObject& data = {}) const
+    {
+        if (!des) { qtra::DesOffer none; none.lacking << QStringLiteral("upravljač"); none.down = true; missing(call, none); return none; }
+        const qtra::DesOffer offer = des->post(input_, data);
+        if (!offer.accepted) missing(call, offer);
+        else if (!offer.started) waits(call, offer);
+        return offer;
+    }
+
+    // What an answer lacks, with " ili " between alternatives.
+    static QString joined(const qtra::DesOffer& offer)
+    {
+        return offer.lacking.join(offer.anyOf ? QStringLiteral(" ili ") : QStringLiteral(", "));
+    }
+    // A Missing line for each element the answer lacks.
+    static void missing(const CommandCall& call, const qtra::DesOffer& offer)
+    {
+        for (const auto& label : offer.lacking) call.say(label, Output::Missing);
+    }
+    // The line of a run whose event waits. An event that lacks nothing waits
+    // behind older events of its input.
+    static void waits(const CommandCall& call, const qtra::DesOffer& offer)
+    {
+        call.say(QStringLiteral("čeka: ") + (offer.lacking.isEmpty() ? QStringLiteral("svoj red") : joined(offer)), Output::Progress);
+    }
+    // Why the answer refuses, as a clause without a final full stop: the
+    // out-of-service resource's own explanation, what is missing, and which
+    // jobs hold the busy resources, such as "Spotify je u upotrebi
+    // (sljedeća pjesma)".
+    static QString refusal(const qtra::DesOffer& offer)
+    {
+        QStringList clauses;
+        QString reason = offer.reason.trimmed();
+        while (reason.endsWith(QLatin1Char('.'))) reason.chop(1);
+        QStringList missing;
+        for (const auto& label : offer.lacking) if (!offer.holders.contains(label)) missing << label;
+        if (!reason.isEmpty()) clauses << reason;
+        else if (!missing.isEmpty()) clauses << QStringLiteral("nedostaje ") + missing.join(offer.anyOf ? QStringLiteral(" ili ") : QStringLiteral(", "));
+        for (const auto& label : offer.lacking) {
+            if (!offer.holders.contains(label)) continue;
+            const QStringList holders = offer.holders.value(label);
+            clauses << label + QStringLiteral(" je u upotrebi") + (holders.isEmpty() ? QString() : QStringLiteral(" (") + holders.join(QStringLiteral(", ")) + QLatin1Char(')'));
+        }
+        return clauses.join(QStringLiteral("; "));
+    }
+    // The refusal as a reply of its own: a sentence.
+    static QString refusalSentence(const qtra::DesOffer& offer)
+    {
+        QString words = refusal(offer);
+        if (words.isEmpty()) return QStringLiteral("Upravljač ovo trenutno ne prihvaća.");
+        words[0] = words[0].toUpper();
+        return words + QLatin1Char('.');
+    }
+
+private:
+    QString name_, input_, argument_;
+};
+
+} // namespace party_scene

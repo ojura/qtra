@@ -14,6 +14,7 @@
                  "windowToggle": {"program": {"$var": "python"}, "script": {"$var": "windowToggleScript"},
                                   "socket": {"$var": "socket"}, "data": {"$var": "dataDir"}}}},
     {"path": "agent_snippet_party_dance.so",
-     "request": {"stateFile": {"$var": "stateFile"}, "agentSocket": {"$var": "socket"}}}
+     "request": {"stateFile": {"$var": "stateFile"}, "agentSocket": {"$var": "socket"}}},
+    {"path": "agent_snippet_des.so", "request": {}}
   ]
 }

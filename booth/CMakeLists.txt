@@ -1,13 +1,15 @@
 # The booth's stage modules, loaded into the cube's host. They reach into the
 # cube widget and share its scene compositor (include/demo/party_scene.h),
 # hence the root's include directories and -fno-access-control. Their headers
-# are beside them in stage/.
+# are beside them in stage/; snippets/ holds the cube demo's scene_toggle.h,
+# whose check that the cube's own context is current keeps the modules from
+# running inside the cube's paint.
 #
 # The modules are written to the top of the build directory, beside the host
 # and the cube's modules, where the launchers, the tests and a running host's
 # module list name them.
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
-set(BOOTH_STAGE_INCLUDES ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/stage
+set(BOOTH_STAGE_INCLUDES ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/snippets ${CMAKE_CURRENT_SOURCE_DIR}/stage
     ${CMAKE_CURRENT_BINARY_DIR}/generated)
 
 # The song props have one list, plugins/song-themes.json. The party service

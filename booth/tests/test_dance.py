@@ -95,6 +95,23 @@ class PartyDance(unittest.TestCase):
         self.addCleanup(self.beats.stop)
         self.module = self.client.request("snippet.load", {
             "path": str(fixture.BUILD / "agent_snippet_party_dance.so")})["moduleId"]
+        # The stage's end-of-test check of the controller runs in its own
+        # cleanups, whose failures this test would not report; it runs here.
+        self.stage.check_controller = False
+        self.addCleanup(self.check_controller)
+
+    def check_controller(self):
+        self.stage.check_controller = True
+        try:
+            self.stage.check_controller_after_test()
+        finally:
+            self.stage.check_controller = False
+
+    def new_generation(self, name):
+        """Loads a copy of a module's library as a new generation."""
+        copy = self.stage.folder / f"{name}-next-{time.monotonic_ns()}.so"
+        shutil.copyfile(fixture.BUILD / f"agent_snippet_{name}.so", copy)
+        return self.client.request("snippet.load", {"path": str(copy)})["moduleId"]
 
     def run_dance(self, **request):
         operation = self.client.request("snippet.run", {"moduleId": self.module, "executor": "gui", "request": request})
@@ -194,7 +211,7 @@ class PartyDance(unittest.TestCase):
         first = self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path, act="kolo")
         self.assertEqual(first["formIntervalMs"], 60000)
         self.assertEqual(first["formation"], "closed-ring")
-        self.assertEqual(first["availableActs"], ["disco", "streamers", "conga", "stadium", "kolo", "tram"])
+        self.assertEqual(first["availableActs"], ["disco", "streamers", "conga", "stadium", "kolo", "tram", "matrix"])
         self.stage.eventually(lambda: self.run_dance()["frames"] > 3, "the new circle did not render")
         capture = os.environ.get("PARTY_DANCE_CAPTURE")
         if capture:
@@ -216,7 +233,8 @@ class PartyDance(unittest.TestCase):
         self.assertEqual(reloaded["nextActAt"], scheduled["nextActAt"], "reload restarted the remaining form interval")
         self.assertEqual(reloaded["formIntervalMs"], 2000)
         self.stage.write_state()
-        self.stage.eventually(lambda: self.run_dance()["act"] == "disco", "the six-form cycle did not wrap")
+        self.stage.eventually(lambda: self.run_dance()["act"] == "matrix", "the controller's board did not follow the tram")
+        self.stage.eventually(lambda: self.run_dance()["act"] == "disco", "the seven-form cycle did not wrap")
         self.run_dance(act="kolo", formSeconds=1)
         time.sleep(1.15)
         held = self.run_dance()
@@ -299,12 +317,24 @@ class PartyDance(unittest.TestCase):
         before = scene["front"]["paints"]
         self.stage.eventually(lambda: self.stage.run_stage()["sceneDepth"]["front"]["paints"] > before + 2,
                               "the front layer did not repaint with the scene")
-        # The countdown's finale fires /konfeti through whichever module owns it.
+        # The countdown's finale rule feeds the confetti's input, which the
+        # dance owns, so its cannons fire with the finale.
         self.stage.magic("/odbrojavanje 1")
         self.stage.eventually(lambda: self.run_dance()["bursts"] == 2, "the countdown finale did not fire the confetti", seconds=6)
-        # Releasing the dance takes its commands with it; a new generation brings them back.
+        fired = self.stage.fired()
+        self.assertEqual((fired["count.zero"], fired["fire"]), (1, 2))
+        fed = [e for e in self.stage.des_model()["events"] if e["kind"] == "input" and e["key"] == "confetti"]
+        self.assertEqual(len(fed), 2, "the finale did not feed the confetti's input")
+        # The acts are jobs of the shared controller: one holds the floor.
+        des = lambda: self.stage.run_stage()["des"]
+        self.assertEqual({key for key in des()["active"] if key.startswith("act.")}, {"act.tram"})
+        self.assertIn("floor", des()["held"])
+        # Releasing the dance takes its commands with it, and its jobs, rules
+        # and the floor leave the controller; a new generation brings them back.
         self.run_dance(restore=True)
         self.stage.eventually(lambda: not {"ples", "konfeti"} & names(), "released dance commands stayed registered")
+        self.stage.eventually(lambda: "floor" not in des()["held"] and not any(key.startswith("act.") for key in des()["active"]),
+                              "the released dance left its act in the controller")
         self.stage.magic("/kolo")
         self.stage.eventually(lambda: self.stage.run_stage()["panelNotice"] == "Nepoznata naredba /kolo. Upiši / za popis.",
                               "a released command still ran")
@@ -315,6 +345,152 @@ class PartyDance(unittest.TestCase):
         self.stage.eventually(lambda: {"ples", "konfeti"} <= names(), "the new dance generation did not register")
         self.stage.magic("/disko")
         self.assertEqual(self.run_dance()["act"], "disco")
+        self.assertEqual({key for key in des()["active"] if key.startswith("act.")}, {"act.disco"})
+        self.run_dance(restore=True)
+
+    def test_modules_leave_and_return_around_each_others_jobs(self):
+        stage = self.stage
+        held = lambda: stage.run_stage()["des"]["held"]
+        floor = lambda model: next(r for r in model["resources"] if r["key"] == "floor")["holders"]
+        port = lambda: stage.run_stage()["des"]["port"]
+        self.run_dance(stateFile=str(stage.state_file), agentSocket=self.beats.path, act="kolo")
+        stage.eventually(lambda: self.run_dance()["act"] == "kolo", "the kolo did not take the floor")
+        the_port = port()
+        # The stage has work in progress: a delivery and a countdown.
+        stage.run_stage(runCommand="/robot VIV Ostajem do kraja.", sender="test")
+        stage.run_stage(runCommand="/odbrojavanje 30", sender="test")
+        stage.eventually(lambda: {"robot.VIV", "dial", "floor"} <= set(held()), "the stage's work did not start")
+        stage.assert_des_consistent("with both modules at work")
+        before = stage.des_model()
+
+        # The stage leaves while the dance holds the floor: its elements and
+        # rules go, and the parts in its jobs return what they held. The dance
+        # changes acts without the stage.
+        stage.run_stage(restore=True)
+        self.assertEqual(self.run_dance()["act"], "kolo")
+        self.run_dance(act="tram")
+        stage.eventually(lambda: self.run_dance()["act"] == "tram", "the dance did not change acts without the stage")
+        # A new generation of the stage joins the same controller, where the
+        # floor has one act, and the counts go on.
+        stage.module = self.new_generation("party_stage")
+        stage.run_stage(stateFile=str(stage.state_file))
+        after = stage.des_model()
+        self.assertEqual(port(), the_port)
+        self.assertGreater(after["tokens"], before["tokens"])
+        self.assertGreater(after["events"][-1]["sequence"], before["events"][-1]["sequence"])
+        self.assertEqual(floor(after), ["tramvaj"])
+        self.assertGreaterEqual(after["returnedResources"], before["returnedResources"] + 2)
+        status = stage.run_stage()
+        self.assertFalse(status["countdown"]["active"])
+        self.assertNotIn("dial", status["des"]["held"])
+        stage.assert_des_consistent("after the stage returned")
+
+        # The dance leaves while the stage has work in progress, and that work
+        # goes on: the delivery finishes, and the countdown reaches its finale
+        # without the confetti and frees the dial.
+        stage.eventually(lambda: not stage.run_stage()["deliveries"], "the new stage's first delivery did not finish", seconds=30)
+        stage.run_stage(runCommand="/robot Navines Bez plesa.", sender="test")
+        stage.run_stage(runCommand="/odbrojavanje 2 Bez konfeta", sender="test")
+        stage.eventually(lambda: {"robot.Navines", "dial"} <= set(held()), "the stage's work did not start")
+        counted = stage.fired()["count.end"]
+        returned = stage.des_model()["returnedResources"]
+        self.run_dance(restore=True)
+        stage.eventually(lambda: "floor" not in {r["key"] for r in stage.des_model()["resources"]}, "the dance's floor stayed in the controller")
+        # Only the act's part held something of the dance's own.
+        self.assertEqual(stage.des_model()["returnedResources"], returned + 1)
+        stage.eventually(lambda: stage.fired()["count.end"] == counted + 1 and "dial" not in held(),
+                         "the countdown did not finish without the dance", seconds=10)
+        stage.eventually(lambda: not stage.run_stage()["deliveries"] and held() == [], "the delivery did not finish without the dance", seconds=30)
+        self.assertEqual(stage.run_stage()["des"]["problems"], [])
+        stage.assert_des_consistent("after the dance left")
+
+        # A new generation of the dance takes the floor again, on the same port.
+        self.module = self.new_generation("party_dance")
+        self.run_dance(stateFile=str(stage.state_file), agentSocket=self.beats.path, act="disco")
+        stage.eventually(lambda: floor(stage.des_model()) == ["disko"], "the returning dance did not take the floor")
+        self.assertEqual(port(), the_port)
+        stage.assert_des_consistent("after the dance returned")
+        # A volley that waits for the cannons when the dance leaves still
+        # answers its run, so the console does not show it running for good.
+        stage.run_stage(runCommand="/konfeti", sender="test")
+        stage.run_stage(runCommand="/bum", sender="test")
+        self.assertIn({"kind": "progress", "text": "čeka: topovi konfeta"}, stage.console_job("/bum", "running")["output"])
+        self.run_dance(restore=True)
+        self.assertEqual(stage.console_job("/bum", "failed")["notice"], "Konfeti nisu ispaljeni: modul plesa je uklonjen.")
+
+    def test_dance_refuses_the_render_executor(self):
+        started = self.client.request("snippet.run", {"moduleId": self.module, "executor": "render",
+                                                      "request": {"stateFile": str(self.stage.state_file)}})
+        finished = self.client.wait_for_operation(started["operationId"], timeout=10)["data"]
+        self.assertEqual(finished["outcome"], "failed", finished)
+        self.assertIn("executor=gui", json.dumps(finished))
+        self.assertNotIn("partyDance", {o.get("objectName") for o in self.client.request("object.list", {})})
+        self.assertNotIn("floor", {r["key"] for r in self.stage.des_model()["resources"]})
+        self.assertEqual(self.run_dance(stateFile=str(self.stage.state_file))["act"], "disco")
+
+    def test_matrix_act_draws_the_live_controller(self):
+        self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path, act="matrix")
+
+        def actors():
+            return {a["name"]: a for a in self.stage.run_stage()["sceneDepth"]["actors"]}
+
+        def board():
+            return self.run_dance()["matrix"]
+
+        self.stage.eventually(lambda: {"dance.matrix.board", "dance.matrix.floor", "fleet-VIV"} <= actors().keys(),
+                              "the controller's board did not render")
+        # Every element of the model has its place on the board, and the
+        # matrices have a column for each rule and a row for each place.
+        model = self.stage.run_stage(desModel=True)["desModel"]
+        counts = {kind: len(model[kind]) for kind in ("jobs", "resources", "inputs", "outputs", "rules")}
+        shown = board()
+        self.assertEqual(shown["unplaced"], [])
+        self.assertEqual(shown["placed"], sum(counts.values()))
+        self.assertEqual(shown["matrix"], [counts["rules"], 2 * counts["jobs"] + 2 * counts["resources"] + counts["inputs"] + counts["outputs"] + 1])
+        self.assertEqual(model["circularWaits"], [])
+        # The act on the floor is itself a job of the controller it draws.
+        self.assertIn("job:act.matrix", shown["lit"])
+        self.assertIn("resource:band", shown["lit"])
+        self.assertNotIn("resource:floor", shown["lit"])
+        # The fleet stands on its docks below the board, in front of it.
+        self.stage.eventually(lambda: not self.stage.run_stage()["deliveries"], "the first delivery did not finish", seconds=30)
+        self.stage.eventually(lambda: {"fleet-EagleRed", "fleet-VIV", "fleet-Navines"} <= actors().keys(), "the fleet did not return to its docks")
+        scene = actors()
+        panel = scene["dance.matrix.board"]
+        width = self.run_dance()["width"]
+        for name, dock in (("EagleRed", .12), ("VIV", .70), ("Navines", .82)):
+            robot = scene[f"fleet-{name}"]
+            self.assertAlmostEqual((robot["bounds"][0] + robot["bounds"][2] / 2) / width, dock, delta=.035, msg=name)
+            self.assertGreaterEqual(robot["bounds"][1], panel["bounds"][1] + panel["bounds"][3] - 8, name)
+            self.assertLess(robot["depth"], panel["depth"], name)
+        # A rule that fires is read out as its row of F and column of S, and
+        # its job's place is lit while the job runs.
+        builds = shown["builds"]
+        self.stage.magic("/konfeti")
+        self.stage.eventually(lambda: board()["readingRule"] == "fire", "the fired rule was not read out")
+        self.assertEqual(board()["reading"], "x%s = /konfeti ⊗ topovi konfeta   →   salva" % "".join(
+            chr(0x2080 + int(digit)) for digit in str(1 + [rule["key"] for rule in model["rules"]].index("fire"))))
+        self.stage.eventually(lambda: "job:volley" in board()["lit"], "the volley's place did not light")
+        self.stage.eventually(lambda: board()["readingRule"] == "reload" and "resource:cannons" in board()["lit"],
+                              "the cannons did not return to the board", seconds=6)
+        # A robot the controller sends out leaves its dock for the lane.
+        self.stage.magic("/robot VIV Na matrici sam.")
+        self.stage.eventually(lambda: "job:arrive.VIV" in board()["lit"] and "fleet-VIV" not in actors() and "fleet-delivery-VIV" in actors(),
+                              "VIV did not leave its dock for the lane")
+        self.assertNotIn("resource:robot.VIV", board()["lit"])
+        # The scene's condition is a lamp: the quiet scene switches it off.
+        self.stage.state["scene"]["mode"] = "quiet"
+        self.stage.write_state()
+        self.stage.eventually(lambda: "input:awake" not in board()["lit"], "the quiet scene left its lamp on")
+        self.stage.state["scene"]["mode"] = "robots"
+        self.stage.write_state()
+        self.stage.eventually(lambda: "input:awake" in board()["lit"], "the lamp did not return")
+        # The board's two images are drawn once for a model and a window
+        # size; frames only copy from them.
+        frames = self.run_dance()["frames"]
+        self.stage.eventually(lambda: self.run_dance()["frames"] > frames + 20, "the board stopped drawing")
+        self.assertEqual(board()["builds"], builds)
+        self.assertEqual(self.stage.run_stage()["sceneDepth"]["error"], "")
         self.run_dance(restore=True)
 
     def test_confetti_cover_a_photograph_on_screen(self):
@@ -397,6 +573,8 @@ class PartyDance(unittest.TestCase):
             "conga": {"dance.conga.robot.0", "dance.conga.robot.3"},
             "kolo": set(),
             "tram": set(),
+            # The seventh act draws the controller's board, and nobody carries a prop.
+            "matrix": set(),
         }
         self.stage.state["nowPlaying"].update(uid="current", uri="spotify:track:props", title="An original fixture tune")
         self.stage.write_state()
@@ -538,9 +716,13 @@ class PartyDance(unittest.TestCase):
                 self.assertTrue(passed, f"{act}: the delivery never passed its text while the stage reported it shown")
         # The text was in the way somewhere, so the check above saw performers
         # that moved, not only ones that were clear anyway.
-        self.assertIn("fleet-delivery", moved.get("tram", set()), moved)
-        self.assertIn("fleet-delivery-record", moved.get("tram", set()), moved)
-        self.assertIn("fleet-delivery", moved.get("stadium", set()), moved)
+        # Each robot on the delivery lane is an actor of its own,
+        # fleet-delivery-<robot>, and its record fleet-delivery-<robot>-record.
+        robots = lambda act: {k for k in moved.get(act, set()) if k.startswith("fleet-delivery-") and not k.endswith("-record")}
+        records = lambda act: {k for k in moved.get(act, set()) if k.startswith("fleet-delivery-") and k.endswith("-record")}
+        self.assertTrue(robots("tram"), moved)
+        self.assertTrue(records("tram"), moved)
+        self.assertTrue(robots("stadium"), moved)
         self.run_dance(restore=True)
 
     def test_shared_scene_budget_and_independent_generation_release(self):
