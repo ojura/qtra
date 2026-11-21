@@ -31,6 +31,7 @@ from __future__ import annotations
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 
@@ -45,43 +46,137 @@ BUILD = preset_tree(ROOT)
 UNITS = ("src/agent/trap_gateway.cpp", "src/agent/patch_service.cpp", "src/agent/got_site.cpp")
 
 
+class FakeImage:
+    """What compare_code reads of a host: its symbols by name, and its file
+    for the words of its own GOT (inline_patch.got_targets, filled in here)."""
+
+    def __init__(self, symbols: dict[str, int], got: dict[int, set[str]] | None = None) -> None:
+        self.binary = Path(f"/nonexistent/host-{id(self)}")
+        self.symbols = []
+        self.by_name = {name: [types.SimpleNamespace(name=name, address=address, kind="FUNC")]
+                        for name, address in symbols.items()}
+        inline_patch._GOT_TARGETS[str(self.binary)] = got or {}
+
+    def lookup(self, name: str, file: str | None = None) -> list:
+        return self.by_name.get(name, [])
+
+
+SYMBOLS = {"f": 0x401000, "g": 0x401100, "obj": 0x402000, "lambda_typeinfo": 0x404010,
+           "vtable_neighbour": 0x404000, "disposer": 0x405000}
+
+
 def listing(lines: list[str]) -> str:
     return "\n".join(lines) + "\n"
 
 
-class Normalizing(unittest.TestCase):
-    """_instructions on objdump text written here."""
+def compare(host: list[str], built: list[str], got: dict[int, set[str]] | None = None) -> str | None:
+    return inline_patch.compare_code(FakeImage(SYMBOLS, got), listing(host), listing(built), "test")
 
-    def setUp(self) -> None:
-        self.image = HostImage.__new__(HostImage)
-        self.image.by_name = {}
+
+class Accepted(unittest.TestCase):
+    """What linking changes, which each fix accepts."""
 
     def test_padding_is_left_out_and_a_local_branch_is_compared_by_its_target(self) -> None:
-        host = listing([
-            "   10:\ttest   %rdi,%rdi",
-            "   13:\tje     20 <f+0x10>",
-            "   15:\tnop",
-            "   16:\tmov    %rdi,%rax",
-            "   19:\tret",
-            "   20:\txor    %eax,%eax",
-            "   22:\tret",
-        ])
-        built = listing([
-            "    0:\ttest   %rdi,%rdi",
-            "    3:\tje     18 <f+0x18>",
-            "    5:\tnopl   0x0(%rax,%rax,1)",
-            "    a:\tmov    %rdi,%rax",
-            "    d:\tret",
-            "    e:\tdata16 cs nopw 0x0(%rax,%rax,1)",
-            "   18:\txor    %eax,%eax",
-            "   1a:\tret",
-        ])
-        self.assertEqual(inline_patch._instructions(self.image, host),
-                         inline_patch._instructions(self.image, built))
+        host = ["   10:\ttest   %rdi,%rdi", "   13:\tje     20 <f+0x10>", "   15:\tnop",
+                "   16:\tmov    %rdi,%rax", "   19:\tret", "   20:\txor    %eax,%eax", "   22:\tret"]
+        built = ["    0:\ttest   %rdi,%rdi", "    3:\tje     18 <f+0x18>", "    5:\tnopl   0x0(%rax,%rax,1)",
+                 "    a:\tmov    %rdi,%rax", "    d:\tret", "    e:\tdata16 cs nopw 0x0(%rax,%rax,1)",
+                 "   18:\txor    %eax,%eax", "   1a:\tret"]
+        self.assertIsNone(compare(host, built))
 
     def test_a_cold_part_is_in_the_unlikely_section(self) -> None:
         self.assertEqual(inline_patch.text_section("f.cold"), ".text.unlikely.f")
         self.assertEqual(inline_patch.text_section("f"), ".text.f")
+
+    def test_a_got_load_of_a_symbol_the_host_defines_is_relaxed_to_lea(self) -> None:
+        self.assertIsNone(compare(
+            ["  100:\tlea    0x1000(%rip),%rax        # 402000 <obj>", "  107:\tret"],
+            ["    0:\tmov    0x0(%rip),%rax        # 7 <f+0x7>\t3: R_X86_64_REX_GOTPCRELX\tobj-0x4",
+             "    7:\tret"]))
+
+    def test_a_got_load_of_a_librarys_symbol_stays_a_load(self) -> None:
+        self.assertIsNone(compare(
+            ["  100:\tmov    0x1000(%rip),%rax        # 402ff0 <lib_var@GLIBC_2.32>", "  107:\tret"],
+            ["    0:\tmov    0x0(%rip),%rax        # 7 <f+0x7>\t3: R_X86_64_REX_GOTPCRELX\tlib_var-0x4",
+             "    7:\tret"]))
+
+    def test_a_read_of_the_hosts_own_got_word_is_its_relocations_symbol(self) -> None:
+        self.assertIsNone(compare(
+            ["  100:\tcmp    0x1000(%rip),%rdx        # 403008 <_GLOBAL_OFFSET_TABLE_+0x8>", "  107:\tret"],
+            ["    0:\tcmp    0x0(%rip),%rdx        # 7 <f+0x7>\t3: R_X86_64_REX_GOTPCRELX\tdisposer-0x4",
+             "    7:\tret"],
+            got={0x403008: {"disposer"}}))
+
+    def test_a_host_reference_is_compared_by_its_address_not_the_name_objdump_picks(self) -> None:
+        self.assertIsNone(compare(
+            ["  100:\tlea    0x1000(%rip),%rax        # 404010 <vtable_neighbour+0x10>", "  107:\tret"],
+            ["    0:\tlea    0x0(%rip),%rax        # 7 <f+0x7>\t3: R_X86_64_PC32\tlambda_typeinfo-0x4",
+             "    7:\tret"]))
+
+
+class StillDiffering(unittest.TestCase):
+    """The boundary of each fix: a real difference is still reported."""
+
+    def test_a_changed_immediate_or_displacement(self) -> None:
+        # Guards the padding fix and the masking of %rip displacements: other
+        # operands are compared as they are.
+        self.assertIsNotNone(compare(["  100:\tadd    $0x5,%rax", "  104:\tret"],
+                                     ["    0:\tadd    $0x6,%rax", "    4:\tret"]))
+        self.assertIsNotNone(compare(["  100:\tmov    0x8(%rdi),%rax", "  104:\tret"],
+                                     ["    0:\tmov    0x10(%rdi),%rax", "    4:\tret"]))
+
+    def test_a_tail_call_at_the_end_reaches_its_function(self) -> None:
+        # The last instruction has no following one to measure its field
+        # against; a field with nothing after it ends the instruction.
+        self.assertIsNone(compare(["  100:\tjmp    401000 <f>"],
+                                  ["    0:\tjmp    5 <g+0x5>\t1: R_X86_64_PLT32\tf-0x4"]))
+
+    def test_a_call_to_another_function(self) -> None:
+        # Guards the address comparison: the host's call reaches f, the
+        # object's relocation resolves to g.
+        self.assertIsNotNone(compare(
+            ["  100:\tcall   401000 <f>", "  105:\tret"],
+            ["    0:\tcall   5 <f+0x5>\t1: R_X86_64_PLT32\tg-0x4", "    5:\tret"]))
+
+    def test_a_local_branch_to_another_instruction(self) -> None:
+        # Guards the branch-by-instruction comparison: the padding around it is
+        # the same, the instruction reached is not.
+        host = ["   10:\ttest   %rdi,%rdi", "   13:\tje     20 <f+0x10>", "   15:\tnop",
+                "   16:\tmov    %rdi,%rax", "   19:\tret", "   20:\txor    %eax,%eax", "   22:\tret"]
+        built = ["    0:\ttest   %rdi,%rdi", "    3:\tje     9 <f+0x9>", "    5:\tnop",
+                 "    6:\tmov    %rdi,%rax", "    9:\tret", "   10:\txor    %eax,%eax", "   12:\tret"]
+        self.assertIsNotNone(compare(host, built))
+
+    def test_an_added_instruction_and_one_that_only_resembles_padding(self) -> None:
+        # Guards the padding fix: only nop forms are left out, and a prefix
+        # before a real instruction (the start of a thread-local access) is not.
+        self.assertIsNotNone(compare(["  100:\tmov    %rdi,%rax", "  103:\tadd    $0x1,%rax", "  107:\tret"],
+                                     ["    0:\tmov    %rdi,%rax", "    3:\tret"]))
+        self.assertIsNotNone(compare(
+            ["  100:\tdata16 lea 0x1000(%rip),%rdi        # 402000 <obj>", "  108:\tret"],
+            ["    0:\tret"]))
+
+    def test_another_address_where_objdump_prints_the_same_nearby_symbol(self) -> None:
+        # Guards the address comparison: the host points at obj+0x10, the
+        # object's relocation at obj+0x8; the names alone would agree.
+        self.assertIsNotNone(compare(
+            ["  100:\tlea    0x1000(%rip),%rax        # 402010 <obj+0x10>", "  107:\tret"],
+            ["    0:\tlea    0x0(%rip),%rax        # 7 <f+0x7>\t3: R_X86_64_PC32\tobj+0x4", "    7:\tret"]))
+
+    def test_a_got_load_of_a_symbol_the_host_defines_against_one_a_library_defines(self) -> None:
+        # Guards the library-symbol fix: the host's relaxed lea of obj is not
+        # the object's load of a library's lib_var.
+        self.assertIsNotNone(compare(
+            ["  100:\tlea    0x1000(%rip),%rax        # 402000 <obj>", "  107:\tret"],
+            ["    0:\tmov    0x0(%rip),%rax        # 7 <f+0x7>\t3: R_X86_64_REX_GOTPCRELX\tlib_var-0x4",
+             "    7:\tret"]))
+
+    def test_a_read_of_a_got_word_that_holds_another_symbol(self) -> None:
+        # Guards the own-GOT-word fix: the word holds g, the object asked for f.
+        self.assertIsNotNone(compare(
+            ["  100:\tcmp    0x1000(%rip),%rdx        # 403008 <_GLOBAL_OFFSET_TABLE_+0x8>", "  107:\tret"],
+            ["    0:\tcmp    0x0(%rip),%rdx        # 7 <f+0x7>\t3: R_X86_64_REX_GOTPCRELX\tf-0x4", "    7:\tret"],
+            got={0x403008: {"g"}}))
 
 
 @unittest.skipUnless((BUILD / "qt_runtime_cube").exists(), "this build tree has no host")
