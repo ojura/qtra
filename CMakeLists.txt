@@ -432,16 +432,6 @@ set_target_properties(agent_snippet_render_probe PROPERTIES
     PREFIX "" OUTPUT_NAME "agent_snippet_render_probe")
 agent_module(agent_snippet_render_probe)
 
-# Puts back the context that was current before the cube draws outside its
-# paint, in a host whose cube is built before it does so itself.
-add_library(agent_snippet_cube_forced_frame MODULE snippets/cube_forced_frame_context.cpp)
-target_include_directories(agent_snippet_cube_forced_frame PRIVATE include src)
-target_link_libraries(agent_snippet_cube_forced_frame PRIVATE
-    Qt6::Core Qt6::Gui Qt6::Widgets Qt6::OpenGL Qt6::OpenGLWidgets)
-set_target_properties(agent_snippet_cube_forced_frame PROPERTIES
-    PREFIX "" OUTPUT_NAME "agent_snippet_cube_forced_frame")
-agent_module(agent_snippet_cube_forced_frame)
-
 # Scene modifications. Each one installs a persistent draw hook on
 # CubeWidget::frameRendered and accepts {"restore": true} to take itself
 # back off. They read private CubeWidget state for the frame's angle,
@@ -463,48 +453,6 @@ target_link_libraries(agent_snippet_window_capture PRIVATE Qt6::Widgets Qt6::Ope
 set_target_properties(agent_snippet_window_capture PROPERTIES
     PREFIX "" OUTPUT_NAME "agent_snippet_window_capture")
 agent_module(agent_snippet_window_capture)
-
-# Keeps a host built before the descriptor's executor field to the executor a
-# module declares there, by wrapping the handlers in the host's command table:
-# see the file. It reads the host's private types, so access control is off.
-# Keeps every event a host built before it kept them itself publishes, and
-# answers event.history from them; see the file. It reads the host's private
-# types, so access control is off.
-add_library(agent_snippet_event_history_keeper MODULE src/agent/modules/event_history_keeper.cpp)
-target_include_directories(agent_snippet_event_history_keeper PRIVATE include src)
-target_link_libraries(agent_snippet_event_history_keeper PRIVATE Qt6::Core)
-target_compile_options(agent_snippet_event_history_keeper PRIVATE -fno-access-control)
-set_target_properties(agent_snippet_event_history_keeper PROPERTIES
-    PREFIX "" OUTPUT_NAME "agent_snippet_event_history_keeper")
-agent_module(agent_snippet_event_history_keeper)
-
-add_library(agent_snippet_executor_check MODULE src/agent/modules/executor_check.cpp)
-target_include_directories(agent_snippet_executor_check PRIVATE include src)
-target_link_libraries(agent_snippet_executor_check PRIVATE Qt6::Core)
-target_compile_options(agent_snippet_executor_check PRIVATE -fno-access-control)
-set_target_properties(agent_snippet_executor_check PROPERTIES
-    PREFIX "" OUTPUT_NAME "agent_snippet_executor_check")
-agent_module(agent_snippet_executor_check)
-
-# Puts the host's own handlers back into named command entries when it is
-# loaded, the way back from a module that wraps them: see the file. It reads
-# the host's private types, so access control is off.
-add_library(agent_snippet_command_restore MODULE src/agent/modules/command_restore.cpp)
-target_include_directories(agent_snippet_command_restore PRIVATE include src)
-target_link_libraries(agent_snippet_command_restore PRIVATE Qt6::Core)
-target_compile_options(agent_snippet_command_restore PRIVATE -fno-access-control)
-set_target_properties(agent_snippet_command_restore PROPERTIES
-    PREFIX "" OUTPUT_NAME "agent_snippet_command_restore")
-agent_module(agent_snippet_command_restore)
-
-# The admission fields of module.list for a host whose module record does not
-# hold them, from the stash entries the patch-service module's check writes.
-add_library(agent_snippet_admission_report MODULE src/agent/modules/admission_report.cpp)
-target_include_directories(agent_snippet_admission_report PRIVATE include src)
-target_link_libraries(agent_snippet_admission_report PRIVATE Qt6::Core)
-set_target_properties(agent_snippet_admission_report PROPERTIES
-    PREFIX "" OUTPUT_NAME "agent_snippet_admission_report")
-agent_module(agent_snippet_admission_report)
 
 add_library(agent_snippet_orbit_sphere MODULE snippets/orbit_sphere.cpp)
 target_include_directories(agent_snippet_orbit_sphere PRIVATE include src)
@@ -877,8 +825,7 @@ if(BUILD_TESTING)
 
     # A module that puts a printf and a counter into host functions the cube
     # does not own, and counts the calls of any function, local ones included,
-    # which it resolves with elf_object.cpp, for tests/test_patch_any_function.py
-    # and tests/test_patch_bind_bridge.py.
+    # which it resolves with elf_object.cpp, for tests/test_patch_any_function.py.
     add_library(test_patch_tracer MODULE tests/patch_tracer_module.cpp src/agent/elf_object.cpp)
     target_include_directories(test_patch_tracer PRIVATE include src)
     target_link_libraries(test_patch_tracer PRIVATE Qt6::Core)
@@ -902,84 +849,6 @@ if(BUILD_TESTING)
         Qt6::Core Qt6::Gui Qt6::Widgets Qt6::OpenGL Qt6::OpenGLWidgets)
     set_target_properties(test_drawing_probe PROPERTIES PREFIX "" OUTPUT_NAME "test_drawing_probe")
     agent_module(test_drawing_probe)
-
-    # The general patch_bind, the operator's release and the module check, for a
-    # host built before them: see the file. It contains the interface record of
-    # the host it is meant for, built from that host's build directory, which
-    # it only reads, or taken from the running host, where the bridge installed
-    # before it publishes the record its check uses. tests/test_patch_bind_bridge.py
-    # drives it against such a host when RUNTIME_AGENT_UNMODIFIED_HOST names one.
-    set(RUNTIME_AGENT_BRIDGE_HOST_BUILD_DIR "" CACHE PATH
-        "build directory of the host the bridge is meant for; empty builds it without a module check")
-    set(RUNTIME_AGENT_BRIDGE_HOST_REVISION "" CACHE STRING
-        "git revision that host was built from, when its source tree has moved on since; empty reads the tree as it is")
-    set(RUNTIME_AGENT_BRIDGE_HOST_RECORD_OF "" CACHE STRING
-        "a running host (PID or socket), or an executable holding a record, whose record, as its check uses it, the bridge takes in place of the build directory's")
-    set(BRIDGE_HOST_RECORD "${CMAKE_BINARY_DIR}/generated/bridge_host_record.h")
-    if(RUNTIME_AGENT_BRIDGE_HOST_RECORD_OF)
-        add_custom_command(OUTPUT ${BRIDGE_HOST_RECORD}
-            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/module_interface.py bridge-header
-                    --header ${BRIDGE_HOST_RECORD}
-                    --record-of ${RUNTIME_AGENT_BRIDGE_HOST_RECORD_OF}
-            DEPENDS ${CMAKE_SOURCE_DIR}/tools/module_interface.py
-            COMMENT "Taking the interface record of the running host the bridge is meant for"
-            VERBATIM)
-    elseif(RUNTIME_AGENT_BRIDGE_HOST_BUILD_DIR)
-        set(bridge_revision)
-        if(RUNTIME_AGENT_BRIDGE_HOST_REVISION)
-            set(bridge_revision --revision ${RUNTIME_AGENT_BRIDGE_HOST_REVISION})
-        endif()
-        add_custom_command(OUTPUT ${BRIDGE_HOST_RECORD}
-            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/module_interface.py bridge-header
-                    --header ${BRIDGE_HOST_RECORD}
-                    --build-dir ${RUNTIME_AGENT_BRIDGE_HOST_BUILD_DIR} --target qt_runtime_cube
-                    ${bridge_revision}
-                    --build-id-of ${RUNTIME_AGENT_BRIDGE_HOST_BUILD_DIR}/qt_runtime_cube
-            DEPENDS ${CMAKE_SOURCE_DIR}/tools/module_interface.py
-                    ${RUNTIME_AGENT_BRIDGE_HOST_BUILD_DIR}/qt_runtime_cube
-            COMMENT "Recording the interface of the host the bridge is meant for"
-            VERBATIM)
-    else()
-        add_custom_command(OUTPUT ${BRIDGE_HOST_RECORD}
-            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/module_interface.py bridge-header
-                    --header ${BRIDGE_HOST_RECORD}
-            DEPENDS ${CMAKE_SOURCE_DIR}/tools/module_interface.py
-            VERBATIM)
-    endif()
-    add_library(agent_patch_bind_bridge MODULE
-        ${BRIDGE_HOST_RECORD}
-        src/agent/patch_bind_bridge.cpp
-        src/agent/module_interface.cpp
-        src/agent/elf_object.cpp
-        src/agent/patch_service.cpp
-        src/agent/trap_gateway.cpp
-        src/agent/got_registry.cpp
-        src/agent/got_site.cpp
-        src/agent/spin_drain.cpp
-        src/agent/patch_manager.cpp
-        src/agent/patch_registry.cpp
-        src/agent/prologue_relocation.cpp
-        src/agent/patch_site.cpp
-        src/agent/entry_hotpatch.cpp
-        src/agent/write_admission.cpp
-        src/agent/quiescence_providers.cpp
-        src/agent/coverage_manifest.cpp
-        src/agent/build_id.cpp
-    )
-    target_include_directories(agent_patch_bind_bridge
-        PRIVATE include src ${CMAKE_BINARY_DIR}/generated)
-    target_link_libraries(agent_patch_bind_bridge PRIVATE Qt6::Core ${CMAKE_DL_LIBS})
-    # Each bridge takes its range of binding ids when it is installed, above
-    # the range of the bridge it comes in on top of (see the file).
-    target_compile_definitions(agent_patch_bind_bridge PRIVATE
-        "RUNTIME_AGENT_BRIDGE_HOST_RECORD=\"${BRIDGE_HOST_RECORD}\"")
-    # Its table of the newer module-ABI calls (host_extensions.h) learns which
-    # module calls from the host's module context, a private type of the host's
-    # header, as the declared-executor check reads the command table.
-    target_compile_options(agent_patch_bind_bridge PRIVATE -fno-access-control)
-    set_target_properties(agent_patch_bind_bridge PROPERTIES
-        PREFIX "" OUTPUT_NAME "agent_patch_bind_bridge")
-    limit_module_exports(agent_patch_bind_bridge)
 
     # A host whose functions were certainly inlined, for patching an inlined
     # function as a set (tests/test_inline_patch.py). Its fixture is compiled

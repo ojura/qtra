@@ -258,14 +258,6 @@ std::uint64_t PatchManager::takeBindingId() noexcept
     return nextBindingId();
 }
 
-void PatchManager::startBindingIdsAt(const std::uint64_t first) noexcept
-{
-    std::uint64_t current = nextBinding.load(std::memory_order_relaxed);
-    while (current < first
-           && !nextBinding.compare_exchange_weak(current, first, std::memory_order_relaxed)) {
-    }
-}
-
 bool PatchManager::prepareBinding(void* replacement,
                                   PatchBinding& binding,
                                   std::string& error) const

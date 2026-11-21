@@ -3,11 +3,9 @@
 // The executor a module declares in its descriptor (RuntimeAgentSnippet's
 // executor_utf8), kept to by snippet.run and snippet.release: when a request
 // names another, which request is refused, and the refusal's code and words.
-// The host uses it (runtime_agent.cpp), and so does the module that keeps a
-// host built before the field to the declaration (modules/executor_check.cpp),
-// so both refuse alike.
+// The host uses it (runtime_agent.cpp).
 //
-// Qt Core only and inline, so a module for an older host includes it.
+// Qt Core only and inline.
 
 #include <QJsonObject>
 #include <QJsonValue>

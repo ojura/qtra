@@ -160,37 +160,7 @@ without a record is refused unless `snippet.load` is given
 `acceptedHeaders` for every module; `stamped` is true for one admitted by its
 interface, with or without accepted headers, and `targetBuildId`, where a
 module reports one, is information only. `hello` reports the running
-`buildId`. A host built before the module check gets the check from the
-patch-service module (`src/agent/patch_bind_bridge.cpp`), whose check writes
-each module's verdict into the host's stash, under
-`general patch_bind bridge/admission/<handle>`, `<handle>` as `module.list`
-writes it, as a JSON object of the same three fields and the `path` of the file
-the verdict was decided for (`src/agent/module_admission.h` is their one
-definition). A module that host's own check let in has `admittedBy` `stamp`
-when its build id was compared with the host's, or `unchecked` when it reported
-none, with no headers compared. The entries are in memory only, since a handle
-names a module of this process, and an entry stays after its module is closed,
-so the loader can give its handle to another file; the `path` tells the two
-apart. The admission report (`src/agent/modules/admission_report.cpp`), an
-ordinary module, binds `ModuleRegistry::describe` through `patch_bind` and adds
-the three fields to `module.list` from the entry of the module's handle when
-that entry was decided for the module's path; it installs nothing on a host that
-reports admission itself. An entry without a `path`, which generations of the
-patch-service module before 0f2686d wrote, is not used: a later generation's
-install completes it with the module's path while the generation that wrote it
-is installed below, a one-off conversion. The report's `{"action": "status"}`
-lists under `withoutVerdict` every loaded module `module.list` shows without
-the fields, by `id`, `handle` and `path`, with the `reason` (no entry, an entry
-that holds no verdict, one written without a path, one decided for another
-file, or the report not installed), and names the entry's writer when another
-module than the patch-service module wrote it; under `verdictsWrittenByAnother`
-it lists the modules whose fields come from an entry another module wrote for
-the module's own path (`id`, `handle`, `path`, `writerId`, `writerName`), read
-at the request with one `stash_list`. The check's
-status lists under `stashRefused` each handle whose entry the stash refused to
-take, with the `moduleId`, the `path` and the stash's `code` (-2 when another
-module wrote the entry under that key: the host lets only the writer's
-descriptor name overwrite it).
+`buildId`. The three fields have one definition, `src/agent/module_admission.h`.
 
 `module.list` reports `declaresRelease`, `hadSuccessfulRun`, `hadAttemptedRun`,
 and the recorded `lastExecutor`/`lastTarget` for each snippet module. A module
@@ -286,11 +256,8 @@ not follow them.
   `{"name": <descriptor name>, "executor": "gui" | "render" | "object",
   "installed": <bool>}` before the module does anything else, and changes
   nothing; it is how a host built before the field, and a tool talking to one,
-  learn the executor. In such a host, `agent_snippet_executor_check.so` keeps to
-  the declaration by wrapping the handlers of the host's `snippet.run` and
-  `snippet.release` commands in its command table (see the module's file), with
-  the same refusal (`src/agent/declared_executor.h`); its status
-  (`{"action": "status"}`) lists the last refusals with their total. `reload` runs a new generation under
+  learn the executor. The refusal's code and words have one definition,
+  `src/agent/declared_executor.h`. `reload` runs a new generation under
   the executor `module.list` reports, or else the one it answers to describe. A
   module that does not answer runs the question as an ordinary run; `reload`
   then treats that run as the new generation's, under the executor recorded
@@ -326,12 +293,6 @@ not follow them.
   layers in its release (`command_remove`). `help` with `{"detail": true}`
   lists each command with what it reads, whether the host handles it, and its
   layers, newest first, with their owners.
-- **The newer calls on an older host:** `host_extensions.h` gives a module
-  `patch_bind_set`, `patch_unbind_set`, `patch_bind_slot` and `patch_bind_trap`
-  from the host's own struct when it has them, and otherwise from the table
-  the installed patch-service module publishes in the stash under
-  `agent host extensions/table` (in memory only, dropped when that generation
-  is released), so a module calls them the same way on either host.
 - **A trap gateway:** `patch_bind_trap` (agent_abi.h) redirects a function
   the jump redirect refuses (a one-byte first instruction, an indirect jump in
   its body, a branch into the bytes a jump would take) by one INT3 over its
@@ -433,7 +394,7 @@ into them do not pass through the entry.
   with each one's offset and size, and `offset` names the one meant, as `0x`
   hex the way a status reports it, as decimal text or as a whole number. Every
   reader of these three fields (`patch.check`, `patch.release`,
-  `symbol.resolve`, the patch-service module's `check` and `release`) reads
+  `symbol.resolve`) reads
   them by `functionRequestFrom` in `src/agent/function_json.h`, so a malformed
   address or offset is refused with the same words by each.
   `removeGateways: true` also puts the function's own opening bytes back at each

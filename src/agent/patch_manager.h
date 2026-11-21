@@ -204,11 +204,6 @@ public:
     // entry in the process, so the id alone finds its entry.
     [[nodiscard]] bool holds(std::uint64_t id) const noexcept;
 
-    // Moves the next id handed out by this copy of the code up to first, when
-    // it is below. A copy compiled into a module that patches beside another
-    // patcher (patch_bind_bridge.cpp) calls this before its first binding, so
-    // its ids are apart from the other's.
-    static void startBindingIdsAt(std::uint64_t first) noexcept;
     // The next id from the one counter every binding takes its id from, an
     // entry's or a slot's (GotRegistry, through PatchService), so an id names
     // one binding in the whole process.

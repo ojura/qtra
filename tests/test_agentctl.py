@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import socket
+import subprocess
 import tempfile
 import threading
 import time
@@ -716,16 +717,6 @@ class RunGenerationTests(unittest.TestCase):
                 self.assertEqual((ran["executor"]["executor"], ran["executor"]["source"]), ("render", "host"))
                 self.assertEqual(client.runs, [("12", None, {"describe": True}), ("12", None, {"x": 1})])
 
-    def test_with_nothing_recorded_the_describe_question_names_no_executor(self) -> None:
-        # A host that keeps a module to its declared executor without listing it
-        # (the older host with the executor check): the question goes with no
-        # executor, the host runs it under render, and the module's answer
-        # names the executor of the run.
-        client = ScriptedClient([self.BEFORE_THE_FIELD], answers={"12": describes("render")}, keeps={"12": "render"})
-        ran = run_generation(client, "12", None, None, None, {"stateFile": "s"}, 5)
-        self.assertEqual(ran["executor"], {"executor": "render", "source": "describe"})
-        self.assertEqual(client.runs, [("12", None, {"describe": True}), ("12", "render", {"stateFile": "s"})])
-
     def test_a_module_without_describe_runs_where_the_outgoing_generation_ran(self) -> None:
         for host, entry in self.DECLARING_NONE.items():
             with self.subTest(host=host):
@@ -812,23 +803,32 @@ class ManifestTests(unittest.TestCase):
 
 class UpAdmissionTests(unittest.TestCase):
     """agentctl up asks tools/module_interface.py whether the host would admit
-    each module file, and loads nothing when one would be refused. The host
-    here is one built before records existed, whose record the patch_bind
-    bridge keeps in its stash."""
+    each module file, and loads nothing when one would be refused. The host's
+    record is read from the file its process runs, as for a real host: a copy
+    of sleep with the record embedded, running for the length of a test."""
 
     HOST = {"headers": {"source:src/w.h": {"digest": "a", "as": ["include:w.h"]}}, "layout": "L"}
 
     class Host:
         def __init__(self, record: dict) -> None:
-            self.record, self.loads = record, []
+            import module_interface
+            import shutil
+            self.loads: list[dict] = []
+            self.folder = tempfile.TemporaryDirectory()
+            executable = Path(self.folder.name) / "host"
+            shutil.copyfile(shutil.which("sleep"), executable)
+            executable.chmod(0o755)
+            module_interface.embed(executable, record)
+            self.process = subprocess.Popen([str(executable), "60"])
+
+        def close(self) -> None:
+            self.process.kill()
+            self.process.wait()
+            self.folder.cleanup()
 
         def request(self, command: str, params: dict | None = None, on_event: Any = None) -> Any:
             if command == "hello":
-                return {"pid": os.getpid(), "uid": os.getuid(), "buildId": "b"}
-            if command == "stash.get":
-                import base64
-                return {"key": params["key"], "moduleId": "16",
-                        "base64": base64.b64encode(json.dumps(self.record).encode()).decode()}
+                return {"pid": self.process.pid, "uid": os.getuid(), "buildId": "b"}
             if command == "module.list":
                 return []
             if command == "snippet.load":
@@ -846,6 +846,7 @@ class UpAdmissionTests(unittest.TestCase):
     def test_a_module_the_host_would_refuse_stops_the_bring_up_before_anything_loads(self) -> None:
         import module_interface
         host = self.Host({**self.HOST, "digest": module_interface.DIGEST_METHOD})
+        self.addCleanup(host.close)
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
             self.module(folder, "agrees.so", "a")
@@ -854,7 +855,7 @@ class UpAdmissionTests(unittest.TestCase):
             code, report = bring_up(host, manifest, folder, {})
         self.assertEqual(code, 1)
         self.assertEqual(host.loads, [])
-        self.assertEqual(report["hostRecord"]["from"], "stash")
+        self.assertEqual(report["hostRecord"]["from"], f"/proc/{host.process.pid}/exe")
         verdicts = {m["path"]: m["predictedAdmission"] for m in report["modules"]}
         self.assertFalse(any("admission" in m for m in report["modules"]), report)
         self.assertTrue(verdicts["agrees.so"]["admitted"])
@@ -886,6 +887,7 @@ class UpAdmissionTests(unittest.TestCase):
                 return {"data": {"outcome": "completed", "result": {}}}
 
         host = Admitting({**self.HOST, "digest": module_interface.DIGEST_METHOD})
+        self.addCleanup(host.close)
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
             self.module(folder, "agrees.so", "a")
@@ -900,100 +902,33 @@ class UpAdmissionTests(unittest.TestCase):
 
 
 class AcceptRoute(unittest.TestCase):
-    """Where agentctl sends the headers a load accepts on a host built before
-    records existed: to the generation of the patch-service module whose check
-    decides loads now, asked from the newest down."""
-
-    # Statuses as the generations report them: 16 is built before the check,
-    # 34 from c3af3c4 (no `selected.open`), 49 and later from 27946cd on.
-    D889348 = {"redirected": True}
-
-    @staticmethod
-    def c3af3c4(selected: bool) -> dict:
-        return {"redirected": True, "stillSelected": selected, "moduleCheck": True}
-
-    @staticmethod
-    def later(ours: bool) -> dict:
-        return {"redirected": True, "moduleCheck": True,
-                "selected": {word: {"module": "49" if ours else "60", "ours": ours}
-                             for word in ("bindReplacement", "releaseBinding", "open")}}
+    """The headers a load accepts go to the host's own module check, in the
+    snippet.load request, and agentctl sends nothing else for them."""
 
     class Host:
-        def __init__(self, statuses: dict[str, dict]) -> None:
-            import module_interface
-            self.statuses, self.runs, self.loads, self.operations = statuses, [], [], {}
-            self.executors: list[tuple[str, str | None]] = []
-            self.modules = [{"id": module, "kind": "snippet", "name": module_interface.BRIDGE_NAME}
-                            for module in statuses] + [{"id": "50", "kind": "snippet", "name": "stage"}]
+        def __init__(self) -> None:
+            self.commands: list[tuple[str, dict | None]] = []
 
         def request(self, command: str, params: dict | None = None, on_event: Any = None) -> Any:
-            import base64
-            if command == "hello":
-                return {"pid": os.getpid(), "uid": os.getuid(), "buildId": "b"}
-            if command == "stash.get":
-                # The record entry names the last generation that wrote it,
-                # which need not be the one that decides.
-                return {"key": params["key"], "moduleId": "49",
-                        "base64": base64.b64encode(json.dumps({"headers": {}}).encode()).decode()}
-            if command == "module.list":
-                return self.modules
-            if command == "snippet.run":
-                self.runs.append((params["moduleId"], params["request"].get("action")))
-                self.executors.append((params["moduleId"], params.get("executor")))
-                operation = str(len(self.runs))
-                result = (self.statuses[params["moduleId"]] if params["request"].get("action") == "status"
-                          else {"accepted": params["request"]["headers"]})
-                self.operations[operation] = {"data": {"outcome": "completed", "result": result}}
-                return {"operationId": operation}
+            self.commands.append((command, params))
             if command == "snippet.load":
-                self.loads.append(params)
                 return {"moduleId": "61"}
             raise AssertionError(command)
 
-        def wait_for_operation(self, operation_id: str, *, timeout: float | None = None,
-                               on_event: Any = None) -> dict:
-            return self.operations[operation_id]
-
-    def load(self, host: "AcceptRoute.Host") -> dict:
+    def test_the_accepted_headers_go_in_the_load_request(self) -> None:
         from agentctl import load_module
+        host = self.Host()
         with tempfile.NamedTemporaryFile(suffix=".so") as module:
-            return load_module(host, Path(module.name), ["source:src/w.h"])
+            load_module(host, Path(module.name), ["source:src/w.h"])
+            self.assertEqual(host.commands, [("snippet.load", {"path": module.name,
+                                                                "acceptHeaders": ["source:src/w.h"]})])
 
-    def test_each_generation_runs_under_the_executor_it_declares_or_gui(self) -> None:
-        # Generations built before the patch-service module declared its
-        # executor, on a host whose module.list reports no declaration, run
-        # under PATCH_SERVICE_EXECUTOR; one whose declaration module.list
-        # reports runs under that one, which the fake gives as render to tell
-        # the two sources apart.
-        host = self.Host({"16": self.D889348, "34": self.c3af3c4(False), "49": self.later(True)})
-        self.load(host)
-        self.assertEqual(host.executors, [("49", "gui"), ("49", "gui")])
-        declaring = self.Host({"34": self.c3af3c4(False), "49": self.later(True)})
-        next(m for m in declaring.modules if m["id"] == "49")["declaredExecutor"] = "render"
-        self.load(declaring)
-        self.assertEqual(declaring.executors, [("49", "render"), ("49", "render")])
-
-    def test_the_newest_generation_that_decides_takes_the_accept(self) -> None:
-        host = self.Host({"16": self.D889348, "34": self.c3af3c4(False), "49": self.later(True)})
-        self.load(host)
-        self.assertEqual(host.runs, [("49", "status"), ("49", "accept")])
-        self.assertNotIn("acceptHeaders", host.loads[0])
-
-    def test_with_the_newest_released_the_check_below_takes_it(self) -> None:
-        # 49 released: its word no longer selects its function, and 34's
-        # check decides loads again, although 49 wrote the record entry.
-        host = self.Host({"16": self.D889348, "34": self.c3af3c4(True), "49": self.later(False)})
-        self.load(host)
-        self.assertEqual(host.runs, [("49", "status"), ("34", "status"), ("34", "accept")])
-
-    def test_without_a_deciding_generation_nothing_is_loaded(self) -> None:
-        host = self.Host({"16": self.D889348, "34": self.c3af3c4(False), "49": self.later(False)})
-        with self.assertRaises(ProtocolError) as refused:
-            self.load(host)
-        self.assertEqual(host.loads, [])
-        self.assertEqual([run for run in host.runs if run[1] == "accept"], [])
-        for module in ("16", "34", "49"):
-            self.assertIn(f'"id": "{module}"', str(refused.exception))
+    def test_without_accepted_headers_the_request_names_none(self) -> None:
+        from agentctl import load_module
+        host = self.Host()
+        with tempfile.NamedTemporaryFile(suffix=".so") as module:
+            load_module(host, Path(module.name))
+            self.assertEqual(host.commands, [("snippet.load", {"path": module.name})])
 
 
 class AdmissionReport(unittest.TestCase):
@@ -1022,19 +957,14 @@ class AdmissionReport(unittest.TestCase):
 
     def test_an_entry_without_the_fields_is_answered_as_not_reported(self):
         from agentctl import ADMISSION_NOT_REPORTED, admission_of
-        import module_interface
-        bridge = module_interface.BRIDGE_NAME
-        modules = [{"id": "16", "kind": "snippet", "name": bridge, "stamped": False},
-                   {"id": "34", "kind": "snippet", "name": bridge, "stamped": False},
-                   {"id": "49", "kind": "snippet", "name": bridge, "stamped": False},
-                   {"id": "50", "kind": "snippet", "path": "/s.so", "stamped": True},
+        modules = [{"id": "50", "kind": "snippet", "path": "/s.so", "stamped": True},
                    {"id": "51", "kind": "snippet", "path": "/d.so", "stamped": False}]
         host = self.Host(modules)
         for module in ("50", "51"):
             answer = admission_of(host, module)
             self.assertEqual(answer, {"by": None, "from": "module.list", "note": ADMISSION_NOT_REPORTED})
             self.assertNotIn("stamp", json.dumps(answer["by"]))
-        # Only module.list was asked: no bridge's status, no stash.
+        # Only module.list was asked.
         self.assertEqual(set(host.commands), {"module.list"})
         self.assertIsNone(admission_of(host, "99"))
 

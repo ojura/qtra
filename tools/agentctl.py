@@ -416,85 +416,14 @@ def module_from(args: argparse.Namespace, path: str) -> tuple[Path, bool]:
     return Path(built["output"]), True
 
 
-# Where agentctl runs the status and accept requests of a patch-service
-# generation built before the module declared its executor (gui, in
-# src/agent/patch_bind_bridge.cpp's descriptor): such a generation's check and
-# patch service work on the agent's thread, and it runs {"describe": true} as an
-# install request, so agentctl does not ask it. A generation that declares its
-# executor is run there when module.list reports the declaration; on a host
-# built before the descriptor field nothing reports it without asking, and
-# every generation is run here, which is the executor a declaring one names.
-# This goes when no host runs a generation built before the declaration.
-PATCH_SERVICE_EXECUTOR = "gui"
-
-
-def patch_service_executor(generation: JsonObject | None) -> str:
-    """The executor of a patch-service generation's status and accept requests:
-    the one module.list reports it declares, or PATCH_SERVICE_EXECUTOR."""
-    declared = (generation or {}).get("declaredExecutor")
-    return declared if declared in EXECUTORS else PATCH_SERVICE_EXECUTOR
-
-
-def deciding_bridge(client: "AgentClient", timeout: float = 10.0,
-                    on_event: EventHandler | None = None) -> tuple[str | None, list[JsonObject]]:
-    """The generation of the patch-service module whose check decides loads
-    now, in a host built before the module check, and what each generation
-    asked answered. The generations are asked for their status from the newest
-    down, and the first whose function ModuleRegistry::open selects is the
-    one: `selected.open.ours` in a generation that reports whose function each
-    word selects, and `stillSelected` with `moduleCheck` in one that does not
-    (c3af3c4). A released generation's word no longer selects its function, so
-    an accept sent to it would be kept by a check that decides nothing."""
-    import module_interface
-    generations = sorted((m for m in loaded_snippet_modules(client) if m.get("name") == module_interface.BRIDGE_NAME
-                          and str(m.get("id", "")).isdigit()), key=lambda m: int(m["id"]), reverse=True)
-    asked: list[JsonObject] = []
-    for generation in generations:
-        module_id = str(generation["id"])
-        executor = patch_service_executor(generation)
-        data = (run_snippet(client, module_id, executor, {"action": "status"}, None, timeout, on_event)
-                .get("finished") or {}).get("data") or {}
-        status = data.get("result") if data.get("outcome") == "completed" else None
-        if not isinstance(status, dict):
-            asked.append({"id": module_id, "executor": executor, "answer": data.get("error") or data.get("outcome")})
-            continue
-        opened = (status.get("selected") or {}).get("open")
-        decides = (opened.get("ours") is True if isinstance(opened, dict)
-                   else status.get("stillSelected") is True and status.get("moduleCheck") is True)
-        asked.append({"id": module_id, "executor": executor, "decides": decides})
-        if decides:
-            return module_id, asked
-    return None, asked
-
-
 def load_module(client: "AgentClient", path: Path, accept: list[str] | None = None, *,
-                timeout: float = 10.0, on_event: EventHandler | None = None) -> JsonObject:
+                on_event: EventHandler | None = None) -> JsonObject:
     """snippet.load of `path`, accepting the difference of the headers in
-    `accept` (tools/module_interface.py). A host built before records existed
-    takes that list through the generation of the patch-service module whose
-    check decides loads now (deciding_bridge), which is run for that file
-    first."""
+    `accept` (tools/module_interface.py), which the host's own module check
+    reads from the request."""
     params: JsonObject = {"path": str(path)}
     if accept:
-        import module_interface
-        _record, found = module_interface.host_record(client=client)
-        if found.get("from") == "stash":
-            deciding, asked = deciding_bridge(client, timeout, on_event)
-            if deciding is None:
-                raise ProtocolError(f"no generation of the {module_interface.BRIDGE_NAME} module decides loads in "
-                                    f"this host, so nothing would read the accepted headers for {path}; asked: "
-                                    f"{json.dumps(asked)}", "accept_refused")
-            executor = next(answer["executor"] for answer in asked if answer["id"] == deciding)
-            ran = run_snippet(client, deciding, executor,
-                              {"action": "accept", "path": str(path), "headers": list(accept)}, None, timeout,
-                              on_event)
-            data = (ran.get("finished") or {}).get("data") or {}
-            if data.get("outcome") != "completed":
-                raise ProtocolError(f"the {module_interface.BRIDGE_NAME} module {deciding}, whose check decides "
-                                    f"loads, did not take the accepted headers for {path}: "
-                                    f"{data.get('error') or data}", "accept_refused")
-        else:
-            params["acceptHeaders"] = list(accept)
+        params["acceptHeaders"] = list(accept)
     return client.request("snippet.load", params, on_event=on_event)
 
 
@@ -508,9 +437,8 @@ def loaded_snippet_modules(client: "AgentClient") -> list[JsonObject]:
 # What admission_of answers for a module whose module.list entry does not say
 # how it was let in.
 ADMISSION_NOT_REPORTED = (
-    "this host's module.list does not report how modules were let in. A host with the module check reports "
-    "it itself; on a host built before the check, the admission-report module "
-    "(src/agent/modules/admission_report.cpp) adds it from the verdicts the patch-service module's check keeps")
+    "this host's module.list does not report how modules were let in: the host was built before its module "
+    "registry recorded it (4f804ce)")
 
 
 def admission_of(client: "AgentClient", module_id: str) -> JsonObject | None:
@@ -840,7 +768,7 @@ def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[
     def load(entry: JsonObject) -> None:
         fresh = fresh_object_path(entry["source"])
         shutil.copy2(entry["source"], fresh)
-        entry["loaded"] = load_module(client, fresh, accept, timeout=timeout, on_event=on_event)
+        entry["loaded"] = load_module(client, fresh, accept, on_event=on_event)
         entry["result"].update(copiedTo=str(fresh), loaded=entry["loaded"])
 
     if replace:
@@ -1635,8 +1563,7 @@ def main(argv: list[str] | None = None) -> int:
                         f"Use 'agentctl.py reload' to load it as a new generation.",
                         file=sys.stderr,
                     )
-                loaded = load_module(client, Path(resolved), args.accept_header, timeout=args.timeout,
-                                     on_event=show_event)
+                loaded = load_module(client, Path(resolved), args.accept_header, on_event=show_event)
                 params: JsonObject = {"moduleId": loaded["moduleId"]}
                 if args.executor is not None:
                     params["executor"] = args.executor

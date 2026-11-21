@@ -164,9 +164,8 @@ struct FunctionQuery {
 [[nodiscard]] std::string objectName(const LoadedObject& object);
 
 // How a request names a function, by one rule for every reader of a request:
-// the protocol's patch.check, patch.release and symbol.resolve, the
-// patch-service module's check and release, and modules such as the test
-// tracer.
+// the protocol's patch.check, patch.release and symbol.resolve, and modules
+// such as the test tracer.
 //   symbol  "0x<hex>" is the function's address, taken as it is (object and
 //           offset are then not read); any other text is a name;
 //   object  where the name is looked up: "0x<hex>" is an address inside the

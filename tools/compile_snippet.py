@@ -436,9 +436,8 @@ def host_overlay(entry: CompileEntry, host: str) -> tuple[dict, dict, Path]:
         raise BuildOracleError(f"reading the host's interface record failed: {exc}") from exc
     if record is None:
         raise BuildOracleError(
-            f"host {host} has no interface record: it was built before records existed and the "
-            "patch_bind bridge has not installed the module check in it, so it checks build ids; "
-            "build for it without --host, stamped with its build id")
+            f"host {host} has no interface record: it was built before records existed, so it checks "
+            "build ids; build for it without --host, stamped with its build id")
     build_dir = find_build_dir(entry)
     source_tree = dict(module_interface.trees(build_dir))["source"]
     try:

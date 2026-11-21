@@ -85,44 +85,6 @@ DIGEST_METHOD = "declarations without comments, whitespace collapsed"
 NOT_COMPARED = frozenset({"source:include/agent/agent_abi.h"})
 
 
-_CONSTANT = re.compile(r'inline\s+constexpr\s+const\s+char\s*\*\s*(\w+)\s*=\s*"([^"\\]*)"\s*;')
-
-
-def header_constants(header: Path) -> dict[str, str]:
-    """The string constants a C++ header defines in the form
-    `inline constexpr const char* name = "text";`, by name. Tools and tests read
-    a name the core defines this way from its header instead of writing it a
-    second time."""
-    return dict(_CONSTANT.findall(header.read_text(encoding="utf-8")))
-
-
-def core_constant(header: str, name: str, purpose: str) -> str:
-    """The constant `name` that `header` (a path in this checkout, such as
-    "src/agent/module_admission.h", or an absolute path) defines, for a reader that needs it
-    `purpose`. A header that moved, or a constant written in another form,
-    fails with the header, the constant and the purpose named, at the import
-    of whatever reads it, instead of as an unrelated error later."""
-    path = Path(__file__).resolve().parents[1] / header
-    try:
-        constants = header_constants(path)
-    except OSError as error:
-        raise RuntimeError(f"reading {path} failed ({error.strerror}); the tools read the constant {name} "
-                           f"there {purpose}") from error
-    if name not in constants:
-        raise RuntimeError(f'{path} does not define {name} in the form `inline constexpr const char* {name} '
-                           f'= "...";`; the tools read it there {purpose}')
-    return constants[name]
-
-
-# The patch-service module's name (src/agent/patch_bind_bridge.cpp and the
-# admission report take it from the same constant), by which tools find its
-# generations in module.list, and where it puts the record of a host built
-# before records existed, by the stash's <module name>/<what> convention.
-BRIDGE_NAME = core_constant(
-    "src/agent/module_admission.h", "checkModuleName",
-    "to find the patch-service module's generations in module.list and to name the stash key of a "
-    "host's interface record")
-BRIDGE_RECORD_KEY = f"{BRIDGE_NAME}/interface"
 LAYOUT_FLAG_PREFIXES = (
     "-std=", "-m", "-fabi-version", "-fpack-struct", "-fshort-enums", "-fshort-wchar",
     "-D_GLIBCXX", "-U_GLIBCXX", "-D_FILE_OFFSET_BITS", "-D_TIME_BITS", "-frtti", "-fno-rtti",
@@ -453,9 +415,7 @@ def host_record(host: str | Path | None = None, client: Any = None) -> tuple[dic
     `host` is a running host's PID or socket, or an executable. A running host's
     record is read from the file its process was started from (/proc/<pid>/exe),
     which is the one it checks against; a host built before records existed
-    has one only when the patch_bind bridge has installed the check in it, and
-    the bridge keeps the record in the host's stash under BRIDGE_RECORD_KEY.
-    `client` is a connected agentctl client of that host, when the caller has
+    has none. `client` is a connected agentctl client of that host, when the caller has
     one. Where it was found includes the host's build id: the one a running
     host reports, or the one the executable's build-id note holds (None when
     it has none)."""
@@ -469,7 +429,7 @@ def host_record(host: str | Path | None = None, client: Any = None) -> tuple[dic
         except BuildIdError:
             build_id = None
         return read(path), {"from": str(path.resolve()), "buildId": build_id}
-    from agentctl import AgentClient, ProtocolError  # noqa: PLC0415
+    from agentctl import AgentClient  # noqa: PLC0415
     own_client = None
     if client is None:
         if pid is not None:
@@ -483,16 +443,8 @@ def host_record(host: str | Path | None = None, client: Any = None) -> tuple[dic
             raise RuntimeError("the host does not run as this user")
         exe = Path(f"/proc/{hello['pid']}/exe")
         record = read(exe)
-        if record is not None:
-            return record, {"from": str(exe), "pid": hello["pid"], "buildId": hello.get("buildId")}
-        try:
-            entry = client.request("stash.get", {"key": BRIDGE_RECORD_KEY})
-        except ProtocolError:
-            return None, {"from": None, "pid": hello["pid"], "buildId": hello.get("buildId")}
-        import base64  # noqa: PLC0415
-        record = json.loads(base64.b64decode(entry["base64"]))
-        return record, {"from": "stash", "bridge": str(entry.get("moduleId")), "pid": hello["pid"],
-                        "buildId": hello.get("buildId")}
+        return record, {"from": str(exe) if record is not None else None, "pid": hello["pid"],
+                         "buildId": hello.get("buildId")}
     finally:
         if own_client is not None:
             own_client.close()
@@ -583,56 +535,11 @@ def search_path_with(arguments: Sequence[str], overlay_root: Path, source_tree: 
     return out
 
 
-def record_target(build_dir: Path, target: str, binary: Path | None,
-                  revision: str | None = None) -> dict:
-    """The record of a CMake target, from the source tree as it is, or as it was
-    at a git revision (record_at_revision)."""
-    if revision is None:
-        record = record_for(compilations_of(build_dir, target), trees(build_dir), build_dir)
-    else:
-        record = record_at_revision(build_dir, target, revision)
+def record_target(build_dir: Path, target: str, binary: Path | None) -> dict:
+    """The record of a CMake target, from the source tree as it is."""
+    record = record_for(compilations_of(build_dir, target), trees(build_dir), build_dir)
     if binary is not None:
         embed(binary, record)
-    return record
-
-
-def record_at_revision(build_dir: Path, target: str, revision: str) -> dict:
-    """The record of a target as built from a git revision, for a host linked
-    from a commit its build directory has moved on from: that directory may
-    have been configured again since, so its compile database describes
-    today's sources.
-
-    The revision's tree is extracted and configured with its own preset into
-    its own tree (compile_snippet.configure_tree), with the Qt `build_dir` was
-    configured with (else the one qt_location finds), and every compilation of the target in that tree's
-    database is run against it; the target's AUTOMOC output is generated there
-    first (compile_snippet.refresh_autogen, which runs nothing else). So the
-    record names the headers the target read at that revision and their
-    content then. Header names are the same as for a record made in place,
-    and buildDir is `build_dir`, the host's build directory; the blob ids are
-    written into `build_dir`'s repository."""
-    source = dict(trees(build_dir))["source"]
-    found_qt = compile_snippet.qt_of_tree(build_dir / "CMakeCache.txt") or compile_snippet.qt_location(source)
-    with tempfile.TemporaryDirectory(prefix="qtra-revision-") as directory:
-        extracted = Path(directory)
-        archive = subprocess.run(["git", "-C", str(source), "archive", revision],
-                                 capture_output=True, check=True).stdout
-        subprocess.run(["tar", "-x", "-C", str(extracted)], input=archive, check=True)
-        own = compile_snippet.preset_tree(extracted)
-        compile_snippet.configure_tree(own, extracted, found_qt)
-        compilations = compilations_of(own, target)
-        steps = sorted({step for _a, _d, file in compilations
-                        if (step := compile_snippet.autogen_step(own, file)) is not None})
-        for step in steps:
-            compile_snippet.refresh_autogen(own, step, [])
-        # The repository comes last among the source trees, so record_for
-        # writes the blob ids there, where overlay() fetches them. A header
-        # read from the repository's working tree instead of the extracted one
-        # gets the same name as its extracted copy, and record_for refuses a
-        # name read with two contents.
-        record = record_for(compilations, [("build", own), ("source", extracted), ("source", source)], build_dir)
-    record["revision"] = subprocess.run(["git", "-C", str(source), "rev-parse", revision],
-                                        capture_output=True, text=True, check=True).stdout.strip()
     return record
 
 
@@ -645,22 +552,6 @@ def main() -> int:
     target.add_argument("--target", required=True)
     target.add_argument("--binary", type=Path,
                         help="the target's linked file, which the record is written into")
-    target.add_argument("--revision",
-                        help="record the target as built from this git revision's tree, not the "
-                             "working tree: for a host linked from a commit the tree has moved on from")
-    bridge = sub.add_parser("bridge-header",
-                            help="write the C++ header that brings a host's record into the patch_bind "
-                                 "bridge; without --build-dir, a header for a bridge with no module check")
-    bridge.add_argument("--header", type=Path, required=True)
-    bridge.add_argument("--build-dir", type=Path, help="the host's build directory, which is only read")
-    bridge.add_argument("--target", default=None, help="the host's CMake target")
-    bridge.add_argument("--revision", help="the git revision the host was built from (see target)")
-    bridge.add_argument("--build-id-of", type=Path, help="the host binary whose build id the header names")
-    bridge.add_argument("--record-of",
-                        help="a running host's PID or socket, or an executable that holds a record: the "
-                             "header takes the record its check uses (host_record) and its build id, in "
-                             "place of --build-dir and --build-id-of. For a successor bridge, whose host's "
-                             "build directory may have been configured again since the host was built")
     show = sub.add_parser("show", help="print the record of a binary, or of a running host given "
                                        "by its PID or socket")
     show.add_argument("binary")
@@ -673,31 +564,7 @@ def main() -> int:
     try:
         if args.command == "target":
             record_target(args.build_dir.resolve(), args.target,
-                          args.binary.resolve() if args.binary else None, args.revision)
-            return 0
-        if args.command == "bridge-header":
-            record: dict = {}
-            build_id = ""
-            if args.record_of is not None:
-                if args.build_dir is not None or args.build_id_of is not None:
-                    raise RuntimeError("--record-of takes the place of --build-dir and --build-id-of")
-                found_record, found = host_record(args.record_of)
-                if found_record is None or not found.get("buildId"):
-                    raise RuntimeError(f"the host {args.record_of} has no interface record to take: {found}")
-                record, build_id = found_record, found["buildId"]
-            elif args.build_dir is not None:
-                if not args.target:
-                    raise RuntimeError("--build-dir needs --target")
-                record = record_target(args.build_dir.resolve(), args.target, None, args.revision)
-            if args.build_id_of is not None:
-                from read_build_id import read_build_id
-                build_id = read_build_id(args.build_id_of)
-            text = ("#pragma once\nstatic const char hostInterfaceRecord[] = R\"QTRA("
-                    + json.dumps(record, sort_keys=True) + ")QTRA\";\n"
-                    + f'static const char hostInterfaceRecordKey[] = "{BRIDGE_RECORD_KEY}";\n'
-                    + f'#define RUNTIME_AGENT_BRIDGE_HOST_BUILD_ID "{build_id}"\n')
-            if not args.header.is_file() or args.header.read_text() != text:
-                args.header.write_text(text)
+                          args.binary.resolve() if args.binary else None)
             return 0
         if args.command == "check":
             host, found = host_record(args.host)

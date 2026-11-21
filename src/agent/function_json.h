@@ -4,10 +4,10 @@
 // parseFunctionRequest (elf_object.h): symbol and object are text, and offset
 // is text or a whole number. Every reader of a request's {symbol, object,
 // offset} reads it here: PatchService (patch.check, patch.release,
-// symbol.resolve and find_symbol in the host, check and release in the
-// patch-service module) and modules such as the test tracer.
+// symbol.resolve and find_symbol in the host) and modules such as the test
+// tracer.
 //
-// Qt Core only and inline, so a module for an older host includes it.
+// Qt Core only and inline, so a module includes it.
 // elf_object.h and elf_object.cpp stay plain C++ and libc, for the selftests
 // that build them without Qt.
 

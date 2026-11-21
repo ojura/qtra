@@ -1390,14 +1390,6 @@ frame still runs inside `paintGL()`, where `qtra::drawingWidget()`
 (`include/agent/painting.h`) names the widget by Qt's own mark of its
 painting.
 
-A cube built before the scope (before `6a90eef`) leaves its own context
-current instead. Running `snippets/cube_forced_frame_context.cpp` in such a
-host, under `gui` with `{"acceptIncompleteCoverage": true}`, binds a
-replacement of `CubeWidget::drainRenderQueueIfStalled` and
-`CubeWidget::captureFramebuffer` through `patch_bind` that calls the original
-inside the same scope; its status counts the calls and how many contexts it put
-back, and its release takes both bindings out again.
-
 ### Refusing a module built against a different host interface
 
 A module compiled with `-fno-access-control` reads application members
@@ -1543,18 +1535,8 @@ there when a request names no executor, refuses a request naming another with
 `wrong_executor`, and shows the declaration in `module.list` as
 `declaredExecutor`; `module_handover::answerDescribe` answers
 `{"describe": true}` from it, which is how a host built before the field learns
-it. In such a host, `agent_snippet_executor_check.so` keeps to the declaration:
-it wraps the handlers of the `snippet.run` and `snippet.release` entries of the
-host's command table, moving each handler into the module and putting a wrapper
-in its place, and its release moves them back. It reads the host's own types for
-that, so it is built against the host's interface (`agentctl.py compile
-src/agent/modules/executor_check.cpp --host <pid>`), and it refuses to install
-when its load accepted a header difference by hand. Its status lists the last
-refusals. The refusal's code and words are those of the host that reads the
-field (`src/agent/declared_executor.h`). The way back that passes through no
-wrapper is `agent_snippet_command_restore.so`: loading it, with no run, puts the
-host's own handlers back into the `snippet.run` and `snippet.release` entries,
-built by the host's own `registerCoreCommands`.
+it. The refusal's code and words have one definition,
+`src/agent/declared_executor.h`.
 
 `RUNTIME_AGENT_ABI` is 1 and stays 1. It would earn its keep by refusing a
 module built against a header this host no longer has, and nothing is in that
@@ -1981,9 +1963,6 @@ src/agent/address_text.h        an address or offset as answers write it, which 
 src/agent/elf_note.h            the GNU build-id note, parsed once
 src/agent/module_admission.h    how a module was let in, the one definition of its fields
 src/agent/spin_drain.*          writing an entry while other threads may call it
-src/agent/patch_bind_bridge.cpp the patch service and module check for a host built before them
-src/agent/modules/admission_report.cpp  module.list's admission fields for such a host
-src/agent/host_symbols.h        the mangled names those two modules reach in such a host
 src/cube_patches.*              the cube's patch commands for its step function
 src/agent/build_id.*            the running executable's GNU build id
 src/agent/entry_hotpatch.*      writing mapped text, and encoding the gateway
