@@ -6531,8 +6531,13 @@ void run(const RuntimeAgentHost* host)
     if (!stage && cube->findChild<QWidget*>(QStringLiteral("partyStage"), Qt::FindDirectChildrenOnly)) {
         host->fail(host->invocation_context, "Release the previous party stage module first"); return;
     }
-    if (!stage) stage = new PartyStage(cube,
-        text(request, "stateFile", QDir::homePath() + QStringLiteral("/.local/state/larics-dj/state.json")),
+    // The caller names the service's state file; the stage keeps no default
+    // location of its own. A later generation takes it from the handover.
+    if (!stage && text(request, "stateFile").isEmpty()) {
+        host->fail(host->invocation_context, "Party stage needs stateFile, the path of the service's published state, to start.");
+        return;
+    }
+    if (!stage) stage = new PartyStage(cube, text(request, "stateFile"),
         text(request, "requestBaseUrl"), request.value(QStringLiteral("console")).toObject());
     else if (request.contains(QStringLiteral("stateFile"))) stage->setStateFile(text(request, "stateFile"));
     if (request.contains(QStringLiteral("state"))) stage->applyState(request.value(QStringLiteral("state")).toObject());

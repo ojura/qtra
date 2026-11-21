@@ -3014,7 +3014,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
                                           env=self.environment, text=True).splitlines()
         subprocess.run(["xdotool", "windowsize", windows[-1], "2560", "1600"], env=self.environment, check=True)
         subprocess.run(["xdotool", "windowfocus", windows[-1]], env=self.environment, check=True)
-        self.run_stage(composerDraft={"text": "Sačuvaj ovu skicu.", "cursor": 13, "anchor": 4,
+        self.run_stage(stateFile=str(self.state_file), composerDraft={"text": "Sačuvaj ovu skicu.", "cursor": 13, "anchor": 4,
                                      "query": "Sačuvaj ovu skicu.", "queryCursor": 13, "queryAnchor": 4})
         self.client.request("object.invoke", {"objectName": "partyMessage", "method": "setFocus"})
         self.eventually(lambda: self.client.request("object.get", {"objectName": "partyMessage", "property": "focus"}),
@@ -3088,7 +3088,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         old_gate = threading.Event(); self.addCleanup(old_gate.set)
         self.server.lyrics_gates["source-1"] = old_gate
         self.server.lyrics_results["source-1"] = self.source_lyric_result(words=["Stari redak."])
-        self.run_stage(lyricsMode=True)
+        self.run_stage(stateFile=str(self.state_file), lyricsMode=True)
         self.eventually(lambda: len(self.server.lyrics_requests) == 1, "initial read was not admitted")
         self.server.lyrics_results["source-repeat"] = self.source_lyric_result(words=["Nova pojava iste pjesme."])
         self.publish_source_lyrics(uid="source-repeat")
@@ -3143,7 +3143,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
 
     def test_source_lyrics_unavailable_errors_and_response_bounds(self):
         self.configure_source_lyrics()
-        self.run_stage(lyricsMode=True)
+        self.run_stage(stateFile=str(self.state_file), lyricsMode=True)
         self.eventually(lambda: self.run_stage()["sourceLyrics"]["state"] == "unavailable", "missing source was not reported")
         self.assertFalse(self.run_stage()["karaoke"]["available"])
         self.server.lyrics_results["instrumental"] = {"availability": "instrumental", "timing": "none", "lines": [],
