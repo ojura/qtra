@@ -15,14 +15,33 @@ Start with the [operator entry](DJ.md) for the reusable commands. The [party des
 1. Read the host's current instructions. Record the source of music, excluded artists or styles, repeat preferences, acceptable explicit content, requests already waiting and any planned performances. Keep these settings specific to the session.
 2. Identify the actual Spotify device and current recording. Check the occurrence UID, URI, artist, album, duration, pause/buffering state, progress and observation time. A paused position of zero is valid. An old title in the UI is not a fresh observation.
 3. Inspect the actual explicit queue and its context separately. Read the session's played history. Preserve manually added requests and their identities.
-4. Assign one owner to music decisions and one active guest-event listener. Other workers can build or review features without issuing competing playback commands.
+4. Assign one owner to music decisions; that agent also runs the one guest listener ([below](#the-guest-listener)). Other workers can build or review features without issuing competing playback commands.
 5. Establish a short, flexible musical direction. Prepare several exact catalogue candidates in advance, with their artist, album, duration and suitability. Commit only the next two or three songs to the active front.
 6. Check the guest controls and the visible display without stopping music. Confirm that text and the main visual idea can be understood at the laptop's size and viewing distance.
 7. Keep speech and special performances inactive until their complete preparation has passed the separate checks below. Begin with the host's current playback state; connecting the controller does not authorize resuming a paused player.
 
+## The guest listener
+
+The live DJ agent, the session running the party by this playbook, owns the guest listener for as long as the party is open, and nothing replaces it if that agent stops without handing it over: guest messages then sit at "delivered" until someone reads them. The agent starts it in the background at the beginning of its shift:
+
+```sh
+python3 booth/dj.py --operator 'live-dj' listen
+```
+
+`listen` resumes the cursor kept in the state directory (`guest-listener-cursor.json`), prints each batch of events before the cursor moves past it, and holds a lock while it runs, so a second listener refuses to start. At a handover the leaving agent stops its listener once the next agent is ready to start its own. After a gap with no listener, run `dj.py inbox` first and answer what is waiting; `listen` then delivers the missed events in order, or `listen --skip-backlog` moves the cursor to the present and says how far it moved.
+
+What the agent does with each event the listener delivers:
+
+- `chat`: a guest's message. Read it, mark the work it needs and answer it in the same minute; a song request inside it follows the next item.
+- `request`, `queued`, `queue_retry`, `queue_uncertain`, `queue_restored`, `removed`: a guest's song request and what became of it. Acknowledge a new request with its stable request ID, then fit it into the next two or three songs; an uncertain add is inspected, never sent again.
+- `search_description`: a guest asked the DJ to find a song from a description. Resolve it with exact catalogue tracks or a clarifying note.
+- `track`, `queue_changed`, `playback`: the music moved. Re-plan the front of the queue and check whether a dedication or a karaoke turn is due.
+- `spotify`: the connection changed. Check the status before any queue or transport write.
+- `message_recalled`, `mood`, `scene`, `karaoke`, `audio_act`, `work_changed`, `command`: context for the decisions above; recalled messages are already filtered out.
+
 ## The live loop
 
-The event listener stays blocked on the existing events endpoint and wakes for chat, track, request, queue-change and connection events. Save its cursor after delivering each batch. Acknowledge a new request before starting research or a build, using a stable request ID. Keep the listener responsive while another worker handles longer work; never create a second competing watcher. Record active work with a useful summary. Move it to waiting or blocked when that is the actual state, and record an outcome with evidence before completion. A reply or an expired active lease does not finish the request.
+The guest listener stays blocked on the existing events endpoint and wakes for chat, track, request, queue-change and connection events. Acknowledge a new request before starting research or a build, using a stable request ID. Keep the listener responsive while another worker handles longer work; never create a second competing watcher. Record active work with a useful summary. Move it to waiting or blocked when that is the actual state, and record an outcome with evidence before completion. A reply or an expired active lease does not finish the request.
 
 For each useful event:
 

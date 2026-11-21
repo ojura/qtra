@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import http.client
 import json
 import math
@@ -19,6 +20,9 @@ import uuid
 
 REPO = Path(__file__).resolve().parents[2]
 DEFAULT_DATA = Path.home() / '.local/state/larics-dj'
+# The guest listener's cursor, in the state directory: the last event the
+# listener delivered to the live DJ.
+GUEST_LISTENER_CURSOR = 'guest-listener-cursor.json'
 REORDER_FIELDS = ('orderedQueuedUids', 'expectedQueuedUids', 'expectedCurrentUid', 'expectedDeviceId')
 COMPOSER_FIELDS = ('guestId', 'composerId', 'draftRevision', 'text', 'editorMode')
 sys.path.insert(0, str(REPO / 'tools'))
@@ -303,6 +307,38 @@ def watch(client, after=None, cursor=None, wait=25, once=False, raw=False):
             return
 
 
+def listen(client, data, wait=25, once=False, raw=False, skip_backlog=False):
+    """The guest listener: the one event loop the live DJ agent runs, resuming
+    the cursor kept in the state directory. It holds an exclusive lock beside
+    that cursor while it runs, so a second listener refuses instead of
+    competing for the same events. skip_backlog moves the cursor to the present
+    first and reports how far it moved; the DJ then reads the inbox for the
+    guest messages that went unanswered meanwhile."""
+    cursor = Path(data) / GUEST_LISTENER_CURSOR
+    lock = open(cursor.with_name(cursor.stem + '.lock'), 'a+')
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock.seek(0)
+        holder = lock.read().strip()
+        lock.close()
+        raise DeskError(f'Another guest listener is running{" (PID " + holder + ")" if holder else ""}; '
+                        'it owns the guest events. Stop it before starting another.') from None
+    try:
+        lock.seek(0)
+        lock.truncate()
+        lock.write(str(os.getpid()))
+        lock.flush()
+        if skip_backlog:
+            previous = json.loads(cursor.read_text())['lastId'] if cursor.exists() else None
+            seed = _read_events(client, -1, 0)
+            write_json({'lastId': seed['lastId']}, cursor)
+            write_json({'skippedFrom': previous, 'lastId': seed['lastId'], 'state': concise_state(seed['state'])})
+        watch(client, cursor=cursor, wait=wait, once=once, raw=raw)
+    finally:
+        lock.close()
+
+
 def song_identity(track):
     if not isinstance(track, dict) or not track.get('title') or not track.get('artist'):
         return None
@@ -411,6 +447,9 @@ def main(argv=None):
     p = sub.add_parser('watch')
     p.add_argument('--after', type=int); p.add_argument('--cursor', type=Path)
     p.add_argument('--wait', type=int, default=25); p.add_argument('--once', action='store_true'); p.add_argument('--raw', action='store_true')
+    p = sub.add_parser('listen', help='The guest listener: watch with the cursor kept in the state directory.')
+    p.add_argument('--wait', type=int, default=25); p.add_argument('--once', action='store_true'); p.add_argument('--raw', action='store_true')
+    p.add_argument('--skip-backlog', action='store_true', help='Move the cursor to the present first.')
     p = sub.add_parser('visual')
     p.add_argument('theme', nargs='?'); p.add_argument('--uid'); p.add_argument('--clear', action='store_true')
     sub.add_parser('directions').add_argument('query', nargs='?', default='')
@@ -481,6 +520,9 @@ def main(argv=None):
             result = client.call('/api/admin/scene', {'songVisual': visual})
         elif args.command == 'watch':
             watch(client, args.after, args.cursor, max(0, min(45, args.wait)), args.once, args.raw)
+            return 0
+        elif args.command == 'listen':
+            listen(client, args.data, max(0, min(45, args.wait)), args.once, args.raw, args.skip_backlog)
             return 0
         write_json(result)
         return 0

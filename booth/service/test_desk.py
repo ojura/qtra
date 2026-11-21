@@ -603,6 +603,48 @@ class DeskTests(unittest.TestCase):
         self.assertTrue(self.cursor.exists(), 'The delivered initial resume point was not persisted.')
         self.assertEqual(json.loads(self.cursor.read_text()), {'lastId': 40})
 
+    def test_the_guest_listener_resumes_the_cursor_in_the_state_directory(self):
+        cursor = self.data / desk.GUEST_LISTENER_CURSOR
+        cursor.write_text('{"lastId": 1262}')
+        events = [{'id': 1263, 'kind': 'chat', 'payload': {'id': 345, 'text': 'Pusti Rasputina!'}}]
+        client = ScriptedClient(('/api/admin/events?after=1262&wait=0',
+            {'state': observation()['state'], 'events': events, 'lastId': 1263}))
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            desk.listen(client, self.data, wait=0, once=True)
+        self.assertEqual([event['id'] for event in json.loads(stdout.getvalue())['events']], [1263])
+        self.assertEqual(json.loads(cursor.read_text()), {'lastId': 1263})
+
+    def test_a_second_guest_listener_refuses_while_one_runs(self):
+        lock = (self.data / 'guest-listener-cursor.lock').open('a+')
+        self.addCleanup(lock.close)
+        desk.fcntl.flock(lock, desk.fcntl.LOCK_EX | desk.fcntl.LOCK_NB)
+        lock.write('4242')
+        lock.flush()
+        client = ScriptedClient()
+        with self.assertRaisesRegex(desk.DeskError, r'Another guest listener is running \(PID 4242\)'):
+            desk.listen(client, self.data, wait=0, once=True)
+        self.assertEqual(client.calls, [])
+        self.assertFalse((self.data / desk.GUEST_LISTENER_CURSOR).exists())
+
+    def test_the_guest_listener_can_skip_a_backlog_and_releases_its_lock(self):
+        cursor = self.data / desk.GUEST_LISTENER_CURSOR
+        cursor.write_text('{"lastId": 1262}')
+        client = ScriptedClient(
+            ('/api/admin/events?after=-1&wait=0', {'state': observation()['state'], 'events': [], 'lastId': 3600}),
+            ('/api/admin/events?after=3600&wait=0', {'state': observation()['state'], 'events': [], 'lastId': 3600}))
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            desk.listen(client, self.data, wait=0, once=True, skip_backlog=True)
+        first = json.loads(stdout.getvalue().split('\n}\n', 1)[0] + '\n}')
+        self.assertEqual((first['skippedFrom'], first['lastId']), (1262, 3600))
+        self.assertEqual(json.loads(cursor.read_text()), {'lastId': 3600})
+        again = ScriptedClient(('/api/admin/events?after=3600&wait=0',
+            {'state': observation()['state'], 'events': [], 'lastId': 3600}))
+        with contextlib.redirect_stdout(io.StringIO()):
+            desk.listen(again, self.data, wait=0, once=True)
+        self.assertEqual(len(again.calls), 1)
+
     def test_watch_compact_queue_events_keep_count_and_limit_preview(self):
         items = [track(f'queued-{number}') for number in range(12)]
         client = ScriptedClient(('/api/admin/events?after=10&wait=0',

@@ -131,14 +131,17 @@ as a ban on music the room wants.
 
 ## Stay present and respond quickly
 
-One operator owns the event cursor and guest replies:
+One operator owns the event cursor and guest replies, through the guest listener
+([PLAYBOOK](PLAYBOOK.md#the-guest-listener) says who runs it and what to do with each event):
 
 ```sh
-python3 booth/dj.py --operator 'night-dj' watch --cursor /tmp/dj-events.json
+python3 booth/dj.py --operator 'night-dj' listen
 ```
 
-The first read starts at the present. Subsequent reads resume the saved cursor,
-including across a restart. Output is delivered before that cursor advances.
+`listen` keeps its cursor in the state directory and refuses to start while
+another listener runs. `watch` is the same loop without the lock, for a look at
+the events with a cursor of your own (`--cursor`). The first read starts at the
+present. Subsequent reads resume the saved cursor, including across a restart. Output is delivered before that cursor advances.
 Temporary read failures retry with the same cursor; malformed data stops with
 an error. Recalled messages are filtered from both concise and `--raw` output.
 `--raw` includes the full event payload and published state. Use `queue` whenever
