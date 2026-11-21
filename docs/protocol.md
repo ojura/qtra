@@ -294,11 +294,17 @@ not follow them.
   lists each command with what it reads, whether the host handles it, and its
   layers, newest first, with their owners.
 - **A trap gateway:** `patch_bind_trap` (agent_abi.h) redirects a function
-  the jump redirect refuses (a one-byte first instruction, an indirect jump in
-  its body, a branch into the bytes a jump would take) by one INT3 over its
-  first instruction, which a SIGTRAP handler the host installs turns into a
-  resume at the replacement; the replacement reaches the original through a
-  copy of the moved first instruction. Every call goes through the kernel, a
+  the jump redirect refuses (a one-byte first instruction, a branch into the
+  bytes a jump would take other than one to the first instruction itself, or,
+  when the module accepts it, an indirect jump in its body) by one INT3 over
+  its first instruction, which a SIGTRAP handler the host installs turns into
+  a resume at the replacement; the replacement reaches the original through a
+  copy of the moved first instruction. The bind sweeps the body with the jump
+  redirect's decoder first. A jump back to the first instruction closes a loop
+  whose every pass would trap and enter the replacement as a new call, so it
+  refuses the bind, as does a sweep that cannot finish. An indirect jump could
+  arrive there too, so a body with one is refused unless the module passes
+  `RUNTIME_AGENT_PATCH_ACCEPT_INDIRECT_JUMPS`. Every call goes through the kernel, a
   few microseconds, so it suits a counter or a printf and not a function on
   every frame. A thread that blocks SIGTRAP and enters the function ends the
   process: the kernel unblocks a synchronous trap and resets SIGTRAP to its
@@ -314,7 +320,9 @@ not follow them.
   gdb's default for SIGTRAP is to stop and not pass it on, and the thread
   would then resume inside the first instruction. `patch.entries` lists it
   with `"kind": "trap"`, the count of traps taken and `installedOn`: the
-  basis the INT3 was written on and the threads that blocked SIGTRAP then. A
+  basis the INT3 was written on, the threads that blocked SIGTRAP then, and
+  `indirectJumpsAccepted`, the number of indirect jumps in the body the
+  module accepted (0 for a body without one). A
   release with `removeGateways` puts the byte back; until then the byte
   traps, into the original once no binding is live.
 - **A slot of the global offset table:** `patch_bind_slot` (agent_abi.h)

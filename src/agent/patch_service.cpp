@@ -640,6 +640,7 @@ std::int32_t PatchService::bindTrap(void* const target,
         evidence.callersOnBindingThreadByManifest = authorizesLiveTextWrite(decision, domain);
         evidence.manifestEvidence =
             QStringLiteral("caller execution domain %1").arg(decision.domainStrength).toStdString();
+        evidence.acceptIndirectJumps = (flags & RUNTIME_AGENT_PATCH_ACCEPT_INDIRECT_JUMPS) != 0;
         std::string why;
         if (!installTrapGateway(target, evidence, entry->gateway, why)) {
             error = QStringLiteral("%1: %2").arg(symbolAt(target), QString::fromStdString(why));
@@ -748,7 +749,9 @@ QJsonArray PatchService::trapEntries()
         item.insert(QStringLiteral("installedOn"),
                     QJsonObject{{QStringLiteral("basis"), QString::fromStdString(record.basis)},
                                 {QStringLiteral("detail"), QString::fromStdString(record.detail)},
-                                {QStringLiteral("threadsBlockingSigtrap"), blocking}});
+                                {QStringLiteral("threadsBlockingSigtrap"), blocking},
+                                {QStringLiteral("indirectJumpsAccepted"),
+                                 static_cast<qint64>(record.indirectJumpsAccepted)}});
         result.append(item);
     }
     return result;

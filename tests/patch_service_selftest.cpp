@@ -124,6 +124,32 @@ branch_first:
     ret
     .size branch_first, .-branch_first
 
+    .globl trap_loop_head
+    .type trap_loop_head, @function
+    .p2align 4
+trap_loop_head:
+0:
+    pushq %rbx
+    popq %rbx
+    subq $1, %rdi
+    jg 0b
+    movq %rdi, %rax
+    ret
+    .size trap_loop_head, .-trap_loop_head
+
+    .globl trap_indirect
+    .type trap_indirect, @function
+    .p2align 4
+trap_indirect:
+    pushq %rbx
+    leaq 1f(%rip), %rax
+    jmp *%rax
+1:
+    leaq 3(%rdi), %rax
+    popq %rbx
+    ret
+    .size trap_indirect, .-trap_indirect
+
     .type local_twin, @function
     .p2align 4
 local_twin:
@@ -142,6 +168,8 @@ extern "C" long local_target(long x);     // 2x + 21, local binding
 extern "C" long local_twin(long x);       // x + 100, local binding
 extern "C" long branch_first(long x);     // x + 9, or -1 for a negative x; a short js in its opening
 extern "C" long twin_in_second(long x);   // its namesake's x + 200, called from the other file
+extern "C" long trap_loop_head(long x);   // a loop whose head is its first instruction
+extern "C" long trap_indirect(long x);    // x + 3, through an indirect jump in its body
 
 namespace {
 
@@ -175,6 +203,12 @@ long partnerReplacement(const long x)
 long oneByteReplacement(const long x)
 {
     return oneByteOriginal.load(std::memory_order_acquire)(x) + shift;
+}
+
+std::atomic<Function> indirectOriginal{nullptr};
+long indirectReplacement(const long x)
+{
+    return indirectOriginal.load(std::memory_order_acquire)(x) + shift;
 }
 
 // QtCore's malloc slot, redirected through PatchService::bindSlot.
@@ -556,6 +590,65 @@ int main(int argc, char** argv)
                   && std::memcmp(before, target, sizeof before) == 0 && one_byte_first(2) == 7,
               QStringLiteral("released with its byte put back, and the function answers as before: %1")
                   .arg(error));
+    }
+
+    std::printf("a trap gateway refuses a loop back to the first instruction, and an indirect "
+                "jump unless the caller accepts it\n");
+    {
+        const std::uint32_t flags =
+            RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE | RUNTIME_AGENT_PATCH_ENTERED_ONLY_ON_BINDING_THREAD;
+        auto* const loop = reinterpret_cast<void*>(&trap_loop_head);
+        unsigned char loopBefore[16];
+        std::memcpy(loopBefore, loop, sizeof loopBefore);
+        runtime_agent::PatchBinding bound;
+        QString error;
+        std::int32_t code = service.bindTrap(loop, reinterpret_cast<void*>(&indirectReplacement), 17,
+                                             flags, bound, error);
+        check(code == RUNTIME_AGENT_PATCH_BIND_TARGET_UNPATCHABLE
+                  && error.contains(QStringLiteral("jumps back to the first instruction"))
+                  && std::memcmp(loopBefore, loop, sizeof loopBefore) == 0,
+              QStringLiteral("a function whose loop returns to its first instruction is refused, "
+                             "with nothing written: %1")
+                  .arg(error));
+
+        auto* const target = reinterpret_cast<void*>(&trap_indirect);
+        unsigned char before[16];
+        std::memcpy(before, target, sizeof before);
+        error.clear();
+        code = service.bindTrap(target, reinterpret_cast<void*>(&indirectReplacement), 17, flags,
+                                bound, error);
+        check(code == RUNTIME_AGENT_PATCH_BIND_TARGET_UNPATCHABLE
+                  && error.contains(QStringLiteral("RUNTIME_AGENT_PATCH_ACCEPT_INDIRECT_JUMPS"))
+                  && std::memcmp(before, target, sizeof before) == 0,
+              QStringLiteral("a body with an indirect jump is refused without the caller's "
+                             "acceptance, naming it: %1")
+                  .arg(error));
+        error.clear();
+        code = service.bindTrap(target, reinterpret_cast<void*>(&indirectReplacement), 17,
+                                flags | RUNTIME_AGENT_PATCH_ACCEPT_INDIRECT_JUMPS, bound, error,
+                                [](const runtime_agent::PatchBinding& prepared) {
+                                    indirectOriginal.store(reinterpret_cast<Function>(prepared.original));
+                                });
+        check(code == RUNTIME_AGENT_PATCH_OK && trap_indirect(2) == 5 + shift,
+              QStringLiteral("and bound with it, running the replacement: %1").arg(error));
+        qint64 accepted = -1;
+        for (const QJsonValue& item : service.entries()) {
+            if (item.toObject().value(QStringLiteral("selectedBinding")).toString()
+                == QString::number(bound.id)) {
+                accepted = item.toObject()
+                               .value(QStringLiteral("installedOn"))
+                               .toObject()
+                               .value(QStringLiteral("indirectJumpsAccepted"))
+                               .toInteger(-1);
+            }
+        }
+        check(accepted == 1, QStringLiteral("the listing shows the one indirect jump accepted (%1)")
+                                 .arg(accepted));
+        std::vector<std::uint64_t> released;
+        error.clear();
+        check(service.release({bound.id}, true, released, error) == RUNTIME_AGENT_PATCH_OK
+                  && std::memcmp(before, target, sizeof before) == 0 && trap_indirect(2) == 5,
+              QStringLiteral("released with its byte put back: %1").arg(error));
     }
 
     std::printf("a slot of the global offset table is redirected by one store and released\n");

@@ -13,9 +13,18 @@
 // of an old instruction and half of a new one, and a thread is never inside an
 // instruction (it stands between two), so the first byte is the only place a
 // thread can meet the change. A branch anywhere into the function's body lands
-// on unchanged bytes, except one to the entry, which traps like a call. That
-// removes the reasons above at once, for any first instruction this can move
-// (the decoder's approved forms, without a position-dependent operand).
+// on unchanged bytes, except one to the first instruction itself, which traps.
+// A call there is a recursive call and traps like any call, and so does a jump
+// to the landing pad before it, a tail call of the function to itself. A jump
+// to the first instruction itself closes a loop whose every pass would enter
+// the replacement, so the install sweeps the body with the planner's decoder
+// and refuses a direct jump there, and refuses when the sweep cannot finish.
+// An indirect jump anywhere in the body could arrive there too, so it is
+// refused unless the caller accepts it (TrapEvidence::acceptIndirectJumps).
+// So of the jump redirect's reasons above, a one-byte first instruction, a
+// branch into the later bytes of the opening, and a call or an exit after the
+// first instruction do not apply; the first instruction has to be one this can
+// move (the decoder's approved forms, without a position-dependent operand).
 //
 // The trap is handled by a SIGTRAP handler the gateway installs once: when the
 // trapping address is a gateway's entry, the thread resumes at what the
@@ -80,8 +89,8 @@ struct TrapGateway {
     std::size_t firstInstructionBytes = 0;
 };
 
-// What the bind establishes about the threads that enter the function, before
-// the INT3 is written.
+// What the bind establishes before the INT3 is written: which threads enter
+// the function, and whether the caller accepts an indirect jump in its body.
 struct TrapEvidence {
     // The caller's statement: the function is entered only on the thread the
     // bind is made on (RUNTIME_AGENT_PATCH_ENTERED_ONLY_ON_BINDING_THREAD).
@@ -90,6 +99,9 @@ struct TrapEvidence {
     // the bind is made on (authorizesLiveTextWrite), with what it recorded.
     bool callersOnBindingThreadByManifest = false;
     std::string manifestEvidence;
+    // The caller accepts an indirect jump in the body, which could arrive at
+    // the first instruction (RUNTIME_AGENT_PATCH_ACCEPT_INDIRECT_JUMPS).
+    bool acceptIndirectJumps = false;
 };
 
 // A thread of this process, by its id and its name (/proc/self/task/*/comm).
@@ -112,6 +124,8 @@ struct TrapSiteRecord {
     std::string detail;
     // The threads that blocked SIGTRAP when the INT3 was written.
     std::vector<ProcessThread> blockingAtInstall;
+    // The indirect jumps in the body the caller accepted, 0 when it has none.
+    std::size_t indirectJumpsAccepted = 0;
 };
 
 // Whether a trap gateway can be put at this entry for this evidence, and why

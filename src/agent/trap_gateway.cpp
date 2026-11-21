@@ -100,9 +100,18 @@ bool ensureHandler(std::string& error)
     return true;
 }
 
+// What the sweep of a function's body found that the install has to know.
+struct BodySweep {
+    std::size_t indirectJumps = 0;
+    std::size_t firstIndirectJump = 0;
+};
+
 // Where the trap goes: past a landing pad, so an indirect call still lands on
-// one, and the instruction there, which the copy moves.
-bool trapSite(void* const entry, std::uint8_t*& at, DecodedInstruction& decoded, std::string& error)
+// one, and the instruction there, which the copy moves. Refused when that
+// instruction cannot be moved, when the body jumps back to it, or when the body
+// has an indirect jump the caller has not accepted; sweep says what was found.
+bool trapSite(void* const entry, const TrapEvidence& evidence, std::uint8_t*& at,
+              DecodedInstruction& decoded, BodySweep& sweep, std::string& error)
 {
     FunctionSymbol function;
     if (!functionAt(entry, function, error)) {
@@ -113,13 +122,13 @@ bool trapSite(void* const entry, std::uint8_t*& at, DecodedInstruction& decoded,
         && std::memcmp(bytes, endbr64, sizeof endbr64) == 0;
     at = bytes + (landingPad ? sizeof endbr64 : 0U);
     const std::size_t left = function.size - static_cast<std::size_t>(at - bytes);
+    if (left != 0 && *at == int3) {
+        error = "the entry already begins with a trap";
+        return false;
+    }
     std::string why;
     if (left == 0 || !decodeInstruction(at, left, decoded, why)) {
         error = "the first instruction cannot be read: " + why;
-        return false;
-    }
-    if (*at == int3) {
-        error = "the entry already begins with a trap";
         return false;
     }
     if (!decoded.movable || decoded.ripRelative || decoded.relativeBranch
@@ -127,6 +136,54 @@ bool trapSite(void* const entry, std::uint8_t*& at, DecodedInstruction& decoded,
         error = "the first instruction cannot be moved into the copy that runs the original "
                 "(it is not an approved form, names an address as a distance from itself, "
                 "or hands control on)";
+        return false;
+    }
+
+    // The whole body, for a jump back to the instruction the INT3 replaces.
+    // Such a jump closes a loop whose head is that instruction: every pass
+    // would trap and enter the replacement as if the function were called
+    // again from inside itself, and a replacement that calls the original
+    // would nest one frame more on each pass. The jump redirect's planner
+    // refuses a branch to its first overwritten byte for the same reason
+    // (prologue_relocation.cpp). A call to the instruction is a recursive
+    // call, which the replacement is right to see as one. A jump to the
+    // landing pad before it is a tail call of the function to itself, a call
+    // by what it does, and is let through. Without a landing pad the
+    // instruction is the entry, and a jump to it may be such a tail call or a
+    // loop; the sweep cannot tell them apart and refuses both.
+    sweep = BodySweep{};
+    const auto site = reinterpret_cast<std::uintptr_t>(at);
+    std::size_t offset = 0;
+    while (offset < function.size) {
+        DecodedInstruction swept;
+        if (!decodeInstruction(bytes + offset, function.size - offset, swept, why)) {
+            error = "sweeping the body for a jump back to the first instruction stopped at offset "
+                + std::to_string(offset) + ": " + why
+                + ". Without a complete sweep nothing shows that no loop returns to the "
+                  "instruction the INT3 would replace";
+            return false;
+        }
+        if (swept.relativeBranch && swept.transfer != DecodedInstruction::Transfer::Call
+            && swept.branchTarget == site) {
+            error = "the instruction at offset " + std::to_string(offset)
+                + " jumps back to the first instruction, so every pass of that loop would trap "
+                  "and enter the replacement as a new call from inside the function";
+            return false;
+        }
+        if (swept.unprovableTarget && sweep.indirectJumps++ == 0) {
+            sweep.firstIndirectJump = offset;
+        }
+        offset += swept.length;
+    }
+    // Where an indirect jump goes is decided when it runs, so nothing read
+    // here shows it does not arrive at the first instruction.
+    if (sweep.indirectJumps != 0 && !evidence.acceptIndirectJumps) {
+        error = "the instruction at offset " + std::to_string(sweep.firstIndirectJump)
+            + " jumps to an address it works out when it runs (" + std::to_string(sweep.indirectJumps)
+            + " such jump(s) in the body). A jump through a table could arrive at the first "
+              "instruction, and each such arrival would trap and enter the replacement as a new "
+              "call. The caller's acceptance of that (RUNTIME_AGENT_PATCH_ACCEPT_INDIRECT_JUMPS) "
+              "supplies the bind";
         return false;
     }
     return true;
@@ -299,8 +356,9 @@ bool trapGatewayUsable(void* const entry, const TrapEvidence& evidence, std::str
 {
     std::uint8_t* at = nullptr;
     DecodedInstruction decoded;
+    BodySweep sweep;
     TrapSiteRecord record;
-    return trapSite(entry, at, decoded, error) && admitThreads(evidence, record, error);
+    return trapSite(entry, evidence, at, decoded, sweep, error) && admitThreads(evidence, record, error);
 }
 
 TrapSiteRecord trapSiteRecord(const TrapGateway& gateway)
@@ -316,7 +374,8 @@ bool installTrapGateway(void* const entry, const TrapEvidence& evidence, TrapGat
     gateway = TrapGateway{};
     std::uint8_t* at = nullptr;
     DecodedInstruction decoded;
-    if (!trapSite(entry, at, decoded, error)) {
+    BodySweep sweep;
+    if (!trapSite(entry, evidence, at, decoded, sweep, error)) {
         return false;
     }
     const std::lock_guard<std::mutex> held(installing);
@@ -325,6 +384,7 @@ bool installTrapGateway(void* const entry, const TrapEvidence& evidence, TrapGat
     if (!admitThreads(evidence, record, error)) {
         return false;
     }
+    record.indirectJumpsAccepted = sweep.indirectJumps;
     // A gateway put here before and removed keeps its copy and its word, and
     // the handler finds this entry by them, so a new install takes them again.
     for (std::size_t index = 0; index < siteCount.load(); ++index) {

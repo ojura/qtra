@@ -658,8 +658,8 @@ class RunGenerationTests(unittest.TestCase):
     Which host the fake answers for decides the source: a host built with the
     descriptor's executor field reports it in module.list (declaredExecutor),
     and agentctl takes it from there ("descriptor"); a host built before the
-    field (the 1b010c0c host) lists the module without that key, and agentctl
-    asks the module {"describe": true} ("describe")."""
+    descriptor's executor field lists the module without that key, and
+    agentctl asks the module {"describe": true} ("describe")."""
 
     # module.list entries of module 12 as each host writes them.
     BEFORE_THE_FIELD = {"id": "12", "name": "m", "kind": "snippet"}
@@ -931,8 +931,8 @@ class AcceptRoute(unittest.TestCase):
             self.assertEqual(host.commands, [("snippet.load", {"path": module.name})])
 
 
-class AdmissionReport(unittest.TestCase):
-    """How agentctl reports a new generation's admission: from module.list,
+class AdmissionFromModuleList(unittest.TestCase):
+    """How agentctl answers a new generation's admission: from module.list,
     the one source, and as not reported when module.list does not say."""
 
     class Host:

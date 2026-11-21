@@ -96,6 +96,13 @@ inline constexpr std::uint32_t RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE = 1u << 0;
 // when it is wrong the process ends. Ignored by the other bind calls.
 inline constexpr std::uint32_t RUNTIME_AGENT_PATCH_ENTERED_ONLY_ON_BINDING_THREAD = 1u << 1;
 
+// For patch_bind_trap: the caller accepts an indirect jump in the function's
+// body. Where it goes is decided when it runs, so a jump through a table could
+// arrive at the first instruction, and each such arrival would trap and enter
+// the replacement as a new call. Without this a body with one is refused.
+// Ignored by the other bind calls.
+inline constexpr std::uint32_t RUNTIME_AGENT_PATCH_ACCEPT_INDIRECT_JUMPS = 1u << 2;
+
 // Named results keep providers and modules from assigning meaning by matching an
 // error message. Bind and unbind use separate names because -1 and -2 describe
 // different facts for the two operations.
@@ -388,7 +395,9 @@ struct RuntimeAgentHost {
 
     // Redirects a function by one INT3 over its first instruction, where the
     // jump redirect refuses it: a one-byte first instruction, an indirect jump
-    // in its body, a branch into the bytes a jump would take. Every call then
+    // in its body (with RUNTIME_AGENT_PATCH_ACCEPT_INDIRECT_JUMPS), a branch
+    // into the bytes a jump would take, except a jump to the first instruction
+    // itself, which is refused. Every call then
     // goes through the kernel (a SIGTRAP the host handles), a few
     // microseconds, so it suits a counter or a printf and not a function on
     // every frame. A thread that blocks SIGTRAP and enters the function ends
