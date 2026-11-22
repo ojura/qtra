@@ -1,7 +1,8 @@
 """The stage, its desk and the dance change what a widget shows besides what
 it paints only through showLook, and stack widgets only through raiseInOrder
 (booth/stage/widget_looks.h). showLook writes a widget's style sheet, text,
-plain text and tooltip only when each differs from what the widget holds:
+plain text, HTML and tooltip only when each differs from what the widget
+holds, the HTML compared with the HTML it last wrote there:
 Qt's setStyleSheet restyles a widget on every call, an equal sheet included,
 and the repaint and the layouts that run again after it repaint the window
 outside the frame that asked. raiseInOrder raises widgets only when their
@@ -36,10 +37,14 @@ def statement_lines(source, pattern):
 class WidgetLooksTest(unittest.TestCase):
     def test_the_shared_functions_compare_before_they_write(self):
         header = HEADER.read_text(encoding="utf-8")
-        look = function_body(header, "void showLook(const Shown& shown, const Look& look)")
+        look = function_body(header, "bool showLook(const Shown& shown, const Look& look)")
         compared = re.findall(r"->(styleSheet|text|toPlainText|toolTip)\(\) != \*look\.(sheet|text|plainText|tip)\)", look)
         self.assertEqual(sorted(compared), [("styleSheet", "sheet"), ("text", "text"), ("toPlainText", "plainText"), ("toolTip", "tip")],
                          "showLook compares each field with what the widget holds before writing it")
+        # toHtml() is Qt's rendering, not what was written: the HTML is kept
+        # beside the widget when it is written, and compared with that.
+        self.assertIn("shown->property(lookHtmlProperty).toString() != *look.html", look)
+        self.assertIn("shown->setHtml(*look.html); shown->setProperty(lookHtmlProperty, *look.html);", look)
         raise_ = function_body(header, "inline void raiseInOrder(const QList<QWidget*>& widgets)")
         self.assertIn("if (standing(i.key(), i.value())) continue;", raise_)
 
@@ -48,14 +53,20 @@ class WidgetLooksTest(unittest.TestCase):
             with self.subTest(module=module.name):
                 source = module.read_text(encoding="utf-8")
                 self.assertIn('#include "widget_looks.h"', source)
-                writes = [(line, text) for line, text in statement_lines(source, r"\bset(StyleSheet|Text|PlainText|ToolTip)\(")
+                writes = [(line, text) for line, text in statement_lines(source, r"\bset(StyleSheet|Text|PlainText|Html|ToolTip)\(")
                           if "clipboard()" not in text]   # the clipboard is not a widget
                 self.assertEqual(writes, [], f"{module.name} writes a widget's look outside showLook")
                 # A window is raised by the window system, not among siblings.
                 raises = [(line, text) for line, text in statement_lines(source, r"(?<![\w.>])raise\(\)|->raise\(\)")
                           if not re.search(r"\bwindow->raise\(\)", text)]
                 self.assertEqual(raises, [], f"{module.name} raises a widget outside raiseInOrder")
-                self.assertNotIn("void showLook(", source, f"{module.name} keeps a second showLook")
+                # A widget whose HTML showLook writes is emptied through it
+                # too, so the HTML kept beside it stays what it shows.
+                html_widgets = set(re.findall(r"showLook\((\w+), \{[^}]*\.html =", source))
+                cleared = [(line, text) for name in html_widgets
+                           for line, text in statement_lines(source, rf"\b{name}->(clear|setDocument|append|insertHtml|insertPlainText)\(")]
+                self.assertEqual(cleared, [], f"{module.name} changes a document whose HTML showLook keeps")
+                self.assertNotIn("showLook(const Shown&", source, f"{module.name} keeps a second showLook")
                 self.assertNotIn("void raiseInOrder(", source, f"{module.name} keeps a second raiseInOrder")
 
 

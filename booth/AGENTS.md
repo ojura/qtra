@@ -82,9 +82,10 @@ act:
   them as freely as any other code: agentctl's reload and up bring every module
   that joins a changed registry in together.
 - **Widget looks:** the stage, the desk and the dance write a widget's style
-  sheet, text, plain text and tooltip only through `showLook`, and raise a
-  widget only through `raiseInOrder` (`booth/stage/widget_looks.h`). Each
-  changes something only when it differs from what the widget holds: Qt
+  sheet, text, plain text, HTML and tooltip only through `showLook`, and raise
+  a widget only through `raiseInOrder` (`booth/stage/widget_looks.h`). Each
+  changes something only when it differs from what the widget holds (the
+  HTML from what `showLook` last wrote there, kept beside the widget): Qt
   restyles a widget on every `setStyleSheet` call, an equal sheet included,
   and its repaint and the layouts that run again after it repaint the window
   outside the frame clock; `QWidget::raise` moves a widget past any later

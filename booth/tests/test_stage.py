@@ -2723,6 +2723,23 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
             self.assertFalse([name for name in record["painted"] if name.startswith("partyPlayback") or name.endswith("ShortcutButton")],
                              f"a pass without a cube frame painted the playback controls: {record}")
 
+    def test_the_transcript_is_written_only_when_its_html_changes(self):
+        """A message whose fields change without changing what the
+        transcript shows renders the transcript again with the HTML it
+        already holds, and showLook does not write it (the desk's status:
+        transcript.renders, sameHtml, writes)."""
+        self.run_stage(stateFile=str(self.state_file), fullscreen=False)
+        self.eventually(lambda: self.run_stage()["chatCount"] >= 1, "fixture chat did not arrive")
+        time.sleep(1)
+        before = self.run_stage()["transcript"]
+        self.server.messages[0]["unshown"] = 1   # a field the transcript does not show
+        self.eventually(lambda: self.run_stage()["transcript"]["sameHtml"] > before["sameHtml"],
+                        "a change the transcript does not show did not render it again")
+        after = self.run_stage()["transcript"]
+        self.assertEqual(after["renders"] - before["renders"],
+                         (after["writes"] - before["writes"]) + (after["sameHtml"] - before["sameHtml"]), after)
+        self.assertEqual(after["writes"], before["writes"], "the transcript was written again with the HTML it already held")
+
     def test_a_pass_without_a_cube_frame_names_the_events_before_it(self):
         """A repaint asked for between two of the cube's frames, here the main
         window's update() invoked through the agent's endpoint, makes a pass

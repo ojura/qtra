@@ -890,10 +890,13 @@ so do the DJ's presence and the line above the transcript, including the
 chat's failure, that the chat's reply brings. A state read, a transport reply
 and a lyrics or playback command update the playback controls with the next
 frame (`controlsDue_`). The stage, the desk and the dance write a widget's style
-sheet, text, plain text and tooltip only when they change (`showLook` in
+sheet, text, plain text, HTML and tooltip only when they change (`showLook` in
 `booth/stage/widget_looks.h`): Qt restyles a widget on every `setStyleSheet`
 call, and its repaint and the layouts that run again after it repaint the
-window outside the frame clock. They raise widgets only when the stacking
+window outside the frame clock. The transcript's HTML is compared with the HTML
+`showLook` last wrote to it, kept beside it, since `toHtml()` returns Qt's own
+rendering; the desk's status counts its renders, the renders that gave the HTML
+it already held, and its writes (`transcript`). They raise widgets only when the stacking
 order is wrong (`raiseInOrder`): raising the eight playback controls one by one
 moved each of them and repainted the overlay under them every time they were
 laid out.
