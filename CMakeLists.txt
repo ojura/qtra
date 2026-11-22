@@ -919,6 +919,7 @@ if(BUILD_TESTING)
     target_link_libraries(patch_service_selftest PRIVATE Qt6::Core ${CMAKE_DL_LIBS} pthread)
     target_link_options(patch_service_selftest PRIVATE -Wl,--export-dynamic)
     target_compile_options(patch_service_selftest PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_definitions(patch_service_selftest PRIVATE QTRA_PATCH_SERVICE_SELFTEST)
     add_test(NAME patch-service COMMAND patch_service_selftest)
 
     # A module that puts a printf and a counter into host functions the cube

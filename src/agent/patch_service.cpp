@@ -25,6 +25,9 @@
 #include <dlfcn.h>
 
 namespace runtime_agent {
+#ifdef QTRA_PATCH_SERVICE_SELFTEST
+void observeSelectionStepForTest();
+#endif
 namespace {
 
 // The write happens on the patching thread, which is the only thread that
@@ -496,6 +499,9 @@ std::int32_t PatchService::bind(const std::vector<PatchRequest>& requests,
     for (std::size_t index = 0; index < requests.size(); ++index) {
         PatchRegistry::instance().forEntry(requests[index].target)
             .commitBinding(out[index], requests[index].replacement, owner);
+#ifdef QTRA_PATCH_SERVICE_SELFTEST
+        observeSelectionStepForTest();
+#endif
     }
     if (m_observer) {
         for (const PatchRequest& request : requests) {
@@ -831,6 +837,9 @@ std::int32_t PatchService::releaseBindings(const std::vector<std::uint64_t>& bin
         if (member.manager->unbindWithResult(member.id, member.owner, why) == PatchUnbindResult::Released) {
             committed.insert(member.id);
             remember(member.entry);
+#ifdef QTRA_PATCH_SERVICE_SELFTEST
+            observeSelectionStepForTest();
+#endif
         } else {
             appendDiagnostic(commitErrors, QStringLiteral("binding %1: %2")
                                                 .arg(member.id).arg(QString::fromStdString(why)));

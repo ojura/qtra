@@ -392,7 +392,81 @@ QJsonObject entryFor(const void* function)
     return {};
 }
 
+using Tags = std::pair<long, long>;
+
+long oldSelection(long) { return 101; }
+long newSelection(long) { return 202; }
+
+Tags readSelectionOnWorker()
+{
+    Tags tags;
+    std::thread([&] { tags = {drained_target(1), drained_partner(1)}; }).join();
+    return tags;
+}
+
+int selectionSteps = 0;
+Tags pausedSelection;
+
+void checkSelection(const Tags observed, const Tags expected, const QString& when)
+{
+    check(observed == expected, QStringLiteral("%1: expected (%2, %3), read (%4, %5)")
+        .arg(when).arg(expected.first).arg(expected.second).arg(observed.first).arg(observed.second));
+}
+
+void testSetVisibility(runtime_agent::PatchService& service, void* first, void* second)
+{
+    std::printf("which generations calls see between stores of one set\n");
+    std::vector<runtime_agent::PatchBinding> oldBindings;
+    std::vector<runtime_agent::PatchBinding> newBindings;
+    std::size_t failed = 0;
+    QString error;
+    const auto bind = [&](const Function replacement, auto& bindings) {
+        return service.bind({{first, reinterpret_cast<void*>(replacement)},
+                             {second, reinterpret_cast<void*>(replacement)}},
+                            42, true, bindings, failed, error);
+    };
+    auto code = bind(&oldSelection, oldBindings);
+    check(code == RUNTIME_AGENT_PATCH_OK, QStringLiteral("select old generation: %1").arg(error));
+    if (code != RUNTIME_AGENT_PATCH_OK) {
+        return;
+    }
+    checkSelection(readSelectionOnWorker(), {101, 101}, QStringLiteral("before bind"));
+    // The writer waits for both calls to finish between the first and second
+    // stores. These calls cannot be on opposite sides of a single store.
+    selectionSteps = 1;
+    code = bind(&newSelection, newBindings);
+    selectionSteps = 0;
+    check(code == RUNTIME_AGENT_PATCH_OK, QStringLiteral("bind new generation: %1").arg(error));
+    if (code != RUNTIME_AGENT_PATCH_OK) {
+        return;
+    }
+    checkSelection(pausedSelection, {202, 101}, QStringLiteral("bind paused between stores"));
+    checkSelection(readSelectionOnWorker(), {202, 202}, QStringLiteral("after bind"));
+    code = service.unbind({newBindings[0].id, 999999}, 42, error);
+    check(code == RUNTIME_AGENT_PATCH_UNBIND_NOT_LIVE, QStringLiteral("unknown release member refused"));
+    checkSelection(readSelectionOnWorker(), {202, 202}, QStringLiteral("after refused release"));
+    selectionSteps = 1;
+    code = service.unbind({newBindings[0].id, newBindings[1].id}, 42, error);
+    selectionSteps = 0;
+    check(code == RUNTIME_AGENT_PATCH_OK, QStringLiteral("release new generation: %1").arg(error));
+    checkSelection(pausedSelection, {101, 202}, QStringLiteral("release paused between stores"));
+    checkSelection(readSelectionOnWorker(), {101, 101}, QStringLiteral("after release"));
+    code = service.unbind({oldBindings[0].id, oldBindings[1].id}, 42, error);
+    check(code == RUNTIME_AGENT_PATCH_OK, QStringLiteral("release old generation: %1").arg(error));
+    checkSelection(readSelectionOnWorker(), {4, 37}, QStringLiteral("after releasing both generations"));
+}
+
 } // namespace
+
+namespace runtime_agent {
+void observeSelectionStepForTest()
+{
+    if (selectionSteps == 1) {
+        selectionSteps = 0;
+        pausedSelection = readSelectionOnWorker();
+    }
+}
+} // namespace runtime_agent
 
 int main(int argc, char** argv)
 {
@@ -1405,6 +1479,8 @@ int main(int argc, char** argv)
         wrong += worker.wrong.load();
     }
     check(wrong == 0, QStringLiteral("no call returned a value of neither function (%1)").arg(wrong));
+
+    testSetVisibility(service, target, partner);
 
     std::printf("%s\n", failures == 0 ? "all patch service checks passed"
                                       : "patch service checks failed");
