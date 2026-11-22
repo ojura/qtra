@@ -1288,6 +1288,14 @@ Changes to widget layout, the controller or the capture implementation require
 a full reinstall; the tool reports the incompatible pair before releasing it.
 `--release-first` requests that reinstall explicitly, for `reload` or `up`.
 
+A host from before `snippet.replace` can admit a drawing module and return its
+exact ID without understanding how to select its renderer. The new client
+recognizes the module's opt-in record in the file. By default it reports the
+loaded candidate IDs with `installed: false`, keeps the outgoing generations
+installed, and stops before release or run. After this refusal `up` also leaves
+new entries in the same manifest uninstalled. `--release-first` deliberately
+uses the older release/run sequence; it does not make the transition seamless.
+
 For ordinary modules, `mode: release-first` means outgoing generations release
 in reverse dependency order, then incoming generations run in forward order.
 Admission failure leaves the outgoing set installed in both modes. Exact
