@@ -32,9 +32,9 @@ import time
 
 # A test host draws in software (llvmpipe), which starts one rasterizer thread
 # per CPU, 32 on the machine this was measured on, and then took 8 cores on
-# average through the stage's transparency test. Four threads took 3.4 there,
-# with the test 19% longer; two kept it under the 8 frames a second at
-# 2560x1600 that the test needs. A caller's own LP_NUM_THREADS is kept.
+# average through a test that draws a 2560x1600 window of transparent actors.
+# Four threads took 3.4 there, with the test 19% longer; two kept it under the
+# 8 frames a second that the test needs. A caller's own LP_NUM_THREADS is kept.
 TEST_LLVMPIPE_THREADS = 4
 # Live hosts run at niceness 0. At 10 a test host gets about a tenth of the CPU
 # time a live host gets while both want more than the machine has, and all of
