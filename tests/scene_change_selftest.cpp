@@ -8,10 +8,13 @@
 // while it follows a target that moves on a little each frame, so a slow
 // drift counts as motion, and zero once it has arrived. A performer among
 // other actors (scene::OverlapSides) changes sides of one only beside it, and
-// takes the side of an actor it begins to overlap from where it was drawn.
+// takes the side of an actor it begins to overlap from where it was drawn;
+// fellows keep one side between them, and a cycle of them resolves the same
+// way in every frame.
 #include "demo/scene.h"
 
 #include <cstdio>
+#include <map>
 
 namespace {
 int failures = 0;
@@ -182,6 +185,83 @@ int main()
         held.beginFrame();
         held.beginFrame();
         check(held.hold("robot", 4, over, both, "robot") == 4, "a performer that begins afresh takes its sides from its own depth");
+
+        // Two performers of the rule (fellows) that overlap each other and
+        // the same two dancers, as two robots on the floor in the kolo do,
+        // while their floor points cross: each frame the owner passes them
+        // through hold() in the same order, against the frame before. The
+        // one in front stays in front, both stay between the dancers, and
+        // neither jumps: each follows its own depth within its bounds.
+        {
+            scene::OverlapSides sides;
+            const QRect overlapping(0, 0, 40, 40);
+            float a = 5, b = 7;
+            bool order = true, between = true, smooth = true;
+            for (int frame = 0; frame < 60; ++frame) {
+                const float ownA = 5 + frame * .05F, ownB = 7 - frame * .05F;
+                const std::vector<scene::Sprite> before{actor("dancer.front", 4, overlapping), actor("dancer.back", 8, overlapping),
+                                                        actor("A", a, overlapping), actor("B", b, overlapping)};
+                sides.beginFrame();
+                const float nextA = sides.hold("A", ownA, over, before, "A"), nextB = sides.hold("B", ownB, over, before, "B");
+                order = order && nextA < nextB;
+                between = between && nextA > 4 && nextB < 8;
+                smooth = smooth && (frame == 0 || (std::abs(nextA - a) < .1F && std::abs(nextB - b) < .1F));
+                a = nextA; b = nextB;
+            }
+            check(order, "of two fellows that overlap, the one in front stays in front");
+            check(between, "two fellows stay between the dancers they overlap");
+            check(smooth, "two fellows that hold each other's side do not jump from frame to frame");
+            check(conflicts(sides, "A") == 0 && conflicts(sides, "B") == 0, "two fellows that hold each other's side do not conflict");
+        }
+
+        // Three fellows whose sides form a cycle: A is in front of B and B in
+        // front of C, and C, carried in front of both by a dancer it must stay
+        // in front of, begins to overlap A in front of it. When the dancer has
+        // gone, the cycle cannot be kept; it resolves the same way in every
+        // frame: A and B keep their side, and C, which goes through hold()
+        // last, gives way to them and stands at its own depth.
+        {
+            scene::OverlapSides sides;
+            // A overlaps B, and B overlaps A and C, side by side; the dancer
+            // stands apart, where C begins.
+            const QRect dancerAt(300, 0, 40, 40);
+            std::map<QString, float> at{{"A", 5}, {"B", 6}, {"C", 7}};
+            std::map<QString, QRect> where{{"A", QRect(0, 0, 40, 40)}, {"B", QRect(30, 0, 40, 40)}, {"C", dancerAt}};
+            const auto step = [&](float dancer, bool dancerThere, float ownC) {
+                std::vector<scene::Sprite> before;
+                for (const auto& [name, depth] : at) before.push_back(actor(name.toLatin1().constData(), depth, where[name]));
+                if (dancerThere) before.push_back(actor("dancer", dancer, dancerAt));
+                sides.beginFrame();
+                at["A"] = sides.hold("A", 5, where["A"], before, "A");
+                at["B"] = sides.hold("B", 6, where["B"], before, "B");
+                at["C"] = sides.hold("C", ownC, where["C"], before, "C");
+            };
+            // A and B overlap: A in front. C, apart, overlaps a dancer behind it.
+            step(9, true, 7);
+            step(9, true, 7);
+            // C stretches to overlap B as well, behind it, but not A.
+            where["C"] = QRect(60, 0, 280, 40);
+            step(9, true, 7);
+            // C's floor point moves to the front; B holds it behind. The
+            // dancer it stays in front of comes nearer than A, and C keeps its
+            // side of the dancer: the side it held of B gives way.
+            for (float dancer = 9; dancer > 4; dancer -= .25F) step(dancer, true, 3);
+            check(at["C"] < at["A"], "a fellow keeps its side of a dancer and lets the side it held of a fellow give way");
+            // C now overlaps A in front of it: the sides form a cycle, and
+            // the dancer leaves.
+            where["C"] = QRect(0, 0, 340, 40);
+            step(4, false, 3);
+            std::vector<std::map<QString, float>> frames;
+            int conflictsBefore = conflicts(sides, "C");
+            for (int frame = 0; frame < 10; ++frame) { step(4, false, 3); frames.push_back(at); }
+            bool same = true;
+            for (const auto& frame : frames) same = same && frame == frames.front();
+            check(same, "a cycle of fellows resolves the same way in every frame");
+            check(at["A"] < at["B"], "in a cycle the fellows earlier in the frame keep their side");
+            check(at["C"] == 3, "in a cycle the last fellow gives way and stands at its own depth");
+            check(conflicts(sides, "A") == 0 && conflicts(sides, "B") == 0, "in a cycle only the fellow that gives way conflicts");
+            check(conflicts(sides, "C") - conflictsBefore == 10, "the fellow that gives way conflicts in every frame of the cycle");
+        }
     }
 
     if (failures) return 1;

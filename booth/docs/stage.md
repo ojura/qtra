@@ -1005,10 +1005,16 @@ on its wavy path, where its floor point and the leader's swap which is nearer
 twice in every wave while it hovers over the leader's prop. For each actor of
 the scene's frame before that it overlaps, the performer keeps the side it had
 when the overlap began, so it passes in front of or behind an actor by depth
-only where it is beside it. The stage reports the rule's outcome under
+only where it is beside it. Two visiting performers that overlap, such as
+Navines and EagleRed among the kolo's dancers, keep one side between them, and
+the one the stage places later in the frame keeps it against where the other
+stands in that frame; when the sides cannot all be kept, a performer keeps its
+sides of the act's actors and lets those of other visiting performers give way,
+the same way in every frame. The stage reports the rule's outcome under
 `overlapSides`: per performer, the actors whose side it holds (`front` or
 `behind`, and whether its floor point asks for the other side now), how many
-changes of side it refused, and how many holds conflicted. The stage
+changes of side it refused, in how many frames its holds conflicted, whether
+they conflict now, and the last conflict with what it kept. The stage
 reports what each performer keeps clear of in `keepClear.avoids`, and what
 each name tag keeps clear of in `keepClear.tagAvoids`. A region
 never pushes a performer off the stage, and the stage does not hold one on it
