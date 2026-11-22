@@ -5,6 +5,7 @@
 #include "agent/page_span.h"
 #include "agent/patch_site.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <cstdint>
@@ -468,6 +469,20 @@ int visit(dl_phdr_info* object, std::size_t, void* opaque)
     return 0;
 }
 
+bool slotPage(void** slot, std::uintptr_t& base, std::size_t& span, std::string& error)
+{
+    const auto address = reinterpret_cast<std::uintptr_t>(slot);
+    if (address % std::atomic_ref<void*>::required_alignment != 0) {
+        error = "the slot is not aligned for an atomic store";
+        return false;
+    }
+    if (!pageSpan(address, sizeof(void*), pageSize(), base, span)) {
+        error = "the pages holding the slot cannot be determined";
+        return false;
+    }
+    return true;
+}
+
 // Writes one pointer, leaving the mapping as the loader had it.
 //
 // Making it writable is skipped where it already is, which is the common case
@@ -480,16 +495,9 @@ SlotWriteResult storeIntoSlot(void** slot, void* value, const int protection,
         protect = &::mprotect;
     }
     SlotWriteResult result;
-    const std::size_t bytes = pageSize();
-    const auto address = reinterpret_cast<std::uintptr_t>(slot);
     std::uintptr_t base = 0;
     std::size_t span = 0;
-    // A slot is one aligned pointer, so this is the single page it sits in.
-    // Asked for rather than assumed, because the same call reports a page size
-    // that could not be determined, which the mask would otherwise hide.
-    if (!pageSpan(address, sizeof(void*), bytes, base, span)) {
-        result.error = "the system page size could not be determined, so the pages holding "
-                       "the slot cannot be named";
+    if (!slotPage(slot, base, span, result.error)) {
         return result;
     }
     auto* page = reinterpret_cast<void*>(base);
@@ -735,6 +743,114 @@ SlotWriteResult restoreGotSlot(const GotSite& site, const SlotProtectFunction pr
         return result;
     }
     return storeIntoSlot(site.slot, site.resolved, site.pageProtection, protect);
+}
+
+bool writeSlotReleases(std::vector<SlotReleaseWrite>& writes, std::string& error, SlotProtectFunction protect)
+{
+    if (protect == nullptr) {
+        protect = &::mprotect;
+    }
+    struct Page {
+        std::uintptr_t base;
+        std::size_t span;
+        int protection;
+        bool writable;
+    };
+    std::vector<Page> pages;
+    std::vector<std::size_t> pageOf;
+    error.clear();
+    for (SlotReleaseWrite& write : writes) {
+        write.leftReleased = false;
+        write.leftWritable = false;
+        std::uintptr_t base = 0;
+        std::size_t span = 0;
+        if (!slotPage(write.slot, base, span, error)) {
+            return false;
+        }
+        auto page = std::find_if(pages.begin(), pages.end(), [base](const Page& item) { return item.base == base; });
+        if (page == pages.end()) {
+            pageOf.push_back(pages.size());
+            int protection = 0;
+            if (!pageProtectionOf(write.slot, protection, error)) {
+                return false;
+            }
+            if ((protection & PROT_READ) == 0) {
+                error = "the slot page is not readable";
+                return false;
+            }
+            pages.push_back({base, span, protection, (protection & PROT_WRITE) != 0});
+        } else {
+            pageOf.push_back(static_cast<std::size_t>(page - pages.begin()));
+        }
+        if (std::atomic_ref<void*>(*write.slot).load(std::memory_order_acquire) != write.before) {
+            error = "a slot does not hold the binding the registry selected";
+            return false;
+        }
+    }
+
+    const auto change = [&](Page& page, bool writable, const char* reason) {
+        const int flags = writable ? page.protection | PROT_WRITE : page.protection;
+        if (protect(reinterpret_cast<void*>(page.base), page.span, flags) == 0) {
+            page.writable = writable;
+            return true;
+        }
+        const int why = errno;
+        char address[32];
+        std::snprintf(address, sizeof address, "%p", reinterpret_cast<void*>(page.base));
+        if (!error.empty()) {
+            error += "; ";
+        }
+        error += std::string(reason) + " at " + address + ": " + errnoText(why);
+        return false;
+    };
+    const auto restore = [&](const char* reason, bool stopOnFailure) {
+        bool restored = true;
+        for (Page& page : pages) {
+            if ((page.protection & PROT_WRITE) == 0 && page.writable && !change(page, false, reason)) {
+                restored = false;
+                if (stopOnFailure) {
+                    break;
+                }
+            }
+        }
+        return restored;
+    };
+
+    bool prepared = true;
+    for (Page& page : pages) {
+        if (!page.writable && !change(page, true, "could not make the slot page writable")) {
+            prepared = false;
+            break;
+        }
+    }
+    if (prepared) {
+        for (const SlotReleaseWrite& write : writes) {
+            std::atomic_ref<void*>(*write.slot).store(write.after, std::memory_order_release);
+        }
+        if (restore("could not restore slot page protection", true)) {
+            return true;
+        }
+        // Some pages may already have been restored and must be reopened.
+        for (Page& page : pages) {
+            if (!page.writable) {
+                (void)change(page, true, "recovery could not reopen the slot page to restore its selections");
+            }
+        }
+        for (std::size_t i = 0; i < writes.size(); ++i) {
+            SlotReleaseWrite& write = writes[i];
+            if (pages[pageOf[i]].writable) {
+                std::atomic_ref<void*>(*write.slot).store(write.before, std::memory_order_release);
+            } else {
+                write.leftReleased = true;
+            }
+        }
+    }
+    (void)restore("recovery left the slot page writable", false);
+    for (std::size_t i = 0; i < writes.size(); ++i) {
+        const Page& page = pages[pageOf[i]];
+        writes[i].leftWritable = page.writable && (page.protection & PROT_WRITE) == 0;
+    }
+    return false;
 }
 
 } // namespace runtime_agent

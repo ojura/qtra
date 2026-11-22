@@ -147,6 +147,8 @@ struct TrapSiteRecord {
 
 // Puts the first byte back. The word keeps selecting the original, so a
 // thread that trapped before the byte was back still runs the function.
+// Returns true if the byte was restored. A permission failure after the
+// store still reports an error, and the gateway is no longer installed.
 [[nodiscard]] bool removeTrapGateway(const TrapGateway& gateway, std::string& error);
 
 // What the latest install at the gateway's site established (gateway.entry).

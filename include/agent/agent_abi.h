@@ -308,8 +308,10 @@ struct RuntimeAgentHost {
                                    RuntimeAgentPatchBinding* out,
                                    std::uint32_t* failed_index);
 
-    // Releases every binding of a set, or none: all are checked before any is
-    // released. Returns the codes patch_unbind does.
+    // Checks every binding before changing any selection. If a slot write
+    // fails, restores the pre-call selections and permissions. If recovery
+    // itself is refused, patch.unbindRefused reports any binding left released
+    // and any page left writable. Returns the codes patch_unbind does.
     std::int32_t (*patch_unbind_set)(void* agent_context,
                                      const std::uint64_t* binding_ids,
                                      std::uint32_t count);

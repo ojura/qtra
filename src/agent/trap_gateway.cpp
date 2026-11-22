@@ -372,8 +372,9 @@ bool admitThreads(const TrapEvidence& evidence, TrapSiteRecord& record, std::str
     return true;
 }
 
-bool storeByte(std::uint8_t* const at, const std::uint8_t value, std::string& error)
+bool storeByte(std::uint8_t* const at, const std::uint8_t value, std::string& error, bool* written = nullptr)
 {
+    error.clear();
     const std::size_t page = pageSize();
     const auto base = pageBase(reinterpret_cast<std::uintptr_t>(at), page);
     void* const mapping = reinterpret_cast<void*>(base);
@@ -383,6 +384,9 @@ bool storeByte(std::uint8_t* const at, const std::uint8_t value, std::string& er
     }
     // One byte in one store, which no thread can see half of.
     __atomic_store_n(at, value, __ATOMIC_SEQ_CST);
+    if (written != nullptr) {
+        *written = true;
+    }
     const bool restored = ::mprotect(mapping, page, PROT_READ | PROT_EXEC) == 0;
     (void)syncCores();
     __builtin___clear_cache(reinterpret_cast<char*>(at), reinterpret_cast<char*>(at) + 1);
@@ -534,7 +538,8 @@ bool removeTrapGateway(const TrapGateway& gateway, std::string& error)
         return false;
     }
     gateway.selection->store(gateway.original, std::memory_order_release);
-    return storeByte(static_cast<std::uint8_t*>(gateway.entry), gateway.savedByte, error);
+    bool written = false;
+    return storeByte(static_cast<std::uint8_t*>(gateway.entry), gateway.savedByte, error, &written) || written;
 }
 
 std::uint64_t trapsTakenAt(const TrapGateway& gateway) noexcept

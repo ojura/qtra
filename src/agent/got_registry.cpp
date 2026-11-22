@@ -1,7 +1,10 @@
 #include "agent/got_registry.h"
+#include "agent/page_span.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <sys/mman.h>
 
 namespace runtime_agent {
 
@@ -36,7 +39,7 @@ bool GotRegistry::publish(Slot& slot, std::string& error)
         // The slot names what it was asked to. What is wrong is a page that
         // should not be writable, which putting back needs no store, so this is
         // recorded and reported and not treated as the write having failed.
-        slot.mappingLeftWritable = true;
+        recordWritablePage(slot.site.slot);
         error = written.error;
         return true;
     }
@@ -158,69 +161,137 @@ bool GotRegistry::ownerOf(const std::uint64_t id, std::uint64_t& owner) const
 
 bool GotRegistry::release(const std::uint64_t id, std::string& error)
 {
-    std::uint64_t owner = 0;
-    {
-        const std::lock_guard<std::mutex> held(m_mutex);
-        for (const auto& [address, slot] : m_slots) {
-            for (const Generation& generation : slot->generations) {
-                if (generation.id == id) {
-                    owner = generation.owner;
-                }
-            }
-        }
-    }
-    return unbind(id, owner, error);
+    std::vector<std::uint64_t> released;
+    return releaseMany({id}, std::nullopt, released, error);
 }
 
 bool GotRegistry::unbind(const std::uint64_t id, const std::uint64_t owner, std::string& error)
 {
+    std::vector<std::uint64_t> released;
+    return releaseMany({id}, owner, released, error);
+}
+
+bool GotRegistry::releaseMany(const std::vector<std::uint64_t>& ids, std::optional<std::uint64_t> owner,
+                              std::vector<std::uint64_t>& released, std::string& error)
+{
+    released.clear();
     error.clear();
     const std::lock_guard<std::mutex> held(m_mutex);
-
-    for (auto& [address, slot] : m_slots) {
-        for (Generation& generation : slot->generations) {
-            if (generation.id != id) {
-                continue;
+    struct Change {
+        Slot* slot;
+        std::vector<Generation*> generations;
+        std::optional<std::size_t> write;
+    };
+    std::vector<Change> changes;
+    std::unordered_set<std::uint64_t> requested;
+    for (const std::uint64_t id : ids) {
+        if (!requested.insert(id).second) {
+            error = "binding " + std::to_string(id) + " is repeated";
+            return false;
+        }
+        Slot* found = nullptr;
+        Generation* generation = nullptr;
+        for (const auto& [address, slot] : m_slots) {
+            const auto matching = std::find_if(slot->generations.begin(), slot->generations.end(),
+                                               [id](const Generation& item) { return item.id == id; });
+            if (matching != slot->generations.end()) {
+                found = slot.get();
+                generation = &*matching;
+                break;
             }
-            if (generation.owner != owner) {
-                error = "this binding belongs to another owner";
-                return false;
-            }
-            if (generation.released) {
-                error = "this binding was already released";
-                return false;
-            }
-            // What the slot names now, against what it should name once this
-            // generation is gone. Releasing a buried binding leaves that answer
-            // the same, and a slot that already names the right address needs no
-            // write, so such a release succeeds whatever the page permissions
-            // are.
-            const Generation* const selected = slot->newestLive();
-            void* const naming = selected != nullptr ? selected->replacement : slot->original;
-
-            generation.released = true;
-
-            const Generation* const remaining = slot->newestLive();
-            void* const wanted =
-                remaining != nullptr ? remaining->replacement : slot->original;
-            if (wanted == naming) {
-                return true;
-            }
-
-            if (!publish(*slot, error)) {
-                // The slot still names this generation's replacement, so this
-                // generation is still what runs. Recording it as released would
-                // leave status describing a predecessor the process never
-                // reaches, and a second attempt refusing as already released
-                // with the slot still pointing here.
-                generation.released = false;
-                return false;
-            }
-            return true;
+        }
+        if (generation == nullptr || generation->released) {
+            error = "binding " + std::to_string(id) + " is not live";
+            return false;
+        }
+        if (owner.has_value() && generation->owner != *owner) {
+            error = "binding " + std::to_string(id) + " belongs to another owner";
+            return false;
+        }
+        auto change = std::find_if(changes.begin(), changes.end(),
+                                   [found](const Change& item) { return item.slot == found; });
+        if (change == changes.end()) {
+            changes.push_back({found, {generation}, std::nullopt});
+        } else {
+            change->generations.push_back(generation);
         }
     }
-    error = "no such binding";
-    return false;
+
+    std::vector<SlotReleaseWrite> writes;
+    for (Change& change : changes) {
+        Slot& slot = *change.slot;
+        void* const before = slot.newestLive()->replacement;
+        const auto remaining = std::find_if(slot.generations.rbegin(), slot.generations.rend(),
+                                            [&requested](const Generation& item) {
+                                                return !item.released && !requested.contains(item.id);
+                                            });
+        void* const after = remaining != slot.generations.rend() ? remaining->replacement : slot.original;
+        if (before != after) {
+            change.write = writes.size();
+            writes.push_back({slot.site.slot, before, after});
+        }
+    }
+    const bool okay = writeSlotReleases(writes, error, m_protect);
+    std::unordered_set<std::uint64_t> committed;
+    for (const Change& change : changes) {
+        const SlotReleaseWrite* write = change.write.has_value() ? &writes[*change.write] : nullptr;
+        if (write != nullptr && write->leftWritable) {
+            recordWritablePage(write->slot);
+        }
+        if (okay || (write != nullptr && write->leftReleased)) {
+            for (Generation* generation : change.generations) {
+                generation->released = true;
+                committed.insert(generation->id);
+            }
+        }
+    }
+    for (const auto id : ids) {
+        if (committed.contains(id)) {
+            released.push_back(id);
+        }
+    }
+    if (!okay && !released.empty()) {
+        error += "; recovery left these bindings released:";
+        for (const auto id : released) {
+            error += " " + std::to_string(id);
+        }
+    }
+    return okay;
+}
+
+void GotRegistry::recordWritablePage(void** slot)
+{
+    m_pagesLeftWritable.insert(pageBase(reinterpret_cast<std::uintptr_t>(slot), pageSize()));
+}
+
+GotSlotStatus GotRegistry::describeSlot(const Slot& slot) const
+{
+    GotSlotStatus result;
+    result.caller = slot.site.caller;
+    result.symbol = slot.site.symbol;
+    result.kind = slot.site.kind;
+    result.original = slot.original;
+    if (m_pagesLeftWritable.contains(pageBase(reinterpret_cast<std::uintptr_t>(slot.site.slot), pageSize()))) {
+        // One permission change affects every registered word on the page.
+        // Check the mapping in case its permissions have since been repaired.
+        int protection = 0;
+        std::string ignored;
+        result.mappingLeftWritable = !pageProtectionOf(slot.site.slot, protection, ignored)
+            || (protection & PROT_WRITE) != 0;
+    }
+    if (const Generation* live = slot.newestLive()) {
+        result.selected = live->replacement;
+        result.selectedBinding = live->id;
+        result.selectedOwner = live->owner;
+    } else {
+        result.selected = slot.original;
+    }
+    for (const Generation& generation : slot.generations) {
+        if (!generation.released) {
+            ++result.liveBindings;
+        }
+    }
+    return result;
 }
 
 bool GotRegistry::statusOf(void** const slot, GotSlotStatus& into) const
@@ -230,25 +301,7 @@ bool GotRegistry::statusOf(void** const slot, GotSlotStatus& into) const
     if (found == m_slots.end()) {
         return false;
     }
-    const Slot& held_slot = *found->second;
-    into = GotSlotStatus{};
-    into.caller = held_slot.site.caller;
-    into.symbol = held_slot.site.symbol;
-    into.kind = held_slot.site.kind;
-    into.original = held_slot.original;
-    into.mappingLeftWritable = held_slot.mappingLeftWritable;
-    if (const Generation* live = held_slot.newestLive(); live != nullptr) {
-        into.selected = live->replacement;
-        into.selectedBinding = live->id;
-        into.selectedOwner = live->owner;
-    } else {
-        into.selected = held_slot.original;
-    }
-    for (const Generation& generation : held_slot.generations) {
-        if (!generation.released) {
-            ++into.liveBindings;
-        }
-    }
+    into = describeSlot(*found->second);
     return true;
 }
 
@@ -258,25 +311,7 @@ std::vector<GotSlotStatus> GotRegistry::status() const
     const std::lock_guard<std::mutex> held(m_mutex);
     all.reserve(m_slots.size());
     for (const auto& [address, slot] : m_slots) {
-        GotSlotStatus one;
-        one.caller = slot->site.caller;
-        one.symbol = slot->site.symbol;
-        one.kind = slot->site.kind;
-        one.original = slot->original;
-        one.mappingLeftWritable = slot->mappingLeftWritable;
-        if (const Generation* live = slot->newestLive(); live != nullptr) {
-            one.selected = live->replacement;
-            one.selectedBinding = live->id;
-            one.selectedOwner = live->owner;
-        } else {
-            one.selected = slot->original;
-        }
-        for (const Generation& generation : slot->generations) {
-            if (!generation.released) {
-                ++one.liveBindings;
-            }
-        }
-        all.push_back(std::move(one));
+        all.push_back(describeSlot(*slot));
     }
     return all;
 }

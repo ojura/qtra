@@ -18,6 +18,7 @@
 #include <QStringList>
 #include <QThread>
 
+#include <algorithm>
 #include <chrono>
 #include <unordered_set>
 
@@ -123,7 +124,7 @@ QJsonObject describeAdmission(const LiveTextWriteAdmission& admitted)
 
 PatchService& PatchService::instance()
 {
-    static PatchService* const service = new PatchService();
+    static PatchService* const service = new PatchService(GotRegistry::instance());
     return *service;
 }
 
@@ -520,82 +521,8 @@ std::int32_t PatchService::unbind(const std::vector<std::uint64_t>& bindingIds,
                                   const std::uint64_t owner,
                                   QString& error)
 {
-    if (!onPatchingThread(error)) {
-        return RUNTIME_AGENT_PATCH_UNBIND_REFUSED;
-    }
-    // Whether a live trap or slot binding belongs to owner.
-    const auto ownsTrapOrSlot = [this](const std::uint64_t id, const std::uint64_t who) {
-        if (const TrapEntry* entry = trapHolding(id)) {
-            for (const TrapGeneration& generation : entry->generations) {
-                if (generation.id == id) {
-                    return generation.owner == who;
-                }
-            }
-        }
-        std::uint64_t holder = 0;
-        return GotRegistry::instance().ownerOf(id, holder) && holder == who;
-    };
-    // Checked as a whole before anything changes, so a refusal of any member
-    // refuses the set.
-    std::vector<PatchManager*> managers;
-    std::vector<void*> entries;
-    std::vector<std::uint64_t> entryIds;
-    std::vector<std::uint64_t> slotIds;
-    for (const std::uint64_t id : bindingIds) {
-        PatchManager* manager = managerHolding(id);
-        if (manager == nullptr && (GotRegistry::instance().holds(id) || trapHolding(id))) {
-            // A slot or trap binding, released below, and its owner checked
-            // here with the entries' members.
-            if (!ownsTrapOrSlot(id, owner)) {
-                error = QStringLiteral("binding %1 belongs to another module").arg(id);
-                return RUNTIME_AGENT_PATCH_UNBIND_WRONG_OWNER;
-            }
-            slotIds.push_back(id);
-            continue;
-        }
-        if (manager == nullptr) {
-            error = QStringLiteral("binding %1 was never handed out").arg(id);
-            return RUNTIME_AGENT_PATCH_UNBIND_NOT_LIVE;
-        }
-        entryIds.push_back(id);
-        const PatchUnbindCheck check = manager->checkUnbind(id, owner);
-        if (check != PatchUnbindCheck::Releasable) {
-            error = check == PatchUnbindCheck::WrongOwner
-                ? QStringLiteral("binding %1 belongs to another module").arg(id)
-                : QStringLiteral("binding %1 was already released").arg(id);
-            return check == PatchUnbindCheck::WrongOwner ? RUNTIME_AGENT_PATCH_UNBIND_WRONG_OWNER
-                                                         : RUNTIME_AGENT_PATCH_UNBIND_NOT_LIVE;
-        }
-        const PatchStatus status = manager->status();
-        managers.push_back(manager);
-        entries.push_back(status.site.has_value() ? status.site->entry : nullptr);
-    }
-    for (std::size_t index = 0; index < entryIds.size(); ++index) {
-        std::string ignored;
-        (void)managers[index]->unbindWithResult(entryIds[index], owner, ignored);
-    }
-    if (m_observer) {
-        for (void* entry : entries) {
-            m_observer(entry);
-        }
-    }
-    for (const std::uint64_t id : slotIds) {
-        if (trapHolding(id) != nullptr) {
-            const std::int32_t code = releaseTrap(id, owner, true, false, error);
-            if (code != RUNTIME_AGENT_PATCH_OK) {
-                return code;
-            }
-            continue;
-        }
-        std::string why;
-        if (!GotRegistry::instance().unbind(id, owner, why)) {
-            error = QStringLiteral("binding %1: %2").arg(id).arg(QString::fromStdString(why));
-            return why.find("another owner") != std::string::npos
-                ? RUNTIME_AGENT_PATCH_UNBIND_WRONG_OWNER
-                : RUNTIME_AGENT_PATCH_UNBIND_REFUSED;
-        }
-    }
-    return RUNTIME_AGENT_PATCH_OK;
+    std::vector<std::uint64_t> released;
+    return releaseBindings(bindingIds, owner, false, released, error);
 }
 
 const PatchService::TrapGeneration* PatchService::TrapEntry::newestLive() const
@@ -687,49 +614,6 @@ std::int32_t PatchService::bindTrap(void* const target,
     return RUNTIME_AGENT_PATCH_OK;
 }
 
-std::int32_t PatchService::releaseTrap(const std::uint64_t id,
-                                       const std::uint64_t owner,
-                                       const bool checkOwner,
-                                       const bool removeGateways,
-                                       QString& error)
-{
-    for (auto it = m_traps.begin(); it != m_traps.end(); ++it) {
-        TrapEntry& entry = **it;
-        for (TrapGeneration& generation : entry.generations) {
-            if (generation.id != id || generation.released) {
-                continue;
-            }
-            if (checkOwner && generation.owner != owner) {
-                error = QStringLiteral("binding %1 belongs to another module").arg(id);
-                return RUNTIME_AGENT_PATCH_UNBIND_WRONG_OWNER;
-            }
-            // In any order, as an entry's and a slot's: releasing one that is
-            // not selected leaves the word alone, and releasing the selected
-            // one selects the newest still live, or the original.
-            generation.released = true;
-            const TrapGeneration* remaining = entry.newestLive();
-            entry.gateway.selection->store(remaining != nullptr ? remaining->replacement
-                                                                : entry.gateway.original,
-                                           std::memory_order_release);
-            if (remaining == nullptr && removeGateways) {
-                std::string why;
-                if (!removeTrapGateway(entry.gateway, why)) {
-                    error = QStringLiteral("released; the first byte stays a trap: %1")
-                                .arg(QString::fromStdString(why));
-                } else {
-                    entry.installed = false;
-                }
-            }
-            if (m_observer) {
-                m_observer(it.key());
-            }
-            return RUNTIME_AGENT_PATCH_OK;
-        }
-    }
-    error = QStringLiteral("binding %1 is not live").arg(id);
-    return RUNTIME_AGENT_PATCH_UNBIND_NOT_LIVE;
-}
-
 QJsonArray PatchService::trapEntries()
 {
     QJsonArray result;
@@ -807,7 +691,7 @@ std::int32_t PatchService::bindSlot(const QString& caller,
     }
     // Ids from the counter entries take theirs from, so an id names one
     // binding in the process whichever kind it is.
-    GotRegistry::instance().setIdSource(&PatchManager::takeBindingId);
+    m_slots.setIdSource(&PatchManager::takeBindingId);
     GotBinding binding;
     // The caller reaches the replacement by an indirect branch, as an entry's
     // gateway reaches its replacement through its word, so the replacement is
@@ -818,7 +702,7 @@ std::int32_t PatchService::bindSlot(const QString& caller,
     // displaced destination is not overwritten, has no reason to.
     const LandingPadRule landingPad =
         processRequiresLandingPads() ? LandingPadRule::Required : LandingPadRule::NotChecked;
-    if (!GotRegistry::instance().bind(site, replacement, owner, landingPad,
+    if (!m_slots.bind(site, replacement, owner, landingPad,
                                       binding, why, [&](const GotBinding& prepared) {
                                           // As every binding's: original is
                                           // what the loader put in the slot,
@@ -845,83 +729,168 @@ std::int32_t PatchService::release(const std::vector<std::uint64_t>& bindingIds,
                                    std::vector<std::uint64_t>& released,
                                    QString& error)
 {
+    return releaseBindings(bindingIds, std::nullopt, removeGateways, released, error);
+}
+
+std::int32_t PatchService::releaseBindings(const std::vector<std::uint64_t>& bindingIds,
+                                           const std::optional<std::uint64_t> owner,
+                                           const bool removeGateways,
+                                           std::vector<std::uint64_t>& released, QString& error)
+{
     released.clear();
+    error.clear();
     if (!onPatchingThread(error)) {
         return RUNTIME_AGENT_PATCH_UNBIND_REFUSED;
     }
-    struct Member {
+    struct EntryMember {
         PatchManager* manager;
         void* entry;
         std::uint64_t id;
         std::uint64_t owner;
     };
-    std::vector<Member> members;
-    std::vector<std::uint64_t> slotIds;
+    std::vector<EntryMember> entries;
+    std::vector<TrapGeneration*> generations;
+    std::vector<TrapEntry*> traps;
+    std::vector<std::uint64_t> wordIds;
+    std::unordered_set<std::uint64_t> requested;
     for (const std::uint64_t id : bindingIds) {
-        PatchManager* manager = managerHolding(id);
-        if (manager == nullptr && (GotRegistry::instance().holds(id) || trapHolding(id))) {
-            slotIds.push_back(id);
-            continue;
+        if (!requested.insert(id).second) {
+            error = QStringLiteral("binding %1 is repeated").arg(id);
+            return RUNTIME_AGENT_PATCH_UNBIND_REFUSED;
         }
-        std::uint64_t owner = 0;
+        std::uint64_t holder = 0;
         bool live = false;
-        if (manager != nullptr) {
+        if (PatchManager* manager = managerHolding(id)) {
             for (const auto& [liveId, liveOwner] : manager->liveBindings()) {
                 if (liveId == id) {
+                    const PatchStatus status = manager->status();
+                    entries.push_back({manager, status.site->entry, id, liveOwner});
+                    holder = liveOwner;
                     live = true;
-                    owner = liveOwner;
+                    break;
                 }
             }
+        } else if (TrapEntry* trap = trapHolding(id)) {
+            for (TrapGeneration& generation : trap->generations) {
+                if (generation.id == id) {
+                    generations.push_back(&generation);
+                    holder = generation.owner;
+                    live = true;
+                    break;
+                }
+            }
+            if (std::find(traps.begin(), traps.end(), trap) == traps.end()) {
+                traps.push_back(trap);
+            }
+        } else if (m_slots.ownerOf(id, holder)) {
+            wordIds.push_back(id);
+            live = true;
         }
         if (!live) {
             error = QStringLiteral("binding %1 is not live").arg(id);
             return RUNTIME_AGENT_PATCH_UNBIND_NOT_LIVE;
         }
-        const PatchStatus status = manager->status();
-        members.push_back(Member{manager, status.site.has_value() ? status.site->entry : nullptr,
-                                 id, owner});
+        if (owner.has_value() && *owner != holder) {
+            error = QStringLiteral("binding %1 belongs to another module").arg(id);
+            return RUNTIME_AGENT_PATCH_UNBIND_WRONG_OWNER;
+        }
     }
-    for (const Member& member : members) {
-        std::string ignored;
-        (void)member.manager->unbindWithResult(member.id, member.owner, ignored);
-        released.push_back(member.id);
+
+    // Slot writes are the only fallible part of changing the selections.
+    // Leave the entry and trap words and their ownership alone until it succeeds.
+    std::string why;
+    if (!m_slots.releaseMany(wordIds, owner, released, why)) {
+        error = QString::fromStdString(why);
+        return RUNTIME_AGENT_PATCH_UNBIND_REFUSED;
     }
-    for (const std::uint64_t id : slotIds) {
-        if (trapHolding(id) != nullptr) {
-            const std::int32_t code = releaseTrap(id, 0, false, removeGateways, error);
-            if (code != RUNTIME_AGENT_PATCH_OK) {
-                return code;
-            }
+    std::unordered_set<std::uint64_t> committed(released.begin(), released.end());
+    std::vector<void*> changed;
+    const auto remember = [&changed](void* entry) {
+        if (std::find(changed.begin(), changed.end(), entry) == changed.end()) {
+            changed.push_back(entry);
+        }
+    };
+    // Release older entry bindings first, so an entry does not temporarily
+    // select another binding in the set when its newest binding goes away.
+    std::sort(entries.begin(), entries.end(), [](const EntryMember& a, const EntryMember& b) { return a.id < b.id; });
+    const auto appendDiagnostic = [](QString& messages, const QString& message) {
+        if (!messages.isEmpty()) {
+            messages.append(QStringLiteral("; "));
+        }
+        messages.append(message);
+    };
+    QString commitErrors;
+    for (const EntryMember& member : entries) {
+        if (member.manager->unbindWithResult(member.id, member.owner, why) == PatchUnbindResult::Released) {
+            committed.insert(member.id);
+            remember(member.entry);
+        } else {
+            appendDiagnostic(commitErrors, QStringLiteral("binding %1: %2")
+                                                .arg(member.id).arg(QString::fromStdString(why)));
+        }
+    }
+    for (TrapGeneration* generation : generations) {
+        generation->released = true;
+        committed.insert(generation->id);
+    }
+    for (TrapEntry* trap : traps) {
+        const TrapGeneration* remaining = trap->newestLive();
+        trap->gateway.selection->store(remaining != nullptr ? remaining->replacement : trap->gateway.original,
+                                       std::memory_order_release);
+        remember(trap->gateway.entry);
+    }
+    released.clear();
+    for (const auto id : bindingIds) {
+        if (committed.contains(id)) {
             released.push_back(id);
-            continue;
         }
-        std::string why;
-        if (!GotRegistry::instance().release(id, why)) {
-            error = QStringLiteral("binding %1: %2").arg(id).arg(QString::fromStdString(why));
-            return RUNTIME_AGENT_PATCH_UNBIND_REFUSED;
-        }
-        released.push_back(id);
     }
-    QStringList kept;
-    if (removeGateways) {
-        for (const Member& member : members) {
-            if (member.manager->state() != PatchState::GatewayOriginal) {
-                continue;
+
+    // Turning idle gateways back into their original text is cleanup, not part
+    // of selecting bindings. A refused cleanup leaves the gateway on original.
+    QString cleanupErrors;
+    if (removeGateways && commitErrors.isEmpty()) {
+        std::unordered_set<void*> checked;
+        for (const EntryMember& member : entries) {
+            if (member.manager->state() == PatchState::GatewayOriginal && checked.insert(member.entry).second) {
+                if (!removeGateway(member.entry, why) || !why.empty()) {
+                    appendDiagnostic(cleanupErrors, QStringLiteral("%1: %2").arg(addressText(member.entry),
+                                                                                 QString::fromStdString(why)));
+                }
             }
-            std::string why;
-            if (!removeGateway(member.entry, why)) {
-                kept.append(QStringLiteral("%1: %2").arg(symbolAt(member.entry),
-                                                         QString::fromStdString(why)));
+        }
+        for (TrapEntry* trap : traps) {
+            if (trap->newestLive() == nullptr) {
+                if (removeTrapGateway(trap->gateway, why)) {
+                    trap->installed = false;
+                }
+                if (!why.empty()) {
+                    appendDiagnostic(cleanupErrors, QStringLiteral("%1: %2").arg(addressText(trap->gateway.entry),
+                                                                                 QString::fromStdString(why)));
+                }
             }
         }
     }
     if (m_observer) {
-        for (const Member& member : members) {
-            m_observer(member.entry);
+        for (void* entry : changed) {
+            m_observer(entry);
         }
     }
-    if (!kept.isEmpty()) {
-        error = QStringLiteral("released; these gateways stay: %1").arg(kept.join(QStringLiteral("; ")));
+    if (!commitErrors.isEmpty()) {
+        QString ids;
+        for (const auto id : released) {
+            if (!ids.isEmpty()) {
+                ids.append(QStringLiteral(", "));
+            }
+            ids.append(QString::number(id));
+        }
+        error = QStringLiteral("entry commit failed after preflight: %1; released bindings: %2")
+                    .arg(commitErrors, ids);
+        return RUNTIME_AGENT_PATCH_UNBIND_REFUSED;
+    }
+    if (!cleanupErrors.isEmpty()) {
+        error = QStringLiteral("released; gateway cleanup reported: %1")
+                    .arg(cleanupErrors);
     }
     return RUNTIME_AGENT_PATCH_OK;
 }
@@ -933,13 +902,11 @@ std::int32_t PatchService::releaseEntry(void* entry,
 {
     if (const auto trap = m_traps.find(entry); trap != m_traps.end() && (*trap)->installed) {
         released.clear();
+        error.clear();
         if (!onPatchingThread(error)) {
             return RUNTIME_AGENT_PATCH_UNBIND_REFUSED;
         }
         TrapEntry& held = **trap;
-        // Newest first, so the word names each remaining replacement in turn
-        // the way the bindings were made; releaseTrap puts the byte back with
-        // the last when removeGateways asks.
         std::vector<std::uint64_t> live;
         for (auto generation = held.generations.rbegin(); generation != held.generations.rend();
              ++generation) {
@@ -947,16 +914,8 @@ std::int32_t PatchService::releaseEntry(void* entry,
                 live.push_back(generation->id);
             }
         }
-        for (const std::uint64_t id : live) {
-            const std::int32_t code = releaseTrap(id, 0, false, removeGateways, error);
-            if (code != RUNTIME_AGENT_PATCH_OK) {
-                return code;
-            }
-            released.push_back(id);
-        }
         if (!live.empty()) {
-            // releaseTrap answers OK with error set when the byte stayed.
-            return error.isEmpty() ? RUNTIME_AGENT_PATCH_OK : RUNTIME_AGENT_PATCH_UNBIND_REFUSED;
+            return release(live, removeGateways, released, error);
         }
         // Every binding was released before: the byte still traps, into the
         // original, until it is put back.
@@ -971,6 +930,7 @@ std::int32_t PatchService::releaseEntry(void* entry,
             return RUNTIME_AGENT_PATCH_UNBIND_REFUSED;
         }
         held.installed = false;
+        error = QString::fromStdString(why);
         if (m_observer) {
             m_observer(entry);
         }
@@ -983,6 +943,7 @@ std::int32_t PatchService::releaseEntry(void* entry,
         }
     }
     if (ids.empty() && !removeGateways) {
+        released.clear();
         error = QStringLiteral("nothing is bound at %1").arg(addressText(entry));
         return RUNTIME_AGENT_PATCH_UNBIND_NOT_LIVE;
     }
@@ -990,6 +951,7 @@ std::int32_t PatchService::releaseEntry(void* entry,
         return release(ids, removeGateways, released, error);
     }
     released.clear();
+    error.clear();
     if (!onPatchingThread(error)) {
         return RUNTIME_AGENT_PATCH_UNBIND_REFUSED;
     }
@@ -1000,6 +962,7 @@ std::int32_t PatchService::releaseEntry(void* entry,
                          why.empty() ? QStringLiteral("it has none") : QString::fromStdString(why));
         return RUNTIME_AGENT_PATCH_UNBIND_REFUSED;
     }
+    error = QString::fromStdString(why);
     if (m_observer) {
         m_observer(entry);
     }
@@ -1049,7 +1012,7 @@ QJsonArray PatchService::slotEntries()
     // Each slot a module redirected (bindSlot), as one line beside the
     // entries: whose call it is, to what, what it names now and who chose it.
     QJsonArray result;
-    for (const GotSlotStatus& slot : GotRegistry::instance().status()) {
+    for (const GotSlotStatus& slot : m_slots.status()) {
         result.append(QJsonObject{
             {QStringLiteral("kind"), QStringLiteral("slot")},
             {QStringLiteral("caller"), QString::fromStdString(slot.caller.name)},

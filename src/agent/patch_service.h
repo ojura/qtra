@@ -56,6 +56,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -64,6 +65,7 @@ class QThread;
 namespace runtime_agent {
 
 class EntryWrite;
+class GotRegistry;
 
 struct PatchRequest {
     void* target = nullptr;
@@ -75,6 +77,9 @@ public:
     // Process lifetime, never destroyed, like the registry whose entries it
     // reaches.
     [[nodiscard]] static PatchService& instance();
+
+    // A private fixture can supply a registry with a controlled protection call.
+    explicit PatchService(GotRegistry& registry) : m_slots(registry) {}
 
     // The thread patching runs on. Defaults to the application's main thread.
     void setPatchingThread(QThread* thread) noexcept { m_thread = thread; }
@@ -103,16 +108,16 @@ public:
                                     const std::function<void(const std::vector<PatchBinding>&)>&
                                         beforeSelect = {});
 
-    // Releases every binding or none: all are checked for being live and owned
-    // by owner before any is released.
+    // Checks liveness and ownership before release. On failure restores the
+    // original selections and permissions, or reports what recovery did not restore.
     [[nodiscard]] std::int32_t unbind(const std::vector<std::uint64_t>& bindingIds,
                                       std::uint64_t owner,
                                       QString& error);
 
-    // Releases bindings whoever owns them, for an operator: every one or none,
-    // since all are checked for being live first. removeGateways also puts the
-    // function's own bytes back at each relocated entry left with nothing
-    // bound. released lists what was released.
+    // Releases bindings whoever owns them. released lists the bindings that
+    // actually went, including on a recovery failure. removeGateways attempts
+    // to put back the opening bytes of idle entries after a successful release;
+    // error may report cleanup warnings even when the bindings were all released.
     [[nodiscard]] std::int32_t release(const std::vector<std::uint64_t>& bindingIds,
                                        bool removeGateways,
                                        std::vector<std::uint64_t>& released,
@@ -216,7 +221,7 @@ public:
     [[nodiscard]] static QJsonObject describeFunction(const void* address);
 
 private:
-    PatchService() = default;
+    GotRegistry& m_slots;
 
     [[nodiscard]] QThread* patchingThread() const;
     [[nodiscard]] bool onPatchingThread(QString& error) const;
@@ -263,8 +268,9 @@ private:
         [[nodiscard]] const TrapGeneration* newestLive() const;
     };
     [[nodiscard]] TrapEntry* trapHolding(std::uint64_t bindingId) const;
-    [[nodiscard]] std::int32_t releaseTrap(std::uint64_t id, std::uint64_t owner, bool checkOwner,
-                                           bool removeGateways, QString& error);
+    [[nodiscard]] std::int32_t releaseBindings(const std::vector<std::uint64_t>& bindingIds,
+                                               std::optional<std::uint64_t> owner, bool removeGateways,
+                                               std::vector<std::uint64_t>& released, QString& error);
     [[nodiscard]] QJsonArray trapEntries();
     QHash<void*, std::shared_ptr<TrapEntry>> m_traps;
 

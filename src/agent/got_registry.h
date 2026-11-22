@@ -36,8 +36,10 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace runtime_agent {
@@ -147,6 +149,12 @@ public:
     [[nodiscard]] bool holds(std::uint64_t id) const;
     [[nodiscard]] bool release(std::uint64_t id, std::string& error);
 
+    // Release a set after checking it, with one final store per affected slot.
+    // On a recovery failure, released lists which bindings stayed released.
+    [[nodiscard]] bool releaseMany(const std::vector<std::uint64_t>& ids,
+                                   std::optional<std::uint64_t> owner,
+                                   std::vector<std::uint64_t>& released, std::string& error);
+
     // The owner of a live binding, for checking a set of releases as a whole
     // before any is made; false when the id is not live.
     [[nodiscard]] bool ownerOf(std::uint64_t id, std::uint64_t& owner) const;
@@ -165,17 +173,19 @@ private:
     struct Slot {
         GotSite site;
         void* original = nullptr;
-        bool mappingLeftWritable = false;
         std::vector<Generation> generations;
 
         [[nodiscard]] const Generation* newestLive() const noexcept;
     };
 
     [[nodiscard]] bool publish(Slot& slot, std::string& error);
+    void recordWritablePage(void** slot);
+    [[nodiscard]] GotSlotStatus describeSlot(const Slot& slot) const;
 
     SlotProtectFunction m_protect = nullptr;
     mutable std::mutex m_mutex;
     std::unordered_map<void**, std::unique_ptr<Slot>> m_slots;
+    std::unordered_set<std::uintptr_t> m_pagesLeftWritable;
     std::uint64_t m_nextBinding = 1;
     std::uint64_t (*m_ids)() = nullptr;
 };

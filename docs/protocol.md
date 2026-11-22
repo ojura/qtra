@@ -452,7 +452,8 @@ into them do not pass through the entry.
   coverage decision.
 - `patch.release {bindingIds}` or `patch.release {entry, object, offset}`
   releases bindings without their modules' help, by id or every binding on one
-  entry: every one, or none if any is not live. An entry is a `0x` address or a
+  entry. It checks that every id is distinct and live before changing any
+  selection. An entry is a `0x` address or a
   symbol name, resolved by one rule: a dynamic symbol first, then the `.symtab`
   of `object` (the path a module was loaded from, or a `0x` address inside it;
   without one, the host's). A local name several functions share is refused
@@ -462,12 +463,20 @@ into them do not pass through the entry.
   `symbol.resolve`) reads
   them by `functionRequestFrom` in `src/agent/function_json.h`, so a malformed
   address or offset is refused with the same words by each.
-  `removeGateways: true` also puts the function's own opening bytes back at each
-  relocated entry left with nothing bound, and at each trap entry, also one
-  whose bindings were all released before. Bindings on one entry, of any kind,
-  stack and may be released in any order: releasing one that is not selected
-  leaves the selection alone, and releasing the selected one selects the
-  newest still live, or the original. Published as `patch.released`.
+  If a slot write fails, the service restores the pre-call selections,
+  binding owners, and page permissions before returning `release_refused`.
+  If recovery itself fails, the error lists which bindings remain released
+  and which pages remain writable. `patch.entries` reports the resulting
+  selections. Calls on other threads may see a selection while the release
+  is in progress.
+  With `removeGateways: true`, the service attempts to restore the function's
+  original opening bytes after releasing the bindings. This also works by
+  entry for a gateway whose bindings were released earlier. Cleanup warnings
+  appear in the success response's `note`; they do not undo a binding release.
+  A cleanup-only request is refused if it cannot restore the opening bytes.
+  Releasing a binding that is not selected leaves the selection alone.
+  Releasing the selected binding selects the newest still live, or the
+  original. Successful releases are published as `patch.released`.
 - `patch.check {symbols}` answers, for each item (a name or `0x` address, or
   `{symbol, object, offset}` named by the same rule), what binding a
   replacement for it would do at its entry, decided the way `patch_bind`

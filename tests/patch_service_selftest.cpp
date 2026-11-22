@@ -18,6 +18,7 @@
 #include "agent/agent_abi.h"
 #include "agent/elf_object.h"
 #include "agent/function_json.h"
+#include "agent/got_registry.h"
 #include "agent/patch_service.h"
 #include "agent/trap_gateway.h"
 
@@ -31,6 +32,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cerrno>
 #include <cstring>
 #include <csignal>
 #include <cstdio>
@@ -38,6 +40,7 @@
 #include <vector>
 
 #include <pthread.h>
+#include <sys/mman.h>
 #include <unistd.h>
 
 asm(R"(
@@ -213,6 +216,36 @@ void check(const bool condition, const QString& what)
 }
 
 using Function = long (*)(long);
+struct ReleaseFault {
+    void* denyWritable = nullptr;
+    void* denyRestore = nullptr;
+    void* denyReopen = nullptr;
+    void** watched = nullptr;
+    void* expected = nullptr;
+    bool persistent = false;
+    bool restoreFailed = false;
+    bool observedWrite = false;
+    int permissionCalls = 0;
+} releaseFault;
+
+int releaseProtect(void* address, std::size_t length, int protection)
+{
+    ++releaseFault.permissionCalls;
+    const bool writable = (protection & PROT_WRITE) != 0;
+    if ((writable && (address == releaseFault.denyWritable
+                     || (releaseFault.restoreFailed && address == releaseFault.denyReopen)))
+        || (!writable && address == releaseFault.denyRestore
+            && (!releaseFault.restoreFailed || releaseFault.persistent))) {
+        if (!writable) {
+            releaseFault.restoreFailed = true;
+            releaseFault.observedWrite |= *releaseFault.watched == releaseFault.expected;
+        }
+        errno = EACCES;
+        return -1;
+    }
+    return ::mprotect(address, length, protection);
+}
+
 std::atomic<Function> targetOriginal{nullptr};
 std::atomic<Function> partnerOriginal{nullptr};
 std::atomic<Function> oneByteOriginal{nullptr};
@@ -919,6 +952,163 @@ int main(int argc, char** argv)
                   && trap_many_table[3](1) == 1,
               QStringLiteral("the last released with the byte back, and the jump gateway removed: %1 %2")
                   .arg(error, gateway));
+    }
+
+    std::printf("a mixed release restores selections, owners, and permissions on refusal\n");
+    {
+        const auto bytes = static_cast<std::size_t>(::sysconf(_SC_PAGESIZE));
+        void* pageA = ::mmap(nullptr, 2 * bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (pageA == MAP_FAILED) {
+            return 2;
+        }
+        void* pageB = static_cast<char*>(pageA) + bytes;
+        auto** wordA = static_cast<void**>(pageA);
+        auto** wordB = static_cast<void**>(pageB);
+        auto** neighborB = wordB + 1;
+        void* original = reinterpret_cast<void*>(&branch_first);
+        void* lowerReplacement = reinterpret_cast<void*>(&localReplacement);
+        void* upperReplacement = reinterpret_cast<void*>(&manyReplacement0);
+        *wordA = original;
+        *wordB = original;
+        *neighborB = original;
+        if (::mprotect(pageA, 2 * bytes, PROT_READ) != 0) {
+            return 2;
+        }
+        runtime_agent::GotRegistry slotRegistry(&releaseProtect);
+        slotRegistry.setIdSource(&runtime_agent::PatchManager::takeBindingId);
+        runtime_agent::PatchService transactional(slotRegistry);
+        std::string why;
+        auto bindWord = [&](void** word, const char* name, void* replacement, runtime_agent::GotBinding& out) {
+            runtime_agent::GotSite site;
+            site.slot = word;
+            site.symbol = name;
+            site.resolved = original;
+            site.pageProtection = PROT_READ;
+            return slotRegistry.bind(site, replacement, 17, runtime_agent::LandingPadRule::NotChecked, out, why);
+        };
+        runtime_agent::GotBinding lowerA, upperA, lowerB, upperB, neighbor;
+        if (!bindWord(wordA, "transaction-word-a", lowerReplacement, lowerA)
+            || !bindWord(wordA, "transaction-word-a", upperReplacement, upperA)
+            || !bindWord(wordB, "transaction-word-b", lowerReplacement, lowerB)
+            || !bindWord(wordB, "transaction-word-b", upperReplacement, upperB)
+            || !bindWord(neighborB, "transaction-word-neighbor", lowerReplacement, neighbor)) {
+            check(false, QString::fromStdString(why));
+            return 2;
+        }
+        void* jumped = original;
+        auto* trapped = reinterpret_cast<void*>(trap_many_table[3]);
+        const std::uint32_t flags =
+            RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE | RUNTIME_AGENT_PATCH_ENTERED_ONLY_ON_BINDING_THREAD;
+        std::vector<runtime_agent::PatchBinding> entries;
+        runtime_agent::PatchBinding trapLower, trapUpper;
+        QString error;
+        std::size_t failed = 0;
+        std::vector<std::uint64_t> entryIds;
+        for (const std::uint64_t owner : {19, 17, 17}) {
+            if (transactional.bind({{jumped, lowerReplacement}}, owner, true, entries, failed, error)
+                != RUNTIME_AGENT_PATCH_OK) {
+                check(false, error);
+                return 2;
+            }
+            entryIds.push_back(entries[0].id);
+        }
+        if (transactional.bindTrap(trapped, lowerReplacement, 19, flags, trapLower, error) != RUNTIME_AGENT_PATCH_OK
+            || transactional.bindTrap(trapped, upperReplacement, 17, flags, trapUpper, error) != RUNTIME_AGENT_PATCH_OK) {
+            check(false, error);
+            return 2;
+        }
+        const std::vector<std::uint64_t> requested{entryIds[2], trapUpper.id, upperA.id, lowerA.id,
+                                                  entryIds[1], upperB.id, lowerB.id};
+        std::vector<std::uint64_t> released;
+        std::vector<void*> observed;
+        transactional.setObserver([&](void* addr) { observed.push_back(addr); });
+        const auto before = transactional.entries();
+        const auto trapBefore = trapListing(transactional, trapUpper.id);
+        auto entryListing = [&] {
+            for (const QJsonValue& item : transactional.entries()) {
+                if (item.toObject().value(QStringLiteral("selectedBinding")).toString()
+                    == QString::number(entryIds[2])) {
+                    return item.toObject();
+                }
+            }
+            return QJsonObject{};
+        };
+        const auto entryBefore = entryListing();
+        check(!entryBefore.isEmpty() && !trapBefore.isEmpty(),
+              QStringLiteral("the initial entry and trap selections are listed"));
+        auto hasProtection = [&](void* addr, int expected) {
+            int protection = 0;
+            return runtime_agent::pageProtectionOf(addr, protection, why) && protection == expected;
+        };
+        auto unchanged = [&] {
+            return transactional.entries() == before && observed.empty()
+                && *wordA == upperReplacement && *wordB == upperReplacement && *neighborB == lowerReplacement
+                && hasProtection(pageA, PROT_READ) && hasProtection(pageB, PROT_READ);
+        };
+        releaseFault = {};
+        auto invalid = requested;
+        invalid.push_back(999999);
+        check(transactional.release(invalid, true, released, error) == RUNTIME_AGENT_PATCH_UNBIND_NOT_LIVE
+                  && released.empty() && unchanged() && releaseFault.permissionCalls == 0,
+              QStringLiteral("the non-live id is refused before any permissions or selections change"));
+        auto duplicate = requested;
+        duplicate.push_back(entryIds[2]);
+        check(transactional.release(duplicate, true, released, error) == RUNTIME_AGENT_PATCH_UNBIND_REFUSED
+                  && released.empty() && unchanged() && releaseFault.permissionCalls == 0,
+              QStringLiteral("a repeated binding id is refused before writes"));
+        auto foreign = requested;
+        foreign.push_back(trapLower.id);
+        check(transactional.unbind(foreign, 17, error) == RUNTIME_AGENT_PATCH_UNBIND_WRONG_OWNER
+                  && unchanged() && releaseFault.permissionCalls == 0,
+              QStringLiteral("owner mismatch after live ids is refused before writes"));
+
+        releaseFault.denyWritable = pageB;
+        const auto openFailed = transactional.release(requested, true, released, error);
+        check(openFailed == RUNTIME_AGENT_PATCH_UNBIND_REFUSED
+                  && released.empty() && unchanged() && releaseFault.permissionCalls == 3,
+              QStringLiteral("opening the second page fails; the first page and all bindings are restored: %1")
+                  .arg(error));
+        releaseFault = {.denyRestore = pageB, .watched = wordB, .expected = original};
+        const auto restoreFailed = transactional.unbind(requested, 17, error);
+        check(restoreFailed == RUNTIME_AGENT_PATCH_UNBIND_REFUSED
+                  && releaseFault.observedWrite && unchanged() && error.contains("restore slot page protection"),
+              QStringLiteral("failure after both stores rolls back words, permissions and ownership: %1").arg(error));
+
+        releaseFault = {.denyRestore = pageB, .denyReopen = pageA, .watched = wordB,
+                        .expected = original, .persistent = true};
+        const auto refused = transactional.release(requested, true, released, error);
+        runtime_agent::GotSlotStatus statusA, statusB, statusNeighbor;
+        check(refused == RUNTIME_AGENT_PATCH_UNBIND_REFUSED
+                  && released == std::vector<std::uint64_t>{upperA.id, lowerA.id}
+                  && releaseFault.observedWrite && observed.empty()
+                  && error.contains("recovery could not reopen") && error.contains("recovery left the slot page writable")
+                  && error.contains(QString::number(upperA.id)) && error.contains(QString::number(lowerA.id))
+                  && *wordA == original && hasProtection(pageA, PROT_READ)
+                  && *wordB == upperReplacement && hasProtection(pageB, PROT_READ | PROT_WRITE)
+                  && slotRegistry.statusOf(wordA, statusA) && statusA.liveBindings == 0 && statusA.selected == original
+                  && slotRegistry.statusOf(wordB, statusB) && statusB.liveBindings == 2
+                  && statusB.selectedBinding == upperB.id && statusB.selectedOwner == 17 && statusB.mappingLeftWritable
+                  && *neighborB == lowerReplacement && slotRegistry.statusOf(neighborB, statusNeighbor)
+                  && statusNeighbor.selectedBinding == neighbor.id && statusNeighbor.mappingLeftWritable
+                  && entryListing() == entryBefore && trapListing(transactional, trapUpper.id) == trapBefore,
+              QStringLiteral("failed recovery reports what remains released and what is still writable: %1").arg(error));
+        releaseFault = {};
+        if (::mprotect(pageB, bytes, PROT_READ) != 0) {
+            return 2;
+        }
+        const std::vector<std::uint64_t> retry{entryIds[2], trapUpper.id, entryIds[1], upperB.id, lowerB.id};
+        const auto retried = transactional.release(retry, true, released, error);
+        check(retried == RUNTIME_AGENT_PATCH_OK && error.isEmpty()
+                  && released == retry && *wordA == original && *wordB == original
+                  && hasProtection(pageA, PROT_READ) && hasProtection(pageB, PROT_READ)
+                  && slotRegistry.statusOf(neighborB, statusNeighbor) && !statusNeighbor.mappingLeftWritable
+                  && observed == std::vector<void*>{jumped, trapped}
+                  && trapListing(transactional, trapLower.id).value(QStringLiteral("selectedBinding")).toString()
+                         == QString::number(trapLower.id),
+              QStringLiteral("retry releases the requested bindings in order and keeps other owners: %1").arg(error));
+        check(transactional.release({entryIds[0], trapLower.id, neighbor.id}, true, released, error) == RUNTIME_AGENT_PATCH_OK,
+              QStringLiteral("the remaining bindings and idle gateways can now be released: %1").arg(error));
+        ::munmap(pageA, 2 * bytes);
     }
 
     std::printf("trap gateway sites are not limited to a fixed number\n");

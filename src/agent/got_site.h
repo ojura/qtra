@@ -272,4 +272,20 @@ using SlotProtectFunction = int (*)(void* address, std::size_t length, int prote
 [[nodiscard]] SlotWriteResult restoreGotSlot(const GotSite& site,
                                              SlotProtectFunction protect = nullptr);
 
+// A write for a slot the registry already owns. The registry commits its
+// release only if the write succeeded, or if recovery left this value there.
+struct SlotReleaseWrite {
+    void** slot;
+    void* before;
+    void* after;
+    bool leftReleased = false;
+    bool leftWritable = false;
+};
+
+// Opens every affected page before changing a selection. If a protection
+// change fails, restores the pre-call selections and permissions where it
+// can. On failure records the state left behind in each write and in error.
+[[nodiscard]] bool writeSlotReleases(std::vector<SlotReleaseWrite>& writes, std::string& error,
+                                     SlotProtectFunction protect = nullptr);
+
 } // namespace runtime_agent
