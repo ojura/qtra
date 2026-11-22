@@ -459,11 +459,54 @@ class PartyDance(unittest.TestCase):
         stage.assert_des_consistent("after the dance returned")
         # A volley that waits for the cannons when the dance leaves still
         # answers its run, so the console does not show it running for good.
+        # The cannons stay busy until the volley before has run its life on
+        # the act's clock; the test fires it at clock 1000 and sets the clock
+        # back to 0, so they are still busy when the dance leaves, however
+        # long the host takes to get there.
+        self.run_dance(clockSeconds=1000)
         stage.run_stage(runCommand="/konfeti", sender="test")
+        self.run_dance(clockSeconds=0)
         stage.run_stage(runCommand="/bum", sender="test")
         self.assertIn({"kind": "progress", "text": "čeka: topovi konfeta"}, stage.console_job("/bum", "running")["output"])
         self.run_dance(restore=True)
         self.assertEqual(stage.console_job("/bum", "failed")["notice"], "Konfeti nisu ispaljeni: modul plesa je uklonjen.")
+
+    def test_the_next_volley_waits_for_the_pieces_of_this_one(self):
+        # The dance draws one volley of confetti at a time, so the cannons stay
+        # busy until a volley's pieces have fallen, Burst::life (4.6 s) on the
+        # act's clock after it fired: a second /konfeti waits instead of
+        # cutting the first one's pieces off in the air, and fires in the first
+        # frame after they have fallen. The test sets the act's clock to reach
+        # those moments, whatever the host's frame rate: it fires the first
+        # volley near clock 1000 and holds the clock at 990 while it checks
+        # that the second waits, so the first one's pieces cannot fall
+        # meanwhile, however slowly the host draws.
+        self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path, act="disco", clockSeconds=1000)
+        self.stage.eventually(lambda: "konfeti" in {c["name"] for c in self.stage.run_stage()["magicCommands"]["commands"]},
+                              "the dance did not register /konfeti")
+        self.stage.run_stage(runCommand="/konfeti", sender="test")
+        self.assertEqual(self.run_dance()["bursts"], 1)
+        self.run_dance(clockSeconds=990)
+        self.stage.run_stage(runCommand="/bum", sender="test")
+        self.assertIn({"kind": "progress", "text": "čeka: topovi konfeta"}, self.stage.console_job("/bum", "running")["output"])
+
+        def frames_later(count):
+            frames = self.run_dance()["frames"]
+            self.stage.eventually(lambda: self.run_dance()["frames"] >= frames + count, "the dance stopped drawing")
+
+        # While the first volley's pieces have not fallen, the second waits:
+        # for as long as they take to fall (Burst::life) in wall time too,
+        # which a hold of the cannons counted in wall time would not outlast.
+        time.sleep(5)
+        frames_later(3)
+        self.assertEqual(self.run_dance()["bursts"], 1, "the second volley cut the first one's pieces off")
+        self.assertEqual(self.stage.console_job("/bum")["state"], "running")
+        self.assertTrue(self.run_dance()["burstActive"])
+        # Once they have fallen, the cannons fire the second volley.
+        self.run_dance(clockSeconds=1010)
+        self.stage.eventually(lambda: self.run_dance()["bursts"] == 2, "the second volley did not fire after the first one's pieces fell")
+        self.assertEqual(self.stage.console_job("/bum", "ok")["notice"], "Konfeti!")
+        self.run_dance(restore=True)
 
     def test_the_host_refuses_the_dance_under_the_render_executor(self):
         # The dance declares gui; the host refuses a run under render before

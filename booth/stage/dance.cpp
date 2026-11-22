@@ -43,6 +43,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -377,7 +378,7 @@ public:
         // The lens button is a widget: it is placed, shown and hidden in the
         // scene's frame step, not in submit, which runs inside the cube's
         // paint (scene providerWidgetChanges).
-        scene_->onFrame(this, [this] { placeLensButton(); });
+        scene_->onFrame(this, [this] { placeLensButton(); endVolley(); });
         formations_ = party::Formations::acquire(cube, this);
         if (formations_) formations_->setProvider(this, [this] { return formation(); });
         commands_ = party::Commands::acquire(cube, this);
@@ -745,8 +746,9 @@ private:
             // as the countdown's finale, has no run to answer.
             if (part.data.contains(u"run"_s))
                 if (const auto reply = volleyReplies_.take(qint64(part.data.value(u"run"_s).toDouble()))) reply(true, u"Konfeti!"_s);
-            // The cannons are busy while the pieces leave them and they reload.
-            QTimer::singleShot(2000, this, [this, token = part.id] { if (des_) des_->complete(QStringLiteral("volley"), token); });
+            // The cannons stay busy until this volley's pieces have fallen
+            // (endVolley).
+            volleyToken_ = part.id;
         }, {}});
         // The rules. Every act takes the floor from the dance input and gives
         // it back when it ends; the confetti's input is also fed by the
@@ -758,6 +760,16 @@ private:
             fire:    confetti ⊗ cannons → volley
             reload:  volley → cannons, volleys
         )"_s, dance);
+    }
+    // The volley the cannons are firing ends in the first frame step after
+    // its pieces have fallen, Burst::life on the act's clock after it fired:
+    // the dance draws one volley at a time, so the next one waits for the
+    // pieces of this one instead of cutting them off in the air. A frame step
+    // runs outside the cube's paint, where the controller may evaluate.
+    void endVolley()
+    {
+        if (!volleyToken_ || !des_ || seconds() - burstStart_ < Burst::life) return;
+        des_->complete(QStringLiteral("volley"), std::exchange(volleyToken_, 0));
     }
     void saveFormCycle() { keep(); }
     // Writes the handover entry (module_handover.h), once this generation has
@@ -1846,6 +1858,7 @@ private:
     quint64 actToken_ = 0;
     QHash<qint64, party::CommandReply> volleyReplies_;
     qint64 volleyRuns_ = 0;
+    quint64 volleyToken_ = 0;   // the volley the cannons are firing (endVolley)
     double burstStart_ = -100; int bursts_ = 0;
     QTimer poll_; QElapsedTimer clock_, frameClock_; QLocalSocket socket_;
     double clockOffset_ = 0;

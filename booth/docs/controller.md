@@ -288,8 +288,10 @@ the model lists `confetti` among the rule's `missing`.
   are refused with the job that holds Spotify named.
 - While speech is off, a line for `/reci` or `/posveta` goes on screen as a
   caption and is not sent to the mixer, and its run names ⊗ govor.
-- The cannons fire one volley at a time; a `/konfeti` during a volley waits the
-  two seconds until they are ready again.
+- The cannons fire one volley at a time, and the dance draws one volley at a
+  time: the cannons stay busy until a volley's pieces have fallen (4.6 s on
+  the act's clock, `Burst::life` in `booth/stage/dance.cpp`), and a `/konfeti`
+  during a volley waits for them instead of cutting them off in the air.
 
 ## Waits in the party's model
 
