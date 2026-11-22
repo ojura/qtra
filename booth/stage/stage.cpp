@@ -4437,9 +4437,15 @@ public:
         // The overlay steps on the scene's frame clock (scene::Scene::onFrame,
         // below), so what changes on it is painted in the same pass as the
         // cube's frame and the window composites once per frame. This timer
-        // ticks only while no step comes, as when the stage has no scene.
+        // ticks only while the clock has stopped, as when the stage has no
+        // scene or the cube's window is hidden: no step for Pace::stallMs. A
+        // clock that steps slower than the timer, as a software-rendered host
+        // under load does, keeps the overlay on it.
         frame_.setInterval(Pace::frameMs);
-        connect(&frame_, &QTimer::timeout, this, [this] { if (!ticked_.isValid() || ticked_.elapsed() >= Pace::frameMs) tick(); });
+        connect(&frame_, &QTimer::timeout, this, [this] {
+            const bool stalled = !stepped_.isValid() || stepped_.elapsed() >= Pace::stallMs;
+            if (stalled && (!ticked_.isValid() || ticked_.elapsed() >= Pace::frameMs)) tick();
+        });
         poll_.setInterval(Pace::pollMs);
         // A state read changes what the overlay and its controls show; that
         // change is painted with the next frame (repaintDue_, controlsDue_).
@@ -4538,7 +4544,7 @@ public:
         cursorScope_ = new DjCursorScope(window, this);
         scene_ = scene::Scene::acquire(cube_, this);
         if (scene_) scene_->addOwner(this, [this](scene::Frame& frame) { submitScene(frame); });
-        if (scene_) scene_->onFrame(this, [this] { ++frameTicks_; tick(); });
+        if (scene_) scene_->onFrame(this, [this] { stepped_.restart(); ++frameTicks_; tick(); });
         formations_ = party::Formations::acquire(cube_, this);
         // The act's props keep clear of the stage's own panels.
         if (formations_) formations_->setPanels(this, [this] { return panelRegions(); });
@@ -5170,6 +5176,9 @@ protected:
     // that has not run.
     struct Pace {
         static constexpr int frameMs = 33, pollMs = 250, karaokeReportMs = 10000, commandsReloadMs = 150, repaintSlack = 4;
+        // The scene's frame clock counts as stopped when it has not stepped
+        // for this long: slower than a frame a second.
+        static constexpr int stallMs = 1000;
         // A declared command runs at most mostSteps steps, each delayed at
         // most longestDelay seconds.
         static constexpr int mostSteps = 24, longestDelay = 600;
@@ -9034,6 +9043,7 @@ private:
     scene::Fade::Wait lyricsWait_;
     QElapsedTimer waitClock_;
     QElapsedTimer ticked_;   // since the last tick, from a cube frame or the timer
+    QElapsedTimer stepped_;  // since the last step of the scene's frame clock
     quint64 ticks_ = 0, frameTicks_ = 0; // every tick, and those on the scene's frame clock
     bool repaintDue_ = false, controlsDue_ = false; // a repaint, and the controls' update, waiting for the next frame
     QString lyricsWaitLabel_, lyricsWaitReason_, lyricsWaitHint_; // what the lyrics card's wait says, kept while it fades out
