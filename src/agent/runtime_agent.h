@@ -180,6 +180,7 @@ private:
     struct ModuleContext {
         std::shared_ptr<CallbackLifetime> lifetime;
         const ModuleRegistry::Slot* slot = nullptr;
+        ModuleRegistry* registry = nullptr;
     };
 
     struct StashEntry {

@@ -1,4 +1,4 @@
-#include "agent/module_registry.h"
+#include "agent/historical_module_handover.h"
 
 #define ModuleRegistry HistoricalModuleRegistry
 #define ModuleAcceptance HistoricalModuleAcceptance
@@ -14,11 +14,8 @@
 #include <dlfcn.h>
 
 #include <future>
-#include <map>
 #include <mutex>
 #include <thread>
-#include <variant>
-#include <vector>
 
 #if defined(__SANITIZE_ADDRESS__)
 #include <sanitizer/asan_interface.h>
@@ -29,112 +26,77 @@ using OldRegistry = runtime_agent::HistoricalModuleRegistry;
 using NewRegistry = runtime_agent::ModuleRegistry;
 using Old = OldRegistry::LoadedModule;
 using New = NewRegistry::LoadedModule;
-using Record = std::variant<Old*, New*>;
+using Handover = runtime_agent::HistoricalModuleHandover<OldRegistry>;
 
 #define CHECK(condition) do { if (!(condition)) qFatal("line %d: %s", __LINE__, #condition); } while (false)
 
-// Both records use the real registry's descriptor pointer and Qt member types.
-// Assignments retain their C++ lifetimes, including the QPointer registrations.
-std::unique_ptr<New> convert(const Old& old)
+// Represent the old callback's pointer access and the new callback's slot
+// access separately. The artifact check identifies the actual old readers.
+struct OldContext {
+    std::shared_ptr<int> lifetime;
+    const Old* module;
+};
+static_assert(offsetof(OldContext, module) == 0x10);
+
+quint64 oldCallbackId(const OldContext& context)
 {
-    return std::make_unique<New>(New{
-        .id = old.id,
-        .path = old.path,
-        .name = old.name,
-        .kind = old.kind,
-        .handle = old.handle,
-        .snippet = old.snippet,
-        .descriptor = old.descriptor,
-        .lastExecutor = old.lastExecutor,
-        .lastTarget = old.lastTarget,
-        .hadSuccessfulRun = old.hadSuccessfulRun,
-        .lastAttemptedExecutor = old.lastAttemptedExecutor,
-        .lastAttemptedTarget = old.lastAttemptedTarget,
-        .hadAttemptedRun = old.hadAttemptedRun,
-        .admittedBy = old.admittedBy,
-        .interfaceCompared = old.interfaceCompared,
-        .acceptedHeaders = old.acceptedHeaders,
-        .declaredExecutor = old.declaredExecutor,
-    });
+    return context.module->id;
 }
 
-// This owner is private to the fixture. The real registry's raw pointers are
-// usable through a borrow; a retained context has a stable address, but its
-// record pointer is read through the same admission check as a new invocation.
-class Owner {
+class OldReaders {
 public:
-    struct Context { const quint64 id; Record record; };
     struct Borrow {
-        Owner& owner;
-        Record record;
-        Borrow(Owner& owner, Record record) : owner(owner), record(record) {}
+        OldReaders& readers;
+        Old* record;
+        Borrow(OldReaders& readers, Old* record) : readers(readers), record(record) {}
         Borrow(const Borrow&) = delete;
         ~Borrow()
         {
-            std::lock_guard lock(owner.mutex);
-            --owner.active;
+            std::lock_guard lock(readers.mutex);
+            --readers.active;
         }
     };
-    enum class Outcome { Busy, Failed, Published, AlreadyPublished };
 
-    Context& adoptOld(std::unique_ptr<Old> record)
-    {
-        const auto id = record->id;
-        return *contexts.emplace(id, std::make_unique<Context>(Context{id, old->adopt(std::move(record))})).first->second;
-    }
-
-    Context& adoptNew(std::unique_ptr<New> record)
-    {
-        const auto id = record->id;
-        return *contexts.emplace(id, std::make_unique<Context>(Context{id, current->adopt(std::move(record))})).first->second;
-    }
-
-    std::shared_ptr<Borrow> borrow(const Context& context)
+    std::shared_ptr<Borrow> borrow(Old* record)
     {
         std::lock_guard lock(mutex);
-        auto lease = std::make_shared<Borrow>(*this, context.record);
+        CHECK(!closed);
+        auto lease = std::make_shared<Borrow>(*this, record);
         ++active;
         return lease;
     }
 
-    Outcome migrate(bool failBeforePublication = false)
+    void closeWriters()
     {
         std::lock_guard lock(mutex);
-        if (active != 0) return Outcome::Busy;
-        if (!old) return Outcome::AlreadyPublished;
-        CHECK(!current);
-        auto staged = std::make_unique<NewRegistry>();
-        std::vector<std::pair<Context*, New*>> rebind;
-        for (const QJsonValue value : old->list()) {
-            const auto id = value.toObject().value(QStringLiteral("id")).toString().toULongLong();
-            const auto* original = old->module(id);
-            CHECK(original && old->moduleForHandle(original->handle) == original);
-            // adopt builds both indexes; it does not take another loader
-            // reference for a new handle, and registry destruction does not
-            // close an adopted handle.
-            New* replacement = staged->adopt(convert(*original));
-            CHECK(staged->module(id) == replacement && staged->moduleForHandle(original->handle) == replacement);
-            if (auto it = contexts.find(id); it != contexts.end()) rebind.emplace_back(it->second.get(), replacement);
-            if (failBeforePublication) return Outcome::Failed;
-        }
-        // After this point all operations are non-throwing and admission is
-        // still closed. Readers see either all old records or all new ones.
-        static_assert(noexcept(std::declval<Record&>() = std::declval<New*>()));
-        current = std::move(staged);
-        for (const auto& [context, replacement] : rebind) context->record = replacement;
-        // Typed destruction, then allocation release, through the old owner.
-        // After publication we do not save a reverse copy of the old records.
-        old.reset();
-        return Outcome::Published;
+        if (!closed) ++epoch;
+        closed = true;
     }
 
-    std::unique_ptr<OldRegistry> old = std::make_unique<OldRegistry>();
-    std::unique_ptr<NewRegistry> current;
+    Handover::Access access()
+    {
+        std::lock_guard lock(mutex);
+        return {closed && active == 0 ? epoch : 0, readersDrained};
+    }
+
+    void finishReaders()
+    {
+        std::lock_guard lock(mutex);
+        readersDrained = true;
+    }
+
+    void reopen()
+    {
+        std::lock_guard lock(mutex);
+        closed = false;
+    }
 
 private:
-    std::map<quint64, std::unique_ptr<Context>> contexts;
     std::mutex mutex;
     std::size_t active = 0;
+    std::uint64_t epoch = 0;
+    bool closed = false;
+    bool readersDrained = false;
 };
 
 void* openModule(const QString& path)
@@ -148,7 +110,7 @@ std::unique_ptr<Old> oldRecord(void* handle, const QString& path,
                                const RuntimeAgentSnippet* snippet, QObject* last, QObject* attempted)
 {
     return std::make_unique<Old>(Old{
-        .id = NewRegistry::nextId(), .path = path, .name = QStringLiteral("historical record"),
+        .id = OldRegistry::nextId(), .path = path, .name = QStringLiteral("historical record"),
         .kind = QStringLiteral("snippet"), .handle = handle, .snippet = snippet, .descriptor = snippet,
         .lastExecutor = QStringLiteral("old-success"), .lastTarget = last, .hadSuccessfulRun = true,
         .lastAttemptedExecutor = QStringLiteral("old-attempt"), .lastAttemptedTarget = attempted,
@@ -212,25 +174,34 @@ int main(int argc, char** argv)
     const int patchDescriptor = 7;
     const void* lastAllocation = nullptr;
     {
-        Owner owner;
-        auto& context = owner.adoptOld(oldRecord(handles[0], original, &prefix, target.get(), target.get()));
+        auto history = std::make_unique<OldRegistry>();
+        std::unique_ptr<NewRegistry> current;
+        OldReaders readers;
+        Handover handover(*history, &OldRegistry::nextId, current, [&] { return readers.access(); });
+        QString error;
+        CHECK(handover.retire(&history) == Handover::Retirement::NotPublished);
+        auto* before = history->adopt(oldRecord(handles[0], original, &prefix, target.get(), target.get()));
+        const auto id = before->id;
         auto patch = oldRecord(handles[1], second, nullptr, gone.get(), target.get());
         patch->kind = QStringLiteral("entry patch");
         patch->descriptor = &patchDescriptor;
-        auto& other = owner.adoptOld(std::move(patch));
-        auto* before = std::get<Old*>(context.record);
+        auto* originalPatch = history->adopt(std::move(patch));
+        const auto otherId = originalPatch->id;
+        auto context = std::make_unique<OldContext>(OldContext{std::make_shared<int>(0), before});
+        auto other = std::make_unique<OldContext>(OldContext{context->lifetime, originalPatch});
         const void* oldAddress = before;
-        const void* otherAddress = std::get<Old*>(other.record);
+        const void* otherAddress = originalPatch;
         gone.reset();
-        CHECK(std::get<Old*>(other.record)->lastTarget.isNull());
-        CHECK(owner.old->module(context.id) == before && owner.old->moduleForHandle(handles[0]) == before);
+        CHECK(originalPatch->lastTarget.isNull());
+        CHECK(history->module(id) == before && history->moduleForHandle(handles[0]) == before);
 
-        auto invocation = owner.borrow(context);
-        CHECK(owner.migrate() == Owner::Outcome::Busy); // reserved, not yet entered
+        auto invocation = readers.borrow(before);
+        readers.closeWriters();
+        CHECK(handover.prepare(error) == Handover::Stage::Busy); // queued
         std::promise<void> entered, resume;
         auto mayFinish = resume.get_future();
         std::thread executor([&, invocation = std::move(invocation)] {
-            auto* module = std::get<Old*>(invocation->record);
+            auto* module = invocation->record;
             CHECK(module == before && module->lastExecutor == QStringLiteral("old-success"));
             entered.set_value();
             mayFinish.get();
@@ -238,62 +209,126 @@ int main(int argc, char** argv)
             host.invocation_context = &calls;
             module->snippet->run(&host);
             CHECK(QMetaObject::invokeMethod(&application, [&, invocation = std::move(invocation)] {
-                auto* finishing = std::get<Old*>(invocation->record);
+                auto* finishing = invocation->record;
                 finishing->lastExecutor = finishing->lastAttemptedExecutor = QStringLiteral("invoked");
                 CHECK(finishing == before);
             }, Qt::QueuedConnection));
         });
         entered.get_future().get();
-        CHECK(owner.migrate() == Owner::Outcome::Busy); // executing off-thread
+        CHECK(handover.prepare(error) == Handover::Stage::Busy); // active
         resume.set_value();
         executor.join();
-        CHECK(owner.migrate() == Owner::Outcome::Busy); // completion queued on owner thread
+        CHECK(handover.prepare(error) == Handover::Stage::Busy); // posted completion
         QCoreApplication::sendPostedEvents(&application, QEvent::MetaCall);
         CHECK(calls == 1 && before->lastExecutor == QStringLiteral("invoked"));
+        CHECK(readers.access().writerEpoch != 0);
 
-        // A callback using a retained context is a reader even when the
-        // invocation queue is empty.
-        {
-            auto retainedCallback = owner.borrow(other);
-            CHECK(std::get<Old*>(retainedCallback->record)->id == other.id);
-            CHECK(owner.migrate() == Owner::Outcome::Busy);
-        }
-        CHECK(owner.migrate(true) == Owner::Outcome::Failed);
-        CHECK(!owner.current && std::get<Old*>(context.record) == before);
-        CHECK(owner.old->module(context.id) == before && owner.old->moduleForHandle(handles[0]) == before);
-        CHECK(owner.old->module(other.id) == std::get<Old*>(other.record));
-        CHECK(owner.old->moduleForHandle(handles[1]) == std::get<Old*>(other.record));
+        // Break the second index lookup by changing the handle on the record
+        // listed last. Staging must destroy the copy it already made without
+        // consuming any installed loader reference or changing the selection.
+        const auto last = history->list().last().toObject().value(QStringLiteral("id")).toString().toULongLong();
+        auto* inconsistent = history->module(last);
+        CHECK(inconsistent);
+        void* savedHandle = inconsistent->handle;
+        inconsistent->handle = handles[2];
+        CHECK(handover.prepare(error) == Handover::Stage::Failed && !error.isEmpty());
+        inconsistent->handle = savedHandle;
+        CHECK(handover.publish(error) == Handover::Publication::Refused && !error.isEmpty());
+        CHECK(!current && context->module == before && oldCallbackId(*context) == id);
+        CHECK(history->module(id) == before && history->moduleForHandle(handles[0]) == before);
+        CHECK(history->module(otherId) == originalPatch && history->moduleForHandle(handles[1]) == originalPatch);
         CHECK(before->targetBuildId == QStringLiteral("f0369bc") && before->stamped && observer);
         CHECK(destroyed == 0);
-        CHECK(owner.migrate() == Owner::Outcome::Published);
-        CHECK(!owner.old && owner.migrate() == Owner::Outcome::AlreadyPublished);
-        checkFreed(oldAddress);
-        checkFreed(otherAddress);
-        auto* after = std::get<New*>(context.record);
-        auto* secondRecord = std::get<New*>(other.record);
-        CHECK(after == owner.current->module(context.id) && after == owner.current->moduleForHandle(handles[0]));
-        CHECK(secondRecord == owner.current->module(other.id) && secondRecord == owner.current->moduleForHandle(handles[1]));
+
+        CHECK(handover.prepare(error) == Handover::Stage::Ready && error.isEmpty());
+        readers.reopen();
+        CHECK(handover.publish(error) == Handover::Publication::Refused && !error.isEmpty());
+        CHECK(!current && oldCallbackId(*other) == otherId);
+        {
+            auto writableAgain = readers.borrow(before);
+            writableAgain->record->lastAttemptedExecutor = QStringLiteral("changed after refusal");
+        }
+        readers.closeWriters();
+        CHECK(handover.publish(error) == Handover::Publication::Refused);
+        CHECK(handover.prepare(error) == Handover::Stage::Ready);
+        readers.reopen();
+        readers.closeWriters();
+        CHECK(handover.publish(error) == Handover::Publication::Refused); // stale drain epoch
+        CHECK(!current && history->module(id) == before && oldCallbackId(*context) == id);
+        CHECK(handover.prepare(error) == Handover::Stage::Ready);
+        // A competing selection is independent of the staged candidate. A
+        // refused switch must not replace it or alter the historical owner.
+        current = std::make_unique<NewRegistry>(&OldRegistry::nextId);
+        auto competing = std::make_unique<New>();
+        const auto competingId = current->allocateId();
+        competing->id = competingId;
+        competing->handle = handles[2];
+        const auto* selected = current->adopt(std::move(competing));
+        CHECK(handover.publish(error) == Handover::Publication::Refused);
+        CHECK(current->module(competingId) == selected && current->moduleForHandle(handles[2]) == selected);
+        CHECK(history->module(id) == before && oldCallbackId(*context) == id);
+        current.reset(); // The fixture did not dispatch calls to this selection.
+        CHECK(handover.prepare(error) == Handover::Stage::Ready);
+
+        std::promise<void> legacyEntered, legacyMayFinish;
+        auto legacyWait = legacyMayFinish.get_future();
+        std::thread legacyCallback([&] {
+            const auto* old = context->module;
+            legacyEntered.set_value();
+            legacyWait.get();
+            CHECK(context->module == old && oldCallbackId(*context) == id);
+        });
+        legacyEntered.get_future().get();
+        CHECK(handover.publish(error) == Handover::Publication::Published && error.isEmpty());
+        CHECK(current && handover.publish(error) == Handover::Publication::AlreadyPublished);
+
+        CHECK(handover.retire(&history) == Handover::Retirement::ReadersRemain);
+        CHECK(history->module(id) == context->module && oldCallbackId(*context) == id);
+        CHECK(history->module(otherId) == other->module && oldCallbackId(*other) == otherId);
+        auto* after = current->module(id);
+        auto* secondRecord = current->module(otherId);
+        CHECK(after == current->moduleForHandle(handles[0]));
+        CHECK(secondRecord == current->moduleForHandle(handles[1]));
         CHECK(secondRecord->lastTarget.isNull() && secondRecord->lastAttemptedTarget == target.get());
         CHECK(secondRecord->lastExecutor == QStringLiteral("old-success"));
         CHECK(secondRecord->lastAttemptedExecutor == QStringLiteral("old-attempt"));
         CHECK(secondRecord->kind == QStringLiteral("entry patch") && !secondRecord->snippet);
         CHECK(secondRecord->descriptor == &patchDescriptor && !secondRecord->declaresRelease());
-        checkSaved(*after, context.id, handles[0], original, &prefix, target.get(), target.get());
+        CHECK(after->lastAttemptedExecutor == QStringLiteral("changed after refusal"));
         {
-            auto later = owner.borrow(context);
-            CHECK(std::get<New*>(later->record) == after);
+            const auto* slot = current->slot(id);
+            const auto later = current->borrowForCallback(slot);
+            CHECK(later && slot->get() == after && (*slot)->id == oldCallbackId(*context));
             RuntimeAgentHost host{};
             host.invocation_context = &calls;
-            after->snippet->run(&host);
+            (*slot)->snippet->run(&host);
+            after->lastAttemptedExecutor = QStringLiteral("invoked");
         }
         CHECK(calls == 2);
-        // Destroying the target still clears both copied weak pointers.
+        // New writes do not update the old records. The records stay alive
+        // for immutable legacy callback attribution, not as a rollback copy.
+        CHECK(before->lastAttemptedExecutor == QStringLiteral("changed after refusal"));
+        checkSaved(*after, id, handles[0], original, &prefix, target.get(), target.get());
         target.reset();
         CHECK(destroyed == 1 && observer.isNull() && secondRecord->lastAttemptedTarget.isNull());
-        checkSaved(*after, context.id, handles[0], original, &prefix, nullptr, nullptr);
+        CHECK(before->lastTarget.isNull() && originalPatch->lastAttemptedTarget.isNull());
+        checkSaved(*after, id, handles[0], original, &prefix, nullptr, nullptr);
+
+        legacyMayFinish.set_value();
+        legacyCallback.join();
+        context.reset();
+        other.reset();
+        readers.finishReaders();
+        CHECK(handover.retire() == Handover::Retirement::Retained);
+        std::unique_ptr<OldRegistry> wrongOwner;
+        CHECK(handover.retire(&wrongOwner) == Handover::Retirement::WrongOwner);
+        CHECK(handover.retire(&history) == Handover::Retirement::Destroyed);
+        CHECK(!history);
+        checkFreed(oldAddress);
+        checkFreed(otherAddress);
 
         auto added = std::make_unique<New>();
-        added->id = NewRegistry::nextId();
+        added->id = current->allocateId();
         added->path = third;
         added->handle = handles[2];
         const auto init = reinterpret_cast<RuntimeAgentSnippetInit>(
@@ -301,21 +336,21 @@ int main(int argc, char** argv)
         CHECK(init);
         const RuntimeAgentSnippet* descriptor = init();
         added->snippet = descriptor;
-        auto& newContext = owner.adoptNew(std::move(added));
-        auto* created = std::get<New*>(newContext.record);
-        CHECK(newContext.id > context.id && newContext.id > other.id);
-        CHECK(created == owner.current->module(newContext.id) && created == owner.current->moduleForHandle(handles[2]));
-        CHECK(created->snippet == descriptor && owner.current->list().size() == 3);
+        const auto newId = added->id;
+        auto* created = current->adopt(std::move(added));
+        CHECK(newId > id && newId > otherId);
+        CHECK(created == current->module(newId) && created == current->moduleForHandle(handles[2]));
+        CHECK(created->snippet == descriptor && current->list().size() == 3);
         lastAllocation = created;
 
         // The real registry must keep both indexes and the original loader
         // reference when a second dlopen returns the same handle.
         auto duplicate = std::make_unique<New>();
-        duplicate->id = NewRegistry::nextId();
+        duplicate->id = current->allocateId();
         duplicate->handle = openModule(original);
         CHECK(duplicate->handle == handles[0]);
-        CHECK(owner.current->adopt(std::move(duplicate)) == after);
-        CHECK(owner.current->list().size() == 3 && owner.current->module(context.id) == after);
+        CHECK(current->adopt(std::move(duplicate)) == after);
+        CHECK(current->list().size() == 3 && current->module(id) == after);
     }
     checkFreed(lastAllocation);
     const QString paths[] = {original, second, third};

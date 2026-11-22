@@ -162,7 +162,9 @@ public:
     // What one slot holds, or nothing where this has never bound it.
     [[nodiscard]] bool statusOf(void** slot, GotSlotStatus& into) const;
 
-private:
+    // Metadata from one historical owner, captured with its writers stopped.
+    // These fields describe installed words; importing them never stores to
+    // those words or changes page permissions.
     struct Generation {
         std::uint64_t id = 0;
         std::uint64_t owner = 0;
@@ -170,6 +172,20 @@ private:
         bool released = false;
     };
 
+    struct HistoricalSlot {
+        GotSite site;
+        void* original = nullptr;
+        bool mappingLeftWritable = false;
+        std::vector<Generation> generations;
+    };
+
+    // Use the historical external ID source if it had one; otherwise keep its
+    // next local ID. Keep the historical owner until its consumers are moved.
+    [[nodiscard]] static std::unique_ptr<GotRegistry> stageHistorical(
+        std::vector<HistoricalSlot> slots, std::uint64_t nextLocalId,
+        std::uint64_t (*ids)(), SlotProtectFunction protect, std::string& error);
+
+private:
     struct Slot {
         GotSite site;
         void* original = nullptr;

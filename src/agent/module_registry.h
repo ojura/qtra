@@ -138,7 +138,8 @@ public:
     // reclaim even in principle.
     [[nodiscard]] static ModuleRegistry& instance();
 
-    ModuleRegistry() = default;
+    using IdSource = quint64 (*)();
+    explicit ModuleRegistry(IdSource ids = &nextId) : m_ids(ids) {}
     ModuleRegistry(const ModuleRegistry&) = delete;
     ModuleRegistry& operator=(const ModuleRegistry&) = delete;
 
@@ -181,6 +182,7 @@ public:
     // names its owner. Numbering from one again would hand a new module the
     // identity of one whose binding is still selected.
     [[nodiscard]] static quint64 nextId();
+    [[nodiscard]] quint64 allocateId() const { return m_ids(); }
 
     // A slot stays at the same address for the life of the registry. A caller
     // may retain the slot, but may read its record only while holding a Borrow.
@@ -254,6 +256,7 @@ private:
     void endMigration();
     [[nodiscard]] Publish publish(const Converter& convert, QString& error);
 
+    const IdSource m_ids;
     std::unordered_map<quint64, Slot> m_modules;
     std::unordered_map<void*, const Slot*> m_modulesByHandle;
     mutable std::mutex m_access;

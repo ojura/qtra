@@ -2202,6 +2202,7 @@ RuntimeAgent::ModuleContext* RuntimeAgent::contextForModule(const LoadedModule* 
     auto context = std::make_unique<ModuleContext>();
     context->lifetime = m_callbackLifetime;
     context->slot = m_modules.slot(module->id);
+    context->registry = &m_modules;
     Q_ASSERT(context->slot && context->slot->get() == module);
     ModuleContext* const result = context.get();
     {
@@ -2223,7 +2224,7 @@ RuntimeAgent::recordOf(void* agentContext)
 {
     const auto* context = static_cast<const ModuleContext*>(agentContext);
     const auto* slot = context != nullptr ? context->slot : nullptr;
-    auto borrow = slot != nullptr ? ModuleRegistry::instance().borrowForCallback(slot)
+    auto borrow = slot != nullptr ? context->registry->borrowForCallback(slot)
                                   : ModuleRegistry::Borrow{};
     const auto* record = borrow ? slot->get() : nullptr;
     return {std::move(borrow), record};

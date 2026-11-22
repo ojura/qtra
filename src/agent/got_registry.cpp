@@ -26,6 +26,41 @@ const GotRegistry::Generation* GotRegistry::Slot::newestLive() const noexcept
     return nullptr;
 }
 
+std::unique_ptr<GotRegistry> GotRegistry::stageHistorical(
+    std::vector<HistoricalSlot> slots, const std::uint64_t nextLocalId,
+    std::uint64_t (*ids)(), SlotProtectFunction protect, std::string& error)
+{
+    error.clear();
+    auto staged = std::make_unique<GotRegistry>(protect);
+    staged->m_nextBinding = nextLocalId;
+    staged->m_ids = ids;
+    std::unordered_set<std::uint64_t> bindings;
+    for (auto& old : slots) {
+        void** const address = old.site.slot;
+        if (!address || old.site.resolved != old.original || staged->m_slots.contains(address)) {
+            error = "historical GOT slot identity is inconsistent";
+            return {};
+        }
+        for (const auto& gen : old.generations) {
+            if (gen.id == 0 || !gen.replacement || !bindings.insert(gen.id).second
+                || (!ids && gen.id >= nextLocalId)) {
+                error = "historical GOT binding IDs are inconsistent";
+                return {};
+            }
+        }
+        auto slot = std::make_unique<Slot>(Slot{std::move(old.site), old.original, std::move(old.generations)});
+        const auto* selected = slot->newestLive();
+        if (std::atomic_ref<void*>(*address).load(std::memory_order_acquire)
+            != (selected ? selected->replacement : slot->original)) {
+            error = "historical GOT word does not match its selected binding";
+            return {};
+        }
+        if (old.mappingLeftWritable) staged->recordWritablePage(address);
+        staged->m_slots.emplace(address, std::move(slot));
+    }
+    return staged;
+}
+
 bool GotRegistry::publish(Slot& slot, std::string& error)
 {
     const Generation* live = slot.newestLive();

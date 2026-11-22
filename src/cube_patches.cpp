@@ -88,7 +88,7 @@ QJsonObject CubePatches::loadEntryPatch(const QString& path, QString& error)
     }
 
     auto module = std::make_unique<LoadedModule>();
-    module->id = runtime_agent::ModuleRegistry::nextId();
+    module->id = m_registry.allocateId();
     module->path = QFileInfo(path).absoluteFilePath();
     module->name = QString::fromUtf8(descriptor->name_utf8 != nullptr
                                          ? descriptor->name_utf8

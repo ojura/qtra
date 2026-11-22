@@ -717,22 +717,30 @@ if(BUILD_TESTING)
     add_test(NAME agent-registry-drain
              COMMAND agent_lifetime_selftest $<TARGET_FILE:lifetime_module> --migration)
 
-    # Compile the delivered and current registry types side by side for the
-    # migration fixture. The historical declarations come from the source pin
-    # of the two deliveries, rather than a duplicate declaration in the test.
+    # Compile the real historical registry declarations and implementations
+    # beside today's, rather than maintaining copies in the fixtures.
     find_package(Git QUIET)
     if(GIT_FOUND)
+        function(qtra_registry_history directory revision result)
+            foreach(file IN LISTS ARGN)
+                execute_process(COMMAND "${GIT_EXECUTABLE}" show "${revision}:src/agent/${file}"
+                    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+                    OUTPUT_VARIABLE historical_source RESULT_VARIABLE show_result ERROR_QUIET)
+                if(NOT show_result EQUAL 0)
+                    set(${result} "${show_result}" PARENT_SCOPE)
+                    return()
+                endif()
+                file(GENERATE OUTPUT "${directory}/agent/${file}" CONTENT "${historical_source}")
+            endforeach()
+            set(${result} 0 PARENT_SCOPE)
+        endfunction()
+
         set(registry_history "${CMAKE_CURRENT_BINARY_DIR}/registry-migration/history")
+        # Both host and deliveries use the same record declarations. Use the
+        # implementation from the delivery source pin for this fixture.
         set(registry_pin f0369bc)
-        foreach(file IN ITEMS module_registry.h module_registry.cpp)
-            execute_process(COMMAND "${GIT_EXECUTABLE}" show "${registry_pin}:src/agent/${file}"
-                WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-                OUTPUT_VARIABLE historical_registry_source RESULT_VARIABLE registry_history_result ERROR_QUIET)
-            if(NOT registry_history_result EQUAL 0)
-                break()
-            endif()
-            file(GENERATE OUTPUT "${registry_history}/agent/${file}" CONTENT "${historical_registry_source}")
-        endforeach()
+        qtra_registry_history("${registry_history}" "${registry_pin}" registry_history_result
+            module_registry.h module_registry.cpp)
         if(registry_history_result EQUAL 0)
             add_library(registry_migration_history OBJECT "${registry_history}/agent/module_registry.cpp")
             set_target_properties(registry_migration_history PROPERTIES AUTOMOC OFF AUTOUIC OFF)
@@ -752,6 +760,31 @@ if(BUILD_TESTING)
             add_test(NAME registry-migration COMMAND registry_migration_selftest $<TARGET_FILE:lifetime_module>)
         else()
             message(STATUS "registry-migration requires the ${registry_pin} source history")
+        endif()
+
+        # The original host allocated the GOT registry. Compile that owner's
+        # code separately from the delivery that later called it.
+        set(got_history "${CMAKE_CURRENT_BINARY_DIR}/got-migration/history")
+        set(got_pin 898ef1c)
+        qtra_registry_history("${got_history}" "${got_pin}" got_history_result
+            got_registry.h got_registry.cpp)
+        if(got_history_result EQUAL 0)
+            add_library(got_migration_history OBJECT "${got_history}/agent/got_registry.cpp")
+            set_target_properties(got_migration_history PROPERTIES AUTOMOC OFF AUTOUIC OFF)
+            target_include_directories(got_migration_history PRIVATE "${got_history}" src)
+            target_compile_definitions(got_migration_history PRIVATE GotRegistry=HistoricalGotRegistry
+                GotBinding=HistoricalGotBinding GotSlotStatus=HistoricalGotSlotStatus
+                LandingPadRule=HistoricalLandingPadRule)
+            add_executable(got_migration_selftest
+                tests/got_migration_selftest.cpp src/agent/got_registry.cpp
+                src/agent/got_site.cpp src/agent/elf_object.cpp $<TARGET_OBJECTS:got_migration_history>)
+            set_target_properties(got_migration_selftest PROPERTIES AUTOMOC OFF AUTOUIC OFF)
+            target_include_directories(got_migration_selftest PRIVATE src "${CMAKE_CURRENT_BINARY_DIR}")
+            target_link_libraries(got_migration_selftest PRIVATE ${CMAKE_DL_LIBS})
+            target_compile_options(got_migration_selftest PRIVATE -Wall -Wextra -Wpedantic)
+            add_test(NAME got-migration COMMAND got_migration_selftest)
+        else()
+            message(STATUS "got-migration requires the ${got_pin} source history")
         endif()
     endif()
 

@@ -347,7 +347,7 @@ ModuleRegistry::LoadedModule* ModuleRegistry::loadSnippet(const QString& path,
     }
 
     auto module = std::make_unique<LoadedModule>();
-    module->id = nextId();
+    module->id = allocateId();
     module->path = QFileInfo(path).absoluteFilePath();
     module->name = QString::fromUtf8(descriptor->name_utf8 != nullptr
                                          ? descriptor->name_utf8
