@@ -271,9 +271,34 @@ int registryMigration(const QString& ingressPath, const quint64 id, void* handle
               "an independent retained callback cannot read the candidate during validation");
         return true;
     };
-    auto rollback = registry.beginMigration();
-    check(rollback.tryPublish(copy, [&](const QJsonArray& snapshot, QString& why) {
+    const auto listedRecord = [&](const QJsonArray& rows) {
+        for (const auto row : rows) {
+            const auto record = row.toObject();
+            if (record.value(QStringLiteral("id")).toString() == QString::number(id)) return record;
+        }
+        return QJsonObject{};
+    };
+    const auto listModules = [&] { return send(QStringLiteral("module.list")); };
+    const auto beforeValidation = listedRecord(listModules().value(QStringLiteral("result")).toArray());
+    check(!beforeValidation.isEmpty(), "the socket sees the original module record");
+    const auto candidate = [&](const QString& attemptedExecutor) -> Registry::Converter {
+        return [&, attemptedExecutor](const Registry::LoadedModule& before) {
+            auto next = copy(before);
+            if (before.id == id) next->lastAttemptedExecutor = attemptedExecutor;
+            return next;
+        };
+    };
+    const auto validateState = [&](const QJsonArray& snapshot, QString& why, const QString& attemptedExecutor) {
         validateClosed(snapshot, why);
+        check(listedRecord(snapshot).value(QStringLiteral("lastAttemptedExecutor")).toString() == attemptedExecutor,
+              "the validator observes the selected candidate's distinct state");
+        check(listModules().value(QStringLiteral("error")).toObject().value(QStringLiteral("code"))
+                  == QStringLiteral("registry_draining"),
+              "the socket cannot read candidate state before validation accepts it");
+    };
+    auto rollback = registry.beginMigration();
+    check(rollback.tryPublish(candidate(QStringLiteral("rejected")), [&](const QJsonArray& snapshot, QString& why) {
+        validateState(snapshot, why, QStringLiteral("rejected"));
         why = QStringLiteral("fixture rejected the candidate");
         return false;
     }, error) == Registry::Publish::Refused && error == QStringLiteral("fixture rejected the candidate"),
@@ -283,8 +308,14 @@ int registryMigration(const QString& ingressPath, const quint64 id, void* handle
     check(callAfter() && attributedRetainedLogs.load() == named + 4,
           "rollback reopens the original record to independent callbacks");
 
+    check(listedRecord(listModules().value(QStringLiteral("result")).toArray()) == beforeValidation,
+          "after rollback the socket sees the original identity and state");
+
     auto commit = registry.beginMigration();
-    check(commit.tryPublish(copy, validateClosed, error) == Registry::Publish::Published,
+    check(commit.tryPublish(candidate(QStringLiteral("accepted")), [&](const QJsonArray& snapshot, QString& why) {
+        validateState(snapshot, why, QStringLiteral("accepted"));
+        return true;
+    }, error) == Registry::Publish::Published,
           "a checked publication committed typed replacements and reopened admission");
     {
         const auto borrow = registry.borrow();
@@ -295,6 +326,10 @@ int registryMigration(const QString& ingressPath, const quint64 id, void* handle
                   && after->lastExecutor == QStringLiteral("held"),
               "the stable slot and handle index reach the replacement with its run history");
     }
+    auto expected = beforeValidation;
+    expected.insert(QStringLiteral("lastAttemptedExecutor"), QStringLiteral("accepted"));
+    check(listedRecord(listModules().value(QStringLiteral("result")).toArray()) == expected,
+          "after retry the socket sees the same module identity with only the accepted state change");
     check(probe.isDetached(), "the old record was destroyed before the registry reopened");
     check(callAfter() && attributedRetainedLogs.load() == named + 5,
           "the same retained host callback now reads the replacement");
