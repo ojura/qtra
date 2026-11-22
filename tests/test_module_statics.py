@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
 from agentctl import AgentClient  # noqa: E402
-from private_display import OwnDisplay, can_draw, child_environment  # noqa: E402
+from private_display import OwnDisplay, can_draw, child_environment, host_for_tests  # noqa: E402
 
 from compile_snippet import preset_tree  # noqa: E402
 BUILD = Path(os.environ.get("RUNTIME_AGENT_TEST_BUILD_DIR", preset_tree(ROOT)))
@@ -101,7 +101,7 @@ class ModuleStatics(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
         (self.folder / "generation.cpp").write_text(SOURCE)
-        self.process = subprocess.Popen([str(BINARY), "--agent-socket", str(self.folder / "agent.sock")],
+        self.process = subprocess.Popen([str(host_for_tests(BINARY)), "--agent-socket", str(self.folder / "agent.sock")],
                                         env=child_environment(self.display), stdout=subprocess.DEVNULL,
                                         stderr=subprocess.DEVNULL)
         self.addCleanup(self.stop)

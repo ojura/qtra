@@ -28,6 +28,7 @@ from pathlib import Path
 
 from test_patch_activation import (BINARY, BUILD, CAN_DRAW, DISPLAY_FOR_TESTS, Agent,
                                    requireArtifacts)
+from private_display import host_for_tests
 
 ROOT = Path(__file__).resolve().parents[1]
 CORE_SOURCE = ROOT / "src" / "agent" / "runtime_agent.cpp"
@@ -154,7 +155,7 @@ class LiveDispatch(unittest.TestCase):
                 )
             cls.addClassCleanup(DISPLAY_FOR_TESTS.stop)
 
-        print(f"driving {BINARY.resolve()}", flush=True)
+        print(f"driving {host_for_tests(BINARY)}, a copy of {BINARY.resolve()}", flush=True)
         directory = tempfile.TemporaryDirectory()
         cls.addClassCleanup(directory.cleanup)
         cls.agent = Agent(Path(directory.name) / "agent.sock")

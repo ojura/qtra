@@ -49,6 +49,7 @@ import module_interface  # noqa: E402
 import file_lock  # noqa: E402
 from agentctl import ProtocolError  # noqa: E402
 from compile_snippet import build_tree_lock  # noqa: E402
+from private_display import host_for_tests  # noqa: E402
 
 CONTEXT = "agent_snippet_inspect.dir/snippets/inspect_cube.cpp.o"
 PROBE = r"""
@@ -489,7 +490,7 @@ class ModuleCheck(unittest.TestCase):
         # (cube_widget.h), which a build against the host takes from its
         # overlay inside the build tree, and one it did not (text_fit.h),
         # which comes from the source tree either way.
-        host_headers_record = module_interface.read(BUILD / "qt_runtime_cube")
+        host_headers_record = module_interface.read(host_for_tests(BUILD / "qt_runtime_cube"))
         host_headers = host_headers_record["headers"]
         self.assertIn("source:src/cube_widget.h", host_headers)
         self.assertNotIn("source:include/demo/text_fit.h", host_headers)
@@ -522,7 +523,7 @@ class ModuleCheck(unittest.TestCase):
         """hello's builtFrom is the revision in the host's own record, read from
         its file, and the record holds the blob of every unit it compiled from
         the source tree."""
-        embedded = module_interface.read(BUILD / "qt_runtime_cube")
+        embedded = module_interface.read(host_for_tests(BUILD / "qt_runtime_cube"))
         self.assertEqual(self.host.ok("hello")["builtFrom"], embedded["revision"])
         self.assertIn("source:src/agent/runtime_agent.cpp", embedded["sourceBlobs"])
 
@@ -621,8 +622,9 @@ class LaterTree(unittest.TestCase):
         subprocess.run(["git", "-C", str(cls.source), "worktree", "add", "--detach", "--quiet", str(cls.tree),
                         "HEAD"], check=True)
         # The host was built from that checkout's working tree, which may hold
-        # edits HEAD does not.
-        host = module_interface.read(BUILD / "qt_runtime_cube")
+        # edits HEAD does not. Its record is that of the copy the tests' hosts
+        # run (private_display.host_for_tests).
+        host = module_interface.read(host_for_tests(BUILD / "qt_runtime_cube"))
         for name in host["headers"]:
             if name.startswith("source:"):
                 relative = name.partition(":")[2]
@@ -654,7 +656,7 @@ class LaterTree(unittest.TestCase):
         self.folder = Path(directory.name)
         self.host = Host(self.folder)
         self.addCleanup(self.host.close)
-        self.host_record = module_interface.read(BUILD / "qt_runtime_cube")
+        self.host_record = module_interface.read(host_for_tests(BUILD / "qt_runtime_cube"))
 
     def change(self, relative: str, old: str, new: str) -> None:
         path = self.tree / relative

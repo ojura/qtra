@@ -19,7 +19,7 @@ from PIL import Image, ImageChops, ImageStat
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tools'))
 from agentctl import AgentClient
-from private_display import OwnDisplay, can_draw, child_environment
+from private_display import OwnDisplay, can_draw, child_environment, host_for_tests
 
 from compile_snippet import preset_tree  # noqa: E402
 BUILD = Path(os.environ.get('RUNTIME_AGENT_TEST_BUILD_DIR',preset_tree(ROOT)))
@@ -38,7 +38,7 @@ class AudioActs(unittest.TestCase):
         env['XDG_CONFIG_HOME']=str(self.folder/'config')
         self.log=(self.folder/'qtra.log').open('w+')
         self.addCleanup(self.log.close)
-        self.process=subprocess.Popen([str(BUILD/'qt_runtime_cube'),'--agent-socket',str(self.folder/'agent.sock')],
+        self.process=subprocess.Popen([str(host_for_tests(BUILD/'qt_runtime_cube')),'--agent-socket',str(self.folder/'agent.sock')],
                                       env=env,stdout=self.log,stderr=self.log)
         self.addCleanup(self.stop)
         deadline=time.monotonic()+15

@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
 from agentctl import AgentClient, ProtocolError  # noqa: E402
-from private_display import OwnDisplay, can_draw, child_environment  # noqa: E402
+from private_display import OwnDisplay, can_draw, child_environment, host_for_tests  # noqa: E402
 
 from compile_snippet import preset_tree  # noqa: E402
 BUILD = Path(os.environ.get("RUNTIME_AGENT_TEST_BUILD_DIR", preset_tree(ROOT)))
@@ -59,7 +59,7 @@ class WindowCapture(unittest.TestCase):
         # The environment fills freed memory with a pattern, so a release that
         # touches what it freed fails here.
         environment = child_environment(self.display)
-        self.process = subprocess.Popen([str(BINARY), "--agent-socket", str(self.folder / "agent.sock")],
+        self.process = subprocess.Popen([str(host_for_tests(BINARY)), "--agent-socket", str(self.folder / "agent.sock")],
                                         env=environment, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.addCleanup(self.stop)
         self.client = self.connect()

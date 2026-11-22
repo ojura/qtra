@@ -27,7 +27,7 @@ from urllib.parse import parse_qs, urlsplit
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 from agentctl import AgentClient, ProtocolError, handed_over
-from private_display import OwnDisplay, can_draw, child_environment
+from private_display import OwnDisplay, can_draw, child_environment, host_for_tests
 
 from compile_snippet import preset_tree  # noqa: E402
 # What the service publishes in its state, from the service's own modules.
@@ -406,7 +406,7 @@ void pa_simple_free(pa_simple *stream) { free(stream); }
         self.environment = environment
         self.log = (self.folder / "qtra.log").open("w+")
         self.addCleanup(self.log.close)
-        self.process = subprocess.Popen([str(BUILD / "qt_runtime_cube"), "--agent-socket", str(self.folder / "agent.sock")],
+        self.process = subprocess.Popen([str(host_for_tests(BUILD / "qt_runtime_cube")), "--agent-socket", str(self.folder / "agent.sock")],
                                         env=environment, stdout=self.log, stderr=self.log)
         self.addCleanup(self.stop)
         deadline = time.monotonic() + 15

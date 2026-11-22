@@ -32,32 +32,23 @@ sys.path.insert(0, str(ROOT / "tools"))
 # here was the worse one: it dropped events on the floor rather than holding
 # them, and it read a closed socket as an empty read forever.
 from agentctl import AgentClient, ProtocolError
-from private_display import OwnDisplay, can_draw, child_environment
+from private_display import OwnDisplay, can_draw, child_environment, coverage_folder, host_for_tests
+from read_build_id import read_build_id
 
 # Which build to drive. ctest sets this to the configuration it is running, so
 # release-lto and release-cet exercise their own binaries and not another
 # configuration's. Direct invocation gets build/release.
 #
 # This chooses which binary the test launches and decides nothing the product
-# does. The manifest each binary reads is still the one its own build wrote,
-# beside it.
+# does. The host runs the test process's copy of it (private_display.
+# host_for_tests), which has the manifest its build wrote for it beside it.
 from compile_snippet import preset_tree  # noqa: E402
 BUILD = Path(os.environ.get("RUNTIME_AGENT_TEST_BUILD_DIR", preset_tree(ROOT)))
 BINARY = BUILD / "qt_runtime_cube"
 # The build analyses every function and writes one manifest per build id,
 # into the folder whose name CMakeLists.txt states once as
-# RUNTIME_AGENT_COVERAGE_FOLDER; read from the build's cache, not restated.
-def coverage_folder(build: Path) -> str:
-    try:
-        for line in (build / "CMakeCache.txt").read_text().splitlines():
-            if line.startswith("RUNTIME_AGENT_COVERAGE_FOLDER:"):
-                return line.split("=", 1)[1]
-    except OSError:
-        pass
-    return ""
-
-
-MANIFEST = BUILD / coverage_folder(BUILD) / "last-build-id"
+# RUNTIME_AGENT_COVERAGE_FOLDER (private_display.coverage_folder).
+MANIFEST = BUILD / (coverage_folder(BUILD) or "") / "last-build-id"
 PATCH_MODULE = BUILD / "cube_patch_wobble.so"
 BINDER = BUILD / "agent_snippet_bind_probe.so"
 
@@ -125,7 +116,7 @@ class Agent:
         # setUpModule gets an error and not a window on somebody's screen.
         environment = child_environment(DISPLAY_FOR_TESTS)
         self.process = subprocess.Popen(
-            [str(BINARY), "--agent-socket", str(socket_path)],
+            [str(host_for_tests(BINARY)), "--agent-socket", str(socket_path)],
             env=environment,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -198,7 +189,7 @@ class PatchActivation(unittest.TestCase):
         # it shows under -V or on failure; what makes each configuration drive
         # its own binary is RUNTIME_AGENT_TEST_BUILD_DIR above, not this line.
         requireArtifacts()
-        print(f"driving {BINARY.resolve()}", flush=True)
+        print(f"driving {host_for_tests(BINARY)}, a copy of {BINARY.resolve()}", flush=True)
 
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -214,9 +205,11 @@ class PatchActivation(unittest.TestCase):
         self.assertTrue(folder, "the build's cache names no RUNTIME_AGENT_COVERAGE_FOLDER")
         path = Path(self.agent.ok("hello")["coverageManifest"])
         self.assertEqual(path.parent.name, folder)
-        self.assertEqual(path.parent.parent.resolve(), BINARY.resolve().parent)
+        # Beside the executable the host runs, a copy of the build's
+        # (private_display.host_for_tests) with the manifest of its build.
+        self.assertEqual(path.parent.parent.resolve(), host_for_tests(BINARY).parent.resolve())
         self.assertTrue(path.is_file(), f"no manifest at {path}")
-        self.assertEqual(path.stem, MANIFEST.read_text().strip())
+        self.assertEqual(path.stem, read_build_id(host_for_tests(BINARY)))
 
     def test_activate_and_roll_back_a_replacement(self) -> None:
         module = self.agent.ok("patch.load", path=str(PATCH_MODULE))["moduleId"]
@@ -566,7 +559,7 @@ class MixedGenerations(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         requireArtifacts()
-        print(f"driving {BINARY.resolve()}", flush=True)
+        print(f"driving {host_for_tests(BINARY)}, a copy of {BINARY.resolve()}", flush=True)
         self.agent = Agent(Path(directory.name) / "agent.sock")
         self.addCleanup(self.agent.close)
 

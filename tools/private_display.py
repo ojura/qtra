@@ -19,15 +19,25 @@ What this starts also yields to the hosts that run live on the same machine:
 the display server and every process started after child_environment run at a
 lower scheduling priority (TEST_NICENESS), and a host draws with a capped
 number of software rasterizer threads (TEST_LLVMPIPE_THREADS).
+
+A test host runs from a copy of the host executable that the test process
+takes once (host_for_tests), so a build that relinks the executable while tests
+run changes neither the hosts already running nor the ones the run starts
+later.
 """
 
 from __future__ import annotations
 
+import atexit
+import json
 import os
+from pathlib import Path
 import select
 import shutil
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 
 # A test host draws in software (llvmpipe), which starts one rasterizer thread
@@ -219,3 +229,118 @@ def child_environment(display: OwnDisplay | None = None, *, poison_freed: bool =
     # session on somebody's screen.
     environment["QT_QPA_PLATFORM"] = "xcb"
     return environment
+
+
+# How long after its last change a host executable may still be in the middle
+# of its build: linked, but its interface record (tools/module_interface.py)
+# or its coverage manifest (tools/analyze_coverage.py) not written yet. Both
+# run after the link, and the coverage analysis of every function takes
+# minutes. host_for_tests waits that long for such a build to finish; an
+# executable older than this that still lacks one is taken as it is.
+TEST_HOST_SETTLE_SECONDS = 600
+_test_hosts: dict[Path, Path] = {}
+# One lock per executable, so a call that waits for one build to finish does
+# not hold up a call for another executable.
+_test_host_locks: dict[Path, threading.Lock] = {}
+_test_host_locks_lock = threading.Lock()
+
+
+def coverage_folder(build: Path) -> str | None:
+    """The folder, beside the host executable, in which the build writes the
+    coverage manifest of each build ID and the host reads its own: the build's
+    RUNTIME_AGENT_COVERAGE_FOLDER, read from its CMake cache. None for a tree
+    without a cache or without that entry."""
+    try:
+        lines = (Path(build) / "CMakeCache.txt").read_text().splitlines()
+    except OSError:
+        return None
+    return next((line.split("=", 1)[1] for line in lines if line.startswith("RUNTIME_AGENT_COVERAGE_FOLDER:")), None)
+
+
+def _unfinished(copy: Path, binary: Path) -> tuple[str | None, str | None]:
+    """What a copy of `binary` lacks that its build writes after the link, or
+    None when it is whole, and the copy's build ID."""
+    import elf_file  # noqa: PLC0415
+    import module_interface  # noqa: PLC0415
+    from read_build_id import BuildIdError, read_build_id  # noqa: PLC0415
+    try:
+        elf_file.sections(elf_file.read(copy))
+        build_id = read_build_id(copy)
+    except (elf_file.ElfError, BuildIdError, OSError, ValueError, IndexError) as error:
+        return f"it is not a whole ELF file with a build ID ({error})", None
+    if module_interface.read(copy) is None:
+        return "its interface record is not written yet", build_id
+    folder = coverage_folder(binary.parent)
+    if folder and (binary.parent / folder).is_dir():
+        # The analysis writes the inline graph after the manifest, so a whole
+        # graph means both are there.
+        from analyze_coverage import graph_path  # noqa: PLC0415
+        graph = graph_path(binary.parent / folder, build_id)
+        try:
+            json.loads(graph.read_text())
+        except (OSError, ValueError):
+            return f"the coverage manifest and inline graph of build {build_id} are not written yet ({graph})", build_id
+    return None, build_id
+
+
+def host_for_tests(binary: Path | str) -> Path:
+    """The executable a test starts a private host of `binary` from: a copy
+    taken whole, once per test process and executable, in a folder this
+    process removes when it ends, with the files of its build ID from the
+    build's coverage folder (coverage_folder) beside it, where the host reads
+    its manifest and the tools its inline graph. A relink of `binary` while the
+    tests run changes neither the copy nor a host running from it, so every
+    host this process starts runs the build the run began with. The first call
+    says on standard error which build that is: its build ID and the commit its
+    interface record names, with the files that differed from that commit.
+
+    A build still writing `binary` is waited for, up to
+    TEST_HOST_SETTLE_SECONDS after its last change: a file that changes while
+    it is copied, that is not a whole ELF file, that has no interface record
+    yet, or whose coverage manifest is not written yet. After that the file is
+    taken as it is when it is whole, and the host reports what it lacks;
+    RuntimeError when it is not."""
+    source = Path(binary).resolve()
+    with _test_host_locks_lock:
+        lock = _test_host_locks.setdefault(source, threading.Lock())
+    with lock:
+        if source in _test_hosts:
+            return _test_hosts[source]
+        folder = Path(tempfile.mkdtemp(prefix="qtra-test-host-"))
+        atexit.register(shutil.rmtree, folder, True)
+        staging = folder / (source.name + ".partial")
+        waiting_said = False
+        while True:
+            before = os.stat(source)
+            shutil.copy2(source, staging)
+            after = os.stat(source)
+            if (before.st_ino, before.st_size, before.st_mtime_ns) != (after.st_ino, after.st_size, after.st_mtime_ns):
+                problem, build_id = "it changed while it was copied", None
+            else:
+                problem, build_id = _unfinished(staging, source)
+            age = time.time() - after.st_mtime
+            if problem is None or (age > TEST_HOST_SETTLE_SECONDS and build_id is not None):
+                break
+            if age > TEST_HOST_SETTLE_SECONDS:
+                raise RuntimeError(f"{source} cannot run as a test host: {problem}")
+            if not waiting_said:
+                waiting_said = True
+                print(f"private_display: waiting for the build to finish writing {source}: {problem}",
+                      file=sys.stderr, flush=True)
+            time.sleep(1)
+        copy = folder / source.name
+        os.replace(staging, copy)
+        named = coverage_folder(source.parent)
+        if named and build_id and (source.parent / named).is_dir():
+            (folder / named).mkdir()
+            for path in (source.parent / named).glob(f"{build_id}.*"):
+                shutil.copy2(path, folder / named / path.name)
+        import module_interface  # noqa: PLC0415
+        revision = (module_interface.read(copy) or {}).get("revision") or {}
+        differs = revision.get("differsFromCommit") or []
+        print(f"private_display: test hosts of {source} run {copy}, build ID {build_id}, built from "
+              f"{revision.get('commit', 'an unrecorded commit')}"
+              + (f" with {len(differs)} files differing from it: {', '.join(differs)}" if differs else "")
+              + (f" ({problem})" if problem else ""), file=sys.stderr, flush=True)
+        _test_hosts[source] = copy
+        return copy

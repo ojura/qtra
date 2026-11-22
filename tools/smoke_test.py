@@ -18,7 +18,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from agentctl import AgentClient, run_generation  # noqa: E402
 from compile_snippet import preset_tree  # noqa: E402
-from private_display import OwnDisplay, child_environment  # noqa: E402
+from private_display import OwnDisplay, child_environment, host_for_tests  # noqa: E402
 
 
 def completed(finished: dict[str, Any], what: str) -> dict[str, Any]:
@@ -112,7 +112,7 @@ def main(argv: list[str] | None = None) -> int:
         # Its own process group, so shutting down reaches the application and
         # anything it started, not only the process launched here.
         process = subprocess.Popen(
-            [str(app), "--agent-socket", str(socket_path)],
+            [str(host_for_tests(app)), "--agent-socket", str(socket_path)],
             env=environment, stdout=log, stderr=subprocess.STDOUT,
             start_new_session=True)
 

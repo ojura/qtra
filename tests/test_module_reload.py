@@ -32,7 +32,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
 from agentctl import AgentClient, ProtocolError  # noqa: E402
-from private_display import OwnDisplay, can_draw, child_environment  # noqa: E402
+from private_display import OwnDisplay, can_draw, child_environment, host_for_tests  # noqa: E402
 
 from compile_snippet import preset_tree  # noqa: E402
 import module_interface  # noqa: E402
@@ -146,7 +146,9 @@ class ModuleReload(unittest.TestCase):
         self.folder = Path(directory.name)
         self.build = self.folder / "build"
         self.build.mkdir()
-        (self.build / "qt_runtime_cube").symlink_to(BUILD / "qt_runtime_cube")
+        # The test process's copy of the build's host, so a relink of the
+        # build's file during the run changes no host agentctl up starts here.
+        (self.build / "qt_runtime_cube").symlink_to(host_for_tests(BUILD / "qt_runtime_cube"))
         (self.folder / "keeper.cpp").write_text(KEEPER)
         self.display = OwnDisplay()
         self.assertIsNotNone(self.display.start())
@@ -228,8 +230,8 @@ class ModuleReload(unittest.TestCase):
         # where CMake found no Python has none.
         host = self.build / "qt_runtime_cube"
         host.unlink()
-        subprocess.run(["objcopy", "--remove-section", module_interface.SECTION, str(BUILD / "qt_runtime_cube"),
-                        str(host)], check=True)
+        subprocess.run(["objcopy", "--remove-section", module_interface.SECTION,
+                        str(host_for_tests(BUILD / "qt_runtime_cube")), str(host)], check=True)
         self.build_keeper("a.so", "keeper a")
         manifest = {"host": "qt_runtime_cube", "modules": [{"path": "a.so", "request": {"value": "here"}}]}
         self.up({"host": "qt_runtime_cube", "modules": []})

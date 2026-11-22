@@ -30,7 +30,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
 from agentctl import AgentClient, ProtocolError
-from private_display import OwnDisplay, can_draw, child_environment
+from private_display import OwnDisplay, can_draw, child_environment, host_for_tests
 
 from compile_snippet import preset_tree  # noqa: E402
 BUILD = Path(os.environ.get("RUNTIME_AGENT_TEST_BUILD_DIR", preset_tree(ROOT)))
@@ -73,7 +73,9 @@ class Host:
         # Freed memory is filled, so a teardown touching it fails here.
         environment["GLIBC_TUNABLES"] = "glibc.malloc.tcache_count=0:glibc.malloc.perturb=165"
         self._log = open(self.log, "w")
-        self.process = subprocess.Popen([str(binary), "--agent-socket", str(self.socket)],
+        # A copy taken once per test process, so a relink of the build's file
+        # during the run changes no host the run starts.
+        self.process = subprocess.Popen([str(host_for_tests(binary)), "--agent-socket", str(self.socket)],
                                         env=environment, stdout=self._log, stderr=self._log)
         deadline = time.monotonic() + 20
         while True:

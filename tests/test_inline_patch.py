@@ -42,7 +42,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 from agentctl import AgentClient, ProtocolError  # noqa: E402
 from compile_snippet import derive_unit_command, load_database, preset_tree  # noqa: E402
-from private_display import OwnDisplay, can_draw, child_environment  # noqa: E402
+from private_display import OwnDisplay, can_draw, child_environment, host_for_tests  # noqa: E402
 import inline_patch  # noqa: E402
 from inline_patch import Change, PatchRefused  # noqa: E402
 from inline_set import compute_set, host_evidence  # noqa: E402
@@ -93,6 +93,9 @@ class Host:
     in a file."""
 
     def __init__(self, binary: Path, name: str, directory: Path) -> None:
+        # A copy taken once per test process, so a relink of the build's file
+        # during the run changes no host the run starts.
+        binary = host_for_tests(binary)
         self.socket = directory / "agent.sock"
         self.log = directory / "host.log"
         pid_file = directory / "host.pid"
