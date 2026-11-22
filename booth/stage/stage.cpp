@@ -4232,6 +4232,8 @@ public:
         playbackStatus_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
         sourceLyricsText_ = overSet(new QTextBrowser(cube_)); sourceLyricsText_->setObjectName(QStringLiteral("partySourceLyricsText"));
         sourceLyricsText_->setReadOnly(true); sourceLyricsText_->setFocusPolicy(Qt::NoFocus);
+        sourceLyricsFade_ = new QGraphicsOpacityEffect(sourceLyricsText_); sourceLyricsFade_->setEnabled(false);
+        sourceLyricsText_->setGraphicsEffect(sourceLyricsFade_);
         sourceLyricsText_->setTextInteractionFlags(Qt::NoTextInteraction);
         sourceLyricsText_->setOpenLinks(false); sourceLyricsText_->setOpenExternalLinks(false);
         sourceLyricsText_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -4370,6 +4372,7 @@ public:
     }
     void applyState(const QJsonObject& state)
     {
+        if (!lyricsCard_.hidden() && lyricsContentKeyOf(state) != lyricsContentKeyOf(state_)) takeLyricsLeaving();
         // A change of the queue starts its cards' passage to their new
         // places (QueueStrip); the first state this stage reads only places
         // them.
@@ -4413,7 +4416,7 @@ public:
         const QJsonObject now = state.value(QStringLiteral("nowPlaying")).toObject();
         updateTrackClock(now);
         loadArtwork(now);
-        readCover(coverUrl(state.value(QStringLiteral("queue")).toArray().at(0).toObject()));
+        readCoversAhead(state.value(QStringLiteral("queue")).toArray());
         const QString track = text(now, "uri", text(now, "id", text(now, "title") + text(now, "artist")));
         if (!text(now, "title").isEmpty() && track != lastTrack_) {
             lastTrack_ = track;
@@ -4469,7 +4472,8 @@ public:
         result.insert(QStringLiteral("artwork"), QJsonObject{{QStringLiteral("loaded"), !artwork_.isNull()},
             {QStringLiteral("url"), artworkUrl_}, {QStringLiteral("error"), artworkError_},
             {QStringLiteral("cacheSize"), artworkCache_.size()}, {QStringLiteral("busy"), coverReads_.contains(artworkUrl_)},
-            {QStringLiteral("reading"), QJsonArray::fromStringList(coverReads_.keys())}, {QStringLiteral("shown"), coverShown_.value()}});
+            {QStringLiteral("reading"), QJsonArray::fromStringList(coverReads_.keys())}, {QStringLiteral("shown"), coverShown_.value()},
+            {QStringLiteral("ahead"), coversAhead}});
         const auto control = playbackView();
         const QRect r = playbackButton_->geometry();
         result.insert(QStringLiteral("playbackControl"), QJsonObject{{QStringLiteral("enabled"), control.enabled},
@@ -4543,6 +4547,9 @@ public:
         }
         singing.insert(QStringLiteral("waiting"), lyricsWaiting());
         singing.insert(QStringLiteral("wait"), waitStatus(lyricsWait_));
+        singing.insert(QStringLiteral("cardShown"), lyricsCard_.value());
+        singing.insert(QStringLiteral("contentShown"), lyricsContent_.value());
+        singing.insert(QStringLiteral("leaving"), lyricsLeavingImage_.isNull() ? 0.0 : lyricsLeaving_.value());
         result.insert(QStringLiteral("karaoke"), singing);
         result.insert(QStringLiteral("karaokeReport"), karaokeReportStatus_);
         result.insert(QStringLiteral("sourceLyrics"), sourceLyricsStatus());
@@ -4697,8 +4704,9 @@ public:
         lyricsMode_ = enabled;
         // The card opens on what is there already, at once; content that
         // arrives later comes in at the fade's pace.
-        lyricsContentKey_ = lyricsContentKey(); lyricsContent_ = scene::Fade::Level(lyricsContentPresent());
+        lyricsContentKey_ = lyricsContentKeyOf(state_); lyricsContent_ = scene::Fade::Level(lyricsContentPresent());
         lyricsWait_ = {};
+        if (enabled) lyricsLeavingImage_ = {};
         lyricsAction_->setChecked(enabled);
         karaokeGeometry_ = {};
         reportKaraoke();
@@ -5704,9 +5712,9 @@ private:
     }
     // The song card shows the cover of the song playing. Covers are read
     // into artworkCache_, one read per address at a time: the song playing's
-    // when the cache lacks it, and the next song's in the queue before it
-    // starts, so that the card shows a cover with its song and does not
-    // wait for it (scene::Fade::Wait).
+    // when the cache lacks it, and those of the songs that can start next
+    // before they do (readCoversAhead), so that the card shows a cover with
+    // its song and does not wait for it (scene::Fade::Wait).
     void loadArtwork(const QJsonObject& track)
     {
         const QString wanted = coverUrl(track);
@@ -5742,6 +5750,21 @@ private:
     {
         if (!coverMoving() || coverRect_.isEmpty()) return;
         p.save(); p.setOpacity(coverCardOpacity_ * coverShown_.value()); drawCover(p, coverRect_); p.restore();
+    }
+    // The songs that can start next are the ones on the queue strip: the
+    // next song, and those the next skips reach, which a guest sees there
+    // (QueueStrip::mostCards). Their covers are read as soon as they are on
+    // the strip, so a song that starts after a skip or two has its cover.
+    // The song before the one playing keeps its cover in the cache from when
+    // it played, since a change of the queue adds at most a few covers; the
+    // cache holds all of them (aheadFits). A song further back is read when
+    // the strip reaches it.
+    static constexpr int coversAhead = QueueStrip::mostCards;
+    static constexpr bool aheadFits = coversAhead + 2 <= Cover::cachedCovers; // ahead, playing and previous
+    static_assert(aheadFits, "the cover cache must hold the covers read ahead with the playing and the previous song's");
+    void readCoversAhead(const QJsonArray& queue)
+    {
+        for (qsizetype i = 0; i < std::min<qsizetype>(queue.size(), coversAhead); ++i) readCover(coverUrl(queue[i].toObject()));
     }
     void readCover(const QString& wanted)
     {
@@ -5888,7 +5911,7 @@ private:
         const auto playback = state_.value(QStringLiteral("playbackState")).toObject();
         frame.title = text(now, "title", QStringLiteral("Nema potvrđene pjesme"));
         frame.state = sourceLyricsState_;
-        if (!frame.visible) return frame;
+        if (!sourceLyricsNeeded()) return frame;
         // The lines belong to the occurrence they were read for. While
         // Spotify's connection or the state file is away they stay, with
         // their clock held, so a short drop never blanks them.
@@ -5947,6 +5970,7 @@ private:
         if (sourceLyricsText_) {
             const auto r = sourceLyricsText_->geometry();
             result.insert(QStringLiteral("staticTextVisible"), sourceLyricsText_->isVisible());
+            result.insert(QStringLiteral("staticTextOpacity"), sourceLyricsText_->isVisible() ? staticTextShown() : 0.0);
             result.insert(QStringLiteral("staticBounds"), rectJson(r));
             result.insert(QStringLiteral("scrollValue"), sourceLyricsText_->verticalScrollBar()->value());
             result.insert(QStringLiteral("scrollMaximum"), sourceLyricsText_->verticalScrollBar()->maximum());
@@ -6060,14 +6084,13 @@ private:
     // lines for the song or a failed read, is not a wait.
     bool lyricsWaiting() const
     {
-        const auto source = sourceLyricsFrame();
-        if (source.visible) {
+        if (sourceLyricsNeeded()) {
+            const auto source = sourceLyricsFrame();
             if (source.available) return source.clockState == QStringLiteral("held");
             static const QStringList outcomes{QStringLiteral("instrumental"), QStringLiteral("unavailable"), QStringLiteral("error")};
             return !outcomes.contains(source.state);
         }
         const auto karaoke = karaokeFrame();
-        if (!karaoke.visible) return false;
         return karaoke.status == QStringLiteral("waiting") || (karaoke.available && karaoke.status == QStringLiteral("held"));
     }
     // Draws what a wait shows, at the strength the wait has reached; nothing
@@ -6102,7 +6125,8 @@ private:
     // the caller restores the painter.
     void drawLyricsFrame(QPainter& p, const LyricsPlaces& at, double u, const QString& title)
     {
-        p.save(); p.setClipRect(at.card); drawPanel(p, QStringLiteral("stage.lyrics"), at.card, StageInk::cool(), LyricsCard::opacity);
+        p.save(); p.setClipRect(at.card);
+        if (!lyricsImaging_) drawPanel(p, QStringLiteral("stage.lyrics"), at.card, StageInk::cool(), LyricsCard::opacity);
         p.setPen(StageInk::cool());
         drawFitted(p, QStringLiteral("lyrics.title"), title.isEmpty() ? QStringLiteral("Stihovi") : title, uiFont(u, UiMetrics::body, true),
                    at.title, Qt::AlignLeft | Qt::AlignVCenter);
@@ -6137,15 +6161,20 @@ private:
     // crossfades with the slot's own label.
     bool lyricsContentPresent() const
     {
-        const auto source = sourceLyricsFrame();
-        if (source.visible) return source.available || !lyricsWaiting();
-        const auto karaoke = karaokeFrame();
-        return karaoke.visible && (karaoke.available || !lyricsWaiting());
+        if (sourceLyricsNeeded()) return sourceLyricsFrame().available || !lyricsWaiting();
+        return karaokeFrame().available || !lyricsWaiting();
     }
-    QString lyricsContentKey() const
+    // Whose content the card shows in `state`: the song playing's occurrence,
+    // from a prepared sheet or from the provider. A change of it is a change
+    // of content: the old content fades out as the new comes in.
+    static QString lyricsContentKeyOf(const QJsonObject& state)
     {
-        const QString uid = text(state_.value(QStringLiteral("nowPlaying")).toObject(), "uid");
-        return (sourceLyricsShown() ? QStringLiteral("source:") : QStringLiteral("sheet:")) + uid;
+        const QString uid = text(state.value(QStringLiteral("nowPlaying")).toObject(), "uid");
+        const auto sheet = state.value(QStringLiteral("karaoke")).toObject();
+        const QString source = text(sheet, "source");
+        const bool prepared = sheet.value(QStringLiteral("enabled")).toBool() && !sheet.value(QStringLiteral("lines")).toArray().isEmpty()
+            && (source == QStringLiteral("manual") || (source == QStringLiteral("spotify") && text(sheet, "trackUid") == uid));
+        return (prepared ? QStringLiteral("sheet:") + source + QLatin1Char(':') + text(sheet, "title") + QLatin1Char(':') : QStringLiteral("source:")) + uid;
     }
     void noteLyricsWait(const QString& label, const QString& reason, const QString& hint, int hintLines)
     {
@@ -6175,8 +6204,8 @@ private:
     {
         using L = LyricsCard;
         const auto frame = sourceLyricsFrame();
-        if (sourceLyricsText_ && (!frame.visible || !frame.available || !frame.untimed)) sourceLyricsText_->hide();
-        if (!frame.visible) return false;
+        if (!sourceLyricsNeeded()) { if (sourceLyricsText_ && !lyricsImaging_) sourceLyricsText_->hide(); return false; }
+        if (sourceLyricsText_ && !lyricsImaging_ && (!frame.available || !frame.untimed)) sourceLyricsText_->hide();
         const auto at = lyricsPlaces(w, h, u, L::sourceNextHeight);
         if (at.card.isEmpty()) return true;
         const double v = at.v, inset = L::inset * u;
@@ -6200,11 +6229,20 @@ private:
         if (!frame.available) {
             if (!lyricsWaiting()) drawLyricsContent(p, [&] { drawLyricsReason(p, at, u, frame.reason, hint, 1); });
         } else if (frame.untimed) {
-            sourceLyricsText_->setGeometry(at.card.adjusted(inset, L::untimedTop * v, -inset, -L::untimedBottom * v).toAlignedRect());
-            sourceLyricsText_->setFont(stageFont(L::untimedPixels * u));
-            sourceLyricsText_->setToolTip(frame.provider + (frame.sourceUrl.isEmpty() ? QString() : QChar('\n') + frame.sourceUrl));
-            if (!sourceLyricsText_->isVisible() && isVisible()) { sourceLyricsText_->show(); sourceLyricsText_->raise(); }
-            karaokeGeometry_.insert(QStringLiteral("lineBounds"), rectJson(sourceLyricsText_->geometry()));
+            // The untimed text is a widget, so it comes and goes with the
+            // card and its content through an opacity effect, which is on
+            // only while it is partly shown; an image of the card takes it
+            // as it is (takeLyricsLeaving).
+            if (!lyricsImaging_) {
+                sourceLyricsText_->setGeometry(at.card.adjusted(inset, L::untimedTop * v, -inset, -L::untimedBottom * v).toAlignedRect());
+                sourceLyricsText_->setFont(stageFont(L::untimedPixels * u));
+                sourceLyricsText_->setToolTip(frame.provider + (frame.sourceUrl.isEmpty() ? QString() : QChar('\n') + frame.sourceUrl));
+                const double shown = staticTextShown();
+                sourceLyricsFade_->setEnabled(shown < 1); sourceLyricsFade_->setOpacity(shown);
+                if (shown <= 0) sourceLyricsText_->hide();
+                else if (!sourceLyricsText_->isVisible() && isVisible()) { sourceLyricsText_->show(); sourceLyricsText_->raise(); }
+                karaokeGeometry_.insert(QStringLiteral("lineBounds"), rectJson(sourceLyricsText_->geometry()));
+            }
         } else {
             // The provider supplies line starts only. Highlight the complete
             // current line without creating words, syllables or end timestamps.
@@ -6231,13 +6269,51 @@ private:
         p.restore(); return true;
     }
 
+    // The lyrics card comes and goes as the screen opens and closes
+    // (lyricsCard_), and the content it showed before a change fades out
+    // over the new from an image of it (lyricsLeavingImage_).
     void drawKaraoke(QPainter& p, double w, double h, double u, QColor orange)
     {
-        using L = LyricsCard;
         karaokeGeometry_ = {};
+        if (lyricsCard_.hidden()) { if (sourceLyricsText_) sourceLyricsText_->hide(); return; }
+        p.save(); p.setOpacity(p.opacity() * lyricsCard_.value());
+        drawLyricsCard(p, w, h, u, orange);
+        if (!lyricsLeavingImage_.isNull()) {
+            p.setOpacity(p.opacity() * lyricsLeaving_.value());
+            p.drawImage(lyricsLeavingAt_.topLeft(), lyricsLeavingImage_);
+        }
+        p.restore();
+    }
+    double staticTextShown() const { return lyricsCard_.value() * lyricsContent_.value(); }
+    // An image of the card's content as it is now, without its panel, for
+    // the content to fade out from when it changes.
+    void takeLyricsLeaving()
+    {
+        const double w = width(), h = height(), u = layoutUnit(w, h);
+        const QRectF card = lyricsCard(w, h, u);
+        if (card.isEmpty() || lyricsContent_.hidden()) return;
+        const qreal ratio = devicePixelRatioF();
+        QImage image(QSize(int(std::ceil(card.width() * ratio)), int(std::ceil(card.height() * ratio))), QImage::Format_ARGB32_Premultiplied);
+        image.setDevicePixelRatio(ratio); image.fill(Qt::transparent);
+        QMap<QString, QJsonObject> texts; std::vector<party::KeepClear> panels;
+        auto* textsBefore = textPass_; auto* panelsBefore = panelPass_;
+        const QJsonObject geometryBefore = karaokeGeometry_;
+        textPass_ = &texts; panelPass_ = &panels; lyricsImaging_ = true;
+        {
+            QPainter shot(&image); shot.setRenderHint(QPainter::Antialiasing); shot.setRenderHint(QPainter::TextAntialiasing);
+            shot.translate(-card.topLeft());
+            drawLyricsCard(shot, w, h, u, warm());
+            if (sourceLyricsText_ && sourceLyricsText_->isVisible())
+                sourceLyricsText_->render(&shot, sourceLyricsText_->geometry().topLeft(), QRegion(), QWidget::DrawChildren);
+        }
+        lyricsImaging_ = false; textPass_ = textsBefore; panelPass_ = panelsBefore; karaokeGeometry_ = geometryBefore;
+        lyricsLeavingImage_ = image; lyricsLeavingAt_ = card; lyricsLeaving_ = scene::Fade::Level(true);
+    }
+    void drawLyricsCard(QPainter& p, double w, double h, double u, QColor orange)
+    {
+        using L = LyricsCard;
         if (drawSourceLyrics(p, w, h, u, orange)) return;
         const auto frame = karaokeFrame();
-        if (!frame.visible) return;
         const auto at = lyricsPlaces(w, h, u, L::nextHeight);
         if (at.card.isEmpty()) return;
         const double v = at.v;
@@ -6386,7 +6462,11 @@ private:
         const double waited = lapSeconds(waitClock_);
         if (const auto control = playbackView(); playbackWait_.advance(!control.enabled, waited)) presentPlaybackWait(control);
         lyricsWait_.advance(lyricsWaiting(), waited);
-        if (const QString key = lyricsContentKey(); key != lyricsContentKey_) { lyricsContentKey_ = key; lyricsContent_ = scene::Fade::Level(); }
+        if (const QString key = lyricsContentKeyOf(state_); key != lyricsContentKey_) { lyricsContentKey_ = key; lyricsContent_ = scene::Fade::Level(); }
+        // The card comes and goes as the screen opens and closes, and the
+        // content it showed before a change fades out over the new.
+        lyricsCard_.advance(lyricsMode_, waited);
+        if (!lyricsLeaving_.advance(false, waited) && lyricsLeaving_.hidden()) lyricsLeavingImage_ = {};
         lyricsContent_.advance(lyricsContentPresent(), waited);
         coverShown_.advance(!artwork_.isNull(), waited);
         const double t = seconds();
@@ -6448,7 +6528,7 @@ private:
             add(bubble.box.united(QRectF(bubble.anchor, bubble.tip).normalized()));
         }
         // Lyrics advance with the playback clock.
-        if (sourceLyricsFrame().visible || karaokeFrame().visible) add(lyricsCard(w, h, u));
+        if (!lyricsCard_.hidden() || !lyricsLeavingImage_.isNull()) add(lyricsCard(w, h, u));
         // Elements in motion, drawn from sprites in the time-driven pass.
         if (queuePassing()) add(queuePassageBounds(w, h, u));
         if (coverMoving()) add(coverRect_);
@@ -8637,6 +8717,12 @@ private:
     QString lyricsWaitLabel_, lyricsWaitReason_, lyricsWaitHint_; // what the lyrics card's wait says, kept while it fades out
     int lyricsWaitHintLines_ = 1;
     scene::Fade::Level lyricsContent_; // how far the lyrics card's content has come in since it arrived
+    scene::Fade::Level lyricsCard_;    // how far the lyrics card has come in as the screen opened
+    scene::Fade::Level lyricsLeaving_; // how much of the content shown before a change remains
+    QImage lyricsLeavingImage_;        // that content, without the card's panel
+    QRectF lyricsLeavingAt_;
+    bool lyricsImaging_ = false;       // drawing the card into lyricsLeavingImage_, not onto the screen
+    QPointer<QGraphicsOpacityEffect> sourceLyricsFade_; // the untimed text's strength
     QString lyricsContentKey_;         // whose content that is: the card and the occurrence
     QRectF songCard_;                  // where the act keeps a place for the song card (Formation::songCard)
     QStringList faintControls_;        // the control buttons drawn faint over the act

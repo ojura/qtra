@@ -303,10 +303,17 @@ showing its error; the client never retries that GET automatically.
   survives song changes and a stage hot reload. The mode starts closed.
   The provider's lines for the song playing are read in the background whenever
   the service has not prepared karaoke for it, open or closed, so opening the
-  surface shows them at once. Its waits (lines not read yet, a held clock) show
-  only once they have lasted, as above; status reports them as
-  `karaoke.waiting` and `karaoke.wait`, and `sourceLyrics.needed` says whether
-  the lines are being kept.
+  surface shows them at once. The surface comes and goes by `scene::Fade` as it
+  opens and closes; when the song changes, the old lines fade out over the new
+  (from an image of them taken before the change), and the untimed text fades
+  in with its content. Its waits (lines not read yet, a held clock) show only
+  once they have lasted, as above. Status reports `karaoke.cardShown`,
+  `karaoke.contentShown`, `karaoke.leaving`, `karaoke.waiting`, `karaoke.wait`
+  and `sourceLyrics.staticTextOpacity`, and `sourceLyrics.needed` says whether
+  the lines are being kept. The lines of a song are read only once it plays:
+  the service reads them through Spotify's player for the occurrence playing
+  (`/api/admin/lyrics` checks the target), so a new song's lines come in a moment
+  after it starts.
 - The QR opens the separate guest page on phones. The native panel uses the
   loopback service URL, independently of the phone-facing address.
 
@@ -459,9 +466,15 @@ last report and the service's answer.
 Artwork uses `nowPlaying.artUrl` (or a supplied `image` URL), an eight-image cache,
 a 2MiB response cap, a 4096-pixel source-side limit, and a 320-pixel decoded image.
 Covers are read into the cache, one read per address at a time: the current song's
-when the cache lacks it, and the first queued song's before it starts, so the card
-shows a song's cover together with its title. A reply for an earlier song only
-fills the cache. Status lists the reads in flight as `artwork.reading`.
+when the cache lacks it, and those of the songs on the queue strip (the next song
+and those the next skips reach, `QueueStrip::mostCards`) as soon as they are on it,
+so the card shows a song's cover together with its title even after a skip or
+two. The previous song's cover stays in the cache from when it played. The cache
+holds all of these with the playing song's (a compile-time check states it); a song
+further back is read when the strip reaches it. A cover that still arrives after
+its song fades in over the note. Status lists the reads in flight as
+`artwork.reading`, the strip's bound as `artwork.ahead` and the cover's strength
+as `artwork.shown`.
 Painting performs no network or file work; a failed cover keeps a musical placeholder.
 
 ## Text in boxes

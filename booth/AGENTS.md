@@ -57,9 +57,9 @@ act:
   being read, a fresh state awaited) goes through `scene::Fade::Wait`: it
   shows nothing until it has lasted, so a short one never flashes text or
   greys a control. Content a screen will show is read before anyone asks
-  for it wherever it can be, as the stage does with the next song's cover and
-  the current song's lyrics; a read that starts only when its screen opens
-  is a defect.
+  for it wherever it can be, as the stage does with the covers of the songs
+  on the queue strip and the current song's lyrics; a read that starts only
+  when its screen opens is a defect.
 
 ## Module code
 

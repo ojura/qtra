@@ -3248,29 +3248,39 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual(self.run_stage()["chatCount"], 2, "work updates duplicated an old message")
         self.assertEqual(self.magic_bounds(), bounds)
 
-    def test_the_next_songs_cover_is_read_before_it_starts(self):
-        """The song card shows a song's cover with its title: the first queued
-        song's cover is read while the song before it plays, so when it
-        starts the card has it at once and nothing comes in late."""
+    def test_covers_of_the_songs_that_can_start_next_are_read_ahead(self):
+        """The song card shows a song's cover with its title: the covers of
+        the songs on the queue strip, which the next skips reach, are read
+        while the song before them plays, so a song that starts after a skip
+        or two has its cover at once. A song past the strip is read when the
+        strip reaches it."""
         base = f"http://127.0.0.1:{self.server.server_port}"
-        self.server.covers.update({"/cover/red.png": cover_png((185, 65, 80)), "/cover/blue.png": cover_png((50, 115, 180))})
-        self.state["nowPlaying"].update(uid="cover-now", artUrl=base + "/cover/red.png")
-        self.state["queue"] = [{"uid": "cover-next", "title": "Original next song", "artist": "Private fixture band",
-                                "status": "queued", "artUrl": base + "/cover/blue.png"}]
+        colours = [(185, 65, 80), (50, 115, 180), (40, 155, 130), (200, 150, 40), (120, 60, 160), (90, 90, 90)]
+        self.server.covers.update({f"/cover/{i}.png": cover_png(rgb) for i, rgb in enumerate(colours)})
+        self.state["nowPlaying"].update(uid="cover-0", artUrl=base + "/cover/0.png")
+        self.state["queue"] = [{"uid": f"cover-{i}", "title": f"Original queued song {i}", "artist": "Private fixture band",
+                                "status": "queued", "artUrl": base + f"/cover/{i}.png"} for i in range(1, 6)]
         self.write_state(); self.run_stage(stateFile=str(self.state_file), fullscreen=False)
-        self.eventually(lambda: any(path == "/cover/blue.png" for path, unused in self.server.cover_requests),
-                        "the next song's cover was not read before it started")
+        ahead = self.run_stage()["artwork"]["ahead"]
+        read = lambda: {path for path, unused in self.server.cover_requests}
+        self.eventually(lambda: {f"/cover/{i}.png" for i in range(0, ahead + 1)} <= read(),
+                        "the covers of the songs on the strip were not read ahead")
         self.eventually(lambda: not self.run_stage()["artwork"]["reading"], "the cover reads did not finish")
+        self.assertNotIn(f"/cover/{ahead + 1}.png", read(), "a cover past the strip was read")
         requests = len(self.server.cover_requests)
+        # Two skips: the song that starts was not the next one.
         self.state["revision"] += 1
-        self.state["nowPlaying"].update(uid="cover-next", title="Original next song", artUrl=base + "/cover/blue.png")
-        self.state["queue"] = []
+        self.state["nowPlaying"].update(uid="cover-2", title="Original queued song 2", artUrl=base + "/cover/2.png")
+        self.state["queue"] = self.state["queue"][2:]
         self.write_state()
-        self.eventually(lambda: self.run_stage()["artwork"]["url"] == base + "/cover/blue.png", "the next song did not start")
+        self.eventually(lambda: self.run_stage()["artwork"]["url"] == base + "/cover/2.png", "the song did not start")
         artwork = self.run_stage()["artwork"]
         self.assertTrue(artwork["loaded"], "the card waited for a cover it had read")
         self.assertEqual(artwork["shown"], 1, "a cover read before its song came in late")
-        self.assertEqual(len(self.server.cover_requests), requests, "the started song's cover was read again")
+        self.assertNotIn("/cover/2.png", [path for path, unused in self.server.cover_requests[requests:]], "the started song's cover was read again")
+        # The song the strip reaches now is read ahead in turn.
+        self.assertEqual(ahead, 4, "the fixture's five queued songs assume a strip of four")
+        self.eventually(lambda: "/cover/5.png" in read(), "the strip's new song was not read ahead")
 
     def test_artwork_cache_stale_reply_and_four_upcoming_cards(self):
         base = f"http://127.0.0.1:{self.server.server_port}"
@@ -3613,6 +3623,51 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertFalse(self.run_stage()["sourceLyrics"]["open"])
         self.assertFalse(self.run_stage()["sourceLyrics"]["staticTextVisible"])
         self.assertEqual(len(self.server.lyrics_requests), 2)
+        self.assertFalse(self.server.playback_requests or self.server.skip_requests or self.server.requests or self.server.message_attempts)
+
+    def test_the_lyrics_card_comes_goes_and_changes_by_the_fade(self):
+        """The lyrics card comes onto the screen and leaves it by
+        scene::Fade: opening fades it in, closing fades it out. When the song
+        changes, the old lines fade out over the new; the untimed text fades
+        in with its content."""
+        self.server.lyrics_results["source-1"] = self.source_lyric_result(words=["Prva pjesma.", "Prvi drugi redak."])
+        self.configure_source_lyrics()
+        self.eventually(lambda: self.run_stage()["sourceLyrics"]["state"] == "ready", "the lines were not read in the background")
+
+        def samples(field, until, seconds=3, where=lambda stage: stage["karaoke"]):
+            seen, deadline = [], time.time() + seconds
+            while time.time() < deadline:
+                value = where(self.run_stage())[field]
+                seen.append(value)
+                if until(value):
+                    break
+            return seen
+
+        self.run_stage(lyricsMode=True)
+        rising = samples("cardShown", lambda value: value >= 1)
+        self.assertEqual(rising[-1], 1, rising)
+        self.assertTrue(any(0 < value < 1 for value in rising), f"the card did not fade in: {rising}")
+        self.assertEqual(self.run_stage()["karaoke"]["text"], "Prva pjesma.")
+
+        self.server.lyrics_results["source-2"] = self.source_lyric_result(words=["Druga pjesma.", "Drugi drugi redak."])
+        self.publish_source_lyrics(uid="source-2", uri="spotify:track:0000000000000000000002")
+        self.assertGreater(self.run_stage()["karaoke"]["leaving"], 0, "the old lines vanished at once")
+        falling = samples("leaving", lambda value: value == 0)
+        self.assertEqual(falling[-1], 0, falling)
+        self.eventually(lambda: self.run_stage()["karaoke"]["text"] == "Druga pjesma.", "the new lines did not arrive")
+
+        words = [f"Privatni redak broj {i}: prijatelji ostaju zajedno." for i in range(1, 12)]
+        self.server.lyrics_results["source-3"] = self.source_lyric_result("none", words)
+        self.publish_source_lyrics(uid="source-3", uri="spotify:track:0000000000000000000003")
+        coming = samples("staticTextOpacity", lambda value: value >= 1, where=lambda stage: stage["sourceLyrics"])
+        self.assertEqual(coming[-1], 1, coming)
+        self.assertTrue(any(0 < value < 1 for value in coming), f"the untimed text did not fade in: {coming}")
+
+        self.run_stage(lyricsMode=False)
+        closing = samples("cardShown", lambda value: value <= 0)
+        self.assertEqual(closing[-1], 0, closing)
+        self.assertTrue(any(0 < value < 1 for value in closing), f"the card did not fade out: {closing}")
+        self.eventually(lambda: not self.run_stage()["sourceLyrics"]["staticTextVisible"], "the untimed text stayed after the card left")
         self.assertFalse(self.server.playback_requests or self.server.skip_requests or self.server.requests or self.server.message_attempts)
 
     def test_source_lyrics_old_target_close_base_and_release(self):
