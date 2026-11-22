@@ -24,8 +24,9 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
@@ -364,7 +365,8 @@ def link_arguments(record: dict[str, Any] | None) -> list[str]:
 def record_interface(entry: CompileEntry, command: Sequence[str], source: Path, output: Path,
                      overlay: Path | None = None,
                      units: Sequence[tuple[Sequence[str], Path, Path]] = (),
-                     options: Mapping[str, Any] | None = None) -> dict:
+                     options: Mapping[str, Any] | None = None,
+                     autogen_root: Path | None = None) -> dict:
     """Writes the module's interface record into `output`, the file the
     compile made. The record (tools/module_interface.py) is what a host decides
     by whether the module may load. Headers read from `overlay`, a host's
@@ -379,6 +381,8 @@ def record_interface(entry: CompileEntry, command: Sequence[str], source: Path, 
     places = module_interface.trees(build_dir)
     if overlay is not None:
         places = [("source", overlay), *places]
+    if autogen_root is not None:
+        places = [("build", autogen_root), *places]
     compilations = [(list(unit), directory, unit_source) for unit, directory, unit_source in units] \
         or [(list(command), entry.directory, source)]
     try:
@@ -485,21 +489,13 @@ def autogen_step(build_dir: Path, unit: Path) -> str | None:
         relative = unit.resolve().relative_to(build_dir.resolve())
     except ValueError:
         return None
-    return relative.parent.as_posix() if relative.parent.name.endswith("_autogen") else None
+    if relative.name == "mocs_compilation.cpp" and relative.parent.name.endswith("_autogen"):
+        return relative.parent.as_posix()
+    return None
 
 
-def refresh_autogen(build_dir: Path, step: str, guarded: Sequence[Path]) -> dict[str, Any]:
-    """Brings one target's AUTOMOC output up to date by building its autogen
-    step, the one producer of that output, every time: the step is
-    incremental, and output that exists can be older than the sources.
-
-    Nothing else may be built, because a host relinked in this tree is what a
-    crashed host is started again from. So the build tool is asked first for
-    every command the step's dependency chain consists of (ninja -t commands,
-    the build file's own commands, whatever is up to date), and the step is
-    refused when one of them is not that target's own autogen command. Then
-    the step runs with the host binaries read before and after, as around the
-    oracle's own configure, and a change stops the build."""
+def autogen_command(build_dir: Path, step: str) -> tuple[list[str], Path]:
+    """Read the configured AUTOMOC invocation after checking its dependencies."""
     if not (build_dir / "build.ninja").is_file():
         raise BuildOracleError(f"{build_dir} is not a Ninja build, so its autogen step {step} cannot be "
                                "checked before it runs; build that step by hand, or configure with -G Ninja")
@@ -508,15 +504,47 @@ def refresh_autogen(build_dir: Path, step: str, guarded: Sequence[Path]) -> dict
     if listed.returncode != 0:
         raise BuildOracleError(f"ninja does not know the autogen step {step}: {listed.stderr.strip()[-500:]}")
     own = f"{Path(step).name}.dir/AutogenInfo.json"
-    others = [line for line in listed.stdout.splitlines()
-              if line.strip() and not (" -E cmake_autogen " in line and own in line)]
+    commands = [line for line in listed.stdout.splitlines() if line.strip()]
+    autogen = [line for line in commands if " -E cmake_autogen " in line and own in line]
+    others = [line for line in commands if line not in autogen]
     if others:
         raise BuildOracleError(f"building the autogen step {step} would also run {len(others)} other command(s), "
                                "so nothing was built: " + "; ".join(line[:240] for line in others[:5]))
-    generated = build_dir / step / "mocs_compilation.cpp"
+    if len(autogen) == 1:
+        args = shlex.split(autogen[0])
+        # CMake runs the command from the target's binary directory. Ninja
+        # prefixes it with cd and may append timestamp and depfile commands.
+        cwd = build_dir
+        if args[:1] == ["cd"] and args[2:3] == ["&&"]:
+            cwd = build_dir / args[1]
+            args = args[3:]
+        args = args[:args.index("&&")] if "&&" in args else args
+        if len(args) == 5 and args[1:3] == ["-E", "cmake_autogen"]:
+            return args, cwd
+    raise BuildOracleError(f"expected one CMake autogen invocation for {step} in {build_dir}")
+
+
+def refresh_autogen(build_dir: Path, step: str, guarded: Sequence[Path], *,
+                    private: Path | None = None, overlay: Path | None = None,
+                    replacement: tuple[Path, Path] | None = None,
+                    moc_inputs: set[Path] | None = None) -> dict[str, Any]:
+    """Generate the target's Qt sources without building its dependencies.
+
+    The ordinary build uses the generator's incremental step. For a host
+    overlay, run the same CMake autogen program with the target's settings and
+    private inputs and outputs, without updating the ordinary autogen cache.
+    """
+    invocation, cwd = autogen_command(build_dir, step)
+    if private is None:
+        command = ["ninja", "-C", str(build_dir), step]
+    else:
+        assert overlay is not None
+        info = read_autogen_info(invocation, cwd)
+        command = overlay_autogen(invocation, cwd, info, private, overlay, replacement)
+    generated = (private or build_dir) / step / "mocs_compilation.cpp"
     earlier = generated.read_bytes() if generated.is_file() else None
     before = {str(path): binary_reading(path) for path in guarded}
-    done = subprocess.run(["ninja", "-C", str(build_dir), step], capture_output=True, text=True, check=False)
+    done = subprocess.run(command, cwd=cwd, capture_output=True, text=True, check=False)
     after = {str(path): binary_reading(path) for path in guarded}
     changed = [name for name in before if before[name] != after[name]]
     if changed:
@@ -524,9 +552,115 @@ def refresh_autogen(build_dir: Path, step: str, guarded: Sequence[Path]) -> dict
                                f"(before {before[changed[0]]}, after {after[changed[0]]}); nothing was compiled")
     if done.returncode != 0:
         raise BuildOracleError(f"the autogen step {step} failed: {(done.stdout + done.stderr).strip()[-2000:]}")
-    now = generated.read_bytes() if generated.is_file() else None
-    return {"step": step, "ran": True, "created": earlier is None, "changed": now != earlier,
-            "hostBinaries": {name: {"before": before[name], "after": after[name]} for name in before}}
+    if not generated.is_file():
+        raise BuildOracleError(f"the autogen step {step} did not produce {generated}")
+    result = {"step": step, "ran": True, "created": earlier is None, "changed": generated.read_bytes() != earlier,
+              "hostBinaries": {name: {"before": before[name], "after": after[name]} for name in before}}
+    if private is not None:
+        assert overlay is not None and moc_inputs is not None
+        moc_inputs.update(check_moc_inputs(generated.parent, info, cwd, overlay, private))
+        result["directory"] = str(generated.parent)
+    return result
+
+
+def read_autogen_info(invocation: Sequence[str], cwd: Path) -> dict[str, Any]:
+    original = cwd / invocation[3]
+    try:
+        return json.loads(original.read_text())
+    except (OSError, ValueError) as exc:
+        raise BuildOracleError(f"reading CMake autogen settings {original}: {exc}") from exc
+
+
+def overlay_autogen(invocation: Sequence[str], cwd: Path, info: dict[str, Any], private: Path, overlay: Path,
+                    replacement: tuple[Path, Path] | None) -> list[str]:
+    """Adapt CMake's target metadata to the host's project headers. CMake
+    still decides how to scan the inputs, run moc and uic, and emit the units.
+    """
+    import module_interface
+    original = (cwd / invocation[3]).resolve()
+    build_dir = Path(info["CMAKE_BINARY_DIR"])
+    source_tree = Path(info["CMAKE_SOURCE_DIR"])
+
+    def mapped(name: str) -> str:
+        path = Path(name)
+        if not path.is_relative_to(build_dir):
+            return str(module_interface.overlay_path(path, overlay, source_tree) or path)
+        return name
+
+    if info.get("MULTI_CONFIG"):
+        raise BuildOracleError(f"host-targeted autogen requires a single configuration in {original}")
+    generated_dir = Path(info["BUILD_DIR"])
+    # CMake stores these as absolute paths. Move its outputs together so
+    # generated #includes keep resolving relative to the generated units.
+    for key in ("BUILD_DIR", "INCLUDE_DIR", "MOC_COMPILATION_FILE", "MOC_PREDEFS_FILE",
+                "PARSE_CACHE_FILE", "SETTINGS_FILE", "DEP_FILE"):
+        if info.get(key):
+            info[key] = str(private / Path(info[key]).relative_to(build_dir))
+    for row in info["HEADERS"]:
+        row[0] = mapped(row[0])
+    if replacement is not None:
+        for row in info["SOURCES"]:
+            if Path(row[0]) == replacement[0]:
+                row[0] = str(replacement[1])
+    info["MOC_SKIP"] = [mapped(name) for name in info.get("MOC_SKIP", [])]
+    # The compiler and moc search the same overlay directories in the same
+    # order. moc's configured includes are paths, not command-line options.
+    includes = []
+    for name in info["MOC_INCLUDES"]:
+        if Path(name).is_relative_to(generated_dir):
+            includes.append(str(private / Path(name).relative_to(build_dir)))
+            continue
+        counterpart = mapped(name)
+        if counterpart != name:
+            includes.append(counterpart)
+        includes.append(name)
+    info["MOC_INCLUDES"] = includes
+    private_info = private / original.relative_to(build_dir)
+    private_info.parent.mkdir(parents=True, exist_ok=True)
+    private_info.write_text(json.dumps(info))
+    return [*invocation[:3], str(private_info), invocation[4]]
+
+
+def check_moc_inputs(generated: Path, info: Mapping[str, Any], cwd: Path, overlay: Path,
+                     private: Path) -> set[Path]:
+    """CMake can discover a header next to a source that includes moc_*.cpp,
+    before moc's include paths are used. Check the dependencies that Qt
+    actually read, so a different working-tree header does not pass unnoticed.
+    """
+    import module_interface
+    source_tree = Path(info["CMAKE_SOURCE_DIR"])
+    build_dir = Path(info["CMAKE_BINARY_DIR"])
+    inputs = set()
+    for listing in generated.rglob("*.d"):
+        for path in dependencies(listing, cwd):
+            path = path.resolve()
+            if path.is_relative_to(private):
+                continue
+            inputs.add(path)
+            if path.is_relative_to(build_dir):
+                continue
+            counterpart = module_interface.overlay_path(path, overlay, source_tree)
+            if counterpart is not None and path.read_bytes() != counterpart.read_bytes():
+                raise BuildOracleError(f"moc read {path} instead of the target host's {counterpart}; "
+                                       "list the header in the CMake target's sources so AUTOMOC can use its overlay")
+    return inputs
+
+
+def private_autogen_includes(arguments: Sequence[str], cwd: Path, build_dir: Path, private: Path,
+                             steps: Sequence[str]) -> list[str]:
+    """Replace the generated include directories, including for sources
+    that include a .moc or ui_*.h rather than using mocs_compilation.cpp."""
+    originals = {build_dir / step / "include": private / step / "include" for step in steps}
+    rewritten = []
+    args = iter(arguments)
+    for arg in args:
+        if not arg.startswith("-I"):
+            rewritten.append(arg)
+            continue
+        path = next(args, "") if arg == "-I" else arg[2:]
+        replacement = originals.get((cwd / path).resolve())
+        rewritten.extend(["-I", str(replacement) if replacement is not None else path])
+    return rewritten
 
 
 def host_binaries(build_dir: Path, explicit: Path | None) -> list[Path]:
@@ -799,12 +933,8 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
     (companion_entries). When one of them is the mocs_compilation.cpp CMake's
     AUTOMOC writes, the target's autogen step is built first (refresh_autogen,
     which refuses when that would build anything else), so a tree that is
-    configured and never built works. moc reads the working tree's headers, as
-    AUTOMOC's settings for the target name them, while under `host` the units
-    compile against the host's headers. A header with Q_OBJECT that differs
-    between the two would be compiled from the host's text and moc'ed from the
-    working tree's, and the oracle does not detect that today; the module's
-    record covers the headers the units read.
+    configured and never built works. Under `host`, moc uses the same overlay
+    as the compiler and writes only to a private autogen directory.
     """
     compile_db = compile_db.resolve()
     source = source.resolve()
@@ -822,7 +952,10 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
             and compile_db.parent.resolve() == preset_tree(checkout_of(source)).resolve()):
         compile_db.parent.mkdir(parents=True, exist_ok=True)
     held = file_lock.exclusive(build_tree_lock(compile_db.parent)) if compile_db.parent.is_dir() else nullcontext(0.0)
-    with held as waited:
+    with ExitStack() as lifetime, ExitStack() as locked:
+        # Private autogen files stay until compilation and interface recording
+        # finish, even after we release the build tree lock.
+        waited = locked.enter_context(held)
         # A module is built with the tree of the checkout its source belongs to:
         # that tree's include paths, generated files and records describe that
         # checkout. A source outside any checkout takes its context's tree.
@@ -898,6 +1031,11 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
         units = [(entry, source), *((companion, companion.file) for companion in companion_entries(database, entry, record))]
         # The compile database is written into the build directory it describes.
         steps = [step for step in (autogen_step(compile_db.parent, unit_source) for _unit, unit_source in units[1:]) if step]
+        private = None
+        if overlay is not None and steps:
+            private = Path(lifetime.enter_context(tempfile.TemporaryDirectory(prefix="qtra-autogen-", dir=tree)))
+            units = [(unit, private / unit_source.relative_to(tree) if autogen_step(tree, unit_source) else unit_source)
+                     for unit, unit_source in units]
         objects = [staging.with_name(f"{staging.name}.{index}.o") for index in range(len(units))] if len(units) > 1 else []
         compiles = [derive_shared_object_command(unit, unit_source, unit_object, compile_only=True, **options)
                     for (unit, unit_source), unit_object in zip(units, objects)]
@@ -907,6 +1045,9 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
             source_tree = dict(module_interface.trees(find_build_dir(entry)))["source"]
             command = module_interface.search_path_with(command, overlay, source_tree, entry.directory)
             compiles = [module_interface.search_path_with(unit_command, overlay, source_tree, unit.directory)
+                        for unit_command, (unit, _unit_source) in zip(compiles, units)]
+        if private is not None:
+            compiles = [private_autogen_includes(unit_command, unit.directory, tree, private, steps)
                         for unit_command, (unit, _unit_source) in zip(compiles, units)]
         result = command_record(entry, command, output)
         result.update(target=(record or {}).get("target"))
@@ -923,61 +1064,69 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
             if steps:
                 result["autogen"] = [{"step": step, "ran": False} for step in steps]
             return result
+        moc_inputs: set[Path] = set()
+        autogen_started = time.time_ns()
         if steps:
-            result["autogen"] = [refresh_autogen(compile_db.parent, step, host_binaries(compile_db.parent, host_binary))
+            result["autogen"] = [refresh_autogen(tree, step, host_binaries(tree, host_binary),
+                                                private=private, overlay=overlay, replacement=(entry.file, source),
+                                                moc_inputs=moc_inputs)
                                  for step in steps]
-    revision_at = source.parent if source_checkout is not None else entry.file.parent
-    head = source_revision(revision_at)
-    started = time.time_ns()
-    listings: list[tuple[Path, Path]] = []
-    steps = [(unit_command, unit.directory) for unit_command, (unit, _unit_source) in zip(compiles, units)] \
-        or [(command, entry.directory)]
-    for index, (step, directory) in enumerate(steps):
-        listing = staging.with_name(f"{staging.name}.{index}.d")
-        listings.append((listing, directory))
-        completed = subprocess.run([*step, "-MD", "-MF", str(listing)], cwd=directory, check=False)
-        if completed.returncode != 0:
-            raise BuildOracleError(f"compiler exited with status {completed.returncode}"
-                                   + (f" compiling {units[index][1]}" if compiles else ""))
-    try:
-        if compiles:
-            completed = subprocess.run(command, cwd=entry.directory, check=False)
+        locked.close()
+        revision_at = source.parent if source_checkout is not None else entry.file.parent
+        head = source_revision(revision_at)
+        started = time.time_ns()
+        listings: list[tuple[Path, Path]] = []
+        steps = [(unit_command, unit.directory) for unit_command, (unit, _unit_source) in zip(compiles, units)] \
+            or [(command, entry.directory)]
+        for index, (step, directory) in enumerate(steps):
+            listing = staging.with_name(f"{staging.name}.{index}.d")
+            listings.append((listing, directory))
+            completed = subprocess.run([*step, "-MD", "-MF", str(listing)], cwd=directory, check=False)
             if completed.returncode != 0:
-                raise BuildOracleError(f"linking the {len(objects)} objects exited with status {completed.returncode}")
-        if not staging.is_file():
-            raise BuildOracleError(f"compiler succeeded but did not create {staging}")
-        if interface or host_record is not None:
-            written = record_interface(entry, command, source, staging, overlay,
-                                       units=[(unit_command, unit.directory, unit_source)
-                                              for unit_command, (unit, unit_source) in zip(compiles, units)],
-                                       options={"extra": requested, "optimization": optimization,
-                                                "respectAccessControl": respect_access_control})
-            result["interfaceHeaders"] = len(written["headers"])
-            if host_record is not None:
-                import module_interface
-                verdict = module_interface.admits(written, host_record)
-                if not verdict["admitted"]:
-                    # A header read from the working tree instead of the overlay,
-                    # by a relative path from a file outside it, still differs.
-                    staging.unlink()
-                    raise BuildOracleError(f"built {source} against the host's interface, and the host would "
-                                           f"refuse it: {verdict['reason']}")
-    finally:
-        for unit_object in objects:
-            unit_object.unlink(missing_ok=True)
-    # A file the compiler read that changed after the compile started may be
-    # in the module in either version, and the record may describe the other.
-    changed = [path for listing, directory in listings for path in dependencies(listing, directory)
-               if path.exists() and path.stat().st_mtime_ns > started]
-    for listing, _directory in listings:
-        listing.unlink(missing_ok=True)
-    if changed:
-        staging.unlink(missing_ok=True)
-        raise BuildOracleError(f"{changed[0]} changed while {source.name} was compiled" + (f", and {len(changed) - 1} more files" if len(changed) > 1 else "")
-                               + "; build it again")
-    result["revision"] = {"atStart": head, "atEnd": source_revision(revision_at), "checkout": str(checkout)}
-    os.replace(staging, output)
-    return result
+                raise BuildOracleError(f"compiler exited with status {completed.returncode}"
+                                       + (f" compiling {units[index][1]}" if compiles else ""))
+        try:
+            if compiles:
+                completed = subprocess.run(command, cwd=entry.directory, check=False)
+                if completed.returncode != 0:
+                    raise BuildOracleError(f"linking the {len(objects)} objects exited with status {completed.returncode}")
+            if not staging.is_file():
+                raise BuildOracleError(f"compiler succeeded but did not create {staging}")
+            if interface or host_record is not None:
+                written = record_interface(entry, command, source, staging, overlay,
+                                           units=[(unit_command, unit.directory, unit_source)
+                                                  for unit_command, (unit, unit_source) in zip(compiles, units)],
+                                           options={"extra": requested, "optimization": optimization,
+                                                    "respectAccessControl": respect_access_control},
+                                           autogen_root=private)
+                result["interfaceHeaders"] = len(written["headers"])
+                if host_record is not None:
+                    import module_interface
+                    verdict = module_interface.admits(written, host_record)
+                    if not verdict["admitted"]:
+                        # A header read from the working tree instead of the overlay,
+                        # by a relative path from a file outside it, still differs.
+                        staging.unlink()
+                        raise BuildOracleError(f"built {source} against the host's interface, and the host would "
+                                               f"refuse it: {verdict['reason']}")
+        finally:
+            for unit_object in objects:
+                unit_object.unlink(missing_ok=True)
+        # A file the compiler read that changed after the compile started may be
+        # in the module in either version, and the record may describe the other.
+        changed = [path for listing, directory in listings for path in dependencies(listing, directory)
+                   if path.exists() and path.stat().st_mtime_ns > started]
+        changed.extend(path for path in sorted(moc_inputs)
+                       if not path.exists() or path.stat().st_mtime_ns > autogen_started)
+        for listing, _directory in listings:
+            listing.unlink(missing_ok=True)
+        if changed:
+            staging.unlink(missing_ok=True)
+            raise BuildOracleError(f"{changed[0]} changed while {source.name} was being built" + (f", and {len(changed) - 1} more files" if len(changed) > 1 else "")
+                                   + "; build it again")
+        result["revision"] = {"atStart": head, "atEnd": source_revision(revision_at), "checkout": str(checkout)}
+        os.replace(staging, output)
+        return result
 
 
 if __name__ == "__main__":

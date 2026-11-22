@@ -496,6 +496,137 @@ def git_repository(root: Path) -> Path:
     return root.resolve()
 
 
+class QtOracle(unittest.TestCase):
+    def configure_fixture(self, generator: str, *, discovered_header: bool = False) -> tuple[Path, Path]:
+        import subprocess
+        import compile_snippet
+        scratch = tempfile.TemporaryDirectory(prefix="qtra-qt-oracle-")
+        self.addCleanup(scratch.cleanup)
+        root = git_repository(Path(scratch.name) / "src")
+        build = Path(scratch.name) / "build"
+        (root / "include").mkdir()
+        (root / "include/widget.h").write_text('''#pragma once
+#include <QObject>
+#define WIDGET_REVISION "earlier"
+class Widget : public QObject {
+    Q_OBJECT
+    Q_CLASSINFO("revision", WIDGET_REVISION)
+};
+''')
+        (root / "main.cpp").write_text('''#include <QMetaClassInfo>
+#include <QLibrary>
+#include <cstdio>
+#include "widget.h"
+int main(int argc, char **argv) {
+    if (argc == 1) {
+        std::puts(Widget::staticMetaObject.classInfo(0).value());
+        return 0;
+    }
+    QLibrary module(QString::fromLocal8Bit(argv[1]));
+    auto revision = reinterpret_cast<const char *(*)()>(module.resolve("runtime_agent_snippet_init"));
+    if (!revision) {
+        std::fprintf(stderr, "%s\\n", qPrintable(module.errorString()));
+        return 1;
+    }
+    std::puts(revision());
+}
+''')
+        (root / "module.cpp").write_text('''#include <QMetaClassInfo>
+#include "widget.h"
+#include <cstring>
+class Local : public QObject {
+    Q_OBJECT
+    Q_CLASSINFO("revision", WIDGET_REVISION)
+};
+extern "C" const char *runtime_agent_snippet_init() {
+    const char *revision = Widget::staticMetaObject.classInfo(0).value();
+    return std::strcmp(revision, Local::staticMetaObject.classInfo(0).value()) == 0
+        ? revision : "the two meta-objects disagree";
+}
+#include "module.moc"
+''')
+        (root / "CMakeLists.txt").write_text(r'''cmake_minimum_required(VERSION 3.21)
+project(QtOracle LANGUAGES CXX)
+find_package(Qt6 REQUIRED COMPONENTS Core)
+set(CMAKE_AUTOMOC ON)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+include_directories(include)
+add_executable(host main.cpp include/widget.h)
+add_library(probe MODULE module.cpp include/widget.h)
+target_link_libraries(host PRIVATE Qt6::Core)
+target_link_libraries(probe PRIVATE Qt6::Core)
+file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/module-links/probe.json" CONTENT
+  "{\"target\": \"probe\", \"output\": \"$<TARGET_FILE:probe>\",
+    \"sourceDir\": \"${CMAKE_SOURCE_DIR}\", \"hostBinary\": \"$<TARGET_FILE:host>\",
+    \"sources\": [\"$<JOIN:$<TARGET_PROPERTY:probe,SOURCES>,\", \">\"],
+    \"linkLibraries\": [\"$<TARGET_FILE:Qt6::Core>\"]}")
+''')
+        if discovered_header:
+            # CMake finds this header during autogen, when it reads the moc
+            # include, and searches the directory of module.cpp before -I.
+            (root / "include/widget.h").rename(root / "widget.h")
+            cmake = root / "CMakeLists.txt"
+            cmake.write_text(cmake.read_text().replace("include_directories(include)", "include_directories(.)")
+                             .replace("host main.cpp include/widget.h", "host main.cpp widget.h")
+                             .replace("probe MODULE module.cpp include/widget.h", "probe MODULE module.cpp"))
+            source = root / "module.cpp"
+            source.write_text(source.read_text().replace('#include "widget.h"', '#include <widget.h>')
+                              + '#include "moc_widget.cpp"\n')
+        subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(root), "-c", "user.name=test", "-c", "user.email=test@invalid",
+                        "commit", "--quiet", "-m", "Qt fixture"], check=True)
+        options, _qt = compile_snippet.qt_location(ROOT)
+        subprocess.run(["cmake", "-S", str(root), "-B", str(build), "-G", generator,
+                        "-DCMAKE_BUILD_TYPE=Release", *options], check=True, capture_output=True, timeout=120)
+        return root, build
+
+    def test_moc_uses_the_header_from_the_target_host(self) -> None:
+        import subprocess
+        import module_interface
+        root, build = self.configure_fixture("Ninja")
+        subprocess.run(["cmake", "--build", str(build), "--target", "host"], check=True,
+                       capture_output=True, timeout=120)
+        host = build / "host"
+        module_interface.record_target(build, "host", host)
+        host_bytes = host.read_bytes()
+        header = root / "include/widget.h"
+        header.write_text(header.read_text().replace('"earlier"', '"later"'))
+
+        def compile_and_read(name: str, *, against: Path | None = None) -> str:
+            output = build.parent / f"{name}.so"
+            done = subprocess.run([sys.executable, str(TOOLS_DIR / "agentctl.py"), "--compact", "compile",
+                                   str(root / "module.cpp"), "--build-dir", str(build), "--output", str(output),
+                                   *(["--host", str(against)] if against is not None else [])],
+                                  capture_output=True, text=True, timeout=120)
+            self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
+            return subprocess.check_output([host, output], text=True, timeout=10).strip()
+
+        self.assertEqual(subprocess.check_output([host], text=True, timeout=10).strip(), "earlier")
+        self.assertEqual(compile_and_read("ordinary"), "later")
+        autogen = build / "probe_autogen"
+        generated = {p: p.read_bytes() for p in autogen.rglob("*") if p.is_file()}
+        self.assertEqual(compile_and_read("targeted", against=host), "earlier")
+        self.assertEqual({p: p.read_bytes() for p in autogen.rglob("*") if p.is_file()}, generated)
+        self.assertEqual(compile_and_read("ordinary-again"), "later")
+        self.assertEqual(host.read_bytes(), host_bytes)
+
+    def test_moc_must_not_fall_back_to_a_different_header_next_to_a_source(self) -> None:
+        import subprocess
+        import module_interface
+        root, build = self.configure_fixture("Ninja", discovered_header=True)
+        subprocess.run(["cmake", "--build", str(build), "--target", "host"], check=True,
+                       capture_output=True, timeout=120)
+        host = build / "host"
+        module_interface.record_target(build, "host", host)
+        header = root / "widget.h"
+        header.write_text(header.read_text().replace('"earlier"', '"later"'))
+        output = build.parent / "targeted.so"
+        with self.assertRaisesRegex(BuildOracleError, r"moc read .*widget.h instead of the target host's"):
+            compile_module(root / "module.cpp", build / "compile_commands.json", output=output, host=str(host))
+        self.assertFalse(output.exists())
+        self.assertFalse((build / "probe_autogen").exists())
+
+
 class PresetTree(unittest.TestCase):
     """Where a checkout's tree is comes from its CMakePresets.json, read by
     preset_tree; the oracle, agentctl and the tests all ask it there. No host

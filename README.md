@@ -1162,8 +1162,12 @@ there and compile and link their modules in parallel; an answer that had to
 wait for the lock says so under `buildTreeLock` (`waitedMs`). `--host <pid>`
 builds the module against a running host's interface,
 whose record comes from the host, so a worktree's configured tree makes a
-module that fits the live host. That build shows that a change compiles
-against the host. A running host should not be bound to a development
+module that fits the live host. Both the compiler and Qt's moc read the host's
+headers. The oracle writes the generated files to a private directory and uses
+them without changing the ordinary build's autogen output. If AUTOMOC discovers
+a different working-tree header when it reads a `moc_*.cpp` include, list that
+header in the CMake target's sources so the oracle can substitute the host's
+version. A running host should not be bound to a development
 worktree, so what it loads comes from a place that stays when the worktree is
 removed (AGENTS.md, "Deploy into the running host"). `--host <executable>`
 does the same for a host

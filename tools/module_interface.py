@@ -932,6 +932,15 @@ def overlay(record: dict, repository: Path, under: Path) -> Path:
     return root
 
 
+def overlay_path(path: Path, overlay_root: Path, source_tree: Path) -> Path | None:
+    """The same source-tree path in the overlay, if it exists there."""
+    try:
+        counterpart = overlay_root / path.resolve().relative_to(source_tree)
+    except ValueError:
+        return None
+    return counterpart if counterpart.exists() else None
+
+
 def search_path_with(arguments: Sequence[str], overlay_root: Path, source_tree: Path,
                      directory: Path | None = None) -> list[str]:
     """A compile command whose search directories inside the source tree each
@@ -951,11 +960,8 @@ def search_path_with(arguments: Sequence[str], overlay_root: Path, source_tree: 
                 searched = token[len(flag):]
             if searched is None:
                 continue
-            try:
-                counterpart = overlay_root / (where / searched).resolve().relative_to(source_tree)
-            except ValueError:
-                break
-            if counterpart.is_dir():
+            counterpart = overlay_path(where / searched, overlay_root, source_tree)
+            if counterpart is not None and counterpart.is_dir():
                 out += [flag, str(counterpart)]
             break
         out.append(token)
