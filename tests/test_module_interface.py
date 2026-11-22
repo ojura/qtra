@@ -284,6 +284,82 @@ class Toolchain(unittest.TestCase):
         self.assertIn("module interface record lacks the compiler version", answer["reason"])
 
 
+class SameCode(unittest.TestCase):
+    """same_code on copies of one built module whose records differ in one
+    field each (embedded by hand): a field that says where and how the module
+    was built (PROVENANCE) does not make the code differ, and a header's digest
+    does. Two builds of one unit by the build oracle that differ only in
+    --respect-access-control have equal mapped sections and symbol tables, and
+    differed in their record's oracleOptions alone."""
+
+    def setUp(self) -> None:
+        scratch = tempfile.TemporaryDirectory(prefix="qtra-same-code-")
+        self.addCleanup(scratch.cleanup)
+        self.folder = Path(scratch.name)
+        self.built = self.folder / "built.so"
+        shutil.copy2(BUILD / "agent_snippet_des.so", self.built)
+        self.record = module_interface.read(self.built)
+        self.assertIsNotNone(self.record, "the module was built without its interface record")
+
+    def copy_with(self, **fields) -> Path:
+        other = self.folder / f"other-{len(list(self.folder.iterdir()))}.so"
+        shutil.copy2(self.built, other)
+        module_interface.embed(other, {**self.record, **fields})
+        return other
+
+    def test_how_and_where_a_module_was_built_is_not_its_code(self) -> None:
+        for field, value in (("oracleOptions", {"extra": [], "optimization": None, "respectAccessControl": True}),
+                             ("context", "source:snippets/inspect_cube.cpp"), ("buildDir", "/elsewhere/build"),
+                             ("revision", {"commit": "0" * 40, "differsFromCommit": []})):
+            with self.subTest(field=field):
+                compared = module_interface.same_code(self.built, self.copy_with(**{field: value}))
+                self.assertTrue(compared["same"], compared)
+                self.assertEqual(compared["differs"], [field], compared)
+
+    def test_a_field_an_older_record_lacks_does_not_decide_and_a_differing_one_does(self) -> None:
+        # A module recorded before the toolchain field existed, against a
+        # build of the same code recorded after.
+        self.assertIn("toolchain", self.record)
+        older = self.folder / "older.so"
+        shutil.copy2(self.built, older)
+        module_interface.embed(older, {k: v for k, v in self.record.items() if k != "toolchain"})
+        compared = module_interface.same_code(older, self.built)
+        self.assertTrue(compared["same"], compared)
+        self.assertEqual(compared["differs"], ["record:toolchain only in the built file"])
+        # The same field, held by both and different, decides.
+        changed = self.copy_with(toolchain={**self.record["toolchain"], "version": "0.0.0"})
+        compared = module_interface.same_code(self.built, changed)
+        self.assertFalse(compared["same"], compared)
+        self.assertEqual(compared["deciding"], ["record:toolchain"])
+
+    def test_a_field_written_only_where_it_applies_decides_when_one_record_has_it(self) -> None:
+        compared = module_interface.same_code(self.built, self.copy_with(retainedRuntime="a" * 64))
+        self.assertFalse(compared["same"], compared)
+        self.assertEqual(compared["deciding"], ["record:retainedRuntime"])
+
+    def test_the_fields_written_for_every_module_are_in_a_fresh_record(self) -> None:
+        # The list same_code excuses an older record from must name fields the
+        # record step does write for every module.
+        for field in module_interface.WRITTEN_FOR_EVERY_MODULE:
+            self.assertIn(field, self.record)
+
+    def test_a_record_only_one_file_has_decides(self) -> None:
+        bare = self.folder / "bare.so"
+        subprocess.run(["objcopy", "--remove-section", module_interface.SECTION, str(self.built), str(bare)],
+                       check=True)
+        compared = module_interface.same_code(bare, self.built)
+        self.assertFalse(compared["same"], compared)
+        self.assertEqual(compared["deciding"], ["interface record only in the built file"])
+
+    def test_a_header_that_changed_is_code(self) -> None:
+        headers = {name: dict(entry) for name, entry in self.record["headers"].items()}
+        name = next(iter(headers))
+        headers[name]["digest"] = "changed"
+        compared = module_interface.same_code(self.built, self.copy_with(headers=headers))
+        self.assertFalse(compared["same"], compared)
+        self.assertEqual(compared["deciding"], ["record:headers"])
+
+
 class BuiltFrom(unittest.TestCase):
     """What a record says its binary was built from: each translation unit's
     blob, the checkout's HEAD, and the files that were not HEAD's, in a scratch

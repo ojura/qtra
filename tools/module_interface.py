@@ -59,8 +59,9 @@ in the same form, by this file and nothing else:
            shared_splits compares identities; admission does not.
 
 Two records agree when every header both read has the same digest, and the
-layouts agree. sourceBlobs and revision describe where a binary came from and
-are not compared (PROVENANCE). Both read a header when they name the same file by either name:
+layouts agree. sourceBlobs, revision, buildDir, context and oracleOptions
+describe where a binary came from and how it was built, and are not compared
+(PROVENANCE). Both read a header when they name the same file by either name:
 the same path, or a spelling in common, so a file one side reached through a
 search directory and the other by a relative path is still compared. A header
 only one side read decides nothing about the other's types.
@@ -772,9 +773,22 @@ def embed(binary: Path, record: dict) -> None:
                         f"{SECTION}=readonly,contents", str(binary)], check=True)
 
 
-# The record's fields that say where a binary came from. Admission does not
-# compare them, and neither does same_code.
-PROVENANCE = ("revision", "sourceBlobs", "sourceDir")
+# The record's fields that say where a binary came from and how it was built:
+# the tree and commit, the units' blobs, the build directory, the unit whose
+# flags the build oracle took (context) and the oracle's options
+# (oracleOptions). agentctl reads the last three to build a module again the
+# same way (rebuild_joiner). What they decide about the module's behaviour, its
+# flags, optimization and access control and its build tree's configuration,
+# is in the compiled code and in the headers' digests, which same_code and
+# admission compare themselves; so admission does not compare these fields,
+# and neither does same_code, and two builds of one code by the oracle with
+# different options, or by the oracle and by CMake, are the same code.
+PROVENANCE = ("revision", "sourceBlobs", "sourceDir", "buildDir", "context", "oracleOptions")
+# The fields outside PROVENANCE that the record step writes for every module
+# (record_and_keys, write_record). A record without one of them was written by
+# a step older than the field, as a module recorded before toolchain was is;
+# same_code compares such a field only when both records hold it.
+WRITTEN_FOR_EVERY_MODULE = ("headers", "layout", "toolchain", "digest", "sources", "shares")
 # The note that names a build by a hash of the whole linked file, debug
 # information included, so a unit compiled again after a header edit that
 # moved only line numbers gets another one with the same code.
@@ -788,13 +802,16 @@ def same_code(installed: Path, built: Path) -> dict:
     flags, address and bytes, except the build ID note; their symbol tables
     (.symtab and its strings, which name the functions the patch service
     reaches) are equal; and their interface records are equal outside
-    PROVENANCE. A build from a later commit of unchanged code, or of a unit
+    PROVENANCE, where a field the record step writes for every module and one
+    record lacks, because the step that wrote it predates the field, does not
+    decide (WRITTEN_FOR_EVERY_MODULE). A build from a later commit of unchanged code, or of a unit
     compiled again after a header edit that changed no code, differs only in
     the record's provenance, the build ID and the debug information.
 
     Answers "same", "identical" (the files are byte for byte equal),
     "differs": what differs between the files, each part named once
-    ("revision" and "sourceBlobs" for the record's provenance, "record:<field>"
+    (a PROVENANCE field by its name, "record:<field> only in the installed
+    file" or "... built file" for a field one record lacks, "record:<field>"
     for its other fields, "build ID", "mapped section <name>", "symbol table"
     and "unmapped sections", the debug information and the like), and
     "deciding": the parts of "differs" that make the code differ."""
@@ -824,15 +841,33 @@ def same_code(installed: Path, built: Path) -> dict:
     tables = lambda data: [(s.name, contents(data, s)) for s in elf_file.sections(data) if s.name in (".symtab", ".strtab")]
     if tables(a) != tables(b):
         differs.append("symbol table")
-    ra, rb = read(installed) or {}, read(built) or {}
+    # A field the record step writes for every module (WRITTEN_FOR_EVERY_MODULE)
+    # that only one record holds was not written by the step that made the
+    # other, which is older than the field: whether such a record suffices
+    # for a host is admission's to judge, so it does not decide here. Any
+    # other field only one record holds is one the step writes where it
+    # applies (a retained runtime, a declaration), and decides; so does a
+    # field both hold that differs, and a record only one file has.
+    ra, rb = read(installed), read(built)
+    if (ra is None) != (rb is None):
+        differs.append(f"interface record only in the {'installed' if ra is not None else 'built'} file")
+        ra = rb = None
+    ra, rb = ra or {}, rb or {}
     for field in sorted(set(ra) | set(rb)):
-        if ra.get(field) != rb.get(field):
-            differs.append(field if field in PROVENANCE else f"record:{field}")
+        if ra.get(field) == rb.get(field):
+            continue
+        if field in PROVENANCE:
+            differs.append(field)
+        elif (field in ra) != (field in rb) and field in WRITTEN_FOR_EVERY_MODULE:
+            differs.append(f"record:{field} only in the {'installed' if field in ra else 'built'} file")
+        else:
+            differs.append(f"record:{field}")
     unmapped = lambda data: [(s.name, contents(data, s)) for s in elf_file.sections(data)
                              if not s.flags & elf_file.SHF_ALLOC and s.name not in (".symtab", ".strtab", SECTION, ".shstrtab")]
     if unmapped(a) != unmapped(b):
         differs.append("unmapped sections")
-    deciding = [d for d in differs if d.startswith(("mapped section", "record:")) or d == "symbol table"]
+    deciding = [d for d in differs if d.startswith(("mapped section", "interface record only")) or d == "symbol table"
+                or (d.startswith("record:") and " only in the " not in d)]
     return {"same": not deciding, "identical": False, "differs": differs, "deciding": deciding}
 
 
