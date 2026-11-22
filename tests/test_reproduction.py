@@ -28,7 +28,6 @@ function that does not.
 
 from __future__ import annotations
 
-import re
 import subprocess
 import sys
 import tempfile
@@ -39,6 +38,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
+import elf_file  # noqa: E402
 import inline_patch  # noqa: E402
 from compile_snippet import derive_unit_command, load_database, preset_tree  # noqa: E402
 from inline_set import HostImage  # noqa: E402
@@ -381,15 +381,9 @@ class BuildReproducesItsHost(unittest.TestCase):
                 subprocess.run(derive_unit_command(entry, "compile", obj,
                                                    extra=["-ffunction-sections", "-fdata-sections", "-g0"]),
                                cwd=entry.directory, check=True)
-                # Each section's index and name, so a symbol is compared in the
-                # section that holds it: a destructor's alias has no section of
-                # its own name.
-                sections = {}
-                for line in subprocess.run(["readelf", "-SW", str(obj)], capture_output=True, text=True,
-                                           check=True).stdout.splitlines():
-                    found = re.match(r"\s*\[\s*(\d+)\]\s+(\S+)", line)
-                    if found:
-                        sections[found.group(1)] = found.group(2)
+                # A destructor alias shares its target's section. Read the
+                # names from ELF because readelf -SW truncates long names.
+                sections = elf_file.sections(elf_file.read(obj))
                 for line in subprocess.run(["readelf", "-sW", str(obj)], capture_output=True, text=True,
                                            check=True).stdout.splitlines():
                     parts = line.split()
@@ -401,7 +395,7 @@ class BuildReproducesItsHost(unittest.TestCase):
                     if not hosts:
                         continue
                     difference = inline_patch.reproduction_difference(image, hosts[0], obj,
-                                                                      sections.get(parts[6]))
+                                                                      sections[int(parts[6])].name)
                     if difference is not None:
                         failures.append(f"{unit} {parts[7]}: {difference}")
         self.assertEqual(failures, [])
