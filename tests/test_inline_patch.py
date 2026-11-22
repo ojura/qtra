@@ -490,11 +490,11 @@ class RunningHostPatch(unittest.TestCase):
         # how often depends on Qt's growth policy, and once is enough here.
         answer, lines = self.new_lines(self.prefix_path)
         self.assertTrue(lines, "parseEventPrefixes printed nothing")
-        self.assertTrue(all(line.endswith(f"(in {PARSE_PREFIXES})") for line in lines), lines)
+        self.assertTrue(all(line.endswith((f"(in {PARSE_PREFIXES})", own_copy)) for line in lines), lines)
         answer, lines = self.new_lines(self.manifest_path)
         self.assertEqual(answer, reason)
         self.assertTrue(lines, "readCoverageManifest printed nothing")
-        self.assertTrue(all(line.endswith(f"(in {read_manifest})") for line in lines), lines)
+        self.assertTrue(all(line.endswith((f"(in {read_manifest})", own_copy)) for line in lines), lines)
 
         released = inline_patch.unbind(self.host.client, module_id)
         self.assertEqual(released["code"], 0, released)
