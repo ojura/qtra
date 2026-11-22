@@ -1471,22 +1471,25 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
             started = self.client.request("snippet.run", {"moduleId": module, "executor": executor, "request": request})
             return self.client.wait_for_operation(started["operationId"], timeout=10)["data"]
 
-        # The stage refuses the render executor by its own check.
-        refused = run(self.module, "render", {"stateFile": str(self.state_file)})
-        self.assertEqual(refused["outcome"], "failed", refused)
-        self.assertIn("executor=gui", json.dumps(refused))
+        # The stage and the controller's endpoint declare the gui executor, so
+        # the host refuses either under render at the request
+        # (src/agent/declared_executor.h); the stage is never built.
+        for module in (self.module, endpoint):
+            with self.assertRaises(ProtocolError) as refused:
+                run(module, "render", {"stateFile": str(self.state_file)})
+            self.assertIn("wrong_executor", str(refused.exception))
         self.assertNotIn("partyStage", {o.get("objectName") for o in self.client.request("object.list", {})})
-        # The core endpoint does not know when the application paints: with no
-        # module's guard registered, a request under the render executor runs.
-        self.assertEqual(run(endpoint, "render", {})["outcome"], "completed")
-        # The stage registers its guard. A request through the endpoint under
-        # the render executor is served, but the engine evaluates nothing inside
-        # the cube's paint: the reply says the delivery has not started and why,
-        # and it starts from the event loop right after.
+        # The stage registers its guard. A call that reaches the controller
+        # inside the cube's paint, as a render module's does (the drawing
+        # probe's controller action under render), is served, but the engine
+        # evaluates nothing there: the reply says the delivery has not started
+        # and why, and it starts from the event loop right after.
         self.run_stage(stateFile=str(self.state_file))
-        served = run(endpoint, "render", {"verb": "post", "arguments": {"key": "delivery", "data": {"text": "Iz iscrtavanja"}}})
+        probe = self.drawing_probe()
+        served = probe("render", {"action": "controller", "verb": "post",
+                                  "arguments": {"key": "delivery", "data": {"text": "Iz iscrtavanja"}}})
         self.assertEqual(served["outcome"], "completed", served)
-        answer = served["result"]
+        answer = served["result"]["answer"]
         self.assertEqual((answer["accepted"], answer["started"]), (True, False), answer)
         self.assertIn("inside the cube's paint", answer["reason"])
         self.eventually(lambda: any(d["text"] == "Iz iscrtavanja" for d in self.run_stage()["deliveries"]), "the held-back delivery did not start")

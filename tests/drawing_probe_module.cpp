@@ -52,6 +52,12 @@
 //   {"action": "painter"}   opens a QPainter on that widget outside paintGL()
 //     and answers the readings "open" and "ended".
 //   The release deletes that widget.
+//   {"action": "controller", "verb": ..., "arguments": {...}}   sends one call
+//     to the controller's port (qtra::Des::find()) and answers its reply under
+//     "answer". Run under render, the call arrives inside the cube's paint, as
+//     a render module's call to the controller does; the application modules
+//     and the controller's endpoint declare gui, so the host refuses them that
+//     executor.
 //
 // It declares no executor in its descriptor, so the host runs it under
 // whichever one a request names: it has to
@@ -290,6 +296,14 @@ void run(const RuntimeAgentHost* host)
         module_handover::complete(host, releaseCurrentContext());
         return;
     }
+    if (action == QStringLiteral("controller")) {
+        qtra::Des* port = qtra::Des::find();
+        if (!port) { host->fail(host->invocation_context, "the application has no controller port"); return; }
+        const QJsonObject answer = port->call(request.value(QStringLiteral("verb")).toString(),
+                                              request.value(QStringLiteral("arguments")).toObject());
+        module_handover::complete(host, QJsonObject{{QStringLiteral("answer"), answer}});
+        return;
+    }
     if (action == QStringLiteral("window") || action == QStringLiteral("forceFrame") || action == QStringLiteral("painter")) {
         if (!why.isEmpty()) { host->fail(host->invocation_context, why.constData()); return; }
         QByteArray error;
@@ -302,7 +316,7 @@ void run(const RuntimeAgentHost* host)
     }
     host->fail(host->invocation_context,
                ("unknown action \"" + action.toUtf8()
-                + "\"; actions: status, releaseCurrentContext, and for tests on private hosts window, forceFrame, painter").constData());
+                + "\"; actions: status, releaseCurrentContext, and for tests on private hosts window, forceFrame, painter, controller").constData());
 }
 
 void release(const RuntimeAgentHost* host)
