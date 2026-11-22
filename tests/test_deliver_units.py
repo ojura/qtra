@@ -993,6 +993,24 @@ extern "C" int value() { return helper(42); }
             with self.assertRaisesRegex(deliver_units.PatchRefused, "retired: the running ELF does not verify"):
                 self.plan(name="missing")
 
+    def test_historical_build_uses_a_header_excluded_from_admission(self):
+        header_name = "include/agent/agent_abi.h"
+        header = self.repo / header_name
+        header.parent.mkdir(parents=True)
+        header.write_text("#define RETURN_VALUE 3\n")
+        source = self.repo / self.UNIT
+        source.write_text(f'#include "{header_name}"\nextern "C" int value() {{ return RETURN_VALUE; }}\n')
+        self.commit()
+        binary, record, hello = self.build_host("host", {self.UNIT: "value"})
+        self.assertIs(record["headers"][f"source:{header_name}"]["compared"], False)
+        header.write_text("#define RETURN_VALUE 7\n")
+        self.commit()
+        snippet_overlay = deliver_units.module_interface.overlay(record, self.repo, self.build / "snippet-headers")
+        self.assertFalse((snippet_overlay / header_name).exists())
+        self.start(binary, hello)
+        plan = self.plan()
+        self.assertEqual([member["name"] for member in plan.members], ["value"])
+
     def test_missing_promised_blob_refuses_even_when_head_reproduces_the_host(self):
         missing = "a" * 40
 

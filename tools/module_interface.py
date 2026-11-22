@@ -1133,16 +1133,17 @@ def host_record(host: str | Path | None = None, client: Any = None) -> tuple[dic
             own_client.close()
 
 
-def overlay(record: dict, repository: Path, under: Path) -> Path:
+def overlay(record: dict, repository: Path, under: Path, *, historical: bool = False) -> Path:
     """A directory holding the source tree's headers a host's record names, each
     at its place in the tree, fetched from the repository by blob id: the host's
     project headers as it was built from them.
 
-    The headers the comparison leaves out are not placed, so a module compiles
-    against the tree's own agent_abi.h and checks struct_size as always.
+    For new snippets, omit headers excluded from admission so they compile
+    against the tree's own agent_abi.h and check struct_size. Historical builds
+    instead use every recorded source header to reproduce the host's code.
     Directories are shared between compiles against the same headers."""
     wanted = {name.partition(":")[2]: entry for name, entry in record.get("headers", {}).items()
-              if name.startswith("source:") and entry.get("compared") is not False}
+              if name.startswith("source:") and (historical or entry.get("compared") is not False)}
     missing = sorted(name for name, entry in wanted.items() if not entry.get("blob"))
     if missing:
         raise RuntimeError("the host's record gives no git blob id for " + ", ".join(missing)

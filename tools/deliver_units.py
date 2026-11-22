@@ -1335,7 +1335,7 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
     repository = dict(module_interface.trees(build_dir))["source"]
     entries = load_database(build_dir / "compile_commands.json")
     workdir.mkdir(parents=True, exist_ok=True)
-    overlay = module_interface.overlay(record, repository, workdir / "host-headers")
+    overlay = module_interface.overlay(record, repository, workdir / "host-headers", historical=True)
 
     # 1 and 2: the base, proved by reproducing the host's code.
     reported_commit = (hello.get("builtFrom") or {}).get("commit")
