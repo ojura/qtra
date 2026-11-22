@@ -432,13 +432,21 @@ class PartyReload(unittest.TestCase):
                 report = self.reload(*files, release_first=len(files) > 1)
                 reloads = report["reloads"] if "reloads" in report else [report]
                 stage, dance = (str(r["loaded"]["moduleId"]) for r in reloads) if len(reloads) == 2 else (stage, str(reloads[0]["loaded"]["moduleId"]))
-                self.assertEqual(reloads[-1]["handedOver"]["record"]["resume"], before,
-                                 "the stash did not hold what the dance handed over")
+                handed = reloads[-1]["handedOver"]["record"]["resume"]
                 status = self.run_module(dance, "gui")
                 self.assertEqual(status["act"], act)
                 after = self.run_module(dance, "gui", handover=True)["resume"]
-                self.assertEqual({key: after[key] for key in ("act", "cycle", "formStartedAt", "formIntervalMs")},
-                                 {key: before[key] for key in ("act", "cycle", "formStartedAt", "formIntervalMs")})
+                # Each snapshot records the running act clock and the wall time
+                # of that reading. Everything else, including the rotation and
+                # confetti start, stays unchanged through release and install.
+                def fixed(snapshot):
+                    return {k: v for k, v in snapshot.items() if k not in ("clockSeconds", "clockAt")}
+
+                for earlier, later in ((before, handed), (handed, after)):
+                    self.assertEqual(fixed(later), fixed(earlier))
+                    elapsed = (later["clockAt"] - earlier["clockAt"]) / 1000
+                    self.assertGreaterEqual(elapsed, 0)
+                    self.assertAlmostEqual(later["clockSeconds"] - earlier["clockSeconds"], elapsed, delta=.5)
                 self.assertEqual(status["nextActAt"], before["formStartedAt"] + before["formIntervalMs"])
                 acts = lambda: {key for key in self.run_module(stage, "gui")["des"]["active"] if key.startswith("act.")}
                 self.stage.eventually(lambda: acts() == {"act." + act}, f"the new generation's {act} did not take the floor")
