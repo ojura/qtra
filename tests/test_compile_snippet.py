@@ -713,6 +713,76 @@ target_sources(probe PRIVATE "${CMAKE_BINARY_DIR}/generated.h")
         self.assertFalse((build / "probe_autogen").exists())
 
 
+class SubdirectoryContexts(unittest.TestCase):
+    def test_the_next_compile_configures_a_changed_subdirectory_before_selecting_a_context(self) -> None:
+        import subprocess
+        from compile_snippet import binary_reading, stale_inputs
+
+        scratch = tempfile.TemporaryDirectory(prefix="qtra-subdirectory-contexts-")
+        self.addCleanup(scratch.cleanup)
+        root = git_repository(Path(scratch.name) / "src")
+        build = Path(scratch.name) / "build"
+        (root / "main.cpp").write_text("int main() {}\n")
+        (root / "modules").mkdir()
+        source = root / "modules/module.cpp"
+        source.write_text('extern "C" int runtime_agent_snippet_init() { return VARIANT; }\n')
+        (root / "CMakeLists.txt").write_text(r'''cmake_minimum_required(VERSION 3.21)
+project(SubdirectoryContexts LANGUAGES CXX)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+add_executable(host main.cpp)
+add_subdirectory(modules)
+''')
+        cmake = source.parent / "CMakeLists.txt"
+        cmake.write_text(r'''function(variant target number)
+    add_library(${target} MODULE EXCLUDE_FROM_ALL module.cpp)
+    target_compile_definitions(${target} PRIVATE VARIANT=${number})
+    file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/module-links/${target}.json" CONTENT
+        "{\"target\": \"${target}\", \"sourceDir\": \"${CMAKE_CURRENT_SOURCE_DIR}\",
+          \"output\": \"$<TARGET_FILE:${target}>\", \"hostBinary\": \"$<TARGET_FILE:host>\",
+          \"sources\": [\"module.cpp\"], \"linkLibraries\": []}")
+endfunction()
+variant(primary 1)
+''')
+        subprocess.run(["cmake", "-S", str(root), "-B", str(build), "-G", "Ninja",
+                        "-DCMAKE_BUILD_TYPE=Release"], check=True, capture_output=True, timeout=120)
+        subprocess.run(["cmake", "--build", str(build), "--target", "host"], check=True,
+                       capture_output=True, timeout=120)
+        host = build / "host"
+        before = binary_reading(host)
+        db = build / "compile_commands.json"
+        primary = "modules/CMakeFiles/primary.dir/module.cpp.o"
+        secondary = "modules/CMakeFiles/secondary.dir/module.cpp.o"
+        old_out = build / "before.so"
+        self.assertEqual(select_entry(load_database(db), str(source)).output, primary)
+        self.assertEqual(compile_module(source, db, output=old_out, interface=False)["target"], "primary")
+        self.assertTrue(old_out.is_file())
+
+        with cmake.open("a") as stream:
+            stream.write("variant(secondary 2)\n")
+        self.assertEqual(stale_inputs(db), [cmake])
+        refused_out = build / "ambiguous.so"
+        with self.assertRaisesRegex(BuildOracleError, r"older than .*modules/CMakeLists.txt"):
+            compile_module(source, db, output=refused_out, interface=False, configure=False)
+        self.assertEqual(select_entry(load_database(db), str(source)).output, primary)
+        with self.assertRaisesRegex(BuildOracleError, "ambiguous compilation context") as refused:
+            compile_module(source, db, output=refused_out, interface=False)
+        for context in (primary, secondary):
+            self.assertIn(context, str(refused.exception))
+        self.assertFalse(refused_out.exists())
+        self.assertEqual(stale_inputs(db), [])
+        self.assertEqual(binary_reading(host), before)
+        self.assertFalse((build / primary).exists())
+        self.assertFalse((build / secondary).exists())
+
+        for context, target, number in ((primary, "primary", 1), (secondary, "secondary", 2)):
+            with self.subTest(context=context):
+                compiled = compile_module(source, db, context=context, interface=False)
+                self.assertEqual(compiled["target"], target)
+                self.assertIn(f"-DVARIANT={number}", compiled["arguments"])
+                self.assertEqual(Path(compiled["output"]).name, f"lib{target}.so")
+                self.assertTrue(Path(compiled["output"]).is_file())
+
+
 class PresetTree(unittest.TestCase):
     """Where a checkout's tree is comes from its CMakePresets.json, read by
     preset_tree; the oracle, agentctl and the tests all ask it there. No host
