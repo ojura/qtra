@@ -1451,6 +1451,9 @@ def build_patch(client: Any, *, target: str, change: Change, workdir: pathlib.Pa
 
     sources: list[pathlib.Path] = []
     units: list[dict[str, Any]] = []
+    # Local members that a changed unit inlined into every caller, so they
+    # are built and bound with no body of their own.
+    inlined_everywhere: set[str] = set()
     bindings: dict[str, Binding] = {}
     inlined_into: dict[str, list[str]] = {}
     refusals: list[dict[str, str]] = []
@@ -1510,11 +1513,21 @@ def build_patch(client: Any, *, target: str, change: Change, workdir: pathlib.Pa
         extractor = Extractor(unit, image, entry.file.name, member_symbols, module_base,
                               host_base)
         for member in holders:
-            if not extractor.take_member(member.name):
-                refusals.append({"name": member.name, "reason": f"rebuilding "
-                                 f"{entry.file.name} did not produce it out of line",
-                                 "remedy": "the rebuilt unit inlined it everywhere; mark it "
-                                           "used or noinline in the source"})
+            if extractor.take_member(member.name):
+                continue
+            # A local member that the set rebuilds is reached only through its
+            # callers, which are members of the same unit and rebuilt with it.
+            # When the changed unit inlines it into every one of them, as GCC
+            # may stop making an .isra or .constprop clone once the change
+            # makes the target bigger, those callers hold it and it needs no
+            # body of its own.
+            if member.role == "rebuilt" and member.symbol.local:
+                inlined_everywhere.add(member.name)
+                continue
+            refusals.append({"name": member.name, "reason": f"rebuilding "
+                             f"{entry.file.name} did not produce it out of line",
+                             "remedy": "the rebuilt unit inlined it everywhere; mark it "
+                                       "used or noinline in the source"})
         extractor.run()
         refusals.extend(extractor.refusals)
         extracted = stem.with_suffix(".members.s")
@@ -1537,6 +1550,7 @@ def build_patch(client: Any, *, target: str, change: Change, workdir: pathlib.Pa
                         held.append(parts[1])
         units.append({"object": output, "source": str(entry.file), "changed": changed,
                       "members": [m.name for m in holders],
+                      "inlinedEverywhere": sorted(m.name for m in holders if m.name in inlined_everywhere),
                       "reproducedFromTheBuildContext": [
                           m.name for m in holders
                           if not any(r["name"] == m.name for r in refusals)],
@@ -1553,6 +1567,8 @@ def build_patch(client: Any, *, target: str, change: Change, workdir: pathlib.Pa
         "#define QTRA_INLINE_MEMBERS(X) \\",
     ]
     for member in found.members:
+        if member.name in inlined_everywhere:
+            continue
         entry_flag = "true" if member.role == "entry" else "false"
         lines.append(f'    X("{member.name}", {host_base + member.symbol.address:#x}ULL, '
                      f"{entry_flag}, {member_symbols[member.name]}) \\")
