@@ -1156,7 +1156,10 @@ checkout's. Such a tree needs no build: the oracle builds a module target's
 autogen step itself when it compiles the target's generated unit, and nothing
 else. `--host <pid>` builds the module against a running host's interface,
 whose record comes from the host, so a worktree's configured tree makes a
-module that fits the live host. `--host <executable>` does the same for a host
+module that fits the live host. That build shows that a change compiles
+against the host before it lands; the file loaded into the running host is
+built in the host's own checkout after the landing (AGENTS.md, "Deploy into
+the running host; never restart"). `--host <executable>` does the same for a host
 binary that is not running, with the record embedded in it. The reported
 revision is the commit of the source's checkout.
 

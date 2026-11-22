@@ -24,6 +24,15 @@ relaunching its host.
   class the host holds objects of whose layout changed. A host started again
   from its file runs that file's code, so after a restart the delivery is
   repeated or the file is rebuilt from the tree.
+- Land a change before it is loaded, and build and load it in the checkout the
+  running host was started from (the main checkout, where changes land). A
+  change goes into the running host only when it is on `master` there, and
+  every file the host loads is built in that checkout's build tree: a module,
+  a delivery's module, a tracer, a probe. A file built in a worktree or in a
+  scratch folder is never loaded into the running host. The host never unloads
+  a module, so it keeps every file it loaded mapped until it ends, and loading
+  from a worktree would tie that worktree to the host's life. A worktree's
+  build is for checking that a change compiles and for tests on private hosts.
 - qtra can replace any part of the running application, all of it if needed.
   "A live reload can't be done" is never an outcome. When one module cannot be
   replaced alone, replace the set together with its state carried over, and
@@ -168,7 +177,10 @@ such claims before sending them, and challenge them in reports you relay.
 
 - **Worktrees:** do multi-commit work in a worktree of your own, rebase onto
   `master`, and land by `git merge --ff-only` from the main checkout. Never
-  commit through the shared index; never push unless the user asks.
+  commit through the shared index; never push unless the user asks. Remove a
+  worktree when its commits are on `master`: the running host maps files of
+  the main checkout only ("Deploy into the running host; never restart"), so
+  a merged worktree is not in use by it.
 - **Landing commands stop on failure:** run them without pipes, each step
   checked before the next, so a refused fast-forward stops the chain instead of
   letting a later step remove the worktree that holds the only copy.
