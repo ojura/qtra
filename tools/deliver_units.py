@@ -168,12 +168,16 @@ class Layout:
     name: str
     size: int | None
     members: list[tuple[str, int | None, str]]
+    # Member index -> DWARF attributes of that bit-field. Older DWARF uses an
+    # offset relative to a storage unit rather than an offset into the object.
+    bit_fields: dict[int, dict[str, str]] = dataclasses.field(default_factory=dict)
 
 
 def layouts_in(obj: pathlib.Path, statics: list[tuple[str, str]] | None = None) -> dict[str, Layout]:
     """Every complete class, struct, union and enum an object's debug
     information defines, by its qualified name: its size, and each data
-    member's name, offset and type name, or each enumerator's name and value.
+    member's name, offset and type name, plus bit-field widths and positions,
+    or each enumerator's name and value.
     With statics, also appends each variable of static storage (one at a
     fixed address: globals, file statics, function-local statics) as (its
     name, its type's name)."""
@@ -278,20 +282,24 @@ def layouts_in(obj: pathlib.Path, statics: list[tuple[str, str]] | None = None) 
         if die["tag"] not in ("DW_TAG_class_type", "DW_TAG_structure_type", "DW_TAG_union_type"):
             continue
         members = []
+        bit_fields = {}
         for child in die["children"]:
             member = dies[child]
             if member["tag"] not in ("DW_TAG_member", "DW_TAG_inheritance"):
                 continue
             if "DW_AT_external" in member["attrs"] or "DW_AT_declaration" in member["attrs"]:
                 continue   # a static data member is stored outside the object
-            location = member["attrs"].get("DW_AT_data_member_location")
-            members.append((member["attrs"].get("DW_AT_name", "(base)"),
-                            int(location, 0) if location and re.fullmatch(r"(0x)?[0-9a-f]+", location) else None,
-                            type_name(ref(member["attrs"].get("DW_AT_type")))))
-        size = die["attrs"].get("DW_AT_byte_size")
-        result.setdefault(qualified(offset), Layout(qualified(offset),
-                                                    int(size, 0) if size and re.fullmatch(r"(0x)?[0-9a-f]+", size)
-                                                    else None, members))
+            attrs = member["attrs"]
+            bit = {key: attrs[key] for key in ("DW_AT_bit_size", "DW_AT_data_bit_offset", "DW_AT_bit_offset")
+                   if key in attrs}
+            if bit:
+                if "DW_AT_bit_offset" in bit and "DW_AT_byte_size" in attrs:
+                    bit["DW_AT_byte_size"] = attrs["DW_AT_byte_size"]
+                bit_fields[len(members)] = bit
+            members.append((attrs.get("DW_AT_name", "(base)"), number(attrs.get("DW_AT_data_member_location")),
+                            type_name(ref(attrs.get("DW_AT_type")))))
+        result.setdefault(qualified(offset), Layout(qualified(offset), number(die["attrs"].get("DW_AT_byte_size")),
+                                                    members, bit_fields))
     return result
 
 
@@ -346,6 +354,10 @@ def layout_difference(name: str, base: dict[str, Layout], tree: dict[str, Layout
         after = {m[0]: m for m in b.members}
         changed = sorted(set(before) ^ set(after)) or sorted(k for k in before if before[k] != after.get(k))
         return _difference(name, f"{name}'s members differ: {', '.join(changed)}")
+    changed_bits = [a.members[i][0] for i in sorted(a.bit_fields.keys() | b.bit_fields.keys())
+                    if a.bit_fields.get(i) != b.bit_fields.get(i)]
+    if changed_bits:
+        return _difference(name, f"{name}'s bit-field widths or positions differ: {', '.join(changed_bits)}")
     for _member, _offset, type_name in a.members:
         # The member's own class, and every class that appears as a template
         # argument in the member's type (a container's elements, which live in

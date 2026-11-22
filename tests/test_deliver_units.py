@@ -74,6 +74,29 @@ class TwoBuilds(unittest.TestCase):
         self.assertIsNotNone(difference)
         self.assertIn("Holder", difference)
 
+    def test_bit_field_width_and_position_in_a_held_class(self) -> None:
+        text = """
+struct Flags { unsigned first: WIDTH; unsigned second: REST; };
+struct Holder { Flags flags; };
+int second(const Holder& h) { return h.flags.second; }
+"""
+        for dwarf in ("-gdwarf-4", "-gdwarf-5"):
+            with self.subTest(dwarf=dwarf):
+                def layout(name, width, rest):
+                    return deliver_units.layouts_in(compile_object(
+                        self.directory, name, text.replace("WIDTH", str(width)).replace("REST", str(rest)), dwarf))
+
+                base = layout("base", 1, 7)
+                tree = layout("tree", 2, 6)
+                moved = layout("moved", 2, 7)
+                self.assertEqual(base["Flags"].size, tree["Flags"].size)
+                self.assertEqual(base["Flags"].members, tree["Flags"].members)
+                self.assertEqual(base["Flags"].size, moved["Flags"].size)
+                difference = deliver_units.layout_difference("Holder", base, tree)
+                self.assertEqual(difference.of, "Flags")
+                self.assertIn("first, second", difference)
+                self.assertIn("second", deliver_units.layout_difference("Holder", base, moved))
+
     def test_an_enum_by_its_values_and_a_class_in_an_unnamed_namespace_by_the_demanglers_name(self) -> None:
         text = r"""
 namespace outer { enum class Kind { First, Second }; namespace { struct Inner { int a; }; } }
