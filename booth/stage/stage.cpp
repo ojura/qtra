@@ -4848,6 +4848,7 @@ public:
                 shifts.insert(key, QJsonArray{clearing.offset.x(), clearing.offset.y()});
                 avoids.insert(key, avoidedKinds(clearing.flies));
             }
+            for (const auto& [tag, flies] : tagFlies_) avoids.insert(tag, avoidedKinds(flies));
             result.insert(QStringLiteral("keepClear"), QJsonObject{{QStringLiteral("regions"), regions}, {QStringLiteral("shifts"), shifts},
                                                                    {QStringLiteral("avoids"), avoids}});
             // Per flyer, the actors whose side it holds and the changes of side
@@ -7055,6 +7056,9 @@ private:
         // was last drawn.
         for (auto it = clearings_.begin(); it != clearings_.end();)
             it = it->second.motion.time == t ? std::next(it) : clearings_.erase(it);
+        // A tag lasts as long as its robot's clearing.
+        for (auto it = tagFlies_.begin(); it != tagFlies_.end();)
+            it = clearings_.count(it->first.chopped(tagSuffix.size())) ? std::next(it) : tagFlies_.erase(it);
     }
     // The ambience behind the fleet, on one far plane at `depth`: the scene's
     // energy (booth::sceneDefaults().energy when unset) and the audio pulse, read from the cube's
@@ -7140,7 +7144,10 @@ private:
     // A walker's tag stands on the floor just in front of its wheels, so the
     // floor never covers it. A flyer's tag sits above its rotors, because a
     // carried record hangs below it. A tag placed above stays at its robot's
-    // depth; one below a walker takes the floor's depth at its own bottom.
+    // depth; one below a walker takes the floor's depth at its own bottom. A
+    // tag keeps clear of the kinds of region its robot keeps clear of this
+    // frame (clearShift): a robot that flies passes props by depth, and its
+    // tag, which cannot leave it, passes them with it.
     void fleetTag(scene::Frame& frame, const QString& id, int kind, const FleetPose& pose, double h, double u, QColor accent) const
     {
         using T = FleetTag;
@@ -7148,11 +7155,14 @@ private:
         const QFont font = stageFont(std::clamp(pose.scale * T::pixelsPerScale, T::smallest, T::largest), true);
         const double widest = font.pixelSize() * T::widestChars;
         const bool flies = robotFlies(kind);
+        const auto clearing = clearings_.find(id);
+        const bool flying = clearing != clearings_.end() ? clearing->second.flies : pose.flying;
+        tagFlies_[id + tagSuffix] = flying;
         // The gap grows with the robot, up to a bound in screen units, so the
         // tag of a large robot such as MORUS still sits against it.
         const auto placed = scene::placeTag(frame, id + QStringLiteral("-tag"), id, pose.at.x(),
             scene::tagSize(font, name, widest), flies ? scene::TagSide::Above : scene::TagSide::Below,
-            std::min(T::gap * pose.scale, T::largestGap * u), QRectF(0, 0, width(), h - T::bottom * u), keepClearBoxes(false));
+            std::min(T::gap * pose.scale, T::largestGap * u), QRectF(0, 0, width(), h - T::bottom * u), keepClearBoxes(flying));
         if (placed.box.isEmpty()) return;
         const bool onFloor = !flies && placed.side == scene::TagSide::Below;
         const float depth = onFloor ? scene::groundDepth(placed.box.bottom() / h) : pose.depth;
@@ -8920,6 +8930,10 @@ private:
     bool marksActive_ = false;
     struct Clearing { QPointF offset; scene::motion::Follower motion; bool flies = false; };
     mutable std::map<QString, Clearing> clearings_;
+    // Each name tag placed in the last frame, and whether its robot flew then:
+    // a tag keeps clear of what its robot keeps clear of (fleetTag).
+    mutable std::map<QString, bool> tagFlies_;
+    static constexpr QLatin1StringView tagSuffix{"-tag"};
     // Every flying actor's depth goes through it: a flyer changes sides of an
     // actor it overlaps only beside it (scene::FlyerSides).
     scene::FlyerSides flyerSides_;

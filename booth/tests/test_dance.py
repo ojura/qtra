@@ -1408,10 +1408,15 @@ class PartyDance(unittest.TestCase):
                                       else name.removesuffix("-tag").removesuffix("-shadow"))
                 on_its_way = lambda name: owner(name) in moving or owner(name) + "-flight" in moving
                 # A performer that flies keeps clear of the text only and passes
-                # props by depth; the stage says which kinds each one avoids.
+                # props by depth, and its name tag with it; the stage says which
+                # kinds each one avoids, a tag under its own name.
                 avoids = status["keepClear"]["avoids"]
-                avoided = lambda name, region: (region.get("kind", "text") in avoids.get(owner(name), ["text", "prop"])
-                                                or name == owner(name) + "-tag")
+
+                def avoided(name, region):
+                    if name.endswith("-tag"):
+                        self.assertIn(name, avoids, f"the stage does not say what {name} keeps clear of")
+                        return region.get("kind", "text") in avoids[name]
+                    return region.get("kind", "text") in avoids.get(owner(name), ["text", "prop"])
                 for region in regions:
                     label = f"{act} with {kind} at {status['delivery']['age']:.1f} s: {region['name']}"
                     delivery = performers.get(f"fleet-delivery-{kind}")

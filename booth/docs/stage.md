@@ -1009,7 +1009,8 @@ depth only where it is beside it. The stage reports the rule's outcome under
 `flyerSides`: per flyer, the actors whose side it holds (`front` or `behind`,
 and whether its floor point asks for the other side now), how many changes of
 side it refused, and how many holds conflicted. The stage
-reports what each performer keeps clear of in `keepClear.avoids`. A region
+reports what each performer keeps clear of in `keepClear.avoids`, and each
+name tag under its own name. A region
 never pushes a performer off the stage, and the stage does not hold one on it
 either: a performer whose own path leaves the stage, as EagleRed's does in the
 conga and a delivery robot's does as it arrives and leaves, follows it off and
@@ -1112,8 +1113,10 @@ rise or sink for one. When the act's text, and only its text, leaves the lane
 less height than the robot, its bubble and its record need, the robot is drawn
 smaller, down to what fits between the header and the text. The delivered
 record lands next to text that lies on the deck, on the side it comes from, so
-its flight does not cross it; on the tram it lands on the roof. Name tags treat
-the regions like other tags and move to their robot's other side.
+its flight does not cross it; on the tram it lands on the roof. A name tag
+keeps clear of the kinds of region its robot keeps clear of in that frame, and
+treats them like other tags, moving to its robot's other side: a flyer's tag,
+which cannot leave its robot, passes the props by depth with it.
 
 Stage status reports the regions as the last scene frame used them, and each
 performer's move, under `keepClear.regions` and `keepClear.shifts`;
