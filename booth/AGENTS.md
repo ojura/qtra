@@ -17,15 +17,16 @@ and to those shared headers, on top of the repository's `AGENTS.md`.
   modules in the running host and starts a host only when none runs, to
   recover a crashed one. A single module goes in with `agentctl reload`; each
   stage module hands its state over through the host's stash.
-- Never deploy by restarting the party service. It reads its guest page files
-  from the checkout on every request, so a page change goes live when it
-  lands. A change to its Python code goes live with
-  `booth/service/launch.py reload`: the running process executes the new code
-  on the same PID and listening socket and carries its in-memory state over
-  (`Party.HANDOVER_REBUILT` in `server.py` lists what each generation builds
-  for itself instead). State a new attribute must not carry goes in that list;
-  a test fails when the state holds a value the handover cannot carry. The
-  mechanism is qtra's `tools/pyhandover.py`; `server.py` holds only the
+- A change to the party service goes in while it runs too; restarting it to
+  deploy is the exception, and it takes a reason good enough to state in the
+  report. It reads its guest page files from the checkout on every request, so
+  a page change goes live when it lands. A change to its Python code goes live
+  with `booth/service/launch.py reload`: the running process executes the new
+  code on the same PID and listening socket and carries its in-memory state
+  over (`Party.HANDOVER_REBUILT` in `server.py` lists what each generation
+  builds for itself instead). State a new attribute must not carry goes in that
+  list; a test fails when the state holds a value the handover cannot carry.
+  The mechanism is qtra's `tools/pyhandover.py`; `server.py` holds only the
   service's policy. The same command reloads the window switcher
   (`window_toggle.py`) on the same mechanism.
 

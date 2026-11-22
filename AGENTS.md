@@ -33,10 +33,11 @@ it takes a reason good enough to state in the report.
   worktree it was developed in is removed. This is a guideline, and a good
   reason overrides it: say the reason in the report, and that worktree then
   stays until the host ends.
-- qtra can replace any part of the running application, all of it if needed. "A
-  live reload can't be done" is never an outcome. When one module cannot be
-  replaced alone, replace the set together with its state carried over, and
-  build the tooling that was missing on the way.
+- qtra can replace any part of the running application, all of it if needed.
+  When a live reload looks out of reach, say what blocks it and what would
+  supply it. When one module cannot be replaced alone, replace the set together
+  with its state carried over, and build the tooling that was missing on the
+  way.
 - The agent's two levers work together: modules compiled and loaded live bring
   new capabilities, and the agent's endpoint rewires what is loaded. Design so
   that the agent can read, rewire, extend and take part in everything while it
@@ -71,10 +72,10 @@ that is refused, close the gap in the core.
 
 Each fact has one owner, and everything else reads it there: a module's
 executor, its handover state, which generation is loaded, a rule in these
-files. Never add a second mechanism beside an existing one (a reload script
-beside `agentctl reload`), never copy a table or a constant into a tool, and
-never keep a parallel record of what the host already knows. When a gap
-appears, fix it in the owner of the fact.
+files. Avoid adding a second mechanism beside an existing one (a reload script
+beside `agentctl reload`), copying a table or a constant into a tool, and
+keeping a parallel record of what the host already knows. When a gap appears,
+fix it in the owner of the fact.
 
 ## Improve qtra core where it falls short
 
@@ -117,7 +118,7 @@ shorten the list.
 ## Fix the process, not the spot
 
 When a flaw is pointed out, ask what produced it and change that, so the whole
-class cannot recur:
+class does not recur:
 
 1. Move the rule into the shared code every case goes through.
 2. Expose the rule's outcome in status, where it can be observed.
@@ -127,10 +128,11 @@ Report the process change, not only the fix.
 
 ## No categorical negatives
 
-"Can't be done", "cannot", "impossible" and "no X can Y" are never a
-conclusion; they close the road to doing it. State what blocks it today, what
-code or tooling would remove the block, and what that costs. Check reports for
-such claims before sending them, and challenge them in reports you relay.
+Avoid "can't be done", "cannot", "impossible" and "no X can Y" as a conclusion
+unless it is proven; such a claim closes the road to doing it. State what
+blocks it today, what code or tooling would remove the block, and what that
+costs. Check reports for such claims before sending them, and challenge them in
+reports you relay.
 
 ## Module code
 
@@ -158,13 +160,13 @@ such claims before sending them, and challenge them in reports you relay.
   `qtra::join` (`include/agent/shared_object.h`), whose class states
   `QTRA_SHARED_OBJECT`. The build writes the identity of the class's code into
   each module, and `agentctl reload` and `up` reload every module that joins a
-  changed class together, so change a shared class as freely as any other code;
-  never number its layout by hand or shape a change around keeping it.
+  changed class together, so change a shared class as freely as any other code,
+  without numbering its layout by hand or shaping a change around keeping it.
 
 ## Tests
 
-- Run tests on private displays (`tools/private_display.py`), never on the
-  user's screen.
+- Run tests on private displays (`tools/private_display.py`), not on the user's
+  screen.
 - Run test hosts with freed memory filled with a pattern, so a teardown that
   touches destroyed memory fails inside the test. `child_environment` in
   `tools/private_display.py` sets it for every private host, unless a test
@@ -175,17 +177,18 @@ such claims before sending them, and challenge them in reports you relay.
 ## Agents working together
 
 - **Worktrees:** do multi-commit work in a worktree of your own, rebase onto
-  `master`, and land by `git merge --ff-only` from the main checkout. Never
-  commit through the shared index; never push unless the user asks. Remove a
-  worktree when its commits are on `master`. A running host should not be bound
-  to one ("Deploy into the running host"); when one is, for a stated reason,
-  that worktree stays until the host ends.
+  `master`, and land by `git merge --ff-only` from the main checkout. Commit in
+  your worktree and not through the main checkout's shared index, where a
+  commit takes other sessions' staged entries with it. Push when the user asks.
+  Remove a worktree when its commits are on `master`. A running host should not
+  be bound to one ("Deploy into the running host"); when one is, for a stated
+  reason, that worktree stays until the host ends.
 - **Landing commands stop on failure:** run them without pipes, each step
   checked before the next, so a refused fast-forward stops the chain instead of
   letting a later step remove the worktree that holds the only copy.
 - **One live step at a time:** a step that changes the running host or the
-  party service waits for the lead's go, which the lead gives only while no
-  other live step is in progress.
+  party service waits for the lead's go, which the lead gives when no other
+  live step is in progress.
 - **Checks in a live procedure:** each check is one of two kinds. A check on
   the host's state after a load, install, write or release fails into recovery.
   A precondition of the next write (a planner's answer, a file's hash, an entry
@@ -195,11 +198,11 @@ such claims before sending them, and challenge them in reports you relay.
   weaker rule of the procedure's own. A comparison with an earlier reading says
   which fields may differ and why.
 - **Landing order is readiness:** each change lands when its own tests pass,
-  and later ones rebase onto it. Never make one agent wait for another's
-  landing.
-- **Waits:** never wait more than about 270 s in one go, whether in a
-  foreground command, a background task or for another agent. The prompt cache
-  expires after 5 minutes. Wait for a long suite in steps.
+  and later ones rebase onto it. Avoid making one agent wait for another's
+  landing, unless there is a good reason for it.
+- **Waits:** keep each wait under about 270 s, whether in a foreground command,
+  a background task or for another agent, because the prompt cache expires
+  after 5 minutes. Wait for a long suite in steps.
 - **Coordination:** the lead decides coordination questions (who fixes what,
-  landing order, interim versus structural fixes) and reports the decision. Ask
-  the user only about product decisions or actions with real risk.
+  landing order, interim versus structural fixes) and reports the decision.
+  Questions to the user are for product decisions and actions with real risk.
