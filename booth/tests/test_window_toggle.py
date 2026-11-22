@@ -136,7 +136,29 @@ class WindowToggle(unittest.TestCase):
         self.addCleanup(self.stop)
         config = {'program': sys.executable, 'script': str(script), 'socket': str(self.socket), 'data': str(self.data)}
         self.native.run_stage(stateFile=str(self.native.state_file), windowToggle=config, fullscreen=True)
+        self.await_ready()
         self.eventually(lambda: self.status().get('windows') == [self.spotify.id], 'the Spotify-only grab did not appear')
+
+    # How long the fixture waits for the switcher to take the test host as
+    # ready (its status "readiness"). The host answers between software-rendered
+    # frames, and under other agents' load a test host left every request
+    # unanswered for 2 s at a time over 15 s. This waits on what the tests
+    # depend on, the host answering, so the checks after it test the
+    # switcher and keep their own timings.
+    READY_SECONDS = 120
+
+    def await_ready(self):
+        deadline = time.monotonic() + self.READY_SECONDS
+        readiness = {}
+        while time.monotonic() < deadline:
+            if self.process.poll() is not None:
+                self.log.seek(0)
+                self.fail('helper exited: ' + self.log.read())
+            readiness = self.status().get('readiness') or {}
+            if readiness.get('ready'):
+                return
+            time.sleep(.1)
+        self.fail(f'the switcher did not take the host as ready within {self.READY_SECONDS} s: {readiness}')
 
     def stop(self):
         if self.process.poll() is None:
