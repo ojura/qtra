@@ -4224,7 +4224,9 @@ public:
         frame_.setInterval(Pace::frameMs);
         connect(&frame_, &QTimer::timeout, this, [this] { if (!ticked_.isValid() || ticked_.elapsed() >= Pace::frameMs) tick(); });
         poll_.setInterval(Pace::pollMs);
-        connect(&poll_, &QTimer::timeout, this, [this] { readState(); updatePlaybackControl(); });
+        // A state read changes what the overlay and its controls show; that
+        // change is painted with the next frame (repaintDue_, controlsDue_).
+        connect(&poll_, &QTimer::timeout, this, [this] { readState(); controlsDue_ = true; });
         poll_.start();
         auto* window = cube->window();
         playbackButton_ = overSet(new QPushButton(cube_)); playbackButton_->setObjectName(QStringLiteral("partyPlaybackButton"));
@@ -4715,7 +4717,7 @@ public:
         lyricsAction_->setChecked(enabled);
         karaokeGeometry_ = {};
         reportKaraoke();
-        updatePlaybackControl(); update();
+        updatePlaybackControl(); requestRepaint();
     }
     void showRequests(bool visible)
     {
@@ -4939,7 +4941,11 @@ protected:
         const double duration = number(state_.value(QStringLiteral("nowPlaying")).toObject(), "durationMs", 0);
         return duration > 0 ? unit(trackProgress() / duration) : 0;
     }
-    void invalidateLayer() { layerDirty_ = true; update(); }
+    void invalidateLayer() { layerDirty_ = true; requestRepaint(); }
+    // The overlay is repainted with the next frame, in the same pass as the
+    // cube's (scene::Scene::onFrame): a repaint asked for between two frames
+    // waits for the next step, so the window composites once per frame.
+    void requestRepaint() { repaintDue_ = true; }
     // The stage window's pace and limits: its frame and state poll
     // intervals, how often it repeats the karaoke report, how long it waits
     // to reload a changed commands file, the largest state or commands file
@@ -5908,7 +5914,7 @@ private:
             } else {
                 sourceLyricsError_ = QStringLiteral("Stihovi trenutačno nisu dostupni. Zatvori i ponovno otvori prikaz za novi pokušaj.");
             }
-            sourceLyricsBytes_.clear(); reply->deleteLater(); update();
+            sourceLyricsBytes_.clear(); reply->deleteLater(); requestRepaint();
         });
     }
     struct SourceLyricsFrame {
@@ -6517,7 +6523,9 @@ private:
         // its time-driven parts change, so only their regions are repainted; the
         // previous regions are included so that finished elements are erased.
         const QRegion animated = animatedRegion(t);
-        if (!(animated + animated_).isEmpty()) update(animated + animated_);
+        if (controlsDue_) { controlsDue_ = false; updatePlaybackControl(); }
+        if (repaintDue_) { repaintDue_ = false; update(); }
+        else if (!(animated + animated_).isEmpty()) update(animated + animated_);
         animated_ = animated;
     }
     QRegion animatedRegion(double t)
@@ -6684,7 +6692,9 @@ private:
         if (!covering && covered_.hidden() && (!covers_.empty() || !songCard_.isEmpty())) {
             covers_.clear(); songCard_ = QRectF(); layerDirty_ = true;
         }
-        if (layerDirty_) { update(); QMetaObject::invokeMethod(this, [this] { applyControlCover(); }, Qt::QueuedConnection); }
+        // Inside the cube's paint: the overlay and the controls under the
+        // cover follow with the next frame (requestRepaint, controlsDue_).
+        if (layerDirty_) { requestRepaint(); controlsDue_ = true; }
         const QRectF stageArea(0, 0, w, h);
         // The scene's actors of the frame before, which every flyer keeps its
         // side of while it overlaps them (FlyerSides).
@@ -8741,6 +8751,7 @@ private:
     QElapsedTimer waitClock_;
     QElapsedTimer ticked_;   // since the last tick, from a cube frame or the timer
     quint64 ticks_ = 0, frameTicks_ = 0; // every tick, and those on the scene's frame clock
+    bool repaintDue_ = false, controlsDue_ = false; // a repaint, and the controls' update, waiting for the next frame
     QString playbackWaitWords_;                                  // what the controls' wait says, kept while it fades out
     QString lyricsWaitLabel_, lyricsWaitReason_, lyricsWaitHint_; // what the lyrics card's wait says, kept while it fades out
     int lyricsWaitHintLines_ = 1;

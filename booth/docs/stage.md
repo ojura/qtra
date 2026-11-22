@@ -847,7 +847,10 @@ right after the cube asks for its next frame, so Qt paints the overlay's changes
 in the same pass as the cube's frame and the window composites once per frame. A
 step taken after the cube's paint, as the overlay did before, asks for a pass of
 its own between two cube frames, and the window composited about a quarter more
-often than the cube drew. A timer ticks only while no step comes (`tickCount`,
+often than the cube drew. A repaint the stage asks for between two frames, as
+when a state read changes what it shows, waits for the next step
+(`requestRepaint`), and so does the update of its controls after a state read
+or under an act's cover. A timer ticks only while no step comes (`tickCount`,
 `frameTickCount`; the scene reports `frameSteps` and `frameStepOwners`).
 
 ### Easing
