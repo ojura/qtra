@@ -38,9 +38,16 @@ the current act and reports `styleFileError`. Pass `stateFile:""` to return to
 direct style control. Both fields go to the next generation with the module's
 handover.
 
-The default remains `ring` for existing demo callers. Native style requests
-reject unknown names. `restore:true`, or the module's release entry point, removes
-the visualizer and restores the previous cube-step binding.
+The default style is `ring`. Native style requests reject unknown names.
+A coordinated drawing replacement changes the installed module ID and selects
+its drawing routine. The retained audio runtime keeps the same cube-step binding
+ID and owner through subsequent drawing replacements. `patch.entries` reports
+that owner and the selected binding; `module.list` reports the retained
+implementation's `runtimePath` for the installed generation.
+
+`restore:true`, or release of the installed generation, removes the visualizer
+and releases its binding using the original owner's context. If another module
+has since bound the cube step, its binding stays selected.
 
 Status includes `style`, `circularGeometry`, `cubeScale`, `vertices`, `captureHops`,
 `historyRows`, `historyCapacity`, `sensitivity`, `dynamicRangeDb`, `events` and
