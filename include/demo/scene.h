@@ -1155,6 +1155,7 @@ public:
         state.lastFrame = frame_;
         std::map<QString, Hold> held;
         float lowest = nearestActorDepth, highest = farthestActorDepth;   // the depth must lie between them
+        Bound behind, front;   // the holds that set lowest and highest
         for (const auto& other : others) {
             if (other.ground || other.front || other.name.startsWith(own) || !bounds.intersects(QRectF(other.bounds))) continue;
             const auto before = state.holds.find(other.name);
@@ -1168,12 +1169,19 @@ public:
             else hold.refusing = false;
             // Where that actor will be this frame, if it goes on as it moved.
             const float gap = margin + std::abs(moved), ahead = other.depth + moved;
-            if (hold.nearer) highest = std::min(highest, std::min(other.depth, ahead) - gap);
-            else lowest = std::max(lowest, std::max(other.depth, ahead) + gap);
+            if (hold.nearer) {
+                if (const float bound = std::min(other.depth, ahead) - gap; bound < highest) { highest = bound; front = {other.name, other.depth, moved}; }
+            } else if (const float bound = std::max(other.depth, ahead) + gap; bound > lowest) {
+                lowest = bound; behind = {other.name, other.depth, moved};
+            }
             held.emplace(other.name, hold);
         }
         state.holds = std::move(held);
-        if (lowest >= highest) { ++state.conflicts; return depth; }
+        if (lowest >= highest) {
+            ++state.conflicts;
+            state.lastConflict = {behind, front, lowest, highest};
+            return depth;
+        }
         // Strictly inside the bounds Frame::add accepts.
         return std::clamp(depth, std::nextafter(lowest, highest), std::nextafter(highest, lowest));
     }
@@ -1189,15 +1197,29 @@ public:
                 holds.append(QJsonObject{{QStringLiteral("actor"), actor},
                                          {QStringLiteral("side"), hold.nearer ? QStringLiteral("front") : QStringLiteral("behind")},
                                          {QStringLiteral("refusing"), hold.refusing}});
-            result.insert(name, QJsonObject{{QStringLiteral("holds"), holds}, {QStringLiteral("refused"), state.refused},
-                                            {QStringLiteral("conflicts"), state.conflicts},
-                                            {QStringLiteral("current"), state.lastFrame == frame_}});
+            QJsonObject entry{{QStringLiteral("holds"), holds}, {QStringLiteral("refused"), state.refused},
+                              {QStringLiteral("conflicts"), state.conflicts},
+                              {QStringLiteral("current"), state.lastFrame == frame_}};
+            // The last conflict: the actor it had to stay behind and the one
+            // it had to stay in front of, each with its depth and how far it
+            // moved in depth in the frame before, and the bounds they set.
+            if (state.conflicts > 0) {
+                const auto bound = [](const Bound& b) {
+                    return QJsonObject{{QStringLiteral("actor"), b.actor}, {QStringLiteral("depth"), b.depth}, {QStringLiteral("moved"), b.moved}};
+                };
+                entry.insert(QStringLiteral("lastConflict"), QJsonObject{
+                    {QStringLiteral("behind"), bound(state.lastConflict.behind)}, {QStringLiteral("front"), bound(state.lastConflict.front)},
+                    {QStringLiteral("lowest"), state.lastConflict.lowest}, {QStringLiteral("highest"), state.lastConflict.highest}});
+            }
+            result.insert(name, entry);
         }
         return result;
     }
 private:
     struct Hold { bool nearer = false, refusing = false; float depth = 0; };
-    struct Flyer { std::map<QString, Hold> holds; int refused = 0, conflicts = 0; quint64 lastFrame = 0; };
+    struct Bound { QString actor; float depth = 0, moved = 0; };
+    struct Conflict { Bound behind, front; float lowest = 0, highest = 0; };
+    struct Flyer { std::map<QString, Hold> holds; int refused = 0, conflicts = 0; quint64 lastFrame = 0; Conflict lastConflict; };
     std::map<QString, Flyer> flyers_;
     quint64 frame_ = 1;
 };
