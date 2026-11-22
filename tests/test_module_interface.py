@@ -360,6 +360,47 @@ class SameCode(unittest.TestCase):
         self.assertEqual(compared["deciding"], ["record:headers"])
 
 
+class KeepDeclaration(unittest.TestCase):
+    """What a module declares a change keeps of it (QTRA_KEEP): the record
+    step reads the JSON texts in its .qtra_keep section, one per translation
+    unit that declares, merges them, and fails the build for one that does not
+    follow the form (module_interface.keep_declaration)."""
+
+    def declared(self, *texts: bytes) -> dict | None:
+        with tempfile.TemporaryDirectory(prefix="qtra-keep-") as folder:
+            module = Path(folder) / "module.so"
+            shutil.copy2(BUILD / "agent_snippet_bind_probe.so", module)
+            if texts:
+                section = Path(folder) / "keep"
+                section.write_bytes(b"".join(text + b"\0" for text in texts))
+                subprocess.run(["objcopy", "--add-section", f"{module_interface.KEEP_SECTION}={section}",
+                                str(module)], check=True)
+            return module_interface.declared_keep(module.read_bytes())
+
+    def test_a_module_without_the_section_declares_nothing(self) -> None:
+        self.assertIsNone(self.declared())
+
+    def test_the_declarations_of_two_units_are_merged(self) -> None:
+        found = self.declared(b'{"objects": ["port"]}',
+                              b'{"requests": [{"request": {"status": true}, "fields": {"a.b": "rising"}}]}')
+        self.assertEqual(found, {"objects": ["port"],
+                                 "requests": [{"request": {"status": True}, "fields": {"a.b": "rising"}}]})
+
+    def test_a_declaration_that_does_not_follow_the_form_fails_the_record(self) -> None:
+        for text in (b"{not json", b'{"requests": [{"request": {}, "fields": {"a": "kept"}}]}'):
+            with self.subTest(text=text), self.assertRaises(RuntimeError):
+                self.declared(text)
+        with self.assertRaises(RuntimeError):
+            self.declared(b'{"requests": [{"request": {}, "fields": {"a": "equal"}}]}',
+                          b'{"requests": [{"request": {"status": true}, "fields": {"a": "equal"}}]}')
+
+    def test_the_built_party_modules_record_what_they_declare(self) -> None:
+        stage = module_interface.read(BUILD / "agent_snippet_party_stage.so") or {}
+        self.assertIn({"handover": True}, [spec["request"] for spec in stage.get("keep", {}).get("requests", [])])
+        endpoint = module_interface.read(BUILD / "agent_snippet_des.so") or {}
+        self.assertIn("qtraDes/qtraDesEngine", endpoint.get("keep", {}).get("objects", []))
+
+
 class BuiltFrom(unittest.TestCase):
     """What a record says its binary was built from: each translation unit's
     blob, the checkout's HEAD, and the files that were not HEAD's, in a scratch

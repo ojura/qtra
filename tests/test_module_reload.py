@@ -6,7 +6,9 @@ holds one value, hands it over through the host's stash
 (include/agent/module_handover.h) and declares its executor. Built with
 KEEPER_NO_CONVENTIONS, a keeper does none of that, as most sample snippets do
 not; KEEPER_NO_EXECUTOR leaves only the executor out. KEEPER_BUILD numbers a
-build in the keeper's answer, so a test can build changed code. Built with KEEPER_SHARED, a keeper joins an object
+build in the keeper's answer, so a test can build changed code. KEEPER_KEEP
+declares what a change keeps of the keeper (QTRA_KEEP): its value and the
+cube's view object. Built with KEEPER_SHARED, a keeper joins an object
 it shares with the other keepers (include/agent/shared_object.h), whose class is
 in the test's counter.h. `agentctl up` starts a host of
 the test's own on a private display, with freed memory poisoned so that a
@@ -99,6 +101,10 @@ void run(const RuntimeAgentHost* host)
     if (conventions) keeper.write(handover());
     module_handover::complete(host, {{"value", value}, {"build", KEEPER_BUILD}});
 }
+#ifdef KEEPER_KEEP
+// What a change keeps of a keeper: its value, and the cube's view object.
+QTRA_KEEP(R"({"objects": ["cubeView"], "requests": [{"request": {"handover": true}, "fields": {"value": "equal"}}]})");
+#endif
 const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnippet), KEEPER_NAME, &run, &release,
                                      declared};
 }
@@ -632,14 +638,18 @@ class ModuleReload(unittest.TestCase):
 
     # The checks of the host before and after a change (tools/host_state.py):
     # reload and up read the host before their first write and after their
-    # last, and their report's "checks" compares the two with what the
-    # manifest's "keep" lists. The keepers answer {"handover": true} without
-    # changing anything, so "value" is a field a manifest can keep.
+    # last, and their report's "checks" compares the two with what each
+    # installed generation declares a change keeps of it. Keepers built with
+    # KEEPER_KEEP declare their value, which they answer to {"handover": true}
+    # without changing anything.
 
-    def kept(self, manifest: dict, *names: str) -> dict:
-        manifest["keep"] = {"requests": [{"module": name, "request": {"handover": True}, "fields": {"value": "equal"}}
-                                         for name in names]}
-        (self.folder / "kept.json").write_text(json.dumps(manifest))
+    def kept(self, *files: str) -> dict:
+        """The keepers, with `files` built to declare what a change keeps of
+        them."""
+        manifest = self.keepers()
+        for file in files:
+            name, executor, extra = self.builds[file]
+            self.build_keeper(file, name, executor, *extra, "-DKEEPER_KEEP")
         return manifest
 
     @staticmethod
@@ -647,7 +657,7 @@ class ModuleReload(unittest.TestCase):
         return {result["check"]: result for result in report["checks"]["results"]}
 
     def test_a_reload_checks_that_the_others_stayed_and_its_successor_came_up(self) -> None:
-        manifest = self.kept(self.keepers(), "keeper a", "keeper b")
+        manifest = self.kept("a.so", "b.so")
         loaded = self.up(manifest, "a=one")
         found = self.results(loaded)
         self.assertTrue(loaded["checks"]["passed"], loaded["checks"])
@@ -656,8 +666,7 @@ class ModuleReload(unittest.TestCase):
         ids = {m["path"]: m["id"] for m in loaded["modules"]}
 
         self.change("a.so")
-        code, report = agentctl(self.environment, self.socket, "reload", str(self.build / "a.so"),
-                                "--manifest", str(self.folder / "kept.json"))
+        code, report = agentctl(self.environment, self.socket, "reload", str(self.build / "a.so"))
         self.assertEqual(code, 0, report)
         self.assertTrue(report["checks"]["passed"], report["checks"])
         found = self.results(report)
@@ -670,9 +679,12 @@ class ModuleReload(unittest.TestCase):
         self.assertEqual((found["keeper a#value"]["outcome"], found["keeper a#value"]["value"]), ("passed", "one"))
         self.assertEqual((found["keeper b#value"]["outcome"], found["keeper b#value"]["value"]),
                          ("passed", "from the manifest"))
-        self.assertEqual(report["checks"]["requests"],
-                         [{"module": "keeper a", "request": {"handover": True}},
-                          {"module": "keeper b", "request": {"handover": True}}])
+        # Each reading sent each declaring generation its own request.
+        self.assertEqual([(r["module"], r["moduleId"], r["request"]) for r in report["checks"]["requests"]["before"]],
+                         [("keeper a", ids["a.so"], {"handover": True}), ("keeper b", ids["b.so"], {"handover": True})])
+        self.assertEqual([r["moduleId"] for r in report["checks"]["requests"]["after"]],
+                         [str(report["loaded"]["moduleId"]), ids["b.so"]])
+        self.assertEqual(found["object:cubeView"]["outcome"], "passed", found["object:cubeView"])
         self.assertNotIn("rollback", report["checks"])
 
         # up replaces through the same reload and reports the same checks.
@@ -684,10 +696,10 @@ class ModuleReload(unittest.TestCase):
         self.assertEqual(found["stayed"]["compared"], 3)
 
     def test_a_kept_field_that_changes_fails_with_both_values(self) -> None:
-        manifest = self.kept(self.keepers(), "keeper a")
+        manifest = self.kept("a.so")
         ids = {m["path"]: m["id"] for m in self.up(manifest, "a=one")["modules"]}
         code, report = agentctl(self.environment, self.socket, "reload", str(self.build / "a.so"),
-                                "--manifest", str(self.folder / "kept.json"), "--request", '{"value": "two"}')
+                                "--request", '{"value": "two"}')
         self.assertEqual(code, 1, report)
         self.assertTrue(report["installed"], report)
         self.assertFalse(report["checks"]["passed"])
@@ -704,17 +716,16 @@ class ModuleReload(unittest.TestCase):
         self.assertEqual((rollback["handover"]["key"], rollback["handover"]["record"]["value"]), ("keeper a/handover", "one"))
 
     def test_an_expected_change_passes_and_one_that_did_not_happen_fails(self) -> None:
-        manifest = self.kept(self.keepers(), "keeper a", "keeper b")
+        manifest = self.kept("a.so", "b.so")
         self.up(manifest, "a=one")
         code, report = agentctl(self.environment, self.socket, "reload", str(self.build / "a.so"),
-                                "--manifest", str(self.folder / "kept.json"), "--request", '{"value": "two"}',
-                                "--expect-change", "keeper a#value")
+                                "--request", '{"value": "two"}', "--expect-change", "keeper a#value")
         self.assertEqual(code, 0, report)
         found = self.results(report)
         self.assertEqual((found["keeper a#value"]["outcome"], found["keeper a#value"]["expectChange"]),
                          ("changed as planned", True))
         code, report = agentctl(self.environment, self.socket, "reload", str(self.build / "a.so"),
-                                "--manifest", str(self.folder / "kept.json"), "--expect-change", "keeper b#value")
+                                "--expect-change", "keeper b#value")
         self.assertEqual(code, 1, report)
         found = self.results(report)
         self.assertEqual(found["keeper b#value"]["outcome"], "failed")
@@ -723,7 +734,7 @@ class ModuleReload(unittest.TestCase):
         # A check the change could not run is refused before anything is loaded.
         before = len(self.client().request("module.list", {}))
         code, refused = agentctl(self.environment, self.socket, "reload", str(self.build / "a.so"),
-                                 "--manifest", str(self.folder / "kept.json"), "--expect-change", "keeper z#value")
+                                 "--expect-change", "keeper z#other")
         self.assertEqual(code, 2, refused)
         self.assertIn("no such check", refused["stderr"])
         self.assertEqual(len(self.client().request("module.list", {})), before)
@@ -754,21 +765,25 @@ class ModuleReload(unittest.TestCase):
         self.assertEqual(found["stayed"]["outcome"], "passed", found["stayed"])
 
     def test_the_plan_lists_the_checks(self) -> None:
-        manifest = self.kept(self.keepers(), "keeper a")
-        manifest["keep"]["objects"] = ["cubeView"]
-        (self.folder / "kept.json").write_text(json.dumps(manifest))
+        manifest = self.kept("a.so")
+        path = self.folder / "manifest.json"
+        path.write_text(json.dumps(manifest))
         for started in (False, True):
             if started:
                 self.up(manifest, "a=one")
-            status, plan = agentctl(self.environment, self.socket, "up", "--plan", str(self.folder / "kept.json"),
+                self.change("a.so")
+            status, plan = agentctl(self.environment, self.socket, "up", "--plan", str(path),
                                     "--build-dir", str(self.build), "--expect-change", "object:cubeView")
             with self.subTest(hostRunning=started):
                 self.assertEqual(status, 0, plan)
                 checks = {c["check"]: c for c in plan["checks"]["checks"]}
+                # A module not loaded yet is named by its file; one the plan
+                # replaces, by its installed generation's name.
+                label = "keeper a" if started else str(self.build / "a.so")
                 self.assertEqual(list(checks), ["host", "stayed", "successor:<name>", "patch.entries", "shared.index",
-                                                "object:cubeView", "keeper a#value"])
+                                                "object:cubeView", f"{label}#value"])
                 self.assertTrue(checks["object:cubeView"]["expectChange"])
-                self.assertEqual(plan["checks"]["requests"], [{"module": "keeper a", "request": {"handover": True}}])
+                self.assertEqual(plan["checks"]["requests"], [{"module": label, "request": {"handover": True}}])
 
 
 if __name__ == "__main__":

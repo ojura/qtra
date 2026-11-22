@@ -279,11 +279,12 @@ class PartyReload(unittest.TestCase):
         self.assertEqual(self.run_module(dance, "gui")["act"], "kolo")
         self.assertEqual(sum(1 for o in self.client.request("object.list", {}) if o.get("objectName") == "partyDance"), 1)
 
-    def test_a_reload_with_the_manifest_checks_everything_its_keep_lists(self) -> None:
-        # The manifest's "keep" (tools/host_state.py) lists what a change to
-        # the party's host keeps; reload --manifest reads the host before and
-        # after and compares. Each of its checks is compared here and passes,
-        # and an engine object that stays is reported as such.
+    def test_a_reload_checks_what_the_party_modules_declare_they_keep(self) -> None:
+        # The stage, the dance and the controller's endpoint declare what a
+        # change keeps of them (QTRA_KEEP, read from their interface records by
+        # tools/host_state.py); a reload reads the host before and after and
+        # compares. Each declared check is compared here and passes.
+        import module_interface
         ids = {path: module["id"] for path, module in self.up().items()}
         stage = ids["agent_snippet_party_stage.so"]
         self.run_module(stage, "gui", composerDraft={"text": "Provjera prije i poslije.", "cursor": 2, "anchor": 2},
@@ -292,16 +293,20 @@ class PartyReload(unittest.TestCase):
         # The stage retains its drawing runtime and the dance does not, so the
         # two are replaced together by releasing first.
         status, report = self.agentctl("reload", str(BUILD / "agent_snippet_party_stage.so"),
-                                       str(BUILD / "agent_snippet_party_dance.so"), "--release-first",
-                                       "--manifest", str(MANIFEST))
+                                       str(BUILD / "agent_snippet_party_dance.so"), "--release-first")
         self.assertEqual(status, 0, report)
         self.assertIsNone(self.stage.process.poll(), "the host ended during the reload")
         results = {result["check"]: result for result in report["checks"]["results"]}
-        keep = json.loads(MANIFEST.read_text())["keep"]
-        listed = [f"object:{name}" for name in keep["objects"]]
-        listed += [f"{spec['module']}#{field}" for spec in keep["requests"] for field in spec["fields"]]
+        names = {"agent_snippet_party_stage.so": "LARICS / LYRICS party stage",
+                 "agent_snippet_party_dance.so": "LARICS procedural party dance", "agent_snippet_des.so": None}
+        declared = []
+        for path, name in names.items():
+            keep = module_interface.read(BUILD / path)["keep"]
+            declared += [f"object:{o}" for o in keep["objects"]]
+            declared += [f"{name}#{field}" for spec in keep["requests"] for field in spec["fields"]]
+        self.assertIn("object:qtraDes/qtraDesEngine", declared)
         for name in ["host", "stayed", "patch.entries", "shared.index", "successor:LARICS / LYRICS party stage",
-                     "successor:LARICS procedural party dance", *listed]:
+                     "successor:LARICS procedural party dance", *declared]:
             with self.subTest(check=name):
                 # A performer is listed in keepClear.avoids only once it has
                 # moved out of a region, which a stage that has just come up
@@ -311,7 +316,7 @@ class PartyReload(unittest.TestCase):
         self.assertEqual(results["LARICS procedural party dance#lensZoom"]["value"], False)
         self.assertTrue(results["LARICS / LYRICS party stage#composerDraft.composerId"]["value"])
         self.assertEqual(results["LARICS / LYRICS party stage#des.problems"]["value"], [])
-        # The status the checks read changes nothing: the installed marks are
+        # The requests the checks send change nothing: the installed marks are
         # the new generations' and stay theirs.
         for result in report["reloads"]:
             name = result["loaded"]["name"]

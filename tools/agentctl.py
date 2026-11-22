@@ -389,7 +389,7 @@ def deliver_command(client: AgentClient, args: argparse.Namespace) -> tuple[int,
     # everything else stays.
     import host_state
     watch = host_state.Watch(client, expect=args.expect_change, timeout=args.timeout)
-    host_state.check_expected(args.expect_change, watch.keep)
+    watch.prepare([])
     watch.before()
     try:
         module_id, bound = deliver_units.load_and_bind(client, delivery)
@@ -1386,6 +1386,13 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
     # loaded, so a refusal leaves every installed generation as it was. A
     # verdict the records do not settle is left to the host's own check.
     refused = [plan for plan in plans if (plan.get("predicted") or {}).get("admitted") is False]
+    # What the files this would load declare a change keeps of them, before
+    # anything is written (host_state.Watch.prepare).
+    if watch is not None:
+        watch.prepare([{"name": (plan["current"] or {}).get("name"), "file": plan["source"]}
+                       for plan in plans if plan["action"] != "reuse"]
+                      + [{"name": extra.get("name"), "file": extra["source"]}
+                         for extra in shared.get("added", []) if extra.get("source")])
     if plan_only:
         # What this call would do, from the same decisions, without acting.
         report["plan"] = True
@@ -1407,8 +1414,7 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
         if refused:
             report["note"] = f"the host would refuse {', '.join(p['spec']['path'] for p in refused)}"
         if watch is not None:
-            import host_state
-            report["checks"] = host_state.plan(watch.keep, watch.expect)
+            report["checks"] = watch.plan()
         return (1 if refused else 0), report
     if refused:
         report["hostRecord"] = host_found
@@ -1593,8 +1599,6 @@ def host_up(args: argparse.Namespace) -> int:
 
     manifest_path = Path(args.manifest).expanduser().resolve()
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    keep = host_state.keep_from(manifest)
-    host_state.check_expected(args.expect_change, keep)
     build = Path(args.build_dir or default_build_dir()).expanduser().resolve()
     socket_path = Path(args.socket).expanduser().absolute()
     if not manifest.get("host"):
@@ -1616,9 +1620,11 @@ def host_up(args: argparse.Namespace) -> int:
     with file_lock.exclusive(Path(f"{socket_path}.launch.lock")):
         client = attach_host(socket_path)
         if client is None and args.plan:
+            watch = host_state.Watch(None, expect=args.expect_change, allow_split=args.allow_layout_split)
+            watch.prepare([{"name": None, "file": build / spec["path"]} for spec in manifest.get("modules", [])])
             print_json({"plan": True, "socket": str(socket_path), "started": False,
                         "note": "no host listens on the socket; up would start one and load every module with its request",
-                        "checks": host_state.plan(keep, args.expect_change)},
+                        "checks": watch.plan()},
                        args.compact)
             return 0
         try:
@@ -1654,7 +1660,7 @@ def host_up(args: argparse.Namespace) -> int:
             stash = None
             if args.stash_file and not args.plan:
                 stash = persist_stash(client, Path(args.stash_file).expanduser().resolve(), restore=process is not None)
-            watch = host_state.Watch(client, keep, expect=args.expect_change, allow_split=args.allow_layout_split,
+            watch = host_state.Watch(client, expect=args.expect_change, allow_split=args.allow_layout_split,
                                      timeout=args.timeout)
             try:
                 code, report = bring_up(client, manifest, build, variables, reload=not args.no_reload,
@@ -1963,8 +1969,8 @@ def build_parser() -> argparse.ArgumentParser:
                     "output, and leaves the rest, also a module whose file differs only in where it "
                     "came from (sameCodeDespite in the report). After a crash it starts a new host and "
                     "brings the same modules up again. It reads the host before its first write and after its "
-                    "last, and its report's checks compare the two (tools/host_state.py), with what the "
-                    "manifest's \"keep\" field lists; a failed check makes the exit code 1. The host runs as a "
+                    "last, and its report's checks compare the two (tools/host_state.py), with what each "
+                    "module declares a change keeps of it; a failed check makes the exit code 1. The host runs as a "
                     "live host, in a scope of its own with a high CPU weight on the cores kept for live hosts, "
                     "unless the caller runs as background work, as a test does (tools/cpu_weight.py); the "
                     "report's cpu says where.",
@@ -1988,9 +1994,6 @@ def build_parser() -> argparse.ArgumentParser:
                     help="the file the host keeps persisted stash entries in, such as the modules' handovers; a "
                          "host up starts takes them back from it, so its modules come up as they were before a crash")
 
-    reload_cmd.add_argument("--manifest",
-                            help="a manifest whose \"keep\" field lists what the reload must keep (tools/host_state.py), "
-                                 "such as the one up brought the modules up with")
     for command in (reload_cmd, up, patch):
         command.add_argument(
             "--expect-change", action="append", default=[], metavar="CHECK",
@@ -2204,12 +2207,10 @@ def main(argv: list[str] | None = None) -> int:
                 if args.executor == "object" and target is None:
                     raise ValueError("object executor requires --target-name or --target-id")
                 import host_state
-                keep = host_state.keep_from(json.loads(Path(args.manifest).expanduser().read_text(encoding="utf-8"))
-                                            if args.manifest else None)
-                host_state.check_expected(args.expect_change, keep)
-                watch = host_state.Watch(client, keep, expect=args.expect_change,
+                watch = host_state.Watch(client, expect=args.expect_change,
                                          allow_split=args.allow_layout_split, timeout=args.timeout)
                 files = [module_from(args, path)[0] for path in args.paths]
+                watch.prepare([{"name": None, "file": file} for file in files])
                 try:
                     code, results, shared = reload_modules(
                         client, files, replace=args.replace or None,

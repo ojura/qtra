@@ -57,6 +57,14 @@ in the same form, by this file and nothing else:
            of that code as this module compiled it, which write_record also
            writes into the module's join record. Empty when it joins none.
            shared_splits compares identities; admission does not.
+  keep     what a change to the running host keeps of the module, as the
+           module declares it in its source (QTRA_KEEP,
+           include/agent/module_handover.h): {"objects": [name or path of
+           names, ...], "requests": [{"request": {...}, "fields": {path:
+           rule}}, ...]}, checked by keep_declaration, which names the rules
+           (KEEP_RULES). agentctl's checks before and after a change read it
+           from each installed generation's file (tools/host_state.py).
+           Absent when the module declares nothing.
 
 Two records agree when every header both read has the same digest, and the
 layouts agree. sourceBlobs, revision, buildDir, context and oracleOptions
@@ -108,6 +116,15 @@ from cpu_weight import run_in_background  # noqa: E402
 import elf_file  # noqa: E402
 
 SECTION = ".qtra_interface"
+# The section QTRA_KEEP puts a module's declaration in (keep).
+KEEP_SECTION = ".qtra_keep"
+# The rules a declared field follows from the reading before a change to the
+# one after it (tools/host_state.py compares by them).
+KEEP_RULES = {
+    "equal": "the value after equals the value before",
+    "rising": "a number that is the same or larger after",
+    "changes": "the value may change; both values are reported",
+}
 # How a header's digest is made. A running host keeps the record it was built
 # with for as long as it runs, so a record made another way is reported as
 # such and not as differing headers.
@@ -589,6 +606,63 @@ def joined_header(spelling: str, compilation: tuple[Sequence[str], Path, Path],
     return next(iter(matches), None)
 
 
+def keep_declaration(value: Any, where: str = "the declaration") -> dict:
+    """A module's declaration of what a change keeps of it (the record's
+    "keep"), checked and in its one form: {"objects": [...], "requests":
+    [{"request": {...}, "fields": {path: rule}}]}. Raises ValueError for one
+    that does not follow it."""
+    if not isinstance(value, Mapping):
+        raise ValueError(f'{where} must be a JSON object with "objects" and "requests"')
+    unknown = sorted(set(value) - {"objects", "requests"})
+    if unknown:
+        raise ValueError(f"{where} has fields it does not define: {', '.join(unknown)}")
+    objects = value.get("objects") or []
+    if not isinstance(objects, list) or not all(isinstance(o, str) and o.strip("/") for o in objects):
+        raise ValueError(f'{where}: "objects" must be a list of object names or paths of names')
+    requests = value.get("requests") or []
+    if not isinstance(requests, list):
+        raise ValueError(f'{where}: "requests" must be a list')
+    seen: set[str] = set()
+    for spec in requests:
+        if (not isinstance(spec, Mapping) or set(spec) != {"request", "fields"}
+                or not isinstance(spec["request"], Mapping) or not isinstance(spec["fields"], Mapping)
+                or not spec["fields"]):
+            raise ValueError(f'{where}: each request is {{"request": {{...}}, "fields": {{field: rule}}}}')
+        for field, rule in spec["fields"].items():
+            if rule not in KEEP_RULES:
+                raise ValueError(f"{where}: {field}: the rule must be one of {', '.join(KEEP_RULES)}, not {rule!r}")
+            if field in seen:
+                raise ValueError(f"{where}: {field} is listed twice")
+            seen.add(field)
+    return {"objects": list(dict.fromkeys(objects)),
+            "requests": [{"request": dict(spec["request"]), "fields": dict(spec["fields"])} for spec in requests]}
+
+
+def declared_keep(data: bytes) -> dict | None:
+    """What a linked module declares a change keeps of it: the JSON text
+    QTRA_KEEP put in its .qtra_keep section, one per translation unit that
+    declares, merged and checked (keep_declaration). None without the
+    section. Raises RuntimeError for a declaration that does not follow the
+    form, so the build that records it fails."""
+    section = next((s for s in elf_file.sections(data) if s.name == KEEP_SECTION), None)
+    if section is None:
+        return None
+    merged: dict = {"objects": [], "requests": []}
+    for text in bytes(data[section.offset:section.offset + section.size]).split(b"\0"):
+        if not text.strip():
+            continue
+        try:
+            one = keep_declaration(json.loads(text), "QTRA_KEEP")
+        except ValueError as exc:
+            raise RuntimeError(f"the module's QTRA_KEEP does not declare what a change keeps of it: {exc}") from exc
+        merged["objects"] += one["objects"]
+        merged["requests"] += one["requests"]
+    try:
+        return keep_declaration(merged, "QTRA_KEEP")
+    except ValueError as exc:
+        raise RuntimeError(f"the module's QTRA_KEEP declarations together are not one declaration: {exc}") from exc
+
+
 def write_record(binary: Path, compilations: Sequence[tuple[Sequence[str], Path, Path]], places: Places,
                  build_dir: Path | None = None, extra: Mapping[str, Any] | None = None) -> dict:
     """The one step that writes a linked module's interface record, for a CMake
@@ -633,6 +707,9 @@ def write_record(binary: Path, compilations: Sequence[tuple[Sequence[str], Path,
         os.chmod(scratch, binary.stat().st_mode)
         os.replace(scratch, binary)
     record["shares"] = shares
+    keep = declared_keep(bytes(data))
+    if keep is not None:
+        record["keep"] = keep
     embed(binary, record)
     return record
 

@@ -328,7 +328,9 @@ not follow them.
   no installed mark, no handover write, no configuration. Every other run marks
   its generation installed and writes its handover, so a tool that reads a
   module sends one of these two, as agentctl's checks before and after a change
-  do (README, "Checking the host before and after a change").
+  do (README, "Checking the host before and after a change"). A module states
+  which of its fields such a change keeps with `QTRA_KEEP`, which the build
+  copies into its interface record.
   `module_handover::Keeper` persists the entry (`stash_persist`), so it
   survives a crash of the host (the stash file, below).
 - **Protocol commands:** `command_install` (agent_abi.h) puts a module's

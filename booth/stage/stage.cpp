@@ -9063,6 +9063,15 @@ private:
 };
 
 QPointer<PartyStage> stage;
+// What a change to the host keeps of the stage (module_handover.h): the
+// composer's identity and draft revision from the handover, and from the
+// status the controller's problems and steps and what each performer keeps
+// clear of.
+QTRA_KEEP(R"({"requests": [
+    {"request": {"handover": true},
+     "fields": {"composerDraft.composerId": "equal", "composerDraft.draftRevision": "rising"}},
+    {"request": {"status": true},
+     "fields": {"des.problems": "equal", "des.steps": "rising", "keepClear.avoids.*": "equal"}}]})");
 // The commands the DJ agent last declared through a run request, which a new
 // generation declares again.
 QJsonArray agentCommands;

@@ -265,6 +265,11 @@ private:
 QPointer<Endpoint> endpoint;
 
 constexpr const char* descriptorName = "discrete-event controller endpoint";
+// What a change to the host keeps (module_handover.h): the controller's port,
+// which its clients' registrations live under, and the engine installed on it,
+// which only an engine takeover replaces ({"install": true}, planned with
+// agentctl's --expect-change object:qtraDes/qtraDesEngine).
+QTRA_KEEP(R"({"objects": ["qtraDes", "qtraDes/qtraDesEngine"]})");
 // The endpoint hands nothing over through the stash: its clients'
 // registrations belong to objects under the controller's port and stay there
 // through a reload, and the next generation finds them (see clientName). It

@@ -36,6 +36,23 @@
 #include <QJsonObject>
 #include <QString>
 
+// What a change to the running host keeps of this module, declared beside the
+// code that produces it: a JSON object
+//     {"objects": [<object name or path of names>, ...],
+//      "requests": [{"request": {"status": true}, "fields": {"a.b": "equal"}}]}
+// whose objects keep their id and address, and whose requests, each one that
+// changes nothing ({"handover": true} or {"status": true}), answer fields
+// that follow their rule: "equal", "rising" (a number, the same or larger) or
+// "changes" (reported). Put it once in a translation unit of the module, at
+// namespace scope:
+//     QTRA_KEEP(R"({"requests": [{"request": {"status": true}, "fields": {"lens": "equal"}}]})");
+// The build checks it and copies it into the module's interface record
+// ("keep", tools/module_interface.py), and agentctl's reload, up and patch
+// --deliver read it from the file of every installed generation before and
+// after a change and compare (tools/host_state.py).
+#define QTRA_KEEP(json) \
+    [[gnu::used, gnu::section(".qtra_keep")]] static const char qtraKeepDeclaration[] = json
+
 namespace module_handover {
 
 inline QByteArray key(const char* descriptor, const char* what)

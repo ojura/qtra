@@ -1877,6 +1877,11 @@ private:
 };
 
 QPointer<PartyDance> dance;
+// What a change to the host keeps of the dance (module_handover.h): the lens
+// setting, the act timer (its interval and where in it the rotation is) and
+// the act clock the dancers move by, which a new generation continues.
+QTRA_KEEP(R"({"requests": [{"request": {"status": true},
+    "fields": {"lensZoom": "equal", "formIntervalMs": "equal", "formPhaseMs": "equal", "clockSeconds": "rising"}}]})");
 constexpr const char* descriptorName = "LARICS procedural party dance";
 module_handover::Keeper keeper;
 // Everything a new generation needs to come up as this one is, in the fields

@@ -1484,46 +1484,53 @@ they were started in, and the cores and the slice are set all the same.
 write and again after their last, and their answer's `checks` section compares
 the two readings (`tools/host_state.py` states every rule). The readings take
 `hello`, `module.list`, `patch.entries`, the index of shared objects, and what
-the manifest's `keep` field lists. The core's checks hold for every
-application: `host` (the same process), `stayed` (every module that was not
-replaced is identical in every `module.list` field, and every module that
-appeared is one the change loaded), `successor:<descriptor name>` (each
-replaced or loaded module is the installed generation of its name, admitted,
-and ran under the executor its descriptor declares), `patch.entries` (only the
-replaced modules' bindings moved, to their successors, and every other entry
-is unchanged field for field) and `shared.index` (one identity per shared
-object, and every join held by an installed generation).
+each installed generation declares a change keeps of it. The core's checks
+hold for every application: `host` (the same process), `stayed` (every module
+that was not replaced is identical in every `module.list` field, and every
+module that appeared is one the change loaded), `successor:<descriptor name>`
+(each replaced or loaded module is the installed generation of its name,
+admitted, and ran under the executor its descriptor declares), `patch.entries`
+(a module replaced by releasing it first hands its bindings, and those of the
+runtime it took over in an earlier coordinated replacement, to its successor;
+a coordinated replacement keeps every binding as it was; every other entry is
+unchanged field for field) and `shared.index` (one identity per shared object,
+and every join held by an installed generation).
 
-An application lists what its own state keeps in its manifest:
+A module declares what a change keeps of its own state in its source, beside
+the code that produces it (`QTRA_KEEP`, `include/agent/module_handover.h`):
 
-```json
-"keep": {
-  "objects": ["registry", "port/engine"],
-  "requests": [{"module": "<descriptor name>", "request": {"status": true},
-                "fields": {"steps": "rising", "problems": "equal", "clock": "changes"}}]}
+```cpp
+QTRA_KEEP(R"({"objects": ["registry", "port/engine"],
+              "requests": [{"request": {"status": true},
+                            "fields": {"steps": "rising", "problems": "equal", "clock": "changes"}}]})");
 ```
 
-An object, named by its object name or by a path of names, keeps its id and
-address (`object:<name>`). A request goes to the installed generation of the
-module with that descriptor name, and each field of its answer follows its
-rule: `equal`; `rising`, a number that is the same or larger after; or
-`changes`, reported but allowed to change (`<descriptor name>#<field>`, where a
-`*` in the field's path compares every key both answers have). The request must
-change nothing: `{"handover": true}`, or `{"status": true}` for a module that
-answers it ([protocol](docs/protocol.md#module-handover)). `up` reads its
-manifest's `keep`; `reload --manifest FILE` reads another's, such as the one
-`up` brought the modules up with. A change planned to alter what a check
-covers, such as an engine takeover that replaces an object, says so with
-`--expect-change <check>`: the check then passes when the value changed and
-fails when it did not. `up --plan` lists the checks and the requests the
+The build checks the declaration and copies it into the module's interface
+record (`keep`), and each reading reads it from the file of every installed
+generation, so a plain `reload` checks what the code running in the host
+declares. An object, named by its object name or by a path of names, keeps its
+id and address (`object:<name>`). A request goes to the module's installed
+generation, and each field of its answer follows its rule: `equal`; `rising`,
+a number that is the same or larger after; or `changes`, reported but allowed
+to change (`<descriptor name>#<field>`, where a `*` in the field's path
+compares every key both answers have). The request must change nothing:
+`{"handover": true}`, or `{"status": true}` for a module that answers it
+([protocol](docs/protocol.md#module-handover)). A generation built before its
+module declared anything is sent nothing, and its fields are not compared. A
+change planned to alter what a check covers, such as an engine takeover that
+replaces an object, says so with `--expect-change <check>`: the check then
+passes when the value changed and fails when it did not, and an
+`--expect-change` that names no check this change could run is refused before
+anything is written. `up --plan` lists the checks and the requests the
 readings would send.
 
 A failed check is reported with both values and makes the exit code 1; it
-takes nothing back by itself. The section's `rollback` lists, for each
-replacement, the generation it replaced and the file that one was loaded from,
-and the handover the new generation came up from, which the stash still holds.
-A change that stops with an error after the first reading prints the error
-together with the checks of what the host holds then.
+takes nothing back by itself, and the report's own fields still say what was
+installed. The section's `rollback` lists, for each replacement, the
+generation it replaced and the file that one was loaded from, and the handover
+the new generation came up from, which the stash still holds. A change that
+stops with an error after the first reading prints the error together with the
+checks of what the host holds then.
 
 ### Refusing a module built against a different host interface
 
