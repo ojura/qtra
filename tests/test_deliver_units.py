@@ -220,8 +220,9 @@ class UsedOnlyByTheSet(unittest.TestCase):
         return lambda name: name not in delivered
 
     def check(self, name: str, statics: list, functions: list, entered, callers=None):
-        return deliver_units.used_only_by_the_set(name, "unit.cpp", statics, functions, self.LAYOUTS, entered,
-                                                  callers or self.callers)
+        evidence = deliver_units.LocalEvidence({f: [] for f in functions}, [(n, {kind}) for n, kind in statics])
+        return deliver_units.used_only_by_the_set(name, "unit.cpp", functions, self.LAYOUTS, entered,
+                                                  callers or self.callers, evidence)
 
     def test_admitted_when_the_functions_taking_it_and_their_callers_are_delivered(self) -> None:
         why = self.check(self.LOCAL, [], [self.CONSIDER, self.VISIT],
@@ -246,6 +247,32 @@ class UsedOnlyByTheSet(unittest.TestCase):
 
     def test_refused_for_a_class_that_other_units_can_use(self) -> None:
         self.assertIsNone(self.check("ns::Tables", [], [], lambda name: True))
+
+    def test_lexical_blocks_and_local_container_types_are_read_from_debug_information(self):
+        text = r"""
+namespace ns { namespace { struct Tables { long a; }; } }
+extern "C" void consume(void*);
+extern "C" void visit(bool use) {
+    if (use) {
+        struct Box { ns::Tables value; };
+        Box local{};
+        consume(&local.value);
+    }
+}
+extern "C" int independent(int arg) { int local = arg * 2; return local; }
+"""
+        with tempfile.TemporaryDirectory() as raw:
+            obj = compile_object(Path(raw), "locals", text, "-O0", "-g")
+            evidence = deliver_units.LocalEvidence()
+            layouts = deliver_units.layouts_in(obj, locals=evidence)
+        self.assertIn(("local", {self.LOCAL, "Box"}), evidence.functions["visit"])
+        check = deliver_units.used_only_by_the_set
+        self.assertIsNone(check(self.LOCAL, "locals.cpp", ["visit", "independent"], layouts,
+                                lambda name: name == "visit", lambda _: [], evidence))
+        self.assertIsNotNone(check(self.LOCAL, "locals.cpp", ["visit", "independent"], layouts,
+                                   lambda name: name == "independent", lambda _: [], evidence))
+        self.assertIsNone(check(self.LOCAL, "locals.cpp", ["visit", "independent"], layouts,
+                                lambda name: name == "independent", lambda _: [], deliver_units.LocalEvidence()))
 
     def test_the_difference_reports_its_class_and_skips_an_admitted_one(self) -> None:
         base = {"Outer": deliver_units.Layout("Outer", 8, [("inner", 0, "Inner*")]),
@@ -579,7 +606,8 @@ class DeliveryPlan(unittest.TestCase):
         manifest.write_text("{}")
         graph_path(self.build, build_id).write_text(json.dumps({
             "objects": objects, "functions": {symbol: {"definedIn": [i]}
-                                              for i, symbol in enumerate(symbols.values())},
+                                              for i, names in enumerate(symbols.values())
+                                              for symbol in ((names,) if isinstance(names, str) else names)},
         }))
         return binary, record, {"uid": os.getuid(), "buildId": build_id, "builtFrom": record["revision"],
                                 "coverageManifest": str(manifest)}
@@ -666,6 +694,47 @@ int value(const Holder& h) { return h.flags.second; }
         source.write_text(text.replace("WIDTH", "2").replace("REST", "6"))
         with self.assertRaisesRegex(deliver_units.PatchRefused, "Flags: its layout differs.*bit-field"):
             self.plan()
+
+    def test_private_layout_admission_checks_outside_local_objects(self):
+        private = """
+namespace {
+struct Hidden { int a; int b; };
+__attribute__((noipa)) int readHidden(const Hidden& p) { return p.b; }
+}
+extern "C" int value(int a) { Hidden local{a, a}; return readHidden(local); }
+"""
+        positive = 'extern "C" int outside(int a) { int local = a * 3; return local; }\n'
+        negative = """
+extern "C" __attribute__((noipa)) int erased(void* p) { return readHidden(*static_cast<Hidden*>(p)); }
+extern "C" int outside(int a) {
+    if (a) {
+        struct Box { Hidden p; };
+        Box local{{a, a}};
+        return erased(&local.p);
+    }
+    return 0;
+}
+"""
+        helper = "_ZN12_GLOBAL__N_110readHiddenERKNS_6HiddenE"
+        opaque = negative[:negative.index('extern "C" int outside')] + (
+            'extern "C" int outside(int a) { return erased(new Hidden{a, a}); }\n')
+        for term, outside in (("positive", positive), ("negative", negative), ("opaque", opaque)):
+            with self.subTest(term=term):
+                source = self.repo / self.UNIT
+                source.write_text(private + outside)
+                names = ["value", "outside", helper] + (["erased"] if term != "positive" else [])
+                binary, _, hello = self.build_host(term, {self.UNIT: names})
+                self.start(binary, hello)
+                source.write_text((private + outside).replace("int b;", "int inserted; int b;"))
+                if term != "positive":
+                    reason = "outside has local of the changed type" if term == "negative" else "opaque parameter"
+                    with self.assertRaisesRegex(deliver_units.PatchRefused, "Hidden: its layout differs.*" + reason):
+                        self.plan(name=term + "-plan", functions=["value", helper])
+                else:
+                    plan = self.plan(name=term + "-plan", functions=["value", helper])
+                    hidden = next(item for item in plan.layouts if item["name"].endswith("::Hidden"))
+                    self.assertTrue(hidden["differs"])
+                    self.assertNotIn("outside", [m["name"] for m in plan.members])
 
     def test_release_only_source_change_is_a_delivery_member(self):
         text = '''

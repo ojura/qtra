@@ -24,12 +24,6 @@ Limits of this version, each with what removes it:
 - A class whose layout differs is refused unless only the set's code creates
   and uses its objects; a conversion run at bind, which rewrites each live
   object to the tree's layout, would remove that refusal.
-- used_only_by_the_set reads the parameters of functions, not their local
-  variables.
-  A function outside the set that creates an object in a local variable and
-  passes it to an entry member through a void* parameter is not detected.
-  Reading each function's local variables from the debug information would
-  detect it.
 - A function that ran at the host's start and is not called again (the
   command table's registration, a unit's initializer) gains nothing from
   being rebound; its change takes effect through a run-once function at bind,
@@ -174,14 +168,22 @@ class Layout:
     bit_fields: dict[int, dict[str, str]] = dataclasses.field(default_factory=dict)
 
 
-def layouts_in(obj: pathlib.Path, statics: list[tuple[str, str]] | None = None) -> dict[str, Layout]:
+@dataclasses.dataclass
+class LocalEvidence:
+    """Types of values in each function, by its concrete DWARF subprogram."""
+    functions: dict[str, list[tuple[str, set[str] | None]]] = dataclasses.field(default_factory=dict)
+    statics: list[tuple[str, set[str] | None]] = dataclasses.field(default_factory=list)
+    opaque_parameters: set[str] = dataclasses.field(default_factory=set)
+    unowned: bool = False
+
+
+def layouts_in(obj: pathlib.Path, locals: LocalEvidence | None = None) -> dict[str, Layout]:
     """Every complete class, struct, union and enum an object's debug
     information defines, by its qualified name: its size, and each data
     member's name, offset and type name, plus bit-field widths and positions,
     or each enumerator's name and value.
-    With statics, also appends each variable of static storage (one at a
-    fixed address: globals, file statics, function-local statics) as (its
-    name, its type's name)."""
+    With local evidence, also reads static variables and the types of local
+    variables, parameters and return values in concrete subprograms."""
     text = subprocess.run(["readelf", "--debug-dump=info", "-W", str(obj)], capture_output=True,
                           text=True, check=False).stdout
     dies: dict[str, dict[str, Any]] = {}
@@ -254,16 +256,82 @@ def layouts_in(obj: pathlib.Path, statics: list[tuple[str, str]] | None = None) 
             return qualified(offset)
         return die["attrs"].get("DW_AT_name", tag)
 
-    if statics is not None:
+    if locals is not None:
+        def resolved_attrs(offset: str, seen: set[str] | None = None) -> dict[str, str]:
+            seen = set() if seen is None else seen
+            if offset in seen or offset not in dies:
+                return {}
+            seen.add(offset)
+            attrs = dies[offset]["attrs"]
+            inherited = {}
+            for key in ("DW_AT_specification", "DW_AT_abstract_origin"):
+                if origin := ref(attrs.get(key)):
+                    inherited.update(resolved_attrs(origin, seen))
+            return inherited | attrs
+
+        def value_types(offset: str | None, seen: set[str], found: set[str]) -> bool:
+            if offset is None or offset not in dies:
+                return False
+            if offset in seen:
+                return True
+            seen.add(offset)
+            die = dies[offset]
+            tag = die["tag"]
+            attrs = resolved_attrs(offset)
+            if tag in ("DW_TAG_base_type", "DW_TAG_enumeration_type", "DW_TAG_subroutine_type"):
+                return True
+            if tag in ("DW_TAG_structure_type", "DW_TAG_class_type", "DW_TAG_union_type"):
+                found.add(qualified(offset))
+                if "DW_AT_declaration" in attrs and "DW_AT_byte_size" not in attrs:
+                    return False
+                for child in die["children"]:
+                    if dies[child]["tag"] in ("DW_TAG_member", "DW_TAG_inheritance", "DW_TAG_template_type_param"):
+                        field = resolved_attrs(child)
+                        if "DW_AT_external" not in field and not value_types(
+                                ref(field.get("DW_AT_type")), seen, found):
+                            return False
+                return True
+            # Follow typedefs, arrays, qualifiers, references and pointers.
+            # An untyped pointer or an unresolved type is not evidence of safety.
+            return value_types(ref(attrs.get("DW_AT_type")), seen, found)
+
+        concrete = {}
         for offset in order:
             die = dies[offset]
-            if die["tag"] != "DW_TAG_variable" or "DW_OP_addr" not in die["attrs"].get("DW_AT_location", ""):
+            if die["tag"] == "DW_TAG_subprogram" and ({"DW_AT_low_pc", "DW_AT_ranges"} & die["attrs"].keys()):
+                attrs = resolved_attrs(offset)
+                function = attrs.get("DW_AT_linkage_name") or attrs.get("DW_AT_name")
+                if function is not None:
+                    concrete[offset] = function
+                    values = locals.functions.setdefault(function, [])
+                    if "DW_AT_type" in attrs:
+                        types: set[str] = set()
+                        values.append(("return value", types if value_types(ref(attrs["DW_AT_type"]), set(), types)
+                                       else None))
+                else:
+                    locals.unowned = True
+        for offset in order:
+            die = dies[offset]
+            if die["tag"] not in ("DW_TAG_variable", "DW_TAG_formal_parameter"):
                 continue
-            declared = dies.get(ref(die["attrs"].get("DW_AT_specification")) or "", {"attrs": {}})["attrs"]
-            name = (die["attrs"].get("DW_AT_linkage_name") or declared.get("DW_AT_linkage_name")
-                    or die["attrs"].get("DW_AT_name") or declared.get("DW_AT_name") or "?")
-            kind = die["attrs"].get("DW_AT_type") or declared.get("DW_AT_type")
-            statics.append((name, type_name(ref(kind))))
+            owner = die["parent"]
+            while owner is not None and dies[owner]["tag"] != "DW_TAG_subprogram":
+                owner = dies[owner]["parent"]
+            static = die["tag"] == "DW_TAG_variable" and "DW_OP_addr" in die["attrs"].get("DW_AT_location", "")
+            if "DW_AT_declaration" in die["attrs"] or (owner not in concrete and not static):
+                continue
+            attrs = resolved_attrs(offset)
+            types: set[str] = set()
+            kind = types if value_types(ref(attrs.get("DW_AT_type")), set(), types) else None
+            name = attrs.get("DW_AT_name", "(unnamed)")
+            if static:
+                locals.statics.append((name, kind))
+            if owner not in concrete:
+                continue
+            function = concrete[owner]
+            locals.functions[function].append((name, kind))
+            if kind is None and die["tag"] == "DW_TAG_formal_parameter":
+                locals.opaque_parameters.add(function)
 
     def number(value: str | None) -> int | None:
         return int(value, 0) if value and re.fullmatch(r"-?(0x)?[0-9a-f]+", value) else None
@@ -391,30 +459,51 @@ def holders_of(name: str, layouts: dict[str, Layout]) -> set[str]:
     return found
 
 
-def used_only_by_the_set(name: str, unit: str, statics: list[tuple[str, str]], functions: Iterable[str],
-                         layouts: dict[str, Layout], entered: Any, callers_of: Any) -> list[str] | None:
-    """The reasons why only the set's code creates and uses the objects of a
-    class whose layout differs, or None when they are not established. They
-    are established for a class declared in an unnamed namespace, which only
-    code in its unit can use, when:
-    - the unit's static variables (globals, file statics, function-local
-      statics) do not contain an object of it or of a class that contains it;
-    - each function of the unit that takes it, or a class that contains it,
-      as a parameter, and each caller of such a function, is either delivered
-      or called only from delivered code once the set is bound (entered is
-      false for it)."""
-    if "(anonymous namespace)" not in name:
+def used_only_by_the_set(name: str, unit: str, functions: Iterable[str], layouts: dict[str, Layout],
+                         entered: Any, callers_of: Any, evidence: LocalEvidence, *,
+                         public: Any = lambda _: False, reasons: list[str] | None = None) -> list[str] | None:
+    """Explain why the private layout can change, or report what prevents it."""
+    def unproven(reason: str) -> None:
+        if reasons is not None:
+            reasons.append(reason)
         return None
+
+    if "(anonymous namespace)" not in name:
+        return unproven("functions in another translation unit can use that type")
     containing = holders_of(name, layouts)
-    for _variable, kind in statics:
-        if set(TYPE_NAME.findall(kind)) & containing or kind in containing:
-            return None
+    functions = set(functions)
+    if evidence.unowned:
+        return unproven("the debug information does not identify every subprogram")
+    for variable, types in evidence.statics:
+        if types is None:
+            return unproven(f"the debug information did not resolve the type of static variable {variable}")
+        if types & containing:
+            return unproven(f"static variable {variable} can hold the changed type")
+    for function in sorted(functions | evidence.functions.keys()):
+        if not entered(function):
+            continue
+        values = evidence.functions.get(function, evidence.functions.get(source_name(function)))
+        if values is None:
+            return unproven(f"the debug information does not describe reachable function {demangle(function)}")
+        for variable, types in values:
+            if types is None:
+                return unproven(f"the type of {variable} in reachable function {demangle(function)} is unknown or opaque")
+            if types & containing:
+                return unproven(f"reachable host function {demangle(function)} has {variable} of the changed type "
+                                "or of a type that can hold it")
+    # A caller can also pass a pointer to an object without a typed local,
+    # for example by passing the result of `new T` directly to a void* parameter.
+    for function in sorted(functions):
+        if (function in evidence.opaque_parameters or source_name(function) in evidence.opaque_parameters
+                ) and not entered(function) and (public(function) or any(entered(c) for c in callers_of(function))):
+            return unproven(f"{demangle(function)} accepts an opaque parameter from outside the set")
     taking = sorted(f for f in functions if type_names(f) & containing)
     for function in taking:
         if entered(function) or any(entered(caller) for caller in callers_of(function)):
-            return None
-    return [f"it is declared in an unnamed namespace of {unit}, so only code in that unit can use it",
+            return unproven(f"{demangle(function)} takes the changed type and is reachable outside the set")
+    return [f"it is declared in an unnamed namespace of {unit}, so only code in that unit can declare its type",
             "the unit's static variables do not contain an object of it or of a class that contains it",
+            "the available debug information describes local types in each reachable host function; none uses the type",
             "each function that takes it, or a class that contains it, as a parameter is delivered or called "
             "only from delivered code, and so is each caller of such a function: "
             + ", ".join(demangle(f) for f in taking)]
@@ -911,13 +1000,14 @@ PREPROCESSED_CXX = ["-x", "c++-cpp-output"]
 
 
 def compile_for_source_comparison(entry: CompileEntry, source: pathlib.Path, output: pathlib.Path,
-                                  overlay: pathlib.Path | None, repository: pathlib.Path, unit: str) -> None:
+                                  overlay: pathlib.Path | None, repository: pathlib.Path, unit: str,
+                                  options: list[str] = SOURCE_OPTIONS) -> None:
     """Expose out-of-line bodies without changing which source the build sees."""
     preprocessed = output.with_suffix(".ii")
     try:
         compile_unit(entry, source, preprocessed, ANALYSIS_OPTIONS, overlay, repository,
                      mode="preprocess", unit=unit)
-        compile_unit(entry, preprocessed, output, SOURCE_OPTIONS + PREPROCESSED_CXX, None, repository)
+        compile_unit(entry, preprocessed, output, options + PREPROCESSED_CXX, None, repository)
     finally:
         preprocessed.unlink(missing_ok=True)
 
@@ -1407,8 +1497,8 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
     all_before: dict[str, Layout] = {}
     all_after: dict[str, Layout] = {}
     crossing: dict[str, set[str]] = {}
+    called_from_delivery: set[str] = set()
     unit_of_layout: dict[str, str] = {}
-    statics_of: dict[str, list[tuple[str, str]]] = {}
     not_reached: list[str] = [f"a pointer to {', '.join(t['takesTheAddressOf'])} that {t['function']} stored "
                               "before the bind still reaches the host's copy" for t in address_takers]
     file_cache: list[bytes] = []
@@ -1586,11 +1676,9 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
         base_g.parent.mkdir(parents=True, exist_ok=True)
         compile_unit(work["entry"], work["baseSource"], base_g, LAYOUT_OPTIONS, overlay, repository, unit=unit)
         compile_unit(work["entry"], repository / unit, tree_g, LAYOUT_OPTIONS, None, repository)
-        unit_statics: list[tuple[str, str]] = []
-        for name, layout in layouts_in(base_g, unit_statics).items():
+        for name, layout in layouts_in(base_g).items():
             all_before.setdefault(name, layout)
             unit_of_layout.setdefault(name, unit)
-        statics_of[unit] = unit_statics
         for name, layout in layouts_in(tree_g).items():
             all_after.setdefault(name, layout)
         # The classes whose objects pass between the delivered code and the
@@ -1607,6 +1695,7 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
         for binding in extractor.bindings.values():
             if binding.to != "host" or binding.kind != "function":
                 continue
+            called_from_delivery.add(binding.symbol)
             reached_by = {m for m, text in texts.items() if binding.symbol in text} or {"(the module's code)"}
             for name in type_names(binding.symbol):
                 crossing.setdefault(name, set()).update(reached_by)
@@ -1617,7 +1706,8 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
     # used_only_by_the_set establishes that only the set's code creates and
     # uses its objects.
     admitted: dict[str, dict[str, Any]] = {}
-    inside_after_bind = set(members) | {u["name"] for u in unreachable}
+    inside_after_bind = {n for n, member in members.items() if member["role"] == "entry"} | {
+        u["name"] for u in unreachable}
 
     def still_entered(name: str, seen: set[str] | None = None) -> bool:
         """Whether host code outside the set can still call a function once the
@@ -1626,16 +1716,19 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
         callers outside the set can still be called."""
         if name in inside_after_bind:
             return False
+        if name in called_from_delivery:
+            return True
         seen = seen if seen is not None else set()
         if name in seen:
             return False
         seen.add(name)
         symbol = next((s for s in image.lookup(name) if s.kind == "FUNC"), None)
         if symbol is None:
-            return False
+            return any(still_entered(holder, seen) for holder, _, _ in graph["functions"].get(name, {}).get("copies", []))
         if symbol.dynamic:
             return True
         return any(use.function is None or still_entered(use.function, seen) for use in image.uses_of(symbol))
+    local_evidence: dict[str, LocalEvidence] = {}
     for name in sorted(crossing):
         if name not in all_before and name not in all_after:
             if declared_in_project(name, repository):
@@ -1644,12 +1737,25 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
             continue
         while (difference := layout_difference(name, all_before, all_after, admitted=admitted)) is not None:
             owner = unit_of_layout.get(difference.of)
-            why = used_only_by_the_set(
-                difference.of, owner, statics_of.get(owner, []),
-                [n for n, d in defined_in(compiled[owner]["base"]).items() if d.kind == "FUNC"],
-                all_before, still_entered, callers) if owner else None
+            why = None
+            reasons: list[str] = []
+            if owner and "(anonymous namespace)" in difference.of:
+                if owner not in local_evidence:
+                    local_obj = workdir / "layout" / f"{pathlib.Path(owner).stem}.locals.o"
+                    owner_build = compiled[owner]
+                    compile_for_source_comparison(owner_build["entry"], owner_build["baseSource"], local_obj,
+                                                  overlay, repository, owner, ["-O0", *LAYOUT_OPTIONS])
+                    evidence = local_evidence[owner] = LocalEvidence()
+                    layouts_in(local_obj, locals=evidence)
+                    layouts_in(workdir / "layout" / f"{pathlib.Path(owner).stem}.base.o", locals=evidence)
+                why = used_only_by_the_set(
+                    difference.of, owner,
+                    [n for n, d in defined_in(compiled[owner]["base"]).items() if d.kind == "FUNC"],
+                    all_before, still_entered, callers, local_evidence[owner],
+                    public=lambda n: any(s.dynamic for s in image.lookup(n)), reasons=reasons)
             if why is None:
-                raise refuse(difference.of, f"its layout differs between the base and the tree: {difference}",
+                detail = f"; {reasons[0]}" if reasons else ""
+                raise refuse(difference.of, f"its layout differs between the base and the tree: {difference}{detail}",
                              "a conversion run at bind that rewrites each live object to the tree's layout, "
                              "with every function that uses its objects in the set; this version refuses")
             admitted[difference.of] = {"difference": str(difference), "admittedBecause": why}

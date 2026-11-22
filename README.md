@@ -1925,8 +1925,11 @@ blocks delivery and how to proceed when a check fails (`tools/deliver_units.py`)
    when it is writable.
 8. Layouts: every class whose objects pass between the delivered code and the
    host's is compared between base and tree from debug information, enums by
-   value. A class that differs refuses, unless it is declared in an unnamed
-   namespace and only the set's code creates and uses its objects.
+   value. A layout change in an unnamed namespace is admitted only when the
+   planner can account for the objects of that type. It checks static and
+   local values, including containers, and refuses when reachable code has
+   an object of that type or when missing types or opaque pointers leave the
+   check unresolved.
 9. Admission: the module's interface record covers the delivered units, and
    the load accepts exactly the headers that differ from the host's record.
 10. The build: the module is linked for an address near the host, and every
