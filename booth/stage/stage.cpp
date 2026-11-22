@@ -4217,15 +4217,12 @@ public:
         cube->installEventFilter(this);
         clock_.start();
         frame_.setTimerType(Qt::PreciseTimer);
-        // The overlay moves with the cube's frames: each frame the cube
-        // renders, at the display's rate, runs one tick right after it, so
-        // what moves on the overlay is drawn with the same frame as the scene
-        // under it and not on a clock of its own. The connection is queued, so
-        // the tick runs after the cube's paint and never inside it. The timer
-        // ticks only while no frame comes, as when the window is not drawn.
+        // The overlay steps on the scene's frame clock (scene::Scene::onFrame,
+        // below), so what changes on it is painted in the same pass as the
+        // cube's frame and the window composites once per frame. This timer
+        // ticks only while no step comes, as when the stage has no scene.
         frame_.setInterval(Pace::frameMs);
         connect(&frame_, &QTimer::timeout, this, [this] { if (!ticked_.isValid() || ticked_.elapsed() >= Pace::frameMs) tick(); });
-        connect(cube_, &CubeWidget::frameRendered, this, [this] { tick(); }, Qt::QueuedConnection);
         poll_.setInterval(Pace::pollMs);
         connect(&poll_, &QTimer::timeout, this, [this] { readState(); updatePlaybackControl(); });
         poll_.start();
@@ -4320,6 +4317,7 @@ public:
         cursorScope_ = new DjCursorScope(window, this);
         scene_ = scene::Scene::acquire(cube_, this);
         if (scene_) scene_->addOwner(this, [this](scene::Frame& frame) { submitScene(frame); });
+        if (scene_) scene_->onFrame(this, [this] { ++frameTicks_; tick(); });
         formations_ = party::Formations::acquire(cube_, this);
         // The act's props keep clear of the stage's own panels.
         if (formations_) formations_->setPanels(this, [this] { return panelRegions(); });
@@ -4468,7 +4466,7 @@ public:
                 {QStringLiteral("caption"), cue_.text}, {QStringLiteral("captionSeconds"), cue_.seconds},
                 {QStringLiteral("pendingCaptions"), des_ ? des_->waiting(QStringLiteral("cue")) : 0},
                 {QStringLiteral("effect"), effectIndex_}, {QStringLiteral("effectError"), effectError_},
-                {QStringLiteral("fileError"), fileError_}, {QStringLiteral("paintCount"), QString::number(paints_)}, {QStringLiteral("tickCount"), QString::number(ticks_)}, {QStringLiteral("overlayPaintMs"), paintMs_}, {QStringLiteral("overlayLayerPaints"), qint64(layerPaints_)},
+                {QStringLiteral("fileError"), fileError_}, {QStringLiteral("paintCount"), QString::number(paints_)}, {QStringLiteral("tickCount"), QString::number(ticks_)}, {QStringLiteral("frameTickCount"), QString::number(frameTicks_)}, {QStringLiteral("overlayPaintMs"), paintMs_}, {QStringLiteral("overlayLayerPaints"), qint64(layerPaints_)},
                 {QStringLiteral("requestUrl"), requestUrl()},
                 {QStringLiteral("djCursorPixels"), cube_->window()->cursor().pixmap().width()},
                 {QStringLiteral("tooltip"), toolTip_ ? toolTip_->status() : QJsonObject{}},
@@ -8742,7 +8740,7 @@ private:
     scene::Fade::Wait playbackWait_, lyricsWait_;
     QElapsedTimer waitClock_;
     QElapsedTimer ticked_;   // since the last tick, from a cube frame or the timer
-    quint64 ticks_ = 0;
+    quint64 ticks_ = 0, frameTicks_ = 0; // every tick, and those on the scene's frame clock
     QString playbackWaitWords_;                                  // what the controls' wait says, kept while it fades out
     QString lyricsWaitLabel_, lyricsWaitReason_, lyricsWaitHint_; // what the lyrics card's wait says, kept while it fades out
     int lyricsWaitHintLines_ = 1;

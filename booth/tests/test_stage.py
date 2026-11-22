@@ -3337,6 +3337,22 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         if capture:
             self.capture_window(str(Path(capture).with_name("native-artwork-queue.png")))
 
+    def test_the_overlay_steps_on_the_scenes_frame_clock(self):
+        """The stage's overlay steps on the scene's frame clock
+        (scene::Scene::onFrame), on the cube's animation timer, so what changes
+        on it is painted in the same pass as the cube's frame. Over an
+        interval its frame ticks match the scene's steps, and its own timer
+        adds no ticks while steps come."""
+        self.run_stage(stateFile=str(self.state_file), fullscreen=False)
+        self.eventually(lambda: self.run_stage()["sceneDepth"].get("frameStepOwners", 0) >= 1, "the stage did not step on the scene's clock")
+        before = self.run_stage(); time.sleep(1.5); after = self.run_stage()
+        steps = after["sceneDepth"]["frameSteps"] - before["sceneDepth"]["frameSteps"]
+        ticks = int(after["frameTickCount"]) - int(before["frameTickCount"])
+        every = int(after["tickCount"]) - int(before["tickCount"])
+        self.assertGreater(steps, 10, "the scene's frame clock did not step")
+        self.assertLessEqual(abs(ticks - steps), 2, (ticks, steps))
+        self.assertLessEqual(every - ticks, 2, "the stage's timer ticked while the scene's clock stepped")
+
     def test_queue_cards_pass_to_their_next_places(self):
         # When the next song starts, each queue card goes to its next place by
         # the scene's passage (scene::Fade::pass): one continuous move, eased

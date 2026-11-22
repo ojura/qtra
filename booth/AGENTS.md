@@ -47,7 +47,10 @@ act:
   dims on its way (`Fade::pass`), so the eye can follow it. While an element
   moves, the stage draws it from an image rendered once for the move, over
   its own region; the cached layer is drawn again only when a move starts or
-  ends;
+  ends. Whatever changes on the screen from frame to frame steps on the
+  scene's frame clock (`scene::Scene::onFrame`), so its repaint joins the
+  cube's frame; a timer or a signal of its own makes the window composite
+  twice per frame;
 - every change over time takes its curve from `scene::Ease`
   (`include/demo/scene.h`), painted or animated by Qt; a new kind of
   change gets its entry there. A performer or a prop moving out of the way

@@ -841,10 +841,14 @@ when an element starts or ends a move, not on every frame of it. The frame draws
 a moving element exactly while the layer was drawn without it, whatever the clock
 says at that paint, so an element is never missing from a frame between the end
 of its move and the layer taking it over (`queuePassage.layerLeftOut`,
-`spritesLastFrame`). The overlay ticks with each frame the cube renders, through a
-queued connection to `CubeWidget::frameRendered`, so what moves on it is drawn with
-the scene's frames at the display's rate; a timer ticks only while no frame comes
-(`tickCount`).
+`spritesLastFrame`). The overlay steps on the scene's frame clock
+(`scene::Scene::onFrame` in `include/demo/scene.h`): on the cube's animation timer,
+right after the cube asks for its next frame, so Qt paints the overlay's changes
+in the same pass as the cube's frame and the window composites once per frame. A
+step taken after the cube's paint, as the overlay did before, asks for a pass of
+its own between two cube frames, and the window composited about a quarter more
+often than the cube drew. A timer ticks only while no step comes (`tickCount`,
+`frameTickCount`; the scene reports `frameSteps` and `frameStepOwners`).
 
 ### Easing
 

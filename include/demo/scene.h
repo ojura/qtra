@@ -1189,6 +1189,30 @@ public:
         return qtra::join<Scene>(cube, keeper, [cube](const QList<QObject*>&) { return new Scene(cube); });
     }
     void addOwner(QObject* owner, Provider provider) { add(owner, std::move(provider), {}); }
+    // The scene's frame clock. Whatever changes on the screen from frame to
+    // frame outside the cube's paint, an overlay painted over the scene as
+    // much as the scene's own front layer, steps here: on the cube's
+    // animation timer, right after the cube asks for its next frame, so Qt
+    // paints those changes and the cube's frame in one pass and composites
+    // the window once per frame. A step taken anywhere else, as after the
+    // cube's paint, asks Qt for a pass of its own between two of the cube's
+    // frames, and the window composites twice. While the cube's timer is
+    // stopped, the scene's idle timer steps. A step is the owner's and ends
+    // with it, or with removeOwner.
+    void onFrame(QObject* owner, std::function<void()> step)
+    {
+        removeFrameStep(owner);
+        FrameStep entry; entry.owner = owner; entry.step = std::move(step);
+        entry.destroyed = connect(owner, &QObject::destroyed, this, [this, owner] { removeFrameStep(owner); });
+        steps_.push_back(std::move(entry));
+    }
+    void removeFrameStep(QObject* owner)
+    {
+        for (auto i = steps_.begin(); i != steps_.end();) {
+            if (!i->owner || i->owner == owner) { disconnect(i->destroyed); i = steps_.erase(i); }
+            else ++i;
+        }
+    }
     void addGeometryOwner(QObject* owner, GeometryPasses passes) { add(owner, {}, std::move(passes)); }
     void removeOwner(QObject* owner, bool destroyEmpty = true)
     {
@@ -1196,6 +1220,7 @@ public:
             if (!i->object || i->object == owner) { disconnect(i->destroyed); i = owners_.erase(i); }
             else ++i;
         }
+        removeFrameStep(owner);
         forceRecord_ = true;
         if (destroyEmpty && owners_.empty()) { delete this; return; }
         if (cube_) cube_->update();
@@ -1230,6 +1255,7 @@ public:
             fades.insert(name, QJsonObject{{QStringLiteral("shown"), group.level.value()}, {QStringLiteral("present"), group.present},
                                            {QStringLiteral("retained"), group.present ? 0 : int(group.last.size())}});
         return {{QStringLiteral("owners"), int(owners_.size())}, {QStringLiteral("frames"), qint64(frames_)},
+                {QStringLiteral("frameSteps"), qint64(frameSteps_)}, {QStringLiteral("frameStepOwners"), int(steps_.size())},
                 {QStringLiteral("tags"), tags}, {QStringLiteral("fades"), fades},
                 {QStringLiteral("rasterFrames"), qint64(rasterFrames_)}, {QStringLiteral("rasterPixels"), rasterPixels_},
                 {QStringLiteral("rasterScale"), rasterScale_}, {QStringLiteral("transparentDraws"), transparentDraws_},
@@ -1252,6 +1278,8 @@ public:
         if (front_) { front_->hide(); front_->deleteLater(); }
         for (const auto& owner : owners_) disconnect(owner.destroyed);
         owners_.clear();
+        for (const auto& step : steps_) disconnect(step.destroyed);
+        steps_.clear();
         cleanupWithContext();
     }
 protected:
@@ -1289,14 +1317,14 @@ private:
         // moving only while that timer is stopped.
         timer_.setInterval(idleFrameMs); timer_.setTimerType(Qt::PreciseTimer);
         connect(&timer_, &QTimer::timeout, this, [this] {
-            if (cube_ && !cube_->m_timer.isActive()) { cube_->update(); repaintFront(); }
+            if (cube_ && !cube_->m_timer.isActive()) { cube_->update(); stepFrame(); }
         });
         timer_.start();
         drawConnection_ = connect(cube, &CubeWidget::frameRendered, this, [this](qulonglong, float) { render(); }, Qt::DirectConnection);
-        // The front layer repaints with the frame that the animation timer starts,
-        // so Qt composites both in one pass. This connection follows the cube's own.
+        // The scene's frame clock (onFrame) steps on the cube's animation
+        // timer, after the cube's own step; see stepFrame.
         cube->installEventFilter(this);
-        frontTick_ = connect(&cube->m_timer, &QTimer::timeout, this, [this] { repaintFront(); });
+        frontTick_ = connect(&cube->m_timer, &QTimer::timeout, this, [this] { stepFrame(); });
     }
     void cleanup()
     {
@@ -1786,6 +1814,19 @@ void main() {
         front_->present(std::move(quads), atlasTexture_, owner_, gl_ ? atlasWritten_ : nullptr);
     }
     void repaintFront() { if (front_ && front_->isVisible()) front_->update(); }
+    // One step of the frame clock: the front layer's repaint and every
+    // owner's step. A step may remove itself or another, so it runs over a copy.
+    void stepFrame()
+    {
+        ++frameSteps_;
+        repaintFront();
+        std::vector<std::pair<QPointer<QObject>, std::function<void()>>> due;
+        for (const auto& step : steps_) due.emplace_back(step.owner, step.step);
+        for (const auto& [owner, step] : due) if (owner) step();
+    }
+    struct FrameStep { QPointer<QObject> owner; std::function<void()> step; QMetaObject::Connection destroyed; };
+    std::vector<FrameStep> steps_;
+    quint64 frameSteps_ = 0;
     // The layer is the window's child, not the cube's, and covers the cube's rectangle.
     void placeFront()
     {
