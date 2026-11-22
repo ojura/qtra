@@ -571,18 +571,24 @@ class ModuleCheck(unittest.TestCase):
         """The host's record recomputed from the compile database alone equals
         the one in its binary in everything admission compares, so a relink
         that changes no header or option leaves it, and every module's, as it
-        was. sourceBlobs and revision say where the binary came from and are not
-        compared (module_interface.PROVENANCE): the
+        was. sourceBlobs, revision and each header's blob say where the binary
+        came from and are not compared (module_interface.PROVENANCE): the
         working tree's files and HEAD move after a build without a relink, so
-        a recomputation reads them as they are now. What the binary shares
+        a recomputation reads them as they are now, and a comment edited since
+        changes a header's blob and not its digest. What the binary shares
         comes from the join records in the linked binary (write_record), so it
         is read from there and is empty for the host."""
         embedded = module_interface.read(BUILD / "qt_runtime_cube")
         recomputed = module_interface.record_target(BUILD, "qt_runtime_cube", None)
         self.assertEqual(embedded["shares"], [])
         where_from = (*module_interface.PROVENANCE, "shares")
-        self.assertEqual({k: v for k, v in embedded.items() if k not in where_from},
-                         {k: v for k, v in recomputed.items() if k not in where_from})
+
+        def compared(record: dict) -> dict:
+            kept = {k: v for k, v in record.items() if k not in where_from}
+            kept["headers"] = {name: {k: v for k, v in entry.items() if k != "blob"}
+                               for name, entry in record["headers"].items()}
+            return kept
+        self.assertEqual(compared(embedded), compared(recomputed))
 
     def test_building_a_module_does_not_build_the_host(self) -> None:
         # ninja reads the tree's build file, which an oracle in the same tree
