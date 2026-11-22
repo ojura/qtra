@@ -104,6 +104,21 @@ int main()
               "a second of drift is the same at 10 and at 60 steps a second");
     }
     check(std::abs(drift(QPointF(200, 0), 60).x() - 56) < 1e-6, "far from its mark the drift moves at its top speed");
+    // The drift ends: within a few seconds the offset is zero, and a follower
+    // of it reports no speed.
+    {
+        QPointF offset(4, -3);
+        motion::Follower follower;
+        double when = 0;
+        motion::follow(follower, offset, when, 1440);
+        for (int step = 0; step < 60 * 4; ++step) {
+            when += 1.0 / 60;
+            offset += motion::springBack(offset, 3, QPointF(144, 360), 1.0 / 60);
+            motion::follow(follower, offset, when, 1440);
+        }
+        check(offset == QPointF(), "a drift back to the mark ends at the mark");
+        check(motion::pixelsPerSecond(follower) == 0, "a follower of an ended drift reports no speed");
+    }
     // A step lasts the time since the follower's last one, at most longestStep.
     motion::Follower timed;
     check(motion::stepSeconds(timed, 5) == 0, "a follower's first step lasts no time");

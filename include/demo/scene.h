@@ -306,12 +306,17 @@ inline double stepSeconds(const Follower& follower, double now)
 // `seconds`. The offset shrinks by the share 1 - exp(-rate * seconds), so a
 // second of steps draws it back as far at any step rate, and by no more than
 // `most` pixels per second on each axis, so far from zero it drifts at that
-// constant speed.
+// constant speed. An offset that would be left within springRest of zero on
+// both axes is drawn all the way, so the drift ends and a follower of it
+// stops, instead of following an exponential tail that never reaches zero.
+inline constexpr double springRest = .01;   // pixels
 inline QPointF springBack(QPointF offset, double rate, QPointF most, double seconds)
 {
     const QPointF pull = -offset * (1 - std::exp(-rate * seconds));
-    return {std::clamp(pull.x(), -most.x() * seconds, most.x() * seconds),
-            std::clamp(pull.y(), -most.y() * seconds, most.y() * seconds)};
+    const QPointF moved{std::clamp(pull.x(), -most.x() * seconds, most.x() * seconds),
+                        std::clamp(pull.y(), -most.y() * seconds, most.y() * seconds)};
+    const QPointF left = offset + moved;
+    return std::abs(left.x()) < springRest && std::abs(left.y()) < springRest ? -offset : moved;
 }
 
 // The current speed of a follower, in pane pixels per second: the speed of
