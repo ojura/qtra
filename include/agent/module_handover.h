@@ -68,7 +68,6 @@ inline bool answerDescribe(const RuntimeAgentHost* host, const QJsonObject& requ
     return true;
 }
 
-// The configuration an earlier generation handed over, or {}.
 // The executor this invocation runs under, as the host names it, or null for
 // a host built before invocation_executor (whose struct_size does not cover
 // it) and outside an invocation. A module that must refuse an executor reads
@@ -82,6 +81,7 @@ inline const char* invocationExecutor(const RuntimeAgentHost* host)
     return host->invocation_executor(host->invocation_context);
 }
 
+// The configuration an earlier generation handed over, or {}.
 inline QJsonObject handed(const RuntimeAgentHost* host, const char* descriptor)
 {
     const QByteArray name = key(descriptor, "handover");
