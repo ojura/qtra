@@ -1351,19 +1351,20 @@ def reproduction_difference(image: HostImage, member: HostSymbol,
 def host_layout(pid: int) -> tuple[int, int, list[tuple[int, int]]]:
     """The executable's lowest and highest mapped address in the process, and
     every mapping."""
-    exe = os.readlink(f"/proc/{pid}/exe")
+    exe = pathlib.Path(f"/proc/{pid}/exe")
+    running = exe.stat()
+    device = os.major(running.st_dev), os.minor(running.st_dev)
     mappings = []
     low = high = None
     for line in pathlib.Path(f"/proc/{pid}/maps").read_text().splitlines():
         parts = line.split(maxsplit=5)
         start, end = (int(value, 16) for value in parts[0].split("-"))
         mappings.append((start, end))
-        path = parts[5] if len(parts) > 5 else ""
-        if path == exe or path == exe.removesuffix(" (deleted)") or path == exe + " (deleted)":
+        if int(parts[4]) == running.st_ino and tuple(int(n, 16) for n in parts[3].split(":")) == device:
             low = start if low is None else min(low, start)
             high = end if high is None else max(high, end)
     if low is None or high is None:
-        raise PatchRefused([{"name": exe, "reason": "the executable is not mapped in the "
+        raise PatchRefused([{"name": str(exe), "reason": "the executable is not mapped in the "
                              "process", "remedy": "name the process running it"}])
     return low, high, mappings
 

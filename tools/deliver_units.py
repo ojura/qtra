@@ -835,6 +835,23 @@ def base_candidates(repository: pathlib.Path, record: dict, executable: pathlib.
     return kept
 
 
+def base_unit(repository: pathlib.Path, record: dict, commit: str, unit: str) -> tuple[str, bytes]:
+    """Read the exact source the record promises, even for an uncommitted unit."""
+    if "sourceBlobs" in record or "revision" in record:
+        blob = record.get("sourceBlobs", {}).get(f"source:{unit}")
+        if not isinstance(blob, str) or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", blob):
+            raise refuse(unit, "the running executable's interface record does not give a valid source blob",
+                         "supply an interface record that identifies the exact source used by this build")
+    else:
+        # A host recorded before sourceBlobs: test the candidate's committed unit.
+        blob = git(repository, "rev-parse", "--verify", f"{commit}:{unit}", check=False).strip()
+    done = subprocess.run(["git", "-C", str(repository), "cat-file", "blob", blob], capture_output=True)
+    if done.returncode != 0:
+        raise refuse(unit, f"the base source blob {blob or f'{commit}:{unit}'} is unavailable in {repository}",
+                     "restore the exact recorded blob from the repository used to build the running host")
+    return blob, done.stdout
+
+
 def unit_entry(entries: list[CompileEntry], graph: dict[str, Any], repository: pathlib.Path,
                unit: str) -> tuple[CompileEntry, str]:
     """The host build's compilation of a unit, and the path under which the
@@ -918,8 +935,7 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
     image, graph, _manifest, hello = host_evidence(client)
     pid = int(hello["pid"])
     earlier = earlier_deliveries(client, pid)
-    executable = pathlib.Path(f"/proc/{pid}/exe")
-    record = module_interface.read(executable)
+    record = module_interface.read(image.binary)
     if record is None:
         raise refuse("host", "the host's executable has no interface record",
                      "a host built with the module check records one")
@@ -929,10 +945,15 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
     overlay = module_interface.overlay(record, repository, workdir / "host-headers")
 
     # 1 and 2: the base, proved by reproducing the host's code.
-    built_from = (hello.get("builtFrom") or {}).get("commit")
+    reported_commit = (hello.get("builtFrom") or {}).get("commit")
+    recorded_commit = (record.get("revision") or {}).get("commit")
+    if recorded_commit and reported_commit and recorded_commit != reported_commit:
+        raise refuse("base", "hello and the running executable's record report different revisions",
+                     "use the interface record and hello from the same running build")
+    built_from = recorded_commit or reported_commit
     # The search serves a host built before c21714d (base_candidates).
-    candidates = [built_from] if built_from else base_candidates(repository, record, executable, units)
-    base_from = "hello.builtFrom" if built_from else "searched"
+    candidates = [built_from] if built_from else base_candidates(repository, record, image.binary, units)
+    base_from = "hello.builtFrom" if reported_commit else "record.revision" if recorded_commit else "searched"
     compiled: dict[str, dict[str, Any]] = {}
     base = None
     trials: list[str] = []
@@ -940,9 +961,10 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
         proved = True
         for unit in units:
             entry, output = unit_entry(entries, graph, repository, unit)
-            place = workdir / "base" / commit[:12] / pathlib.Path(unit).name
+            blob, source = base_unit(repository, record, commit, unit)
+            place = workdir / "base" / commit[:12] / unit
             place.parent.mkdir(parents=True, exist_ok=True)
-            place.write_text(git(repository, "show", f"{commit}:{unit}"))
+            place.write_bytes(source)
             obj = place.with_suffix(".o")
             compile_unit(entry, place, obj, ANALYSIS_OPTIONS, overlay, repository, unit=unit)
             file = pathlib.Path(unit).name
@@ -959,15 +981,15 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
                     break
             if not proved:
                 break
-            compiled[unit] = {"entry": entry, "output": output, "base": obj, "baseSource": place}
+            compiled[unit] = {"entry": entry, "output": output, "base": obj, "baseSource": place,
+                              "baseBlob": blob}
         if proved:
             base = commit
             break
     if base is None:
-        raise refuse("base", "each candidate commit fails to reproduce the host's code for some function of "
-                     f"the units (tried {len(candidates)}: {'; '.join(trials[:6])})",
-                     "the host was probably built with uncommitted changes; that source, as it was "
-                     "built, would serve as the base")
+        raise refuse("base", "the base did not reproduce the host's code "
+                     f"(tried {len(candidates)} revisions: {'; '.join(trials[:6])})",
+                     "supply the source, headers, and compiler settings used for the running executable")
 
     # 3: what changed in source, and the set.
     #
@@ -1056,7 +1078,7 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
             if object_content(work["base"], before[name]) != object_content(tree_obj, defined):
                 work["changedObjects"].append({"name": name, "readOnly": read_only(tree_obj, defined),
                                                "section": defined.section})
-        unit_reports.append({"unit": unit, "baseBlob": git(repository, "rev-parse", f"{base}:{unit}").strip(),
+        unit_reports.append({"unit": unit, "baseBlob": work["baseBlob"],
                              "treeBlob": git(repository, "hash-object", unit).strip()})
     unit_record = module_interface.record_for(
         [(compiled[u]["treeCommand"], compiled[u]["entry"].directory, repository / u) for u in units],

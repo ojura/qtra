@@ -10,6 +10,8 @@ The delivery into a running host is checked by its procedure.
 
 from __future__ import annotations
 
+import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -488,6 +490,150 @@ class Candidates(unittest.TestCase):
         first = subprocess.run(git[:3] + ["rev-list", "--max-parents=0", "HEAD"], capture_output=True,
                                text=True, check=True).stdout.strip()
         self.assertEqual(kept, [first], "the second commit's header is not the record's")
+
+
+class DeliveryPlan(unittest.TestCase):
+    """Plan against a privately started ELF, with a stub for the RPC transport."""
+
+    UNIT = "unit.cpp"
+    EXTRA = "extra.cpp"
+
+    def setUp(self) -> None:
+        scratch = tempfile.TemporaryDirectory(prefix="qtra-delivery-plan-")
+        self.addCleanup(scratch.cleanup)
+        self.repo = Path(scratch.name) / "source"
+        self.repo.mkdir()
+        self.build = Path(scratch.name) / "build"
+        self.build.mkdir()
+        (self.build / "CMakeCache.txt").write_text(f"CMAKE_HOME_DIRECTORY:INTERNAL={self.repo}\n")
+        # main is not part of the delivery. The process stays alive without a display.
+        (self.repo / "main.cpp").write_text('#include <unistd.h>\nint main() { for (;;) pause(); }\n')
+        (self.repo / self.UNIT).write_text('extern "C" int value() { return 3; }\n')
+        self.git("init", "-q")
+        self.commit()
+
+    def git(self, *args):
+        return subprocess.check_output(["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@t",
+                                        *args], text=True).strip()
+
+    def commit(self):
+        self.git("add", ".")
+        self.git("commit", "-qm", "fixture")
+        return self.git("rev-parse", "HEAD")
+
+    def build_host(self, name, symbols, amend_record=None):
+        from analyze_coverage import graph_path
+
+        binary = self.build / name
+        compilations = []
+        objects = []
+        database = []
+        for unit in (*symbols, "main.cpp"):
+            source = self.repo / unit
+            output = f"objects/{unit}.o"
+            (self.build / output).parent.mkdir(exist_ok=True)
+            args = ["c++", "-O2", "-fPIE", "-c", str(source), "-o", output]
+            subprocess.run(args, cwd=self.build, check=True)
+            compilations.append((args, self.build, source))
+            objects.append({"output": output, "source": str(source)})
+            database.append({"directory": str(self.build), "arguments": args, "file": str(source), "output": output})
+        (self.build / "compile_commands.json").write_text(json.dumps(database))
+        subprocess.run(["c++", "-pie", "-rdynamic", *(o["output"] for o in objects), "-o", str(binary)],
+                       cwd=self.build, check=True)
+        mi = deliver_units.module_interface
+        record = mi.record_for(compilations, mi.trees(self.build), self.build)
+        if amend_record is not None:
+            amend_record(record)
+        mi.embed(binary, record)
+        build_id = deliver_units.HostImage(binary).build_id
+        manifest = self.build / f"{build_id}.json"
+        manifest.write_text("{}")
+        graph_path(self.build, build_id).write_text(json.dumps({
+            "objects": objects, "functions": {symbol: {"definedIn": [i]}
+                                              for i, symbol in enumerate(symbols.values())},
+        }))
+        return binary, record, {"uid": os.getuid(), "buildId": build_id, "builtFrom": record["revision"],
+                                "coverageManifest": str(manifest)}
+
+    def start(self, binary, hello):
+        from private_display import POISON_FREED_MEMORY, yield_to_live_hosts
+
+        yield_to_live_hosts()
+        env = dict(os.environ, GLIBC_TUNABLES=POISON_FREED_MEMORY)
+        env.pop("DISPLAY", None)
+        env.pop("WAYLAND_DISPLAY", None)
+        process = subprocess.Popen([str(binary)], env=env)
+        self.addCleanup(self.stop, process)
+        self.hello = dict(hello, pid=process.pid)
+
+    @staticmethod
+    def stop(process):
+        process.terminate()
+        process.wait(timeout=5)
+
+    def request(self, method, params=None):
+        if method == "hello":
+            return self.hello
+        if method == "module.list":
+            return []
+        if method == "patch.check":
+            return [{"symbol": name, "code": 0} for name in params["symbols"]]
+        self.fail(f"dry-run planning made an unexpected RPC: {method}")
+
+    def plan(self, units=None, name="plan"):
+        return deliver_units.plan_delivery(self, units=units or [self.UNIT], build_dir=self.build,
+                                           workdir=self.build / name, dry_run=True)
+
+    def test_base_uses_recorded_blobs_and_running_inode_after_path_replacement(self):
+        base = self.git("rev-parse", "HEAD")
+        (self.repo / self.UNIT).write_text('extern "C" int value() { return 7; }\n')
+        (self.repo / self.EXTRA).write_text('extern "C" int extra() { return 19; }\n')
+        symbols = {self.UNIT: "value", self.EXTRA: "extra"}
+        binary, old_record, old_hello = self.build_host("host", symbols)
+        self.assertEqual(old_hello["builtFrom"]["differsFromCommit"], ["source:extra.cpp", "source:unit.cpp"])
+        self.start(binary, old_hello)
+
+        (self.repo / self.UNIT).write_text('extern "C" int value() { return 11; }\n')
+        (self.repo / self.EXTRA).write_text('extern "C" int extra() { return 23; }\n')
+        self.assertNotEqual(self.commit(), base)
+        replacement, new_record, new_hello = self.build_host("new-host", symbols)
+        replacement.replace(binary)
+        self.assertNotEqual(old_hello["buildId"], new_hello["buildId"])
+        mi = deliver_units.module_interface
+        self.assertEqual(mi.read(binary), new_record)
+        self.assertEqual(mi.host_record(client=self)[0], old_record)
+        image, _, _, _ = deliver_units.host_evidence(self)
+        self.assertEqual(image.build_id, old_hello["buildId"])
+        self.assertEqual(image.binary, Path(f"/proc/{self.hello['pid']}/exe"))
+
+        plan = self.plan(list(symbols))
+        self.assertEqual(plan.base, base)
+        self.assertEqual({u["unit"]: u["baseBlob"] for u in plan.units},
+                         {unit: old_record["sourceBlobs"][f"source:{unit}"] for unit in symbols})
+        self.assertEqual({m["name"] for m in plan.members}, set(symbols.values()))
+
+    def test_base_proof_compares_the_recorded_source_to_the_running_code(self):
+        recorded = self.git("rev-parse", f"HEAD:{self.UNIT}")
+        (self.repo / self.UNIT).write_text('extern "C" int value() { return 7; }\n')
+
+        def wrong(record):
+            record["sourceBlobs"][f"source:{self.UNIT}"] = recorded
+
+        binary, _, hello = self.build_host("host", {self.UNIT: "value"}, wrong)
+        self.start(binary, hello)
+        with self.assertRaisesRegex(deliver_units.PatchRefused, r"did not reproduce.*unit\.cpp value"):
+            self.plan()
+
+    def test_missing_promised_blob_refuses_even_when_head_reproduces_the_host(self):
+        missing = "a" * 40
+
+        def absent(record):
+            record["sourceBlobs"][f"source:{self.UNIT}"] = missing
+
+        binary, _, hello = self.build_host("host", {self.UNIT: "value"}, absent)
+        self.start(binary, hello)
+        with self.assertRaisesRegex(deliver_units.PatchRefused, f"{missing} is unavailable"):
+            self.plan()
 
 
 if __name__ == "__main__":
