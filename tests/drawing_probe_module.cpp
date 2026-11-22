@@ -23,7 +23,6 @@
 //     version and its answer to "ask refusal"). The controller is found with
 //     Des::find(), which installs no engine. Widgets and the controller are read
 //     only on the GUI thread.
-//   {"describe": true}   reads only: the name, no executor, installed false.
 //
 //   {"action": "releaseCurrentContext"}   changes the GUI thread's current
 //     context, and nothing else. When drawingWidget() names a widget it refuses
@@ -54,8 +53,8 @@
 //     and answers the readings "open" and "ended".
 //   The release deletes that widget.
 //
-// It declares no executor in its descriptor, so a host that keeps a module to
-// its declared executor runs it under whichever one a request names: it has to
+// It declares no executor in its descriptor, so the host runs it under
+// whichever one a request names: it has to
 // be run under gui and under render to read the state in both, and it builds no
 // widget for the requests above that an application's host is sent, and reads
 // only, apart from releaseCurrentContext.
@@ -84,8 +83,6 @@
 namespace {
 
 constexpr const char* name = "drawing state probe";
-// Defined below; run answers describe from it.
-extern const RuntimeAgentSnippet descriptor;
 
 QJsonValue widgetName(const QWidget* widget)
 {
@@ -275,11 +272,10 @@ void run(const RuntimeAgentHost* host)
 {
     if (!host || host->abi_version != RUNTIME_AGENT_ABI) return;
     const QJsonObject request = module_handover::request(host);
-    if (module_handover::answerDescribe(host, request, descriptor, false)) return;
     const QString action = request.value(QStringLiteral("action")).toString(QStringLiteral("status"));
     if (action == QStringLiteral("status")) {
         // The reading, with the executor the host says this invocation runs
-        // under (invocation_executor), null on a host built before it.
+        // under (invocation_executor).
         QJsonObject answer = reading();
         const char* executor = module_handover::invocationExecutor(host);
         answer.insert(QStringLiteral("invocationExecutor"),

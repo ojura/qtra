@@ -662,9 +662,10 @@ def host_record(host: str | Path | None = None, client: Any = None) -> tuple[dic
 
     `host` is a running host's PID or socket, or an executable. A running host's
     record is read from the file its process was started from (/proc/<pid>/exe),
-    which is the one it checks against; a host built before records existed
-    has none. `client` is a connected agentctl client of that host, when the caller has
-    one. Where it was found includes the host's build id: the one a running
+    which is the one it checks against; a host built where CMake found no
+    Python to record it has none. `client` is a connected agentctl client of
+    that host, when the caller has one. Where it was found includes the host's
+    build id: the one a running
     host reports, or the one the executable's build-id note holds (None when
     it has none)."""
     text = str(host) if host is not None else ""
@@ -711,8 +712,8 @@ def overlay(record: dict, repository: Path, under: Path) -> Path:
     missing = sorted(name for name, entry in wanted.items() if not entry.get("blob"))
     if missing:
         raise RuntimeError("the host's record gives no git blob id for " + ", ".join(missing)
-                           + ", so their text cannot be fetched; a record made before blob ids were "
-                             "recorded, or in a tree that is not a git repository, has none")
+                           + ", so their text cannot be fetched; a record made in a tree that is not a git "
+                             "repository has none")
     key = hashlib.sha256(json.dumps(sorted((n, e["blob"]) for n, e in wanted.items())).encode()).hexdigest()[:16]
     root = under / key
     if root.is_dir():

@@ -13,9 +13,9 @@
 // A widget window is captured by painting it into a pixmap (QWidget::grab),
 // which includes what OpenGL widgets render; a window with no widget is
 // captured from the screen (QScreen::grabWindow). Both draw the window, so a
-// capture runs on the GUI thread, and not while a widget is drawing
-// (qtra::drawingWidget, painting.h). Run it under the executor that runs on
-// the GUI thread, executor=gui. Anything else is refused, with the reason.
+// capture runs on the GUI thread, which the gui executor its descriptor
+// declares gives it, and not while a widget is drawing (qtra::drawingWidget,
+// painting.h), which it refuses with the reason.
 //
 // QWidget::grab() draws each OpenGL widget in the window through the widget's
 // grabFramebuffer() (in Qt 6.9.3, QWidgetPrivate::drawWidget asks a widget that
@@ -25,9 +25,8 @@
 // before (qtra::CurrentContextScope, current_context.h).
 //
 // The module follows the agent's module conventions (module_handover.h): it
-// answers {"describe": true} with its name, executor and whether it is
-// installed, records its installed generation in the host's stash, and drops
-// that record on release. It keeps no other state.
+// records its installed generation in the host's stash, and drops that record
+// on release. It keeps no other state.
 #include "agent/agent_abi.h"
 #include "agent/current_context.h"
 #include "agent/module_handover.h"
@@ -49,19 +48,16 @@
 namespace {
 
 constexpr const char* name = "window capture";
-// Defined below; run answers describe from it.
-extern const RuntimeAgentSnippet descriptor;
 bool installed = false;
 
-// Why a capture must not run now, or an empty string.
+// Why a capture must not run now, or an empty string. The host runs the
+// module on the GUI thread, from the event loop; a widget is drawing there
+// only when a paint spins an event loop of its own, and a capture would then
+// draw that widget again inside its paint.
 QByteArray refusal()
 {
-    auto* app = QCoreApplication::instance();
-    if (!app || QThread::currentThread() != app->thread())
-        return "Use the GUI executor (executor=gui) to capture a window: windows are painted on the GUI thread";
     if (QWidget* drawing = qtra::drawingWidget())
-        return QByteArray("Use the GUI executor (executor=gui) to capture a window: \"") + drawing->objectName().toUtf8()
-             + "\" is drawing, and a capture would draw it again";
+        return QByteArray("\"") + drawing->objectName().toUtf8() + "\" is drawing, and a capture would draw it again";
     return {};
 }
 
@@ -104,7 +100,6 @@ void run(const RuntimeAgentHost* host)
 {
     if (!host || host->abi_version != RUNTIME_AGENT_ABI) return;
     const QJsonObject request = module_handover::request(host);
-    if (module_handover::answerDescribe(host, request, descriptor, installed)) return;
     if (const QByteArray reason = refusal(); !reason.isEmpty()) { host->fail(host->invocation_context, reason.constData()); return; }
     if (!installed) { module_handover::markInstalled(host, name); installed = true; }
 

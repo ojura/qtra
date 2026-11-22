@@ -100,7 +100,7 @@ int main(int argc, char** argv)
                   "with the wire saying the same as the record");
         }
         QString refusal;
-        check(registry.loadSnippet(QStringLiteral(STAMPED_MODULE_PATH) + QStringLiteral(".absent"),
+        check(registry.loadSnippet(QStringLiteral(RECORDED_MODULE_PATH) + QStringLiteral(".absent"),
                                    refusal) == nullptr,
               "a path that is not a file is refused");
     }
@@ -112,10 +112,22 @@ int main(int argc, char** argv)
         // with: it is refused, and the reason says what is missing.
         QString missingError;
         runtime_agent::ModuleRegistry::LoadedModule* refused =
-            registry.loadSnippet(QStringLiteral(STAMPED_MODULE_PATH), missingError);
+            registry.loadSnippet(QStringLiteral(RECORDED_MODULE_PATH), missingError);
         check(refused == nullptr, "it is refused without acceptUnchecked");
         check(missingError.contains(QLatin1String("contains no record of the interface")),
               qPrintable(missingError));
+        // Taken unchecked, it loads and says that it was let in without the
+        // comparison, on the wire as in the record.
+        QString error;
+        runtime_agent::ModuleRegistry::LoadedModule* taken =
+            registry.loadSnippet(QStringLiteral(RECORDED_MODULE_PATH), error, {true, {}});
+        check(taken != nullptr, taken != nullptr ? "with acceptUnchecked it loads" : qPrintable(error));
+        if (taken != nullptr) {
+            check(taken->admittedBy == QStringLiteral("unchecked")
+                      && registry.describe(*taken).value(QStringLiteral("admittedBy")).toString()
+                             == QStringLiteral("unchecked"),
+                  "admitted unchecked, as the wire says too");
+        }
     }
 
     std::printf("one loaded object has one identity\n");

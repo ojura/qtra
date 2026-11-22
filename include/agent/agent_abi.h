@@ -47,22 +47,6 @@ inline constexpr std::uint32_t RUNTIME_AGENT_ABI = 0x0001'0000u;
 // left out of that comparison: its structures are versioned by struct_size, so
 // a module using a field appended after the oldest host it targets checks
 // struct_size first.
-//
-// A module may also report the build id of a host it was compiled for, which
-// RUNTIME_AGENT_TARGET_BUILD_ID supplies when the build oracle (agentctl.py
-// compile) stamps it, from --host-binary, the link record's host or the running
-// host --host names. Hosts built before the interface record decide by it; a
-// host with the record reports it and nothing more.
-//
-// used, because an inline function the module never calls is one the compiler
-// is free not to emit, and it would then be missing from .dynsym.
-#ifdef RUNTIME_AGENT_TARGET_BUILD_ID
-extern "C" RUNTIME_AGENT_EXPORT __attribute__((used)) inline const char*
-runtime_agent_target_build_id()
-{
-    return RUNTIME_AGENT_TARGET_BUILD_ID;
-}
-#endif
 
 enum RuntimeAgentLogLevel : std::int32_t {
     RUNTIME_AGENT_LOG_DEBUG = 0,
@@ -176,10 +160,9 @@ struct RuntimeAgentHost {
 
     // A dynamic symbol of this name (dlsym(RTLD_DEFAULT, ...)), and otherwise
     // the main program's function of this name in its .symtab when there is
-    // exactly one. A host built before that answers dynamic symbols only. A
-    // module that names a local function of another object, or one of several
-    // of the same name, resolves it with resolveFunction (src/agent/elf_object.h),
-    // which it can compile in.
+    // exactly one. A module that names a local function of another object, or
+    // one of several of the same name, resolves it with resolveFunction
+    // (src/agent/elf_object.h), which it can compile in.
     void* (*find_symbol)(void* agent_context, const char* symbol_name_utf8);
 
     // Valid until the invocation returns.
@@ -310,8 +293,7 @@ struct RuntimeAgentHost {
     // RUNTIME_AGENT_STASH_WRITE_INTERVAL_MS while persisted entries change, and
     // when a release completes and when it exits cleanly, so a crash loses at
     // most the changes of that interval. Returns 0, -1 when the key is not in
-    // the stash, and -2 when the entry belongs to a different snippet. Present
-    // when struct_size covers it, like any field added after the first release.
+    // the stash, and -2 when the entry belongs to a different snippet.
     std::int32_t (*stash_persist)(void* agent_context, const char* key_utf8, std::int32_t persist);
 
     // Several targets bound as one set: every redirect is selected, or none
@@ -336,9 +318,7 @@ struct RuntimeAgentHost {
     // application registered), as UTF-8, valid for the invocation. The host
     // decides it, and a module that must refuse one executor (a module that
     // builds widgets refuses "render") reads it here instead of inferring it
-    // from what is drawing. Null outside an invocation. Present when
-    // struct_size covers it; module_handover.h's invocationExecutor reads it
-    // and answers null for a host built before it.
+    // from what is drawing. Null outside an invocation.
     const char* (*invocation_executor)(void* invocation_context);
 
     // Protocol commands a module adds or wraps. command_install puts a
@@ -357,7 +337,6 @@ struct RuntimeAgentHost {
     // parameters_json and so cannot be a new command (pass "[]" for one that
     // reads nothing). command_remove takes a layer away (0, or -1 for an id
     // that is not this module's); a module removes its layers in its release.
-    // Present when struct_size covers them.
     std::int32_t (*command_install)(void* agent_context,
                                     const char* name_utf8,
                                     const char* parameters_json_utf8,
@@ -390,8 +369,7 @@ struct RuntimeAgentHost {
     // "slot". symbol_utf8 spelled "&name" (or "&0x<address>") asks instead for
     // the data word of that object holding the function's address, which code
     // reads and calls through ("&name@0x<offset>" names one of several;
-    // src/agent/got_site.h). Returns the codes patch_bind does. Present when
-    // struct_size covers it.
+    // src/agent/got_site.h). Returns the codes patch_bind does.
     std::int32_t (*patch_bind_slot)(void* agent_context,
                                     const char* caller_utf8,
                                     const char* symbol_utf8,
@@ -412,23 +390,13 @@ struct RuntimeAgentHost {
     // coverage manifest shows every caller runs on the agent's thread; it is
     // refused while a tracer is attached. flags and the codes are patch_bind's
     // otherwise; released with patch_unbind; listed in patch.entries with kind
-    // "trap" and what the install rested on. Present when struct_size covers
-    // it.
+    // "trap" and what the install rested on.
     std::int32_t (*patch_bind_trap)(void* agent_context,
                                     void* target,
                                     void* replacement,
                                     std::uint32_t flags,
                                     RuntimeAgentPatchBinding* out);
 };
-
-// Whether the RuntimeAgentHost a module was handed has the field. The host
-// keeps running while its modules are rebuilt from newer sources and reloaded,
-// so it is usually built from an older commit than they are, and a field
-// appended to this struct after the host was built lies past its struct_size.
-// A module checks this before it reads or calls a field appended after the
-// first release; host is a pointer to the struct.
-#define RUNTIME_AGENT_HOST_HAS(host, field) \
-    ((host)->struct_size >= offsetof(RuntimeAgentHost, field) + sizeof((host)->field))
 
 inline constexpr int RUNTIME_AGENT_STASH_WRITE_INTERVAL_MS = 250;
 
@@ -464,13 +432,10 @@ struct RuntimeAgentSnippet {
     RuntimeAgentSnippetRun release;
 
     // Optional: the executor run and release need, "gui", "render" or
-    // "object". A host that reads it runs and releases the module there when a
-    // request names no executor, refuses a request that names another, and
-    // reports it in module.list as declaredExecutor. A module that builds
-    // widgets declares "gui". Null declares none, and the request decides.
-    // Present when struct_size covers it; a host built before it does not read
-    // it, and a module tells such a host through its answer to
-    // {"describe": true} (include/agent/module_handover.h).
+    // "object". The host runs and releases the module there when a request
+    // names no executor, refuses a request that names another, and reports it
+    // in module.list as declaredExecutor. A module that builds widgets
+    // declares "gui". Null declares none, and the request decides.
     const char* executor_utf8;
 };
 

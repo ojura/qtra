@@ -1,12 +1,11 @@
 // Connects a frame observer to CubeWidget::frameRendered that publishes
 // snippet.observer.frame every 120 frames, under the gui executor its
 // descriptor declares. It follows the module conventions
-// (include/agent/module_handover.h): it answers {"describe": true} before
-// anything else; the generation whose observer is connected writes the
-// installed entry "<name>/installed"; and its release disconnects the observer
-// and drops the entry, so a reload replaces one generation's observer with the
-// next one's instead of adding a second. It hands nothing over: the observer
-// has no configuration.
+// (include/agent/module_handover.h): the generation whose observer is
+// connected writes the installed entry "<name>/installed", and its release
+// disconnects the observer and drops the entry, so a reload replaces one
+// generation's observer with the next one's instead of adding a second. It
+// hands nothing over: the observer has no configuration.
 
 #include "agent/agent_abi.h"
 #include "agent/module_handover.h"
@@ -28,10 +27,6 @@ void run(const RuntimeAgentHost* host)
     if (host == nullptr || host->abi_version != RUNTIME_AGENT_ABI) {
         return;
     }
-    if (module_handover::answerDescribe(host, module_handover::request(host), descriptor, observerInstalled)) {
-        return;
-    }
-
     auto* cube = static_cast<CubeWidget*>(
         host->find_qobject(host->agent_context, "cubeView"));
     if (cube == nullptr) {

@@ -34,7 +34,7 @@ from private_display import OwnDisplay, can_draw, child_environment  # noqa: E40
 from compile_snippet import preset_tree  # noqa: E402
 BUILD = Path(os.environ.get("RUNTIME_AGENT_TEST_BUILD_DIR", preset_tree(ROOT)))
 BINARY = BUILD / "qt_runtime_cube"
-ENTRY_POINTS = {"runtime_agent_snippet_init", "runtime_agent_target_build_id"}
+ENTRY_POINTS = {"runtime_agent_snippet_init"}
 
 # The static's value is the generation's name, set when the module is compiled.
 SOURCE = r"""#include "agent/agent_abi.h"
@@ -74,7 +74,7 @@ def exported(module: Path) -> dict[str, str]:
 class BuiltModules(unittest.TestCase):
     def test_every_agent_module_exports_only_the_entry_points(self) -> None:
         modules = sorted(BUILD.glob("agent_snippet_*.so")) + sorted(
-            path for path in (BUILD / "test_party_dance_layout_shift.so", BUILD / "stamped_module.so") if path.exists())
+            path for path in (BUILD / "test_party_dance_layout_shift.so", BUILD / "recorded_module.so") if path.exists())
         self.assertIn(BUILD / "agent_snippet_party_stage.so", modules, f"build the party modules first in {BUILD}")
         for module in modules:
             with self.subTest(module=module.name):

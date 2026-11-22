@@ -397,8 +397,8 @@ Its descriptor points to a function receiving `RuntimeAgentHost`. The host ABI
 provides logging, structured events, QObject lookup, dynamic-symbol lookup,
 request JSON, completion/failure, and monotonic time.
 
-A module this project builds exports that initializer and its build stamp,
-`runtime_agent_target_build_id`, and nothing else. `limit_module_exports` in
+A module this project builds exports that initializer and nothing else.
+`limit_module_exports` in
 `CMakeLists.txt` compiles it with hidden visibility and links it with
 `include/agent/agent_module.map`, and the build oracle (`agentctl.py compile`) does the same
 for a context built that way. Every other symbol binds to the module's own
@@ -1126,9 +1126,9 @@ python3 tools/agentctl.py call snippet.release --params '{"moduleId":1}'
 `agentctl.py compile` is the build oracle (`tools/compile_snippet.py`). It
 compiles a source with the command the build recorded for a context in
 `compile_commands.json`, at that context's own optimisation level, links it with
-the libraries the build's link record for the module target names, stamps it
-with the build id of the host binary the record names, and renames the object
-onto the target's output, so a host that has the previous file mapped keeps it.
+the libraries the build's link record for the module target names, writes its
+interface record, and renames the object onto the target's output, so a host
+that has the previous file mapped keeps it.
 The build writes one link record per module target in
 `build/release/module-links/` (`write_module_link_record` in `CMakeLists.txt`),
 because the compile database holds compile options only. For a source a module
@@ -1155,12 +1155,10 @@ in a worktree is built with the worktree's tree and never with the main
 checkout's. Such a tree needs no build: the oracle builds a module target's
 autogen step itself when it compiles the target's generated unit, and nothing
 else. `--host <pid>` builds the module against a running host's interface,
-whose record and build id come from the host, so a worktree's configured tree
-makes a module that fits the live host. `--host <executable>` does the same for
-a host binary that is not running: the record is the one embedded in it and the
-stamp its build-id note, and a binary without a note is refused instead of
-stamped with the build tree's host. The reported revision is the commit of the
-source's checkout.
+whose record comes from the host, so a worktree's configured tree makes a
+module that fits the live host. `--host <executable>` does the same for a host
+binary that is not running, with the record embedded in it. The reported
+revision is the commit of the source's checkout.
 
 A source that no module target builds takes another compilation's flags with
 `--context` and names its output; a source outside any checkout, as below,
@@ -1235,35 +1233,27 @@ restarted.
 
 The handover needs no payload and no executor, because the outgoing module
 declares a release entry point and the agent knows where it ran. The new
-generation runs under the executor it declares: every module answers a request
-`{"describe": true}` with `{"name", "executor", "installed"}` before it does
-anything else, under any executor, and `reload` asks the freshly loaded
-generation before it runs it, under the executor recorded for the generation it
-replaces, or with no executor named when nothing is recorded, so the host
-decides where it runs (a host that keeps modules to their declared executor
-runs it there). A module that declares no executor answers with `executor`
-null; it runs where the generation it replaces ran, or without such a record
-with no executor named, and the output reports the executor the host started it
-under (`host`). agentctl names an executor only when something names it: the
-caller, the descriptor, the module's answer, or the record of the generation it
-replaces. A module built before that request existed runs
-the question as an ordinary run, under the executor the agent recorded for the
-generation it replaces (`lastExecutor` in `module.list`, or else
-`lastAttemptedExecutor`); with no such record nothing names its executor, and
-`reload` stops and asks for `--executor`. The output's `executor` says which
-executor was used and why. `--executor` names one executor for the handover
-and the new generation, and skips the question.
+generation runs under the executor its descriptor declares, which `module.list`
+reports as `declaredExecutor`. A module that declares none runs where the
+generation it replaces ran (`lastExecutor` in `module.list`, or else
+`lastAttemptedExecutor`), and without such a record the request names no
+executor and the host decides; the output then reports the executor the host
+started it under (`host`). The output's `executor` says which executor was used
+and why. `--executor` names one executor for the handover and the new
+generation.
 
-A widget module run under `render` builds its widgets inside the cube's
-`paintGL()`. The party stage, reloaded that way beside the dance, crashed its
-host within three reloads in most runs; `booth/tests/test_reload.py` reloads
-each party module and checks it ran under the executor it declares.
+A widget module run under `render` would build its widgets inside the cube's
+`paintGL()`, in the middle of Qt's repaint, which corrupts the heap. The host
+refuses such a run for a module that declares `gui`, and
+`booth/tests/test_reload.py` reloads each party module and checks it ran under
+the executor it declares.
 
 The generation being replaced is the current one, which the host reports: an
 installed generation writes the stash entry `<descriptor name>/installed`, the
 host stamps it with the writer's module id (`stash.get`), and its release drops
-it. A module built before that rule writes no entry; then the newest generation
-of that name that has run stands in, and the output's `outgoingFrom` says so. A
+it. A module that does not follow that convention, as most sample snippets do
+not, writes no entry; then the newest generation of that name that has run
+stands in, and the output's `outgoingFrom` says so. A
 generation that never ran installed nothing, so a copy loaded and left unrun
 never stands in.
 
@@ -1311,8 +1301,8 @@ filename stem, so the name is the only stable key. `--replace ID` picks the
 outgoing module explicitly.
 
 `agentctl.py reload SOURCE` compiles a source that a module target builds
-through the oracle, with the target's compile command, optimisation level, link
-libraries and stamp, and reloads the result. That is the module the build links,
+through the oracle, with the target's compile command, optimisation level and
+link libraries, and reloads the result. That is the module the build links,
 except that libraries the build names as CMake targets (Qt here) are not
 recorded as needed libraries; the module resolves them from the host, which
 links them.
@@ -1441,13 +1431,6 @@ HEAD when the binary was recorded with the recorded files whose content was not
 that commit's. A host reports its own as `builtFrom` in `hello`, so a tool that
 needs a unit as the running host was compiled from it takes it by its blob.
 
-A module built by `agentctl.py compile` also carries the build id of the host
-binary its target's link record names, or of `--host-binary`, because a host
-built before interface records decides by that stamp; `--no-build-id` leaves it
-out. CMake's module targets carry no stamp, so building one does not build the
-host. A host with a record reports a module's stamp as `targetBuildId` and
-decides by the record.
-
 #### When a host header has changed since the host was built
 
 The comparison refuses more than is incompatible: a non-virtual method added to
@@ -1457,10 +1440,9 @@ running host, and the refusal states both, with the command for the first.
 
 Build it against the host's interface. The build oracle takes the host as a
 running host's PID or socket, or as an executable, reads the host's record
-(from `/proc/<pid>/exe`, or from the stash of a host whose check the
-`patch_bind` bridge installed), fetches the host's project headers from git by
-their blob ids into a directory below the build directory, and puts that
-directory's counterpart of each search directory right before it:
+(from `/proc/<pid>/exe`, or from the executable), fetches the host's project
+headers from git by their blob ids into a directory below the build directory,
+and puts that directory's counterpart of each search directory right before it:
 
 ```bash
 python3 tools/agentctl.py compile booth/stage/stage.cpp --host /run/user/1000/agent.sock
@@ -1473,20 +1455,15 @@ to compile, which is the true answer: that module needs the objects of the
 changed types replaced together with the code that uses them. The oracle keeps
 every option of the context's compile, its optimization level included, unless
 `--optimization` names another, and writes the module to its target's output as
-an ordinary `agentctl.py compile` does. It builds one translation unit; a module
-of several needs each built this way, which the oracle does not do yet.
+an ordinary `agentctl.py compile` does; every translation unit of a module of
+several is built against the host's headers.
 
 Or accept the difference. Where an operator judges the difference in a named
 header harmless and the oracle does not suit, `snippet.load` takes the headers
 whose difference is accepted (`agentctl.py reload --accept-header HEADER`, once
 per header, with the names the refusal printed). The host admits the module only
 if every difference is on the list; a difference in the layout options is never
-accepted. A host built before records existed takes the list through the
-bridge's `accept` action for that file, which `agentctl` runs for it on the
-generation whose check decides loads now: it asks the generations for their
-status from the newest down and takes the first whose function
-`ModuleRegistry::open` selects, since a released generation's check decides
-nothing.
+accepted.
 
 A header committed anywhere stays fetchable by its blob id. Recording writes
 every source-tree header into the object database, so one that was only in the
@@ -1540,9 +1517,7 @@ A sixth field, `executor_utf8`, declares the executor the module needs
 (`"gui"`, `"render"` or `"object"`). The host runs and releases the module
 there when a request names no executor, refuses a request naming another with
 `wrong_executor`, and shows the declaration in `module.list` as
-`declaredExecutor`; `module_handover::answerDescribe` answers
-`{"describe": true}` from it, which is how a host built before the field learns
-it. The refusal's code and words have one definition,
+`declaredExecutor`. The refusal's code and words have one definition,
 `src/agent/declared_executor.h`.
 
 `RUNTIME_AGENT_ABI` is 1 and stays 1. It would earn its keep by refusing a
@@ -2015,7 +1990,7 @@ tests/                          hotpatch_selftest.cpp, kangaroo_physics_selftest
                                 and compile-oracle tests
 tools/agentctl.py               protocol client, including snippet reload
 tools/compile_snippet.py        the build oracle that agentctl.py compile runs
-tools/read_build_id.py          reads the GNU build id modules are stamped with
+tools/read_build_id.py          reads an executable's GNU build id
 tools/pyattach.py               runs a Python file inside a live Python process with no agent
 tools/pyhandover.py             reloads a Python HTTP service in place, state carried over
 tools/smoke_test.py             end-to-end GUI test

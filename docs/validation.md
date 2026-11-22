@@ -17,7 +17,6 @@ raw-entry-hotpatch-wobble
 raw-entry-hotpatch-reverse
 module-teardown
 agent-lifetime
-unstamped-host
 got-reach
 kangaroo-physics
 tesseract-maths

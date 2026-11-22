@@ -1,4 +1,4 @@
-/* The dynamic symbols a module the agent loads exports: the two entry points
+/* The dynamic symbols a module the agent loads exports: the entry point
    agent_abi.h declares, and nothing else. Every other symbol of the module is
    local to it, so the module's code and data bind to its own definitions and
    no other module or generation can be handed them. Linked into every module
@@ -6,7 +6,6 @@
 {
   global:
     runtime_agent_snippet_init;
-    runtime_agent_target_build_id;
   local:
     *;
 };

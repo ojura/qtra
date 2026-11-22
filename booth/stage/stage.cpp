@@ -8378,8 +8378,6 @@ QPointer<PartyStage> stage;
 // generation declares again.
 QJsonArray agentCommands;
 constexpr const char* descriptorName = "LARICS / LYRICS party stage";
-// Defined below; run answers describe from it.
-extern const RuntimeAgentSnippet descriptor;
 module_handover::Keeper keeper;
 // Everything a new generation needs to come up as this one is, in the fields
 // of a run request (module_handover.h).
@@ -8407,17 +8405,9 @@ QJsonObject handover()
 void release(const RuntimeAgentHost* host)
 {
     if (!host || host->abi_version != RUNTIME_AGENT_ABI) return;
-    if (QThread::currentThread() != qApp->thread()) {
-        host->fail(host->invocation_context, "Party stage release requires the GUI executor."); return;
-    }
-    // The render executor runs on the GUI thread as well, inside the cube's
-    // paintGL(); party::invocationInsideDrawing says whether this
-    // invocation is under it, from the host's own answer where it gives one;
-    // widgets deleted there go in the middle of Qt's repaint.
-    if (party::invocationInsideDrawing(host)) {
-        host->fail(host->invocation_context, "Party stage release requires the GUI executor (executor=gui); under the render executor it would delete "
-                                             "its widgets in the middle of the cube's paint."); return;
-    }
+    // The descriptor declares the gui executor, and the host runs and
+    // releases the module there only, so its widgets are built and deleted on
+    // the GUI thread and never inside the cube's paint.
     if (!stage) { host->complete_json(host->invocation_context, "{\"removed\":false}"); return; }
     keeper.writeLast(handover());
     delete stage.data();
@@ -8428,23 +8418,11 @@ void run(const RuntimeAgentHost* host)
 {
     if (!host || host->abi_version != RUNTIME_AGENT_ABI) return;
     QJsonObject request = module_handover::request(host);
-    if (module_handover::answerDescribe(host, request, descriptor, !stage.isNull())) return;
     keeper.attach(host, descriptorName);
-    if (QThread::currentThread() != qApp->thread()) {
-        host->fail(host->invocation_context, "Party stage requires the GUI executor."); return;
-    }
     if (request.value(QStringLiteral("handover")).toBool()) {
         module_handover::complete(host, stage ? handover() : module_handover::handed(host, descriptorName)); return;
     }
-    // The render executor runs on the GUI thread as well, inside the cube's
-    // paintGL(), where qtra::drawingWidget() names the cube by Qt's own mark of
-    // its painting. Widgets built and shown there go in the middle of Qt's
-    // repaint, and the heap is corrupted a moment later.
     auto* cube = static_cast<CubeWidget*>(host->find_qobject(host->agent_context, "cubeView"));
-    if (party::invocationInsideDrawing(host)) {
-        host->fail(host->invocation_context, "Party stage requires the GUI executor (executor=gui); under the render executor it would build "
-                                             "and show its widgets in the middle of the cube's paint."); return;
-    }
     if (request.value(QStringLiteral("restore")).toBool()) { release(host); return; }
     // A generation coming up takes what the previous one handed over as
     // defaults under the request's own fields.

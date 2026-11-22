@@ -78,9 +78,8 @@ class DrawingWidget(unittest.TestCase):
             self.assertFalse(entry["paintingActive"], entry)
 
     def test_the_host_names_the_executor_an_invocation_runs_under(self) -> None:
-        """invocation_executor: the host's own answer, which the stage's and
-        the dance's run and release read before falling back on drawingWidget()
-        (party::invocationInsideDrawing)."""
+        """invocation_executor: the host's own answer, which a module that
+        must refuse one executor reads."""
         self.assertEqual(self.ran({"action": "status"})["invocationExecutor"], "gui")
         self.ran({"action": "window", "shown": True})
         self.assertEqual(self.ran({"action": "status"}, executor="render")["invocationExecutor"],
@@ -180,8 +179,7 @@ class DrawingWidget(unittest.TestCase):
     def test_reads_under_either_executor_and_refuses_an_unknown_action(self) -> None:
         listed = next(m for m in self.host.ok("module.list") if str(m["id"]) == self.module)
         self.assertIsNone(listed.get("declaredExecutor"), listed)
-        self.assertEqual(self.ran({"describe": True}, executor="render"),
-                         {"name": listed["name"], "executor": None, "installed": False})
+        self.assertEqual(self.ran({"action": "status"}, executor="render")["invocationExecutor"], "render")
         self.assertTrue(self.ran({})["guiThread"])
         unknown = self.finished({"action": "draw"})
         self.assertEqual(unknown["outcome"], "failed", unknown)

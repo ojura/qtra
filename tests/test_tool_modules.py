@@ -6,8 +6,7 @@ for the copy's ProtocolError does not catch the ProtocolError the script's own
 client raises. So each tool in tools/ that can run as a script and that another
 file imports registers itself under its name (sys.modules) before it imports
 anything of the project's own. `agentctl up` against a host without an interface
-record or a bridge, in tests/test_module_reload.py, is the case that failed
-without it.
+record, in tests/test_module_reload.py, is the case that failed without it.
 """
 from __future__ import annotations
 

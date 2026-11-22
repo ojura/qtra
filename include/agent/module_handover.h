@@ -21,17 +21,11 @@
 // generation does not run: running the previous generation again takes the
 // configuration back. stash.list and stash.get show what is being handed over.
 //
-// A request {"describe": true} is answered with {"name", "executor",
-// "installed"} before a module does anything else, under any executor, so a
-// tool can ask a freshly loaded generation which executor it needs. The
-// executor is the descriptor's executor_utf8, which a host that reads it shows
-// in module.list; describe is how a host built before that field learns it. A request
-// {"handover": true} answers the configuration without changing anything.
+// A request {"handover": true} answers the configuration without changing
+// anything. A module declares the executor it needs in its descriptor
+// (executor_utf8), and the host keeps run and release to it.
 #include "agent/agent_abi.h"
 
-#include <algorithm>
-#include <cstddef>
-#include <cstring>
 #include <QByteArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -54,30 +48,10 @@ inline void complete(const RuntimeAgentHost* host, const QJsonObject& result)
     host->complete_json(host->invocation_context, QJsonDocument(result).toJson(QJsonDocument::Compact).constData());
 }
 
-// Answers {"describe": true} from the module's descriptor, whose executor_utf8
-// is the one declaration of the executor, and returns true; returns false for
-// any other request.
-inline bool answerDescribe(const RuntimeAgentHost* host, const QJsonObject& request,
-                           const RuntimeAgentSnippet& descriptor, bool installed)
-{
-    if (!request.value(QStringLiteral("describe")).toBool()) return false;
-    complete(host, {{QStringLiteral("name"), QString::fromUtf8(descriptor.name_utf8)},
-                    {QStringLiteral("executor"), descriptor.executor_utf8 != nullptr
-                         ? QJsonValue(QString::fromUtf8(descriptor.executor_utf8)) : QJsonValue()},
-                    {QStringLiteral("installed"), installed}});
-    return true;
-}
-
-// The executor this invocation runs under, as the host names it, or null for
-// a host built before invocation_executor (whose struct_size does not cover
-// it) and outside an invocation. A module that must refuse an executor reads
-// this first, and falls back on its own test only when it is null.
+// The executor this invocation runs under, as the host names it
+// (invocation_executor), or null outside an invocation.
 inline const char* invocationExecutor(const RuntimeAgentHost* host)
 {
-    if (host == nullptr || !RUNTIME_AGENT_HOST_HAS(host, invocation_executor)
-        || host->invocation_executor == nullptr) {
-        return nullptr;
-    }
     return host->invocation_executor(host->invocation_context);
 }
 
@@ -104,17 +78,14 @@ inline QJsonObject withHandover(QJsonObject defaults, const QJsonObject& request
 // unchanged configuration is not written again. It keeps a copy of the host
 // struct with invocation_context cleared, as agent_abi.h allows for use outside
 // an invocation, so timers and handlers can write too. A generation that has
-// not attached it, because it never ran, writes nothing. On a host that has
-// stash_persist, the entry is kept in the application's stash file too, so it
-// survives a crash of the host.
+// not attached it, because it never ran, writes nothing. The entry is kept in
+// the application's stash file too (stash_persist), so it survives a crash of
+// the host.
 class Keeper {
 public:
     void attach(const RuntimeAgentHost* host, const char* descriptor)
     {
-        // Only the fields the host's struct_size covers: a host built before a
-        // field was added hands over a shorter struct.
-        host_ = RuntimeAgentHost{};
-        std::memcpy(&host_, host, std::min<std::size_t>(host->struct_size, sizeof host_));
+        host_ = *host;
         host_.invocation_context = nullptr;
         descriptor_ = descriptor;
     }
@@ -126,8 +97,7 @@ public:
         last_ = bytes;
         const QByteArray name = key(descriptor_, "handover");
         host_.stash_put(host_.agent_context, name.constData(), bytes.constData(), bytes.size(), 1);
-        if (!persisted_ && RUNTIME_AGENT_HOST_HAS(&host_, stash_persist) && host_.stash_persist != nullptr)
-            persisted_ = host_.stash_persist(host_.agent_context, name.constData(), 1) == 0;
+        if (!persisted_) persisted_ = host_.stash_persist(host_.agent_context, name.constData(), 1) == 0;
     }
     // The release's write, after which this generation writes nothing more.
     void writeLast(const QJsonObject& configuration)

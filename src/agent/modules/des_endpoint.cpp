@@ -259,32 +259,18 @@ private:
 
 QPointer<Endpoint> endpoint;
 
-// Why this request must not run, or empty. The controller runs on the GUI
-// thread. A request under any executor of that thread is served: while a
-// module's guard says nothing may be evaluated, for example inside the
-// application's paint, the engine records the request and evaluates it from
-// the event loop afterwards, and no module's callback runs inside the paint.
-QByteArray refusal(const char* what)
-{
-    if (!QCoreApplication::instance() || QThread::currentThread() != QCoreApplication::instance()->thread())
-        return QByteArray("Use an executor of the GUI thread to ") + what + ": the controller runs on the GUI thread";
-    return {};
-}
 constexpr const char* descriptorName = "discrete-event controller endpoint";
-// Defined below; run answers describe from it.
-extern const RuntimeAgentSnippet descriptor;
 // The endpoint hands nothing over through the stash: its clients'
 // registrations belong to objects under the controller's port and stay there
 // through a reload, and the next generation finds them (see clientName). It
-// follows the module conventions (include/agent/module_handover.h): describe,
-// the installed mark, and an empty handover entry kept by the keeper.
+// follows the module conventions (include/agent/module_handover.h): the
+// installed mark, and an empty handover entry kept by the keeper. Its
+// descriptor declares the gui executor, the controller's thread, and the host
+// runs and releases it there only.
 module_handover::Keeper keeper;
 void release(const RuntimeAgentHost* host)
 {
     if (!host || host->abi_version != RUNTIME_AGENT_ABI) return;
-    if (const QByteArray reason = refusal("release the controller's endpoint"); !reason.isEmpty()) {
-        host->fail(host->invocation_context, reason.constData()); return;
-    }
     if (!endpoint) { host->complete_json(host->invocation_context, "{\"removed\":false}"); return; }
     keeper.writeLast({});
     delete endpoint.data();
@@ -295,10 +281,6 @@ void run(const RuntimeAgentHost* host)
 {
     if (!host || host->abi_version != RUNTIME_AGENT_ABI) return;
     const QJsonObject request = module_handover::request(host);
-    if (module_handover::answerDescribe(host, request, descriptor, !endpoint.isNull())) return;
-    if (const QByteArray reason = refusal("run the controller's endpoint"); !reason.isEmpty()) {
-        host->fail(host->invocation_context, reason.constData()); return;
-    }
     if (request.value(QStringLiteral("handover")).toBool()) { module_handover::complete(host, {}); return; }
     keeper.attach(host, descriptorName);
     eventHost = *host; eventHost.invocation_context = nullptr; eventHostSet = true;

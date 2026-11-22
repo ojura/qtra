@@ -9,9 +9,8 @@ src/agent/module_interface.cpp. These cases drive a private host built here:
     its file, before dlopen, so its static constructor never runs;
   - a module compiled against a copy changed only in comments is admitted;
   - a module without a record is refused unless the load accepts it unchecked;
-  - a module stamped with another build's id but with a matching record is
-    admitted, which is the case after the host relinks with no header changed;
-  - the record a module gets does not depend on the linked host.
+  - the record a module gets does not depend on the linked host, so a module
+    built after the host relinked with no header changed is admitted.
 
 And, in a worktree whose host headers have moved on from the ones the private
 host was built from (LaterTree):
@@ -47,7 +46,6 @@ from test_patch_any_function import BUILD, ROOT, Host  # noqa: E402
 
 sys.path.insert(0, str(ROOT / "tools"))
 import module_interface  # noqa: E402
-from read_build_id import read_build_id  # noqa: E402
 from agentctl import ProtocolError  # noqa: E402
 
 CONTEXT = "agent_snippet_inspect.dir/snippets/inspect_cube.cpp.o"
@@ -532,15 +530,6 @@ class ModuleCheck(unittest.TestCase):
         self.assertEqual(loaded["admittedBy"], "unchecked")
         self.assertFalse(loaded["stamped"])
 
-    def test_another_builds_stamp_with_a_matching_record_is_admitted(self) -> None:
-        """What a module built after the host relinked with no header changed
-        looks like: its build-id stamp names another build, its record agrees."""
-        other = BUILD / "patch_service_selftest"
-        module, _marker = self.build("other-build", None, f"--host-binary={other}")
-        loaded = self.host.ok("snippet.load", path=str(module))
-        self.assertEqual(loaded["admittedBy"], "interface", loaded)
-        self.assertNotEqual(loaded["targetBuildId"], self.host.ok("hello")["buildId"])
-
     def test_the_record_does_not_depend_on_the_linked_host(self) -> None:
         """The host's record recomputed from the compile database alone equals
         the one in its binary, so a relink that changes no header or option
@@ -561,13 +550,11 @@ class ModuleCheck(unittest.TestCase):
 
 
 def oracle(compile_db: Path, context: str, source: Path, output: Path, *options: str,
-           check: bool = True, stamp: bool = False) -> subprocess.CompletedProcess:
-    """agentctl compile in the context of another translation unit. The test
-    hosts decide by interface records, so the module carries no build-id stamp
-    unless `stamp` asks for one."""
+           check: bool = True) -> subprocess.CompletedProcess:
+    """agentctl compile in the context of another translation unit."""
     done = subprocess.run([sys.executable, str(ROOT / "tools" / "agentctl.py"), "--compact", "compile", str(source),
                            "--compile-db", str(compile_db), "--context", context, "--output", str(output),
-                           *([] if stamp else ["--no-build-id"]), *options],
+                           *options],
                           capture_output=True, text=True, timeout=240)
     if check and done.returncode != 0:
         raise AssertionError(done.stdout + done.stderr)
@@ -679,36 +666,23 @@ class LaterTree(unittest.TestCase):
         self.assertEqual(module_interface.read(against)["headers"]["source:src/cube_widget.h"]["digest"],
                          self.host_record["headers"]["source:src/cube_widget.h"]["digest"])
 
-    def test_an_executable_named_by_host_gives_the_stamp(self) -> None:
-        """--host <executable> takes the build id from that file's note, as
-        --host <pid> takes it from the running host, and never from the host
-        binary the link record names. The executable here is a small program
-        with a build id of its own and the host's record embedded, so the two
-        build ids differ."""
-        source, marker = self.probe("stamped")
+    def test_an_executable_named_by_host_gives_the_interface(self) -> None:
+        """--host <executable> builds against the record embedded in that file,
+        as --host <pid> does with the running host's. The executable here is a
+        small program with the host's record embedded and no build-id note,
+        which the oracle does not need."""
+        source, marker = self.probe("from-executable")
         program = self.folder / "other-build.c"
         program.write_text("int main(void) { return 0; }\n")
-        build_id = "0123456789abcdef0123456789abcdef01234567"
         executable = self.folder / "other-build"
-        subprocess.run(["cc", str(program), "-o", str(executable), f"-Wl,--build-id=0x{build_id}"], check=True)
+        subprocess.run(["cc", str(program), "-o", str(executable), "-Wl,--build-id=none"], check=True)
         module_interface.embed(executable, self.host_record)
-        output = self.folder / "stamped.so"
+        output = self.folder / "from-executable.so"
         built = json.loads(oracle(self.database, CONTEXT, source, output, f'--extra=-DMARKER="{marker}"',
-                                  f"--host={executable}", stamp=True).stdout)
-        self.assertEqual(built["buildId"], build_id, built)
-        self.assertNotEqual(build_id, read_build_id(BUILD / "qt_runtime_cube"))
-        self.assertIn(build_id.encode(), output.read_bytes())
-
-        # An executable without a build-id note gives nothing to stamp with,
-        # and the module is not stamped with another binary's instead.
-        bare = self.folder / "no-build-id"
-        subprocess.run(["cc", str(program), "-o", str(bare), "-Wl,--build-id=none"], check=True)
-        module_interface.embed(bare, self.host_record)
-        refused = oracle(self.database, CONTEXT, source, self.folder / "unstamped.so",
-                         f'--extra=-DMARKER="{marker}"', f"--host={bare}", stamp=True, check=False)
-        self.assertNotEqual(refused.returncode, 0)
-        self.assertIn("gives no build id", refused.stdout + refused.stderr)
-        self.assertIn("--no-build-id", refused.stdout + refused.stderr)
+                                  f"--host={executable}").stdout)
+        self.assertEqual(built["hostInterface"]["from"], str(executable.resolve()), built)
+        self.assertEqual(module_interface.read(output)["headers"]["source:src/cube_widget.h"]["digest"],
+                         self.host_record["headers"]["source:src/cube_widget.h"]["digest"])
 
     def test_a_module_that_needs_the_newer_header_does_not_compile_against_the_host(self) -> None:
         self.later_widget()

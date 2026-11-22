@@ -1490,7 +1490,8 @@ void main() {
                 if (clip->nearDepth > GroundPlane::nearest) last = std::min(last, floorRow(clip->nearDepth) + 1);
                 if (first >= last) return;
             }
-            // A legacy material may bind a different program/VAO or blend mode.
+            // A geometry owner's translucent pass may bind a different
+            // program/VAO or blend mode.
             // Establish actor state explicitly as well as isolating each call.
             gl_->glActiveTexture(GL_TEXTURE0); gl_->glBindSampler(0, 0);
             gl_->glEnable(GL_DEPTH_TEST); gl_->glDepthFunc(GL_LEQUAL); gl_->glDepthMask(translucent ? GL_FALSE : GL_TRUE);

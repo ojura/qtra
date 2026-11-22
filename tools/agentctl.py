@@ -353,7 +353,6 @@ def compile_source(args: argparse.Namespace, source: Path, output: Path | None =
     host_binary = getattr(args, "host_binary", None)
     return compile_module(source, database, context=args.context, output=output, optimization=args.optimization,
                           extra=args.extra, host_binary=Path(host_binary).expanduser() if host_binary else None,
-                          stamp=not getattr(args, "no_build_id", False),
                           interface=not getattr(args, "no_record", False), host=getattr(args, "host", None),
                           respect_access_control=getattr(args, "respect_access_control", False),
                           dry_run=getattr(args, "dry_run", False), configure=not getattr(args, "no_configure", False))
@@ -434,26 +433,14 @@ def loaded_snippet_modules(client: "AgentClient") -> list[JsonObject]:
     return [m for m in modules if isinstance(m, dict) and m.get("kind") == "snippet"]
 
 
-# What admission_of answers for a module whose module.list entry does not say
-# how it was let in.
-ADMISSION_NOT_REPORTED = (
-    "this host's module.list does not report how modules were let in: the host was built before its module "
-    "registry recorded it (4f804ce)")
-
-
 def admission_of(client: "AgentClient", module_id: str) -> JsonObject | None:
     """How the host let a loaded module in, as module.list reports it, the one
     source: by its interface record ("interface", or "accepted" with the headers
-    accepted by hand), "unchecked" when loaded without a comparison, or "stamp"
-    when a host built before records compared its build id; with the number of
-    headers compared. When the module's entry does not report it, the answer
-    says so: "by" is None and "note" says where it looked and what supplies it.
-    None when no such module is loaded."""
+    accepted by hand) or "unchecked" when loaded without a comparison; with the
+    number of headers compared. None when no such module is loaded."""
     module = next((m for m in loaded_snippet_modules(client) if str(m.get("id")) == str(module_id)), None)
     if module is None:
         return None
-    if "admittedBy" not in module:
-        return {"by": None, "from": "module.list", "note": ADMISSION_NOT_REPORTED}
     return {"by": module.get("admittedBy"), "compared": module.get("interfaceHeadersCompared"),
             "accepted": module.get("acceptedHeaders", []), "from": "module.list"}
 
@@ -514,10 +501,10 @@ def release_snippet(
     # would stop a handover that had nothing to do in the first place.
     not_a_failure = {
         "no_release_declared": "declared-none",
-        # The agent now answers this only when the module has never been run
-        # at all, so it cannot have installed anything and there is nothing
-        # for a handover to undo. A run that installed and then failed
-        # resolves to the executor that attempt used.
+        # The agent answers this only when the module has never been run at
+        # all, so it cannot have installed anything and there is nothing for a
+        # handover to undo. A run that installed and then failed resolves to
+        # the executor that attempt used.
         "no_recorded_executor": "never-ran",
     }
     try:
@@ -626,9 +613,10 @@ def current_generation(client: "AgentClient", name: str,
     A module records its installed generation in the host's stash under
     "<name>/installed" (include/agent/module_handover.h), and the host stamps the
     entry with the writer's module id, so the writer is the current generation
-    and every other generation of that name is superseded. A module built
-    before that rule writes no entry; then the newest generation of that name
-    that has run stands in for it, and the second value says so. A generation
+    and every other generation of that name is superseded. A module that does
+    not follow that convention, as most sample snippets do not, writes no
+    entry; then the newest generation of that name that has run stands in for
+    it, and the second value says so. A generation
     that never ran installed nothing, as the host says when asked to release
     one, so a copy loaded and left unrun, such as one a reload loaded before it
     stopped, never stands in.
@@ -649,82 +637,39 @@ def current_generation(client: "AgentClient", name: str,
             "newest of that name that has run: no generation has written an installed entry")
 
 
-def describe_generation(client: "AgentClient", module_id: str, executor: str | None, target: JsonObject | None,
-                        timeout: float, on_event: EventHandler | None = None) -> tuple[JsonObject | None, JsonObject]:
-    """Asks a generation {"describe": true}. Returns its answer, or None when
-    it does not answer that request, together with the run's record. A module
-    that declares no executor answers with executor null, which is an answer.
-    A module built before the request existed runs it as an ordinary run."""
-    ran = run_snippet(client, module_id, executor, {"describe": True}, target, timeout, on_event)
-    data = (ran.get("finished") or {}).get("data") or {}
-    answer = data.get("result") if data.get("outcome") == "completed" else None
-    if (isinstance(answer, dict) and set(answer) == {"name", "executor", "installed"}
-            and (answer["executor"] in EXECUTORS or answer["executor"] is None)):
-        return answer, ran
-    return None, ran
-
-
 def run_generation(client: "AgentClient", module_id: str, outgoing: JsonObject | None, explicit: str | None,
                    target: JsonObject | None, request: Any, timeout: float,
                    on_event: EventHandler | None = None) -> JsonObject:
     """Runs a newly loaded generation under the executor it needs.
 
     That is the executor the caller names, else the one its descriptor
-    declares, which a host that reads the descriptor reports in module.list
-    (and then refuses any other), else the one the module declares when asked
-    {"describe": true}, which every module answers before it does anything
-    else. The question goes under the executor recorded for the generation
-    it replaces, or, with nothing recorded, with no executor named, so the
-    host decides where it runs (a host that keeps modules to their declared
-    executor runs it there). A module that answers it and declares no
-    executor (null) runs where the generation it replaces ran, or without such
-    a record with no executor named: the host decides, and the result reports
-    the executor the host started it under ("host"). A module that does not
-    answer it ran the question as an ordinary run; it then counts as run under
-    the executor of that run, which is the one the agent recorded for the
-    generation it replaces. Without such a record nothing names an executor,
-    and the caller has to.
-
-    agentctl names an executor only when something names it: the caller, the
-    descriptor, the module's answer, or the record of the generation it
-    replaces.
+    declares, which the host reports in module.list as declaredExecutor (and
+    then refuses any other), else the one the agent recorded for the
+    generation it replaces. When none of the three names one, the request names
+    no executor and the host decides; the result then reports the executor the
+    host started it under ("host"). The result's "executor" says which source
+    gave it.
     """
     declared = next((m.get("declaredExecutor") for m in loaded_snippet_modules(client)
                      if str(m.get("id")) == str(module_id)), None)
+    recorded = recorded_executor(outgoing)
     if explicit:
         executor: JsonObject = {"executor": explicit, "source": "request"}
     elif declared in EXECUTORS:
         executor = {"executor": declared, "source": "descriptor"}
+    elif recorded == "object" and target is None:
+        raise ValueError("the module declares no executor, the generation it replaces ran under the object "
+                         "executor, and module.list does not report the object it ran on; pass --target-name or "
+                         "--target-id")
+    elif recorded is not None:
+        executor = {"executor": recorded, "source": "recorded",
+                    "note": "the module declares no executor, so it runs under the executor recorded for the "
+                            "generation it replaces"}
     else:
-        recorded = recorded_executor(outgoing)
-        if recorded == "object" and target is None:
-            raise ValueError("the generation being replaced ran under the object executor, and module.list "
-                             "does not report the object it ran on; pass --target-name or --target-id")
-        answer, probed = describe_generation(client, module_id, recorded, target, timeout, on_event)
-        if answer is not None and answer["executor"] is not None:
-            executor = {"executor": answer["executor"], "source": "describe"}
-        elif answer is not None:
-            executor = ({"executor": recorded, "source": "recorded",
-                         "note": "the module answers describe and declares no executor, so it runs under the "
-                                 "executor recorded for the generation it replaces"}
-                        if recorded is not None else
-                        {"executor": None, "source": "host",
-                         "note": "the module answers describe and declares no executor, and the generation it "
-                                 "replaces has no recorded run, so the request named no executor and the host "
-                                 "decided; executor is the one the host started it under"})
-        elif recorded is not None:
-            executor = {"executor": recorded, "source": "recorded",
-                        "note": "the module does not answer describe, so that request ran as an ordinary run "
-                                "under the executor recorded for the generation it replaces"}
-            if not request:
-                return {"executor": executor, **probed}
-        else:
-            data = (probed.get("finished") or {}).get("data") or {}
-            ran_under = (probed.get("started") or {}).get("executor")
-            raise ValueError(
-                "the module does not answer describe and the generation it replaces has no recorded run, so "
-                f"nothing names its executor; its describe request named none, and the host ran it under "
-                f"{ran_under} ({data.get('outcome')}). Pass --executor")
+        executor = {"executor": None, "source": "host",
+                    "note": "the module declares no executor and the generation it replaces has no recorded run, "
+                            "so the request named no executor and the host decided; executor is the one the host "
+                            "started it under"}
     if executor["executor"] == "object" and target is None:
         raise ValueError("this module runs under the object executor; pass --target-name or --target-id")
     ran = run_snippet(client, module_id, executor["executor"], request,
@@ -1353,13 +1298,7 @@ def persist_stash(client: "AgentClient", path: Path, *, restore: bool) -> JsonOb
     up with their handovers after a crash; a host that was running keeps its
     own entries and writes them there. The answer names the entries that were
     restored and those that could not be read."""
-    try:
-        return client.request("stash.persist", {"path": str(path), "restore": restore})
-    except ProtocolError as exc:
-        if exc.code == "unknown_command":
-            return {"path": str(path), "persisted": False,
-                    "note": "this host predates stash.persist and keeps its stash in memory only"}
-        raise
+    return client.request("stash.persist", {"path": str(path), "restore": restore})
 
 
 def attach_host(socket_path: Path, timeout: float = 20.0) -> "AgentClient | None":
@@ -1579,19 +1518,14 @@ def build_parser() -> argparse.ArgumentParser:
     compile_cmd = subparsers.add_parser(
         "compile", help="build a module from its source with the build's own flags (the build oracle)",
         description="Compiles SOURCE with the command the build tree of SOURCE's checkout recorded for its "
-                    "context, links it with the libraries the build's link record names, stamps it with the build "
-                    "id of the host the record names (or of the running host --host names), and renames it onto the "
-                    "module target's output. A source no module target builds needs --context and --output. A tree "
-                    "configured for another checkout is refused. It needs no host.")
+                    "context, links it with the libraries the build's link record names, writes its interface "
+                    "record, and renames it onto the module target's output. A source no module target builds needs "
+                    "--context and --output. A tree configured for another checkout is refused. It needs no host.")
     compile_cmd.add_argument("source")
     build_options(compile_cmd)
     compile_cmd.add_argument("--output", help="defaults to the output of the module target that builds SOURCE")
-    compile_cmd.add_argument("--host-binary", help="the executable whose build id stamps the module; defaults to "
-                                                   "the host --host names, and without --host to the host the "
-                                                   "link record names")
-    compile_cmd.add_argument("--no-build-id", action="store_true",
-                             help="do not stamp the module with the host's build id, which a host built before "
-                                  "interface records then loads unchecked")
+    compile_cmd.add_argument("--host-binary", help="a host executable that configuring the build tree again "
+                                                   "must leave unchanged, besides the ones the link records name")
     compile_cmd.add_argument("--host",
                              help="build against the interface of this host, a running host's PID or socket or "
                                   "an executable: the project headers it was built from, fetched from git by the "

@@ -1830,8 +1830,6 @@ private:
 
 QPointer<PartyDance> dance;
 constexpr const char* descriptorName = "LARICS procedural party dance";
-// Defined below; run answers describe from it.
-extern const RuntimeAgentSnippet descriptor;
 module_handover::Keeper keeper;
 // Everything a new generation needs to come up as this one is, in the fields
 // of a run request (module_handover.h). "resume" is what it continues from
@@ -1858,17 +1856,9 @@ void PartyDance::keep()
 void release(const RuntimeAgentHost* host)
 {
     if (!host || host->abi_version != RUNTIME_AGENT_ABI) return;
-    if (!qApp || QThread::currentThread() != qApp->thread()) {
-        host->fail(host->invocation_context, "Use the GUI executor to release party dance"); return;
-    }
-    // The render executor runs on the GUI thread as well, inside the cube's
-    // paintGL(); party::invocationInsideDrawing says whether this
-    // invocation is under it, from the host's own answer where it gives one;
-    // a widget deleted there goes in the middle of Qt's repaint.
-    if (party::invocationInsideDrawing(host)) {
-        host->fail(host->invocation_context, "Use the GUI executor (executor=gui) to release party dance; under the render executor it would "
-                                             "delete its widget in the middle of the cube's paint"); return;
-    }
+    // The descriptor declares the gui executor, and the host runs and
+    // releases the module there only, so its widget is built and deleted on
+    // the GUI thread and never inside the cube's paint.
     if (!dance) { host->complete_json(host->invocation_context, "{\"removed\":false}"); return; }
     keeper.writeLast(handover(*dance));
     delete dance.data();
@@ -1879,19 +1869,10 @@ void run(const RuntimeAgentHost* host)
 {
     if (!host || host->abi_version != RUNTIME_AGENT_ABI) return;
     auto request = module_handover::request(host);
-    if (module_handover::answerDescribe(host, request, descriptor, !dance.isNull())) return;
     auto* cube = static_cast<CubeWidget*>(host->find_qobject(host->agent_context, "cubeView"));
-    if (!cube || QThread::currentThread() != cube->thread()) { host->fail(host->invocation_context, "Use the GUI executor with cubeView available"); return; }
+    if (!cube) { host->fail(host->invocation_context, "cubeView was not found"); return; }
     if (request.value(QStringLiteral("handover")).toBool()) {
         module_handover::complete(host, dance ? handover(*dance) : module_handover::handed(host, descriptorName)); return;
-    }
-    // The render executor runs on the GUI thread as well, inside the cube's
-    // paintGL(), where qtra::drawingWidget() names the cube by Qt's own mark of
-    // its painting. A widget built and shown there goes in the middle of Qt's
-    // repaint.
-    if (party::invocationInsideDrawing(host)) {
-        host->fail(host->invocation_context, "Use the GUI executor (executor=gui) to run party dance; under the render executor it would build "
-                                             "and show its widget in the middle of the cube's paint"); return;
     }
     if (request.value(QStringLiteral("restore")).toBool()) { release(host); return; }
     keeper.attach(host, descriptorName);

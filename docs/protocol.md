@@ -272,18 +272,11 @@ not follow them.
   `executor_utf8` (`include/agent/agent_abi.h`). The host runs and releases it
   there when a request names no executor, refuses a request that names another
   with `wrong_executor`, and reports the declaration in `module.list` as
-  `declaredExecutor`. A run request `{"describe": true}` is answered from the
-  descriptor (`module_handover::answerDescribe`) with
-  `{"name": <descriptor name>, "executor": "gui" | "render" | "object",
-  "installed": <bool>}` before the module does anything else, and changes
-  nothing; it is how a host built before the field, and a tool talking to one,
-  learn the executor. The refusal's code and words have one definition,
+  `declaredExecutor`. The refusal's code and words have one definition,
   `src/agent/declared_executor.h`. `reload` runs a new generation under
-  the executor `module.list` reports, or else the one it answers to describe. A
-  module that does not answer runs the question as an ordinary run; `reload`
-  then treats that run as the new generation's, under the executor recorded
-  for the generation it replaces, and with no such record it asks for
-  `--executor`.
+  the executor `module.list` reports; a module that declares none runs under
+  the executor recorded for the generation it replaces, and with no such
+  record the request names none and the host decides.
 - **Installed generation.** The installed generation writes
   `<descriptor name>/installed`, and its release drops the entry when it wrote
   it. The host stamps the entry with the writer's module id, so `stash.get`
@@ -303,8 +296,8 @@ not follow them.
   generation again takes the state back. `{"handover": true}` answers the
   object without changing anything. When a predecessor handed nothing over,
   `agentctl up` gives the new generation the manifest's request.
-  `module_handover::Keeper` persists the entry, so on a host that has
-  `stash_persist` it survives a crash of the host (the stash file, below).
+  `module_handover::Keeper` persists the entry (`stash_persist`), so it
+  survives a crash of the host (the stash file, below).
 - **Protocol commands:** `command_install` (agent_abi.h) puts a module's
   handler on a command: on one the host or another module has, it is asked
   first and answers (`command_answer`) or hands the request to the handler
@@ -378,11 +371,9 @@ not follow them.
   binding on a word is refused when the word no longer holds the address the
   loader wrote. A copy of the address taken out of the word earlier still
   reaches the function.
-- **Executor of an invocation:** `invocation_executor` (agent_abi.h) names the
-  executor the host runs this invocation under, read through
-  `module_handover::invocationExecutor`, which answers null on a host built
-  before the field. A module that must refuse an executor reads it there, and
-  falls back on its own test only when it is null.
+- **Executor of an invocation:** `invocation_executor` (agent_abi.h), read
+  through `module_handover::invocationExecutor`, names the executor the host
+  runs this invocation under, and null outside an invocation.
 
 ### Replacing any function of the host
 

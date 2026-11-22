@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
 """Read the GNU build id out of an ELF file.
 
-The build id identifies one build of the host executable. A snippet compiled
-against that build carries the same string, and the agent compares the two
-before letting the module run, so a snippet whose offsets into host types were
-computed from different source is refused instead of writing to whatever those
-offsets now address.
+The build id identifies one build of an executable. The build oracle reads a
+host binary's before and after it configures a build tree again, to tell that
+the configure left the binary alone (tools/compile_snippet.py), and
+tools/module_interface.py reports a host executable's beside its interface
+record. The running host reports its own in hello.
 
-This parses the note directly so the build does not depend on readelf or
-objcopy being installed. It is also importable, which is how the build oracle
-stamps the same value.
+This parses the note directly so the tools do not depend on readelf or
+objcopy being installed.
 """
 
 from __future__ import annotations
@@ -86,36 +85,12 @@ def read_build_id(path: Path) -> str:
     )
 
 
-def write_header(build_id: str, output: Path) -> None:
-    """Write the header the snippet targets are compiled with."""
-    output.parent.mkdir(parents=True, exist_ok=True)
-    contents = (
-        "// Generated after the host executable links. Do not edit.\n"
-        "//\n"
-        "// Snippets are force-included with this file, so the definition in\n"
-        "// agent_abi.h that it enables is compiled into every module the build\n"
-        "// produces, whatever order that module's own includes are in.\n"
-        "#pragma once\n"
-        f'#define RUNTIME_AGENT_TARGET_BUILD_ID "{build_id}"\n'
-    )
-    # Writing only on change keeps a rebuild of the executable that produces the
-    # same binary from recompiling every snippet.
-    if output.is_file() and output.read_text(encoding="utf-8") == contents:
-        return
-    output.write_text(contents, encoding="utf-8")
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path, help="ELF file to read")
-    parser.add_argument("--header", type=Path, help="write a header defining the build id")
     args = parser.parse_args(argv)
     try:
-        build_id = read_build_id(args.binary.resolve())
-        if args.header is not None:
-            write_header(build_id, args.header.resolve())
-        else:
-            print(build_id)
+        print(read_build_id(args.binary.resolve()))
         return 0
     except BuildIdError as exc:
         print(f"read_build_id: {exc}", file=sys.stderr)

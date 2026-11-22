@@ -6,9 +6,6 @@
 // cleared so a module can log or emit from a callback later. Those two promises
 // are what this exercises: a run that is still inside the module when the agent
 // goes away, and a saved host used once it has.
-//
-// Not stamped with a host build id, for the same reason teardown_module is not:
-// the loader here is a test binary rather than the application.
 
 #include "agent/agent_abi.h"
 

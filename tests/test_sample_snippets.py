@@ -1,8 +1,7 @@
 """The sample snippets follow the module conventions: snippets/inspect_cube.cpp
 and snippets/install_observer.cpp declare gui, snippets/render_probe.cpp
-declares render, each answers {"describe": true} before anything else, and the
-observer, which connects something that stays, writes its installed entry and
-disconnects on release. A host built from this tree runs each where it
+declares render, and the observer, which connects something that stays, writes
+its installed entry and disconnects on release. A host built from this tree runs each where it
 declares, and agentctl's run_generation, which tools/smoke_test.py uses, finds
 the executor without being told."""
 
@@ -46,19 +45,17 @@ class SampleSnippets(unittest.TestCase):
     def listed(self, module: str) -> dict:
         return next(m for m in self.host.ok("module.list") if str(m["id"]) == module)
 
-    def test_each_declares_its_executor_and_answers_describe(self) -> None:
+    def test_each_declares_its_executor_and_the_host_runs_it_there(self) -> None:
         for file, executor in SNIPPETS.items():
             with self.subTest(file=file):
                 module = self.host.ok("snippet.load", path=str(BUILD / file))["moduleId"]
                 listed = self.listed(module)
                 self.assertEqual(listed["declaredExecutor"], executor, listed)
-                # Answered before anything else, so the render probe answers
-                # it without a current context too, under its own executor.
-                started = self.host.ok("snippet.run", moduleId=module, request={"describe": True})
+                # A request that names no executor runs where the descriptor says.
+                started = self.host.ok("snippet.run", moduleId=module, request={})
                 self.assertEqual(started["executor"], executor, started)
                 finished = self.host.client.wait_for_operation(started["operationId"], timeout=20)["data"]
-                self.assertEqual(finished["result"], {"name": listed["name"], "executor": executor,
-                                                      "installed": False}, finished)
+                self.assertEqual(finished["outcome"], "completed", finished)
 
     def test_run_generation_finds_the_executor_of_each(self) -> None:
         for file, executor in SNIPPETS.items():
@@ -74,14 +71,12 @@ class SampleSnippets(unittest.TestCase):
         installed = self.host.run(module, {})
         self.assertTrue(installed["installed"] and installed["connectionValid"], installed)
         self.assertEqual(str(self.host.ok("stash.get", key=f"{name}/installed")["moduleId"]), module)
-        self.assertTrue(self.host.run(module, {"describe": True})["installed"])
 
         started = self.host.ok("snippet.release", moduleId=module)
         released = self.host.client.wait_for_operation(started["operationId"], timeout=20)["data"]
         self.assertEqual((released["outcome"], released["result"]), ("completed", {"installed": False}), released)
         with self.assertRaises(ProtocolError):
             self.host.ok("stash.get", key=f"{name}/installed")
-        self.assertFalse(self.host.run(module, {"describe": True})["installed"])
 
         # Run again after its release, it connects again and writes the entry
         # again.

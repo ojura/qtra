@@ -456,8 +456,6 @@ QJsonObject describe(const RingState* state)
 // that completion would hand the next generation state this one still owns. So
 // this refuses; it does not defer.
 constexpr const char* descriptorName = "rotating translucent Mobius strip around the scene";
-// Defined below; run answers describe from it.
-extern const RuntimeAgentSnippet descriptor;
 
 // Everything a new generation needs to come up as this one is, in the fields
 // of a run request (module_handover.h).
@@ -473,9 +471,6 @@ void release(const RuntimeAgentHost* host)
 {
     if (host == nullptr || host->abi_version != RUNTIME_AGENT_ABI) {
         return;
-    }
-    if (!qApp || QThread::currentThread() != qApp->thread()) {
-        host->fail(host->invocation_context, "Mobius renderer requires the GUI thread with its context current."); return;
     }
     auto* cube = static_cast<CubeWidget*>(
         host->find_qobject(host->agent_context, "cubeView"));
@@ -493,8 +488,8 @@ void release(const RuntimeAgentHost* host)
     }
     if (!scene_toggle::ownContextIsCurrent(cube)) {
         host->fail(host->invocation_context,
-                   "the widget's OpenGL context is not current; release this module with "
-                   "executor=render so the scene is back before this reports completion");
+                   "the cube's OpenGL context is not current in its paint; an earlier call in this frame left "
+                   "another context current, so nothing was released");
         return;
     }
 
@@ -512,13 +507,7 @@ void run(const RuntimeAgentHost* host)
         return;
     }
     QJsonObject request = module_handover::request(host);
-    if (module_handover::answerDescribe(host, request, descriptor, ring != nullptr)) {
-        return;
-    }
     keeper.attach(host, descriptorName);
-    if (!qApp || QThread::currentThread() != qApp->thread()) {
-        host->fail(host->invocation_context, "Mobius renderer requires the GUI thread with its context current."); return;
-    }
 
     auto* cube = static_cast<CubeWidget*>(
         host->find_qobject(host->agent_context, "cubeView"));
@@ -527,8 +516,12 @@ void run(const RuntimeAgentHost* host)
         return;
     }
     if (!scene_toggle::ownContextIsCurrent(cube)) {
+        // The host runs this module in the cube's paint, whose context is
+        // current there, unless an earlier call in the same frame left another
+        // context current.
         host->fail(host->invocation_context,
-                   "the widget's OpenGL context is not current; use executor=render");
+                   "the cube's OpenGL context is not current in its paint; an earlier call in this frame left "
+                   "another context current, and GL work here would reach that one");
         return;
     }
 

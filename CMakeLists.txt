@@ -339,7 +339,7 @@ else()
     set(RUNTIME_AGENT_CAN_RECORD FALSE)
 endif()
 
-# A module the agent loads exports the agent's two entry points and nothing
+# A module the agent loads exports the agent's entry point and nothing
 # else, and binds everything else to its own definitions. Without this, every
 # inline function, template instance and the data C++ gives vague linkage
 # (function-local statics of inline functions, static data members of class
@@ -363,10 +363,9 @@ endfunction()
 
 # What the build oracle (tools/compile_snippet.py, agentctl compile) needs to
 # build a module target outside the build: the target's output, its sources,
-# its link libraries and the host binary whose build id it stamps an oracle
-# module with, for a host that checks build ids. compile_commands.json records
-# compile options only, so the build writes the rest here, one file per module
-# target.
+# its link libraries and the host binary, which a configure the oracle runs
+# must leave unchanged. compile_commands.json records compile options only, so
+# the build writes the rest here, one file per module target.
 function(write_module_link_record target)
     file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/module-links/${target}.json" CONTENT
 "{\"target\": \"${target}\", \"output\": \"$<TARGET_FILE:${target}>\",
@@ -600,6 +599,13 @@ if(BUILD_TESTING)
     add_library(teardown_module MODULE tests/teardown_module.cpp)
     target_include_directories(teardown_module PRIVATE include)
     set_target_properties(teardown_module PROPERTIES PREFIX "" OUTPUT_NAME "teardown_module")
+    # The same trivial module with an interface record, for the check that a
+    # process without a record of its own refuses a recorded module unless the
+    # load takes it unchecked.
+    add_library(recorded_module MODULE tests/teardown_module.cpp)
+    target_include_directories(recorded_module PRIVATE include src)
+    set_target_properties(recorded_module PROPERTIES PREFIX "" OUTPUT_NAME "recorded_module")
+    agent_module(recorded_module)
 
     # Links the adapter and both registries, so destroying an adapter is a real
     # destruction and not a stand-in for one. The widget is never constructed:
@@ -638,12 +644,9 @@ if(BUILD_TESTING)
     # The probe module calls cube_step_builtin, which lives here, so this has to
     # offer its own symbols the way the application does.
     target_link_options(module_teardown_selftest PRIVATE -Wl,--export-dynamic)
-    # The stamped twin is what the mismatch check loads: it carries the
-    # application's build id, and this test binary carries its own, so two ids
-    # are present and disagree.
-    add_dependencies(module_teardown_selftest stamped_module)
+    add_dependencies(module_teardown_selftest recorded_module)
     target_compile_definitions(module_teardown_selftest PRIVATE
-        STAMPED_MODULE_PATH="$<TARGET_FILE:stamped_module>")
+        RECORDED_MODULE_PATH="$<TARGET_FILE:recorded_module>")
     add_test(NAME module-teardown
              COMMAND module_teardown_selftest $<TARGET_FILE:teardown_module>)
 
@@ -687,32 +690,6 @@ if(BUILD_TESTING)
     add_dependencies(agent_lifetime_selftest lifetime_module)
     add_test(NAME agent-lifetime
              COMMAND agent_lifetime_selftest $<TARGET_FILE:lifetime_module>)
-
-    # A host with no build id, which is the only way to reach the case where a
-    # module reports one and there is nothing to compare it with. The id comes
-    # from the running executable's ELF note, so this binary is linked without
-    # one; every other test binary has a note and can never take that path.
-    add_executable(unstamped_host_selftest
-        tests/unstamped_host_selftest.cpp
-        src/agent/module_registry.cpp
-        src/agent/module_interface.cpp
-        src/agent/elf_object.cpp
-        src/agent/build_id.cpp
-    )
-    target_include_directories(unstamped_host_selftest PRIVATE include src)
-    target_link_libraries(unstamped_host_selftest PRIVATE Qt6::Core ${CMAKE_DL_LIBS})
-    target_link_options(unstamped_host_selftest PRIVATE -Wl,--build-id=none)
-    target_compile_options(unstamped_host_selftest PRIVATE -Wall -Wextra -Wpedantic)
-    # The same trivial module as teardown_module, stamped. It needs a build id
-    # to report and nothing else, so a host that exports no application symbols
-    # can still load it.
-    add_library(stamped_module MODULE tests/teardown_module.cpp)
-    target_include_directories(stamped_module PRIVATE include src)
-    set_target_properties(stamped_module PROPERTIES PREFIX "" OUTPUT_NAME "stamped_module")
-    agent_module(stamped_module)
-
-    add_test(NAME unstamped-host
-             COMMAND unstamped_host_selftest $<TARGET_FILE:stamped_module>)
 
     # A caller whose calls go straight through a slot with no stub in between,
     # so the relocations that fill them are in the object's ordinary data

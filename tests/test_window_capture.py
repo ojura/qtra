@@ -1,9 +1,8 @@
 """The window capture module, on a private host.
 
-It captures the host's window to a file and as bytes, answers describe and
-keeps its installed record in the stash, names the windows it can capture
-when asked for one that is not there, refuses to run inside a paint, and
-leaves the window's OpenGL widget's context current no longer than its capture.
+It captures the host's window to a file and as bytes, keeps its installed
+record in the stash, names the windows it can capture when asked for one that
+is not there, is kept out of a paint by the host, and leaves the window's OpenGL widget's context current no longer than its capture.
 """
 
 from __future__ import annotations
@@ -21,7 +20,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
-from agentctl import AgentClient  # noqa: E402
+from agentctl import AgentClient, ProtocolError  # noqa: E402
 from private_display import OwnDisplay, can_draw, child_environment  # noqa: E402
 
 from compile_snippet import preset_tree  # noqa: E402
@@ -98,9 +97,8 @@ class WindowCapture(unittest.TestCase):
         return any(entry.get("key") == "window capture/installed" for entry in self.client.request("stash.list", {}).get("entries", []))
 
     def test_captures_the_window_to_a_file_and_as_bytes(self) -> None:
-        described = self.run_module({"describe": True}, executor="render")
-        self.assertEqual(described["outcome"], "completed", described)
-        self.assertEqual(described["result"], {"name": "window capture", "executor": "gui", "installed": False})
+        listed = next(m for m in self.client.request("module.list", {}) if str(m["id"]) == str(self.module))
+        self.assertEqual((listed["name"], listed["declaredExecutor"]), ("window capture", "gui"), listed)
         self.assertFalse(self.installed())
 
         target = self.folder / "window.png"
@@ -111,7 +109,6 @@ class WindowCapture(unittest.TestCase):
         self.assertEqual(png_size(target.read_bytes()), tuple(reply["pixels"]))
         self.assertEqual(reply["pixels"], [round(side * reply["devicePixelRatio"]) for side in reply["size"]])
         self.assertTrue(self.installed())
-        self.assertTrue(self.run_module({"describe": True})["result"]["installed"])
 
         # The same window by its name, as bytes.
         named = self.run_module({"window": reply["window"], "bytes": True})
@@ -132,13 +129,13 @@ class WindowCapture(unittest.TestCase):
         self.assertFalse(self.installed())
         self.assertIsNone(self.process.poll(), "the host exited")
 
-    def test_refuses_to_capture_inside_a_paint(self) -> None:
-        # The host's render executor runs a call inside its OpenGL widget's
-        # paintGL(), where Qt marks the widget's painting active.
-        refused = self.run_module({"bytes": True}, executor="render")
-        self.assertEqual(refused["outcome"], "failed", refused)
-        self.assertIn("executor=gui", str(refused))
-        self.assertIn("is drawing", str(refused))
+    def test_the_host_keeps_a_capture_out_of_the_paint(self) -> None:
+        # The render executor runs a call inside the cube's paintGL(), where a
+        # capture would draw the widget again. The module declares gui, so the
+        # host refuses a run under render before the module runs.
+        with self.assertRaises(ProtocolError) as refused:
+            self.run_module({"bytes": True}, executor="render")
+        self.assertEqual(refused.exception.code, "wrong_executor")
         self.assertFalse(self.installed())
         self.assertEqual(self.run_module({"bytes": True})["outcome"], "completed")
 

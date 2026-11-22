@@ -295,9 +295,6 @@ void run(const RuntimeAgentHost* host)
     const QJsonObject request =
         QJsonDocument::fromJson(QByteArray(host->request_json(host->invocation_context)))
             .object();
-    if (module_handover::answerDescribe(host, request, descriptor, boundCount > 0)) {
-        return;
-    }
     const QString action = request.value(QStringLiteral("action")).toString();
     if (action == QStringLiteral("bind")) {
         bindSet(host);

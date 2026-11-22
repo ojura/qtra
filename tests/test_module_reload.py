@@ -4,8 +4,8 @@ their state.
 The modules here are small "keepers" built in the test from one source: each
 holds one value, hands it over through the host's stash
 (include/agent/module_handover.h) and declares its executor. Built with
-KEEPER_NO_CONVENTIONS, a keeper does none of that, as a module built before the
-conventions does. Built with KEEPER_SHARED, a keeper joins an object
+KEEPER_NO_CONVENTIONS, a keeper does none of that, as most sample snippets do
+not; KEEPER_NO_EXECUTOR leaves only the executor out. Built with KEEPER_SHARED, a keeper joins an object
 it shares with the other keepers (include/agent/shared_object.h), whose class is
 in the test's counter.h. `agentctl up` starts a host of
 the test's own on a private display, with freed memory poisoned so that a
@@ -52,19 +52,16 @@ QObject* joinKeeper = nullptr;
 module_handover::Keeper keeper;
 QJsonObject handover() { return {{"value", value}, {"installed", installed}}; }
 #ifdef KEEPER_NO_CONVENTIONS
-#define KEEPER_NO_DESCRIBE
+#define KEEPER_NO_EXECUTOR
 constexpr bool conventions = false;
 #else
 constexpr bool conventions = true;
 #endif
-// A keeper without describe declares no executor in its descriptor either, as
-// a module built before both.
-#ifdef KEEPER_NO_DESCRIBE
+#ifdef KEEPER_NO_EXECUTOR
 constexpr const char* declared = nullptr;
 #else
 constexpr const char* declared = KEEPER_EXECUTOR;
 #endif
-extern const RuntimeAgentSnippet descriptor;
 void release(const RuntimeAgentHost* host)
 {
     if (!installed) { host->complete_json(host->invocation_context, "{\"removed\":false}"); return; }
@@ -79,9 +76,6 @@ void release(const RuntimeAgentHost* host)
 void run(const RuntimeAgentHost* host)
 {
     QJsonObject request = module_handover::request(host);
-#ifndef KEEPER_NO_DESCRIBE
-    if (module_handover::answerDescribe(host, request, descriptor, installed)) return;
-#endif
     if (conventions) keeper.attach(host, KEEPER_NAME);
     if (request.value("handover").toBool()) { module_handover::complete(host, handover()); return; }
     if (request.value("fail").toBool()) { host->fail(host->invocation_context, "asked to fail"); return; }
@@ -210,10 +204,9 @@ class ModuleReload(unittest.TestCase):
                             {"path": "b.so", "request": {"value": "from the manifest"}},
                             {"path": "c.so", "request": {"value": {"$var": "unset"}}}]}
 
-    def test_up_plans_and_loads_on_a_host_without_an_interface_record_or_a_bridge(self) -> None:
-        # This host binary has no interface record and no bridge runs in it, so
-        # agentctl finds no record to check against; that answer must not stop
-        # up. It did while agentctl, run as a script, raised a ProtocolError
+    def test_up_plans_and_loads_on_a_host_without_an_interface_record(self) -> None:
+        # When the host binary has no interface record, agentctl finds no
+        # record to check against; that answer must not stop up. It did while agentctl, run as a script, raised a ProtocolError
         # class that the module reading the record did not catch
         # (tests/test_tool_modules.py).
         self.build_keeper("a.so", "keeper a")
@@ -365,14 +358,14 @@ class ModuleReload(unittest.TestCase):
         self.assertEqual(refused.exception.code, "wrong_executor")
         released = client.request("snippet.release", {"moduleId": loaded})
         self.assertEqual(released["executor"], "render")
-        # A module built before the field declares none, and the request decides.
-        self.build_keeper("undeclared.so", "undeclared keeper", "gui", "-DKEEPER_NO_DESCRIBE")
+        # A module that declares none runs where the request says.
+        self.build_keeper("undeclared.so", "undeclared keeper", "gui", "-DKEEPER_NO_EXECUTOR")
         other = str(client.request("snippet.load", {"path": str(self.build / "undeclared.so")})["moduleId"])
         self.assertIsNone({str(m["id"]): m for m in client.request("module.list", {})}[other]["declaredExecutor"])
         self.run_module(client, other, "gui", value="w")
 
     def test_a_module_that_does_not_declare_its_executor_runs_where_its_predecessor_ran(self) -> None:
-        self.build_keeper("old.so", "old keeper", "render", "-DKEEPER_NO_DESCRIBE")
+        self.build_keeper("old.so", "old keeper", "render", "-DKEEPER_NO_EXECUTOR")
         report = self.up({"host": "qt_runtime_cube", "modules": []})
         client = self.client()
         loaded = str(client.request("snippet.load", {"path": str(self.build / "old.so")})["moduleId"])
@@ -383,11 +376,12 @@ class ModuleReload(unittest.TestCase):
         self.assertEqual(reload["executor"]["executor"], "render")
         modules = {str(m["id"]): m for m in client.request("module.list", {})}
         self.assertEqual(modules[str(reload["loaded"]["moduleId"])]["lastExecutor"], "render")
-        # With no predecessor, nothing names the executor.
-        self.build_keeper("lone.so", "lone keeper", "render", "-DKEEPER_NO_DESCRIBE")
+        # With no predecessor and no declaration, the request names no
+        # executor and the host decides; the answer names the one it chose.
+        self.build_keeper("lone.so", "lone keeper", "render", "-DKEEPER_NO_EXECUTOR")
         code, lone = agentctl(self.environment, self.socket, "reload", str(self.build / "lone.so"))
-        self.assertEqual(code, 1, lone)
-        self.assertIn("--executor", lone["note"])
+        self.assertEqual(code, 0, lone)
+        self.assertEqual((lone["executor"]["source"], lone["executor"]["executor"]), ("host", "gui"))
         self.assertTrue(report["started"])
 
     def test_the_handover_entry_is_kept_current_by_the_installed_generation(self) -> None:
@@ -451,8 +445,8 @@ class ModuleReload(unittest.TestCase):
         self.assertIn("keeper b/handover", (self.folder / "host.log").read_text())
 
     def test_a_module_without_the_conventions_stays_installed_until_its_successor_loads(self) -> None:
-        # Generations built before the conventions answer no describe, write
-        # no installed entry and hand nothing over, as the live host's did.
+        # A module without the conventions declares no executor, writes no
+        # installed entry and hands nothing over, as most sample snippets.
         self.build_keeper("plain.so", "plain keeper", "render", "-DKEEPER_NO_CONVENTIONS")
         manifest = {"host": "qt_runtime_cube", "modules": [{"path": "plain.so", "request": {"value": "from the manifest"}}]}
         self.up({"host": "qt_runtime_cube", "modules": []})

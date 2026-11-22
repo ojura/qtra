@@ -1,12 +1,10 @@
 // Reads and writes CubeWidget's private state, under the gui executor its
-// descriptor declares. It follows the module conventions
-// (include/agent/module_handover.h) as far as they fit a one-shot request: it
-// answers {"describe": true} before anything else. It installs nothing that
-// outlives the call, so it writes no installed entry and hands nothing over.
+// descriptor declares. It installs nothing that outlives the call, so it
+// writes no installed entry (include/agent/module_handover.h) and hands
+// nothing over.
 
 #include "agent/address_text.h"
 #include "agent/agent_abi.h"
-#include "agent/module_handover.h"
 #include "cube_widget.h"
 
 #include <QJsonDocument>
@@ -14,17 +12,11 @@
 
 namespace {
 
-extern const RuntimeAgentSnippet descriptor;
-
 void run(const RuntimeAgentHost* host)
 {
     if (host == nullptr || host->abi_version != RUNTIME_AGENT_ABI) {
         return;
     }
-    if (module_handover::answerDescribe(host, module_handover::request(host), descriptor, false)) {
-        return;
-    }
-
     auto* cube = static_cast<CubeWidget*>(
         host->find_qobject(host->agent_context, "cubeView"));
     if (cube == nullptr) {

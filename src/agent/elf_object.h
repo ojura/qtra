@@ -23,9 +23,10 @@
 // (/usr/lib/debug/.build-id/<2 hex>/<rest>.debug): reading that file instead
 // is a lookup by the build id this file already reads, and is not built.
 //
-// Plain C++ and libc, so a module built for a host that predates this file
-// compiles it in. Reading a request's JSON into a FunctionRequest is in
-// function_json.h, which uses Qt Core.
+// Plain C++ and libc, so a module compiles it in to resolve a function the
+// host's find_symbol does not answer (a local function of another object, or
+// one of several of the same name). Reading a request's JSON into a
+// FunctionRequest is in function_json.h, which uses Qt Core.
 
 #include <cstddef>
 #include <cstdint>

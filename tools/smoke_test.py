@@ -132,8 +132,8 @@ def main(argv: list[str] | None = None) -> int:
             transcript["entryRollback"] = client.request("patch.rollback")
 
             # Each snippet runs under the executor it declares, found the way
-            # agentctl finds any module's (run_generation): the descriptor's
-            # on a host that reports it, else the module's describe answer.
+            # agentctl finds any module's (run_generation): from module.list's
+            # declaredExecutor.
             for part, request in (("inspect", {"nudgeAngle": 7.5, "setSpeed": 110.0}),
                                   ("observer", {}), ("render", {})):
                 name, key = f"the {part} snippet", f"{part}Snippet"

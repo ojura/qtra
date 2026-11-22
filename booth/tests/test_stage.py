@@ -25,7 +25,7 @@ from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
-from agentctl import AgentClient
+from agentctl import AgentClient, ProtocolError
 from private_display import OwnDisplay, can_draw, child_environment
 
 from compile_snippet import preset_tree  # noqa: E402
@@ -1531,14 +1531,14 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertIsNone(after["result"]["drawingWidget"], after)
         self.assertEqual(after["result"]["controller"]["refusal"], "", after)
         self.assertEqual(self.des_model()["guardReason"], "")
-        # A command to the stage under gui runs, and the render executor is
-        # still refused, by the same check.
+        # A command to the stage under gui runs, and the host refuses the
+        # stage under the render executor, which its descriptor does not
+        # declare, before the module runs.
         self.run_stage()
-        refused = self.client.request("snippet.run", {"moduleId": self.module, "executor": "render",
-                                                      "request": {"stateFile": str(self.state_file)}})
-        refused = self.client.wait_for_operation(refused["operationId"], timeout=10)["data"]
-        self.assertEqual(refused["outcome"], "failed", refused)
-        self.assertIn("executor=gui", json.dumps(refused))
+        with self.assertRaises(ProtocolError) as refused:
+            self.client.request("snippet.run", {"moduleId": self.module, "executor": "render",
+                                                "request": {"stateFile": str(self.state_file)}})
+        self.assertEqual(refused.exception.code, "wrong_executor")
         self.run_stage()
 
     def test_the_stages_own_effect_change_in_a_forced_frame_leaves_the_controller_working(self):

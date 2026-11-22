@@ -1405,8 +1405,6 @@ void ensureToggleAction(CubeWidget* cube)
 // ---------------------------------------------------------------------------
 
 constexpr const char* descriptorName = "drive the cube from the system audio mix";
-// Defined below; run answers describe from it.
-extern const RuntimeAgentSnippet descriptor;
 
 // Everything a new generation needs to come up as this one is, in the fields
 // of a run request (module_handover.h).
@@ -1425,10 +1423,6 @@ QJsonObject handover()
 void release(const RuntimeAgentHost* host)
 {
     if (host == nullptr || host->abi_version != RUNTIME_AGENT_ABI) {
-        return;
-    }
-    if (qApp == nullptr || QThread::currentThread() != qApp->thread()) {
-        host->fail(host->invocation_context, "audio release must run on the GUI thread");
         return;
     }
     auto* cube = static_cast<CubeWidget*>(
@@ -1452,8 +1446,8 @@ void release(const RuntimeAgentHost* host)
     // cube is still being driven by code the next generation is replacing.
     if (!scene_toggle::ownContextIsCurrent(cube)) {
         host->fail(host->invocation_context,
-                   "the widget's OpenGL context is not current; release this module with "
-                   "executor=render so the scene is back before this reports completion");
+                   "the cube's OpenGL context is not current in its paint; an earlier call in this frame left "
+                   "another context current, so nothing was released");
         return;
     }
     keeper.writeLast(handover());
@@ -1478,14 +1472,7 @@ void run(const RuntimeAgentHost* host)
         return;
     }
     QJsonObject request = module_handover::request(host);
-    if (module_handover::answerDescribe(host, request, descriptor, viz != nullptr)) {
-        return;
-    }
     keeper.attach(host, descriptorName);
-    if (qApp == nullptr || QThread::currentThread() != qApp->thread()) {
-        host->fail(host->invocation_context, "audio mutation must run on the GUI thread");
-        return;
-    }
     if (request.value(QStringLiteral("handover")).toBool()) {
         module_handover::complete(host, cameUp ? handover() : module_handover::handed(host, descriptorName));
         return;
@@ -1498,8 +1485,12 @@ void run(const RuntimeAgentHost* host)
         return;
     }
     if (!scene_toggle::ownContextIsCurrent(cube)) {
+        // The host runs this module in the cube's paint, whose context is
+        // current there, unless an earlier call in the same frame left another
+        // context current.
         host->fail(host->invocation_context,
-                   "the widget's OpenGL context is not current; use executor=render");
+                   "the cube's OpenGL context is not current in its paint; an earlier call in this frame left "
+                   "another context current, and GL work here would reach that one");
         return;
     }
 

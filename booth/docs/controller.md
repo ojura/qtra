@@ -207,8 +207,8 @@ inside every `paintGL()`, also one the cube forces through `grabFramebuffer()`
 while its window gets no frames, and stops naming it as soon as `paintGL()` has
 returned. While it refuses, the engine holds
 evaluations back as [Guards](../../docs/discrete-events.md#guards) describes.
-The modules' run and release refuse the render executor by the same check. The
-controller's model lists the two guards by their owners, `partyStage` and
+The modules' run and release are kept off the render executor by the host,
+since both descriptors declare `gui`. The controller's model lists the two guards by their owners, `partyStage` and
 `partyDance`, with what each answers now.
 
 ## Settings that reach the controller

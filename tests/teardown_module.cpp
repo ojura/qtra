@@ -1,10 +1,7 @@
 // A module that does nothing, for the test that asks whether a module outlives
-// the adapter that loaded it.
-//
-// Deliberately not stamped with a host build id. Stamping ties a module to one
-// executable, and this one is loaded by a test binary that is not the
-// application, so a stamp would refuse it for exactly the right reason and
-// answer a question this test is not asking.
+// the adapter that loaded it. Built twice: teardown_module without an
+// interface record, which the test loads unchecked, and recorded_module with
+// one (CMakeLists.txt).
 
 #include "agent/agent_abi.h"
 

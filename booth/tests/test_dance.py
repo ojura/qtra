@@ -465,12 +465,14 @@ class PartyDance(unittest.TestCase):
         self.run_dance(restore=True)
         self.assertEqual(stage.console_job("/bum", "failed")["notice"], "Konfeti nisu ispaljeni: modul plesa je uklonjen.")
 
-    def test_dance_refuses_the_render_executor(self):
-        started = self.client.request("snippet.run", {"moduleId": self.module, "executor": "render",
-                                                      "request": {"stateFile": str(self.stage.state_file)}})
-        finished = self.client.wait_for_operation(started["operationId"], timeout=10)["data"]
-        self.assertEqual(finished["outcome"], "failed", finished)
-        self.assertIn("executor=gui", json.dumps(finished))
+    def test_the_host_refuses_the_dance_under_the_render_executor(self):
+        # The dance declares gui; the host refuses a run under render before
+        # the module runs, so nothing is built inside the cube's paint.
+        with self.assertRaises(ProtocolError) as refused:
+            self.client.request("snippet.run", {"moduleId": self.module, "executor": "render",
+                                                "request": {"stateFile": str(self.stage.state_file)}})
+        self.assertEqual(refused.exception.code, "wrong_executor")
+        self.assertIn("declares the gui executor", str(refused.exception))
         self.assertNotIn("partyDance", {o.get("objectName") for o in self.client.request("object.list", {})})
         self.assertNotIn("floor", {r["key"] for r in self.stage.des_model()["resources"]})
         self.assertEqual(self.run_dance(stateFile=str(self.stage.state_file))["act"], "disco")
@@ -1620,77 +1622,32 @@ class PartyDance(unittest.TestCase):
         self.assertIsNone(scene_id())
 
 
-    def test_shared_scene_rejects_worker_release_and_allows_gui_retry(self):
+    def test_shared_scene_keeps_its_owners_when_a_release_elsewhere_is_refused(self):
         self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path, act="kolo")
         self.stage.run_stage(composerDraft={"text": "Sačuvaj nacrt pri odbijenom uklanjanju.", "cursor": 18, "anchor": 4})
         draft = self.stage.editor_draft()
         self.stage.eventually(lambda: self.stage.run_stage()["sceneDepth"]["owners"] == 2, "owners did not join")
         registry = next(o["id"] for o in self.client.request("object.list", {}) if o.get("objectName") == "sceneDepth")
-        source = self.stage.folder / "private_executor_target.cpp"
-        source.write_text(r"""#include "agent/agent_abi.h"
-#include <QJsonDocument>
-#include <QJsonObject>
-#include <QObject>
-#include <QPointer>
-#include <QThread>
-namespace {
-QPointer<QObject> target;
-QPointer<QThread> worker;
-void run(const RuntimeAgentHost* host) {
-    auto request=QJsonDocument::fromJson(QByteArray(host->request_json(host->invocation_context))).object();
-    const auto action=request.value("action").toString();
-    if(action=="create") {
-        auto* cube=static_cast<QObject*>(host->find_qobject(host->agent_context,"cubeView"));
-        worker=new QThread(cube); worker->setObjectName("privateReleaseThread");
-        target=new QObject(cube); target->setObjectName("privateReleaseTarget");
-    } else if(action=="move") {
-        target->setParent(nullptr);target->moveToThread(worker);worker->start();
-    } else if(action=="stop") {
-        if(target) QMetaObject::invokeMethod(target,[]{delete target.data();},Qt::BlockingQueuedConnection);
-        if(worker){worker->quit();worker->wait();delete worker.data();}
-    }
-    host->complete_json(host->invocation_context,"{\"ok\":true}");
-}
-const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI,sizeof(RuntimeAgentSnippet),"private release executor target",&run};
-}
-extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet_init(){return &descriptor;}
-""")
-        library = self.stage.folder / "private_executor_target.so"
-        compiled = subprocess.run([fixture.sys.executable, str(fixture.ROOT / "tools" / "agentctl.py"), "--compact", "compile",
-            "--compile-db", str(fixture.BUILD / "compile_commands.json"), "--context", "booth/stage/stage.cpp",
-            str(source), "--output", str(library)], capture_output=True, text=True)
-        self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
-        module = self.client.request("snippet.load", {"path": str(library)})["moduleId"]
-
-        def target(action):
-            operation = self.client.request("snippet.run", {"moduleId": module, "executor": "gui", "request": {"action": action}})
+        # Both modules declare gui, so the host refuses a release under another
+        # executor before the module runs, and the shared scene, its owners and
+        # the composer's draft stay; the release under gui then goes through.
+        for owner in (self.stage.module, self.module):
+            with self.assertRaises(ProtocolError) as refused:
+                self.client.request("snippet.release", {"moduleId": owner, "executor": "object", "target": {"id": "1"}})
+            self.assertEqual(refused.exception.code, "wrong_executor")
+            self.assertEqual(self.stage.run_stage()["sceneDepth"]["owners"], 2)
+            self.assertEqual(next(o["id"] for o in self.client.request("object.list", {})
+                                  if o.get("objectName") == "sceneDepth"), registry)
+            self.assertEqual(self.stage.editor_draft(), draft)
+        for owner, remaining in ((self.module, 1), (self.stage.module, 0)):
+            operation = self.client.request("snippet.release", {"moduleId": owner, "executor": "gui"})
             result = self.client.wait_for_operation(operation["operationId"], timeout=10)["data"]
             self.assertEqual(result["outcome"], "completed", result)
-
-        target("create")
-        identifier = next(o["id"] for o in self.client.request("object.list", {}) if o.get("objectName") == "privateReleaseTarget")
-        target("move")
-        try:
-            for owner in (self.stage.module, self.module):
-                operation = self.client.request("snippet.release", {"moduleId": owner, "executor": "object", "target": {"id": identifier}})
-                result = self.client.wait_for_operation(operation["operationId"], timeout=10)["data"]
-                self.assertEqual(result["outcome"], "failed", result)
-                self.assertIn("GUI", json.dumps(result))
-                self.assertEqual(self.stage.run_stage()["sceneDepth"]["owners"], 2)
-                self.assertEqual(next(o["id"] for o in self.client.request("object.list", {})
-                                      if o.get("objectName") == "sceneDepth"), registry)
+            if remaining:
+                self.assertEqual(self.stage.run_stage()["sceneDepth"]["owners"], remaining)
                 self.assertEqual(self.stage.editor_draft(), draft)
-            for owner, remaining in ((self.module, 1), (self.stage.module, 0)):
-                operation = self.client.request("snippet.release", {"moduleId": owner, "executor": "gui"})
-                result = self.client.wait_for_operation(operation["operationId"], timeout=10)["data"]
-                self.assertEqual(result["outcome"], "completed", result)
-                if remaining:
-                    self.assertEqual(self.stage.run_stage()["sceneDepth"]["owners"], remaining)
-                    self.assertEqual(self.stage.editor_draft(), draft)
-                else:
-                    self.assertFalse(any(o.get("objectName") == "sceneDepth" for o in self.client.request("object.list", {})))
-        finally:
-            target("stop")
+            else:
+                self.assertFalse(any(o.get("objectName") == "sceneDepth" for o in self.client.request("object.list", {})))
         self.assertFalse(self.stage.server.playback_requests or self.stage.server.skip_requests or self.stage.server.requests
                          or self.stage.server.message_attempts)
 

@@ -579,9 +579,8 @@ class ScriptedClient:
     """Answers module.list, stash.get and snippet.run from tables; a run's
     answer is looked up by module and request and given the executor it ran
     under. runs records each snippet.run as sent, with None for an executor the
-    request left out; the fake host then decides as `keeps` says (a host that
-    keeps a module to its declared executor), and otherwise runs it under gui,
-    its own choice, and its answer names the executor it chose."""
+    request left out; the fake host then runs it where `keeps` says, and
+    otherwise under gui, and its answer names the executor it chose."""
 
     def __init__(self, modules: list[dict], stash: dict | None = None, answers: dict | None = None,
                  keeps: dict | None = None) -> None:
@@ -607,16 +606,8 @@ class ScriptedClient:
         return {"data": self.answers[module](self.ran_under[int(operation_id) - 1], request)}
 
 
-def describes(executor: str | None):
-    """A module that answers describe with `executor` and completes any other run."""
-    def answer(ran_under: str, request: dict) -> dict:
-        if request.get("describe"):
-            return {"outcome": "completed", "result": {"name": "m", "executor": executor, "installed": False}}
-        return {"outcome": "completed", "result": {"ranUnder": ran_under}}
-    return answer
-
-
-def ignores_describe(ran_under: str, request: dict) -> dict:
+def completes(ran_under: str, request: dict) -> dict:
+    """A module that completes any run and says where it ran."""
     return {"outcome": "completed", "result": {"ranUnder": ran_under}}
 
 
@@ -637,15 +628,7 @@ class CurrentGenerationTests(unittest.TestCase):
 
 
 class PersistStashTests(unittest.TestCase):
-    def test_a_host_without_stash_persist_keeps_its_stash_in_memory_and_up_goes_on(self) -> None:
-        class OlderHost:
-            def request(self, command: str, params: dict | None = None, on_event: Any = None) -> Any:
-                raise ProtocolError("unknown command", "unknown_command")
-
-        answer = persist_stash(OlderHost(), Path("/tmp/stash.json"), restore=True)
-        self.assertEqual((answer["persisted"], answer["path"]), (False, "/tmp/stash.json"))
-
-    def test_another_refusal_stops_up(self) -> None:
+    def test_a_refusal_stops_up(self) -> None:
         class Refusing:
             def request(self, command: str, params: dict | None = None, on_event: Any = None) -> Any:
                 raise ProtocolError("path must be an absolute file path", "invalid_parameter")
@@ -655,89 +638,58 @@ class PersistStashTests(unittest.TestCase):
 
 
 class RunGenerationTests(unittest.TestCase):
-    """Where a newly loaded generation runs when --executor is not given.
+    """Where a newly loaded generation runs when --executor is not given: the
+    executor its descriptor declares, which module.list reports as
+    declaredExecutor ("descriptor"); for a module that declares none
+    (declaredExecutor null), the one recorded for the generation it replaces
+    ("recorded"); without such a record, none named, and the host decides
+    ("host"). The module is run once, with the caller's request."""
 
-    Which host the fake answers for decides the source: a host built with the
-    descriptor's executor field reports it in module.list (declaredExecutor),
-    and agentctl takes it from there ("descriptor"); a host built before the
-    descriptor's executor field lists the module without that key, and
-    agentctl asks the module {"describe": true} ("describe")."""
+    # The module.list entry of module 12.
+    LISTED = {"id": "12", "name": "m", "kind": "snippet"}
 
-    # module.list entries of module 12 as each host writes them.
-    BEFORE_THE_FIELD = {"id": "12", "name": "m", "kind": "snippet"}
-
-    def test_on_a_host_before_the_field_a_module_runs_under_the_executor_it_describes(self) -> None:
-        # The live crash: a reloaded stage ran under render inside the cube's
-        # paint. It declares gui, whatever the outgoing generation recorded.
+    def test_the_declared_executor_comes_from_module_list(self) -> None:
         for declared in ("gui", "render"):
             with self.subTest(declared=declared):
-                client = ScriptedClient([self.BEFORE_THE_FIELD], answers={"12": describes(declared)})
-                ran = run_generation(client, "12", {"id": "9", "hadSuccessfulRun": True, "lastExecutor": "render"},
-                                     None, None, {"stateFile": "s"}, 5)
-                self.assertEqual(ran["executor"], {"executor": declared, "source": "describe"})
-                self.assertEqual(client.runs[-1], ("12", declared, {"stateFile": "s"}))
-
-    def test_on_a_host_with_the_field_the_declared_executor_skips_the_question(self) -> None:
-        for declared in ("gui", "render"):
-            with self.subTest(declared=declared):
-                modules = [{**self.BEFORE_THE_FIELD, "declaredExecutor": declared}]
-                # The module would answer describe otherwise; it is not asked.
                 other = "render" if declared == "gui" else "gui"
-                client = ScriptedClient(modules, answers={"12": describes(other)})
+                client = ScriptedClient([{**self.LISTED, "declaredExecutor": declared}], answers={"12": completes})
                 ran = run_generation(client, "12", {"id": "9", "hadSuccessfulRun": True, "lastExecutor": other},
                                      None, None, {"x": 1}, 5)
                 self.assertEqual(ran["executor"], {"executor": declared, "source": "descriptor"})
                 self.assertEqual(client.runs, [("12", declared, {"x": 1})])
 
-    def test_an_explicit_executor_skips_the_question(self) -> None:
-        client = ScriptedClient([], answers={"12": describes("gui")})
+    def test_an_explicit_executor_comes_first(self) -> None:
+        client = ScriptedClient([{**self.LISTED, "declaredExecutor": "gui"}], answers={"12": completes})
         ran = run_generation(client, "12", None, "render", None, {}, 5)
         self.assertEqual(ran["executor"], {"executor": "render", "source": "request"})
         self.assertEqual(client.runs, [("12", "render", {})])
 
-    # A module that declares no executor, as each host lists it.
-    DECLARING_NONE = {"before the field": BEFORE_THE_FIELD,
-                      "with the field": {**BEFORE_THE_FIELD, "declaredExecutor": None}}
+    DECLARING_NONE = {**LISTED, "declaredExecutor": None}
 
-    def test_a_module_that_answers_describe_and_declares_none_runs_where_its_predecessor_ran(self) -> None:
-        # It answers {"executor": null}: an answer, not a module without describe.
-        for host, entry in self.DECLARING_NONE.items():
-            with self.subTest(host=host):
-                client = ScriptedClient([entry], answers={"12": describes(None)})
-                ran = run_generation(client, "12", {"id": "9", "hadSuccessfulRun": True, "lastExecutor": "render"},
-                                     None, None, {"x": 1}, 5)
+    def test_a_module_that_declares_none_runs_where_its_predecessor_ran(self) -> None:
+        for outgoing in ({"id": "9", "hadSuccessfulRun": True, "lastExecutor": "render"},
+                         {"id": "9", "hadSuccessfulRun": False, "hadAttemptedRun": True,
+                          "lastAttemptedExecutor": "render"}):
+            with self.subTest(outgoing=outgoing):
+                client = ScriptedClient([self.DECLARING_NONE], answers={"12": completes})
+                ran = run_generation(client, "12", outgoing, None, None, {"x": 1}, 5)
                 self.assertEqual((ran["executor"]["executor"], ran["executor"]["source"]), ("render", "recorded"))
                 self.assertIn("declares no executor", ran["executor"]["note"])
-                self.assertEqual(client.runs, [("12", "render", {"describe": True}), ("12", "render", {"x": 1})])
+                self.assertEqual(client.runs, [("12", "render", {"x": 1})])
 
-    def test_without_a_predecessor_the_request_names_no_executor_and_the_host_decides(self) -> None:
-        for host, entry in self.DECLARING_NONE.items():
-            with self.subTest(host=host):
-                client = ScriptedClient([entry], answers={"12": describes(None)}, keeps={"12": "render"})
-                ran = run_generation(client, "12", None, None, None, {"x": 1}, 5)
-                # The executor reported is the one the host started it under.
-                self.assertEqual((ran["executor"]["executor"], ran["executor"]["source"]), ("render", "host"))
-                self.assertEqual(client.runs, [("12", None, {"describe": True}), ("12", None, {"x": 1})])
+    def test_without_a_declaration_or_a_record_the_host_decides(self) -> None:
+        client = ScriptedClient([self.DECLARING_NONE], answers={"12": completes}, keeps={"12": "render"})
+        ran = run_generation(client, "12", None, None, None, {"x": 1}, 5)
+        # The executor reported is the one the host started it under.
+        self.assertEqual((ran["executor"]["executor"], ran["executor"]["source"]), ("render", "host"))
+        self.assertEqual(client.runs, [("12", None, {"x": 1})])
 
-    def test_a_module_without_describe_runs_where_the_outgoing_generation_ran(self) -> None:
-        for host, entry in self.DECLARING_NONE.items():
-            with self.subTest(host=host):
-                client = ScriptedClient([entry], answers={"12": ignores_describe})
-                outgoing = {"id": "9", "hadSuccessfulRun": False, "hadAttemptedRun": True,
-                            "lastAttemptedExecutor": "render"}
-                ran = run_generation(client, "12", outgoing, None, None, {"x": 1}, 5)
-                self.assertEqual(ran["executor"]["source"], "recorded")
-                self.assertEqual(client.runs, [("12", "render", {"describe": True}), ("12", "render", {"x": 1})])
-
-    def test_without_a_declaration_or_a_record_the_caller_has_to_name_the_executor(self) -> None:
-        for host, entry in self.DECLARING_NONE.items():
-            with self.subTest(host=host):
-                client = ScriptedClient([entry], answers={"12": ignores_describe})
-                with self.assertRaisesRegex(ValueError, "--executor") as refused:
-                    run_generation(client, "12", None, None, None, {}, 5)
-                # It says where the host ran the question, which named none.
-                self.assertIn("the host ran it under gui", str(refused.exception))
-                self.assertEqual(client.runs, [("12", None, {"describe": True})])
+    def test_a_predecessor_under_the_object_executor_needs_its_target(self) -> None:
+        client = ScriptedClient([self.DECLARING_NONE], answers={"12": completes})
+        with self.assertRaisesRegex(ValueError, "--target-name or --target-id"):
+            run_generation(client, "12", {"id": "9", "hadSuccessfulRun": True, "lastExecutor": "object"},
+                           None, None, {}, 5)
+        self.assertEqual(client.runs, [])
 
 
 class ReloadOrderTests(unittest.TestCase):
@@ -1111,7 +1063,7 @@ class AcceptRoute(unittest.TestCase):
 
 class AdmissionFromModuleList(unittest.TestCase):
     """How agentctl answers a new generation's admission: from module.list,
-    the one source, and as not reported when module.list does not say."""
+    the one source."""
 
     class Host:
         def __init__(self, modules):
@@ -1126,24 +1078,12 @@ class AdmissionFromModuleList(unittest.TestCase):
         def wait_for_operation(self, operation_id, *, timeout=None, on_event=None):
             raise AssertionError("admission_of waited for an operation")
 
-    def test_a_host_with_the_check_reports_it_in_module_list(self):
+    def test_module_list_reports_it(self):
         from agentctl import admission_of
         host = self.Host([{"id": "7", "kind": "snippet", "path": "/m.so", "admittedBy": "interface",
                            "interfaceHeadersCompared": 650, "acceptedHeaders": []}])
         self.assertEqual(admission_of(host, "7"), {"by": "interface", "compared": 650, "accepted": [], "from": "module.list"})
         self.assertEqual(host.commands, ["module.list"])
-
-    def test_an_entry_without_the_fields_is_answered_as_not_reported(self):
-        from agentctl import ADMISSION_NOT_REPORTED, admission_of
-        modules = [{"id": "50", "kind": "snippet", "path": "/s.so", "stamped": True},
-                   {"id": "51", "kind": "snippet", "path": "/d.so", "stamped": False}]
-        host = self.Host(modules)
-        for module in ("50", "51"):
-            answer = admission_of(host, module)
-            self.assertEqual(answer, {"by": None, "from": "module.list", "note": ADMISSION_NOT_REPORTED})
-            self.assertNotIn("stamp", json.dumps(answer["by"]))
-        # Only module.list was asked.
-        self.assertEqual(set(host.commands), {"module.list"})
         self.assertIsNone(admission_of(host, "99"))
 
 

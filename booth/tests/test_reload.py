@@ -96,21 +96,23 @@ class PartyReload(unittest.TestCase):
         self.assertEqual({path: again[path]["action"] for path in FILES}, {path: "reused" for path in FILES})
 
     def test_every_party_module_declares_its_executor_and_runs_only_under_it(self) -> None:
-        # The host reads each module's executor from its descriptor, the module
-        # answers describe with the same one, and the host refuses a run under
-        # the other executor, naming the declared one.
+        # The host reads each module's executor from its descriptor, runs a
+        # request that names none there, and refuses a run under the other
+        # executor, naming the declared one. A request for the handover
+        # changes nothing.
         listed = lambda module: next(m for m in self.client.request("module.list", {}) if str(m["id"]) == module)
         for path in FILES:
             module = str(self.client.request("snippet.load", {"path": str(BUILD / path)})["moduleId"])
             declared = DECLARED[path]
             with self.subTest(path=path):
                 self.assertEqual(listed(module).get("declaredExecutor"), declared)
-                answer = self.run_module(module, declared, describe=True)
-                self.assertEqual(answer["executor"], declared)
-                self.assertEqual(set(answer), {"name", "executor", "installed"})
+                started = self.client.request("snippet.run", {"moduleId": module, "request": {"handover": True}})
+                self.assertEqual(started["executor"], declared)
+                finished = self.client.wait_for_operation(started["operationId"], timeout=20)["data"]
+                self.assertEqual(finished["outcome"], "completed", finished)
                 other = "render" if declared == "gui" else "gui"
                 with self.assertRaises(ProtocolError) as refused:
-                    self.client.request("snippet.run", {"moduleId": module, "executor": other, "request": {"describe": True}})
+                    self.client.request("snippet.run", {"moduleId": module, "executor": other, "request": {"handover": True}})
                 self.assertEqual(refused.exception.code, "wrong_executor")
                 self.assertIn(f"declares the {declared} executor", str(refused.exception))
 

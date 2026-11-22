@@ -1,13 +1,10 @@
 // Reports the current OpenGL context from inside the cube's paintGL(), under
-// the render executor its descriptor declares. It follows the module
-// conventions (include/agent/module_handover.h) as far as they fit a one-shot
-// read: it answers {"describe": true} before anything else, under any executor,
-// so a tool can learn the executor without a current context. It installs
-// nothing, so it writes no installed entry and hands nothing over.
+// the render executor its descriptor declares. It installs nothing, so it
+// writes no installed entry (include/agent/module_handover.h) and hands
+// nothing over.
 
 #include "agent/address_text.h"
 #include "agent/agent_abi.h"
-#include "agent/module_handover.h"
 #include "cube_widget.h"
 
 #include <QJsonArray>
@@ -31,17 +28,11 @@ QString glString(GLFunctions* functions, const GLenum name)
         : QString();
 }
 
-extern const RuntimeAgentSnippet descriptor;
-
 void run(const RuntimeAgentHost* host)
 {
     if (host == nullptr || host->abi_version != RUNTIME_AGENT_ABI) {
         return;
     }
-    if (module_handover::answerDescribe(host, module_handover::request(host), descriptor, false)) {
-        return;
-    }
-
     QOpenGLContext* context = QOpenGLContext::currentContext();
     if (context == nullptr) {
         host->fail(host->invocation_context,

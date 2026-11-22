@@ -15,7 +15,7 @@ from compile_snippet import (
     BuildOracleError,
     compile_module,
     derive_shared_object_command,
-    find_host_binary,
+    host_binaries,
     link_arguments,
     load_database,
     load_link_record,
@@ -124,17 +124,15 @@ class CompileSnippetTests(unittest.TestCase):
             self.assertIsNone(load_link_record(database, root / "src" / "other.cpp"))
             # CMake targets resolve from the host; files and plain names are linked.
             self.assertEqual(link_arguments(record), ["-lpulse-simple", "/usr/lib/libextra.so", "-pthread"])
-            (root / "host").write_bytes(b"")
-            self.assertEqual(find_host_binary(None, record), root / "host")
-            self.assertEqual(find_host_binary(root / "host", None), root / "host")
-            self.assertIsNone(find_host_binary(None, None))
+            # The host binary is the one a configure must leave unchanged.
+            self.assertEqual(host_binaries(root, None), [(root / "host").resolve()])
 
     def test_a_module_targets_source_builds_to_its_output_with_its_libraries_after_the_source(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             database = self.make_database(root)
             self.write_link_record(root, hostBinary="")
-            built = compile_module(root / "src" / "widget.cpp", database, stamp=False, dry_run=True)
+            built = compile_module(root / "src" / "widget.cpp", database, dry_run=True)
             self.assertEqual(built["output"], str((root / "app_module.so").resolve()))
             arguments = built["arguments"]
             source = arguments.index(str((root / "src" / "widget.cpp").resolve()))
@@ -163,7 +161,7 @@ class CompileSnippetTests(unittest.TestCase):
                                           "-o", "helper.o"]})
             database.write_text(json.dumps(entries), encoding="utf-8")
             self.write_link_record(root, hostBinary="", sources=["src/widget.cpp", "src/helper.cpp", "src/helper.h"])
-            built = compile_module(root / "src" / "widget.cpp", database, stamp=False, dry_run=True)
+            built = compile_module(root / "src" / "widget.cpp", database, dry_run=True)
             units = built["units"]
             self.assertEqual([unit["contextFile"] for unit in units],
                              [str((root / "src" / "widget.cpp").resolve()), str(helper.resolve())])
@@ -179,13 +177,13 @@ class CompileSnippetTests(unittest.TestCase):
             self.assertLess(arguments.index(units[1]["output"]), arguments.index("-lpulse-simple"))
             self.assertEqual(arguments[-1], str((root / "app_module.so.new").resolve()))
 
-    def test_agentctl_compile_stamps_with_the_host_binary_it_names(self) -> None:
-        # The command line gives --host-binary as text; the oracle reads it as
-        # the file whose build id stamps the module, over the link record's.
+    def test_agentctl_compile_adds_no_build_id(self) -> None:
+        # A host admits a module by its interface record, so nothing writes a
+        # host's build id into a module. --host-binary names a binary that a
+        # configure must leave unchanged, and adds nothing to the command.
         import agentctl
         from contextlib import redirect_stdout
         from io import StringIO
-        from read_build_id import read_build_id
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -198,8 +196,8 @@ class CompileSnippetTests(unittest.TestCase):
                                         "--build-dir", str(root), "--host-binary", str(host), "--dry-run"])
             self.assertEqual(status, 0)
             built = json.loads(printed.getvalue())
-            self.assertEqual(built["buildId"], read_build_id(host))
-            self.assertIn(f'-DRUNTIME_AGENT_TARGET_BUILD_ID="{read_build_id(host)}"', built["arguments"])
+            self.assertNotIn("buildId", built)
+            self.assertFalse([token for token in built["arguments"] if "BUILD_ID" in token], built["arguments"])
 
     def test_a_stale_database_is_configured_again_or_refused(self) -> None:
         import os
@@ -322,7 +320,7 @@ class ConfiguredTree(unittest.TestCase):
         self.assertFalse(autogen.exists())
         built = compile_module(ROOT / "tests" / "patch_tracer_module.cpp", self.build / "compile_commands.json",
                                context="test_patch_tracer.dir/tests/patch_tracer_module.cpp.o",
-                               output=self.out / "tracer.so", stamp=False)
+                               output=self.out / "tracer.so")
         self.assertEqual([unit["contextFile"] for unit in built["units"]][2:],
                          [str((ROOT / "src" / "agent" / "elf_object.cpp").resolve())], built["units"])
         (step,) = built["autogen"]
@@ -338,7 +336,7 @@ class ConfiguredTree(unittest.TestCase):
         # Built again, the step runs and finds its output up to date.
         again = compile_module(ROOT / "tests" / "patch_tracer_module.cpp", self.build / "compile_commands.json",
                                context="test_patch_tracer.dir/tests/patch_tracer_module.cpp.o",
-                               output=self.out / "tracer.so", stamp=False)
+                               output=self.out / "tracer.so")
         self.assertEqual((again["autogen"][0]["created"], again["autogen"][0]["changed"]), (False, False), again)
 
     def test_the_autogen_step_is_refused_when_it_would_build_more(self) -> None:
@@ -529,7 +527,7 @@ class SourceCheckout(unittest.TestCase):
         self.assertEqual(own, preset_tree(self.tree))
         self.assertFalse((own / "compile_commands.json").exists())
         output = Path(self.scratch.name) / "tracer.so"
-        built = compile_module(source, own / "compile_commands.json", output=output, stamp=False)
+        built = compile_module(source, own / "compile_commands.json", output=output)
         self.assertEqual(built["configured"]["preset"], "release", built["configured"])
         # Qt from the main worktree's tree, found through git.
         main_cache = preset_tree(compile_snippet.main_worktree(self.tree)) / "CMakeCache.txt"
@@ -549,9 +547,9 @@ class SourceCheckout(unittest.TestCase):
 
         # The same source with this checkout's tree is refused, both named.
         with self.assertRaisesRegex(BuildOracleError, "belongs to the checkout .*configured for the checkout"):
-            compile_module(source, BUILD / "compile_commands.json", output=output, stamp=False)
+            compile_module(source, BUILD / "compile_commands.json", output=output)
         try:
-            compile_module(source, BUILD / "compile_commands.json", output=output, stamp=False)
+            compile_module(source, BUILD / "compile_commands.json", output=output)
         except BuildOracleError as refused:
             self.assertIn(str(self.tree.resolve()), str(refused))
             self.assertIn(str(compile_snippet.configured_for(BUILD)), str(refused))
@@ -561,7 +559,7 @@ class SourceCheckout(unittest.TestCase):
             source = Path(tmp) / "loose.cpp"
             source.write_text("int loose() { return 1; }\n")
             with self.assertRaisesRegex(BuildOracleError, "in no git checkout.*name --context"):
-                compile_module(source, BUILD / "compile_commands.json", output=Path(tmp) / "m.so", stamp=False)
+                compile_module(source, BUILD / "compile_commands.json", output=Path(tmp) / "m.so")
 
 
 if __name__ == "__main__":

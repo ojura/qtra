@@ -8,7 +8,8 @@ dependency flags, and builds a PIC shared object for ``snippet.load`` or
 ``patch.load``. The compile database records compile options only; for a
 module target, the build also writes a link record (write_module_link_record
 in CMakeLists.txt) that names the target's output, its link libraries and the
-host binary whose build id stamps it, and the oracle reads those from there.
+host binary, which a configure the oracle runs must leave unchanged, and the
+oracle reads those from there.
 Every module it builds gets the interface record a host admits it by
 (tools/module_interface.py).
 
@@ -73,12 +74,6 @@ _DISCARD_EXACT_FLAGS = {
     "-ftest-coverage",
     "-pg",
 }
-# The build force-includes this into its own module targets. A reconstructed
-# command must not inherit it, because then whether a module carries a build id
-# would depend on which translation unit was named as the context. This tool
-# stamps explicitly instead, so the outcome is the same for every context.
-_BUILD_ID_HEADER = "runtime_agent_build_id.h"
-
 _PROFILE_PREFIXES = (
     "-flto",
     "-fno-lto",
@@ -204,10 +199,6 @@ def derive_shared_object_command(
             index += 1
             continue
         if token in {"-o", *_DEPENDENCY_VALUE_FLAGS}:
-            index += 2
-            continue
-        if (token == "-include" and index + 1 < len(tokens)
-                and Path(tokens[index + 1]).name == _BUILD_ID_HEADER):
             index += 2
             continue
         if token.startswith("-o") and token != "-openmp" and len(token) > 2:
@@ -368,36 +359,6 @@ def link_arguments(record: dict[str, Any] | None) -> list[str]:
     return arguments
 
 
-def find_host_binary(explicit: Path | None, record: dict[str, Any] | None) -> Path | None:
-    """The executable whose build id a module should be stamped with: the one
-    named, or else the host binary the build's link record names.
-
-    A module compiled here reaches into the application's types, so it belongs
-    to one build of that application, and the build that compiled the context
-    knows which executable that is.
-    """
-    candidate = explicit or (Path(record["hostBinary"]) if record and record.get("hostBinary") else None)
-    if candidate is not None and not candidate.is_file():
-        raise BuildOracleError(f"host binary is not a regular file: {candidate}")
-    return candidate
-
-
-def build_id_definition(host_binary: Path | None) -> str | None:
-    """The define that makes the module report a host's build id.
-
-    For a host that checks build ids, which hosts built before the interface
-    record do. A host with the record decides by the record, and reports this
-    only."""
-    if host_binary is None:
-        return None
-    if not host_binary.is_file():
-        raise BuildOracleError(f"host binary is not a regular file: {host_binary}")
-    try:
-        return f'-DRUNTIME_AGENT_TARGET_BUILD_ID="{read_build_id(host_binary)}"'
-    except BuildIdError as exc:
-        raise BuildOracleError(str(exc)) from exc
-
-
 def record_interface(entry: CompileEntry, command: Sequence[str], source: Path, output: Path,
                      overlay: Path | None = None,
                      units: Sequence[tuple[Sequence[str], Path, Path]] = (),
@@ -440,8 +401,9 @@ def host_overlay(entry: CompileEntry, host: str) -> tuple[dict, dict, Path]:
         raise BuildOracleError(f"reading the host's interface record failed: {exc}") from exc
     if record is None:
         raise BuildOracleError(
-            f"host {host} has no interface record: it was built before records existed, so it checks "
-            "build ids; build for it without --host, stamped with its build id")
+            f"host {host} has no interface record, so there is no interface to build against: CMake found no "
+            "Python to record it when the host was built, and such a host loads a module only when the load "
+            "takes it unchecked (snippet.load acceptUnchecked); build without --host")
     build_dir = find_build_dir(entry)
     source_tree = dict(module_interface.trees(build_dir))["source"]
     try:
@@ -781,7 +743,7 @@ def dependencies(listing: Path, directory: Path) -> list[Path]:
 
 def compile_module(source: Path, compile_db: Path, *, context: str | None = None, output: Path | None = None,
                    optimization: str | None = None, extra: Iterable[str] = (), host_binary: Path | None = None,
-                   stamp: bool = True, interface: bool = True, host: str | None = None,
+                   interface: bool = True, host: str | None = None,
                    respect_access_control: bool = False, dry_run: bool = False,
                    configure: bool = True) -> dict[str, Any]:
     """Builds `source` with the flags of `context` (by default the source's own
@@ -801,12 +763,11 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
     start and at the end.
 
     A source that a module target builds goes to that target's output, linked
-    with its libraries and stamped for its host, so the call needs no flags.
-    Any other source needs `output`. The object is written beside its output
-    and renamed onto it, so a host that has the previous file mapped keeps it.
-    Every module gets the interface record a host decides by (record_interface)
-    unless `interface` is false; the build-id stamp is for a host built before
-    records existed.
+    with its libraries, so the call needs no flags. Any other source needs
+    `output`. The object is written beside its output and renamed onto it, so
+    a host that has the previous file mapped keeps it. Every module gets the
+    interface record a host decides by (record_interface) unless `interface`
+    is false.
 
     With `host` (a running host's PID or socket, or an executable) the module
     is built against that host's interface: the host's project headers,
@@ -824,11 +785,7 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
     `release` preset writes (preset_tree) is configured with
     that preset and the Qt qt_location finds, reported under "configured". The
     reported revision is the source's checkout's commit, and
-    the module is linked with that checkout's version script. Under `host` the
-    stamp is the build id of the host `host` names, as the running host reports
-    it or as the named executable holds it, so a tree without a host binary is
-    enough; a host whose build id cannot be had is refused rather than stamped
-    with another binary's.
+    the module is linked with that checkout's version script.
 
     A module target of several units is built from all of them
     (companion_entries). When one of them is the mocs_compilation.cpp CMake's
@@ -907,35 +864,10 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
     output.parent.mkdir(parents=True, exist_ok=True)
     requested = list(extra)
     tokens = list(requested)
-    built_for = None
     host_record = overlay = None
     found: dict[str, Any] = {}
     if host is not None:
         host_record, found, overlay = host_overlay(entry, host)
-    if stamp:
-        if host is not None and host_binary is None:
-            # The build id of the host the module is built for: the running
-            # host's, or the named executable's (module_interface.host_record),
-            # so a tree that was configured and never built, without a host
-            # binary, is enough. The link record's host is another binary and
-            # is not read for it.
-            built_for = found.get("buildId")
-            if not built_for:
-                raise BuildOracleError(f"the host {host} ({found.get('from')}) gives no build id, so nothing "
-                                       "says which build to stamp the module for: name the executable whose "
-                                       "build id it is with --host-binary, or pass --no-build-id for an "
-                                       "unstamped module")
-            tokens.append(f'-DRUNTIME_AGENT_TARGET_BUILD_ID="{built_for}"')
-        else:
-            binary = find_host_binary(host_binary, record)
-            if binary is None:
-                # An unstamped module loads into any host, so it is built only on request.
-                raise BuildOracleError("no host binary is named for this module: the build has no link record for "
-                                       "its context; name --host-binary, build against a running host with "
-                                       "--host <pid>, which supplies the interface and the stamp, or pass "
-                                       "--no-build-id for an unstamped module")
-            tokens.append(build_id_definition(binary))
-            built_for = read_build_id(binary)
     staging = output.with_name(output.name + ".new")
     options = dict(optimization=optimization, disable_access_control=not respect_access_control, extra=tokens,
                    module_map=module_map)
@@ -956,7 +888,7 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
         compiles = [module_interface.search_path_with(unit_command, overlay, source_tree, unit.directory)
                     for unit_command, (unit, _unit_source) in zip(compiles, units)]
     result = command_record(entry, command, output)
-    result.update(target=(record or {}).get("target"), buildId=built_for)
+    result.update(target=(record or {}).get("target"))
     if compiles:
         result["units"] = [command_record(unit, unit_command, unit_object)
                            for unit_command, (unit, _unit_source), unit_object in zip(compiles, units, objects)]

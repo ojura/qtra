@@ -698,9 +698,11 @@ and all opaque sphere/rim work before the actors' opaque pixels.
 Transparent Möbius interiors and audio ring triangles/points use the same
 camera-distance intervals as the actors. For an interval from far F to near N,
 the half-open rule is N < distance <= F. At each viewport row the common ground
-depth splits that interval: far legacy material, the complete stable ground
-group, then near legacy material. Flat actor groups follow in far-to-near
-order, with no extra interval between peers at equal depth. Fragment distance
+depth splits that interval: the geometry owners' translucent passes (the
+Möbius interiors and the audio ring) on the far side of the ground, the
+complete stable ground group, then those passes on the near side. Flat actor
+groups follow in far-to-near order, with no extra interval between peers at
+equal depth. Fragment distance
 comes from the actual projection, viewport origin/height and depth range.
 Ground meshes split at reciprocal-depth clamp boundaries so their rasterized
 depth matches that row calculation. This lets partially transparent actors
@@ -1107,15 +1109,13 @@ installed answers `{"removed": false}`.
 
 After a crash, `launch.py start` starts a new host and brings the modules back.
 It names `qtra-stash.json` beside the state file as the host's stash file, and
-each module persists its handover entry there, so on a host that has
-`stash_persist` the modules come up with their handovers: the console, the
-composer draft, the panel and fullscreen state, the lyrics mode, the commands
-the DJ agent declared, the dance's act and timer, the audio settings, the
-Möbius parameters and whether the orbit and the ring were on. A change made in
-the last 250 ms before the crash can be lost
-([protocol](../../docs/protocol.md#the-stash-file)). A host built before
-`stash_persist` keeps its stash in memory only, and a crash of it loses all of
-that.
+each module persists its handover entry there (`stash_persist`), so the
+modules come up with their handovers: the console, the composer draft, the
+panel and fullscreen state, the lyrics mode, the commands the DJ agent
+declared, the dance's act and timer, the audio settings, the Möbius parameters
+and whether the orbit and the ring were on. A change made in the last 250 ms
+before the crash can be lost
+([protocol](../../docs/protocol.md#the-stash-file)).
 
 `python3 -m unittest discover -s booth/tests -p test_reload.py -v` brings the
 five modules up from the manifest on a private host and reloads each with its
