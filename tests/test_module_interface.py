@@ -615,23 +615,26 @@ class LaterTree(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.scratch = tempfile.TemporaryDirectory(prefix="qtra-later-")
         cls.tree = Path(cls.scratch.name) / "tree"
-        subprocess.run(["git", "-C", str(ROOT), "worktree", "add", "--detach", "--quiet", str(cls.tree), "HEAD"],
-                       check=True)
-        # The host was built from this checkout's working tree, which may hold
+        # The checkout the build was configured for, which is not this one
+        # when the tests run from a worktree against another checkout's build.
+        cls.source = dict(module_interface.trees(BUILD))["source"]
+        subprocess.run(["git", "-C", str(cls.source), "worktree", "add", "--detach", "--quiet", str(cls.tree),
+                        "HEAD"], check=True)
+        # The host was built from that checkout's working tree, which may hold
         # edits HEAD does not.
         host = module_interface.read(BUILD / "qt_runtime_cube")
         for name in host["headers"]:
             if name.startswith("source:"):
                 relative = name.partition(":")[2]
                 (cls.tree / relative).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(ROOT / relative, cls.tree / relative)
+                shutil.copyfile(cls.source / relative, cls.tree / relative)
         cls.build = cls.tree / "build"
         cls.build.mkdir()
         (cls.build / "CMakeCache.txt").write_text(f"CMAKE_HOME_DIRECTORY:INTERNAL={cls.tree}\n")
         entries = json.loads((BUILD / "compile_commands.json").read_text())
 
         def moved(token: str) -> str:
-            return token if str(BUILD) in token else token.replace(f"{ROOT}/", f"{cls.tree}/")
+            return token if str(BUILD) in token else token.replace(f"{cls.source}/", f"{cls.tree}/")
         for entry in entries:
             entry["directory"] = str(cls.build)
             entry["file"] = moved(entry["file"])
@@ -642,7 +645,7 @@ class LaterTree(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls) -> None:
-        subprocess.run(["git", "-C", str(ROOT), "worktree", "remove", "--force", str(cls.tree)], check=False)
+        subprocess.run(["git", "-C", str(cls.source), "worktree", "remove", "--force", str(cls.tree)], check=False)
         cls.scratch.cleanup()
 
     def setUp(self) -> None:
@@ -702,7 +705,7 @@ class LaterTree(unittest.TestCase):
         built = oracle(self.database, CONTEXT, source, against, f'--extra=-DMARKER="{marker}"',
                        f"--host={self.host.socket}")
         overlay = Path(json.loads(built.stdout)["hostInterface"]["overlay"])
-        self.assertEqual((overlay / "src" / "cube_widget.h").read_text(), (ROOT / "src" / "cube_widget.h").read_text())
+        self.assertEqual((overlay / "src" / "cube_widget.h").read_text(), (self.source / "src" / "cube_widget.h").read_text())
         loaded = self.load(against)
         self.assertEqual(loaded["admittedBy"], "interface", loaded)
         self.assertEqual(self.host.run(loaded["moduleId"], {}), {})
