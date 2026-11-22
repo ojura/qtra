@@ -261,28 +261,15 @@ void run(const RuntimeAgentHost* host)
         return;
     }
     const QString action = request.value(QStringLiteral("action")).toString();
-    // The host may be built from an older commit than this module, so each
-    // call appended after the first release is checked before it is used.
-    const auto lacks = [host](const bool has, const char* call) {
-        if (!has) {
-            host->fail(host->invocation_context,
-                       (std::string("this host's struct does not reach ") + call).c_str());
-        }
-        return !has;
-    };
-
     if (action == QStringLiteral("count")) {
-        if (lacks(RUNTIME_AGENT_HOST_HAS(host, patch_bind), "patch_bind")) return;
         finish(host, count(host, request, QStringLiteral("jump")));
         return;
     }
     if (action == QStringLiteral("trap")) {
-        if (lacks(RUNTIME_AGENT_HOST_HAS(host, patch_bind_trap), "patch_bind_trap")) return;
         finish(host, count(host, request, QStringLiteral("trap")));
         return;
     }
     if (action == QStringLiteral("slot")) {
-        if (lacks(RUNTIME_AGENT_HOST_HAS(host, patch_bind_slot), "patch_bind_slot")) return;
         finish(host, count(host, request, QStringLiteral("slot")));
         return;
     }
@@ -304,7 +291,6 @@ void run(const RuntimeAgentHost* host)
         return;
     }
     if (action == QStringLiteral("uncount")) {
-        if (lacks(RUNTIME_AGENT_HOST_HAS(host, patch_unbind), "patch_unbind")) return;
         const int index = request.value(QStringLiteral("slot")).toInt(-1);
         std::int32_t code = RUNTIME_AGENT_PATCH_UNBIND_NOT_LIVE;
         if (index >= 0 && index <= 1 && countSlots[index].bound) {
@@ -317,7 +303,6 @@ void run(const RuntimeAgentHost* host)
         return;
     }
     if (action == QStringLiteral("bind")) {
-        if (lacks(RUNTIME_AGENT_HOST_HAS(host, patch_bind_set), "patch_bind_set")) return;
         RuntimeAgentPatchRequest requests[3]{
             {host->find_symbol(host->agent_context, parseSymbol),
              reinterpret_cast<void*>(&tracedParse)},
@@ -351,7 +336,6 @@ void run(const RuntimeAgentHost* host)
         return;
     }
     if (action == QStringLiteral("unbind")) {
-        if (lacks(RUNTIME_AGENT_HOST_HAS(host, patch_unbind_set), "patch_unbind_set")) return;
         std::uint64_t ids[3]{};
         for (std::uint32_t index = 0; index < boundCount; ++index) {
             ids[index] = bound[index].id;

@@ -18,13 +18,11 @@
 //                               (printf, counter, timer)
 //   QTRA_INLINE_RANGE_COUNT     how many code ranges the rebuilt functions have
 //
-// Requests: {"action": "bind" | "unbind" | "status", "oneAtATime": bool}. bind
-// refuses unless the module sits at QTRA_INLINE_MODULE_BASE and the host's
-// entries are where the table says, because the rebuilt code reaches the host
-// through addresses fixed at link time. A host without patch_bind_set is
-// refused unless oneAtATime asks for the members to be bound one after another
-// through patch_bind, which leaves longer stretches where some callers run the
-// change and others do not. release unbinds.
+// Requests: {"action": "bind" | "unbind" | "status"}. bind refuses unless the
+// module sits at QTRA_INLINE_MODULE_BASE and the host's entries are where the
+// table says, because the rebuilt code reaches the host through addresses
+// fixed at link time; it binds the entry members as one set through
+// patch_bind_set. release unbinds.
 //
 // It follows the module conventions (include/agent/module_handover.h): it
 // answers {"describe": true} before anything else, its descriptor declares the
@@ -108,17 +106,6 @@ std::atomic<unsigned long long> maxNs[probeCount];
 RuntimeAgentPatchBinding bound[memberCount]{};
 std::uint64_t boundIds[memberCount]{};
 std::uint32_t boundCount = 0;
-bool boundOneAtATime = false;
-
-bool hasSets(const RuntimeAgentHost* host) noexcept
-{
-    return RUNTIME_AGENT_HOST_HAS(host, patch_unbind_set);
-}
-
-bool hasSingles(const RuntimeAgentHost* host) noexcept
-{
-    return RUNTIME_AGENT_HOST_HAS(host, patch_unbind);
-}
 
 std::size_t slotOf(const void* site) noexcept
 {
@@ -246,19 +233,10 @@ bool placed(const RuntimeAgentHost* host, QString& error)
     return true;
 }
 
-void bindSet(const RuntimeAgentHost* host, const bool oneAtATime)
+void bindSet(const RuntimeAgentHost* host)
 {
     if (boundCount > 0) {
         host->fail(host->invocation_context, "the set is already bound");
-        return;
-    }
-    if (!hasSets(host) && !(oneAtATime && hasSingles(host))) {
-        host->fail(host->invocation_context,
-                   hasSingles(host)
-                       ? "this host has no patch_bind_set. Binding the members one at a time "
-                         "lets some callers run the change while others do not for longer; "
-                         "ask for it with oneAtATime"
-                       : "this host has no patch_bind");
         return;
     }
     QString error;
@@ -280,25 +258,8 @@ void bindSet(const RuntimeAgentHost* host, const bool oneAtATime)
     // each member's own record of being inlined elsewhere is answered by the
     // other members, which the per-target check does not see.
     std::uint32_t failed = 0;
-    std::int32_t code = RUNTIME_AGENT_PATCH_OK;
-    boundOneAtATime = !hasSets(host);
-    if (boundOneAtATime) {
-        for (std::uint32_t index = 0; index < count && code == RUNTIME_AGENT_PATCH_OK;
-             ++index) {
-            failed = index;
-            code = host->patch_bind(host->agent_context, requests[index].target,
-                                    requests[index].replacement,
-                                    RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE, &bound[index]);
-        }
-        if (code != RUNTIME_AGENT_PATCH_OK) {
-            for (std::uint32_t index = 0; index < failed; ++index) {
-                (void)host->patch_unbind(host->agent_context, bound[index].id);
-            }
-        }
-    } else {
-        code = host->patch_bind_set(host->agent_context, requests, count,
-                                    RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE, bound, &failed);
-    }
+    const std::int32_t code = host->patch_bind_set(host->agent_context, requests, count,
+                                                   RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE, bound, &failed);
     QJsonObject result = statusOf();
     result.insert(QStringLiteral("code"), code);
     if (code != RUNTIME_AGENT_PATCH_OK) {
@@ -320,17 +281,6 @@ std::int32_t unbindSet(const RuntimeAgentHost* host)
     if (boundCount == 0) {
         return RUNTIME_AGENT_PATCH_OK;
     }
-    if (boundOneAtATime) {
-        while (boundCount > 0) {
-            const std::int32_t code =
-                host->patch_unbind(host->agent_context, boundIds[boundCount - 1]);
-            if (code != RUNTIME_AGENT_PATCH_OK) {
-                return code;
-            }
-            --boundCount;
-        }
-        return RUNTIME_AGENT_PATCH_OK;
-    }
     const std::int32_t code = host->patch_unbind_set(host->agent_context, boundIds, boundCount);
     if (code == RUNTIME_AGENT_PATCH_OK) {
         boundCount = 0;
@@ -350,7 +300,7 @@ void run(const RuntimeAgentHost* host)
     }
     const QString action = request.value(QStringLiteral("action")).toString();
     if (action == QStringLiteral("bind")) {
-        bindSet(host, request.value(QStringLiteral("oneAtATime")).toBool());
+        bindSet(host);
         if (boundCount > 0) {
             module_handover::markInstalled(host, descriptor.name_utf8);
         }
