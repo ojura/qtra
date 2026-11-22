@@ -15,6 +15,7 @@
 
 #include <future>
 #include <mutex>
+#include <stdexcept>
 #include <thread>
 
 #if defined(__SANITIZE_ADDRESS__)
@@ -382,10 +383,24 @@ int main(int argc, char** argv)
         CHECK(retainedContext.module == retained && oldCallbackId(retainedContext) == retainedId);
         return true;
     };
-    CHECK(handover.publish([&](const QJsonArray& current, QString& why) {
+    // An immutable historical callback can outlive both attempts. Its
+    // record is not part of the staged registry or the writer drain.
+    std::promise<void> readerEntered, readerMayFinish;
+    auto finish = readerMayFinish.get_future();
+    std::thread reader([&] {
+        const auto id = oldCallbackId(retainedContext);
+        readerEntered.set_value();
+        finish.get();
+        CHECK(oldCallbackId(retainedContext) == id && id == retainedId);
+    });
+    readerEntered.get_future().get();
+    // A later participant in validation fails after the candidate became
+    // visible. The selector must restore the old owner before writers resume.
+    CHECK(handover.publish([&](const QJsonArray& current, QString& why) -> bool {
         validate(current, why);
-        return false;
+        throw std::runtime_error("dependent state validation failed");
     }, error) == Handover::Publication::Refused);
+    CHECK(error == QStringLiteral("dependent state validation failed"));
     CHECK(!NewRegistry::historicalSelection() && &NewRegistry::instance() == &fallback);
     CHECK(history.module(retainedId) == retained && oldCallbackId(retainedContext) == retainedId);
     oldWriters.reopen();
@@ -404,5 +419,10 @@ int main(int argc, char** argv)
     const auto issuedByOriginal = OldRegistry::nextId();
     auto* created = committed.loadSnippet(third, error, NewRegistry::Acceptance{.unchecked = true});
     CHECK(created && created->id == issuedByOriginal + 1 && committed.module(created->id) == created);
+    CHECK(handover.retire() == Handover::Retirement::ReadersRemain);
+    readerMayFinish.set_value();
+    reader.join();
+    oldWriters.finishReaders();
+    CHECK(handover.retire() == Handover::Retirement::Retained);
 
 }
