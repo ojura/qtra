@@ -20,7 +20,11 @@
 // What a client registers leaves with it, on {"verb": "forget", "as": "name"}.
 // Each client's registrations belong to an object under the controller's port
 // named "desClient:<name>", so they stay when this module is released or
-// reloaded, and the next generation of the endpoint finds them. The callbacks
+// reloaded, and the next generation of the endpoint finds them. Every call
+// carries that object as its owner, so a verb that checks who owns an element,
+// such as attrs, which only the element's owner may send, sees the client; a
+// client that has registered nothing has no object, and none is made for a
+// call that registers nothing. The callbacks
 // they hold are code of the generation that registered them, which stays
 // loaded: the host never unloads a module.
 //
@@ -180,7 +184,8 @@ public:
             };
             return des_->call(verb, arguments, &hooks);
         }
-        const QJsonObject answer = des_->call(verb, arguments, nullptr);
+        DesHooks hooks; hooks.owner = des_->findChild<QObject*>(clientName(as), Qt::FindDirectChildrenOnly);
+        const QJsonObject answer = des_->call(verb, arguments, &hooks);
         // A completion the client reported ends the part's lease.
         if (verb == QLatin1String("complete") && answer.value(QStringLiteral("done")).toBool())
             qDeleteAll(des_->findChildren<QTimer*>(leaseName(arguments.value(QStringLiteral("key")).toString(),

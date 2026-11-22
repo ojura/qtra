@@ -5,7 +5,8 @@ leaves out the agent's own subtree.
 The discrete-event controller's endpoint (agent_snippet_des.so) creates the
 controller's port, qtraDes, as a child of the application object; a private
 host runs it, and object.describe by name and object.list then reach the port
-and its engine, while the agent and its server stay out of the list.
+and its engine, while the agent and its server stay out of the list. A
+client on the socket sets the attributes of an element it declared.
 """
 
 from __future__ import annotations
@@ -46,6 +47,25 @@ class ApplicationChildren(unittest.TestCase):
         self.assertIn("qtraDesEngine", names)
         self.assertNotIn("runtimeAgent", names)
         self.assertEqual(self.host.ok("object.describe", objectName="qtraDesEngine")["objectName"], "qtraDesEngine")
+
+    def test_a_client_on_the_socket_sets_the_attributes_of_its_own_element(self) -> None:
+        # Only an element's owner says what its attributes are
+        # (include/agent/discrete_events.h); the endpoint carries the client's
+        # registrations' owner on every call, so the client that declared an
+        # element sets its attributes, and another client is refused.
+        module = self.host.ok("snippet.load", path=str(BUILD / "agent_snippet_des.so"))["moduleId"]
+
+        def call(verb: str, client: str, **arguments: object) -> dict:
+            return self.host.run(module, {"verb": verb, "arguments": arguments, "as": client})
+
+        self.assertNotIn("error", call("declare", "lights", kind="resource", key="spot", label="spot", attrs={"level": 0}))
+        self.assertEqual(call("attrs", "lights", key="spot", attrs={"level": 7}), {})
+        refused = call("attrs", "sound", key="spot", attrs={"level": 1})
+        self.assertIn("Only the owner of", refused.get("error", ""), refused)
+        self.assertNotIn("sound", self.host.run(module, {})["clients"], "a refused call made the client an owner")
+        spot = next(r for r in call("model", "lights")["resources"] if r["key"] == "spot")
+        self.assertEqual(spot["attrs"], {"level": 7})
+        call("forget", "lights")
 
     def test_a_null_value_clears_a_dynamic_property(self) -> None:
         name = "qtraTestMark"
