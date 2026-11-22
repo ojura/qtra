@@ -35,6 +35,8 @@
 #include <QPixmap>
 #include <QPointF>
 #include <QRegion>
+#include <QStringList>
+#include <QSet>
 #include <QPointer>
 #include <QTimer>
 #include <QVariant>
@@ -1261,8 +1263,7 @@ public:
                                            {QStringLiteral("retained"), group.present ? 0 : int(group.last.size())}});
         return {{QStringLiteral("owners"), int(owners_.size())}, {QStringLiteral("frames"), qint64(frames_)},
                 {QStringLiteral("frameSteps"), qint64(frameSteps_)}, {QStringLiteral("frameStepOwners"), int(steps_.size())},
-                {QStringLiteral("window"), QJsonObject{{QStringLiteral("passes"), qint64(windowPasses_)},
-                    {QStringLiteral("passesWithoutCubeFrame"), qint64(passesWithoutCubeFrame_)}}},
+                {QStringLiteral("window"), windowStatus()},
                 {QStringLiteral("animationDriver"), QJsonObject{{QStringLiteral("present"), !driver_.isNull()},
                     {QStringLiteral("running"), driver_ && driver_->isRunning()},
                     {QStringLiteral("scenes"), driver_ ? int(driver_->findChildren<QObject*>(QString::fromLatin1(driverUserName),
@@ -1287,6 +1288,7 @@ public:
         disconnect(drawConnection_); disconnect(contextConnection_); disconnect(frontTick_); timer_.stop();
         if (cube_) cube_->removeEventFilter(this);
         if (window_) window_->removeEventFilter(this);
+        if (auto* app = QCoreApplication::instance()) app->removeEventFilter(this);
         leaveAnimationDriver();
         if (front_) { front_->hide(); front_->deleteLater(); }
         for (const auto& owner : owners_) disconnect(owner.destroyed);
@@ -1304,9 +1306,19 @@ protected:
         // did not paint composited the window apart from the cube's frames:
         // something repainted outside the frame clock. A request that finds
         // nothing dirty composites nothing and is counted all the same.
+        // The widgets each pass paints, so a pass without a cube frame names
+        // what made it (offFrame). The scene watches the application's events
+        // for that; it looks at nothing but the event's type for any other.
+        if (event->type() == QEvent::Paint && object->isWidgetType()) {
+            auto* widget = static_cast<QWidget*>(object);
+            if (widget->window() == window_ && widget != cube_) passPainted_.insert(painterName(widget));
+        }
         if (object == window_ && event->type() == QEvent::UpdateRequest) {
-            if (windowPasses_ > 0 && !cubePaintedSincePass_) ++passesWithoutCubeFrame_;
-            ++windowPasses_; cubePaintedSincePass_ = false;
+            if (windowPasses_ > 0 && !cubePaintedSincePass_) {
+                ++passesWithoutCubeFrame_;
+                recordOffFrame();
+            }
+            ++windowPasses_; cubePaintedSincePass_ = false; passPainted_.clear();
         }
         return QObject::eventFilter(object, event);
     }
@@ -1355,6 +1367,8 @@ private:
         cube->installEventFilter(this);
         window_ = cube->window();
         if (window_) window_->installEventFilter(this);
+        if (auto* app = QCoreApplication::instance()) app->installEventFilter(this);
+        passClock_.start();
         joinAnimationDriver();
         frontTick_ = connect(&cube->m_timer, &QTimer::timeout, this, [this] { stepFrame(); });
     }
@@ -1899,6 +1913,49 @@ void main() {
     QPointer<QWidget> window_;
     quint64 windowPasses_ = 0, passesWithoutCubeFrame_ = 0;
     bool cubePaintedSincePass_ = false;
+    // What painted in the passes without a cube frame: the last
+    // offFrameRecords such passes, each with the widgets it painted, and a
+    // count per widget since the scene began. At the four such passes a
+    // second the party showed, 16 records span about four seconds, enough to
+    // show a source that repeats each second or faster while keeping the
+    // status small; the count keeps at most offFrameNames widgets, the rest
+    // counted under "other", since a window holds a bounded set of widgets.
+    static constexpr int offFrameRecords = 16, offFrameNames = 64;
+    QSet<QString> passPainted_;
+    std::vector<std::pair<qint64, QStringList>> offFramePasses_;
+    QHash<QString, quint64> offFramePainters_;
+    QElapsedTimer passClock_;
+    static QString painterName(const QWidget* widget)
+    {
+        if (!widget->objectName().isEmpty()) return widget->objectName();
+        const QObject* named = widget->parent();
+        while (named && named->objectName().isEmpty()) named = named->parent();
+        return QString::fromLatin1(widget->metaObject()->className()) + (named ? QStringLiteral(" in ") + named->objectName() : QString());
+    }
+    void recordOffFrame()
+    {
+        QStringList painted(passPainted_.begin(), passPainted_.end());
+        painted.sort();
+        for (const auto& name : std::as_const(painted)) {
+            const bool known = offFramePainters_.contains(name);
+            if (known || offFramePainters_.size() < offFrameNames) ++offFramePainters_[name];
+            else ++offFramePainters_[QStringLiteral("other")];
+        }
+        if (painted.isEmpty()) ++offFramePainters_[QStringLiteral("nothing painted")];
+        offFramePasses_.emplace_back(passClock_.elapsed(), painted);
+        if (int(offFramePasses_.size()) > offFrameRecords) offFramePasses_.erase(offFramePasses_.begin());
+    }
+    QJsonObject windowStatus() const
+    {
+        QJsonObject painters;
+        for (auto i = offFramePainters_.constBegin(); i != offFramePainters_.constEnd(); ++i) painters.insert(i.key(), qint64(i.value()));
+        QJsonArray last;
+        for (const auto& [at, painted] : offFramePasses_)
+            last.append(QJsonObject{{QStringLiteral("atMs"), at}, {QStringLiteral("painted"), QJsonArray::fromStringList(painted)}});
+        return {{QStringLiteral("passes"), qint64(windowPasses_)}, {QStringLiteral("passesWithoutCubeFrame"), qint64(passesWithoutCubeFrame_)},
+                {QStringLiteral("offFrame"), QJsonObject{{QStringLiteral("painters"), painters}, {QStringLiteral("last"), last},
+                                                         {QStringLiteral("records"), offFrameRecords}}}};
+    }
     // The layer is the window's child, not the cube's, and covers the cube's rectangle.
     void placeFront()
     {
