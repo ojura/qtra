@@ -434,6 +434,13 @@ class TrapAndSlotBindings(unittest.TestCase):
 
         bound = self.trap(0, "local_trap_one_byte", enteredOnlyOnBindingThread=True)
         self.assertEqual(bound["code"], 0, bound)
+        # The statement is about the thread the bind ran on: the agent's, which
+        # does not block SIGTRAP, unlike the blocker.
+        self.assertEqual({key: bound["thread"][key] for key in ("executor", "onTheAgentsThread", "blocksSigtrap")},
+                         {"executor": "gui", "onTheAgentsThread": True, "blocksSigtrap": False}, bound)
+        self.assertNotEqual(bound["thread"]["threadId"], str(blocker))
+        self.assertEqual(self.host.run(self.tracer, {"action": "status"})["thread"]["threadId"],
+                         bound["thread"]["threadId"])
         self.assertEqual(self.bytes_of("local_trap_one_byte", 1), "cc")
         entry = self.host.entry("local_trap_one_byte")
         self.assertEqual((entry["kind"], entry["state"]), ("trap", "replacement"), entry)

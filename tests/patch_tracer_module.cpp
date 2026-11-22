@@ -15,6 +15,12 @@
 // "targets" ("parse", "nextId", "clock"), so a test reads them from this
 // module instead of writing them again.
 //
+// The status answer and the trap answer report under "thread" the thread the
+// request ran on, which is the thread a trap binding is made on and the one
+// enteredOnlyOnBindingThread speaks of: the executor, whether it is the thread
+// of the agent's object (the application's child named "runtimeAgent", which
+// answers requests), whether it blocks SIGTRAP, and its id.
+//
 // Counting any function, local ones included, in one of two slots, each by
 // one of the three ways a function is redirected:
 //   {"action": "count", "slot": 0 or 1, "symbol", "object", "offset": how
@@ -53,12 +59,18 @@
 #include "agent/function_json.h"
 #include "agent/module_handover.h"
 
+#include <QCoreApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QThread>
+
+#include <pthread.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
+#include <csignal>
 #include <cstddef>
 #include <cstdio>
 #include <string>
@@ -172,6 +184,26 @@ QJsonObject counts()
                                     {QStringLiteral("clock"), QString::fromLatin1(clockSymbol)}}}};
 }
 
+// The thread this request runs on (see "thread" above).
+QJsonObject threadReport(const RuntimeAgentHost* host)
+{
+    QCoreApplication* application = QCoreApplication::instance();
+    QObject* agent = application != nullptr
+        ? application->findChild<QObject*>(QStringLiteral("runtimeAgent"), Qt::FindDirectChildrenOnly)
+        : nullptr;
+    sigset_t blocked;
+    sigemptyset(&blocked);
+    const bool read = ::pthread_sigmask(SIG_BLOCK, nullptr, &blocked) == 0;
+    const char* executor = module_handover::invocationExecutor(host);
+    return QJsonObject{
+        {QStringLiteral("executor"), executor != nullptr ? QJsonValue(QString::fromUtf8(executor)) : QJsonValue()},
+        {QStringLiteral("agentObjectFound"), agent != nullptr},
+        {QStringLiteral("onTheAgentsThread"), agent != nullptr && agent->thread() == QThread::currentThread()},
+        {QStringLiteral("blocksSigtrap"), read ? QJsonValue(sigismember(&blocked, SIGTRAP) == 1) : QJsonValue()},
+        {QStringLiteral("threadId"), QString::number(static_cast<qint64>(::gettid()))},
+    };
+}
+
 // The function a request's symbol, object and offset name, by the one rule
 // (functionRequestFrom, function_json.h); an address must be a function's entry.
 bool named(const QJsonObject& request, runtime_agent::FunctionSymbol& function, std::string& why)
@@ -266,7 +298,9 @@ void run(const RuntimeAgentHost* host)
         return;
     }
     if (action == QStringLiteral("trap")) {
-        finish(host, count(host, request, QStringLiteral("trap")));
+        QJsonObject result = count(host, request, QStringLiteral("trap"));
+        result.insert(QStringLiteral("thread"), threadReport(host));
+        finish(host, result);
         return;
     }
     if (action == QStringLiteral("slot")) {
@@ -351,7 +385,9 @@ void run(const RuntimeAgentHost* host)
         finish(host, result);
         return;
     }
-    finish(host, counts());
+    QJsonObject status = counts();
+    status.insert(QStringLiteral("thread"), threadReport(host));
+    finish(host, status);
 }
 
 // Takes out every binding this generation holds: the set and both slots.
