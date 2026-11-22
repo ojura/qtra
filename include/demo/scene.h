@@ -1287,7 +1287,6 @@ public:
     {
         disconnect(drawConnection_); disconnect(contextConnection_); disconnect(frontTick_); timer_.stop();
         if (cube_) cube_->removeEventFilter(this);
-        if (window_) window_->removeEventFilter(this);
         if (auto* app = QCoreApplication::instance()) app->removeEventFilter(this);
         leaveAnimationDriver();
         if (front_) { front_->hide(); front_->deleteLater(); }
@@ -1365,8 +1364,10 @@ private:
         // The scene's frame clock (onFrame) steps on the cube's animation
         // timer, after the cube's own step; see stepFrame.
         cube->installEventFilter(this);
+        // One filter on the application sees the window's update requests and
+        // every widget's paint. A second filter on the window itself would see
+        // each request twice, and count the second as a pass without a frame.
         window_ = cube->window();
-        if (window_) window_->installEventFilter(this);
         if (auto* app = QCoreApplication::instance()) app->installEventFilter(this);
         passClock_.start();
         joinAnimationDriver();

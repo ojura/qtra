@@ -2678,10 +2678,15 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.run_stage(stateFile=str(self.state_file), fullscreen=False, panel=True)
         self.eventually(lambda: self.run_stage()["panelVisible"], "the desk did not show")
         time.sleep(1)
-        before = self.run_stage()["sceneDepth"]["window"]
+        first = self.run_stage()["sceneDepth"]
         time.sleep(3)
-        after = self.run_stage()["sceneDepth"]["window"]
+        second = self.run_stage()["sceneDepth"]
+        before, after = first["window"], second["window"]
         self.assertGreater(after["passes"] - before["passes"], 30, "the scene saw no passes of the window")
+        # Each update request is one pass, counted once: the passes keep pace
+        # with the frames and do not double them.
+        self.assertLessEqual(after["passes"] - before["passes"], 1.3 * (second["frameSteps"] - first["frameSteps"]) + 5,
+                             "the scene counted a pass of the window more than once")
         self.assertEqual(after["offFrame"]["records"], 16)
         new = after["passesWithoutCubeFrame"] - before["passesWithoutCubeFrame"]
         for record in after["offFrame"]["last"][-new:] if new else []:
