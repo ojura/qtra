@@ -2821,9 +2821,15 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
             self.assertNotIn("partyStage", names, "a composer RPC recreated the resident released stage")
             self.assertNotIn("partyRequestPanel", names, "a composer RPC recreated its request panel")
         self.assertFalse(self.server.posts); self.assertFalse(self.server.requests); self.assertFalse(self.server.playback_requests)
+        # Installed again, the stage comes up from the draft it handed over at
+        # its release, with that draft's identity and revision, as a new
+        # generation does after a reload (cd3a497, booth/docs/stage.md): a
+        # cue bound before the release applies after it.
         self.run_stage(stateFile=str(self.state_file), fullscreen=False)
         restored = self.run_stage(getComposerDraft=True)["composerDraft"]
-        self.assertNotEqual(restored["composerId"], draft["composerId"], "explicit installation did not create a fresh editor identity")
+        self.assertEqual((restored["composerId"], restored["draftRevision"], restored["text"]),
+                         (draft["composerId"], draft["draftRevision"], draft["text"]))
+        self.assertEqual(self.run_stage(setSearchIntent=cue)["searchIntentResult"], {"applied": True, "effectiveIntent": "chat"})
 
     def test_http_search_failure_cancels_the_abandoned_id_without_retry(self):
         self.run_stage(stateFile=str(self.state_file), fullscreen=False)
