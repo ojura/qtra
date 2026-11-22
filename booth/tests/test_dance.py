@@ -1023,7 +1023,9 @@ class PartyDance(unittest.TestCase):
         self.assertEqual(after["builds"], before["builds"])
         self.assertEqual(after["structure"], before["structure"])
         self.assertFalse(after["layoutPending"])
-        self.assertEqual(after["added"], 0)
+        # "added" counts what the layout on show added, the client's resource,
+        # until another layout is shown; the changes added nothing to it.
+        self.assertEqual(after["added"], before["added"])
         self.assertGreater(after["attrsRevision"], before["attrsRevision"])
         self.assertLessEqual(after["attrsRevision"], revision["attrs"])
         self.assertGreater(after["repositions"], before["repositions"])
