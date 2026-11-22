@@ -25,6 +25,7 @@ import shlex
 import subprocess
 import sys
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
@@ -34,6 +35,7 @@ from typing import Any, Iterable, Mapping, Sequence
 if __name__ == "__main__":
     sys.modules.setdefault("compile_snippet", sys.modules[__name__])
 
+import file_lock
 from read_build_id import BuildIdError, read_build_id
 
 
@@ -694,6 +696,12 @@ def qt_location(checkout: Path) -> tuple[list[str], dict[str, str]]:
                            "CMAKE_PREFIX_PATH), whose cache the oracle reads")
 
 
+def build_tree_lock(build_dir: Path) -> Path:
+    """The file in `build_dir` whose exclusive lock (file_lock.exclusive)
+    every cmake and ninja step of the oracle in that tree holds."""
+    return build_dir.resolve() / "qtra-build.lock"
+
+
 def configure_tree(build_dir: Path, checkout: Path,
                    qt_found: tuple[list[str], dict[str, str]] | None = None) -> dict[str, Any]:
     """Configures a tree that does not exist yet with the preset that owns the
@@ -802,107 +810,122 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
     source = source.resolve()
     if not source.is_file():
         raise BuildOracleError(f"source is not a regular file: {source}")
-    # A module is built with the tree of the checkout its source belongs to:
-    # that tree's include paths, generated files and records describe that
-    # checkout. A source outside any checkout takes its context's tree.
-    tree = compile_db.parent
-    source_checkout = checkout_of(source)
-    configured: dict[str, Any] = {}
-    if not compile_db.is_file() and source_checkout is not None and not dry_run and configure:
-        configured = configure_tree(tree, source_checkout)
-    tree_checkout = configured_for(tree)
-    if source_checkout is not None and tree_checkout is not None and tree_checkout != source_checkout:
-        raise BuildOracleError(f"{source} belongs to the checkout {source_checkout}, and the build tree {tree} was "
-                               f"configured for the checkout {tree_checkout}, whose include paths, generated files "
-                               "and records describe that checkout and not this source's. Build it with its own "
-                               f"checkout's tree: the same command without --build-dir and --compile-db uses "
-                               f"{preset_tree(source_checkout)}, configuring it when it does not exist")
-    checkout = source_checkout or tree_checkout
-    module_map = checkout / "include" / "agent" / "agent_module.map" if checkout is not None else AGENT_MODULE_MAP
-    if not module_map.is_file():
-        module_map = AGENT_MODULE_MAP
-    if compile_db.is_file() and not configured:
-        stale = stale_inputs(compile_db)
-        if stale and (dry_run or not configure):
-            raise BuildOracleError(f"{compile_db} is older than {stale[0]}" + (f" and {len(stale) - 1} more CMake inputs" if len(stale) > 1 else "")
-                                   + f"; configure the build again (cmake {compile_db.parent}), which builds nothing")
-        if stale:
-            # A configure builds nothing; the host binaries it must leave alone
-            # are read before and after, and a change stops the build. Without
-            # a host binary to read, the oracle does not configure.
-            guarded = host_binaries(compile_db.parent, host_binary)
-            if not guarded:
-                raise BuildOracleError(f"{compile_db} is older than {stale[0]}, and no link record names a host binary "
-                                       "that configuring must leave alone; name it with --host-binary, or configure "
-                                       f"by hand (cmake {compile_db.parent}) and compare it yourself")
-            before = {str(path): binary_reading(path) for path in guarded}
-            done = subprocess.run(["cmake", str(compile_db.parent)], capture_output=True, text=True, check=False)
-            if done.returncode != 0:
-                raise BuildOracleError(f"configuring {compile_db.parent} again failed: {done.stderr.strip()[-2000:]}")
-            after = {str(path): binary_reading(path) for path in guarded}
-            configured = {"because": [str(path) for path in stale],
-                          "hostBinaries": {name: {"before": before[name], "after": after[name]} for name in before}}
-            changed = [name for name in before if before[name] != after[name]]
-            if changed:
-                raise BuildOracleError(f"configuring {compile_db.parent} changed the host binary {changed[0]} "
-                                       f"(before {before[changed[0]]}, after {after[changed[0]]}); nothing was built")
-    database = load_database(compile_db)
-    if source_checkout is None and context is None and not any(item.file == source for item in database):
-        # Outside any checkout, a source the tree does not compile itself
-        # belongs to no tree until a context names one.
-        raise BuildOracleError(f"{source} is in no git checkout and is not a source this tree compiles, so no "
-                               "build tree is its own; name --context, the compilation whose tree and flags it takes")
-    entry = select_entry(database, context or str(source))
-    record = load_link_record(compile_db, entry.file)
-    if output is None:
-        # Only the target's own source goes to the target's output; another
-        # source compiled in its context would overwrite the module.
-        if record is None or not record.get("output") or source != entry.file:
-            raise BuildOracleError(f"{source} is not built by a module target of this build; name --output")
-        output = Path(record["output"])
-    output = output.resolve()
-    output.parent.mkdir(parents=True, exist_ok=True)
-    requested = list(extra)
-    tokens = list(requested)
-    host_record = overlay = None
-    found: dict[str, Any] = {}
-    if host is not None:
-        host_record, found, overlay = host_overlay(entry, host)
-    staging = output.with_name(output.name + ".new")
-    options = dict(optimization=optimization, disable_access_control=not respect_access_control, extra=tokens,
-                   module_map=module_map)
-    # A module of several translation units: each is compiled to an object of
-    # its own, with its own flags and its own dependency listing, and the
-    # objects are linked. A module of one is compiled and linked in one step.
-    units = [(entry, source), *((companion, companion.file) for companion in companion_entries(database, entry, record))]
-    # The compile database is written into the build directory it describes.
-    steps = [step for step in (autogen_step(compile_db.parent, unit_source) for _unit, unit_source in units[1:]) if step]
-    objects = [staging.with_name(f"{staging.name}.{index}.o") for index in range(len(units))] if len(units) > 1 else []
-    compiles = [derive_shared_object_command(unit, unit_source, unit_object, compile_only=True, **options)
-                for (unit, unit_source), unit_object in zip(units, objects)]
-    command = derive_shared_object_command(entry, objects or source, staging, link=link_arguments(record), **options)
-    if host is not None:
-        import module_interface
-        source_tree = dict(module_interface.trees(find_build_dir(entry)))["source"]
-        command = module_interface.search_path_with(command, overlay, source_tree, entry.directory)
-        compiles = [module_interface.search_path_with(unit_command, overlay, source_tree, unit.directory)
-                    for unit_command, (unit, _unit_source) in zip(compiles, units)]
-    result = command_record(entry, command, output)
-    result.update(target=(record or {}).get("target"))
-    if compiles:
-        result["units"] = [command_record(unit, unit_command, unit_object)
-                           for unit_command, (unit, _unit_source), unit_object in zip(compiles, units, objects)]
-    if overlay is not None:
-        result["hostInterface"] = {**found, "overlay": str(overlay)}
-    if configured:
-        result["configured"] = configured
-    if dry_run:
+    # Every step that reads, regenerates or builds the tree, from its
+    # configure to the autogen steps and the reading of the compile database
+    # and link records they write, runs under one exclusive lock on the tree
+    # (build_tree_lock): two oracles in one tree ran cmake and ninja there at
+    # once, and ninja failed ("failed recompaction"). The compile and link of
+    # the module itself run outside it, so modules still build in parallel.
+    # A tree the oracle is about to configure is made first, so its lock has
+    # a place; a missing tree it will not configure has nothing to lock.
+    if (not compile_db.is_file() and not dry_run and configure and checkout_of(source) is not None
+            and compile_db.parent.resolve() == preset_tree(checkout_of(source)).resolve()):
+        compile_db.parent.mkdir(parents=True, exist_ok=True)
+    held = file_lock.exclusive(build_tree_lock(compile_db.parent)) if compile_db.parent.is_dir() else nullcontext(0.0)
+    with held as waited:
+        # A module is built with the tree of the checkout its source belongs to:
+        # that tree's include paths, generated files and records describe that
+        # checkout. A source outside any checkout takes its context's tree.
+        tree = compile_db.parent
+        source_checkout = checkout_of(source)
+        configured: dict[str, Any] = {}
+        if not compile_db.is_file() and source_checkout is not None and not dry_run and configure:
+            configured = configure_tree(tree, source_checkout)
+        tree_checkout = configured_for(tree)
+        if source_checkout is not None and tree_checkout is not None and tree_checkout != source_checkout:
+            raise BuildOracleError(f"{source} belongs to the checkout {source_checkout}, and the build tree {tree} was "
+                                   f"configured for the checkout {tree_checkout}, whose include paths, generated files "
+                                   "and records describe that checkout and not this source's. Build it with its own "
+                                   f"checkout's tree: the same command without --build-dir and --compile-db uses "
+                                   f"{preset_tree(source_checkout)}, configuring it when it does not exist")
+        checkout = source_checkout or tree_checkout
+        module_map = checkout / "include" / "agent" / "agent_module.map" if checkout is not None else AGENT_MODULE_MAP
+        if not module_map.is_file():
+            module_map = AGENT_MODULE_MAP
+        if compile_db.is_file() and not configured:
+            stale = stale_inputs(compile_db)
+            if stale and (dry_run or not configure):
+                raise BuildOracleError(f"{compile_db} is older than {stale[0]}" + (f" and {len(stale) - 1} more CMake inputs" if len(stale) > 1 else "")
+                                       + f"; configure the build again (cmake {compile_db.parent}), which builds nothing")
+            if stale:
+                # A configure builds nothing; the host binaries it must leave alone
+                # are read before and after, and a change stops the build. Without
+                # a host binary to read, the oracle does not configure.
+                guarded = host_binaries(compile_db.parent, host_binary)
+                if not guarded:
+                    raise BuildOracleError(f"{compile_db} is older than {stale[0]}, and no link record names a host binary "
+                                           "that configuring must leave alone; name it with --host-binary, or configure "
+                                           f"by hand (cmake {compile_db.parent}) and compare it yourself")
+                before = {str(path): binary_reading(path) for path in guarded}
+                done = subprocess.run(["cmake", str(compile_db.parent)], capture_output=True, text=True, check=False)
+                if done.returncode != 0:
+                    raise BuildOracleError(f"configuring {compile_db.parent} again failed: {done.stderr.strip()[-2000:]}")
+                after = {str(path): binary_reading(path) for path in guarded}
+                configured = {"because": [str(path) for path in stale],
+                              "hostBinaries": {name: {"before": before[name], "after": after[name]} for name in before}}
+                changed = [name for name in before if before[name] != after[name]]
+                if changed:
+                    raise BuildOracleError(f"configuring {compile_db.parent} changed the host binary {changed[0]} "
+                                           f"(before {before[changed[0]]}, after {after[changed[0]]}); nothing was built")
+        database = load_database(compile_db)
+        if source_checkout is None and context is None and not any(item.file == source for item in database):
+            # Outside any checkout, a source the tree does not compile itself
+            # belongs to no tree until a context names one.
+            raise BuildOracleError(f"{source} is in no git checkout and is not a source this tree compiles, so no "
+                                   "build tree is its own; name --context, the compilation whose tree and flags it takes")
+        entry = select_entry(database, context or str(source))
+        record = load_link_record(compile_db, entry.file)
+        if output is None:
+            # Only the target's own source goes to the target's output; another
+            # source compiled in its context would overwrite the module.
+            if record is None or not record.get("output") or source != entry.file:
+                raise BuildOracleError(f"{source} is not built by a module target of this build; name --output")
+            output = Path(record["output"])
+        output = output.resolve()
+        output.parent.mkdir(parents=True, exist_ok=True)
+        requested = list(extra)
+        tokens = list(requested)
+        host_record = overlay = None
+        found: dict[str, Any] = {}
+        if host is not None:
+            host_record, found, overlay = host_overlay(entry, host)
+        staging = output.with_name(output.name + ".new")
+        options = dict(optimization=optimization, disable_access_control=not respect_access_control, extra=tokens,
+                       module_map=module_map)
+        # A module of several translation units: each is compiled to an object of
+        # its own, with its own flags and its own dependency listing, and the
+        # objects are linked. A module of one is compiled and linked in one step.
+        units = [(entry, source), *((companion, companion.file) for companion in companion_entries(database, entry, record))]
+        # The compile database is written into the build directory it describes.
+        steps = [step for step in (autogen_step(compile_db.parent, unit_source) for _unit, unit_source in units[1:]) if step]
+        objects = [staging.with_name(f"{staging.name}.{index}.o") for index in range(len(units))] if len(units) > 1 else []
+        compiles = [derive_shared_object_command(unit, unit_source, unit_object, compile_only=True, **options)
+                    for (unit, unit_source), unit_object in zip(units, objects)]
+        command = derive_shared_object_command(entry, objects or source, staging, link=link_arguments(record), **options)
+        if host is not None:
+            import module_interface
+            source_tree = dict(module_interface.trees(find_build_dir(entry)))["source"]
+            command = module_interface.search_path_with(command, overlay, source_tree, entry.directory)
+            compiles = [module_interface.search_path_with(unit_command, overlay, source_tree, unit.directory)
+                        for unit_command, (unit, _unit_source) in zip(compiles, units)]
+        result = command_record(entry, command, output)
+        result.update(target=(record or {}).get("target"))
+        if waited:
+            result["buildTreeLock"] = {"path": str(build_tree_lock(compile_db.parent)), "waitedMs": round(waited)}
+        if compiles:
+            result["units"] = [command_record(unit, unit_command, unit_object)
+                               for unit_command, (unit, _unit_source), unit_object in zip(compiles, units, objects)]
+        if overlay is not None:
+            result["hostInterface"] = {**found, "overlay": str(overlay)}
+        if configured:
+            result["configured"] = configured
+        if dry_run:
+            if steps:
+                result["autogen"] = [{"step": step, "ran": False} for step in steps]
+            return result
         if steps:
-            result["autogen"] = [{"step": step, "ran": False} for step in steps]
-        return result
-    if steps:
-        result["autogen"] = [refresh_autogen(compile_db.parent, step, host_binaries(compile_db.parent, host_binary))
-                             for step in steps]
+            result["autogen"] = [refresh_autogen(compile_db.parent, step, host_binaries(compile_db.parent, host_binary))
+                                 for step in steps]
     revision_at = source.parent if source_checkout is not None else entry.file.parent
     head = source_revision(revision_at)
     started = time.time_ns()

@@ -1372,7 +1372,7 @@ def host_up(args: argparse.Namespace) -> int:
     """agentctl up: attach to the host on the socket, or start one, and bring
     the manifest's modules up in it. Run again after a crash, it starts a new
     host and brings the same modules up with the manifest's requests."""
-    import fcntl
+    import file_lock
 
     manifest_path = Path(args.manifest).expanduser().resolve()
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -1394,8 +1394,7 @@ def host_up(args: argparse.Namespace) -> int:
     process = None
     # Starting a host and bringing its modules up belong to one invocation
     # when two arrive together.
-    with os.fdopen(os.open(f"{socket_path}.launch.lock", os.O_CREAT | os.O_RDWR, 0o600), "a") as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+    with file_lock.exclusive(Path(f"{socket_path}.launch.lock")):
         client = attach_host(socket_path)
         if client is None and args.plan:
             print_json({"plan": True, "socket": str(socket_path), "started": False,

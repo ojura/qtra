@@ -1154,7 +1154,13 @@ generated files and its records describe that checkout's sources, so a source
 in a worktree is built with the worktree's tree and never with the main
 checkout's. Such a tree needs no build: the oracle builds a module target's
 autogen step itself when it compiles the target's generated unit, and nothing
-else. `--host <pid>` builds the module against a running host's interface,
+else. Every step that regenerates or builds the tree (its configure, the
+autogen steps, and the reading of the compile database and link records they
+write) runs under one exclusive lock on the tree (`qtra-build.lock` in it,
+`tools/file_lock.py`), so compiles started together in one tree take turns
+there and compile and link their modules in parallel; an answer that had to
+wait for the lock says so under `buildTreeLock` (`waitedMs`). `--host <pid>`
+builds the module against a running host's interface,
 whose record comes from the host, so a worktree's configured tree makes a
 module that fits the live host. That build shows that a change compiles
 against the host. A running host should not be bound to a development
@@ -2076,6 +2082,8 @@ tests/                          hotpatch_selftest.cpp, kangaroo_physics_selftest
                                 and compile-oracle tests
 tools/agentctl.py               protocol client, including snippet reload
 tools/compile_snippet.py        the build oracle that agentctl.py compile runs
+tools/file_lock.py              one exclusive file lock: a build tree's cmake and ninja
+                                steps, and agentctl's start of a host on a socket
 tools/read_build_id.py          reads an executable's GNU build id
 tools/pyattach.py               runs a Python file inside a live Python process with no agent
 tools/pyhandover.py             reloads a Python HTTP service in place, state carried over

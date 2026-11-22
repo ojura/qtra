@@ -298,6 +298,36 @@ def configure_only(directory: Path) -> Path:
     return directory
 
 
+class FileLock(unittest.TestCase):
+    """tools/file_lock.py: one exclusive lock on a file, with the wait it took."""
+
+    def test_a_held_lock_makes_another_process_wait_and_says_how_long(self) -> None:
+        import subprocess
+        import time
+        import file_lock
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "tree" / "qtra-build.lock"
+            waiter = [sys.executable, "-c",
+                      "import sys; sys.path.insert(0, sys.argv[1]); import file_lock; from pathlib import Path\n"
+                      "with file_lock.exclusive(Path(sys.argv[2])) as waited: print(waited)",
+                      str(TOOLS_DIR), str(path)]
+            with file_lock.exclusive(path) as waited:
+                self.assertEqual(waited, 0.0)
+                self.assertTrue(path.is_file())
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                other = subprocess.Popen(waiter, stdout=subprocess.PIPE, text=True)
+                time.sleep(.3)
+                self.assertIsNone(other.poll(), "the other process did not wait for the lock")
+                with self.assertRaisesRegex(RuntimeError, "already holds the lock"):
+                    with file_lock.exclusive(path):
+                        pass
+            stdout, _ = other.communicate(timeout=10)
+            # It waited from when it reached the lock until the holder let go.
+            self.assertGreater(float(stdout), 0, stdout)
+            with file_lock.exclusive(path) as waited:
+                self.assertEqual(waited, 0.0)
+
+
 class ConfiguredTree(unittest.TestCase):
     """Modules built through the oracle in a tree that was configured and
     never built: no generated output exists there until the oracle asks the
@@ -338,6 +368,40 @@ class ConfiguredTree(unittest.TestCase):
                                context="test_patch_tracer.dir/tests/patch_tracer_module.cpp.o",
                                output=self.out / "tracer.so")
         self.assertEqual((again["autogen"][0]["created"], again["autogen"][0]["changed"]), (False, False), again)
+
+    def test_two_compiles_at_once_after_a_cmake_input_changed_take_turns_in_the_tree(self) -> None:
+        """Every cmake and ninja step of the oracle in a tree runs under one
+        exclusive lock on the tree (compile_snippet.build_tree_lock). Two
+        compiles started together after CMakeLists.txt changed both find the
+        tree stale; the one that takes the lock first configures it again,
+        and the other finds it fresh once the lock is free, so the tree is
+        configured once and both modules build. Without the lock both ran
+        cmake and ninja in the tree at once, and ninja failed ("failed
+        recompaction")."""
+        import os
+        import subprocess
+        lists = ROOT / "CMakeLists.txt"
+        kept = lists.stat()
+        database = self.build / "compile_commands.json"
+        os.utime(lists, ns=(kept.st_atime_ns, max(kept.st_mtime_ns, database.stat().st_mtime_ns) + 10**9))
+        self.addCleanup(os.utime, lists, ns=(kept.st_atime_ns, kept.st_mtime_ns))
+        sources = [("tests/drawing_probe_module.cpp", "drawing.so"), ("tests/local_target_module.cpp", "local.so")]
+        runs = [subprocess.Popen([sys.executable, str(TOOLS_DIR / "agentctl.py"), "--compact", "compile", str(ROOT / source),
+                                  "--build-dir", str(self.build), "--output", str(self.out / name)],
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for source, name in sources]
+        answers = []
+        for run in runs:
+            stdout, stderr = run.communicate(timeout=900)
+            self.assertEqual(run.returncode, 0, stderr[-3000:])
+            answers.append(json.loads(stdout))
+        self.assertEqual([("configured" in answer) for answer in answers].count(True), 1,
+                         [answer.get("configured") for answer in answers])
+        for answer in answers:
+            if "buildTreeLock" in answer:
+                self.assertGreater(answer["buildTreeLock"]["waitedMs"], 0, answer["buildTreeLock"])
+                self.assertEqual(answer["buildTreeLock"]["path"], str(self.build.resolve() / "qtra-build.lock"))
+        for _source, name in sources:
+            self.assertTrue((self.out / name).is_file(), name)
 
     def test_the_autogen_step_is_refused_when_it_would_build_more(self) -> None:
         import compile_snippet
