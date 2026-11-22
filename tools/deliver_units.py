@@ -1214,13 +1214,23 @@ def compile_unit(entry: CompileEntry, source: pathlib.Path, output: pathlib.Path
 PREPROCESSED_CXX = ["-x", "c++-cpp-output"]
 
 
+# glibc's checked wrappers (_FORTIFY_SOURCE, which an optimized build on a
+# toolchain like Ubuntu's turns on by default) count a call's arguments in a
+# branch only optimization removes: compiled without optimization, as the
+# comparison is, every open() fails with __open_too_many_args. Both sides of a
+# comparison are preprocessed the same way, and the wrappers are glibc's, so
+# leaving them out changes nothing a comparison reports.
+COMPARISON_PREPROCESS_OPTIONS = ANALYSIS_OPTIONS + ["-U_FORTIFY_SOURCE"]
+
+
 def compile_for_source_comparison(entry: CompileEntry, source: pathlib.Path, output: pathlib.Path,
                                   overlay: pathlib.Path | None, repository: pathlib.Path, unit: str,
                                   options: list[str] = SOURCE_OPTIONS) -> None:
-    """Expose out-of-line bodies without changing which source the build sees."""
+    """Expose out-of-line bodies without changing which source the build sees,
+    apart from glibc's checked wrappers (COMPARISON_PREPROCESS_OPTIONS)."""
     preprocessed = output.with_suffix(".ii")
     try:
-        compile_unit(entry, source, preprocessed, ANALYSIS_OPTIONS, overlay, repository,
+        compile_unit(entry, source, preprocessed, COMPARISON_PREPROCESS_OPTIONS, overlay, repository,
                      mode="preprocess", unit=unit)
         compile_unit(entry, preprocessed, output, options + PREPROCESSED_CXX, None, repository)
     finally:

@@ -1001,6 +1001,28 @@ extern "C" int value() { return helper(42); }
             self.plan()
 
 
+class SourceComparison(unittest.TestCase):
+    """The source comparison preprocesses a unit with the build's flags and
+    compiles it without optimization. An optimized build on a toolchain that
+    fortifies by default expands glibc's checked wrappers, whose argument-count
+    checks only fold away when optimized: a unit that calls open() failed to
+    compile there (__open_too_many_args), and its delivery could not be
+    planned."""
+
+    def test_a_unit_that_calls_open_compiles_for_the_comparison(self) -> None:
+        from compile_snippet import CompileEntry
+        with tempfile.TemporaryDirectory(prefix="qtra-fortify-") as scratch:
+            folder = Path(scratch)
+            source = folder / "opens.cpp"
+            source.write_text('#include <fcntl.h>\nint opens(const char* p) { return open(p, O_RDONLY | O_CLOEXEC); }\n')
+            arguments = ("c++", "-O2", "-D_FORTIFY_SOURCE=2", "-fPIC", "-c", str(source), "-o", "opens.o")
+            entry = CompileEntry(folder, source, "opens.o", arguments)
+            output = folder / "compared.o"
+            deliver_units.compile_for_source_comparison(entry, source, output, None, folder, "opens.cpp")
+            self.assertTrue(output.is_file())
+            self.assertIn("opens", subprocess.run(["nm", "-C", str(output)], capture_output=True, text=True).stdout)
+
+
 class HistoricalDeliveryReplay(unittest.TestCase):
     UNIT = "model.cpp"
     BASE = "0x22000000"
