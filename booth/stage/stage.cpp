@@ -4468,7 +4468,7 @@ public:
                 {QStringLiteral("caption"), cue_.text}, {QStringLiteral("captionSeconds"), cue_.seconds},
                 {QStringLiteral("pendingCaptions"), des_ ? des_->waiting(QStringLiteral("cue")) : 0},
                 {QStringLiteral("effect"), effectIndex_}, {QStringLiteral("effectError"), effectError_},
-                {QStringLiteral("fileError"), fileError_}, {QStringLiteral("paintCount"), QString::number(paints_)}, {QStringLiteral("tickCount"), QString::number(ticks_)}, {QStringLiteral("frameTickCount"), QString::number(frameTicks_)}, {QStringLiteral("overlayPaintMs"), paintMs_}, {QStringLiteral("overlayLayerPaints"), qint64(layerPaints_)},
+                {QStringLiteral("fileError"), fileError_}, {QStringLiteral("paintCount"), QString::number(paints_)}, {QStringLiteral("tickCount"), QString::number(ticks_)}, {QStringLiteral("frameTickCount"), QString::number(frameTicks_)}, {QStringLiteral("paintsOutsideFrames"), QString::number(paintsOutsideFrames_)}, {QStringLiteral("overlayPaintMs"), paintMs_}, {QStringLiteral("overlayLayerPaints"), qint64(layerPaints_)},
                 {QStringLiteral("requestUrl"), requestUrl()},
                 {QStringLiteral("djCursorPixels"), cube_->window()->cursor().pixmap().width()},
                 {QStringLiteral("tooltip"), toolTip_ ? toolTip_->status() : QJsonObject{}},
@@ -4775,6 +4775,11 @@ protected:
     void paintEvent(QPaintEvent* event) override
     {
         ++paints_;
+        // A paint that follows no frame tick's repaint is one Qt made on its
+        // own, such as an expose, or one asked for outside the frame clock,
+        // which the window composites apart from the cube's frame.
+        if (!paintDue_) ++paintsOutsideFrames_;
+        paintDue_ = false;
         QElapsedTimer paintClock; paintClock.start();
         // State-driven UI is drawn into a cached layer once per change. A paint
         // copies the dirty part of that layer and draws the time-driven parts.
@@ -6524,8 +6529,8 @@ private:
         // previous regions are included so that finished elements are erased.
         const QRegion animated = animatedRegion(t);
         if (controlsDue_) { controlsDue_ = false; updatePlaybackControl(); }
-        if (repaintDue_) { repaintDue_ = false; update(); }
-        else if (!(animated + animated_).isEmpty()) update(animated + animated_);
+        if (repaintDue_) { repaintDue_ = false; update(); paintDue_ = true; }
+        else if (!(animated + animated_).isEmpty()) { update(animated + animated_); paintDue_ = true; }
         animated_ = animated;
     }
     QRegion animatedRegion(double t)
@@ -8752,6 +8757,8 @@ private:
     QElapsedTimer ticked_;   // since the last tick, from a cube frame or the timer
     quint64 ticks_ = 0, frameTicks_ = 0; // every tick, and those on the scene's frame clock
     bool repaintDue_ = false, controlsDue_ = false; // a repaint, and the controls' update, waiting for the next frame
+    bool paintDue_ = false;                          // a frame tick asked for a repaint that has not been painted yet
+    quint64 paintsOutsideFrames_ = 0;
     QString playbackWaitWords_;                                  // what the controls' wait says, kept while it fades out
     QString lyricsWaitLabel_, lyricsWaitReason_, lyricsWaitHint_; // what the lyrics card's wait says, kept while it fades out
     int lyricsWaitHintLines_ = 1;

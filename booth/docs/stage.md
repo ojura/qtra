@@ -851,7 +851,10 @@ often than the cube drew. A repaint the stage asks for between two frames, as
 when a state read changes what it shows, waits for the next step
 (`requestRepaint`), and so does the update of its controls after a state read
 or under an act's cover. A timer ticks only while no step comes (`tickCount`,
-`frameTickCount`; the scene reports `frameSteps` and `frameStepOwners`).
+`frameTickCount`; the scene reports `frameSteps` and `frameStepOwners`). The stage
+counts the paints that follow no frame tick's repaint (`paintsOutsideFrames`):
+those Qt made on its own, such as an expose, or one asked for outside the frame
+clock.
 
 ### Easing
 

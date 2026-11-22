@@ -3353,6 +3353,26 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertLessEqual(abs(ticks - steps), 2, (ticks, steps))
         self.assertLessEqual(every - ticks, 2, "the stage's timer ticked while the scene's clock stepped")
 
+    def test_state_reads_repaint_with_the_frame(self):
+        """A repaint the stage asks for between two frames, as when a state
+        read changes what it shows and its controls follow, waits for the next
+        step of the scene's frame clock, so Qt paints it in the frame's pass
+        (requestRepaint). The stage counts the paints that follow no frame
+        tick's repaint; a run of state changes adds none."""
+        self.run_stage(stateFile=str(self.state_file), fullscreen=False)
+        self.eventually(lambda: self.run_stage()["sceneDepth"].get("frameStepOwners", 0) >= 1, "the stage did not step on the scene's clock")
+        time.sleep(1)
+        before = int(self.run_stage()["paintsOutsideFrames"])
+        for i in range(8):
+            self.state["revision"] += 1
+            self.state["nowPlaying"]["title"] = f"Original changed title {i}"
+            self.state["queue"] = [{"uid": f"read-{i}-{k}", "title": f"Queued {i}.{k}", "artist": "Fixture band", "status": "queued"}
+                                   for k in range(3)]
+            self.write_state()
+            self.eventually(lambda: self.run_stage()["revision"] == self.state["revision"], "the state change did not arrive")
+        time.sleep(.5)
+        self.assertEqual(int(self.run_stage()["paintsOutsideFrames"]) - before, 0, "a state read was painted outside a frame")
+
     def test_queue_cards_pass_to_their_next_places(self):
         # When the next song starts, each queue card goes to its next place by
         # the scene's passage (scene::Fade::pass): one continuous move, eased

@@ -655,6 +655,26 @@ class PartyDance(unittest.TestCase):
         self.assertEqual(self.stage.run_stage()["faintControls"], [])
         self.run_dance(restore=True)
 
+    def test_a_change_of_the_acts_cover_repaints_with_the_frame(self):
+        """The stage learns of an act's cover inside the cube's paint, when the
+        scene records its frame. Its repaint and its controls' update under
+        the cover wait for the next step of the scene's frame clock
+        (requestRepaint, controlsDue_), so the stage paints nothing outside a
+        frame as the board covers its panels and gives them back."""
+        self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path, act="disco")
+        self.stage.eventually(lambda: self.stage.run_stage()["sceneDepth"].get("frameStepOwners", 0) >= 1,
+                              "the stage did not step on the scene's clock")
+        time.sleep(1)
+        before = int(self.stage.run_stage()["paintsOutsideFrames"])
+        self.run_dance(act="matrix")
+        self.stage.eventually(lambda: self.stage.run_stage()["actCovers"], "the board did not cover the stage")
+        self.stage.eventually(lambda: self.stage.run_stage()["covered"] == 1, "the stage's panels did not fade out under the board")
+        self.run_dance(act="disco")
+        self.stage.eventually(lambda: not self.stage.run_stage()["actCovers"] and self.stage.run_stage()["covered"] == 0,
+                              "the board's cover stayed after the act changed")
+        time.sleep(.5)
+        self.assertEqual(int(self.stage.run_stage()["paintsOutsideFrames"]) - before, 0, "a change of the cover was painted outside a frame")
+
     def test_the_board_covers_the_stages_panels_and_shows_the_song_card_in_its_cut(self):
         # The matrix act's board stands at the top of the pane at its earlier
         # size, so its arrangement is the one it had a quarter of the pane
