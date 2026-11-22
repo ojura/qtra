@@ -137,6 +137,17 @@ void check(bool useExternalIds)
     CHECK(protects == before && words[0] == &targets[6] && words[1] == &targets[5]);
     CHECK(old.holds(latest.id) && old.holds(other.id));
 
+    // The failed candidate did not take ownership. Use the historical owner
+    // to change the live selection before the next handover attempt. The new
+    // owner must import this newer state, including the released generation.
+    failRestore = false;
+    const auto beforeRetry = useExternalIds ? sharedCounter : old.*member(OldNextId{});
+    const auto rejectedLatest = latest.id;
+    CHECK(old.unbind(rejectedLatest, 15, error) && words[0] == &targets[4]);
+    failRestore = true; // Keep the existing writable-page case for the successful import.
+    CHECK(old.bind(a, &targets[6], 15, HistoricalLandingPadRule::NotChecked, latest, error));
+    CHECK(latest.id == beforeRetry && words[0] == &targets[6]);
+    before = protects;
     const auto original = snapshot(old);
     current = stage(original);
     CHECK(current && error.empty() && protects == before);
@@ -159,7 +170,7 @@ void check(bool useExternalIds)
     CHECK(sa.mappingLeftWritable && sb.mappingLeftWritable);
     CHECK(sa.selectedBinding == latest.id && sa.selectedOwner == 15 && sa.selected == &targets[6]);
     CHECK(sb.selectedBinding == other.id && sb.selectedOwner == 14 && sb.selected == &targets[5]);
-    CHECK(!current->holds(released.id));
+    CHECK(!current->holds(released.id) && !current->holds(rejectedLatest));
     const auto next = useExternalIds ? sharedCounter : old.*member(OldNextId{});
 
     failRestore = false;
