@@ -697,26 +697,32 @@ class PartyDance(unittest.TestCase):
         def fades():
             return self.stage.run_stage()["sceneDepth"]["fades"]
 
-        def actors(group):
-            return [a for a in self.stage.run_stage()["sceneDepth"]["actors"] if a["group"] == group]
+        def check_transition(fade, target):
+            self.assertEqual(fade["target"], target)
+            self.assertGreater(fade["start"], 0)
+            self.assertGreaterEqual(fade["partialAt"], fade["start"])
+            self.assertGreater(fade["end"], fade["partialAt"])
+            self.assertLess(0, fade["partial"])
+            self.assertLess(fade["partial"], 1)
 
         self.stage.eventually(lambda: fades().get("dance.act.disco", {}).get("shown") == 1, "disco did not fade in fully")
         self.run_dance(act="matrix")
-        # Right after the change both groups are on screen, the old one leaving.
-        self.stage.eventually(lambda: "dance.act.matrix" in fades() and fades().get("dance.act.disco", {}).get("present") is False,
-                              "the act change did not start a crossfade", seconds=2)
-        leaving = fades().get("dance.act.disco")
-        if leaving:
-            self.assertGreater(leaving["retained"], 0, "the leaving act kept no actors to fade out")
-            self.assertTrue(all(a["opacity"] < 1 for a in actors("dance.act.disco")), "a leaving actor is drawn in full")
-        self.stage.eventually(lambda: "dance.act.disco" not in fades(), "disco did not finish fading out", seconds=3)
-        self.stage.eventually(lambda: fades()["dance.act.matrix"]["shown"] == 1, "the matrix act did not finish fading in", seconds=3)
-        self.stage.eventually(lambda: self.stage.run_stage()["covered"] == 1, "the stage's panels did not fade out under the board", seconds=3)
-        # Leaving the matrix act brings the panels back gradually.
+        self.stage.eventually(lambda: "dance.act.disco" not in fades(), "disco did not finish fading out")
+        self.stage.eventually(lambda: fades().get("dance.act.matrix", {}).get("shown") == 1, "the matrix act did not finish fading in")
+        self.stage.eventually(lambda: self.stage.run_stage()["covered"] == 1, "the stage's panels did not fade out under the board")
+        status = self.stage.run_stage()
+        transitions = status["sceneDepth"]["fadeTransitions"]
+        leaving, arriving = transitions["dance.act.disco"], transitions["dance.act.matrix"]
+        check_transition(leaving, False)
+        check_transition(arriving, True)
+        self.assertEqual(leaving["start"], arriving["start"])
+        self.assertGreater(leaving["retained"], 0, "the leaving act did not draw retained actors during its fade")
+        check_transition(status["coverTransition"], True)
         self.run_dance(act="disco")
-        self.stage.eventually(lambda: 0 < self.stage.run_stage()["covered"] < 1, "the panels came back at once", seconds=1)
-        self.stage.eventually(lambda: self.stage.run_stage()["covered"] == 0, "the panels did not come back", seconds=3)
-        self.assertEqual(self.stage.run_stage()["faintControls"], [])
+        self.stage.eventually(lambda: self.stage.run_stage()["covered"] == 0, "the panels did not come back")
+        status = self.stage.run_stage()
+        check_transition(status["coverTransition"], False)
+        self.assertEqual(status["faintControls"], [])
         self.run_dance(restore=True)
 
     def test_a_change_of_the_acts_cover_repaints_with_the_frame(self):

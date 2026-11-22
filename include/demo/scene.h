@@ -180,6 +180,32 @@ struct Fade {
     private:
         double level_;
     };
+    // The last transition's timing, including the first frame that drew it
+    // at intermediate opacity. Keep the evidence after the fade finishes.
+    struct Transition {
+        bool target = false;
+        qint64 start = 0, partialAt = 0, end = 0;
+        double partial = 0;
+        int retained = 0;
+        bool advance(Level& level, bool shown, double elapsed, qint64 frame, int actors = 0)
+        {
+            if (target != shown) *this = {shown, frame};
+            const bool moving = level.advance(shown, elapsed);
+            if (!start || end) return moving;
+            if (level.hidden() || level.shown()) {
+                if (shown ? level.shown() : level.hidden()) end = frame;
+            } else if (!partialAt) {
+                partialAt = frame; partial = level.value(); retained = actors;
+            }
+            return moving;
+        }
+        QJsonObject status() const
+        {
+            return {{QStringLiteral("target"), target}, {QStringLiteral("start"), start},
+                    {QStringLiteral("partialAt"), partialAt}, {QStringLiteral("partial"), partial},
+                    {QStringLiteral("end"), end}, {QStringLiteral("retained"), retained}};
+        }
+    };
     // A wait the screen passes through: a command being confirmed, content
     // being read, a fresh state being awaited. A wait that ends within
     // waitSeconds is not shown at all: what the screen showed stays until the
@@ -1518,6 +1544,9 @@ public:
         for (const auto& [name, group] : groups_)
             fades.insert(name, QJsonObject{{QStringLiteral("shown"), group.level.value()}, {QStringLiteral("present"), group.present},
                                            {QStringLiteral("retained"), group.present ? 0 : int(group.last.size())}});
+        QJsonObject fadeTransitions;
+        for (const auto& [name, transition] : finishedFades_) fadeTransitions.insert(name, transition.status());
+        for (const auto& [name, group] : groups_) fadeTransitions.insert(name, group.transition.status());
         return {{QStringLiteral("owners"), int(owners_.size())}, {QStringLiteral("frames"), qint64(frames_)},
                 {QStringLiteral("frameSteps"), qint64(frameSteps_)}, {QStringLiteral("frameStepOwners"), int(steps_.size())},
                 {QStringLiteral("window"), windowStatus()}, {QStringLiteral("providerWidgetChanges"), providerChangeStatus()},
@@ -1525,7 +1554,7 @@ public:
                     {QStringLiteral("running"), driver_ && driver_->isRunning()}, {QStringLiteral("steps"), qint64(driverSteps_)},
                     {QStringLiteral("scenes"), driver_ ? int(driver_->findChildren<QObject*>(QString::fromLatin1(driverUserName),
                                                                                              Qt::FindDirectChildrenOnly).size()) : 0}}},
-                {QStringLiteral("tags"), tags}, {QStringLiteral("fades"), fades},
+                {QStringLiteral("tags"), tags}, {QStringLiteral("fades"), fades}, {QStringLiteral("fadeTransitions"), fadeTransitions},
                 {QStringLiteral("rasterFrames"), qint64(rasterFrames_)}, {QStringLiteral("rasterPixels"), rasterPixels_},
                 {QStringLiteral("rasterScale"), rasterScale_}, {QStringLiteral("transparentDraws"), transparentDraws_},
                 {QStringLiteral("atlas"), QJsonObject{{QStringLiteral("pages"), pagesUsed_}, {QStringLiteral("capacity"), atlasPages_},
@@ -2081,7 +2110,7 @@ void main() {
     // later fullscreen relayout paint the cube without a current OpenGL context.
     // A fade group's level, whether it appeared in the last frame, and the
     // actors it had then, which it shows fading out once it stops appearing.
-    struct FadeGroup { Fade::Level level; bool present = false; std::vector<Sprite> last; };
+    struct FadeGroup { Fade::Level level; Fade::Transition transition; bool present = false; std::vector<Sprite> last; };
     // Fades each group of `sprites` in from where it stands, and adds the last
     // actors of each group that stopped appearing, fading out, until it has
     // gone. The groups' pace is the scene's own record clock.
@@ -2093,12 +2122,16 @@ void main() {
         std::vector<Sprite> leaving;
         for (auto it = groups_.begin(); it != groups_.end();) {
             FadeGroup& group = it->second;
-            group.level.advance(group.present, elapsed);
+            group.transition.advance(group.level, group.present, elapsed, qint64(frames_) + 1, group.present ? 0 : int(group.last.size()));
             const float shown = float(group.level.value());
             if (group.present) {
                 group.last.clear();
                 for (auto& sprite : sprites) if (sprite.group == it->first) { group.last.push_back(sprite); sprite.opacity *= shown; }
-            } else if (group.level.hidden()) { it = groups_.erase(it); continue; }
+            } else if (group.level.hidden()) {
+                if (finishedFades_.size() == 16) finishedFades_.erase(finishedFades_.begin());
+                finishedFades_.emplace_back(it->first, group.transition);
+                it = groups_.erase(it); continue;
+            }
             else for (Sprite sprite : group.last) { sprite.opacity *= shown; leaving.push_back(std::move(sprite)); }
             ++it;
         }
@@ -2393,6 +2426,7 @@ void main() {
     std::vector<Sprite> sprites_, frontSprites_;
     std::map<QString, FadeGroup> groups_;
     QElapsedTimer fadeClock_;
+    std::vector<std::pair<QString, Fade::Transition>> finishedFades_;
     std::vector<TagPlacement> tags_;
     QMetaObject::Connection drawConnection_, contextConnection_;
     QTimer timer_; QElapsedTimer recordClock_; QSize size_;

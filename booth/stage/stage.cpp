@@ -4755,6 +4755,7 @@ public:
         for (auto* control : controls) if (control) controlOpacity.insert(control->objectName(), booth::drawnOpacity(control));
         result.insert(QStringLiteral("controlOpacity"), controlOpacity);
         result.insert(QStringLiteral("covered"), covered_.value());
+        result.insert(QStringLiteral("coverTransition"), coverTransition_.status());
         result.insert(QStringLiteral("trackProgressMs"), trackProgress());
         result.insert(QStringLiteral("trackClockValid"), trackClockValid());
         result.insert(QStringLiteral("panelVisible"), false);
@@ -6973,7 +6974,7 @@ private:
             covers_ = formation.covers; songCard_ = formation.songCard; layerDirty_ = true;
         }
         const double coverElapsed = lapSeconds(coverClock_);
-        if (covered_.advance(covering, coverElapsed)) layerDirty_ = true;
+        if (coverTransition_.advance(covered_, covering, coverElapsed, ++coverFrame_)) layerDirty_ = true;
         if (!covering && covered_.hidden() && (!covers_.empty() || !songCard_.isEmpty())) {
             covers_.clear(); songCard_ = QRectF(); layerDirty_ = true;
         }
@@ -9021,6 +9022,8 @@ private:
     std::vector<QRectF> covers_;       // where the act covers the stage's panels (Formation::covers), kept while they fade back
     scene::Fade::Level covered_; // how far the act's cover has faded in
     QElapsedTimer coverClock_;
+    scene::Fade::Transition coverTransition_;
+    qint64 coverFrame_ = 0;
     // The waits the stage passes through (scene::Fade::Wait): the playback
     // controls' while Spotify's state is being confirmed, and the lyrics
     // card's while its lines or their clock are not there yet.
