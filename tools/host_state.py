@@ -644,12 +644,15 @@ class Comparison:
         for entry in reading.get("index") or []:
             objects.setdefault(entry["object"], {})[entry["identity"]] = list(entry["joiners"])
         modules = [m for m in reading.get("modules") or [] if isinstance(m, dict)]
-        by_path = {}
-        for module in modules:
-            for key in ("path", "runtimePath"):
-                if module.get(key):
-                    by_path[module[key]] = module
         installed = set(i for i in (reading.get("installed") or {}).values() if i)
+        # A join is made by the file whose code joined: after a coordinated
+        # replacement that is the predecessor's file, which module.list reports
+        # as the installed generation's runtimePath, so that generation holds
+        # it (as agentctl.shared_closure reads the index).
+        by_path = {module["path"]: module for module in modules if module.get("path")}
+        for module in modules:
+            if module.get("runtimePath") and str(module.get("id")) in installed:
+                by_path[module["runtimePath"]] = module
         faults = []
         for name, identities in objects.items():
             for identity, joiners in identities.items():

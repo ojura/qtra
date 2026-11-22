@@ -163,6 +163,17 @@ class Readings(unittest.TestCase):
         self.assertEqual(found["shared.index"]["outcome"], "failed")
         self.assertIn("not the installed one", found["shared.index"]["differences"][0]["problem"])
 
+    def test_after_a_coordinated_replacement_the_successor_holds_its_predecessors_joins(self) -> None:
+        index = [{"object": "counter", "identity": "i1", "joiners": ["/m/a-1.so"], "unrecorded": False}]
+        self.before["index"] = index
+        after = self.after_reload_of_a()
+        after["entries"][0] = copy.deepcopy(self.before["entries"][0])
+        after["modules"][2].update(runtimePath="/m/a-1.so", hadSuccessfulRun=False)
+        after["index"] = copy.deepcopy(index)
+        found = outcomes(Comparison(self.before, after, [replaced("1", "3", "a", mode="coordinated")], NO_KEEP,
+                                    False, None))
+        self.assertEqual(found["shared.index"]["outcome"], "passed", found["shared.index"])
+
     def test_another_host_process_fails(self) -> None:
         after = self.after_reload_of_a()
         after["hello"]["pid"] = 8
