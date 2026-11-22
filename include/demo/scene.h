@@ -808,6 +808,10 @@ struct TagPlacement {
     QRectF box, ownerBounds;
     TagSide side = TagSide::Below;
     bool overlaps = false;
+    // What the kept side covers when it overlaps: the tags placed before it
+    // and the avoided regions.
+    QStringList coveredTags;
+    std::vector<QRectF> coveredRegions;
 };
 
 class Frame {
@@ -1106,6 +1110,8 @@ inline TagPlacement placeTag(Frame& frame, const QString& name, const QString& o
         const QRectF fallback = box(preferred);
         if (!limit.intersects(fallback)) return placement;
         placement.box = fallback; placement.overlaps = covers(placement.box);
+        for (const auto& tag : frame.tags) if (tag.box.intersects(fallback)) placement.coveredTags << tag.name;
+        for (const auto& region : avoid) if (region.intersects(fallback)) placement.coveredRegions.push_back(region);
     }
     frame.tags.push_back(placement);
     return placement;
@@ -1319,6 +1325,8 @@ public:
             {QStringLiteral("gap"), tag.side == TagSide::Above ? tag.ownerBounds.top() - tag.box.bottom()
                                                                : tag.box.top() - tag.ownerBounds.bottom()},
             {QStringLiteral("overlaps"), tag.overlaps}, {QStringLiteral("box"), text_fit::rectJson(tag.box)},
+            {QStringLiteral("covers"), QJsonObject{{QStringLiteral("tags"), QJsonArray::fromStringList(tag.coveredTags)},
+                                                   {QStringLiteral("regions"), [&] { QJsonArray boxes; for (const auto& r : tag.coveredRegions) boxes.append(text_fit::rectJson(r)); return boxes; }()}}},
             {QStringLiteral("ownerBounds"), text_fit::rectJson(tag.ownerBounds)}});
         QJsonObject fades;
         for (const auto& [name, group] : groups_)
