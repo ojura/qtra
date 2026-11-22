@@ -991,24 +991,24 @@ act, and the stadium's card from 0.6 seconds before it fades in until it is
 gone, marked as not yet shown for those first 0.6 seconds. Its performers' heads
 and bodies are kind `performer`, and its scenery, the disco ball and the
 streamers' orbiting records, kind `scenery`. The act's own props keep clear of
-every kind. The stage's visiting performers on the floor keep clear of the text
-and of the props, kind `prop`. One that flies, a flying robot or a delivered
-record in the air, keeps clear of the text only and passes in front of and
-behind the props and the scenery by depth: EagleRed circles the disco ball
-through the fans' raised props instead of steering around them. A flyer
-changes sides of an actor it overlaps only beside it, never while drawn over
-it: every flyer's depth, the flying robots', a flying delivery's and its
-record's, goes through one rule, `scene::FlyerSides`
-(`include/demo/scene.h`). A flyer's depth comes from its floor point,
-which need not lie under what it is drawn over; in the conga the drone leads
-the line on its wavy path, where its floor point and the leader's swap which
-is nearer twice in every wave while it hovers over the leader's prop. For each
-actor of the scene's frame before that it overlaps, the flyer keeps the side it
-had when the overlap began, so it passes in front of or behind an actor by
-depth only where it is beside it. The stage reports the rule's outcome under
-`flyerSides`: per flyer, the actors whose side it holds (`front` or `behind`,
-and whether its floor point asks for the other side now), how many changes of
-side it refused, and how many holds conflicted. The stage
+every kind. The stage's visiting performers, on the floor or in the air, keep
+clear of the text only, and pass in front of and behind the act's performers,
+props (kind `prop`) and scenery by depth: EagleRed circles the disco ball
+through the fans' raised props instead of steering around them, and a robot on
+its walker mark passes a dancer's raised prop the same way. A performer changes
+sides of an actor it overlaps only beside it, never while drawn over it: every
+visiting performer's depth, the robots' on their marks, a delivery's and its
+record's, goes through one rule, `scene::OverlapSides`
+(`include/demo/scene.h`). A performer's depth comes from its floor point, which
+need not lie under what it is drawn over; in the conga the drone leads the line
+on its wavy path, where its floor point and the leader's swap which is nearer
+twice in every wave while it hovers over the leader's prop. For each actor of
+the scene's frame before that it overlaps, the performer keeps the side it had
+when the overlap began, so it passes in front of or behind an actor by depth
+only where it is beside it. The stage reports the rule's outcome under
+`overlapSides`: per performer, the actors whose side it holds (`front` or
+`behind`, and whether its floor point asks for the other side now), how many
+changes of side it refused, and how many holds conflicted. The stage
 reports what each performer keeps clear of in `keepClear.avoids`, and what
 each name tag keeps clear of in `keepClear.tagAvoids`. A region
 never pushes a performer off the stage, and the stage does not hold one on it
@@ -1089,7 +1089,7 @@ included, and the regions repel it through a potential field
 (`party::clearPush`), with 6 pixels to spare. The push follows the
 gradient of a smooth distance between the robot's box and each region, so it
 turns and shrinks continuously as the robot and the region move: a robot
-drifts around a region that moves, such as a dancer's raised prop, instead of
+drifts around text that moves in, such as the stadium's card, instead of
 flipping between the exit above and the exit below. Its sideways part counts
 0.4 of the push, so a walker mostly walks forward or back along the floor and a
 flyer mostly climbs or sinks over the same floor point. A weak spring draws the
@@ -1101,22 +1101,19 @@ the region's edge. The drift follows the stage's motion rule, so it
 leaves an announced region before the text shows. A shown region is never
 covered: when the drift has not got far enough, or text appears already shown,
 as when the act changes, the robot moves off it at once by the shortest move
-(`party::clearOffset`). How far ahead a robot starts to move depends on
-what the region is (the stage's `clearRules`). The act's text, which is never
-covered, counts as if it were wider on each side: 120u, or half the robot's
-width if that is more, for a robot on its mark, and 240u for the delivery
-robot, so its lane rises or sinks well before it reaches the text and its
-speech bubble moves with it. A prop, which a dancer may swing into a robot for
-a moment, counts only with its 6 pixels to spare, so a robot rests beside a
-raised prop instead of a band of 120u around it, and a delivery's lane does not
-rise or sink for one. When the act's text, and only its text, leaves the lane
-less height than the robot, its bubble and its record need, the robot is drawn
+(`party::clearOffset`). The kinds of region a robot keeps clear of are the
+ones the stage's `clearRules` lists, which is the act's text alone. The act's
+text, which is never covered, counts as if it were wider on each side: 120u, or
+half the robot's width if that is more, for a robot on its mark, and 240u for
+the delivery robot, so its lane rises or sinks well before it reaches the text
+and its speech bubble moves with it. When the act's text leaves the lane less
+height than the robot, its bubble and its record need, the robot is drawn
 smaller, down to what fits between the header and the text. The delivered
 record lands next to text that lies on the deck, on the side it comes from, so
 its flight does not cross it; on the tram it lands on the roof. A name tag
-keeps clear of the kinds of region its robot keeps clear of in that frame, and
-treats them like other tags, moving to its robot's other side: a flyer's tag,
-which cannot leave its robot, passes the props by depth with it.
+keeps clear of the act's text, as its robot does, and treats it like other
+tags, moving to its robot's other side; it passes the props by depth with its
+robot, which it cannot leave.
 
 Stage status reports the regions as the last scene frame used them, and each
 performer's move, under `keepClear.regions` and `keepClear.shifts`;

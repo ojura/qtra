@@ -1133,32 +1133,41 @@ inline void addTag(Frame& frame, const QString& name, float depth, QPointF topCe
     if (frame.sprites.size() > recorded) frame.text.insert(name, text_fit::record(words));
 }
 
-// The rule for an actor that flies over others: it changes sides of an actor
-// it overlaps only beside it, never while drawn over it. A flyer's depth comes
-// from a floor point that need not lie under what it is drawn over (a drone
-// leading a line on a wavy path, a robot circling dancers), and where that
-// floor point's row crosses another actor's while the two overlap, the flyer
-// would jump through it. An owner passes every flyer's depth through hold()
-// once per frame, with the scene's actors of the frame before (Scene::composed).
-// For each actor the flyer overlaps, it keeps the side it had when the overlap
-// began: its depth is moved just in front of or just behind that actor, by
-// `margin` plus how far that actor moved in depth in the frame before, and
-// its own depth stands where no overlap constrains it. A change of side its
-// floor point asks for while overlapping counts once as refused, until the
-// floor point agrees with the held side again. Two holds that cannot both be
-// kept (the two actors changed sides of each other meanwhile) leave the flyer
-// at its own depth and count as a conflict. The flyer's own parts (names that
-// start with `own`), ground actors and front actors take no part.
-class FlyerSides {
+// The rule for a performer that moves among other actors, flying or on the
+// floor: it passes them by depth, and changes sides of an actor it overlaps
+// only beside it, never while drawn over it. A performer's depth comes from a
+// floor point that need not lie under what it is drawn over (a drone leading a
+// line on a wavy path, a robot walking past a dancer's raised prop), and where
+// that floor point's row crosses another actor's while the two overlap, the
+// performer would jump through it. An owner passes every performer's depth
+// through hold() once per frame, with the scene's actors of the frame before
+// (Scene::composed). For each actor the performer overlaps, it keeps the side
+// it was drawn on when the overlap began: in front of or behind that actor at
+// the depth hold() gave it in the frame before, which a hold of another actor
+// may have moved away from its floor point's. Its depth is moved just in front
+// of or just behind each such actor, by `margin` plus how far that actor moved
+// in depth in the frame before, and its own depth stands where no overlap
+// constrains it. A change of side its floor point asks for while overlapping
+// counts once as refused, until the floor point agrees with the held side
+// again. Two holds that cannot both be kept (the two actors changed sides of
+// each other meanwhile) leave the performer at its own depth and count as a
+// conflict. The performer's own parts (names that start with `own`), ground
+// actors and front actors take no part.
+class OverlapSides {
 public:
     static constexpr float margin = .002F;
-    // Starts a frame: a flyer absent from the frame before begins afresh.
+    // Starts a frame: a performer absent from the frame before begins afresh.
     void beginFrame() { ++frame_; }
-    float hold(const QString& flyer, float depth, const QRectF& bounds, const std::vector<Sprite>& others, const QString& own)
+    float hold(const QString& performer, float depth, const QRectF& bounds, const std::vector<Sprite>& others, const QString& own)
     {
-        auto& state = flyers_[flyer];
-        if (state.lastFrame + 1 != frame_) state.holds.clear();
+        auto& state = performers_[performer];
+        const bool continuing = state.lastFrame + 1 == frame_;
+        if (!continuing) state.holds.clear();
         state.lastFrame = frame_;
+        // Where it was drawn in the frame before, which the actors in
+        // `others` were drawn against; a performer that begins afresh starts
+        // from its own depth.
+        const float drawn = continuing ? state.drawn : depth;
         std::map<QString, Hold> held;
         float lowest = nearestActorDepth, highest = farthestActorDepth;   // the depth must lie between them
         Bound behind, front;   // the holds that set lowest and highest
@@ -1166,7 +1175,7 @@ public:
             if (other.ground || other.front || other.name.startsWith(own) || !bounds.intersects(QRectF(other.bounds))) continue;
             const auto before = state.holds.find(other.name);
             Hold hold;
-            hold.nearer = before == state.holds.end() ? depth < other.depth : before->second.nearer;
+            hold.nearer = before == state.holds.end() ? drawn < other.depth : before->second.nearer;
             hold.refusing = before != state.holds.end() && before->second.refusing;
             hold.depth = other.depth;
             const float moved = before == state.holds.end() ? 0.F : other.depth - before->second.depth;
@@ -1186,18 +1195,18 @@ public:
         if (lowest >= highest) {
             ++state.conflicts;
             state.lastConflict = {behind, front, lowest, highest};
-            return depth;
+            return state.drawn = depth;
         }
         // Strictly inside the bounds Frame::add accepts.
-        return std::clamp(depth, std::nextafter(lowest, highest), std::nextafter(highest, lowest));
+        return state.drawn = std::clamp(depth, std::nextafter(lowest, highest), std::nextafter(highest, lowest));
     }
-    // Per flyer: the actors whose side it holds now and on which side, and
+    // Per performer: the actors whose side it holds now and on which side, and
     // how many changes of side it refused and how many holds conflicted since
     // the owner came up.
     QJsonObject status() const
     {
         QJsonObject result;
-        for (const auto& [name, state] : flyers_) {
+        for (const auto& [name, state] : performers_) {
             QJsonArray holds;
             for (const auto& [actor, hold] : state.holds)
                 holds.append(QJsonObject{{QStringLiteral("actor"), actor},
@@ -1225,8 +1234,8 @@ private:
     struct Hold { bool nearer = false, refusing = false; float depth = 0; };
     struct Bound { QString actor; float depth = 0, moved = 0; };
     struct Conflict { Bound behind, front; float lowest = 0, highest = 0; };
-    struct Flyer { std::map<QString, Hold> holds; int refused = 0, conflicts = 0; quint64 lastFrame = 0; Conflict lastConflict; };
-    std::map<QString, Flyer> flyers_;
+    struct Performer { std::map<QString, Hold> holds; int refused = 0, conflicts = 0; quint64 lastFrame = 0; float drawn = 0; Conflict lastConflict; };
+    std::map<QString, Performer> performers_;
     quint64 frame_ = 1;
 };
 
@@ -1304,7 +1313,7 @@ public:
     void invalidate() { forceRecord_ = true; if (cube_) cube_->update(); }
     // The actors of the last recorded frame in scene depth, front actors not
     // included. While owners record a frame they still hold the frame before,
-    // which an owner orders its flyers against (FlyerSides).
+    // which an owner orders its performers against (OverlapSides).
     const std::vector<Sprite>& composed() const { return sprites_; }
     QJsonObject status() const
     {

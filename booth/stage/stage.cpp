@@ -98,6 +98,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 
 namespace {
 extern qtra::drawing::Runtime drawing;
@@ -4853,20 +4854,19 @@ public:
                     {QStringLiteral("kind"), region.kind},
                     {QStringLiteral("box"), rectJson(region.box)}});
             // What each performer keeps clear of (avoids), and each name tag
-            // (tagAvoids), apart: a tag is not a performer, and a reader that
-            // takes avoids for the performers would take a flyer's tag for a
-            // flyer.
+            // (tagAvoids), apart: a tag is not a performer. Both are the
+            // kinds clearRules lists, the same for every one of them.
             QJsonObject shifts, avoids, tagAvoids;
             for (const auto& [key, clearing] : clearings_) {
                 shifts.insert(key, QJsonArray{clearing.offset.x(), clearing.offset.y()});
-                avoids.insert(key, avoidedKinds(clearing.flies));
+                avoids.insert(key, avoidedKinds());
             }
-            for (const auto& [tag, flies] : tagFlies_) tagAvoids.insert(tag, avoidedKinds(flies));
+            for (const auto& tag : tags_) tagAvoids.insert(tag, avoidedKinds());
             result.insert(QStringLiteral("keepClear"), QJsonObject{{QStringLiteral("regions"), regions}, {QStringLiteral("shifts"), shifts},
                                                                    {QStringLiteral("avoids"), avoids}, {QStringLiteral("tagAvoids"), tagAvoids}});
-            // Per flyer, the actors whose side it holds and the changes of side
-            // it refused (FlyerSides).
-            result.insert(QStringLiteral("flyerSides"), flyerSides_.status());
+            // Per performer, the actors whose side it holds and the changes of
+            // side it refused (OverlapSides).
+            result.insert(QStringLiteral("overlapSides"), overlapSides_.status());
             // The motion rule and what moves by it now: each move out of the
             // way in pixels per second, each delivery's size in its fraction
             // per second.
@@ -6943,13 +6943,12 @@ private:
         }
         const auto formation = formations_ ? formations_->current() : party::Formation{};
         // Visiting performers keep clear of the kinds of region clearRules
-        // lists: the act's text, and for those on the floor the props its
-        // performers carry; a flyer passes props and scenery by depth
-        // (clearShift). Its performers and scenery are there for the act's
-        // own props.
+        // lists, the act's text (clearShift), and pass the act's
+        // performers, props and scenery by depth (OverlapSides). Those
+        // regions are there for the act's own props.
         keepClear_.clear();
         for (const auto& region : formation.keepClear)
-            if (clearRule(region)) keepClear_.push_back(region);
+            if (keptClear(region)) keepClear_.push_back(region);
         marksActive_ = formations_ && formations_->active();
         marks_ = formation;
         // The act may cover the stage's panels and keep a place for the song
@@ -6971,11 +6970,11 @@ private:
         // cover follow with the next frame (requestRepaint, controlsDue_).
         if (layerDirty_) { requestRepaint(); controlsDue_ = true; }
         const QRectF stageArea(0, 0, w, h);
-        // The scene's actors of the frame before, which every flyer keeps its
-        // side of while it overlaps them (FlyerSides).
+        // The scene's actors of the frame before, which every performer keeps
+        // its side of while it overlaps them (OverlapSides).
         static const std::vector<scene::Sprite> none;
         const auto& composed = scene_ ? scene_->composed() : none;
-        flyerSides_.beginFrame();
+        overlapSides_.beginFrame();
         if (mode == QStringLiteral("robots")) {
             using S = FleetScene;
             const auto fleet = frame.group(QStringLiteral("stage.fleet"));
@@ -6992,11 +6991,11 @@ private:
                     robot(p, kind, raw.at, raw.scale, t + kind, t * S::rollSpeed, raw.facing, pulse, raw.carrying);
                 });
                 auto pose = moved(raw, clearShift(id, [&](QPointF shift) { return drawn.translated(shift); },
-                                                  std::max(drawn.width() * S::approachShare, S::approach * u), stageArea, raw.flying, t), h);
-                if (pose.flying) pose.depth = flyerSides_.hold(id, pose.depth, drawn.translated(pose.at - raw.at), composed, id);
+                                                  std::max(drawn.width() * S::approachShare, S::approach * u), stageArea, t), h);
+                pose.depth = overlapSides_.hold(id, pose.depth, drawn.translated(pose.at - raw.at), composed, id);
                 if (pose.flying) frame.ground(id + QStringLiteral("-shadow"), [&](QPainter& p) {
                     // A flyer's shadow marks the floor point its depth comes
-                    // from, apart from the sides it holds (FlyerSides).
+                    // from, apart from the sides it holds (OverlapSides).
                     p.setPen(Qt::NoPen); p.setBrush(QColor(0, 0, 0, int(S::shadowAlpha * present)));
                     p.drawEllipse(pose.floor, S::shadowWidth * pose.scale, S::shadowHeight * pose.scale);
                 });
@@ -7025,9 +7024,9 @@ private:
             auto pose = moved(raw, clearShift(id, [&](QPointF shift) {
                 const QRectF robotBox = drawn.translated(shift);
                 return talking ? robotBox.united(bubbleAt(w, h, u, delivery, t, moved(raw, shift, h)).box) : robotBox;
-            }, S::deliveryApproach * u, stageArea, raw.flying, t), h);
+            }, S::deliveryApproach * u, stageArea, t), h);
             const float floorDepth = pose.depth;
-            if (pose.flying) pose.depth = flyerSides_.hold(id, pose.depth, drawn.translated(pose.at - raw.at), composed, id);
+            pose.depth = overlapSides_.hold(id, pose.depth, drawn.translated(pose.at - raw.at), composed, id);
             frame.add(id, pose.depth, [&](QPainter& p) {
                 robot(p, delivery.kind, pose.at, pose.scale, t, pose.at.x(), 1, pulse, pose.carrying);
             });
@@ -7036,21 +7035,21 @@ private:
                 // The delivered record flies from the robot to the deck. When
                 // the deck lies on the act's text, the record lands next to it,
                 // on the side it comes from, so its flight does not cross it.
-                // On the way it steps out of the act's text like a performer
-                // that flies (clearShift).
+                // On the way it steps out of the act's text like any performer
+                // (clearShift).
                 const double fade = Ease::steady((S::recordFlight - handed) / S::recordFade), delivered = Ease::inOut(handed / S::recordLands);
                 const double radius = S::record * u * graphicsScale(), turn = t * S::recordSpin;
                 const QPointF pickup = pose.at + RobotDrawing::cargo(delivery.kind) * pose.scale;
                 const QPointF deck(w * centreX, h * S::deckRow);
                 const QRectF record = frame.measure([&](QPainter& p) { disc(p, deck, radius, orange, turn); });
                 const QPointF landing = deck + clearShift(id + QStringLiteral("-record"),
-                    [&](QPointF shift) { return record.translated(shift); }, 0, stageArea, true, t, QPointF(0, pickup.y() - deck.y()));
+                    [&](QPointF shift) { return record.translated(shift); }, 0, stageArea, t, QPointF(0, pickup.y() - deck.y()));
                 QPointF at = pickup * (1 - delivered) + landing * delivered;
                 const QPointF flying = at - deck;
                 at += clearShift(id + QStringLiteral("-record-flight"), [&](QPointF shift) { return record.translated(flying + shift); },
-                                 0, stageArea, true, t, QPointF(0, pickup.y() - at.y()));
+                                 0, stageArea, t, QPointF(0, pickup.y() - at.y()));
                 // The record flies too, from its robot's floor point.
-                const float recordDepth = flyerSides_.hold(id + QStringLiteral("-record"), floorDepth,
+                const float recordDepth = overlapSides_.hold(id + QStringLiteral("-record"), floorDepth,
                                                            record.translated(at - deck), composed, id);
                 frame.add(id + QStringLiteral("-record"), recordDepth, [&](QPainter& p) {
                     p.save(); p.setOpacity(fade); disc(p, at, radius, orange, turn); p.restore();
@@ -7065,8 +7064,8 @@ private:
         for (auto it = clearings_.begin(); it != clearings_.end();)
             it = it->second.motion.time == t ? std::next(it) : clearings_.erase(it);
         // A tag lasts as long as its robot's clearing.
-        for (auto it = tagFlies_.begin(); it != tagFlies_.end();)
-            it = clearings_.count(it->first.chopped(tagSuffix.size())) ? std::next(it) : tagFlies_.erase(it);
+        for (auto it = tags_.begin(); it != tags_.end();)
+            it = clearings_.count(it->chopped(tagSuffix.size())) ? std::next(it) : tags_.erase(it);
     }
     // The ambience behind the fleet, on one far plane at `depth`: the scene's
     // energy (booth::sceneDefaults().energy when unset) and the audio pulse, read from the cube's
@@ -7086,12 +7085,12 @@ private:
     };
     // How the scene shows the fleet. A robot on its mark rolls its wheels
     // rollSpeed units a second and starts to move out of the act's text
-    // `approach` layout units away, or approachShare of its width, and out of
-    // a prop only keepClearGap away (clearRules); a flyer's
-    // shadow is shadowWidth x shadowHeight robot units at shadowAlpha; a tag
-    // shows while the robot is more than tagFrom present. A delivery robot
-    // moves out together with its bubble from bubbleLead seconds before the
-    // bubble shows, from deliveryApproach away from the act's text. The record it hands over
+    // `approach` layout units away, or approachShare of its width
+    // (clearRules); a flyer's shadow is shadowWidth x shadowHeight robot
+    // units at shadowAlpha; a tag shows while the robot is more than tagFrom
+    // present. A delivery robot moves out together with its bubble from
+    // bubbleLead seconds before the bubble shows, from deliveryApproach away
+    // from the act's text. The record it hands over
     // flies to the deck (at deckRow of the height) in recordLands seconds,
     // spinning recordSpin degrees a second, is `record` layout units in
     // radius at the graphics scale, and fades over the last recordFade of
@@ -7153,9 +7152,9 @@ private:
     // floor never covers it. A flyer's tag sits above its rotors, because a
     // carried record hangs below it. A tag placed above stays at its robot's
     // depth; one below a walker takes the floor's depth at its own bottom. A
-    // tag keeps clear of the kinds of region its robot keeps clear of this
-    // frame (clearShift): a robot that flies passes props by depth, and its
-    // tag, which cannot leave it, passes them with it.
+    // tag keeps clear of the kinds of region its robot keeps clear of, the
+    // act's text (clearRules), and passes props by depth with its robot,
+    // which it cannot leave.
     void fleetTag(scene::Frame& frame, const QString& id, int kind, const FleetPose& pose, double h, double u, QColor accent) const
     {
         using T = FleetTag;
@@ -7163,14 +7162,12 @@ private:
         const QFont font = stageFont(std::clamp(pose.scale * T::pixelsPerScale, T::smallest, T::largest), true);
         const double widest = font.pixelSize() * T::widestChars;
         const bool flies = robotFlies(kind);
-        const auto clearing = clearings_.find(id);
-        const bool flying = clearing != clearings_.end() ? clearing->second.flies : pose.flying;
-        tagFlies_[id + tagSuffix] = flying;
+        tags_.insert(id + tagSuffix);
         // The gap grows with the robot, up to a bound in screen units, so the
         // tag of a large robot such as MORUS still sits against it.
         const auto placed = scene::placeTag(frame, id + QStringLiteral("-tag"), id, pose.at.x(),
             scene::tagSize(font, name, widest), flies ? scene::TagSide::Above : scene::TagSide::Below,
-            std::min(T::gap * pose.scale, T::largestGap * u), QRectF(0, 0, width(), h - T::bottom * u), keepClearBoxes(flying));
+            std::min(T::gap * pose.scale, T::largestGap * u), QRectF(0, 0, width(), h - T::bottom * u), keepClearBoxes());
         if (placed.box.isEmpty()) return;
         const bool onFloor = !flies && placed.side == scene::TagSide::Below;
         const float depth = onFloor ? scene::groundDepth(placed.box.bottom() / h) : pose.depth;
@@ -7442,7 +7439,7 @@ private:
         };
         const double coverTop = natural.at.y() - bubbleRise(natural, bubbleHeight, u), coverBottom = drawn.bottom();
         std::vector<std::pair<double, double>> stretches{{contentTop(u), h}};
-        const auto texts = keepClearBoxes(natural.flying, Covering::Never);
+        const auto texts = keepClearBoxes();
         for (const auto& box : texts) {
             std::vector<std::pair<double, double>> left;
             for (const auto& [from, to] : stretches) {
@@ -7473,10 +7470,10 @@ private:
         }
         bool appeared = false;
         for (const auto& region : keepClear_)
-            if (neverCovered(region) && region.shown && !fit.texts.contains(region.name)) appeared = true;
+            if (keptClear(region) && region.shown && !fit.texts.contains(region.name)) appeared = true;
         fit.scale = appeared ? scene::motion::place(fit.size, target, now) : scene::motion::follow(fit.size, target, now);
         fit.texts.clear();
-        for (const auto& region : keepClear_) if (neverCovered(region)) fit.texts << region.name;
+        for (const auto& region : keepClear_) if (keptClear(region)) fit.texts << region.name;
     }
     // A pose moved by `shift`. A walker walks there, so its floor point and
     // depth move with it; a flyer climbs or sinks above the same floor point.
@@ -7487,71 +7484,49 @@ private:
         pose.depth = scene::groundDepth(pose.floor.y() / h);
         return pose;
     }
-    // What the stage's visiting performers keep clear of, by the kind of
-    // region the act publishes. A kind not listed here is not kept clear of.
-    // - flyers: a performer that flies keeps clear of it too; otherwise it
-    //   passes in front of and behind it by depth.
-    // - neverCovered: shown, it is never covered. A performer starts to leave
-    //   it `approach` pixels before reaching it, so it is gone before the
-    //   text shows, and moves off it at once when the drift is behind; the
-    //   delivery robot is drawn smaller to fit between such regions. A kind
-    //   that may be covered for a moment, a prop that a dancer swings into
-    //   a robot, is only kept keepClearGap from: the robot rests beside it,
-    //   not a whole approach away.
-    struct ClearRule { const char* kind; bool flyers; bool neverCovered; };
-    static constexpr ClearRule clearRules[] = {{"text", true, true}, {"prop", false, false}};
-    static const ClearRule* clearRule(const party::KeepClear& region)
+    // What the stage's visiting performers and their name tags keep clear of,
+    // by the kind of region the act publishes: the act's text. Shown, it is
+    // never covered: a performer starts to leave it `approach` pixels before
+    // reaching it, so it is gone before the text shows, and moves off it at
+    // once when the drift is behind; the delivery robot is drawn smaller to
+    // fit between such regions. Every other kind (the act's performers,
+    // props and scenery) a performer passes in front of or behind by depth,
+    // and changes sides of only beside it (OverlapSides), as EagleRed
+    // circles the disco ball and as a walker passes a dancer's raised prop.
+    static constexpr const char* clearRules[] = {"text"};
+    static bool keptClear(const party::KeepClear& region)
     {
-        for (const auto& rule : clearRules) if (region.kind == QLatin1String(rule.kind)) return &rule;
-        return nullptr;
+        for (const auto* kind : clearRules) if (region.kind == QLatin1String(kind)) return true;
+        return false;
     }
-    // The kinds a performer keeps clear of, as reported in keepClear.avoids.
-    static QJsonArray avoidedKinds(bool flies)
+    // The kinds a performer and a tag keep clear of, as reported in
+    // keepClear.avoids and keepClear.tagAvoids.
+    static QJsonArray avoidedKinds()
     {
         QJsonArray kinds;
-        for (const auto& rule : clearRules) if (rule.flyers || !flies) kinds.append(QString::fromLatin1(rule.kind));
+        for (const auto* kind : clearRules) kinds.append(QString::fromLatin1(kind));
         return kinds;
     }
-    // The act's keep-clear regions that a performer keeps clear of, by
-    // whether it flies (flyers), whether they are never covered or may be
-    // for a moment (neverCovered), and whether only those shown now count.
-    enum class Covering { Any, Never, Moment };
-    std::vector<QRectF> keepClearBoxes(bool flies, Covering covering = Covering::Any, bool shownOnly = false) const
+    // The act's keep-clear regions, all of them or only those shown now.
+    std::vector<QRectF> keepClearBoxes(bool shownOnly = false) const
     {
         std::vector<QRectF> boxes;
-        for (const auto& region : keepClear_) {
-            const auto rule = clearRule(region);
-            if (!rule || (flies && !rule->flyers) || (shownOnly && !region.shown)) continue;
-            if (covering == Covering::Never && !rule->neverCovered) continue;
-            if (covering == Covering::Moment && rule->neverCovered) continue;
-            boxes.push_back(region.box);
-        }
+        for (const auto& region : keepClear_)
+            if (keptClear(region) && (!shownOnly || region.shown)) boxes.push_back(region.box);
         return boxes;
     }
-    static bool neverCovered(const party::KeepClear& region)
-    {
-        const auto rule = clearRule(region);
-        return rule && rule->neverCovered;
-    }
-    // The regions shown now that are never covered, the act's text. A
-    // performer that would cover one is moved off it at once: the one instant
-    // move the motion rule (scene::motion) leaves.
-    std::vector<QRectF> shownTextBoxes() const { return keepClearBoxes(false, Covering::Never, true); }
+    // The regions shown now, the act's text. A performer that would cover one
+    // is moved off it at once: the one instant move the motion rule
+    // (scene::motion) leaves.
+    std::vector<QRectF> shownTextBoxes() const { return keepClearBoxes(true); }
     // How far a performer moves out of the act's keep-clear regions this frame.
     // `cover(shift)` is what it covers when moved by `shift`: its measured
-    // drawing, and for the delivery robot its speech bubble. Which regions a
-    // performer keeps clear of, and how far ahead it starts, follow the
-    // region's kind (clearRules): a performer on the floor moves out of the
-    // act's text and the props its dancers carry; one that flies, a flying
-    // robot or a record in the air, moves out of the text only and passes in
-    // front of and behind the props and the scenery by depth, as EagleRed
-    // circles the disco ball. Text reaches `approach` pixels further sideways,
-    // so a performer leaves it early; a prop reaches only keepClearGap, so a
-    // robot rests beside a raised prop. The regions repel
-    // it through a potential field (party::clearPush) and a weak spring
-    // (keepClearSpring) draws it back toward its mark, so it drifts around a
-    // region that moves, such as a dancer's raised prop, instead of flipping
-    // between exits; the drift follows the motion rule (scene::motion). The drift never
+    // drawing, and for the delivery robot its speech bubble. A performer
+    // starts to leave the act's text `approach` pixels before reaching it.
+    // The regions repel it through a potential field (party::clearPush) and a
+    // weak spring (keepClearSpring) draws it back toward its mark, so it
+    // drifts around a region that moves instead of flipping between exits;
+    // the drift follows the motion rule (scene::motion). The drift never
     // takes a performer off the stage, and it does not hold one on it either:
     // a performer whose own path leaves the stage, as EagleRed's does in the
     // conga and a delivery robot's does as it arrives and leaves, follows that
@@ -7559,13 +7534,11 @@ private:
     // has not got far enough, or text appears shown already, as when the act
     // changes, the performer moves off it at once (party::clearOffset).
     QPointF clearShift(const QString& key, const std::function<QRectF(QPointF)>& cover, double approach, const QRectF& limit,
-                       bool flies, double now, QPointF prefer = {}) const
+                       double now, QPointF prefer = {}) const
     {
         constexpr double gap = keepClearGap, kept = keepClearKept;
         auto& state = clearings_[key];
-        state.flies = flies;
-        const auto early = keepClearBoxes(flies, Covering::Never), beside = keepClearBoxes(flies, Covering::Moment);
-        const auto text = keepClearBoxes(flies, Covering::Never, true);
+        const auto early = keepClearBoxes(), text = keepClearBoxes(true);
         const QPointF from = state.motion.placed() ? state.offset : QPointF();
         const QPointF side = prefer.isNull() ? from : prefer;
         // The spring draws the performer back toward its mark by the time this
@@ -7575,8 +7548,7 @@ private:
         // edge, outside the gap, however far the spring drew it this step.
         const QPointF pulled = from + scene::motion::springBack(from, keepClearSpring, keepClearDrift,
                                                                 scene::motion::stepSeconds(state.motion, now));
-        QPointF target = pulled + party::clearPush(cover(pulled), early, gap, approach, side)
-            + party::clearPush(cover(pulled), beside, gap, 0, side);
+        QPointF target = pulled + party::clearPush(cover(pulled), early, gap, approach, side);
         // The stage, widened by where the performer's own path puts it.
         const QRectF drawn = cover(target), allowed = limit.united(cover(QPointF()));
         target += QPointF(std::max(allowed.left() - drawn.left(), std::min(0.0, allowed.right() - drawn.right())),
@@ -8936,15 +8908,15 @@ private:
     static constexpr double smallestDelivery = .65;
     party::Formation marks_;
     bool marksActive_ = false;
-    struct Clearing { QPointF offset; scene::motion::Follower motion; bool flies = false; };
+    struct Clearing { QPointF offset; scene::motion::Follower motion; };
     mutable std::map<QString, Clearing> clearings_;
-    // Each name tag placed in the last frame, and whether its robot flew then:
-    // a tag keeps clear of what its robot keeps clear of (fleetTag).
-    mutable std::map<QString, bool> tagFlies_;
+    // Each name tag placed in the last frame (fleetTag), as reported in
+    // keepClear.tagAvoids.
+    mutable std::set<QString> tags_;
     static constexpr QLatin1StringView tagSuffix{"-tag"};
-    // Every flying actor's depth goes through it: a flyer changes sides of an
-    // actor it overlaps only beside it (scene::FlyerSides).
-    scene::FlyerSides flyerSides_;
+    // Every performer's depth goes through it: a performer changes sides of
+    // an actor it overlaps only beside it (scene::OverlapSides).
+    scene::OverlapSides overlapSides_;
     QPointer<party::Commands> commands_;
     QPointer<QObject> fileCommands_, agentCommands_;   // owners of declared commands
     QFileSystemWatcher commandsWatcher_;

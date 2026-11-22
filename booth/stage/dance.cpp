@@ -960,8 +960,10 @@ private:
         for (auto it = propMotion_.begin(); it != propMotion_.end();)
             if (const auto held = placements_.constFind(it.key()); held == placements_.constEnd() || held->worn) it = propMotion_.erase(it);
             else ++it;
-        // The visiting robots keep clear of the props as drawn in this frame;
-        // the stage reads them with the marks before the next frame is drawn.
+        // The props as drawn in this frame, published with the act's other
+        // regions; the stage reads them with the marks before the next frame
+        // is drawn, and its clearRules decide which kinds its visiting robots
+        // keep clear of: the act's text, while they pass props by depth.
         propRegions_.clear();
         for (const auto& prop : placed) propRegions_.push_back({prop.name, prop.box, true, QStringLiteral("prop")});
         regionReport_ = {};

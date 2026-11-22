@@ -64,7 +64,8 @@ struct Mark {
 //   every widget it shows there, such as its playback button; the stage
 //   publishes these (Formations::setPanels).
 // The act's props keep clear of every kind; visiting performers keep clear
-// of text and props; an act's controls keep clear of panels (placeControl).
+// of text and pass the rest by depth; an act's controls keep clear of panels
+// (placeControl).
 struct KeepClear {
     QString name;            // the text's or actor's name, as in the scene's reports
     QRectF box;

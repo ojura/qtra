@@ -6,7 +6,9 @@
 // caller that stops stepping when nothing moves does not stop a level before
 // it has begun. A follower (scene::motion) reports the speed of its last step
 // while it follows a target that moves on a little each frame, so a slow
-// drift counts as motion, and zero once it has arrived.
+// drift counts as motion, and zero once it has arrived. A performer among
+// other actors (scene::OverlapSides) changes sides of one only beside it, and
+// takes the side of an actor it begins to overlap from where it was drawn.
 #include "demo/scene.h"
 
 #include <cstdio>
@@ -125,6 +127,62 @@ int main()
     motion::follow(timed, QPointF(), 5, 1440);
     check(std::abs(motion::stepSeconds(timed, 5.02) - .02) < 1e-9, "a step lasts the time since the last one");
     check(motion::stepSeconds(timed, 9) == motion::longestStep, "a step lasts at most longestStep");
+
+    // A performer among other actors (scene::OverlapSides) passes them by
+    // depth and changes sides of one only beside it. Larger depth is farther.
+    {
+        const auto actor = [](const char* name, float depth, QRect bounds) {
+            scene::Sprite sprite;
+            sprite.name = QString::fromLatin1(name);
+            sprite.depth = depth;
+            sprite.bounds = bounds;
+            return sprite;
+        };
+        const QRectF over(0, 0, 40, 40);
+        const auto conflicts = [](const scene::OverlapSides& sides, const char* performer) {
+            return sides.status().value(QString::fromLatin1(performer)).toObject().value(QStringLiteral("conflicts")).toInt();
+        };
+        const auto refused = [](const scene::OverlapSides& sides, const char* performer) {
+            return sides.status().value(QString::fromLatin1(performer)).toObject().value(QStringLiteral("refused")).toInt();
+        };
+        // Beside an actor, a performer stands at its own depth on either side.
+        scene::OverlapSides beside;
+        const std::vector<scene::Sprite> far{actor("fan", 5, QRect(100, 0, 40, 40))};
+        beside.beginFrame();
+        check(beside.hold("robot", 4, over, far, "robot") == 4, "beside an actor a performer stands at its own depth");
+        beside.beginFrame();
+        check(beside.hold("robot", 6, over, far, "robot") == 6, "beside an actor a performer changes sides freely");
+
+        // Over an actor it keeps the side it was drawn on when the overlap
+        // began, and counts the change its floor point asks for once.
+        scene::OverlapSides held;
+        const std::vector<scene::Sprite> fan{actor("fan", 5, QRect(10, 10, 40, 40))};
+        held.beginFrame();
+        check(held.hold("robot", 6, over, fan, "robot") == 6, "a performer behind an actor stays at its own depth");
+        held.beginFrame();
+        const float kept = held.hold("robot", 4, over, fan, "robot");
+        check(kept > 5, "over an actor a performer stays behind it when its floor point asks for the front");
+        held.beginFrame();
+        held.hold("robot", 4, over, fan, "robot");
+        check(refused(held, "robot") == 1, "a change of side asked for over several frames counts once as refused");
+
+        // A held performer that begins to overlap a second actor takes that
+        // actor's side from where it was drawn, not from its floor point:
+        // held behind the fan, it is behind the tram nearer than the fan too,
+        // so both holds are kept and none conflicts.
+        const std::vector<scene::Sprite> both{actor("fan", 5, QRect(10, 10, 40, 40)), actor("tram", 4.5F, QRect(-10, 20, 40, 40))};
+        held.beginFrame();
+        const float behindBoth = held.hold("robot", 4, over, both, "robot");
+        check(behindBoth > 5, "a performer held behind one actor stays behind a nearer one it begins to overlap");
+        check(conflicts(held, "robot") == 0, "holds taken from the drawn depth do not conflict");
+        check(refused(held, "robot") == 2, "the second actor's side its floor point asks to change counts as refused");
+
+        // A performer absent from the frame before begins afresh, from its
+        // own depth.
+        held.beginFrame();
+        held.beginFrame();
+        check(held.hold("robot", 4, over, both, "robot") == 4, "a performer that begins afresh takes its sides from its own depth");
+    }
 
     if (failures) return 1;
     std::puts("scene changes over time: every check passed");
