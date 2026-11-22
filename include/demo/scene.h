@@ -1157,15 +1157,18 @@ inline void addTag(Frame& frame, const QString& name, float depth, QPointF topCe
 //   other's depth of a frame before, and two fellows cannot push each other
 //   back and forth.
 // A change of side its floor point asks for while overlapping counts once as
-// refused, until the floor point agrees with the held side again. Holds that
-// cannot all be kept count as a conflict in that frame, and the fellows give
-// way first: the performer keeps its sides of the act's actors alone, and
-// where those cannot all be kept either (two actors changed sides of each
-// other meanwhile), it stands at its own depth. The outcome follows from the
-// frame's depths and the held sides alone, so a cycle of fellows that each
-// hold the next one's front resolves the same way in every frame. The
-// performer's own parts (names that start with `own`), ground actors and
-// front actors take no part.
+// refused, until the floor point agrees with the held side again.
+// Holds that cannot all be kept, as when two dancers the performer overlaps
+// circle past each other, count as a conflict in that frame. The performer
+// then keeps the holds that can still be kept together: as many of the act's
+// actors as it can, then as many fellows, and of the sets that keep as many,
+// the one that leaves its depth nearest to where it was drawn. It gives up its
+// side of the rest, passes them in that frame, and from then on holds the side
+// it is drawn on, so its holds agree again. It stands at its own depth only
+// when it can keep none of them. The outcome follows from the frame's depths
+// and the held sides alone, so a cycle of fellows that each hold the next
+// one's front resolves the same way in every frame. The performer's own parts
+// (names that start with `own`), ground actors and front actors take no part.
 class OverlapSides {
 public:
     static constexpr float margin = .002F;
@@ -1188,9 +1191,8 @@ public:
         const float drawn = continuing ? state.drawn : depth;
         state.before = drawn;
         std::map<QString, Hold> held;
-        // The depth must lie between lowest and highest: over the act's
-        // actors alone, and over the fellows too.
-        Range actors, all;
+        // Each hold this performer keeps in this frame, as a bound on its depth.
+        std::vector<Limit> limits;
         for (const auto& other : others) {
             if (other.ground || other.front || other.name.startsWith(own) || !bounds.intersects(QRectF(other.bounds))) continue;
             const auto before = state.holds.find(other.name);
@@ -1220,28 +1222,23 @@ public:
             // Where that actor will be this frame, if it goes on as it moved.
             const float moved = before == state.holds.end() || isFellow ? 0.F : at - before->second.depth;
             const float gap = margin + std::abs(moved), ahead = at + moved;
-            const Bound bound{other.name, at, moved, isFellow};
-            if (hold.nearer) {
-                const float limit = std::min(at, ahead) - gap;
-                all.below(limit, bound);
-                if (!isFellow) actors.below(limit, bound);
-            } else {
-                const float limit = std::max(at, ahead) + gap;
-                all.above(limit, bound);
-                if (!isFellow) actors.above(limit, bound);
+            limits.push_back({hold.nearer ? std::min(at, ahead) - gap : std::max(at, ahead) + gap, !hold.nearer,
+                              Bound{other.name, at, moved, isFellow}});
+        }
+        const Choice choice = choose(limits, depth, drawn);
+        state.conflicting = !choice.gaveUp.empty();
+        if (state.conflicting) {
+            ++state.conflicts;
+            state.lastConflict = {choice.gaveUp, choice.lowest, choice.highest};
+            // The side it gave up is now the side it is drawn on.
+            for (const auto& given : choice.gaveUp) {
+                auto& hold = held[given.bound.actor];
+                hold.nearer = !hold.nearer;
+                if (given.bound.fellow) pairs_[std::minmax(performer, given.bound.actor)].nearer = hold.nearer ? performer : given.bound.actor;
             }
         }
         state.holds = std::move(held);
-        state.conflicting = !all.open();
-        const Range* kept = &all;
-        if (state.conflicting) {
-            ++state.conflicts;
-            state.lastConflict = {all.behind, all.front, all.lowest, all.highest, actors.open()};
-            if (!actors.open()) return state.drawn = depth;
-            kept = &actors;
-        }
-        // Strictly inside the bounds Frame::add accepts.
-        return state.drawn = std::clamp(depth, std::nextafter(kept->lowest, kept->highest), std::nextafter(kept->highest, kept->lowest));
+        return state.drawn = choice.depth;
     }
     // Per performer: the actors whose side it holds now and on which side, and
     // how many changes of side it refused and in how many frames its holds
@@ -1258,20 +1255,20 @@ public:
             QJsonObject entry{{QStringLiteral("holds"), holds}, {QStringLiteral("refused"), state.refused},
                               {QStringLiteral("conflicts"), state.conflicts}, {QStringLiteral("conflicting"), state.conflicting},
                               {QStringLiteral("current"), state.lastFrame == frame_}};
-            // The last conflict: the actor it had to stay behind and the one
-            // it had to stay in front of, each with its depth, how far it
-            // moved in depth in the frame before and whether it is a fellow,
-            // the bounds they set, and what the performer kept: its sides of
-            // the act's actors (`actors`), or its own depth (`own`).
+            // The last conflict: each actor whose side it gave up, with the
+            // side it had held, the actor's depth, how far it moved in depth
+            // in the frame before and whether it is a fellow, and the bounds
+            // the holds it kept set.
             if (state.conflicts > 0) {
-                const auto bound = [](const Bound& b) {
-                    return QJsonObject{{QStringLiteral("actor"), b.actor}, {QStringLiteral("depth"), b.depth}, {QStringLiteral("moved"), b.moved},
-                                       {QStringLiteral("fellow"), b.fellow}};
-                };
+                QJsonArray gaveUp;
+                for (const auto& given : state.lastConflict.gaveUp)
+                    gaveUp.append(QJsonObject{{QStringLiteral("actor"), given.bound.actor},
+                                              {QStringLiteral("side"), given.above ? QStringLiteral("behind") : QStringLiteral("front")},
+                                              {QStringLiteral("depth"), given.bound.depth}, {QStringLiteral("moved"), given.bound.moved},
+                                              {QStringLiteral("fellow"), given.bound.fellow}});
                 entry.insert(QStringLiteral("lastConflict"), QJsonObject{
-                    {QStringLiteral("behind"), bound(state.lastConflict.behind)}, {QStringLiteral("front"), bound(state.lastConflict.front)},
-                    {QStringLiteral("lowest"), state.lastConflict.lowest}, {QStringLiteral("highest"), state.lastConflict.highest},
-                    {QStringLiteral("kept"), state.lastConflict.keptActors ? QStringLiteral("actors") : QStringLiteral("own")}});
+                    {QStringLiteral("gaveUp"), gaveUp},
+                    {QStringLiteral("lowest"), state.lastConflict.lowest}, {QStringLiteral("highest"), state.lastConflict.highest}});
             }
             result.insert(name, entry);
         }
@@ -1282,16 +1279,61 @@ private:
     // An actor that limits the depth, where it was taken to be, and whether
     // it is a fellow.
     struct Bound { QString actor; float depth = 0, moved = 0; bool fellow = false; };
-    // The depths a performer may take: between lowest and highest, set by
-    // the holds `behind` and `front`.
-    struct Range {
+    // A hold as a bound on the depth: behind the actor (`above`) the depth
+    // must exceed `value`, in front of it stay below it.
+    struct Limit { float value = 0; bool above = false; Bound bound; };
+    // The depth chosen, the bounds of the holds kept, and the holds given up.
+    struct Choice { float depth = 0, lowest = nearestActorDepth, highest = farthestActorDepth; std::vector<Limit> gaveUp; };
+    struct Conflict { std::vector<Limit> gaveUp; float lowest = 0, highest = 0; };
+    // The depth for a performer that asks for `depth` and was drawn at
+    // `drawn`. When every hold can be kept, its depth is moved just inside
+    // their bounds. Otherwise each stretch of depth between two neighbouring
+    // bounds keeps the holds it lies on the right side of; the stretch chosen
+    // keeps the most of the act's actors, then the most fellows, and then
+    // leaves the depth nearest to `drawn`, and the holds it does not keep are
+    // given up.
+    static Choice choose(const std::vector<Limit>& limits, float depth, float drawn)
+    {
+        // Strictly inside the bounds, as Frame::add accepts.
+        const auto place = [depth](float lowest, float highest) {
+            return std::clamp(depth, std::nextafter(lowest, highest), std::nextafter(highest, lowest));
+        };
         float lowest = nearestActorDepth, highest = farthestActorDepth;
-        Bound behind, front;
-        void above(float limit, const Bound& bound) { if (limit > lowest) { lowest = limit; behind = bound; } }
-        void below(float limit, const Bound& bound) { if (limit < highest) { highest = limit; front = bound; } }
-        bool open() const { return lowest < highest; }
-    };
-    struct Conflict { Bound behind, front; float lowest = 0, highest = 0; bool keptActors = false; };
+        for (const auto& limit : limits) {
+            if (limit.above) lowest = std::max(lowest, limit.value);
+            else highest = std::min(highest, limit.value);
+        }
+        if (lowest < highest) return {place(lowest, highest), lowest, highest, {}};
+        std::vector<float> edges{nearestActorDepth, farthestActorDepth};
+        for (const auto& limit : limits)
+            if (limit.value > nearestActorDepth && limit.value < farthestActorDepth) edges.push_back(limit.value);
+        std::sort(edges.begin(), edges.end());
+        edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
+        Choice best;
+        int bestActors = -1, bestFellows = -1;
+        float bestDistance = 0;
+        for (std::size_t i = 0; i + 1 < edges.size(); ++i) {
+            Choice choice;
+            int actors = 0, fellows = 0;
+            for (const auto& limit : limits) {
+                // A depth between edges[i] and edges[i + 1] keeps this hold.
+                if (limit.above ? limit.value <= edges[i] : limit.value >= edges[i + 1]) {
+                    ++(limit.bound.fellow ? fellows : actors);
+                    if (limit.above) choice.lowest = std::max(choice.lowest, limit.value);
+                    else choice.highest = std::min(choice.highest, limit.value);
+                } else {
+                    choice.gaveUp.push_back(limit);
+                }
+            }
+            choice.depth = place(choice.lowest, choice.highest);
+            const float distance = std::abs(choice.depth - drawn);
+            if (actors > bestActors || (actors == bestActors && (fellows > bestFellows || (fellows == bestFellows && distance < bestDistance)))) {
+                best = std::move(choice);
+                bestActors = actors; bestFellows = fellows; bestDistance = distance;
+            }
+        }
+        return best;
+    }
     // `drawn` is the depth hold() gave it last, and `before` the one of the
     // frame before that call.
     struct Performer {

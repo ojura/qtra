@@ -214,12 +214,45 @@ int main()
             check(conflicts(sides, "A") == 0 && conflicts(sides, "B") == 0, "two fellows that hold each other's side do not conflict");
         }
 
-        // Three fellows whose sides form a cycle: A is in front of B and B in
-        // front of C, and C, carried in front of both by a dancer it must stay
-        // in front of, begins to overlap A in front of it. When the dancer has
-        // gone, the cycle cannot be kept; it resolves the same way in every
-        // frame: A and B keep their side, and C, which goes through hold()
-        // last, gives way to them and stands at its own depth.
+        // Two dancers circling past each other while a performer overlaps
+        // both, as in the kolo: the performer stands behind the front dancer
+        // and in front of the back one, its floor point asks for the front,
+        // and the dancers' depths cross. When both sides cannot be kept, the
+        // performer keeps the one that leaves it nearest to where it was
+        // drawn, behind the dancer it was pressed against, gives up its side
+        // of the other one, and passes it once; it does not jump.
+        {
+            scene::OverlapSides sides;
+            const QRect overlapping(0, 0, 40, 40);
+            float drawn = 5.5F, largest = 0;
+            bool behindFront = true;
+            for (int frame = 0; frame < 60; ++frame) {
+                const float front = 5 + frame * .02F, back = 6 - frame * .02F;
+                const std::vector<scene::Sprite> before{actor("dancer.1", front, overlapping), actor("dancer.2", back, overlapping),
+                                                        actor("P", drawn, overlapping)};
+                sides.beginFrame();
+                // Its floor point walks towards the front, 0.05 a frame.
+                const float next = sides.hold("P", std::max(4.F, 5.5F - frame * .05F), over, before, "P");
+                if (frame > 0) largest = std::max(largest, std::abs(next - drawn));
+                behindFront = behindFront && next > front;
+                drawn = next;
+            }
+            check(largest < .1F, "a performer between two dancers that circle past each other does not jump");
+            check(behindFront, "a performer keeps its side of the dancer it can still hold");
+            check(conflicts(sides, "P") == 1, "a performer gives up its side of the other dancer once, and its holds agree again");
+            const auto gaveUp = sides.status().value(QStringLiteral("P")).toObject().value(QStringLiteral("lastConflict")).toObject()
+                                    .value(QStringLiteral("gaveUp")).toArray();
+            check(gaveUp.size() == 1 && gaveUp.first().toObject().value(QStringLiteral("actor")).toString() == QStringLiteral("dancer.2"),
+                  "the conflict record says which dancer's side was given up");
+        }
+
+        // A fellow carried in front of another by a dancer: A is in front of
+        // B and B in front of C, and C must stay in front of a dancer that
+        // comes nearer than A. C keeps its side of the dancer and gives up its
+        // side of B, which becomes the side it is drawn on, in front of B.
+        // When C then begins to overlap A in front of it, every side agrees
+        // with where the three are drawn (C, A, B from the front), so they
+        // stay where they are in every frame and none of them conflicts.
         {
             scene::OverlapSides sides;
             // A overlaps B, and B overlaps A and C, side by side; the dancer
@@ -247,20 +280,54 @@ int main()
             // side of the dancer: the side it held of B gives way.
             for (float dancer = 9; dancer > 4; dancer -= .25F) step(dancer, true, 3);
             check(at["C"] < at["A"], "a fellow keeps its side of a dancer and lets the side it held of a fellow give way");
-            // C now overlaps A in front of it: the sides form a cycle, and
-            // the dancer leaves.
+            // C now overlaps A in front of it, and the dancer leaves.
             where["C"] = QRect(0, 0, 340, 40);
             step(4, false, 3);
             std::vector<std::map<QString, float>> frames;
-            int conflictsBefore = conflicts(sides, "C");
+            const int conflictsBefore = conflicts(sides, "C");
             for (int frame = 0; frame < 10; ++frame) { step(4, false, 3); frames.push_back(at); }
             bool same = true;
             for (const auto& frame : frames) same = same && frame == frames.front();
+            check(same, "fellows whose sides agree stay where they are in every frame");
+            check(at["C"] < at["A"] && at["A"] < at["B"], "a side given up becomes the side the fellow is drawn on");
+            check(at["C"] == 3, "a fellow in front of the others stands at its own depth");
+            check(conflicts(sides, "A") == 0 && conflicts(sides, "B") == 0 && conflicts(sides, "C") == conflictsBefore,
+                  "after a side is given up, the fellows' sides agree and none conflicts");
+        }
+
+        // Three fellows whose sides form a cycle: A in front of B, B in front
+        // of C, and C in front of A, in the order they go through hold(). The
+        // cycle cannot be kept. It resolves in the first frame and the same
+        // way in every frame after it: A and B keep their side, and C, last in
+        // the frame, keeps the side that leaves it where it was drawn (behind
+        // B), gives up its side of A, and from then on stands behind A.
+        {
+            scene::OverlapSides sides;
+            const QRect overlapping(0, 0, 40, 40);
+            std::map<QString, float> at{{"A", 5}, {"B", 6}, {"C", 7}};
+            const auto step = [&] {
+                std::vector<scene::Sprite> before;
+                for (const auto& [name, depth] : at) before.push_back(actor(name.toLatin1().constData(), depth, overlapping));
+                sides.beginFrame();
+                for (const auto& name : {QStringLiteral("A"), QStringLiteral("B"), QStringLiteral("C")})
+                    at[name] = sides.hold(name, name == QLatin1String("A") ? 5 : name == QLatin1String("B") ? 6 : 7, over, before, name);
+            };
+            step();
+            step();
+            // The side between A and C turned around: C is to stay in front.
+            sides.pairs_[std::minmax(QStringLiteral("A"), QStringLiteral("C"))].nearer = QStringLiteral("C");
+            std::vector<std::map<QString, float>> frames;
+            for (int frame = 0; frame < 10; ++frame) { step(); frames.push_back(at); }
+            bool same = true;
+            for (const auto& frame : frames) same = same && frame == frames.front();
             check(same, "a cycle of fellows resolves the same way in every frame");
-            check(at["A"] < at["B"], "in a cycle the fellows earlier in the frame keep their side");
-            check(at["C"] == 3, "in a cycle the last fellow gives way and stands at its own depth");
-            check(conflicts(sides, "A") == 0 && conflicts(sides, "B") == 0, "in a cycle only the fellow that gives way conflicts");
-            check(conflicts(sides, "C") - conflictsBefore == 10, "the fellow that gives way conflicts in every frame of the cycle");
+            check(at["A"] < at["B"] && at["B"] < at["C"], "in a cycle the fellows earlier in the frame keep their side");
+            check(conflicts(sides, "A") == 0 && conflicts(sides, "B") == 0 && conflicts(sides, "C") == 1,
+                  "in a cycle the last fellow gives up one side once, and the sides agree again");
+            const auto gaveUp = sides.status().value(QStringLiteral("C")).toObject().value(QStringLiteral("lastConflict")).toObject()
+                                    .value(QStringLiteral("gaveUp")).toArray();
+            check(gaveUp.size() == 1 && gaveUp.first().toObject().value(QStringLiteral("actor")).toString() == QStringLiteral("A"),
+                  "in a cycle the last fellow gives up its side of the fellow that would move it furthest");
         }
     }
 
