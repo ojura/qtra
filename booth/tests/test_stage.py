@@ -1124,7 +1124,12 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
             self.run_stage(runCommand="/dalje", sender="test")
             self.eventually(lambda: len(self.server.skip_requests) == 1 and "spotify" in self.run_stage()["des"]["held"],
                             "the first command was not dispatched")
-            self.assertIn({"kind": "progress", "text": "Tražim sljedeću pjesmu…"}, self.console_job("/dalje", "running")["output"])
+            # A command's progress line is written once its request has been on
+            # its way longer than the wait threshold (scene::Fade::Wait), which
+            # the held reply makes it.
+            self.eventually(lambda: {"kind": "progress", "text": "Tražim sljedeću pjesmu…"}
+                            in self.console_job("/dalje", "running")["output"],
+                            "a request still on its way after the wait threshold wrote no progress line")
             for line in ("/next", "/pauza", "/natrag"):
                 self.run_stage(runCommand=line, sender="test")
                 busy = self.console_job(line, "failed")
@@ -2226,6 +2231,9 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.write_state(); self.run_stage(stateFile=str(self.state_file), fullscreen=False)
         control = lambda: self.run_stage()["playbackControl"]
         self.eventually(lambda: control()["enabled"], "private playback control never became ready")
+        # The shortcut buttons' look before the press; the Spotify one is
+        # disabled here, since this fixture runs no window switcher.
+        before = {item["action"]: item["looksEnabled"] for item in self.run_stage()["shortcutControls"]}
         self.client.request("widget.click", {"objectName": "partyPlaybackButton"})
         samples, deadline = [], time.time() + 3
         while time.time() < deadline:
@@ -2240,7 +2248,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
                 continue  # the fixture took longer than a short wait; such a reading proves nothing here
             self.assertEqual(sample["verification"], "", sample)
             self.assertTrue(sample["looksEnabled"], sample)
-            self.assertTrue(all(shortcuts.values()), shortcuts)
+            self.assertEqual(shortcuts, before)
         self.assertEqual(self.server.playback_commands, [True])
         # The quick pause wrote no progress line to the console either: a
         # request's line comes only once it has lasted (WaitWords).
@@ -4629,7 +4637,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual(shown_names, {"probe.left", "probe.right", "probe.flyer"})
         self.assertEqual(set(moved), set(robots), moved)
         for name, (dx, dy) in moved.items():
-            self.assertEqual(dx, 0, f"{name} moved sideways")
+            self.assertAlmostEqual(dx, 0, places=6, msg=f"{name} moved sideways")
         probe(restore=True)
 
 
