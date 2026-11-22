@@ -748,6 +748,9 @@ class ServiceWorkflows(unittest.TestCase):
                     break
         self.assertEqual(read, uris[:server.LYRICS_AHEAD], 'the songs past the bound were read, or the first ones were not')
         self.assertEqual(set(self.party.lyrics_ahead), set(uris[:server.LYRICS_AHEAD]))
+        health = self.http('/health')[1]['lyricsAhead']
+        self.assertEqual((health['bound'], [kept['uri'] for kept in health['kept']]), (server.LYRICS_AHEAD, uris[:server.LYRICS_AHEAD]))
+        self.assertNotIn('Lines of', json.dumps(health), 'the health answer showed lyric text')
 
         # Two skips: the song that starts is the third queued one.
         self.client.current = {**track(uris[2]), 'uid': 'started-occurrence', 'playing': True, 'paused': False,

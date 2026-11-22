@@ -819,6 +819,16 @@ class Party:
             self.lyrics_ahead[item['uri']] = result
         return True
 
+    def lyrics_ahead_status(self):
+        """What the read ahead holds, without the lines: the bound, each kept
+        recording with its answer's kind and length, and the recordings whose
+        read failed, with when."""
+        with self.lock:
+            return {'bound': LYRICS_AHEAD, 'retryMs': LYRICS_AHEAD_RETRY_MS,
+                    'kept': [{'uri': uri, 'availability': value.get('availability'), 'timing': value.get('timing'),
+                              'lines': len(value.get('lines') or [])} for uri, value in self.lyrics_ahead.items()],
+                    'failed': [{'uri': uri, 'at': at} for uri, at in self.lyrics_ahead_failed.items()]}
+
     def run_lyrics_ahead(self):
         while not self.stop.is_set():
             if not self.read_lyrics_ahead():
@@ -1882,7 +1892,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(self.party.chat(int(query.get('after', ['0'])[0])))
             elif url.path == '/health':
                 self.send_json({'ok': True, 'spotify': self.party.spotify,
-                                'service': {**self.server.status(), 'handover': self.party.handover_report}})
+                                'service': {**self.server.status(), 'handover': self.party.handover_report},
+                                'lyricsAhead': self.party.lyrics_ahead_status()})
             elif url.path.startswith('/book/'):
                 self.file(self.party.data / 'book', url.path[6:])
             elif url.path == '/request-qr.png':

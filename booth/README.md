@@ -332,7 +332,9 @@ its answer names only the recording. When a client asks for the song playing,
 the service first checks the occurrence as below, then attaches the answer kept
 for its URI (`lyrics.attach`), which refuses an answer read for another
 recording. Only without a kept answer does it read the provider then. So a new
-song's lines are answered at once.
+song's lines are answered at once. `/health` reports `lyricsAhead`: the bound, each kept
+recording with its answer's availability, timing and line count (never the
+text), and the recordings whose read failed.
 
 A successful response echoes `requestId` and `target:{uid,uri,deviceId}`, then
 returns `availability:"ready"|"unavailable"|"instrumental"`, `timing:"line"|"none"`,
