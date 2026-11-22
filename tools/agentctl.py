@@ -1446,6 +1446,25 @@ def host_up(args: argparse.Namespace) -> int:
     return code
 
 
+def finished_in_history(client: "AgentClient", operation_id: str | int, on_event: EventHandler | None = None,
+                        page: int = 1024) -> JsonObject | None:
+    """The operation.finished event of an operation that the host's event
+    history retains, or None. The history answers oldest first, page by page
+    after a sequence number, so every page is read: an operation that finished
+    before the caller subscribed is found however many others came before."""
+    after = 0
+    while True:
+        events = client.request("event.history",
+                                {"prefixes": ["operation.finished"], "afterSequence": after, "limit": page},
+                                on_event=on_event)
+        for message in events:
+            if isinstance(message, dict) and is_finished_operation(message, operation_id):
+                return message
+        if len(events) < page:
+            return None
+        after = int(events[-1].get("sequence", after))
+
+
 def is_finished_operation(message: Mapping[str, Any], operation_id: str | int) -> bool:
     if message.get("event") != "operation.finished":
         return False
@@ -1814,16 +1833,9 @@ def main(argv: list[str] | None = None) -> int:
                         terminal_events.append(message)
 
                 client.subscribe(["operation."], on_event=capture_operation)
-                history = client.request(
-                    "event.history",
-                    {"prefixes": ["operation.finished"], "limit": 1024},
-                    on_event=capture_operation,
-                )
-                for message in history:
-                    if isinstance(message, dict) and is_finished_operation(
-                        message, args.operation_id
-                    ):
-                        terminal_events.append(message)
+                found = finished_in_history(client, args.operation_id, on_event=capture_operation)
+                if found is not None:
+                    terminal_events.append(found)
                 result = terminal_events[-1] if terminal_events else client.wait_for_operation(
                     args.operation_id,
                     timeout=args.timeout,

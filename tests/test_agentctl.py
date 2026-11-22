@@ -84,6 +84,40 @@ class FakeAgent:
             server.close()
 
 
+class HistoryForWait(unittest.TestCase):
+    """wait finds an operation that finished before it subscribed, on any page
+    of the history, which answers oldest first."""
+
+    class Client:
+        def __init__(self, events: list[dict[str, Any]]) -> None:
+            self.events = events
+            self.asked: list[dict[str, Any]] = []
+
+        def request(self, command: str, params: dict[str, Any], on_event: Any = None) -> list[dict[str, Any]]:
+            self.asked.append(params)
+            after = params["afterSequence"]
+            return [e for e in self.events if int(e["sequence"]) > after][:params["limit"]]
+
+    @staticmethod
+    def finished(sequence: int, operation: int) -> dict[str, Any]:
+        return {"event": "operation.finished", "sequence": str(sequence),
+                "data": {"operationId": str(operation), "outcome": "completed"}}
+
+    def test_an_operation_on_a_later_page_is_found(self) -> None:
+        from agentctl import finished_in_history
+        events = [self.finished(sequence, 1000 + sequence) for sequence in range(1, 2501)]
+        client = self.Client(events)
+        found = finished_in_history(client, 1000 + 2400, page=1024)
+        self.assertEqual(found["sequence"], "2400")
+        self.assertEqual([p["afterSequence"] for p in client.asked], [0, 1024, 2048])
+
+    def test_an_operation_the_history_lacks_is_none_after_the_last_page(self) -> None:
+        from agentctl import finished_in_history
+        client = self.Client([self.finished(sequence, sequence) for sequence in range(1, 11)])
+        self.assertIsNone(finished_in_history(client, 99, page=4))
+        self.assertEqual([p["afterSequence"] for p in client.asked], [0, 4, 8])
+
+
 class AgentClientTests(unittest.TestCase):
     def test_request_ignores_intermediate_event(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
