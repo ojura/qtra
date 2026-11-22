@@ -15,6 +15,15 @@ relaunching its host.
 
 - A rebuilt module goes into the running host with `tools/agentctl.py reload`.
   Anything shared between modules must survive a reload of any one of them.
+- A change to the host's own code (the core in `src/agent` and the
+  application's units) goes into the running host with
+  `tools/agentctl.py patch --deliver`, which compiles the changed functions
+  from the tree and binds them over the host's as one set (README, "Bringing
+  the host's own code to the tree's version"). When the tool refuses a
+  delivery, its answer says what would supply it, such as a conversion for a
+  class the host holds objects of whose layout changed. A host started again
+  from its file runs that file's code, so after a restart the delivery is
+  repeated or the file is rebuilt from the tree.
 - qtra can replace any part of the running application, all of it if needed.
   "A live reload can't be done" is never an outcome. When one module cannot be
   replaced alone, replace the set together with its state carried over, and
