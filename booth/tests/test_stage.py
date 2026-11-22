@@ -1428,8 +1428,11 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.eventually(lambda: any(d["kind"] == "VIV" for d in self.run_stage()["deliveries"]), "VIV did not set off")
         ids = lambda: {key: self.run_stage()["des"][key] for key in ("port", "engineObject")}
         before, part = ids(), next(j for j in self.des_model()["jobs"] if j["key"] == "arrive.VIV")["active"]
+        engine = self.des_model()["engine"]
         installed = endpoint(install=True)
-        self.assertEqual((installed["installed"], installed["replaced"], installed["status"]["problems"]), (2, 2, []))
+        # The endpoint carries the engine version the controller runs, so it
+        # replaces that version with the same one.
+        self.assertEqual((installed["installed"], installed["replaced"], installed["status"]["problems"]), (engine, engine, []))
         after = ids()
         self.assertEqual(after["port"], before["port"])
         self.assertNotEqual(after["engineObject"], before["engineObject"])
