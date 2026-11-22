@@ -1926,6 +1926,10 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         # Two commands whose help takes several lines: opening one moves the
         # rows under the pointer, which must not count as pointing at the other
         # row. The popup opens the pointed row once, eases to it and stays.
+        # The pointer goes to the second row: the keyboard selection rests on
+        # the first, and a pointer resting on the selection's row leaves the
+        # selection's rest in charge (MagicList::rest), so only the second row
+        # opens by the pointer.
         long_help = ("Ova naredba ima dugačak opis koji se ne može smjestiti u jedan redak, pa se otvara na više "
                      "redaka kad se na nju zastane, i ostaje otvorena dok se pokazivač ne pomakne.")
         declared = self.folder / "magic-commands.json"
@@ -1938,16 +1942,23 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         subprocess.run(["xdotool", "windowsize", "--sync", window, "2200", "1400"], env=self.environment, check=True)
         self.run_stage(stateFile=str(self.state_file), commandsFile=str(declared), fullscreen=False)
         subprocess.run(["xdotool", "windowfocus", window], env=self.environment, check=True)
-        self.assertEqual(len(self.magic("/duga", enter=False)["commands"]["suggestions"]), 2)
+        suggestions = self.magic("/duga", enter=False)["commands"]["suggestions"]
+        self.assertEqual(len(suggestions), 2)
         expanded = lambda: self.run_stage()["commands"].get("expanded") or {}
+        # The selection's rest opens the first row and the panel unfolds
+        # upwards with it; the rows are pointed at once they stand still.
+        self.eventually(lambda: expanded().get("row") == suggestions[0] and expanded().get("by") == "selection"
+                        and not expanded().get("opening"), "the selected row did not open")
 
-        # The pointer on the first row, then held still.
-        x, y = self.popup_point()
+        # The pointer on the second row, then held still.
+        box = self.run_stage()["text"]["boxes"]["popup.2.name"]["box"]
+        x, y = self.popup_point(int(box[1] + box[3] / 2))
         subprocess.run(["xdotool", "mousemove", "--sync", "--window", window, str(x), str(y)], env=self.environment, check=True)
         subprocess.run(["xdotool", "mousemove", "--sync", "--window", window, str(x + 2), str(y)], env=self.environment, check=True)
         self.eventually(lambda: expanded().get("by") == "pointer" and expanded().get("level") == 1 and not expanded().get("opening"),
                         "the pointed row did not open")
         first = expanded()["row"]
+        self.assertEqual(first, suggestions[1], "the pointer opened another row than the one it points at")
         # Held still for longer than two rests and two eases: the open row stays.
         seen = set()
         deadline = time.monotonic() + 4
@@ -1955,9 +1966,13 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
             seen.add(expanded().get("row")); time.sleep(.1)
         self.assertEqual(seen, {first}, "the open row changed under a still pointer")
 
-        # The keyboard moves the selection: after its rest the other row opens
-        # while the first closes, in one motion, and the selection's row stays.
+        # The pointer leaves, and the selection's row opens again after its
+        # rest. The keyboard then moves the selection: after its rest the other
+        # row opens while the first closes, in one motion, and the selection's
+        # row stays.
         subprocess.run(["xdotool", "mousemove", "--sync", "--window", window, "40", "40"], env=self.environment, check=True)
+        self.eventually(lambda: expanded().get("row") == suggestions[0] and not expanded().get("opening"),
+                        "the selection's row did not open again after the pointer left")
         self.key("Down")
         rows = []
         deadline = time.monotonic() + 4
