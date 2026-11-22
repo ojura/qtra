@@ -1092,7 +1092,11 @@ drifts around a region that moves, such as a dancer's raised prop, instead of
 flipping between the exit above and the exit below. Its sideways part counts
 0.4 of the push, so a walker mostly walks forward or back along the floor and a
 flyer mostly climbs or sinks over the same floor point. A weak spring draws the
-robot back toward its mark, and the drift follows the stage's motion rule, so it
+robot back toward its mark (`scene::motion::springBack`): 95% of its offset in a
+second, at most 144 pixels a second sideways and 360 up or down, the same over a
+second at any frame rate, and the push then moves the drawn-back place out of
+every region it reaches, so a robot that a region holds off its mark rests at
+the region's edge. The drift follows the stage's motion rule, so it
 leaves an announced region before the text shows. A shown region is never
 covered: when the drift has not got far enough, or text appears already shown,
 as when the act changes, the robot moves off it at once by the shortest move

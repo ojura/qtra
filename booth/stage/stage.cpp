@@ -7550,16 +7550,15 @@ private:
         const auto text = keepClearBoxes(flies, Covering::Never, true);
         const QPointF from = state.motion.placed() ? state.offset : QPointF();
         const QPointF side = prefer.isNull() ? from : prefer;
-        // The spring draws the performer back toward its mark, but never harder
-        // a frame than the field pushes within keepClearGap of a region
-        // (sideways, clearPushSideways of that), so where a region holds it off
-        // its mark it rests in the gap's margin instead of leaning onto the
-        // region, however far it is from its mark.
-        const QPointF pull = -from * keepClearSpring;
-        const double sideways = gap * party::clearPushSideways;
-        QPointF target = from + party::clearPush(cover(from), early, gap, approach, side)
-            + party::clearPush(cover(from), beside, gap, 0, side)
-            + QPointF(std::clamp(pull.x(), -sideways, sideways), std::clamp(pull.y(), -gap, gap));
+        // The spring draws the performer back toward its mark by the time this
+        // step lasts, the same distance a second at any frame rate, and the
+        // field then moves that place out of the regions it reaches, so where
+        // a region holds the performer off its mark it rests at the field's
+        // edge, outside the gap, however far the spring drew it this step.
+        const QPointF pulled = from + scene::motion::springBack(from, keepClearSpring, keepClearDrift,
+                                                                scene::motion::stepSeconds(state.motion, now));
+        QPointF target = pulled + party::clearPush(cover(pulled), early, gap, approach, side)
+            + party::clearPush(cover(pulled), beside, gap, 0, side);
         // The stage, widened by where the performer's own path puts it.
         const QRectF drawn = cover(target), allowed = limit.united(cover(QPointF()));
         target += QPointF(std::max(allowed.left() - drawn.left(), std::min(0.0, allowed.right() - drawn.right())),
@@ -8908,11 +8907,13 @@ private:
     // Performers keep this many pixels from the regions they keep clear of
     // when they move out of them, and are moved off the act's shown text at
     // once when they come closer than keepClearKept.
-    // keepClearSpring is the share of a performer's offset that draws it back
-    // toward its mark each frame against the regions' field, at most what the
-    // field pushes within keepClearGap; it is weak beside the field, so a
-    // performer held off a region rests just outside it.
-    static constexpr double keepClearGap = 6, keepClearKept = 4, keepClearSpring = .05;
+    // keepClearSpring is the rate per second at which a performer's offset is
+    // drawn back toward its mark (scene::motion::springBack), at most
+    // keepClearDrift pixels per second sideways and up or down; the field then
+    // moves the drawn-back place out of every region it reaches, so a
+    // performer held off a region rests just outside it at any frame rate.
+    static constexpr double keepClearGap = 6, keepClearKept = 4, keepClearSpring = 3;
+    static constexpr QPointF keepClearDrift{144, 360};
     // The delivery robot is never drawn smaller than this scale.
     static constexpr double smallestDelivery = .65;
     party::Formation marks_;

@@ -90,6 +90,27 @@ int main()
     check(motion::pixelsPerSecond(follower) <= motion::topSpeed(1440) + 1e-9, "a far target is approached at most at the top speed");
     check(motion::pixelsPerSecond(follower) > 0, "a follower on its way to a far target is moving");
 
+    // A spring that draws an offset back toward zero draws it as far in a
+    // second at 10 steps a second as at 60: at the drift's top speed far from
+    // zero, and by its exponential share near it.
+    const auto drift = [](QPointF offset, int stepsPerSecond) {
+        for (int step = 0; step < stepsPerSecond; ++step)
+            offset += motion::springBack(offset, 3, QPointF(144, 360), 1.0 / stepsPerSecond);
+        return offset;
+    };
+    for (const QPointF start : {QPointF(200, 50), QPointF(-30, -400), QPointF(4, 0)}) {
+        const QPointF slow = drift(start, 10), fast = drift(start, 60);
+        check(std::abs(slow.x() - fast.x()) < .5 && std::abs(slow.y() - fast.y()) < .5,
+              "a second of drift is the same at 10 and at 60 steps a second");
+    }
+    check(std::abs(drift(QPointF(200, 0), 60).x() - 56) < 1e-6, "far from its mark the drift moves at its top speed");
+    // A step lasts the time since the follower's last one, at most longestStep.
+    motion::Follower timed;
+    check(motion::stepSeconds(timed, 5) == 0, "a follower's first step lasts no time");
+    motion::follow(timed, QPointF(), 5, 1440);
+    check(std::abs(motion::stepSeconds(timed, 5.02) - .02) < 1e-9, "a step lasts the time since the last one");
+    check(motion::stepSeconds(timed, 9) == motion::longestStep, "a step lasts at most longestStep");
+
     if (failures) return 1;
     std::puts("scene changes over time: every check passed");
     return 0;

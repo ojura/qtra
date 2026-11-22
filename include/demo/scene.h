@@ -295,6 +295,25 @@ inline QPointF follow(Follower& follower, QPointF target, double now, double pan
     return step(follower, target, now, topSpeed(paneWidth, unitPixels));
 }
 
+// How long a step of `follower` at `now` lasts: the time since its last step,
+// at most longestStep, and none for its first.
+inline double stepSeconds(const Follower& follower, double now)
+{
+    return follower.placed() ? std::clamp(now - follower.time, 0.0, longestStep) : 0.0;
+}
+
+// A spring that draws `offset` back toward zero: how far it moves it in
+// `seconds`. The offset shrinks by the share 1 - exp(-rate * seconds), so a
+// second of steps draws it back as far at any step rate, and by no more than
+// `most` pixels per second on each axis, so far from zero it drifts at that
+// constant speed.
+inline QPointF springBack(QPointF offset, double rate, QPointF most, double seconds)
+{
+    const QPointF pull = -offset * (1 - std::exp(-rate * seconds));
+    return {std::clamp(pull.x(), -most.x() * seconds, most.x() * seconds),
+            std::clamp(pull.y(), -most.y() * seconds, most.y() * seconds)};
+}
+
 // The current speed of a follower, in pane pixels per second: the speed of
 // its last step, zero once it has arrived.
 inline double pixelsPerSecond(const Follower& follower, double unitPixels = 1)
