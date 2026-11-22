@@ -10,6 +10,7 @@ it, the way modules were loaded before agentctl up.
 from __future__ import annotations
 
 import json
+import shutil
 import sys
 import time
 import unittest
@@ -63,8 +64,9 @@ class PartyReload(unittest.TestCase):
         self.assertEqual(result["outcome"], "completed", result)
         return result["result"]
 
-    def reload(self, *files: str, request: str | None = None, code: int = 0) -> dict:
+    def reload(self, *files: str, request: str | None = None, code: int = 0, release_first: bool = False) -> dict:
         status, report = self.agentctl("reload", *(str(BUILD / file) for file in files),
+                                       *(("--release-first",) if release_first else ()),
                                        *(("--request", request) if request else ()))
         self.assertEqual(status, code, report)
         self.assertIsNone(self.stage.process.poll(), "the host ended during the reload")
@@ -137,10 +139,65 @@ class PartyReload(unittest.TestCase):
             with self.subTest(path=path):
                 report = self.reload(path)
                 self.assertEqual(report["supersedes"], ids[path])
-                self.assertEqual(report["executor"], {"executor": DECLARED[path], "source": "descriptor"})
                 new = str(report["loaded"]["moduleId"])
-                self.assertEqual(self.executors()[new], DECLARED[path])
+                if path == "agent_snippet_party_dance.so":
+                    self.assertEqual(report["mode"], "release-first")
+                    self.assertEqual(report["executor"], {"executor": DECLARED[path], "source": "descriptor"})
+                    self.assertEqual(self.executors()[new], DECLARED[path])
+                else:
+                    self.assertEqual(report["mode"], "coordinated")
+                    self.assertEqual(report["handover"]["outcome"], "retained")
+                    listed = next(m for m in self.client.request("module.list", {}) if m["id"] == new)
+                    self.assertEqual(listed["declaredExecutor"], DECLARED[path])
+                    self.assertFalse(listed["hadSuccessfulRun"], listed)
                 checks[path](new)
+                self.assertEqual(self.executors()[new], DECLARED[path])
+
+    def test_two_drawing_replacements_keep_the_original_audio_binding(self) -> None:
+        audio, stage = "agent_snippet_audio_pulse.so", "agent_snippet_party_stage.so"
+        installed = self.up()
+        original = installed[audio]["id"]
+        def listed(module):
+            return next(m for m in self.client.request("module.list", {}) if m["id"] == module)
+
+        original_path = listed(original)["path"]
+
+        def step():
+            entries = [e for e in self.client.request("patch.entries", {}) if e["symbol"] == "cube_step_builtin"]
+            self.assertEqual(len(entries), 1, entries)
+            return entries[0]
+
+        before = step()
+        binding = before["selectedBinding"]
+        self.assertEqual(before["selectedOwner"], original)
+        self.assertIn({"id": binding, "owner": original}, before["bindings"])
+        previous = original
+        # First replace audio alone; then switch audio and stage together. The
+        # second outgoing audio ID is not the generation that installed the binding.
+        for files in ((audio,), (audio, stage)):
+            report = self.reload(*files)
+            audio_result = next(row for row in report.get("reloads", [report]) if row["supersedes"] == previous)
+            self.assertEqual(audio_result["mode"], "coordinated")
+            incoming = audio_result["loaded"]["moduleId"]
+            self.assertNotIn(incoming, (previous, original))
+            name = audio_result["loaded"]["name"]
+            self.assertEqual(self.client.request("stash.get", {"key": name + "/installed"})["moduleId"], incoming)
+            self.assertEqual(listed(incoming)["runtimePath"], original_path)
+            self.assertEqual(step(), before, "selecting drawing code changed the existing patch entry")
+            previous = incoming
+
+        # Release through the selected successor. It uses the original host
+        # context to give up the binding the retained runtime actually owns.
+        op = self.client.request("snippet.release", {"moduleId": previous})
+        done = self.client.wait_for_operation(op["operationId"], timeout=20)["data"]
+        self.assertEqual(done["outcome"], "completed", done)
+        self.assertTrue(done["result"]["removed"], done)
+        self.assertNotIn(binding, [b["id"] for b in step()["bindings"]])
+        reinstall = self.run_module(previous, "render", restore=False, device=self.stage.audio_device)
+        self.assertTrue(reinstall["installed"], reinstall)
+        fresh = step()
+        self.assertEqual(fresh["selectedOwner"], previous)
+        self.assertNotEqual(fresh["selectedBinding"], binding)
 
     def test_the_orbit_and_the_ring_come_up_as_they_were(self) -> None:
         # The stage selects the scene's effects from the party state, so these
@@ -188,7 +245,8 @@ class PartyReload(unittest.TestCase):
         # aborted in free() from the stage's playback timer.
         stage = self.up()["agent_snippet_party_stage.so"]["id"]
         for _ in range(3):
-            report = self.reload("agent_snippet_party_stage.so")
+            report = self.reload("agent_snippet_party_stage.so", release_first=True)
+            self.assertEqual(report["mode"], "release-first")
             self.assertEqual(report["executor"], {"executor": "gui", "source": "descriptor"})
             stage = str(report["loaded"]["moduleId"])
             self.assertEqual(self.executors()[stage], "gui")
@@ -200,7 +258,21 @@ class PartyReload(unittest.TestCase):
         ids = {path: module["id"] for path, module in self.up().items()}
         self.run_module(ids["agent_snippet_party_stage.so"], "gui", composerDraft={"text": "Oboje odjednom.", "cursor": 3, "anchor": 3})
         self.run_module(ids["agent_snippet_party_dance.so"], "gui", act="kolo")
-        report = self.reload("agent_snippet_party_stage.so", "agent_snippet_party_dance.so")
+        files = ("agent_snippet_party_stage.so", "agent_snippet_party_dance.so")
+        def objects():
+            return [self.client.request("object.describe", {"objectName": name})["id"]
+                    for name in ("partyStage", "partyDance")]
+
+        before = objects()
+        refusal = self.reload(*files, code=1)
+        self.assertEqual(objects(), before, "refusing the mixed set must leave both objects in place")
+        self.assertEqual(len(refusal["reloads"]), len(files))
+        for file, row in zip(files, refusal["reloads"]):
+            self.assertEqual(row["mode"], "coordinated-refused", row)
+            self.assertFalse(row["installed"])
+            mark = self.client.request("stash.get", {"key": row["loaded"]["name"] + "/installed"})
+            self.assertEqual(mark["moduleId"], ids[file])
+        report = self.reload(*files, release_first=True)
         self.assertTrue(report["installed"], report)
         stage, dance = (str(r["loaded"]["moduleId"]) for r in report["reloads"])
         self.assertEqual(self.run_module(stage, "gui", getComposerDraft=True)["composerDraft"]["text"], "Oboje odjednom.")
@@ -251,8 +323,11 @@ class PartyReload(unittest.TestCase):
         self.run_module(stage, "gui", composerDraft={"text": "Ovo se vraća.", "cursor": 2, "anchor": 2})
         # A composer request to a generation that has no stage yet fails
         # before it builds one.
-        report = self.reload("agent_snippet_party_stage.so", request='{"getComposerDraft": true}', code=1)
+        report = self.reload("agent_snippet_party_stage.so", request='{"getComposerDraft": true}', code=1, release_first=True)
         self.assertFalse(report["installed"])
+        self.assertEqual(report["mode"], "release-first")
+        self.assertEqual(report["handover"]["outcome"], "released")
+        self.assertEqual(report["finished"]["data"]["outcome"], "failed")
         self.assertEqual(self.run_module(stage, "gui")["active"], True)
         self.assertEqual(self.run_module(stage, "gui", getComposerDraft=True)["composerDraft"]["text"], "Ovo se vraća.")
         self.assertEqual(self.client.request("stash.get", {"key": "LARICS / LYRICS party stage/installed"})["moduleId"], stage)
@@ -265,6 +340,29 @@ class PartyReload(unittest.TestCase):
         self.assertEqual(fixture.des_problems(status["desModel"], status["deliveries"]), [], status["des"])
         return status
 
+    def test_coordinated_stage_selection_keeps_the_delivery_in_progress(self) -> None:
+        file = "agent_snippet_party_stage.so"
+        original = self.up()[file]["id"]
+        # Prepare the candidate before starting the robot. Its journey and its
+        # resource claim are the things to compare across selection.
+        copy = shutil.copy2(BUILD / file, self.stage.folder / file)
+        loaded = self.client.request("snippet.load", {"path": str(copy)})
+        pair = {"outgoing": original, "incoming": loaded["moduleId"]}
+        self.assertTrue(self.client.request("snippet.replace", {"pairs": [pair]})["ready"])
+        self.run_module(original, "gui", runCommand="/robot VIV Nastavljam istu dostavu.", sender="test")
+        self.stage.eventually(lambda: any(d["kind"] == "VIV" for d in self.run_module(original, "gui")["deliveries"]),
+                              "VIV did not start the delivery to be retained")
+        before = self.controller(original)
+        delivery = next(d for d in before["deliveries"] if d["kind"] == "VIV")
+        self.assertIn("robot.VIV", before["des"]["held"])
+        selected = self.client.request("snippet.replace", {"pairs": [pair], "apply": True})
+        self.assertTrue(selected["applied"], selected)
+        self.assertEqual(selected["unconfirmed"], [])
+        after = self.controller(loaded["moduleId"])
+        self.assertEqual([(d["token"], d["text"]) for d in after["deliveries"] if d["kind"] == "VIV"],
+                         [(delivery["token"], delivery["text"])])
+        self.assertIn("robot.VIV", after["des"]["held"])
+
     def test_a_reload_of_the_stage_with_a_delivery_in_progress_returns_its_resources(self) -> None:
         ids = {path: module["id"] for path, module in self.up().items()}
         stage = ids["agent_snippet_party_stage.so"]
@@ -276,11 +374,14 @@ class PartyReload(unittest.TestCase):
         self.stage.eventually(lambda: any(d["kind"] == "VIV" for d in self.run_module(stage, "gui")["deliveries"]), "VIV did not set off")
         before = self.controller(stage)
         self.assertIn("robot.VIV", before["des"]["held"])
-        report = self.reload("agent_snippet_party_stage.so")
+        token = next(d["token"] for d in before["deliveries"] if d["kind"] == "VIV")
+        report = self.reload("agent_snippet_party_stage.so", release_first=True)
+        self.assertEqual(report["mode"], "release-first")
         new = str(report["loaded"]["moduleId"])
         after = self.controller(new)
         # The old generation's part left with it and returned the robot; the
         # port, the engine and the agent's rule stayed.
+        self.assertNotIn(token, [d["token"] for d in after["deliveries"]])
         self.assertGreaterEqual(after["desModel"]["returnedResources"], before["desModel"]["returnedResources"] + 1)
         self.assertEqual((after["des"]["port"], after["des"]["engineObject"]), (before["des"]["port"], before["des"]["engineObject"]))
         self.assertNotIn("carry.MORUS", {rule["key"] for rule in after["desModel"]["rules"]})
@@ -328,7 +429,7 @@ class PartyReload(unittest.TestCase):
                 act = self.run_module(dance, "gui")["act"]
                 self.assertGreater(before["cycle"], 0)
                 self.assertLess(before["formStartedAt"], time.time() * 1000)
-                report = self.reload(*files)
+                report = self.reload(*files, release_first=len(files) > 1)
                 reloads = report["reloads"] if "reloads" in report else [report]
                 stage, dance = (str(r["loaded"]["moduleId"]) for r in reloads) if len(reloads) == 2 else (stage, str(reloads[0]["loaded"]["moduleId"]))
                 self.assertEqual(reloads[-1]["handedOver"]["record"]["resume"], before,
