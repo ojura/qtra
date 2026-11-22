@@ -73,6 +73,7 @@ from compile_snippet import (  # noqa: E402
     entry_for_output,
     load_database,
 )
+from cpu_weight import background_command, run_in_background  # noqa: E402
 from inline_set import (  # noqa: E402
     HostImage,
     HostSymbol,
@@ -1415,7 +1416,9 @@ class Plan:
 
 
 def run_command(command: list[str], cwd: pathlib.Path) -> None:
-    result = subprocess.run(command, cwd=cwd, capture_output=True, text=True, check=False)
+    """Runs a build step (a preprocessor, compiler or assembler run) as
+    background work (cpu_weight), and raises with its errors when it fails."""
+    result = run_in_background(command, cwd=cwd, capture_output=True, text=True, check=False)
     if result.returncode != 0:
         raise BuildOracleError(f"{shlex.join(command[:3])} ... failed:\n{result.stderr[-4000:]}")
 
@@ -1471,8 +1474,8 @@ def build_patch(client: Any, *, target: str, change: Change, workdir: pathlib.Pa
         # changed one, to show the context still produces the host's code.
         unchanged = stem.with_suffix(".unchanged.o")
         reproduce = subprocess.Popen(
-            derive_unit_command(entry, "compile", unchanged, source=preprocessed,
-                                extra=["-ffunction-sections", "-fdata-sections", "-g0"]),
+            background_command(derive_unit_command(entry, "compile", unchanged, source=preprocessed,
+                                                   extra=["-ffunction-sections", "-fdata-sections", "-g0"])),
             cwd=entry.directory, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
             text = insert_change(text, found.location, target, change.statement(0, target))

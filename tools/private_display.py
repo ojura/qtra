@@ -16,9 +16,12 @@ answer to which display the application gets and one implementation that stops
 what it started.
 
 What this starts also yields to the hosts that run live on the same machine:
-the display server and every process started after child_environment run at a
-lower scheduling priority (TEST_NICENESS), and a host draws with a capped
-number of software rasterizer threads (TEST_LLVMPIPE_THREADS).
+the test process makes itself background work (tools/cpu_weight.py: a scope in
+the background slice, off the cores kept for live hosts) and lowers its
+scheduling priority (TEST_NICENESS) before it starts the display server or a
+host, so they and every process it starts afterwards run the same way, and a
+host draws with a capped number of software rasterizer threads
+(TEST_LLVMPIPE_THREADS).
 
 A test host runs from a copy of the host executable that the test process
 takes once (host_for_tests), so a build that relinks the executable while tests
@@ -43,31 +46,45 @@ import tempfile
 import threading
 import time
 
+import cpu_weight
+
 # A test host draws in software (llvmpipe), which starts one rasterizer thread
 # per CPU, 32 on the machine this was measured on, and then took 8 cores on
 # average through a test that draws a 2560x1600 window of transparent actors.
 # Four threads took 3.4 there, with the test 19% longer; two kept it under the
 # 8 frames a second that the test needs. A caller's own LP_NUM_THREADS is kept.
 TEST_LLVMPIPE_THREADS = 4
-# Live hosts run at niceness 0. At 10 a test host gets about a tenth of the CPU
-# time a live host gets while both want more than the machine has, and all of
-# it while the live host does not.
+# The niceness of a test process and of everything it starts. The CPU weight of
+# its background scope (cpu_weight) is what keeps it below the live hosts, which
+# run in groups of their own; niceness counts only between processes in one
+# group, so it orders a test's processes against those the caller started in
+# the same group before the move, and it is what remains where processes cannot
+# be placed in scopes. At 10 a process gets about a tenth of the CPU time a
+# process at niceness 0 in its group gets while both want more than the
+# machine has, and all of it while the other does not.
 TEST_NICENESS = 10
 _yield_reported = False
 
 
 def yield_to_live_hosts() -> int:
-    """Lowers this process's scheduling priority to TEST_NICENESS, unless it
-    is lower already, so that every process it starts afterwards inherits
-    that priority: a display server, a host, agentctl and the hosts it starts,
-    a compiler. Says so once on standard error. Returns the niceness now."""
+    """Makes this process background work (cpu_weight.move_to_background: a
+    background scope, off the cores kept for live hosts) and lowers its
+    scheduling priority to TEST_NICENESS, unless it is lower already, so that
+    every process it starts afterwards runs the same way: a display server, a
+    host, agentctl and the hosts it starts, a compiler. Says once on standard
+    error where it runs. Returns the niceness now."""
     global _yield_reported
+    placed = cpu_weight.move_to_background()
     if os.getpriority(os.PRIO_PROCESS, 0) < TEST_NICENESS:
         os.setpriority(os.PRIO_PROCESS, 0, TEST_NICENESS)
     niceness = os.getpriority(os.PRIO_PROCESS, 0)
     if not _yield_reported:
         _yield_reported = True
-        print(f"private_display: test processes run at niceness {niceness}, and their hosts draw with "
+        group = placed.get("topGroup") or {}
+        where = (f"in {placed['unit']} in {group.get('name')} (CPU weight {group.get('weight')})"
+                 if placed["kind"] == "background" else f"in {placed['cgroup']}, not in a background scope")
+        where += f" on CPUs {placed.get('cpus')}"
+        print(f"private_display: test processes run {where} at niceness {niceness}, and their hosts draw with "
               f"LP_NUM_THREADS={os.environ.get('LP_NUM_THREADS', TEST_LLVMPIPE_THREADS)} llvmpipe threads, "
               "below the live hosts", file=sys.stderr)
     return niceness
@@ -200,7 +217,8 @@ def child_environment(display: OwnDisplay | None = None, *, poison_freed: bool =
     false, for a test that needs the allocator as it ships. The application
     draws with TEST_LLVMPIPE_THREADS rasterizer threads unless LP_NUM_THREADS
     is set, and this process yields to live hosts (yield_to_live_hosts), so
-    the application started with this environment inherits TEST_NICENESS.
+    the application started with this environment runs as background work
+    at TEST_NICENESS.
 
     Raises RuntimeError when a private display was wanted and there is none.
     The alternative is using whichever display is around, which puts a window on

@@ -171,10 +171,17 @@ reports you relay.
   touches destroyed memory fails inside the test. `child_environment` in
   `tools/private_display.py` sets it for every private host, unless a test
   passes `poison_freed=False`.
-- Test hosts yield to the live ones: `child_environment` and the private
-  display run them and everything a test starts at niceness 10, drawing with 4
-  llvmpipe threads (`TEST_NICENESS`, `TEST_LLVMPIPE_THREADS`, with their
-  reasons).
+- Test hosts yield to the live ones (`tools/cpu_weight.py`, README, "Sharing
+  the CPU with tests and builds"). `child_environment` and the private display
+  make the test process background work: a scope of its own in the user
+  manager's `background.slice`, off the cores kept for live hosts, at niceness
+  10, so everything it starts runs the same way, and its hosts draw with 4
+  llvmpipe threads (`TEST_NICENESS`, `TEST_LLVMPIPE_THREADS`). Everything left
+  in that scope ends with the test process, however it ends. The build
+  oracle's cmake, ninja, compiler and linker runs are background work too, and
+  a host `agentctl up` starts or attaches to is a live host: a scope of its
+  own with a high CPU weight, on the kept cores, each thread with a short
+  slice. Start test hosts and builds through these, not beside them.
 - Report a frame-rate measurement together with the load average it was taken
   at; other agents' software-rendered test hosts load the machine heavily.
 

@@ -103,6 +103,7 @@ if __name__ == "__main__":
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import compile_snippet  # noqa: E402
+from cpu_weight import run_in_background  # noqa: E402
 import elf_file  # noqa: E402
 
 SECTION = ".qtra_interface"
@@ -317,8 +318,8 @@ def headers_read(arguments: Sequence[str], directory: Path, source: Path) -> lis
     The compiler is asked again rather than read from the build's own depfiles,
     which Ninja consumes into its log while the build runs."""
     with tempfile.NamedTemporaryFile(suffix=".d") as depfile:
-        subprocess.run(preprocessor_command(arguments, directory, source) + ["-M", "-MF", depfile.name, str(source)],
-                       cwd=directory, check=True, stdout=subprocess.DEVNULL)
+        run_in_background(preprocessor_command(arguments, directory, source) + ["-M", "-MF", depfile.name, str(source)],
+                          cwd=directory, check=True, stdout=subprocess.DEVNULL)
         text = Path(depfile.name).read_text().replace("\\\n", " ")
     return [p for p in shlex.split(text.partition(":")[2])
             if not p.endswith((".cpp", ".cc", ".c")) and Path(p).resolve() != source.resolve()]
@@ -349,7 +350,7 @@ def preprocessed_digests(arguments: Sequence[str], directory: Path, source: Path
     file each line came from."""
     command = [*preprocessor_command(arguments, directory, source),
                *(f"-D{name}={value}" for name, value in PLACE_MACROS.items()), "-w", "-E", str(source)]
-    done = subprocess.run(command, cwd=directory, capture_output=True)
+    done = run_in_background(command, cwd=directory, capture_output=True)
     if done.returncode != 0:
         raise RuntimeError(f"preprocessing {source} for the identity of its shared classes failed: "
                            + done.stderr.decode(errors="replace").strip()[-1500:])

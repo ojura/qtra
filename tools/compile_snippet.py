@@ -11,7 +11,8 @@ in CMakeLists.txt) that names the target's output, its link libraries and the
 host binary, which a configure the oracle runs must leave unchanged, and the
 oracle reads those from there.
 Every module it builds gets the interface record a host admits it by
-(tools/module_interface.py).
+(tools/module_interface.py). Its cmake, ninja, compiler and linker runs are
+background work (tools/cpu_weight.py), below the hosts that run live.
 
 ``agentctl compile`` is its command line.
 """
@@ -37,6 +38,7 @@ if __name__ == "__main__":
     sys.modules.setdefault("compile_snippet", sys.modules[__name__])
 
 import file_lock
+from cpu_weight import run_in_background
 from read_build_id import BuildIdError, read_build_id
 
 
@@ -625,7 +627,7 @@ def refresh_autogen(build_dir: Path, step: str, guarded: Sequence[Path], *,
     generated = (private or build_dir) / step / "mocs_compilation.cpp"
     earlier = generated.read_bytes() if generated.is_file() else None
     before = {str(path): binary_reading(path) for path in guarded}
-    done = subprocess.run(command, cwd=cwd, capture_output=True, text=True, check=False)
+    done = run_in_background(command, cwd=cwd, capture_output=True, text=True, check=False)
     after = {str(path): binary_reading(path) for path in guarded}
     changed = [name for name in before if before[name] != after[name]]
     if changed:
@@ -930,8 +932,8 @@ def configure_tree(build_dir: Path, checkout: Path,
                                f"{CONFIGURE_PRESET!r} preset writes ({preset_tree(checkout)}); configure {build_dir} "
                                "yourself or name that tree")
     options, qt = qt_found if qt_found is not None else qt_location(checkout)
-    done = subprocess.run(["cmake", "--preset", CONFIGURE_PRESET, "-S", str(checkout), *options], cwd=checkout,
-                          capture_output=True, text=True, check=False)
+    done = run_in_background(["cmake", "--preset", CONFIGURE_PRESET, "-S", str(checkout), *options], cwd=checkout,
+                             capture_output=True, text=True, check=False)
     if done.returncode != 0:
         raise BuildOracleError(f"configuring {build_dir} with the {CONFIGURE_PRESET!r} preset and Qt from "
                                f"{qt['variable']} in {qt['from']} ({qt['value']}) failed: "
@@ -1072,7 +1074,8 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
                                            "that configuring must leave alone; name it with --host-binary, or configure "
                                            f"by hand (cmake {compile_db.parent}) and compare it yourself")
                 before = {str(path): binary_reading(path) for path in guarded}
-                done = subprocess.run(["cmake", str(compile_db.parent)], capture_output=True, text=True, check=False)
+                done = run_in_background(["cmake", str(compile_db.parent)], capture_output=True, text=True,
+                                         check=False)
                 if done.returncode != 0:
                     raise BuildOracleError(f"configuring {compile_db.parent} again failed: {done.stderr.strip()[-2000:]}")
                 after = {str(path): binary_reading(path) for path in guarded}
@@ -1163,13 +1166,13 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
         for index, (step, directory) in enumerate(steps):
             listing = staging.with_name(f"{staging.name}.{index}.d")
             listings.append((listing, directory))
-            completed = subprocess.run([*step, "-MD", "-MF", str(listing)], cwd=directory, check=False)
+            completed = run_in_background([*step, "-MD", "-MF", str(listing)], cwd=directory, check=False)
             if completed.returncode != 0:
                 raise BuildOracleError(f"compiler exited with status {completed.returncode}"
                                        + (f" compiling {units[index][1]}" if compiles else ""))
         try:
             if compiles:
-                completed = subprocess.run(command, cwd=entry.directory, check=False)
+                completed = run_in_background(command, cwd=entry.directory, check=False)
                 if completed.returncode != 0:
                     raise BuildOracleError(f"linking the {len(objects)} objects exited with status {completed.returncode}")
             if not staging.is_file():

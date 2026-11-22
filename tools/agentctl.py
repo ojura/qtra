@@ -1579,7 +1579,15 @@ def stopped_with_checks(watch: Any, error: BaseException, compact: bool) -> bool
 def host_up(args: argparse.Namespace) -> int:
     """agentctl up: attach to the host on the socket, or start one, and bring
     the manifest's modules up in it. Run again after a crash, it starts a new
-    host and brings the same modules up with the manifest's requests."""
+    host and brings the same modules up with the manifest's requests.
+
+    The host runs as a live host (cpu_weight.live_host_command,
+    cpu_weight.place_live_host): in a scope of its own with a high CPU weight,
+    on the cores kept for live hosts, each thread with a short slice. A host it
+    starts starts there, and a host it attaches to is moved there. A caller
+    that runs as background work, such as a test, leaves its host as it is.
+    The report's "cpu" says where the host runs."""
+    import cpu_weight
     import file_lock
     import host_state
 
@@ -1621,8 +1629,9 @@ def host_up(args: argparse.Namespace) -> int:
                         raise ValueError(f"build the host first: {binary}")
                     log = open(args.log, "ab") if args.log else subprocess.DEVNULL
                     try:
-                        process = subprocess.Popen([str(binary), "--agent-socket", str(socket_path)],
-                                                   cwd=str(build), stdout=log, stderr=log, start_new_session=True)
+                        process = subprocess.Popen(
+                            cpu_weight.live_host_command([str(binary), "--agent-socket", str(socket_path)]),
+                            cwd=str(build), stdout=log, stderr=log, start_new_session=True)
                     finally:
                         if args.log:
                             log.close()
@@ -1637,6 +1646,11 @@ def host_up(args: argparse.Namespace) -> int:
                     time.sleep(.1)
                     client = attach_host(socket_path)
             hello = verify_host(client, manifest.get("name"))
+            # A host this call started is in its scope on its cores already, and
+            # its threads get their slice here; one it attached to is moved there
+            # too, unless only a plan was asked for.
+            cpu = (cpu_weight.placement(int(hello["pid"])) if args.plan
+                   else cpu_weight.place_live_host(int(hello["pid"])))
             stash = None
             if args.stash_file and not args.plan:
                 stash = persist_stash(client, Path(args.stash_file).expanduser().resolve(), restore=process is not None)
@@ -1662,8 +1676,8 @@ def host_up(args: argparse.Namespace) -> int:
         finally:
             if client is not None:
                 client.close()
-    print_json({"pid": hello["pid"], "socket": str(socket_path), "started": process is not None, **report},
-               args.compact)
+    print_json({"pid": hello["pid"], "socket": str(socket_path), "started": process is not None, "cpu": cpu,
+                **report}, args.compact)
     return code
 
 
@@ -1950,7 +1964,10 @@ def build_parser() -> argparse.ArgumentParser:
                     "came from (sameCodeDespite in the report). After a crash it starts a new host and "
                     "brings the same modules up again. It reads the host before its first write and after its "
                     "last, and its report's checks compare the two (tools/host_state.py), with what the "
-                    "manifest's \"keep\" field lists; a failed check makes the exit code 1.",
+                    "manifest's \"keep\" field lists; a failed check makes the exit code 1. The host runs as a "
+                    "live host, in a scope of its own with a high CPU weight on the cores kept for live hosts, "
+                    "unless the caller runs as background work, as a test does (tools/cpu_weight.py); the "
+                    "report's cpu says where.",
     )
     up.add_argument("manifest", help='JSON: {"host": <binary>, "name": <hello name>, "modules": [{"path", "request"}]}')
     up.add_argument("--build-dir", default=None,

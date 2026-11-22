@@ -1439,6 +1439,45 @@ frame still runs inside `paintGL()`, where `qtra::drawingWidget()`
 (`include/agent/painting.h`) names the widget by Qt's own mark of its
 painting.
 
+### Sharing the CPU with tests and builds
+
+A live host draws every frame on its GUI thread, which wakes a few hundred
+times per frame, while test hosts, their display servers and builds take every
+CPU they can get. `tools/cpu_weight.py` keeps them apart, with no root needed:
+
+| | test processes, their displays and hosts; the build oracle's cmake, ninja, compiler and linker runs | a host `agentctl up` starts or attaches to |
+|---|---|---|
+| systemd user scope | a scope of its own in `background.slice` (CPUWeight 30, shared by all of them) | a scope of its own beside `app.slice` and `session.slice`, CPUWeight 1000 |
+| cores | every CPU except the two fastest physical cores with their SMT siblings | those two cores |
+| slice | the default | 100 µs for every thread |
+
+The weight decides how a contended CPU is shared between groups. The cores keep
+background work off the cores the live host's threads run on, because an
+efficiency core or a busy SMT sibling makes each frame take longer even when
+the GUI thread never waits. The slice decides how long a woken thread waits for
+the task that runs on its CPU: with the default 2.8 ms slice, the live party
+host's GUI thread waited 11.0 ms per frame for a CPU at load 31 to 36, and with
+100 µs it waited 1.2 ms. The weight alone did not shorten that wait.
+
+`child_environment` and `OwnDisplay` (`tools/private_display.py`) make the test
+process background work before it starts anything, so everything it starts,
+directly or through `agentctl`, runs the same way. A test process gets a scope
+of its own even inside another test's, and a watcher ends everything left in
+it once it ends, however it ends, so a host or a display server it started does
+not keep drawing after it. `agentctl up` called from background work leaves
+the host it starts or attaches to as it is, so a test's host stays a test's
+host. `up`'s report says where the host runs under `cpu`, and
+
+```bash
+python3 tools/cpu_weight.py show PID            # scope, weights, cores and slice of a process
+python3 tools/cpu_weight.py live PID            # make a running host a live host
+python3 tools/cpu_weight.py background PID...   # make running processes background work
+```
+
+Builds run by hand (`cmake --build`) run where the shell runs, in `app.slice`,
+on every core. Without a user manager on the bus, processes stay in the group
+they were started in, and the cores and the slice are set all the same.
+
 ### Checking the host before and after a change
 
 `reload`, `up` and `patch --deliver` read the host just before their first
