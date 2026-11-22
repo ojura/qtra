@@ -1537,7 +1537,7 @@ void main() {
         for (const auto& owner : owners_) if (owner.object && owner.geometry.translucent
             && (!owner.geometry.translucentActive || owner.geometry.translucentActive())) transparent.push_back(&owner.geometry);
         transparentDraws_ = 0;
-        const auto legacy = [&](float far, float near, DepthSlice::Part part) {
+        const auto translucentPasses = [&](float far, float near, DepthSlice::Part part) {
             if (far <= near) return;
             slice.farDepth = far; slice.nearDepth = near; slice.part = part;
             for (const auto* passes : transparent) {
@@ -1554,11 +1554,11 @@ void main() {
                 if (groundDepth(bounds.top() / height) > near
                     && groundDepth((bounds.y() + bounds.height()) / height) <= far) grounds.push_back(index);
             }
-            if (grounds.empty()) { legacy(far, near, DepthSlice::Whole); return; }
-            legacy(far, near, DepthSlice::FarOfGround);
+            if (grounds.empty()) { translucentPasses(far, near, DepthSlice::Whole); return; }
+            translucentPasses(far, near, DepthSlice::FarOfGround);
             slice.farDepth = far; slice.nearDepth = near; slice.part = DepthSlice::Whole;
             for (const auto index : grounds) drawSprite(index, true, &slice);
-            legacy(far, near, DepthSlice::NearOfGround);
+            translucentPasses(far, near, DepthSlice::NearOfGround);
         };
         float far = cameraFar;
         for (std::size_t index = 0; index < sprites_.size();) {
