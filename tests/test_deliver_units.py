@@ -687,6 +687,10 @@ class DeliveryPlan(unittest.TestCase):
             return self.modules
         if method == "patch.check":
             return [{"symbol": name, "code": 0} for name in params["symbols"]]
+        if method == "patch.entries":
+            # Read by the supersession proposal a dry run attaches to an
+            # earlier delivery's refusal; no entry is redirected here.
+            return []
         self.fail(f"dry-run planning made an unexpected RPC: {method}")
 
     def plan(self, units=None, name="plan", functions=(), dry_run=True):
