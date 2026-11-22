@@ -47,6 +47,9 @@ class Desktop:
         self.bound = {}
         self.fullscreen_bound = {}
         self.last_error = ''
+        # Why the last refresh did or did not take the host as ready, and how
+        # long the host took to answer (status "readiness").
+        self.readiness = {'ready': False, 'reason': 'not asked yet', 'seconds': 0.0}
         self.tab = self.display.keysym_to_keycode(XK.string_to_keysym('Tab'))
         self.f11 = self.display.keysym_to_keycode(XK.string_to_keysym('F11'))
         numlock = self.display.keysym_to_keycode(XK.string_to_keysym('Num_Lock'))
@@ -80,14 +83,26 @@ class Desktop:
                 continue
         return result
 
+    # How long a refresh waits for the host. The host answers on its GUI
+    # thread between frames: the party's live host within about 70 ms, a
+    # software-rendered test host within a frame of up to about 0.9 s at a
+    # load of 10, which half a second did not cover.
+    HOST_ANSWER_SECONDS = 2
+
     def refresh(self):
+        started = time.monotonic()
+        reason = ''
         try:
-            with AgentClient(self.agent_socket, timeout=.5) as client:
+            with AgentClient(self.agent_socket, timeout=self.HOST_ANSWER_SECONDS) as client:
                 hello = client.request('hello', {})
-                ready = hello.get('name') == host_name() and hello.get('uid') == os.getuid()
-                ready = ready and client.request('object.get', {'objectName': 'partyReturnAction', 'property': 'enabled'})
-        except (OSError, RuntimeError):
-            ready = False
+                if hello.get('name') != host_name() or hello.get('uid') != os.getuid():
+                    reason = f"the host on the socket is {hello.get('name')!r} of uid {hello.get('uid')}"
+                elif not client.request('object.get', {'objectName': 'partyReturnAction', 'property': 'enabled'}):
+                    reason = 'the stage has not enabled its return action'
+        except (OSError, RuntimeError) as problem:
+            reason = f'the host did not answer: {type(problem).__name__}: {problem}'
+        ready = not reason
+        self.readiness = {'ready': ready, 'reason': reason, 'seconds': round(time.monotonic() - started, 3)}
         windows = self.spotify_windows() if ready else {}
         binding_errors, installed = [], False
         # Each shortcut owns its own grabs: an F11 conflict must leave the
@@ -382,6 +397,7 @@ def serve(data, agent_socket, state=None, listen_fd=None, lock_fd=None):
                             elif action in ('status', 'stop'):
                                 result = {'pid': os.getpid(), 'agentSocket': str(agent_socket),
                                           'windows': sorted(desktop.bound), 'fullscreenWindows': sorted(desktop.fullscreen_bound),
+                                          'readiness': desktop.readiness,
                                           'error': desktop.last_error, 'generation': generation, 'startedAt': started_at,
                                           'reloadAttempt': reload_attempt, 'reloadError': reload_error}
                                 if action == 'stop':
