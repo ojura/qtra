@@ -194,6 +194,55 @@ class AgentClientTests(unittest.TestCase):
                     self.assertLess(time.monotonic() - started, 5)
                 stop.set()
 
+    def test_the_late_answer_of_a_request_given_up_on_does_not_answer_the_next(self) -> None:
+        # The host answers the first request after the client has stopped
+        # waiting for it. The next request gets its own answer, and every one
+        # after it too, instead of each taking the answer before its own.
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "agent.sock"
+            slow_sent = threading.Event()
+
+            def handler(agent: FakeAgent, connection: socket.socket) -> None:
+                slow = agent.receive(connection)
+                second = agent.receive(connection)
+                agent.send(connection, {"id": slow["id"], "ok": True, "result": {"answers": "slow"}})
+                slow_sent.set()
+                agent.send(connection, {"id": second["id"], "ok": True, "result": {"answers": "second"}})
+                third = agent.receive(connection)
+                agent.send(connection, {"id": third["id"], "ok": True, "result": {"answers": "third"}})
+
+            with FakeAgent(path, handler):
+                with AgentClient(os.fspath(path), timeout=0.3) as client:
+                    with self.assertRaises(TimeoutError):
+                        client.request("module.list")
+                    client.timeout = 5
+                    self.assertEqual(client.request("hello"), {"answers": "second"})
+                    self.assertEqual(client.request("hello"), {"answers": "third"})
+                    self.assertTrue(slow_sent.is_set())
+                    self.assertEqual([late["result"] for late in client.late_answers], [{"answers": "slow"}])
+
+    def test_an_answer_to_no_request_fails_that_request_alone(self) -> None:
+        # An answer whose id the client never sent, or already took, is the
+        # host's fault: the request waiting fails with its own code, and its
+        # own answer, when it comes, does not answer the next request.
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "agent.sock"
+
+            def handler(agent: FakeAgent, connection: socket.socket) -> None:
+                first = agent.receive(connection)
+                agent.send(connection, {"id": 999, "ok": True, "result": {"answers": "nothing sent"}})
+                agent.send(connection, {"id": first["id"], "ok": True, "result": {"answers": "first"}})
+                second = agent.receive(connection)
+                agent.send(connection, {"id": second["id"], "ok": True, "result": {"answers": "second"}})
+
+            with FakeAgent(path, handler):
+                with AgentClient(os.fspath(path), timeout=5) as client:
+                    with self.assertRaises(ProtocolError) as refused:
+                        client.request("hello")
+                    self.assertEqual(refused.exception.code, "unexpected_response")
+                    self.assertIn("999", str(refused.exception))
+                    self.assertEqual(client.request("hello"), {"answers": "second"})
+
     def test_agent_error_becomes_protocol_error(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "agent.sock"

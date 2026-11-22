@@ -344,9 +344,9 @@ class ApplicationFields(unittest.TestCase):
 
 
 class TimedOut(unittest.TestCase):
-    """A request that timed out leaves its answer on the connection, and the
-    next request would take it: the readings stop there, the reading before
-    a change stops the change before it writes, and the one after reports it."""
+    """A request that timed out says the host does not answer within the
+    timeout: the readings stop there, the reading before a change stops the
+    change before it writes, and the one after reports it."""
 
     class Client:
         def __init__(self) -> None:

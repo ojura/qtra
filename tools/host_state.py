@@ -304,8 +304,9 @@ class Watch:
         self.first: dict | None = None
         self.incoming: list[dict] = []
         self.records: dict[str, dict | None] = {}
-        # Why the connection is not read further: a request that timed out
-        # leaves its answer outstanding, and the next request would take it.
+        # Why the host is not read further: a request that timed out says the
+        # host does not answer within the timeout, and every further request
+        # would wait as long.
         self.broken: str | None = None
 
     @property
@@ -449,7 +450,7 @@ class Watch:
         try:
             reading[name] = fetch()
         except TimeoutError as exc:
-            self.broken = f"a request timed out ({exc}), so the connection holds an answer still to come"
+            self.broken = f"a request timed out ({exc}), so the host is not read further"
             reading["errors"][name] = str(exc)
         except (ProtocolError, OSError, ValueError) as exc:
             reading["errors"][name] = str(exc)
@@ -533,7 +534,7 @@ class Watch:
                 try:
                     ran = run_snippet(self.client, module, None, spec["request"], None, self.timeout)
                 except TimeoutError as exc:
-                    self.broken = f"a request timed out ({exc}), so the connection holds an answer still to come"
+                    self.broken = f"a request timed out ({exc}), so the host is not read further"
                     reading["answers"][key] = {"module": module, "error": str(exc)}
                     continue
                 except ProtocolError as exc:

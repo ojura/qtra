@@ -63,6 +63,14 @@ class AgentClient:
         # for fewer with event.subscribe.
         self._deferred_events: Deque[JsonObject] = deque()
         self._next_id = 1
+        # Requests whose exchange ended without their answer: one that timed
+        # out, or was interrupted, or failed on an answer to no request. The
+        # host still answers each, later, and that answer belongs to no request
+        # the client waits for; it is dropped when it arrives, instead of
+        # answering the request then waiting and every one after it.
+        self._abandoned: set[int] = set()
+        # The late answers dropped so far, for a caller that wants to see them.
+        self.late_answers: list[JsonObject] = []
 
     def __enter__(self) -> "AgentClient":
         self.connect()
@@ -124,21 +132,39 @@ class AgentClient:
         """
         request_id = self._next_id
         self._next_id += 1
-        self.send({"id": request_id, "command": command, "params": dict(params or {})})
-        deadline = time.monotonic() + (self.timeout if timeout is None else timeout)
-
-        while True:
-            message = self.receive(deadline=deadline)
-            if "event" in message:
-                if on_event is not None:
-                    on_event(message)
-                self._deferred_events.append(message)
-                continue
-            if message.get("id") != request_id:
+        try:
+            self.send({"id": request_id, "command": command, "params": dict(params or {})})
+            deadline = time.monotonic() + (self.timeout if timeout is None else timeout)
+            while True:
+                message = self.receive(deadline=deadline)
+                if "event" in message:
+                    if on_event is not None:
+                        on_event(message)
+                    self._deferred_events.append(message)
+                    continue
+                if message.get("id") == request_id:
+                    return message
+                if self.dropped_late(message):
+                    continue
+                # An answer to no request this client sent or still waits for
+                # is the host's fault, and fails this request alone.
                 raise ProtocolError(
-                    f"unexpected response id {message.get('id')!r}; expected {request_id!r}"
+                    f"unexpected response id {message.get('id')!r}; expected {request_id!r}",
+                    "unexpected_response",
                 )
-            return message
+        except BaseException:
+            self._abandoned.add(request_id)
+            raise
+
+    def dropped_late(self, message: Mapping[str, Any]) -> bool:
+        """Whether `message` is the late answer of a request this client gave
+        up on, which it then drops."""
+        answered = message.get("id")
+        if not isinstance(answered, int) or answered not in self._abandoned:
+            return False
+        self._abandoned.discard(answered)
+        self.late_answers.append(dict(message))
+        return True
 
     def request(
         self,
@@ -193,6 +219,8 @@ class AgentClient:
         while True:
             message = self.receive(deadline=deadline)
             if "event" not in message:
+                # A late answer of a request given up on; no request waits.
+                self.dropped_late(message)
                 continue
             if on_event is not None:
                 on_event(message)
