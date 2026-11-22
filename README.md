@@ -1875,9 +1875,10 @@ python3 tools/agentctl.py run --id <module> --request '{"action": "bind"}'
 
 `--dry-run` prints the plan and builds nothing; `--build-only` builds the
 module and does not load it, so a procedure loads and binds it in separate
-steps; without either, agentctl loads and binds it at once. The plan is worked
-out in this order, and each step refuses with what blocks it and what would
-remove it (`tools/deliver_units.py`):
+steps; without either, agentctl loads and binds it at once. An empty delivery
+without an explicit bind hook or precondition returns the plan without building
+or loading a module. The planner works through these steps and explains what
+blocks delivery and how to proceed when a check fails (`tools/deliver_units.py`):
 
 1. The base: the revision and exact unit blobs in the running executable's
    interface record, read through `/proc/<pid>/exe`. If a recorded blob is

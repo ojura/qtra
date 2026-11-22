@@ -379,7 +379,7 @@ def deliver_command(client: AgentClient, args: argparse.Namespace) -> tuple[int,
             precondition=args.precondition, at_bind=args.at_bind, dry_run=args.dry_run and not args.build_only)
     except inline_patch.PatchRefused as refused:
         return 1, {"refused": refused.reasons}
-    if args.dry_run or args.build_only:
+    if args.dry_run or args.build_only or delivery.module is None:
         return 0, delivery.to_json()
     module_id, bound = deliver_units.load_and_bind(client, delivery)
     return (0 if bound.get("bound") else 1), {"moduleId": module_id, "bound": bound,

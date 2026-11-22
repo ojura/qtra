@@ -552,14 +552,16 @@ def declared_in_project(name: str, repository: pathlib.Path) -> bool:
 
 def named_not_delivered(named: Iterable[str], members: dict[str, Any], adapters: dict[str, str],
                         optimized_only: list[str], tree_only: list[str], base_only: list[str],
-                        left: list[str]) -> list[dict[str, str]]:
+                        left: list[str], delivered_earlier: dict[str, str]) -> list[dict[str, str]]:
     """Each function the operator named by its symbol that the delivery does
     not bind, and why."""
     found = []
     for name in sorted(n for n in named if not n.startswith("@")):
         if name in members or name in adapters:
             continue
-        if name in optimized_only:
+        if name in delivered_earlier:
+            why = f"earlier delivery {delivered_earlier[name]} already runs the verified code"
+        elif name in optimized_only:
             why = "its optimized code differs, and the source comparison does not explain why"
         elif name in tree_only:
             why = "only the tree has it: the module takes it as its own code where the delivered code calls it"
@@ -1677,14 +1679,14 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
                         retiredElsewhere=retired_elsewhere, changedObjects=changed_objects,
                         own=own, layouts=layouts, acceptHeaders=accept_now, notReached=not_reached,
                         namedNotDelivered=named_not_delivered(named, members, adapters, optimized_only,
-                                                              tree_only, base_only, left),
+                                                              tree_only, base_only, left, delivered_earlier),
                         earlierDeliveries=[{"moduleId": d.module_id, "path": d.path,
                                             "sameTree": d.module_id in same_tree,
                                             "alreadyDelivered": sorted(already.get(d.module_id, set())),
                                             "namesResolvedIntoIt": sorted(n for n, m in resolving.taken.items()
                                                                           if m == d.module_id)}
                                            for d in earlier])
-    if dry_run:
+    if dry_run or (not members and not adapter_list and not at_bind and not precondition):
         return delivery
 
     # 10: build the module: the extracted units, the adapters, the shell.

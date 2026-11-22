@@ -307,7 +307,7 @@ class NamedNotDelivered(unittest.TestCase):
     def test_each_named_function_left_out_says_why(self) -> None:
         found = deliver_units.named_not_delivered(
             ["member", "@unit.cpp", "adapted", "same", "fresh", "kept", "gone", "untouched"],
-            {"member": {}}, {"adapted": "adapter"}, ["same"], ["fresh"], ["gone"], ["kept"])
+            {"member": {}}, {"adapted": "adapter"}, ["same"], ["fresh"], ["gone"], ["kept"], {})
         why = {entry["name"]: entry["why"] for entry in found}
         self.assertEqual(set(why), {"same", "fresh", "kept", "gone", "untouched"})
         self.assertIn("optimized code differs", why["same"])
@@ -340,6 +340,21 @@ class BuildOnly(unittest.TestCase):
             code, answer = agentctl.deliver_command(client, args)
         self.assertEqual((code, answer), (0, {"module": "/w/delivery.so"}))
         self.assertIs(calls["dry_run"], False)
+        load_and_bind.assert_not_called()
+        client.request.assert_not_called()
+
+    def test_the_normal_command_does_not_load_an_empty_delivery(self) -> None:
+        import agentctl
+        from unittest import mock
+
+        client = mock.Mock()
+        args = agentctl.build_parser().parse_args(["patch", "--deliver", "unit.cpp", "--workdir", "/w"])
+        empty = mock.Mock(module=None, to_json=lambda: {"module": None})
+        with mock.patch.object(deliver_units, "plan_delivery", return_value=empty) as plan, \
+                mock.patch.object(deliver_units, "load_and_bind") as load_and_bind:
+            code, answer = agentctl.deliver_command(client, args)
+        self.assertEqual((code, answer), (0, {"module": None}))
+        self.assertIs(plan.call_args.kwargs["dry_run"], False)
         load_and_bind.assert_not_called()
         client.request.assert_not_called()
 
@@ -594,9 +609,9 @@ class DeliveryPlan(unittest.TestCase):
             return [{"symbol": name, "code": 0} for name in params["symbols"]]
         self.fail(f"dry-run planning made an unexpected RPC: {method}")
 
-    def plan(self, units=None, name="plan", functions=()):
+    def plan(self, units=None, name="plan", functions=(), dry_run=True):
         return deliver_units.plan_delivery(self, units=units or [self.UNIT], build_dir=self.build,
-                                           workdir=self.build / name, dry_run=True, functions=functions)
+                                           workdir=self.build / name, dry_run=dry_run, functions=functions)
 
     def test_a_second_plan_does_not_reuse_a_delivery_after_its_inline_header_changes(self):
         from unittest import mock
@@ -617,10 +632,14 @@ class DeliveryPlan(unittest.TestCase):
                   "members": [{"name": "value", "role": "entry", "replacement": "0x1"}],
                   "ownChanged": ["count"]}
         with mock.patch.object(deliver_units, "run_module", return_value=status) as rpc:
-            unchanged = self.plan(name="unchanged")
+            with mock.patch.object(deliver_units, "compile_module") as compiler:
+                unchanged = self.plan(name="unchanged", functions=["value"], dry_run=False)
+            compiler.assert_not_called()
+            self.assertIsNone(unchanged.module)
             self.assertEqual(unchanged.members, [])
             self.assertTrue(unchanged.earlierDeliveries[0]["sameTree"])
             self.assertEqual(unchanged.earlierDeliveries[0]["alreadyDelivered"], ["value"])
+            self.assertIn("already runs the verified code", unchanged.namedNotDelivered[0]["why"])
 
             header.write_text(text.replace("N", "11"))
             self.assertEqual(self.git("hash-object", self.UNIT), first.units[0]["treeBlob"])
