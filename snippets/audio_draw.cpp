@@ -34,7 +34,7 @@ void drawAudioFrame(void* data)
             scene::DepthSlice::disable(program);
         }
     };
-    if (!(frame.triangleCount == 0)) {
+    if (frame.triangleCount != 0) {
         frame.glowProgram.bind();
         frame.glowProgram.setUniformValue("projection", frame.preparedProjection);
         bindSlice(frame.glowProgram);
@@ -44,7 +44,7 @@ void drawAudioFrame(void* data)
         frame.glowProgram.release();
     }
 
-    if (!(frame.pointCount == 0)) {
+    if (frame.pointCount != 0) {
         gl->glEnable(GL_PROGRAM_POINT_SIZE);
         frame.pointProgram.bind();
         frame.pointProgram.setUniformValue("projection", frame.preparedProjection);

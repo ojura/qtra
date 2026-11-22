@@ -271,7 +271,8 @@ not follow them.
   send `snippet.replace` with the pairs of module IDs. Omitting `apply` checks
   readiness while the outgoing modules continue to draw. `apply: true` repeats
   every check before selecting the set in one GUI-thread call between paints.
-  An outdated outgoing ID, a different compiled runtime, a missing participant
+  Both modules must pass interface admission and declare the same non-object
+  executor. An outdated outgoing ID, a different compiled runtime, a missing participant
   or an operation still in progress returns `ready: false` and a reason. On
   success `applied` is true. `unconfirmed` lists any incoming IDs that did not
   write their installed mark after selection; inspect those before proceeding.

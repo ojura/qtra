@@ -1394,6 +1394,15 @@ void RuntimeAgent::replaceSnippets(Client client, const QJsonValue& requestId, c
             refuse(QStringLiteral("each pair must identify one distinct installed module and its successor"));
             return;
         }
+        if (old->admittedBy != QStringLiteral("interface") || next->admittedBy != QStringLiteral("interface")) {
+            refuse(QStringLiteral("%1: coordinated replacement requires interface admission of both modules").arg(old->name));
+            return;
+        }
+        if (old->declaredExecutor.isEmpty() || old->declaredExecutor == QStringLiteral("object") ||
+            old->declaredExecutor != next->declaredExecutor) {
+            refuse(QStringLiteral("%1: both drawing modules must declare the same non-object executor").arg(old->name));
+            return;
+        }
         names.insert(old->name);
         const auto* a = old->replacement();
         const auto* b = next->replacement();

@@ -60,6 +60,10 @@ struct Generation {
     }
     static void release(const RuntimeAgentHost* host)
     {
+        if (QThread::currentThread() != QCoreApplication::instance()->thread()) {
+            host->fail(host->invocation_context, "this drawing runtime needs the GUI thread");
+            return;
+        }
         if (runtime->owner != &replacement) {
             host->complete_json(host->invocation_context, "{\"removed\":false}");
             return;

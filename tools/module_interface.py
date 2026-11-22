@@ -438,7 +438,8 @@ def header_differences(first: dict | None, second: dict | None, names: Iterable[
     return [name for name in wanted if a.get(name, {}).get("digest") != b.get(name, {}).get("digest")]
 
 
-def retained_runtime(data: bytearray, compilations, shares: list[dict]) -> str | None:
+def retained_runtime(data: bytearray, compilations: Sequence[tuple[Sequence[str], Path, Path]],
+                     shares: list[dict]) -> str | None:
     """Write the compiled identity used by a renderer adopting an existing runtime.
 
     The drawing translation unit supplies the new callback. Compare the actual
@@ -455,7 +456,7 @@ def retained_runtime(data: bytearray, compilations, shares: list[dict]) -> str |
     data[section.offset:section.offset + section.size] = bytes(section.size)
     parts = []
     drawings = 0
-    for args, directory, source in compilations:
+    for args, directory, _source in compilations:
         if "-c" not in args or "-o" not in args:
             return ""
         obj = directory / args[args.index("-o") + 1]
