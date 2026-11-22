@@ -1023,7 +1023,13 @@ int main(int argc, char** argv)
         std::vector<void*> observed;
         transactional.setObserver([&](void* addr) { observed.push_back(addr); });
         const auto before = transactional.entries();
-        const auto trapBefore = trapListing(transactional, trapUpper.id);
+        auto trapBefore = trapListing(transactional, trapUpper.id);
+        const auto totalsBefore = runtime_agent::trapGatewayTotals();
+        struct sigaction handlerBefore{};
+        if (::sigaction(SIGTRAP, nullptr, &handlerBefore) != 0
+            || (handlerBefore.sa_flags & SA_SIGINFO) == 0 || totalsBefore.sigtrapAction != "gateways") {
+            return 2;
+        }
         auto entryListing = [&] {
             for (const QJsonValue& item : transactional.entries()) {
                 if (item.toObject().value(QStringLiteral("selectedBinding")).toString()
@@ -1041,7 +1047,15 @@ int main(int argc, char** argv)
             return runtime_agent::pageProtectionOf(addr, protection, why) && protection == expected;
         };
         auto unchanged = [&] {
-            return transactional.entries() == before && observed.empty()
+            struct sigaction handlerNow{};
+            const auto totals = runtime_agent::trapGatewayTotals();
+            return ::sigaction(SIGTRAP, nullptr, &handlerNow) == 0
+                && handlerNow.sa_flags == handlerBefore.sa_flags
+                && handlerNow.sa_sigaction == handlerBefore.sa_sigaction
+                && totals.handlerInstalled == totalsBefore.handlerInstalled
+                && totals.sigtrapAction == totalsBefore.sigtrapAction
+                && totals.sites == totalsBefore.sites && totals.trapsTaken == totalsBefore.trapsTaken
+                && transactional.entries() == before && observed.empty()
                 && *wordA == upperReplacement && *wordB == upperReplacement && *neighborB == lowerReplacement
                 && hasProtection(pageA, PROT_READ) && hasProtection(pageB, PROT_READ);
         };
@@ -1073,6 +1087,21 @@ int main(int argc, char** argv)
         check(restoreFailed == RUNTIME_AGENT_PATCH_UNBIND_REFUSED
                   && releaseFault.observedWrite && unchanged() && error.contains("restore slot page protection"),
               QStringLiteral("failure after both stores rolls back words, permissions and ownership: %1").arg(error));
+
+        using WordCall = long (*)(long);
+        constexpr long sample = 23;
+        const auto viaWordA = reinterpret_cast<WordCall>(*wordA)(sample);
+        const auto viaWordB = reinterpret_cast<WordCall>(*wordB)(sample);
+        const auto viaTrap = trap_many_table[3](sample);
+        const auto totalsAfterCall = runtime_agent::trapGatewayTotals();
+        const auto trapAfterCall = trapListing(transactional, trapUpper.id);
+        check(viaWordA == manyReplacement0(sample) && viaWordB == manyReplacement0(sample)
+                  && viaTrap == manyReplacement0(sample)
+                  && totalsAfterCall.trapsTaken == totalsBefore.trapsTaken + 1
+                  && trapAfterCall.value(QStringLiteral("trapsTaken")).toInteger()
+                      == trapBefore.value(QStringLiteral("trapsTaken")).toInteger() + 1,
+              QStringLiteral("restored words and handler dispatch correctly and only the trap counts a call"));
+        trapBefore = trapAfterCall;
 
         releaseFault = {.denyRestore = pageB, .denyReopen = pageA, .watched = wordB,
                         .expected = original, .persistent = true};
