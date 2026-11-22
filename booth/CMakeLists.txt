@@ -51,7 +51,8 @@ agent_module(agent_snippet_party_dance)
 # A test build of the dance that joins the party's shared objects at a second
 # identity (QTRA_SHARED_IDENTITY_VARIANT, include/agent/shared_object.h), so
 # that tests/test_dance.py can run two builds of the registries in one host.
-# Only an explicit build of this target makes it.
+# The default build leaves it out; the stage suite builds it first
+# (booth-test-builds below).
 add_library(test_party_dance_layout_shift MODULE EXCLUDE_FROM_ALL tests/dance_layout_shift.cpp)
 target_include_directories(test_party_dance_layout_shift PRIVATE ${BOOTH_STAGE_INCLUDES})
 target_compile_definitions(test_party_dance_layout_shift PRIVATE QTRA_SHARED_IDENTITY_VARIANT=shift)
@@ -78,12 +79,18 @@ if(BUILD_TESTING AND Python3_Interpreter_FOUND)
                        "booth/README.md says how to install them")
     endif()
 
+    # The targets the stage suite uses that the default build leaves out,
+    # built before it runs.
+    add_test(NAME booth-test-builds
+             COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target test_party_dance_layout_shift)
+    set_tests_properties(booth-test-builds PROPERTIES FIXTURES_SETUP booth-test-builds)
+
     # The stage, dance and window toggle tests, which start private hosts of
     # this configuration's build.
     add_test(NAME booth-stage-tests
              COMMAND ${Python3_EXECUTABLE} -m unittest discover
                      -s ${CMAKE_CURRENT_SOURCE_DIR}/tests -p "test_*.py" -v)
-    set_tests_properties(booth-stage-tests PROPERTIES ENVIRONMENT
+    set_tests_properties(booth-stage-tests PROPERTIES FIXTURES_REQUIRED booth-test-builds ENVIRONMENT
         "PYTHONPATH=${BOOTH_PYTHON_DEPS}:${PROJECT_SOURCE_DIR}/tools;BOOTH_PYTHON_DEPS=${BOOTH_PYTHON_DEPS};RUNTIME_AGENT_TEST_BUILD_DIR=${CMAKE_BINARY_DIR}")
 
     # The request service, its desk, launcher and helpers, without a display.
