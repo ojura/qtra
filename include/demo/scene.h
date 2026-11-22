@@ -1328,7 +1328,7 @@ public:
                 {QStringLiteral("frameSteps"), qint64(frameSteps_)}, {QStringLiteral("frameStepOwners"), int(steps_.size())},
                 {QStringLiteral("window"), windowStatus()}, {QStringLiteral("providerWidgetChanges"), providerChangeStatus()},
                 {QStringLiteral("animationDriver"), QJsonObject{{QStringLiteral("present"), !driver_.isNull()},
-                    {QStringLiteral("running"), driver_ && driver_->isRunning()},
+                    {QStringLiteral("running"), driver_ && driver_->isRunning()}, {QStringLiteral("steps"), qint64(driverSteps_)},
                     {QStringLiteral("scenes"), driver_ ? int(driver_->findChildren<QObject*>(QString::fromLatin1(driverUserName),
                                                                                              Qt::FindDirectChildrenOnly).size()) : 0}}},
                 {QStringLiteral("tags"), tags}, {QStringLiteral("fades"), fades},
@@ -1940,7 +1940,7 @@ void main() {
     void stepFrame()
     {
         ++frameSteps_;
-        if (driver_ && driver_->isRunning()) driver_->advance();
+        if (driver_ && driver_->isRunning()) { driver_->advance(); ++driverSteps_; }
         if (front_) front_->applyVisibility();
         repaintFront();
         std::vector<std::pair<QPointer<QObject>, std::function<void()>>> due;
@@ -2016,6 +2016,8 @@ void main() {
         }
     }
     QPointer<QAnimationDriver> driver_;
+    // The frame steps in which this scene advanced Qt's running animations.
+    quint64 driverSteps_ = 0;
     QPointer<QObject> driverUse_;
     QPointer<QWidget> window_;
     quint64 windowPasses_ = 0, passesWithoutCubeFrame_ = 0;

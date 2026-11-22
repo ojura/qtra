@@ -3704,16 +3704,14 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
                              f"the popup made the window composite outside a frame while it {what}: "
                              + json.dumps(after.get("offFrame"), ensure_ascii=False))
 
+        # The driver counts the frame steps in which it advanced Qt's
+        # animations, so a reading taken after the popup's animations ended
+        # still shows that they ran on it.
+        steps = lambda: self.run_stage()["sceneDepth"]["animationDriver"]["steps"]
+        before_steps = steps()
         self.assertTrue(self.magic("/", enter=False)["commands"]["suggestions"], "the Magic box popup offered nothing")
-        running = []
-
-        def watch():
-            for _ in range(20):
-                running.append(self.run_stage()["sceneDepth"]["animationDriver"]["running"])
-                time.sleep(.05)
-
-        passes_while("opened", watch)
-        self.assertTrue(any(running), "no animation ran on the scene's driver while the popup opened")
+        passes_while("opened", lambda: time.sleep(1))
+        self.assertGreater(steps(), before_steps, "no animation ran on the scene's driver while the popup opened")
         self.magic("", enter=False)
         passes_while("closed", lambda: time.sleep(1))
 
