@@ -7,8 +7,11 @@
 #undef ModuleRegistry
 
 #include <QCoreApplication>
+#include <QElapsedTimer>
 #include <QEvent>
 #include <QFile>
+#include <QLocalServer>
+#include <QLocalSocket>
 #include <QTemporaryDir>
 
 #include <dlfcn.h>
@@ -98,6 +101,79 @@ private:
     std::uint64_t epoch = 0;
     bool closed = false;
     bool readersDrained = false;
+};
+
+// The private historical registry supplies the lower command handler. The
+// fixture supplies the socket and command ABI, not the candidate's routing.
+struct ListingSocket {
+    using Handler = void (*)(void*, void*, const char*);
+    OldRegistry& history;
+    Handler handler = nullptr;
+    void* user = nullptr;
+    QLocalServer server;
+    QLocalSocket client;
+
+    struct Reply { OldRegistry& history; QJsonObject json; };
+
+    ListingSocket(OldRegistry& old, const QString& socket) : history(old)
+    {
+        CHECK(server.listen(socket));
+        client.connectToServer(socket);
+        CHECK(client.waitForConnected(1000));
+        if (!server.hasPendingConnections()) CHECK(server.waitForNewConnection(1000));
+        auto* peer = server.nextPendingConnection();
+        QObject::connect(peer, &QLocalSocket::readyRead, peer, [this, peer] {
+            if (!peer->canReadLine()) return;
+            const auto request = QJsonDocument::fromJson(peer->readLine()).object();
+            CHECK(request.value(QStringLiteral("command")).toString() == QStringLiteral("module.list"));
+            Reply response{history, {{QStringLiteral("id"), request.value(QStringLiteral("id"))}}};
+            CHECK(handler);
+            handler(user, &response, "{}");
+            peer->write(QJsonDocument(response.json).toJson(QJsonDocument::Compact) + '\n');
+            peer->flush();
+        });
+    }
+
+    RuntimeAgentHost host()
+    {
+        RuntimeAgentHost api{};
+        api.struct_size = sizeof(api);
+        api.agent_context = this;
+        api.command_install = [](void* opaque, const char* name, const char* params, Handler call,
+                                 void* user, std::uint64_t* id) -> std::int32_t {
+            auto& self = *static_cast<ListingSocket*>(opaque);
+            CHECK(QString::fromLatin1(name) == QStringLiteral("module.list") && !params && !self.handler);
+            self.handler = call;
+            self.user = user;
+            *id = 1;
+            return 0;
+        };
+        api.command_remove = [](void*, std::uint64_t) -> std::int32_t { return 0; };
+        api.command_continue = [](void* opaque, const char* params) {
+            auto& reply = *static_cast<Reply*>(opaque);
+            CHECK(!params);
+            reply.json.insert(QStringLiteral("ok"), true);
+            reply.json.insert(QStringLiteral("result"), reply.history.list());
+        };
+        api.command_answer = [](void* opaque, const char* json, const char* code, const char*) {
+            auto& reply = *static_cast<Reply*>(opaque);
+            reply.json.insert(QStringLiteral("ok"), !code);
+            if (code) reply.json.insert(QStringLiteral("error"), QJsonObject{{QStringLiteral("code"), QString::fromLatin1(code)}});
+            else reply.json.insert(QStringLiteral("result"), QJsonDocument::fromJson(json).array());
+        };
+        return api;
+    }
+
+    QJsonObject list()
+    {
+        client.write("{\"id\":1,\"command\":\"module.list\"}\n");
+        client.flush();
+        QElapsedTimer time;
+        time.start();
+        while (!client.canReadLine() && time.elapsed() < 1000) QCoreApplication::processEvents();
+        CHECK(client.canReadLine());
+        return QJsonDocument::fromJson(client.readLine()).object();
+    }
 };
 
 void* openModule(const QString& path)
@@ -369,17 +445,37 @@ int main(int argc, char** argv)
     void* retainedHandle = openModule(original);
     auto* retained = history.adopt(oldRecord(retainedHandle, original, &prefix, nullptr, nullptr));
     const auto retainedId = retained->id;
+    static void* retainedRuntime = ::dlsym(retainedHandle, "runtime_agent_snippet_init");
+    CHECK(retainedRuntime);
+    const RuntimeAgentReplacement successorRuntime{"fixture", []() noexcept -> void* { return retainedRuntime; }, nullptr, nullptr};
+    auto successorDescriptor = prefix;
+    successorDescriptor.struct_size = sizeof(successorDescriptor);
+    successorDescriptor.replacement = &successorRuntime;
+    const auto* successor = history.adopt(oldRecord(openModule(second), second, &successorDescriptor, nullptr, nullptr));
+    const auto successorId = successor->id;
+    QObject share(qtra::sharedIndex(true));
+    share.setObjectName(QString::fromLatin1(qtra::sharedEntryPrefix) + QStringLiteral("fixture-identity fixture-object"));
+    QObject join(&share);
+    join.setObjectName(QString::fromLatin1(qtra::joinerPrefix) + original);
+
     const OldContext retainedContext{std::make_shared<int>(0), retained};
     OldReaders oldWriters;
     oldWriters.closeWriters();
     Handover handover(history, &OldRegistry::nextId, [&] { return oldWriters.access(); });
+    ListingSocket socket(history, files.filePath(QStringLiteral("listing.sock")));
+    CHECK(handover.installListing(socket.host(), [&](const QString& name) -> std::optional<quint64> {
+        return name == successor->name ? std::optional<quint64>(successorId) : std::nullopt;
+    }));
+    CHECK(socket.list().value(QStringLiteral("result")).toArray() == history.list());
+
     QString error;
     CHECK(handover.prepare(error) == Handover::Stage::Ready);
     const auto validate = [&](const QJsonArray& current, QString&) {
         auto& candidate = NewRegistry::instance();
         CHECK(&candidate != &fallback && !candidate.borrow());
         CHECK(!candidate.borrowForCallback(candidate.slot(retainedId)));
-        CHECK(current.size() == 1 && history.module(retainedId) == retained);
+        CHECK(current.size() == 2 && history.module(retainedId) == retained);
+        CHECK(socket.list().value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toString() == QStringLiteral("registry_draining"));
         CHECK(retainedContext.module == retained && oldCallbackId(retainedContext) == retainedId);
         return true;
     };
@@ -403,6 +499,7 @@ int main(int argc, char** argv)
     CHECK(error == QStringLiteral("dependent state validation failed"));
     CHECK(!NewRegistry::historicalSelection() && &NewRegistry::instance() == &fallback);
     CHECK(history.module(retainedId) == retained && oldCallbackId(retainedContext) == retainedId);
+    CHECK(socket.list().value(QStringLiteral("result")).toArray() == history.list());
     oldWriters.reopen();
     {
         auto historicalWriter = oldWriters.borrow(retained);
@@ -411,6 +508,18 @@ int main(int argc, char** argv)
     oldWriters.closeWriters();
     CHECK(handover.prepare(error) == Handover::Stage::Ready);
     CHECK(handover.publish(validate, error) == Handover::Publication::Published);
+    const auto accepted = socket.list().value(QStringLiteral("result")).toArray();
+    CHECK(accepted.size() == 2);
+    for (const auto& item : accepted) {
+        const auto row = item.toObject();
+        CHECK(!row.contains(QStringLiteral("stamped")));
+        if (row.value(QStringLiteral("id")).toString() == QString::number(successorId)) {
+            CHECK(row.value(QStringLiteral("runtimePath")).toString() == original);
+            CHECK(row.value(QStringLiteral("shares")).toArray().size() == 1);
+        } else {
+            CHECK(!row.contains(QStringLiteral("retainedRuntime")) && !row.contains(QStringLiteral("shares")));
+        }
+    }
     auto& committed = NewRegistry::instance();
     const auto borrow = committed.borrow();
     CHECK(borrow && history.module(retainedId) == retained && oldCallbackId(retainedContext) == retainedId);

@@ -6,8 +6,8 @@
 #include "agent/errno_text.h"
 #include "agent/module_handover.h"
 #include "agent/module_interface.h"
+#include "agent/module_listing.h"
 #include "agent/patch_service.h"
-#include "agent/shared_object.h"
 #include "agent/trap_gateway.h"
 
 #include <QAbstractButton>
@@ -36,6 +36,7 @@
 #include <cstring>
 #include <exception>
 #include <mutex>
+#include <optional>
 #include <utility>
 
 #include <dlfcn.h>
@@ -1273,70 +1274,12 @@ void RuntimeAgent::handleModuleList(QLocalSocket* socket,
 
 QJsonArray RuntimeAgent::withShares(const QJsonArray& modules) const
 {
-    // The shared objects each module joins, from the core's index of joins
-    // (include/agent/shared_object.h), so the cost is the number of joins.
-    // The rule is equality of one identity per object name: a name joined at
-    // two identities is split. A join whose identity was never written is
-    // reported as a module built without the record step, and a join held by
-    // a generation that another generation of its name has replaced as the
-    // installed one (its "<name>/installed" mark, include/agent/module_handover.h)
-    // is a fault of that module, whose keeper outlived its release; neither
-    // counts towards a split.
-    const QList<qtra::Join> joins = qtra::joins();
-    if (joins.isEmpty()) return modules;
     QMutexLocker lock(&m_stashMutex);
-    const auto superseded = [this](const QJsonObject& module) {
-        const QByteArray name = module.value(QStringLiteral("name")).toString().toUtf8();
-        const auto mark = m_stash.constFind(QString::fromUtf8(module_handover::key(name.constData(), "installed")));
-        return mark != m_stash.constEnd()
-            && QString::number(mark->moduleId) != module.value(QStringLiteral("id")).toString();
-    };
-    const auto unrecorded = [](const qtra::Join& join) {
-        return join.identity.startsWith(QLatin1String(qtra::unrecordedPrefix));
-    };
-    QHash<QString, QJsonObject> byPath;
-    for (const QJsonValue& value : modules) {
-        const QJsonObject module = value.toObject();
-        byPath.insert(module.value(QStringLiteral("path")).toString(), module);
-    }
-    // A successor still calls the resident implementation for unchanged state.
-    // Its joins have the resident file's path. Attribute them to the installed
-    // owner, while keeping the physical file visible as runtimePath.
-    for (const QJsonValue& value : modules) {
-        const auto module = value.toObject();
-        const auto runtime = module.value(QStringLiteral("runtimePath")).toString();
-        if (!runtime.isEmpty() && !superseded(module)) byPath.insert(runtime, module);
-    }
-    QHash<QString, QSet<QString>> identities;
-    for (const qtra::Join& join : joins) {
-        const auto module = byPath.constFind(join.path);
-        if (!unrecorded(join) && module != byPath.constEnd() && !superseded(*module))
-            identities[join.object].insert(join.identity);
-    }
-    QJsonArray result;
-    for (const QJsonValue& value : modules) {
-        QJsonObject module = value.toObject();
-        const bool replaced = superseded(module);
-        QJsonArray shares;
-        for (const qtra::Join& join : joins) {
-            if (byPath.value(join.path).value(QStringLiteral("id")) != module.value(QStringLiteral("id"))) continue;
-            QJsonObject share{{QStringLiteral("object"), join.object}, {QStringLiteral("identity"), join.identity},
-                              {QStringLiteral("split"), !unrecorded(join) && !replaced
-                                                            && identities.value(join.object).size() > 1}};
-            if (unrecorded(join))
-                share.insert(QStringLiteral("problem"),
-                             QStringLiteral("built without the step that writes the interface record, so it "
-                                            "shares the object with no other module"));
-            else if (replaced)
-                share.insert(QStringLiteral("problem"),
-                             QStringLiteral("another generation of this module is installed, and this one still "
-                                            "holds its join: its keeper outlived its release"));
-            shares.append(share);
-        }
-        if (!shares.isEmpty()) module.insert(QStringLiteral("shares"), shares);
-        result.append(module);
-    }
-    return result;
+    return runtime_agent::moduleListWithShares(modules, [this](const QString& name) -> std::optional<quint64> {
+        const QByteArray utf8 = name.toUtf8();
+        const auto mark = m_stash.constFind(QString::fromUtf8(module_handover::key(utf8.constData(), "installed")));
+        return mark == m_stash.constEnd() ? std::nullopt : std::optional<quint64>(mark->moduleId);
+    });
 }
 
 void RuntimeAgent::handleSnippetLoad(QLocalSocket* socket,

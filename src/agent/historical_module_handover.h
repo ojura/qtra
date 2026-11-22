@@ -1,11 +1,14 @@
 #pragma once
 
 #include "agent/module_registry.h"
+#include "agent/module_listing.h"
 
 #include <QJsonObject>
 #include <cstdint>
 #include <exception>
 #include <functional>
+#include <optional>
+#include <QJsonDocument>
 #include <utility>
 
 namespace runtime_agent {
@@ -45,6 +48,37 @@ public:
         : HistoricalModuleHandover(historical, ids, ModuleRegistry::processSelection(), std::move(readAccess)) {}
     HistoricalModuleHandover(const HistoricalModuleHandover&) = delete;
     HistoricalModuleHandover& operator=(const HistoricalModuleHandover&) = delete;
+
+    // Install from the same module as the publisher. The callback reads the
+    // installed writer ID through the historical stash owner's typed API.
+    // Keep this handover alive until the layer has been removed.
+    using InstalledWriter = std::function<std::optional<quint64>(const QString&)>;
+    [[nodiscard]] bool installListing(const RuntimeAgentHost& host, InstalledWriter installedWriter)
+    {
+        if (m_listingLayer || !installedWriter
+            || host.struct_size < offsetof(RuntimeAgentHost, command_continue) + sizeof(host.command_continue)
+            || !host.command_install || !host.command_remove || !host.command_answer || !host.command_continue) {
+            return false;
+        }
+        std::uint64_t layer = 0;
+        if (host.command_install(host.agent_context, "module.list", nullptr, &answerListing, this, &layer))
+            return false;
+        m_installedWriter = std::move(installedWriter);
+        m_answer = host.command_answer;
+        m_continue = host.command_continue;
+        m_listingLayer = layer;
+        return true;
+    }
+
+    [[nodiscard]] bool removeListing(const RuntimeAgentHost& host)
+    {
+        if (!m_listingLayer) return true;
+        if (m_checking || m_published || !host.command_remove
+            || host.command_remove(host.agent_context, m_listingLayer)) return false;
+        m_listingLayer = 0;
+        m_installedWriter = {};
+        return true;
+    }
 
     [[nodiscard]] Stage prepare(QString& error)
     {
@@ -173,6 +207,23 @@ public:
     }
 
 private:
+    static void answerListing(void* opaque, void* request, const char*)
+    {
+        auto& self = *static_cast<HistoricalModuleHandover*>(opaque);
+        if (!self.m_selection) {
+            self.m_continue(request, nullptr);
+            return;
+        }
+        const auto borrow = self.m_selection->borrow();
+        if (!borrow) {
+            self.m_answer(request, nullptr, "registry_draining", "the module registry is waiting to publish its records");
+            return;
+        }
+        const auto json = QJsonDocument(moduleListWithShares(self.m_selection->list(), self.m_installedWriter))
+                              .toJson(QJsonDocument::Compact);
+        self.m_answer(request, json.constData(), nullptr, nullptr);
+    }
+
     static std::unique_ptr<ModuleRegistry::LoadedModule> copy(const typename HistoricalRegistry::LoadedModule& old)
     {
         return std::make_unique<ModuleRegistry::LoadedModule>(ModuleRegistry::LoadedModule{
@@ -204,6 +255,10 @@ private:
     std::uint64_t m_stagedEpoch = 0;
     bool m_published = false;
     bool m_checking = false;
+    std::uint64_t m_listingLayer = 0;
+    InstalledWriter m_installedWriter;
+    decltype(RuntimeAgentHost::command_answer) m_answer = nullptr;
+    decltype(RuntimeAgentHost::command_continue) m_continue = nullptr;
 };
 
 } // namespace runtime_agent
