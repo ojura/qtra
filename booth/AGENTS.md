@@ -47,7 +47,8 @@ act:
   dims on its way (`Fade::pass`), so the eye can follow it. While an element
   moves, the stage draws it from an image rendered once for the move, over
   its own region; the cached layer is drawn again only when a move starts or
-  ends. Whatever changes on the screen from frame to frame steps on the
+  ends. A moving element joins the stage's one list of them (`movers`), which
+  the layer, the tick and the frame all go through. Whatever changes on the screen from frame to frame steps on the
   scene's frame clock (`scene::Scene::onFrame`), so its repaint joins the
   cube's frame; a timer or a signal of its own makes the window composite
   twice per frame. Qt's animations step on the same clock through the

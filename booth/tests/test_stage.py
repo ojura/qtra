@@ -3353,6 +3353,63 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertLessEqual(abs(ticks - steps), 2, (ticks, steps))
         self.assertLessEqual(every - ticks, 2, "the stage's timer ticked while the scene's clock stepped")
 
+    def movers(self):
+        return {mover["name"]: mover for mover in self.run_stage()["movers"]}
+
+    def test_every_moving_element_is_drawn_by_the_frame_while_the_layer_leaves_it_out(self):
+        """The queue's passage, a cover that comes in after its song and the
+        photograph's fade go through one list of moving elements (movers):
+        while an element moves the cached layer is drawn without it and the
+        frame draws it from images, and at rest the layer takes it back."""
+        base = f"http://127.0.0.1:{self.server.server_port}"
+        self.state["queue"] = [{"uid": f"mover-{i}", "title": f"Mover song {i}", "artist": "Fixture band", "status": "queued"} for i in range(4)]
+        self.write_state()
+        self.run_stage(stateFile=str(self.state_file), fullscreen=False)
+        self.eventually(lambda: {"queue", "cover", "book"} <= set(self.movers()), "the stage reports no moving elements")
+        time.sleep(1)
+
+        def watch(name, start):
+            start()
+            moved, framed = False, 0
+            deadline = time.time() + 6
+            while time.time() < deadline:
+                mover = self.movers()[name]
+                if mover["moving"] or mover["drawnBy"] == "frame":
+                    moved = True
+                    if mover["drawnBy"] == "frame":
+                        framed = max(framed, mover["framePaints"])
+                elif moved:
+                    break
+            self.assertTrue(moved, f"{name} did not move")
+            self.assertGreater(framed, 0, f"the frame did not draw {name} while the layer left it out")
+            self.eventually(lambda: not self.movers()[name]["moving"] and self.movers()[name]["drawnBy"] == "layer",
+                            f"the layer did not take {name} back at rest")
+
+        def pass_the_queue():
+            self.state["revision"] += 1
+            self.state["queue"] = self.state["queue"][1:]
+            self.write_state()
+        watch("queue", pass_the_queue)
+
+        gate = threading.Event()
+        def a_late_cover():
+            self.server.cover_reply_gate = gate
+            self.state["revision"] += 1
+            self.state["nowPlaying"].update(uid="late-cover", title="Late cover", artUrl=base + "/cover/slow.png")
+            self.write_state()
+            self.eventually(lambda: any(path == "/cover/slow.png" for path, unused in self.server.cover_requests), "the cover was not read")
+            time.sleep(.3)
+            gate.set()
+        watch("cover", a_late_cover)
+
+        photo = self.folder / "mover-photo.ppm"
+        photo.write_bytes(b"P6\n40 30\n255\n" + bytes((60, 80, 120) * 40 * 30))
+        def a_photograph():
+            self.state["revision"] += 1
+            self.state["bookMoment"] = {"imagePath": str(photo), "title": "Fotografija", "page": 1, "expiresAt": int(time.time() * 1000) + 60000}
+            self.write_state()
+        watch("book", a_photograph)
+
     def test_state_reads_repaint_with_the_frame(self):
         """A repaint the stage asks for between two frames, as when a state
         read changes what it shows and its controls follow, waits for the next

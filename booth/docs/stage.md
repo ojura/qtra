@@ -837,11 +837,16 @@ An element in motion (the queue's cards passing, the photograph fading, a
 cover that arrived after its song coming in) is drawn in the stage's
 time-driven pass, from an image of it rendered once for the move, over its own
 region only. The cached layer, which holds everything at rest, is drawn again
-when an element starts or ends a move, not on every frame of it. The frame draws
-a moving element exactly while the layer was drawn without it, whatever the clock
-says at that paint, so an element is never missing from a frame between the end
-of its move and the layer taking it over (`queuePassage.layerLeftOut`,
-`spritesLastFrame`). The overlay steps on the scene's frame clock
+when an element starts or ends a move, not on every frame of it. The moving
+elements, the queue's passage, a cover that comes in after its song and the
+photograph's fade, are one list in the stage, which the layer, the tick and the
+frame all go through: the layer records which elements it leaves out each time it
+is drawn, and the frame draws an element exactly while the last layer left it out,
+whatever the clock says at that paint, so an element is never missing from a frame
+between the end of its move and the layer taking it over. Status: `movers`, each
+with `moving`, `drawnBy` (`layer` or `frame`) and the frame's `framePaints` since
+the layer was drawn; the queue's passage also reports `layerLeftOut` and
+`spritesLastFrame`. A new moving element joins that list. The overlay steps on the scene's frame clock
 (`scene::Scene::onFrame` in `include/demo/scene.h`): on the cube's animation timer,
 right after the cube asks for its next frame, so Qt paints the overlay's changes
 in the same pass as the cube's frame and the window composites once per frame. A
