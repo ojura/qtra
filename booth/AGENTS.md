@@ -50,7 +50,9 @@ act:
   ends. Whatever changes on the screen from frame to frame steps on the
   scene's frame clock (`scene::Scene::onFrame`), so its repaint joins the
   cube's frame; a timer or a signal of its own makes the window composite
-  twice per frame;
+  twice per frame. Qt's animations step on the same clock through the
+  scene's animation driver, and `sceneDepth.window.passesWithoutCubeFrame`
+  counts every pass that still bypasses it;
 - every change over time takes its curve from `scene::Ease`
   (`include/demo/scene.h`), painted or animated by Qt; a new kind of
   change gets its entry there. A performer or a prop moving out of the way

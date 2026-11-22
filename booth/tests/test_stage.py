@@ -3357,12 +3357,13 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         """A repaint the stage asks for between two frames, as when a state
         read changes what it shows and its controls follow, waits for the next
         step of the scene's frame clock, so Qt paints it in the frame's pass
-        (requestRepaint). The stage counts the paints that follow no frame
-        tick's repaint; a run of state changes adds none."""
+        (requestRepaint). The scene counts the window's passes in which the
+        cube did not paint; a run of state changes adds none, while the
+        window's passes go on."""
         self.run_stage(stateFile=str(self.state_file), fullscreen=False)
         self.eventually(lambda: self.run_stage()["sceneDepth"].get("frameStepOwners", 0) >= 1, "the stage did not step on the scene's clock")
         time.sleep(1)
-        before = int(self.run_stage()["paintsOutsideFrames"])
+        before = self.run_stage()["sceneDepth"]["window"]
         for i in range(8):
             self.state["revision"] += 1
             self.state["nowPlaying"]["title"] = f"Original changed title {i}"
@@ -3371,7 +3372,32 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
             self.write_state()
             self.eventually(lambda: self.run_stage()["revision"] == self.state["revision"], "the state change did not arrive")
         time.sleep(.5)
-        self.assertEqual(int(self.run_stage()["paintsOutsideFrames"]) - before, 0, "a state read was painted outside a frame")
+        after = self.run_stage()["sceneDepth"]["window"]
+        self.assertGreater(after["passes"] - before["passes"], 10, "the scene saw no passes of the window")
+        self.assertEqual(after["passesWithoutCubeFrame"] - before["passesWithoutCubeFrame"], 0,
+                         "a state read made the window composite outside a frame")
+
+    def test_qts_animations_step_on_the_frame_clock(self):
+        """Qt's animations, such as the Magic box popup's slide and
+        highlight, advance on the scene's animation driver, which only the
+        frame clock steps. Opening the popup and moving its highlight runs
+        those animations and makes the window composite no pass of its own;
+        the driver runs while they do."""
+        self.run_stage(stateFile=str(self.state_file), fullscreen=False)
+        self.eventually(lambda: self.run_stage()["sceneDepth"]["animationDriver"]["present"], "the scene installed no animation driver")
+        time.sleep(1)
+        before = self.run_stage()["sceneDepth"]["window"]
+        self.assertTrue(self.magic("/", enter=False)["commands"]["suggestions"], "the Magic box popup offered nothing")
+        running = False
+        for _ in range(20):
+            running = running or self.run_stage()["sceneDepth"]["animationDriver"]["running"]
+            time.sleep(.05)
+        self.assertTrue(running, "no animation ran on the scene's driver while the popup opened")
+        self.magic("", enter=False)
+        time.sleep(1)
+        after = self.run_stage()["sceneDepth"]["window"]
+        self.assertEqual(after["passesWithoutCubeFrame"] - before["passesWithoutCubeFrame"], 0,
+                         "the popup's animations made the window composite outside a frame")
 
     def test_queue_cards_pass_to_their_next_places(self):
         # When the next song starts, each queue card goes to its next place by

@@ -10,7 +10,9 @@
 #include "demo/registries.h"
 #include "demo/text_fit.h"
 
+#include <QAbstractAnimation>
 #include <QByteArray>
+#include <QCoreApplication>
 #include <QEasingCurve>
 #include <QElapsedTimer>
 #include <QEvent>
@@ -1198,7 +1200,10 @@ public:
     // cube's paint, asks Qt for a pass of its own between two of the cube's
     // frames, and the window composites twice. While the cube's timer is
     // stopped, the scene's idle timer steps. A step is the owner's and ends
-    // with it, or with removeOwner.
+    // with it, or with removeOwner. Qt's own animations step here as well
+    // (see joinAnimationDriver), and the scene counts the window's passes
+    // against its frames, so a repaint that bypasses the clock shows in its
+    // status (`window`).
     void onFrame(QObject* owner, std::function<void()> step)
     {
         removeFrameStep(owner);
@@ -1256,6 +1261,12 @@ public:
                                            {QStringLiteral("retained"), group.present ? 0 : int(group.last.size())}});
         return {{QStringLiteral("owners"), int(owners_.size())}, {QStringLiteral("frames"), qint64(frames_)},
                 {QStringLiteral("frameSteps"), qint64(frameSteps_)}, {QStringLiteral("frameStepOwners"), int(steps_.size())},
+                {QStringLiteral("window"), QJsonObject{{QStringLiteral("passes"), qint64(windowPasses_)},
+                    {QStringLiteral("passesWithoutCubeFrame"), qint64(passesWithoutCubeFrame_)}}},
+                {QStringLiteral("animationDriver"), QJsonObject{{QStringLiteral("present"), !driver_.isNull()},
+                    {QStringLiteral("running"), driver_ && driver_->isRunning()},
+                    {QStringLiteral("scenes"), driver_ ? int(driver_->findChildren<QObject*>(QString::fromLatin1(driverUserName),
+                                                                                             Qt::FindDirectChildrenOnly).size()) : 0}}},
                 {QStringLiteral("tags"), tags}, {QStringLiteral("fades"), fades},
                 {QStringLiteral("rasterFrames"), qint64(rasterFrames_)}, {QStringLiteral("rasterPixels"), rasterPixels_},
                 {QStringLiteral("rasterScale"), rasterScale_}, {QStringLiteral("transparentDraws"), transparentDraws_},
@@ -1275,6 +1286,8 @@ public:
     {
         disconnect(drawConnection_); disconnect(contextConnection_); disconnect(frontTick_); timer_.stop();
         if (cube_) cube_->removeEventFilter(this);
+        if (window_) window_->removeEventFilter(this);
+        leaveAnimationDriver();
         if (front_) { front_->hide(); front_->deleteLater(); }
         for (const auto& owner : owners_) disconnect(owner.destroyed);
         owners_.clear();
@@ -1286,6 +1299,15 @@ protected:
     bool eventFilter(QObject* object, QEvent* event) override
     {
         if (object == cube_ && (event->type() == QEvent::Resize || event->type() == QEvent::Move)) placeFront();
+        // Each update request to the window is one pass of its repaint
+        // manager, which composites what is dirty. A pass in which the cube
+        // did not paint composited the window apart from the cube's frames:
+        // something repainted outside the frame clock. A request that finds
+        // nothing dirty composites nothing and is counted all the same.
+        if (object == window_ && event->type() == QEvent::UpdateRequest) {
+            if (windowPasses_ > 0 && !cubePaintedSincePass_) ++passesWithoutCubeFrame_;
+            ++windowPasses_; cubePaintedSincePass_ = false;
+        }
         return QObject::eventFilter(object, event);
     }
 private:
@@ -1301,6 +1323,11 @@ private:
     static constexpr double packShrink = .85;     // by this factor each time
     static constexpr double timingWeight = .1;    // the weight of a new sample in the scene's averaged timings
     static constexpr int idleFrameMs = 16;        // frames while the cube's own timer is stopped
+    // Qt's animations step on the frame clock through one driver for the
+    // application, named so that a scene of any identity finds it, and marked
+    // with one child per scene that uses it.
+    static constexpr const char* driverName = "sceneFrameAnimationDriver";
+    static constexpr const char* driverUserName = "sceneFrameAnimationDriverUser";
     // Two cube updates closer than this reuse the recorded actors.
     static constexpr qint64 minimumRecordNs = 6000000;
     void add(QObject* owner, Provider provider, GeometryPasses geometry)
@@ -1320,10 +1347,15 @@ private:
             if (cube_ && !cube_->m_timer.isActive()) { cube_->update(); stepFrame(); }
         });
         timer_.start();
-        drawConnection_ = connect(cube, &CubeWidget::frameRendered, this, [this](qulonglong, float) { render(); }, Qt::DirectConnection);
+        drawConnection_ = connect(cube, &CubeWidget::frameRendered, this, [this](qulonglong, float) {
+            cubePaintedSincePass_ = true; render();
+        }, Qt::DirectConnection);
         // The scene's frame clock (onFrame) steps on the cube's animation
         // timer, after the cube's own step; see stepFrame.
         cube->installEventFilter(this);
+        window_ = cube->window();
+        if (window_) window_->installEventFilter(this);
+        joinAnimationDriver();
         frontTick_ = connect(&cube->m_timer, &QTimer::timeout, this, [this] { stepFrame(); });
     }
     void cleanup()
@@ -1819,6 +1851,7 @@ void main() {
     void stepFrame()
     {
         ++frameSteps_;
+        if (driver_ && driver_->isRunning()) driver_->advance();
         repaintFront();
         std::vector<std::pair<QPointer<QObject>, std::function<void()>>> due;
         for (const auto& step : steps_) due.emplace_back(step.owner, step.step);
@@ -1827,6 +1860,45 @@ void main() {
     struct FrameStep { QPointer<QObject> owner; std::function<void()> step; QMetaObject::Connection destroyed; };
     std::vector<FrameStep> steps_;
     quint64 frameSteps_ = 0;
+    // Qt advances its animations (QPropertyAnimation, QVariantAnimation, as
+    // a popup's slide or a list's highlight) on the installed animation
+    // driver. Its default driver ticks on a timer of its own, so every
+    // animation asks for passes of the window between two of the cube's
+    // frames. The scene installs a plain QAnimationDriver, which has no timer
+    // and advances only when called, and every scene's frame step advances
+    // it, so Qt's animations change on the frame clock and are painted in
+    // the frame's pass. The driver is Qt's own class and holds no code of a
+    // module: a scene of any identity uses the one the first scene made. Each
+    // scene marks its use with a child of the driver, and the scene that
+    // leaves last uninstalls it, so Qt's default driver takes over again
+    // while no scene steps. During a reload of the scene's identity two
+    // scenes step the driver, each in its frame step.
+    void joinAnimationDriver()
+    {
+        QCoreApplication* app = QCoreApplication::instance();
+        if (!app) return;
+        driver_ = app->findChild<QAnimationDriver*>(QString::fromLatin1(driverName), Qt::FindDirectChildrenOnly);
+        if (!driver_) {
+            driver_ = new QAnimationDriver(app);
+            driver_->setObjectName(QString::fromLatin1(driverName));
+            driver_->install();
+        }
+        driverUse_ = new QObject(driver_);
+        driverUse_->setObjectName(QString::fromLatin1(driverUserName));
+    }
+    void leaveAnimationDriver()
+    {
+        delete driverUse_;
+        if (driver_ && driver_->findChildren<QObject*>(QString::fromLatin1(driverUserName), Qt::FindDirectChildrenOnly).isEmpty()) {
+            driver_->uninstall();
+            delete driver_;
+        }
+    }
+    QPointer<QAnimationDriver> driver_;
+    QPointer<QObject> driverUse_;
+    QPointer<QWidget> window_;
+    quint64 windowPasses_ = 0, passesWithoutCubeFrame_ = 0;
+    bool cubePaintedSincePass_ = false;
     // The layer is the window's child, not the cube's, and covers the cube's rectangle.
     void placeFront()
     {

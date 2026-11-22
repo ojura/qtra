@@ -851,10 +851,13 @@ often than the cube drew. A repaint the stage asks for between two frames, as
 when a state read changes what it shows, waits for the next step
 (`requestRepaint`), and so does the update of its controls after a state read
 or under an act's cover. A timer ticks only while no step comes (`tickCount`,
-`frameTickCount`; the scene reports `frameSteps` and `frameStepOwners`). The stage
-counts the paints that follow no frame tick's repaint (`paintsOutsideFrames`):
-those Qt made on its own, such as an expose, or one asked for outside the frame
-clock.
+`frameTickCount`; the scene reports `frameSteps` and `frameStepOwners`). Qt's own
+animations, such as the Magic box popup's slide and highlight, step on the same
+clock: the scene installs a plain `QAnimationDriver` that only its frame steps
+advance, in place of Qt's default driver and its own timer. The scene counts the
+window's passes against the cube's frames (`sceneDepth.window`: `passes`, and
+`passesWithoutCubeFrame`, a pass in which the cube did not paint), so anything
+that still repaints outside the frame clock, from any module, shows there.
 
 ### Easing
 
