@@ -2349,15 +2349,7 @@ public:
         {
             control->installEventFilter(this);
         }
-        idleClock_.start(); idleReturn_.setInterval(DeskPace::tickMs);
-        connect(&idleReturn_, &QTimer::timeout, this, [this] {
-            refreshWorkBadges(); updateDjPresence(); tickConsole();
-            if (isVisible() && idleClock_.elapsed() >= DeskPace::idleReturnMs && QApplication::mouseButtons() == Qt::NoButton
-                && !chat_->verticalScrollBar()->isSliderDown()) {
-                animateChatToBottom(DeskPace::idleScrollMs, QStringLiteral("idle")); restartQuiet(QStringLiteral("idle return"));
-            }
-        });
-        idleReturn_.start();
+        idleClock_.start(); deskTick_.start();
         registerDeskCommands();
         history_ = settings.value(QStringLiteral("commandHistory")).toStringList();
         consoleClock_.start(); restoreConsole(console); connectConsole();
@@ -2797,6 +2789,23 @@ private:
         return selectedPage_->sizeHint().height() + match + searchActivity_->height();
     }
     // The notice floats over the chat at the height its message takes there.
+    // The desk's own work every DeskPace::tickMs (its badges, the DJ's
+    // presence, the console's running rows, the return to the chat's end
+    // when idle) runs on the scene's frame clock, through the stage's frame
+    // step, so what it changes is painted in the cube's frame: a timer of
+    // its own made the window composite apart from the cube's frames four
+    // times a second.
+    void stepFrame(double elapsed)
+    {
+        advanceWaits(elapsed);
+        if (deskTick_.elapsed() < DeskPace::tickMs) return;
+        deskTick_.restart();
+        refreshWorkBadges(); updateDjPresence(); tickConsole();
+        if (isVisible() && idleClock_.elapsed() >= DeskPace::idleReturnMs && QApplication::mouseButtons() == Qt::NoButton
+            && !chat_->verticalScrollBar()->isSliderDown()) {
+            animateChatToBottom(DeskPace::idleScrollMs, QStringLiteral("idle")); restartQuiet(QStringLiteral("idle return"));
+        }
+    }
     // A notice says an outcome (setNotice) or a wait (waitNotice). A wait's
     // words are shown only once it has lasted (ShownWait), and the outcome
     // that ends it replaces them.
@@ -4237,7 +4246,8 @@ private:
             showPresence(QStringLiteral("Razgovor s DJ-em"));
     }
     QNetworkAccessManager network_{this};
-    QTimer searchDelay_, chatPoll_, idleReturn_, descriptionPoll_, noticeDismiss_;
+    QTimer searchDelay_, chatPoll_, descriptionPoll_, noticeDismiss_;
+    QElapsedTimer deskTick_;        // the desk's own work's spacing (stepFrame)
     ShownWait noticeWait_;          // the notice's wait (waitNotice)
     QString noticeWaitWords_;
     QElapsedTimer idleClock_;
@@ -6656,7 +6666,7 @@ private:
         const double waited = lapSeconds(waitClock_);
         if (const auto control = playbackView(); playbackWait_.advance(control.enabled ? QString() : control.reason, waited))
             applyPlaybackLook(control);
-        if (desk_) desk_->advanceWaits(waited);
+        if (desk_) desk_->stepFrame(waited);
         lyricsWait_.advance(lyricsWaiting(), waited);
         if (const QString key = lyricsContentKeyOf(state_); key != lyricsContentKey_) { lyricsContentKey_ = key; lyricsContent_ = scene::Fade::Level(); }
         // The card comes and goes as the screen opens and closes, and the

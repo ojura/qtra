@@ -874,7 +874,12 @@ clock: the scene installs a plain `QAnimationDriver` that only its frame steps
 advance, in place of Qt's default driver and its own timer. The scene counts the
 window's passes against the cube's frames (`sceneDepth.window`: `passes`, and
 `passesWithoutCubeFrame`, a pass in which the cube did not paint), so anything
-that still repaints outside the frame clock, from any module, shows there.
+that still repaints outside the frame clock, from any module, shows there, and it
+names what such a pass painted: `window.offFrame.last` holds the last 16 such
+passes with the widgets each painted, and `window.offFrame.painters` counts each
+widget's appearances. The desk's own work every 250 ms (its badges, the DJ's
+presence, the console's running rows, the return to the chat's end when idle)
+steps on the same clock through the stage's frame step.
 
 ### Easing
 

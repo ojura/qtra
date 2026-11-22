@@ -2669,6 +2669,25 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertNotIn("device not open", Path(self.log.name).read_text(errors="replace"),
                          "a handler read a reply its owner had let go")
 
+    def test_the_desks_own_work_paints_with_the_frame(self):
+        """The desk's work every 250 ms (its badges, the DJ's presence, the
+        console's running rows) steps on the scene's frame clock through the
+        stage, so no pass of the window without a cube frame paints a widget
+        of the desk (sceneDepth.window.offFrame names what each such pass
+        painted)."""
+        self.run_stage(stateFile=str(self.state_file), fullscreen=False, panel=True)
+        self.eventually(lambda: self.run_stage()["panelVisible"], "the desk did not show")
+        time.sleep(1)
+        before = self.run_stage()["sceneDepth"]["window"]
+        time.sleep(3)
+        after = self.run_stage()["sceneDepth"]["window"]
+        self.assertGreater(after["passes"] - before["passes"], 30, "the scene saw no passes of the window")
+        self.assertEqual(after["offFrame"]["records"], 16)
+        new = after["passesWithoutCubeFrame"] - before["passesWithoutCubeFrame"]
+        for record in after["offFrame"]["last"][-new:] if new else []:
+            self.assertFalse([name for name in record["painted"] if "partyRequestPanel" in name or name.startswith("party")],
+                             f"a pass without a cube frame painted the desk: {record}")
+
     def test_released_generation_composer_rpcs_fail_without_recreating_the_stage(self):
         self.run_stage(stateFile=str(self.state_file), fullscreen=False)
         self.set_text("partyMessage", "Original private draft")
