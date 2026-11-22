@@ -73,6 +73,7 @@
 #include <QStackedWidget>
 #include <QStyledItemDelegate>
 #include <QStatusBar>
+#include <QStyleHints>
 #include <QTextBrowser>
 #include <QTextCursor>
 #include <QTextLayout>
@@ -2149,6 +2150,55 @@ inline bool presentWait(QLabel* label, const ShownWait& wait)
     return strength > 0 && !words.isEmpty();
 }
 
+// The double click that runs the popup row its first press was on, when the
+// row leaves a whole command. That first press puts the row's command into the
+// box, which lists the rows again, and the popup shrinks or grows with them,
+// so the double click's second press may land on another row or outside the
+// popup. Qt delivers that press and the double click to the widget under the
+// pointer, so from the first press until the double click this filter watches
+// the whole application: a left press within Qt's double-click interval and
+// distance of the first (QStyleHints) is the double click's second press, and
+// the double click after it runs the pressed row; both are taken, wherever they
+// land. Any other press or double click ends the watch and goes on as usual.
+class PressedRow final : public QObject {
+public:
+    PressedRow(std::function<void(const QString&)> run, QObject* parent) : QObject(parent), run_(std::move(run)) {}
+    ~PressedRow() override { qApp->removeEventFilter(this); }
+    // A left press in the popup on a row that leaves the whole command `line`,
+    // or on another row, with an empty line.
+    void press(const QString& line, const QMouseEvent* event)
+    {
+        line_ = line; at_ = event->globalPosition(); time_ = event->timestamp();
+        if (line_.isEmpty()) qApp->removeEventFilter(this); else qApp->installEventFilter(this);
+    }
+    // The whole command a double click would run now, or empty.
+    QString line() const { return line_; }
+protected:
+    bool eventFilter(QObject*, QEvent* event) override
+    {
+        if (event->type() != QEvent::MouseButtonPress && event->type() != QEvent::MouseButtonDblClick) return false;
+        const auto* mouse = static_cast<QMouseEvent*>(event);
+        const auto* hints = QGuiApplication::styleHints();
+        const QPointF moved = mouse->globalPosition() - at_;
+        const double distance = hints->mouseDoubleClickDistance();
+        const bool paired = !line_.isEmpty() && mouse->button() == Qt::LeftButton && mouse->timestamp() >= time_
+            && mouse->timestamp() - time_ < quint64(hints->mouseDoubleClickInterval())
+            && std::abs(moved.x()) <= distance && std::abs(moved.y()) <= distance;
+        if (!paired) { line_.clear(); qApp->removeEventFilter(this); return false; }
+        if (event->type() == QEvent::MouseButtonDblClick) {
+            const QString line = std::exchange(line_, QString());
+            qApp->removeEventFilter(this);
+            run_(line);
+        }
+        return true;
+    }
+private:
+    std::function<void(const QString&)> run_;
+    QString line_;
+    QPointF at_;
+    quint64 time_ = 0;
+};
+
 class RequestDesk final : public QDockWidget {
 public:
     // The transcript's links that act when clicked. The click handler, the
@@ -2359,6 +2409,7 @@ public:
         {
             control->installEventFilter(this);
         }
+        pressedRow_ = new PressedRow([this](const QString& line) { runWholeCommand(line); }, this);
         idleClock_.start(); deskTick_.start();
         registerDeskCommands();
         history_ = settings.value(QStringLiteral("commandHistory")).toStringList();
@@ -2380,6 +2431,8 @@ public:
     {
         // The popup's list outlives this body; its layout callback reaches the desk.
         results_->layoutChanged = nullptr;
+        // The double click's watch reaches the desk and filters the whole application.
+        delete pressedRow_; pressedRow_ = nullptr;
         if (commands_) commands_->clearConsole(this);
         cancelSearch(); cancelResultArtwork();
         // The base classes' teardown would otherwise reach the desk's handlers:
@@ -2570,19 +2623,14 @@ protected:
         if ((watched == message_ || watched == chat_) && (event->type() == QEvent::Move || event->type() == QEvent::Resize))
             updateSuggestionOverlay();
         // A double click on a row that leaves a whole command runs that
-        // command. The row is the one the first press was on: the first click
-        // puts its command into the box, which lists the rows again, so another
-        // row may stand under the pointer at the second press. A double click
-        // on any other row stays two clicks.
-        if (watched == results_->viewport()
-            && (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonDblClick)
+        // command, and the row is the one the first press was on (PressedRow,
+        // which takes the double click wherever it lands). A double click on
+        // any other row stays two clicks.
+        if (watched == results_->viewport() && event->type() == QEvent::MouseButtonPress
             && static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton) {
-            if (event->type() == QEvent::MouseButtonPress) {
-                const auto* row = results_->itemAt(static_cast<QMouseEvent*>(event)->position().toPoint());
-                pressedCommand_ = commandMode() && row && row->data(MagicWholeRole).toBool() ? row->data(commandRole).toString() : QString();
-            } else if (const QString line = std::exchange(pressedCommand_, QString()); !line.isEmpty()) {
-                runWholeCommand(line); return true;
-            }
+            const auto* mouse = static_cast<QMouseEvent*>(event);
+            const auto* row = results_->itemAt(mouse->position().toPoint());
+            pressedRow_->press(commandMode() && row && row->data(MagicWholeRole).toBool() ? row->data(commandRole).toString() : QString(), mouse);
         }
         if (event->type() == QEvent::KeyPress) {
             auto* key = static_cast<QKeyEvent*>(event);
@@ -3002,7 +3050,8 @@ private:
                         {QStringLiteral("by"), results_->expandedBy()}, {QStringLiteral("level"), results_->openLevel(open)},
                         {QStringLiteral("opening"), results_->opening()}};
         return {{QStringLiteral("mode"), commandMode()}, {QStringLiteral("busy"), commandBusy_}, {QStringLiteral("runs"), commandRuns_},
-                {QStringLiteral("suggestions"), rows}, {QStringLiteral("whole"), whole}, {QStringLiteral("details"), details},
+                {QStringLiteral("suggestions"), rows}, {QStringLiteral("whole"), whole},
+                {QStringLiteral("pressed"), pressedRow_ ? pressedRow_->line() : QString()}, {QStringLiteral("details"), details},
                 {QStringLiteral("blocked"), blocked},
                 {QStringLiteral("names"), names}, {QStringLiteral("ranges"), ranges},
                 {QStringLiteral("words"), words}, {QStringLiteral("settings"), settings}, {QStringLiteral("expanded"), expanded},
@@ -4313,7 +4362,7 @@ private:
     quint64 transcriptRenders_ = 0, transcriptSameHtml_ = 0, transcriptWrites_ = 0;
     static constexpr int commandRole = Qt::UserRole + 7;
     int commandPick_ = -1;
-    QString pressedCommand_;   // the whole command of the row the last press in the popup was on, or empty
+    PressedRow* pressedRow_ = nullptr;   // the double click that runs the row its first press was on
     qint64 commandRuns_ = 0;
     bool commandBusy_ = false;
     QJsonObject lastCommand_;

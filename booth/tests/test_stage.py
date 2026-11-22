@@ -567,16 +567,30 @@ void pa_simple_free(pa_simple *stream) { free(stream); }
 
     def popup_point(self, y=30):
         """A point `y` pixels below the top of the Magic box popup's list, at its
-        middle, in the main window's coordinates."""
+        middle, in the main window's coordinates, once the popup stands still:
+        it unfolds upwards from the composer and follows its rows' height, so
+        the point is read until two readings a frame or more apart agree."""
         objects = self.client.request("object.list", {})
         by_id = {item["id"]: item for item in objects}
-        item = next(item for item in objects if item.get("objectName") == "partyResults")
-        x = self.client.request("object.get", {"id": item["id"], "property": "width"}) // 2
-        while item.get("objectName") != "mainWindow":
-            x += self.client.request("object.get", {"id": item["id"], "property": "x"}) or 0
-            y += self.client.request("object.get", {"id": item["id"], "property": "y"}) or 0
-            item = by_id[item["parentId"]]
-        return x, y
+        list_item = next(item for item in objects if item.get("objectName") == "partyResults")
+
+        def reading():
+            item = list_item
+            x, top = self.client.request("object.get", {"id": item["id"], "property": "width"}) // 2, y
+            while item.get("objectName") != "mainWindow":
+                x += self.client.request("object.get", {"id": item["id"], "property": "x"}) or 0
+                top += self.client.request("object.get", {"id": item["id"], "property": "y"}) or 0
+                item = by_id[item["parentId"]]
+            return x, top
+
+        previous, deadline = reading(), time.monotonic() + 5
+        while time.monotonic() < deadline:
+            time.sleep(.1)
+            point = reading()
+            if point == previous:
+                return point
+            previous = point
+        self.fail(f"the popup did not stand still; last at {previous}")
 
     def cursor_image(self):
         # Read the server's actual displayed ARGB cursor, not QWidget's cached
@@ -1866,7 +1880,9 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         # A row is whole when choosing it leaves no more to pick or type: a
         # command that takes no argument, a choice that leads to no further
         # choices, or a command typed with its argument. A double click on a
-        # whole row runs it; on any other row it stays two clicks.
+        # whole row runs it; on any other row it stays two clicks. The steps
+        # show captions, which take the private local DJ connection.
+        admin_token_file(self.folder).write_text("private-fixture-token")
         declared = self.folder / "magic-commands.json"
         declared.write_text(json.dumps({"commands": [
             {"name": "cijela", "help": "Bez argumenta", "steps": [{"caption": "Cijela"}]},
@@ -1893,16 +1909,19 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual(values["whole"], values["suggestions"])
 
         runs = lambda: self.run_stage()["commands"]["runs"]
-        def double_click_first_row():
+        def double_click_first_row(between=60):
             x, y = self.popup_point()
             subprocess.run(["xdotool", "mousemove", "--sync", "--window", window, str(x), str(y)], env=self.environment, check=True)
-            subprocess.run(["xdotool", "click", "--repeat", "2", "--delay", "60", "1"], env=self.environment, check=True)
+            subprocess.run(["xdotool", "click", "--repeat", "2", "--delay", str(between), "1"], env=self.environment, check=True)
 
-        # A choice. The first click puts it into the box, which lists the rows
-        # again; the second runs the row the first press was on.
+        # A choice. The first click puts it into the box, which lists the one
+        # row left, and the popup shrinks down towards the box, out from under
+        # the pointer; the second press, 250 ms later and within Qt's 400 ms
+        # double-click interval, lands on the transcript above it, and the
+        # double click runs the row the first press was on.
         before = runs()
         self.assertEqual(commands("/biraj ")["suggestions"][0], "/biraj prvi")
-        double_click_first_row()
+        double_click_first_row(between=250)
         self.eventually(lambda: runs() == before + 1, "a double click on a choice did not run it")
         self.assertEqual(self.run_stage()["commands"]["last"]["line"], "/biraj prvi")
         self.eventually(lambda: self.composer_text() == "", "the box kept a command that ran")

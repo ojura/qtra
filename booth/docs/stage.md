@@ -1411,8 +1411,13 @@ row puts its text into the box. A double click also runs it when the row
 leaves a whole command, with no more to pick or type: a command that takes no
 argument, a choice that leads to no further choices (a value of `/postavi`,
 where a key leads on to its values), or a command typed with its argument. The
-row that runs is the one the first press was on, because the first click lists
-the rows again. The stage's status lists the whole rows in `commands.whole`. A row that the selection
+row that runs is the one the first press was on: the first click lists the
+rows again and the popup shrinks or grows with them, so the second press may
+land on another row or outside the popup, and from the first press until the
+double click the stage takes a second press within Qt's double-click interval
+and distance, and the double click after it, wherever they land. The stage's
+status lists the whole rows in `commands.whole`, and the row a double click
+would run now in `commands.pressed`. A row that the selection
 or the pointer rests on for 650 ms opens, wrapped over as many lines as it
 takes by `text_fit::fit`: a command row to its whole help, a choice row to
 its command's help below the choice, and a song row to its whole title and
