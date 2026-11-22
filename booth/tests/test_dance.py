@@ -707,6 +707,10 @@ class PartyDance(unittest.TestCase):
                     and outer[1] - slack <= inner[1] and inner[1] + inner[3] <= outer[1] + outer[3] + slack)
 
         self.stage.eventually(lambda: self.stage.run_stage()["actCovers"] and view()["cut"], "the stage did not learn that the board covers it")
+        # The covered cards leave by the scene's fade (coverOver), so they are
+        # awaited.
+        self.stage.eventually(lambda: self.stage.run_stage()["requestCardBounds"][2] == 0
+                              and self.stage.run_stage()["qrBounds"][2] == 0, "the request card stayed under the board")
         dance = self.run_dance()
         shown, stage = dance["matrix"], self.stage.run_stage()
         self.assertLess(shown["area"][1], dance["height"] * .05, "the board does not start at the top of the pane")
@@ -725,8 +729,10 @@ class PartyDance(unittest.TestCase):
         self.assertIn("partyPlaybackButton", stage["faintControls"])
         scene = {a["name"]: a for a in self.stage.run_stage()["sceneDepth"]["actors"]}
         board = scene["dance.matrix.board"]
+        # A flyer's shadow is drawn on the ground (frame.ground), which lies
+        # behind everything that stands on the stage, the board included.
         for name, actor in scene.items():
-            if name.startswith("fleet-") and not name.endswith("ambience"):
+            if name.startswith("fleet-") and not name.endswith("ambience") and not actor["ground"]:
                 self.assertLess(actor["depth"], board["depth"], f"{name} is behind the board")
         # Another act gives the stage its panels back.
         self.run_dance(act="disco")
