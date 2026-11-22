@@ -174,7 +174,7 @@ def _allocated_differences(sections: list[dict[str, Any]]) -> list[str]:
 
 def verify(path: Path, identity: dict, live: dict[str, dict[str, Any]], changed_objects: tuple[str, ...],
            repository: Path, current_build: Path, scratch: Path, outputs: dict[str, str],
-           mapped: bool = False) -> History:
+           mapped: bool = False, image_file: Path | None = None) -> History:
     """Recreate the recorded source tree and try the recorded build context.
 
     Commands write to scratch, never to the retained work directory or host.
@@ -183,16 +183,16 @@ def verify(path: Path, identity: dict, live: dict[str, dict[str, Any]], changed_
     """
     history = History(str(path), mapped=mapped)
     try:
-        _verify(history, path, identity, live, changed_objects, repository, current_build, scratch, outputs)
+        _verify(history, path, image_file or path, identity, live, changed_objects, repository, current_build, scratch, outputs)
     except (OSError, ValueError, RuntimeError, KeyError, struct.error, subprocess.SubprocessError) as exc:
         history.missing.append(f"replay could not finish: {exc}")
     return history
 
 
-def _verify(history: History, path: Path, identity: dict, live: dict[str, dict[str, Any]],
+def _verify(history: History, path: Path, image_file: Path, identity: dict, live: dict[str, dict[str, Any]],
             changed_objects: tuple[str, ...], repository: Path, current_build: Path,
             scratch: Path, outputs: dict[str, str]) -> None:
-    original = elf_file.read(path)
+    original = elf_file.read(image_file)
     history.sha256 = hashlib.sha256(original).hexdigest()
     kept = path.parent
     table = kept / "delivery_table.h"
@@ -209,7 +209,7 @@ def _verify(history: History, path: Path, identity: dict, live: dict[str, dict[s
         history.differences.append("delivery table identity is not embedded in the linked image")
         return
     _inventory(history, text, original, live, changed_objects)
-    record = module_interface.read(path)
+    record = module_interface.read(image_file)
     if not record:
         history.missing.append("embedded module interface record")
         return

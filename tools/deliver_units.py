@@ -32,6 +32,7 @@ Limits of this version, each with what removes it:
 from __future__ import annotations
 
 import dataclasses
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -781,26 +782,13 @@ class EarlierDelivery:
     identity: dict[str, Any] = dataclasses.field(default_factory=dict)
     mapped: tuple[int, int] | None = None
     history: delivery_history.History | None = None
+    # An offline fixture reads its own file. Live planning supplies a pinned
+    # descriptor whose lifetime covers all ELF reads for this plan.
+    pin: elf_file.PinnedMapping | None = None
 
-
-def mapped_range(pid: int, path: str) -> tuple[int, int] | None:
-    """The mapped range of the file's inode, not a file a build put at the
-    pathname after the process mapped the original."""
-    try:
-        stat = os.stat(path)
-    except OSError:
-        return None
-    device = (os.major(stat.st_dev), os.minor(stat.st_dev))
-    low = high = None
-    with open(f"/proc/{pid}/maps") as maps:
-        for line in maps:
-            parts = line.split(maxsplit=5)
-            if (len(parts) == 6 and parts[5].rstrip("\n") == path and int(parts[4]) == stat.st_ino
-                    and tuple(int(n, 16) for n in parts[3].split(":")) == device):
-                start, end = (int(x, 16) for x in parts[0].split("-"))
-                low = start if low is None else min(low, start)
-                high = end if high is None else max(high, end)
-    return (low, high) if low is not None else None
+    @property
+    def image_file(self) -> pathlib.Path:
+        return self.pin.file if self.pin else pathlib.Path(self.path)
 
 
 def file_definitions(path: str) -> dict[str, tuple[int, str, bool, str | None]]:
@@ -829,7 +817,7 @@ def file_definitions(path: str) -> dict[str, tuple[int, str, bool, str | None]]:
     return found
 
 
-def earlier_deliveries(client: Any, pid: int) -> list[EarlierDelivery]:
+def earlier_deliveries(client: Any, pid: int, opened: ExitStack) -> list[EarlierDelivery]:
     """Every bound delivery module of the host, read from its status (run
     under its declared executor) and its file. One that is not mapped at the
     address it was linked for refuses the plan, because its file's symbol
@@ -842,10 +830,18 @@ def earlier_deliveries(client: Any, pid: int) -> list[EarlierDelivery]:
         if not status.get("bound"):
             continue
         path = str(module.get("path"))
-        mapped = mapped_range(pid, path)
-        if mapped is None or not status.get("placed"):
+        if not status.get("placed"):
             raise refuse(f"module {module['id']}", "an earlier delivery is bound but is not mapped at the address "
                          "it was linked for", "release it, or deliver without the names it defines")
+        addresses = {int(row["replacement"], 16) for group in ("members", "words")
+                     for row in status.get(group, ()) if row.get("replacement")}
+        if not addresses:
+            raise refuse(f"module {module['id']}", "its status does not identify a replacement address in the module",
+                         "report a mapped address from the running module")
+        try:
+            pinned = opened.enter_context(elf_file.pinned_mapping(pid, pathlib.Path(path), addresses=addresses))
+        except (OSError, elf_file.ElfError) as exc:
+            raise refuse(f"module {module['id']}", str(exc), "use the actual mapped delivery file") from exc
         identity = status.get("identity") or {}
         found.append(EarlierDelivery(
             module_id=str(module["id"]), path=path,
@@ -854,8 +850,9 @@ def earlier_deliveries(client: Any, pid: int) -> list[EarlierDelivery]:
                                  "replacement": int(m["replacement"], 16),
                                  "host": int(m["host"], 16) if m.get("host") else None}
                      for m in status.get("members", [])},
-            definitions=file_definitions(path), dependencies=tuple(identity.get("usesDeliveries", [])),
-            changed_objects=tuple(status.get("ownChanged", [])), identity=identity, mapped=mapped))
+            definitions=file_definitions(str(pinned.file)), dependencies=tuple(identity.get("usesDeliveries", [])),
+            changed_objects=tuple(status.get("ownChanged", [])), identity=identity, mapped=(pinned.ranges[0][0], pinned.ranges[-1][1]),
+            pin=pinned))
     return found
 
 
@@ -896,7 +893,7 @@ def historical_dependencies(earlier: list[EarlierDelivery]) -> None:
     """Cross-check linked references against the earlier modules' verified
     sections and the host entries they report binding. A reference to a host
     entry is an observation about today's bindings, not a direct link."""
-    ranges = {d.module_id: delivery_history.allocated_ranges(pathlib.Path(d.path)) for d in earlier}
+    ranges = {d.module_id: delivery_history.allocated_ranges(d.image_file) for d in earlier}
     local_proof = {d.module_id: bool(d.history and d.history.verified and d.history.mapped) for d in earlier}
     # Check all local replays before propagating a dependency's issue, so
     # results do not depend on the order in which the host lists the modules.
@@ -907,8 +904,7 @@ def historical_dependencies(earlier: list[EarlierDelivery]) -> None:
             continue
         recorded = delivery.identity.get("usesDeliveries")
         history.recordedDependencies = list(recorded) if recorded is not None else None
-        path = pathlib.Path(delivery.path)
-        calls = delivery_history.references(path)
+        calls = delivery_history.references(delivery.image_file)
         own_calls_to_changed_definitions(delivery, calls)
         linked: set[str] = set()
         for other in earlier:
@@ -945,7 +941,7 @@ def own_calls_to_changed_definitions(delivery: EarlierDelivery, calls: set[tuple
     rows = delivery.history.proposed.values()
     changed = {delivery.definitions[name][0]: (name, row)
                for row in rows for name in row.get("changedLinkedDefinitions", {})}
-    assembly = elf_file.read(pathlib.Path(delivery.path))
+    assembly = elf_file.read(delivery.image_file)
     defined = [(s.value, s.value + s.size, s.name) for s in elf_file.symbols(assembly)
                if s.table == ".symtab" and s.size and s.name in delivery.definitions
                and delivery.definitions[s.name][1] == "FUNC"]
@@ -976,7 +972,8 @@ def verify_earlier_history(earlier: list[EarlierDelivery], image: HostImage,
             path = pathlib.Path(delivery.path)
             delivery.history = delivery_history.verify(path, delivery.identity, delivery.members,
                                                         delivery.changed_objects, repository, build_dir,
-                                                        scratch, outputs, mapped=delivery.mapped is not None)
+                                                        scratch, outputs, mapped=delivery.mapped is not None,
+                                                        image_file=delivery.image_file)
             try:
                 compare_proposed_delivery(delivery, image, assembly_paths, scratch)
             except (OSError, ValueError, BuildOracleError, subprocess.SubprocessError) as exc:
@@ -1093,16 +1090,24 @@ class ImageWithDeliveries:
         return []
 
 
-def module_imports(client: Any) -> dict[str, list[str]]:
-    """The undefined dynamic symbols of every loaded module, by its path."""
+def module_imports(client: Any, pid: int, earlier: list[EarlierDelivery]) -> dict[str, list[str]]:
+    """Undefined symbols from the mapped files, not files rebuilt at the same paths."""
+    held = {d.module_id: d.image_file for d in earlier}
     imports: dict[str, list[str]] = {}
     for module in client.request("module.list"):
         path = module.get("path")
-        if not path or not os.path.exists(path):
-            continue
+        module_id = str(module["id"])
+        try:
+            with ExitStack() as opened:
+                image = held.get(module_id)
+                if image is None:
+                    image = opened.enter_context(elf_file.pinned_mapping(pid, pathlib.Path(path), addresses=())).file
+                listing = subprocess.check_output(["readelf", "--dyn-syms", "-W", str(image)], text=True)
+        except (OSError, TypeError, subprocess.CalledProcessError, elf_file.ElfError) as exc:
+            raise refuse(f"module {module_id}", f"could not verify imports of {path}: {exc}",
+                         "provide the file mapped by that module before checking its imports") from exc
         names = []
-        for line in subprocess.run(["readelf", "--dyn-syms", "-W", path], capture_output=True,
-                                   text=True, check=False).stdout.splitlines():
+        for line in listing.splitlines():
             parts = line.split()
             if len(parts) >= 8 and parts[6] == "UND":
                 names.append(parts[7].split("@")[0])
@@ -1289,11 +1294,21 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
                   at_bind: str | None = None, dry_run: bool = True) -> Delivery:
     """Works out the delivery of `units` into the host the client is connected
     to, and with dry_run false builds its module, without changing the host."""
-    adapters = dict(adapters or {})
-    named = set(functions)
     image, graph, _manifest, hello = host_evidence(client)
+    try:
+        with ExitStack() as opened:
+            earlier = earlier_deliveries(client, int(hello["pid"]), opened)
+            return _plan_units(client, image, graph, hello, earlier, units, build_dir, workdir,
+                               set(functions), dict(adapters or {}), adapter_sources, precondition, at_bind, dry_run)
+    except elf_file.MappingChanged as exc:
+        raise refuse("earlier delivery", str(exc), "repeat verification with a stable mapped file") from exc
+
+
+def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dict[str, Any],
+                earlier: list[EarlierDelivery], units: list[str], build_dir: pathlib.Path, workdir: pathlib.Path,
+                named: set[str], adapters: dict[str, str], adapter_sources: Iterable[pathlib.Path],
+                precondition: str | None, at_bind: str | None, dry_run: bool) -> Delivery:
     pid = int(hello["pid"])
-    earlier = earlier_deliveries(client, pid)
     record = module_interface.read(image.binary)
     if record is None:
         raise refuse("host", "the host's executable has no interface record",
@@ -1622,7 +1637,7 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
         words.extend(planned_address_words(image, symbol))
 
     # 5: functions the base has and the tree lacks.
-    imports = module_imports(client)
+    imports = module_imports(client, pid, earlier) if base_only else {}
     bound_names = {n for n, m in members.items() if m["role"] in ("entry", "rebuilt")}
     word_names = {n for n, m in members.items() if m["role"] == "word"}
     adapter_list = []
@@ -2004,6 +2019,8 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
                         namedNotDelivered=named_not_delivered(named, members, adapters, optimized_only,
                                                               tree_only, base_only, left, delivered_earlier),
                         earlierDeliveries=[{"moduleId": d.module_id, "path": d.path,
+                                            **({"mappedFile": {"device": d.pin.device, "inode": d.pin.inode}}
+                                               if d.pin else {}),
                                             "sameTree": d.module_id in same_tree,
                                             "alreadyDelivered": sorted(already.get(d.module_id, set())),
                                             "namesResolvedIntoIt": sorted(n for n, m in resolving.taken.items()

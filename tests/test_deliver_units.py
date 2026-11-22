@@ -693,6 +693,27 @@ class DeliveryPlan(unittest.TestCase):
         return deliver_units.plan_delivery(self, units=units or [self.UNIT], build_dir=self.build,
                                            workdir=self.build / name, dry_run=dry_run, functions=functions)
 
+    def test_imports_use_the_verified_mapping_not_a_rebuilt_module_path(self):
+        import ctypes
+        import mmap
+        import shutil
+
+        path = self.build / "module.so"
+        shutil.copyfile("/bin/true", path)
+        self.modules = [{"id": "10", "path": str(path)}]
+        with path.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_COPY) as mapped:
+            at = ctypes.addressof(ctypes.c_char.from_buffer(mapped))
+            imports = deliver_units.module_imports(self, os.getpid(), [])
+            self.assertTrue(imports[str(path)])
+            with deliver_units.elf_file.pinned_mapping(os.getpid(), path, addresses=[at]) as held:
+                old = deliver_units.EarlierDelivery("10", str(path), {}, {}, {}, pin=held)
+                new = path.with_name("replacement")
+                new.write_bytes(b"not the module")
+                new.replace(path)
+                self.assertEqual(deliver_units.module_imports(self, os.getpid(), [old]), imports)
+                with self.assertRaisesRegex(deliver_units.PatchRefused, "could not verify imports"):
+                    deliver_units.module_imports(self, os.getpid(), [])
+
     def test_a_second_plan_does_not_reuse_a_delivery_after_its_inline_header_changes(self):
         from unittest import mock
 
@@ -708,8 +729,10 @@ class DeliveryPlan(unittest.TestCase):
         self.assertEqual([m["name"] for m in first.members], ["value"])
 
         self.modules = [{"id": "39", "name": deliver_units.DELIVERY_PREFIX, "path": str(binary)}]
+        base, _ = deliver_units.choose_module_base(self.hello["pid"])
+        address = base + deliver_units.HostImage(binary).lookup("value")[0].address
         status = {"bound": True, "placed": True, "identity": {"units": first.units},
-                  "members": [{"name": "value", "role": "entry", "replacement": "0x1"}],
+                  "members": [{"name": "value", "role": "entry", "replacement": hex(address)}],
                   "ownChanged": ["count"]}
         with mock.patch.object(deliver_units, "run_module", return_value=status) as rpc:
             with mock.patch.object(deliver_units, "compile_module") as compiler:
@@ -1002,6 +1025,28 @@ set_property(TARGET model PROPERTY POSITION_INDEPENDENT_CODE ON)
         self.assertIn("first_helper", changed)
         self.assertIn("owned_state", changed)
         self.assertEqual(deliver_units.current_deliveries([old], {self.UNIT: "proposed"}), set())
+
+    def test_historical_replay_reads_the_open_inode_after_its_file_is_replaced(self):
+        import ctypes
+        import hashlib
+        import mmap
+
+        expected = hashlib.sha256(self.module.read_bytes()).hexdigest()
+        with self.module.open('rb') as src, mmap.mmap(src.fileno(), 0, access=mmap.ACCESS_COPY) as mapped:
+            anchor = ctypes.addressof(ctypes.c_char.from_buffer(mapped))
+            with deliver_units.elf_file.pinned_mapping(os.getpid(), self.module, addresses=[anchor]) as held:
+                replacement = self.module.with_name('other-file')
+                replacement.write_bytes(b'not the mapped ELF')
+                replacement.replace(self.module)
+                with tempfile.TemporaryDirectory(dir=self.root) as replay:
+                    proof = deliver_units.delivery_history.verify(self.module, self.identity, {}, (), self.repo,
+                        self.build, Path(replay), {self.UNIT: self.entry.output}, mapped=True, image_file=held.file)
+                self.assertTrue(proof.verified, (proof.missing, proof.differences))
+                self.assertEqual(proof.sha256, expected)
+                old = deliver_units.EarlierDelivery('old', str(self.module), {self.UNIT: None}, {},
+                    deliver_units.file_definitions(str(held.file)), history=proof, pin=held)
+                deliver_units.historical_dependencies([old])
+                self.assertTrue(proof.verified, proof.missing)
 
     def test_modified_selected_body_reassembles_but_does_not_relink(self):
         text = self.selected.read_text()

@@ -47,6 +47,53 @@ BUILD = preset_tree(ROOT)
 UNITS = ("src/agent/trap_gateway.cpp", "src/agent/patch_service.cpp", "src/agent/got_site.cpp")
 
 
+class MappedImage(unittest.TestCase):
+    def test_replacing_the_path_does_not_replace_the_open_evidence(self):
+        import ctypes
+        import mmap
+        import os
+        import shutil
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'mapped image'
+            shutil.copyfile('/bin/true', path)
+            original = path.read_bytes()
+            with path.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_COPY) as mapping:
+                at = ctypes.addressof(ctypes.c_char.from_buffer(mapping))
+                with elf_file.pinned_mapping(os.getpid(), path, addresses=[at]) as image:
+                    replacement = path.with_name('replacement')
+                    replacement.write_bytes(original + b'new file')
+                    replacement.replace(path)
+                    self.assertEqual(image.file.read_bytes(), original)
+                    subprocess.run(['readelf', '-h', str(image.file)], stdout=subprocess.DEVNULL, check=True)
+                    with self.assertRaisesRegex(elf_file.ElfError, 'not the inode mapped'):
+                        with elf_file.pinned_mapping(os.getpid(), path, addresses=[at]):
+                            self.fail('accepted a replacement file')
+                    # Even if the process maps the replacement too, it is not
+                    # the file at the address returned by the original module.
+                    with path.open('rb') as new, mmap.mmap(new.fileno(), 0, access=mmap.ACCESS_READ):
+                        with self.assertRaisesRegex(elf_file.ElfError, 'reported address'):
+                            with elf_file.pinned_mapping(os.getpid(), path, addresses=[at]):
+                                self.fail('accepted another mapping')
+                self.assertFalse(image.file.exists())
+
+    def test_changed_size_during_a_read_refuses_the_result(self):
+        import ctypes
+        import mmap
+        import os
+        import shutil
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'object'
+            shutil.copyfile('/bin/true', path)
+            with path.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_COPY) as mapping:
+                at = ctypes.addressof(ctypes.c_char.from_buffer(mapping))
+                with self.assertRaisesRegex(elf_file.ElfError, 'changed in place'):
+                    with elf_file.pinned_mapping(os.getpid(), path, addresses=[at]):
+                        with path.open('ab') as writer:
+                            writer.write(b'changed')
+
+
 class FakeImage:
     """What compare_code reads of a host: its symbols by name, and its file
     for the words of its own GOT (inline_patch.got_targets, filled in here)."""

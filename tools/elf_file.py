@@ -9,11 +9,13 @@ It reads the file's own tables; nothing is mapped or run.
 
 from __future__ import annotations
 
+import os
 import struct
 import sys
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import Callable, Iterable, Iterator
 
 # Run as a script, this file is also the module elf_file, so a module that
 # imports elf_file gets this one, with the same classes.
@@ -28,6 +30,61 @@ SHF_ALLOC = 0x2  # the loader maps the section
 
 class ElfError(RuntimeError):
     pass
+
+
+class MappingChanged(ElfError):
+    pass
+
+
+@dataclass(frozen=True)
+class PinnedMapping:
+    # Use file for ELF reads (including binutils); use the original pathname
+    # only to locate other build inputs. file is valid within pinned_mapping.
+    file: Path
+    ranges: tuple[tuple[int, int], ...]
+    device: int
+    inode: int
+
+
+@contextmanager
+def pinned_mapping(pid: int, path: Path, *, addresses: Iterable[int]) -> Iterator[PinnedMapping]:
+    """Hold open the file mapped at the reported addresses throughout verification.
+
+    Opening the pathname after checking maps could read a replacement inode.
+    Compare the open descriptor with maps instead. Check the individual ranges:
+    the interval between an object's first and last mapping can contain gaps.
+    """
+    with Path(path).open('rb') as opened:
+        before = os.fstat(opened.fileno())
+        device = (os.major(before.st_dev), os.minor(before.st_dev))
+        addresses = tuple(addresses)
+        expected_path = str(Path(path).resolve())
+        ranges = []
+        with open(f'/proc/{pid}/maps') as maps:
+            for line in maps:
+                span, _, _, dev, ino, *names = line.split(maxsplit=5)
+                same_file = int(ino) == before.st_ino and tuple(int(v, 16) for v in dev.split(':')) == device
+                if not addresses and not same_file and names:
+                    # Without an address from the module, two inodes at this
+                    # pathname would leave its generation ambiguous.
+                    mapped_name = names[0].rstrip('\n').removesuffix(' (deleted)')
+                    if mapped_name == expected_path:
+                        raise ElfError(f'{path} also refers to another mapped inode in process {pid}')
+                if same_file:
+                    start, end = span.split('-')
+                    ranges.append((int(start, 16), int(end, 16)))
+        if not ranges:
+            raise ElfError(f'{path} is not the inode mapped in process {pid}')
+        for address in addresses:
+            if not any(start <= address < end for start, end in ranges):
+                raise ElfError(f'process {pid} does not map {path} at reported address {address:#x}')
+        try:
+            yield PinnedMapping(Path(f"/proc/{os.getpid()}/fd/{opened.fileno()}"), tuple(ranges),
+                                before.st_dev, before.st_ino)
+        finally:
+            after = os.fstat(opened.fileno())
+            if (after.st_mtime_ns, after.st_size) != (before.st_mtime_ns, before.st_size):
+                raise MappingChanged(f"{path} changed in place while its image was being verified")
 
 
 @dataclass(frozen=True)
