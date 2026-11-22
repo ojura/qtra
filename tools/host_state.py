@@ -1,0 +1,775 @@
+"""What a change to a running host keeps, read before the change and after it.
+
+agentctl's reload, up and patch --deliver change a host by loading modules,
+handing generations over and binding functions. Each reads the host once before
+its first write and once after its last (Watch), and compares the two readings
+under one set of rules. The rules of the core hold for every application:
+
+  host           the same process: hello's pid, name, build id, ABI and
+                 protocol versions, user and socket, and the trap gateways'
+                 handler, are equal; their counts of sites and traps do not fall.
+  stayed         every module that was not replaced is identical in every
+                 field module.list reports, and every module that appeared is
+                 one the change reports loading.
+  successor:<n>  the module of descriptor name n that the change replaced or
+                 loaded is the installed generation of its name
+                 (agentctl.current_generation), was admitted by its interface
+                 record (or as its predecessor was), and ran under the executor
+                 its descriptor declares (or, declaring none, the one its
+                 predecessor ran under). A generation selected by
+                 snippet.replace (mode "coordinated") did not run; its
+                 executor is the one it declares, which the host required to
+                 equal its predecessor's.
+  patch.entries  every entry patch.entries lists is unchanged field for field,
+                 except trapsTaken, which counts calls and does not fall, and
+                 except the entries whose bindings belong to a module the
+                 change replaced or loaded: there each binding of a replaced
+                 module belongs to its successor (or, after a coordinated
+                 replacement, to the predecessor whose runtime the successor
+                 took over, or to the successor), every other binding stays,
+                 and a binding added belongs to a module the change loaded.
+                 An entry that appears belongs only to such modules.
+  shared.index   the index of shared objects (include/agent/shared_object.h)
+                 holds one identity per object name, and module.list marks no
+                 share as split, unless the change allowed a split
+                 (--allow-layout-split); every join belongs to a loaded module
+                 that is the installed generation of its name, or did already
+                 before the change; and an object that had joiners before has
+                 joiners after.
+
+An application adds, in its manifest's "keep" field, what its own state must
+keep:
+
+    "keep": {
+      "objects": ["registry", "port/engine"],
+      "requests": [
+        {"module": "<descriptor name>", "request": {"status": true},
+         "fields": {"a.b": "equal", "counts.steps": "rising", "list.*": "equal",
+                    "clock": "changes"}}]}
+
+  objects   each named by its object name, or by a path of object names whose
+            first is found by name and each next is a direct child of the one
+            before it. It keeps its id and its address (object.describe).
+            Check object:<name>.
+  requests  a request sent to the installed generation of the module of that
+            descriptor name, and fields of its answer, each a dotted path ("*"
+            stands for every key of an object or index of a list, compared
+            where both answers have it), with a rule:
+              equal    the value after equals the value before;
+              rising   a number that is the same or larger after, as a count
+                       that only ever grows is when it is carried over;
+              changes  the value may change; both values are reported.
+            Check <descriptor name>#<field>.
+
+The requests must only read. A module's run marks its generation installed
+and writes its handover (include/agent/module_handover.h), so each module the
+checks read answers a request that changes nothing: {"handover": true}, which
+the conventions define, or {"status": true}, which answers a module's status
+the same way. The host records every run of a module (module.list's
+lastExecutor, lastAttemptedExecutor, hadSuccessfulRun, hadAttemptedRun and the
+target fields) and publishes its operation's events; a request sent to the
+installed generation under its declared executor leaves those fields as they
+were. Before the change the requests are sent first and the host read after
+them; after the change the host is read first and the requests sent after, so
+the requests of the checks themselves never fall between the two readings.
+
+A change that is planned to alter something a check covers states it
+(--expect-change <check>): that check then passes when the value changed, and
+fails when it stayed as it was.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any, Callable, Iterable, Mapping
+
+RULES = {
+    "equal": "the value after equals the value before",
+    "rising": "a number that is the same or larger after",
+    "changes": "the value may change; both values are reported",
+}
+
+GENERIC = {
+    "host": "the same host process: hello's pid, name, build id, ABI and protocol versions, user, socket and trap "
+            "handler are equal, and its counts of trap sites and traps do not fall",
+    "stayed": "every module that was not replaced is identical in every module.list field, and every module that "
+              "appeared is one the change loaded",
+    "successor:<name>": "each module the change replaced or loaded is the installed generation of its name, was "
+                        "admitted, and ran under the executor its descriptor declares",
+    "patch.entries": "every entry is unchanged field for field, except trapsTaken, which does not fall; a replaced "
+                     "module's bindings belong to its successor, and a binding added belongs to a module the change "
+                     "loaded",
+    "shared.index": "one identity per shared object, no split share, every join held by an installed generation, "
+                    "and every object that had joiners still has them",
+}
+
+# hello's fields that identify the host process, and those that count.
+HOST_EQUAL = ("pid", "name", "buildId", "agentAbi", "protocolVersion", "uid", "socket",
+              "trapGateways.handlerInstalled", "trapGateways.sigtrapAction")
+HOST_RISING = ("trapGateways.sites", "trapGateways.trapsTaken")
+# patch.entries fields that count while nothing is written (patch_service.cpp,
+# trapEntries): the traps taken at a site.
+ENTRY_RISING = ("trapsTaken",)
+# The fields of a touched entry that must stay as they were besides its key: a
+# rebind must leave the mapping read-only.
+ENTRY_KEPT = ("mappingLeftWritable",)
+
+_ABSENT = object()
+
+
+def object_check(name: str) -> str:
+    return f"object:{name}"
+
+
+def field_check(module: str, field: str) -> str:
+    return f"{module}#{field}"
+
+
+def successor_check(name: str) -> str:
+    return f"successor:{name}"
+
+
+def keep_from(manifest: Mapping[str, Any] | None) -> dict:
+    """The manifest's "keep" field, checked: {"objects": [...], "requests":
+    [...]}, empty when the manifest has none. Raises ValueError for a field
+    that does not follow the form above, before anything is written."""
+    keep = (manifest or {}).get("keep") or {}
+    if not isinstance(keep, Mapping):
+        raise ValueError('the manifest\'s "keep" must be an object with "objects" and "requests"')
+    unknown = sorted(set(keep) - {"objects", "requests"})
+    if unknown:
+        raise ValueError(f'the manifest\'s "keep" has fields it does not define: {", ".join(unknown)}')
+    objects = keep.get("objects") or []
+    if not isinstance(objects, list) or not all(isinstance(o, str) and o.strip("/") for o in objects):
+        raise ValueError('"keep"."objects" must be a list of object names or paths of names')
+    requests = keep.get("requests") or []
+    if not isinstance(requests, list):
+        raise ValueError('"keep"."requests" must be a list')
+    seen: set[str] = set()
+    for spec in requests:
+        if (not isinstance(spec, Mapping) or not isinstance(spec.get("module"), str) or not spec["module"]
+                or not isinstance(spec.get("request"), Mapping) or not isinstance(spec.get("fields"), Mapping)
+                or not spec["fields"]):
+            raise ValueError('each of "keep"."requests" needs "module" (a descriptor name), "request" (an object) '
+                             'and "fields" (field: rule)')
+        for field, rule in spec["fields"].items():
+            if rule not in RULES:
+                raise ValueError(f'{spec["module"]}#{field}: the rule must be one of {", ".join(RULES)}, not {rule!r}')
+            check = field_check(spec["module"], field)
+            if check in seen:
+                raise ValueError(f"{check} is listed twice")
+            seen.add(check)
+    return {"objects": list(objects), "requests": [dict(spec) for spec in requests]}
+
+
+def plan(keep: Mapping[str, Any], expect: Iterable[str] = ()) -> dict:
+    """The checks a change would run, and the requests their readings send,
+    without reading the host."""
+    expect = set(expect)
+    checks = [{"check": name, "rule": rule} for name, rule in GENERIC.items()]
+    checks += [{"check": object_check(name), "rule": "keeps its id and address"} for name in keep["objects"]]
+    for spec in keep["requests"]:
+        checks += [{"check": field_check(spec["module"], field), "rule": f"{rule}: {RULES[rule]}"}
+                   for field, rule in spec["fields"].items()]
+    for check in checks:
+        if check["check"] in expect or (check["check"] == "successor:<name>"
+                                        and any(e.startswith("successor:") for e in expect)):
+            check["expectChange"] = True
+    return {"checks": checks, "requests": sent(keep)}
+
+
+def sent(keep: Mapping[str, Any]) -> list[dict]:
+    """The module requests a reading sends, each with the module it goes to."""
+    return [{"module": spec["module"], "request": spec["request"]} for spec in keep["requests"]]
+
+
+def check_expected(expect: Iterable[str], keep: Mapping[str, Any]) -> None:
+    """Refuses an --expect-change that names no check this change could run,
+    before anything is written."""
+    known = {name for name in GENERIC if "<" not in name}
+    known |= {object_check(name) for name in keep["objects"]}
+    known |= {field_check(spec["module"], field) for spec in keep["requests"] for field in spec["fields"]}
+    for name in expect:
+        if name not in known and not (name.startswith("successor:") and len(name) > len("successor:")):
+            raise ValueError(f"--expect-change {name}: no such check; the checks are {', '.join(sorted(known))} "
+                             "and successor:<descriptor name>")
+
+
+def path_values(value: Any, path: str) -> dict[str, Any]:
+    """Each concrete path a dotted field path reaches in `value`, with what it
+    holds there, or _ABSENT. "*" stands for every key of an object or index of
+    a list."""
+    found = {"": value}
+    for part in path.split("."):
+        nxt: dict[str, Any] = {}
+        for where, held in found.items():
+            prefix = f"{where}." if where else ""
+            if part == "*":
+                if isinstance(held, Mapping):
+                    nxt.update({f"{prefix}{key}": item for key, item in held.items()})
+                elif isinstance(held, list):
+                    nxt.update({f"{prefix}{index}": item for index, item in enumerate(held)})
+                continue
+            if isinstance(held, Mapping):
+                nxt[f"{prefix}{part}"] = held.get(part, _ABSENT)
+            elif isinstance(held, list) and part.isdigit() and int(part) < len(held):
+                nxt[f"{prefix}{part}"] = held[int(part)]
+            else:
+                nxt[f"{prefix}{part}"] = _ABSENT
+        found = nxt
+    return found
+
+
+def shown(value: Any) -> Any:
+    return "absent" if value is _ABSENT else value
+
+
+def number(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            return float(value)
+        except ValueError:
+            return None
+    return None
+
+
+def compare_value(rule: str, before: Any, after: Any) -> tuple[bool, str | None]:
+    """Whether a value kept its rule, and what is wrong when it did not."""
+    if rule == "changes":
+        return True, None
+    if rule == "equal":
+        return before == after, None
+    low, high = number(before), number(after)
+    if low is None or high is None:
+        return False, "not a number on both sides"
+    return high >= low, None if high >= low else "fell"
+
+
+def entry_key(entry: Mapping[str, Any]) -> tuple:
+    """What identifies an entry of patch.entries from one reading to the next:
+    a slot by its caller, symbol, call kind and original target; an entry or a
+    trap site by its kind and address."""
+    if entry.get("kind") == "slot":
+        return ("slot", entry.get("caller"), entry.get("symbol"), entry.get("callKind"), entry.get("original"))
+    return (entry.get("kind") or "entry", entry.get("entry"))
+
+
+def entry_label(entry: Mapping[str, Any]) -> str:
+    kind = entry.get("kind") or "entry"
+    where = f" in {entry['caller']}" if entry.get("caller") else ""
+    return f"{kind} {entry.get('symbol')}{where} at {entry.get('entry') or entry.get('original')}"
+
+
+def entry_owners(entry: Mapping[str, Any]) -> list[str]:
+    """The modules whose live bindings the entry holds: every binding of an
+    entry or a trap site, and the selected binding of a slot, which is the
+    only one a slot lists."""
+    if isinstance(entry.get("bindings"), list):
+        return [str(b.get("owner")) for b in entry["bindings"]]
+    if entry.get("liveBindings") and str(entry.get("selectedOwner") or "0") != "0":
+        return [str(entry["selectedOwner"])]
+    return []
+
+
+def grouped(entries: Iterable[Mapping[str, Any]]) -> dict[tuple, list[Mapping[str, Any]]]:
+    found: dict[tuple, list[Mapping[str, Any]]] = {}
+    for entry in entries:
+        found.setdefault(entry_key(entry), []).append(entry)
+    return found
+
+
+def field_differences(before: Mapping[str, Any], after: Mapping[str, Any], *, rising: Iterable[str] = (),
+                      only: Iterable[str] | None = None) -> list[dict]:
+    """The fields of two objects that differ, a field in `rising` compared as
+    a count that does not fall; with `only`, those fields alone."""
+    rising = set(rising)
+    names = list(only) if only is not None else sorted(set(before) | set(after))
+    found = []
+    for name in names:
+        low, high = before.get(name, _ABSENT), after.get(name, _ABSENT)
+        rule = "rising" if name in rising else "equal"
+        kept, _ = compare_value(rule, low, high)
+        if not kept:
+            found.append({"field": name, "before": shown(low), "after": shown(high)})
+    return found
+
+
+def changes_from(results: Iterable[Mapping[str, Any]]) -> list[dict]:
+    """What a reload or a bring-up changed, from its per-module results: the
+    module each loaded ("new"), the generation it replaces ("old", or None),
+    whether the old one was handed over or selected away, the mode and whether
+    the new one is installed."""
+    found = []
+    for result in results:
+        loaded = result.get("loaded") or {}
+        if "moduleId" not in loaded:
+            continue
+        old = result.get("supersedes")
+        mode = result.get("mode")
+        replaced = old is not None and ("handover" in result or (mode == "coordinated" and result.get("installed")))
+        found.append({"new": str(loaded["moduleId"]), "old": str(old) if old is not None else None,
+                      "name": loaded.get("name"), "replaced": bool(replaced), "mode": mode,
+                      "installed": bool(result.get("installed")), "handedOver": result.get("handedOver"),
+                      "note": result.get("note")})
+    return found
+
+
+class Watch:
+    """The two readings of one change and their comparison. before() is taken
+    once, by whichever step writes first; after() reads again and compares."""
+
+    def __init__(self, client: Any, keep: Mapping[str, Any] | None = None, *, expect: Iterable[str] = (),
+                 allow_split: bool = False, timeout: float = 10.0) -> None:
+        self.client = client
+        self.keep = keep or {"objects": [], "requests": []}
+        self.expect = set(expect)
+        self.allow_split = allow_split
+        self.timeout = timeout
+        self.first: dict | None = None
+
+    @property
+    def taken(self) -> bool:
+        return self.first is not None
+
+    def before(self) -> None:
+        if self.first is None:
+            self.first = self.reading(requests_first=True)
+
+    def after(self, changes: list[dict], *, unreported: str | None = None) -> dict:
+        """The checks section: each check's outcome, the requests the readings
+        sent, and, when a check failed, what the change replaced, from where,
+        and the handovers, so it can be taken back. `unreported` says why the
+        change's own report is missing, when it stopped with an error."""
+        if self.first is None:
+            return {"passed": True, "results": [], "note": "the host was not read before a write, so nothing was "
+                                                           "compared"}
+        second = self.reading(requests_first=False)
+        results: list[dict] = []
+        compare = Comparison(self.first, second, changes, self.keep, self.allow_split, unreported)
+        for name, outcome in compare.all():
+            results.append(self.judged(name, outcome))
+        matched = {r["check"] for r in results}
+        for name in sorted(self.expect - matched):
+            results.append({"check": name, "outcome": "failed",
+                            "note": "--expect-change named this check, and the change did not run it"})
+        passed = all(r["outcome"] != "failed" for r in results)
+        section: dict = {"passed": passed, "results": results, "requests": sent(self.keep)}
+        if unreported:
+            section["note"] = unreported
+        if not passed:
+            section["rollback"] = compare.rollback()
+        return section
+
+    def judged(self, name: str, outcome: dict) -> dict:
+        """A comparison's outcome under --expect-change: an expected change
+        passes when the check found a difference, and fails when it did not."""
+        result = {"check": name, **outcome}
+        if name not in self.expect or outcome["outcome"] == "not compared":
+            return result
+        result["expectChange"] = True
+        if outcome["outcome"] == "failed" and outcome.get("differences"):
+            result["outcome"] = "changed as planned"
+        elif outcome["outcome"] == "passed":
+            result["outcome"] = "failed"
+            result["note"] = "--expect-change named this check, and it found the value unchanged"
+        return result
+
+    def reading(self, *, requests_first: bool) -> dict:
+        reading: dict = {"errors": {}}
+        if requests_first:
+            reading["answers"] = self.answers(self.state(reading))
+        else:
+            self.state(reading)
+            reading["answers"] = self.answers(reading)
+        return reading
+
+    def read(self, reading: dict, name: str, fetch: Callable[[], Any]) -> Any:
+        from agentctl import ProtocolError  # noqa: PLC0415
+        try:
+            reading[name] = fetch()
+        except (ProtocolError, TimeoutError, OSError, ValueError) as exc:
+            reading["errors"][name] = str(exc)
+        return reading.get(name)
+
+    def state(self, reading: dict) -> dict:
+        from agentctl import current_generation, shared_index  # noqa: PLC0415
+        self.read(reading, "hello", lambda: self.client.request("hello", {}))
+        self.read(reading, "modules", lambda: self.client.request("module.list"))
+        self.read(reading, "entries", lambda: self.client.request("patch.entries"))
+        self.read(reading, "index", lambda: shared_index(self.client))
+        snippets = [m for m in reading.get("modules") or [] if isinstance(m, dict) and m.get("kind") == "snippet"]
+        installed: dict[str, str | None] = {}
+        for name in sorted({str(m.get("name")) for m in snippets if m.get("name")}):
+            generation = self.read(reading, f"installed {name}",
+                                   lambda name=name: current_generation(self.client, name, snippets)[0])
+            installed[name] = str(generation["id"]) if generation else None
+        reading["installed"] = installed
+        reading["objects"] = {}
+        for name in self.keep["objects"]:
+            reading["objects"][name] = self.find_object(name)
+        return reading
+
+    def find_object(self, name: str) -> dict:
+        """The id, address and class of a named object, or why it was not
+        found."""
+        from agentctl import ProtocolError  # noqa: PLC0415
+        parts = [part for part in name.split("/") if part]
+        try:
+            found = self.client.request("object.describe", {"objectName": parts[0]})
+            for part in parts[1:]:
+                tree = self.client.request("object.tree", {"id": str(found["id"]), "maxDepth": 1})
+                child = next((c for c in tree.get("children") or [] if c.get("objectName") == part), None)
+                if child is None:
+                    return {"absent": f"{found.get('objectName')} has no child named {part}"}
+                found = child
+        except ProtocolError as exc:
+            return {"absent": str(exc)}
+        return {"id": str(found.get("id")), "address": found.get("address"), "class": found.get("class")}
+
+    def answers(self, reading: dict) -> list[dict]:
+        """Each request of the manifest's "keep", sent to the installed
+        generation of its module, with the answer or why there is none."""
+        from agentctl import ProtocolError, run_snippet  # noqa: PLC0415
+        found = []
+        if self.keep["requests"]:
+            self.client.subscribe(["operation."])
+        for spec in self.keep["requests"]:
+            module = (reading.get("installed") or {}).get(spec["module"])
+            if module is None:
+                found.append({"absent": f"no generation of {spec['module']} is installed"})
+                continue
+            try:
+                ran = run_snippet(self.client, module, None, spec["request"], None, self.timeout)
+            except (ProtocolError, TimeoutError) as exc:
+                found.append({"module": module, "error": str(exc)})
+                continue
+            data = (ran.get("finished") or {}).get("data") or {}
+            if data.get("outcome") != "completed":
+                found.append({"module": module, "error": data.get("error") or data.get("outcome")})
+            else:
+                found.append({"module": module, "answer": data.get("result")})
+        return found
+
+
+class Comparison:
+    """The checks of one change, from its two readings and what it reports
+    having changed."""
+
+    def __init__(self, before: dict, after: dict, changes: list[dict], keep: Mapping[str, Any], allow_split: bool,
+                 unreported: str | None) -> None:
+        self.before, self.after, self.changes, self.keep = before, after, changes, keep
+        self.allow_split = allow_split
+        self.unreported = unreported
+        self.moved = {c["old"]: c["new"] for c in changes if c["replaced"] and c["mode"] != "coordinated"}
+        self.retained = {c["old"]: c["new"] for c in changes if c["replaced"] and c["mode"] == "coordinated"}
+        self.loaded = {c["new"] for c in changes}
+
+    def all(self) -> Iterable[tuple[str, dict]]:
+        yield "host", self.host()
+        yield "stayed", self.stayed()
+        for change in self.changes:
+            if change["replaced"] or (change["old"] is None and change["installed"]):
+                yield successor_check(change["name"] or change["new"]), self.successor(change)
+        yield "patch.entries", self.entries()
+        yield "shared.index", self.shared()
+        for name in self.keep["objects"]:
+            yield object_check(name), self.named_object(name)
+        for index, spec in enumerate(self.keep["requests"]):
+            for field, rule in spec["fields"].items():
+                yield field_check(spec["module"], field), self.field(index, spec, field, rule)
+
+    def unread(self, *names: str) -> dict | None:
+        for reading, when in ((self.before, "before"), (self.after, "after")):
+            for name in names:
+                if name in reading["errors"]:
+                    return {"outcome": "not compared", "note": f"{name} could not be read {when} the change: "
+                                                               f"{reading['errors'][name]}"}
+        return None
+
+    @staticmethod
+    def outcome(differences: list[dict], **extra: Any) -> dict:
+        found = {"outcome": "failed" if differences else "passed", **extra}
+        if differences:
+            found["differences"] = differences
+        return found
+
+    def host(self) -> dict:
+        unread = self.unread("hello")
+        if unread:
+            return unread
+        differences = []
+        for field in (*HOST_EQUAL, *HOST_RISING):
+            rule = "rising" if field in HOST_RISING else "equal"
+            low = path_values(self.before["hello"], field)[field]
+            high = path_values(self.after["hello"], field)[field]
+            if low is _ABSENT and high is _ABSENT:
+                continue
+            kept, why = compare_value(rule, low, high)
+            if not kept:
+                differences.append({"field": field, "before": shown(low), "after": shown(high),
+                                    **({"why": why} if why else {})})
+        return self.outcome(differences, pid=self.after["hello"].get("pid"))
+
+    def modules(self, reading: dict) -> dict[str, dict]:
+        return {str(m.get("id")): m for m in reading.get("modules") or [] if isinstance(m, dict)}
+
+    def stayed(self) -> dict:
+        unread = self.unread("modules")
+        if unread:
+            return unread
+        before, after = self.modules(self.before), self.modules(self.after)
+        replaced = set(self.moved) | set(self.retained)
+        differences = []
+        for module_id, module in before.items():
+            if module_id in replaced:
+                continue
+            if module_id not in after:
+                differences.append({"module": module_id, "name": module.get("name"),
+                                    "problem": "module.list no longer lists it"})
+                continue
+            for difference in field_differences(module, after[module_id]):
+                differences.append({"module": module_id, "name": module.get("name"), **difference})
+        for module_id in sorted(set(after) - set(before), key=lambda i: int(i) if i.isdigit() else 0):
+            if module_id not in self.loaded:
+                differences.append({"module": module_id, "name": after[module_id].get("name"),
+                                    "path": after[module_id].get("path"),
+                                    "problem": "it appeared during the change, which does not report loading it"
+                                               + (f" ({self.unreported})" if self.unreported else "")})
+        return self.outcome(differences, compared=len([m for m in before if m not in replaced]))
+
+    def successor(self, change: dict) -> dict:
+        unread = self.unread("modules")
+        if unread:
+            return unread
+        after = self.modules(self.after)
+        before = self.modules(self.before)
+        new = after.get(change["new"])
+        old = before.get(change["old"]) if change["old"] else None
+        if new is None:
+            return self.outcome([{"problem": f"module {change['new']} is not in module.list"}])
+        name = new.get("name")
+        problems = []
+        installed = (self.after.get("installed") or {}).get(name)
+        if installed != change["new"]:
+            problems.append({"field": "installed generation", "expected": change["new"], "after": installed,
+                             **({"note": change["note"]} if change.get("note") else {})})
+        admitted = new.get("admittedBy")
+        if admitted not in ("interface", "accepted") and admitted != (old or {}).get("admittedBy"):
+            problems.append({"field": "admittedBy", "before": (old or {}).get("admittedBy"), "after": admitted})
+        declared = new.get("declaredExecutor")
+        if change["mode"] == "coordinated":
+            if declared != (old or {}).get("declaredExecutor"):
+                problems.append({"field": "declaredExecutor", "before": (old or {}).get("declaredExecutor"),
+                                 "after": declared})
+            executor = declared
+        else:
+            from agentctl import recorded_executor  # noqa: PLC0415
+            executor = new.get("lastExecutor") if new.get("hadSuccessfulRun") else None
+            wanted = declared or recorded_executor(old)
+            if executor is None or (wanted and executor != wanted):
+                problems.append({"field": "executor", "expected": wanted, "after": executor,
+                                 "hadSuccessfulRun": new.get("hadSuccessfulRun")})
+        return self.outcome(problems, module=change["new"], replaces=change["old"], mode=change["mode"],
+                            admittedBy=admitted, executor=executor)
+
+    def entries(self) -> dict:
+        unread = self.unread("entries")
+        if unread:
+            return unread
+        before, after = grouped(self.before["entries"] or []), grouped(self.after["entries"] or [])
+        touched_modules = set(self.moved) | set(self.retained)
+        differences = []
+        moved = 0
+        for key, olds in before.items():
+            news = after.get(key, [])
+            for index, old in enumerate(olds):
+                new = news[index] if index < len(news) else None
+                label = entry_label(old)
+                if new is None:
+                    differences.append({"entry": label, "problem": "patch.entries no longer lists it",
+                                        "before": entry_owners(old)})
+                    continue
+                owners_before, owners_after = entry_owners(old), entry_owners(new)
+                touched = bool(set(owners_before) & touched_modules) or bool(set(owners_after) & self.loaded)
+                if not touched:
+                    differences += [{"entry": label, **d} for d in field_differences(old, new, rising=ENTRY_RISING)]
+                    continue
+                moved += 1
+                differences += [{"entry": label, **d} for d in field_differences(old, new, only=ENTRY_KEPT)]
+                differences += [{"entry": label, **d} for d in self.owner_differences(owners_before, owners_after)]
+        for key, news in after.items():
+            for new in news[len(before.get(key, [])):]:
+                strangers = [owner for owner in entry_owners(new) if owner not in self.loaded]
+                if strangers or not entry_owners(new):
+                    differences.append({"entry": entry_label(new), "problem": "it appeared during the change, and "
+                                        "its bindings do not belong to the modules the change loaded",
+                                        "after": entry_owners(new)})
+        return self.outcome(differences, entries=sum(len(v) for v in after.values()), changedByTheChange=moved)
+
+    def owner_differences(self, before: list[str], after: list[str]) -> list[dict]:
+        """How the bindings of a touched entry differ from what the change
+        explains: a replaced module's binding belongs to its successor, a
+        coordinated replacement's to either generation, any other binding stays,
+        and an added binding belongs to a module the change loaded."""
+        remaining = list(after)
+        problems = []
+        for owner in before:
+            allowed = ({self.moved[owner]} if owner in self.moved else
+                       {owner, self.retained[owner]} if owner in self.retained else {owner})
+            match = next((o for o in remaining if o in allowed), None)
+            if match is None:
+                problems.append({"binding": owner, "expected": sorted(allowed), "after": after,
+                                 "problem": ("its module was replaced and the successor holds no binding here"
+                                             if owner in self.moved else "the binding is gone")})
+            else:
+                remaining.remove(match)
+        for owner in remaining:
+            if owner not in self.loaded:
+                problems.append({"binding": owner, "before": before, "after": after,
+                                 "problem": "a module the change did not load gained a binding here"})
+        return problems
+
+    def joins(self, reading: dict) -> tuple[dict[str, dict[str, list[str]]], list[dict]]:
+        """The index as {object: {identity: [joiner paths]}}, and the joins
+        whose path is not the installed generation of a loaded module."""
+        objects: dict[str, dict[str, list[str]]] = {}
+        for entry in reading.get("index") or []:
+            objects.setdefault(entry["object"], {})[entry["identity"]] = list(entry["joiners"])
+        modules = [m for m in reading.get("modules") or [] if isinstance(m, dict)]
+        by_path = {}
+        for module in modules:
+            for key in ("path", "runtimePath"):
+                if module.get(key):
+                    by_path[module[key]] = module
+        installed = set(i for i in (reading.get("installed") or {}).values() if i)
+        faults = []
+        for name, identities in objects.items():
+            for identity, joiners in identities.items():
+                for path in joiners:
+                    module = by_path.get(path)
+                    if module is None:
+                        faults.append({"object": name, "identity": identity, "path": path,
+                                       "problem": "the join's file is not a loaded module's"})
+                    elif str(module.get("id")) not in installed:
+                        faults.append({"object": name, "identity": identity, "path": path,
+                                       "module": str(module.get("id")),
+                                       "problem": "this generation is not the installed one of its name and still "
+                                                  "holds its join"})
+        return objects, faults
+
+    def shared(self) -> dict:
+        unread = self.unread("index", "modules")
+        if unread:
+            return unread
+        before, faults_before = self.joins(self.before)
+        after, faults_after = self.joins(self.after)
+        differences = []
+        notes = []
+        for name, identities in sorted(after.items()):
+            if len(identities) > 1:
+                split = {"object": name, "identities": identities,
+                         "problem": "the index holds the object at more than one identity"}
+                (notes if self.allow_split else differences).append(split)
+        for module in self.after.get("modules") or []:
+            for share in module.get("shares") or [] if isinstance(module, dict) else []:
+                if share.get("split") and not self.allow_split:
+                    differences.append({"module": str(module.get("id")), "object": share.get("object"),
+                                        "identity": share.get("identity"), "problem": "module.list marks it split"})
+        known = {(f["object"], f["identity"], f["path"]) for f in faults_before}
+        for fault in faults_after:
+            if (fault["object"], fault["identity"], fault["path"]) in known:
+                notes.append({**fault, "note": "already so before the change"})
+            else:
+                differences.append(fault)
+        for name, identities in sorted(before.items()):
+            if not any(identities.values()):
+                continue
+            if not any((after.get(name) or {}).values()):
+                differences.append({"object": name, "before": identities, "after": after.get(name, "absent"),
+                                    "problem": "the object had joiners before the change and has none after"})
+        result = self.outcome(differences, objects={name: sorted(i) for name, i in sorted(after.items())})
+        if notes:
+            result["notes"] = notes
+            if self.allow_split:
+                result["allowSplit"] = "--allow-layout-split allowed a split"
+        return result
+
+    def named_object(self, name: str) -> dict:
+        low = self.before["objects"].get(name) or {}
+        high = self.after["objects"].get(name) or {}
+        if "absent" in low:
+            return {"outcome": "not compared", "note": f"not found before the change: {low['absent']}",
+                    "after": high}
+        if "absent" in high:
+            return self.outcome([{"before": low, "after": "absent", "problem": high["absent"]}])
+        differences = field_differences(low, high, only=("id", "address"))
+        return self.outcome(differences, **({} if differences else {"id": high.get("id"),
+                                                                    "address": high.get("address")}))
+
+    def field(self, index: int, spec: Mapping[str, Any], field: str, rule: str) -> dict:
+        low = self.before["answers"][index]
+        high = self.after["answers"][index]
+        if "answer" not in low:
+            return {"outcome": "not compared", "rule": rule,
+                    "note": f"no answer before the change: {low.get('absent') or low.get('error')}"}
+        if "answer" not in high:
+            return self.outcome([{"before": "answered", "after": high.get("absent") or high.get("error")}],
+                                rule=rule)
+        lows, highs = path_values(low["answer"], field), path_values(high["answer"], field)
+        if "*" in field.split("."):
+            common = sorted(set(lows) & set(highs))
+            if not common:
+                return {"outcome": "not compared", "rule": rule,
+                        "note": f"no key of {field} is in both answers",
+                        "before": sorted(lows), "after": sorted(highs)}
+        else:
+            common = [field]
+        differences = []
+        for where in common:
+            kept, why = compare_value(rule, lows[where], highs[where])
+            if not kept or (rule == "changes" and lows[where] != highs[where]):
+                entry = {"field": where, "before": shown(lows[where]), "after": shown(highs[where])}
+                if why:
+                    entry["why"] = why
+                differences.append(entry)
+        if rule == "changes":
+            return {"outcome": "passed", "rule": rule, **({"differences": differences} if differences else {})}
+        extra: dict = {"rule": rule}
+        if not differences and len(common) == 1:
+            value = highs[common[0]]
+            if len(json.dumps(shown(value), default=str)) <= 200:
+                extra["value"] = shown(value)
+        if "*" in field.split("."):
+            extra["compared"] = len(common)
+            only = sorted((set(lows) | set(highs)) - set(common))
+            if only:
+                extra["inOneAnswerOnly"] = only
+        return self.outcome(differences, **extra)
+
+    def rollback(self) -> list[dict]:
+        """What taking each replacement back starts from: the generation it
+        replaced and the file that one was loaded from, which the host keeps
+        mapped and a fresh copy of which runs its code again, and the handover
+        the new generation came up from, which the stash still holds under the
+        key named."""
+        before = self.modules(self.before)
+        found = []
+        for change in self.changes:
+            if not change["old"]:
+                continue
+            old = before.get(change["old"]) or {}
+            entry = {"outgoing": change["old"], "name": old.get("name") or change["name"], "file": old.get("path"),
+                     "incoming": change["new"], "replaced": change["replaced"], "mode": change["mode"]}
+            handed = change.get("handedOver")
+            if handed:
+                entry["handover"] = {"key": handed.get("key"), "writer": handed.get("writer"),
+                                     "record": handed.get("record", handed.get("text"))}
+            if old.get("path"):
+                entry["takeBack"] = (f"agentctl.py reload {old['path']} --replace {change['new']}"
+                                     if change["replaced"] else "the outgoing generation is still installed")
+            found.append(entry)
+        return found

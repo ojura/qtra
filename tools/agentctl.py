@@ -381,9 +381,23 @@ def deliver_command(client: AgentClient, args: argparse.Namespace) -> tuple[int,
         return 1, {"refused": refused.reasons}
     if args.dry_run or args.build_only or delivery.module is None:
         return 0, delivery.to_json()
-    module_id, bound = deliver_units.load_and_bind(client, delivery)
-    return (0 if bound.get("bound") else 1), {"moduleId": module_id, "bound": bound,
-                                              "delivery": delivery.to_json()}
+    # The same readings and checks as a reload's (tools/host_state.py): the
+    # delivery's module is loaded, its bindings are added to entries, and
+    # everything else stays.
+    import host_state
+    watch = host_state.Watch(client, expect=args.expect_change, timeout=args.timeout)
+    host_state.check_expected(args.expect_change, watch.keep)
+    watch.before()
+    try:
+        module_id, bound = deliver_units.load_and_bind(client, delivery)
+    except (ProtocolError, TimeoutError, ValueError) as exc:
+        print(f"agentctl: {exc}", file=sys.stderr)
+        return 2, {"error": str(exc), "checks": checks_after_error(watch, exc)}
+    name = next((m.get("name") for m in loaded_snippet_modules(client) if str(m.get("id")) == module_id), None)
+    checks = watch.after([{"new": module_id, "old": None, "name": name, "replaced": False, "mode": "deliver",
+                           "installed": bool(bound.get("bound")), "handedOver": None, "note": None}])
+    code = 0 if bound.get("bound") and checks["passed"] else 1
+    return code, {"moduleId": module_id, "bound": bound, "delivery": delivery.to_json(), "checks": checks}
 
 
 def inline_patch_command(client: AgentClient, args: argparse.Namespace) -> tuple[int, JsonObject]:
@@ -714,6 +728,7 @@ def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[
                    handover_request: str | None = None,
                    force: bool = False, release_first: bool = False, timeout: float = 10.0, accept: list[str] | None = None,
                    allow_split: bool = False, shared: JsonObject | None = None, rebuild: Rebuild | None = None,
+                   watch: Any = None,
                    on_event: EventHandler | None = None) -> tuple[int, list[JsonObject], JsonObject]:
     """Replaces the installed generation of each module with a fresh copy of
     its rebuilt object, and returns an exit code and one result per module.
@@ -744,6 +759,10 @@ def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[
     rebuilt, unless the caller passes the closure it planned (`shared`); after a
     refusal there no generation is handed over or run. The third value is that
     closure.
+
+    `watch` (host_state.Watch) reads the host just before the first object is
+    loaded, the first write of a reload and of a bring-up that replaces
+    modules; its owner reads it again after its last write and compares.
     """
     sources = [Path(source).resolve() for source in sources]
     for source in sources:
@@ -805,6 +824,8 @@ def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[
         return 1, [each["result"] for each in batch], shared or {}
 
     outgoing_by_id(entries)
+    if watch is not None:
+        watch.before()
     failed = load_all(entries)
     if failed:
         return stop(entries, f"{failed}, so no generation was handed over or run")
@@ -1258,7 +1279,7 @@ def substitute(value: Any, variables: Mapping[str, Any]) -> Any:
 
 def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables: Mapping[str, Any], *,
              reload: bool = True, force: bool = False, release_first: bool = False, timeout: float = 30.0, plan_only: bool = False,
-             allow_split: bool = False, rebuild: Rebuild | None = None,
+             allow_split: bool = False, rebuild: Rebuild | None = None, watch: Any = None,
              on_event: EventHandler | None = None) -> tuple[int, JsonObject]:
     """Brings a manifest's modules up in the host.
 
@@ -1281,6 +1302,10 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
     one of them at another identity: a module of the manifest is replaced with
     its rebuilt output, any other is added to the reload. The plan reports them,
     and a refusal there loads nothing.
+
+    With `watch` (host_state.Watch), the host is read before the first write
+    and after the last, and the report's "checks" compares the two; a failed
+    check makes the exit code 1. The plan lists the checks instead.
     """
     import module_interface
     modules = loaded_snippet_modules(client)
@@ -1378,6 +1403,9 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
             report["modules"].append(entry)
         if refused:
             report["note"] = f"the host would refuse {', '.join(p['spec']['path'] for p in refused)}"
+        if watch is not None:
+            import host_state
+            report["checks"] = host_state.plan(watch.keep, watch.expect)
         return (1 if refused else 0), report
     if refused:
         report["hostRecord"] = host_found
@@ -1395,13 +1423,16 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
 
     code = 0
     hold_new_loads = False
+    changed: list[JsonObject] = []
     replacing = [plan for plan in plans if plan["action"] == "replace"]
     if replacing or shared["added"]:
         code, results, _shared = reload_modules(client, [plan["source"] for plan in replacing],
                                                 replace=[str(plan["current"]["id"]) for plan in replacing],
                                                 fallback_requests=[plan["request"] for plan in replacing],
                                                 defaults=[plan["defaults"] for plan in replacing],
-                                                force=force, release_first=release_first, timeout=timeout, shared=shared, on_event=on_event)
+                                                force=force, release_first=release_first, timeout=timeout, shared=shared,
+                                                watch=watch, on_event=on_event)
+        changed += results
         hold_new_loads = bool(code and any(r.get("mode") in ("coordinated", "coordinated-refused") for r in results))
         for plan in replacing:
             plan["result"] = next(r for r in results if r["source"] == str(Path(plan["source"]).resolve()))
@@ -1414,6 +1445,8 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
             continue
         fresh = fresh_object_path(plan["source"])
         shutil.copy2(plan["source"], fresh)
+        if watch is not None:
+            watch.before()
         loaded = client.request("snippet.load", {"path": str(fresh)}, on_event=on_event)
         # A host that up started restores the persisted stash first, so a
         # module loaded after a crash may come up from a handover too.
@@ -1425,6 +1458,7 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
         outcome = ((ran.get("finished") or {}).get("data") or {}).get("outcome")
         plan["result"] = {"loaded": loaded, "copiedTo": str(fresh), **ran, "installed": outcome == "completed",
                           "admission": admission_of(client, str(loaded["moduleId"])), "handedOver": handed}
+        changed.append(plan["result"])
         if outcome != "completed":
             code = 1
     for plan in plans:
@@ -1456,6 +1490,11 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
         else:
             entry["id"] = entry["current"]
         report["modules"].append(entry)
+    if watch is not None and watch.taken:
+        import host_state
+        report["checks"] = watch.after(host_state.changes_from(changed))
+        if not report["checks"]["passed"]:
+            code = code or 1
     return code, report
 
 
@@ -1511,14 +1550,40 @@ def host_process(binary: Path, socket_path: Path) -> int | None:
     return None
 
 
+def checks_after_error(watch: Any, error: BaseException) -> JsonObject:
+    """The checks of a change that stopped with an error after it had read
+    the host (host_state.Watch): what the host holds now, compared with that
+    reading, without the change's report of what it loaded."""
+    try:
+        return watch.after([], unreported=f"the change stopped with an error and did not report what it loaded: "
+                                          f"{error}")
+    except (ConnectionError, OSError, ProtocolError, TimeoutError) as reading:
+        return {"passed": False, "note": f"the host could not be read after the error: {reading}"}
+
+
+def stopped_with_checks(watch: Any, error: BaseException, compact: bool) -> bool:
+    """Prints the error of a change that stopped after reading the host,
+    with its checks (checks_after_error), and says whether it did. A change
+    that stopped before reading the host wrote nothing, and its error goes out
+    as any other."""
+    if not watch.taken:
+        return False
+    print_json({"error": str(error), "checks": checks_after_error(watch, error)}, compact)
+    print(f"agentctl: {error}", file=sys.stderr)
+    return True
+
+
 def host_up(args: argparse.Namespace) -> int:
     """agentctl up: attach to the host on the socket, or start one, and bring
     the manifest's modules up in it. Run again after a crash, it starts a new
     host and brings the same modules up with the manifest's requests."""
     import file_lock
+    import host_state
 
     manifest_path = Path(args.manifest).expanduser().resolve()
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    keep = host_state.keep_from(manifest)
+    host_state.check_expected(args.expect_change, keep)
     build = Path(args.build_dir or default_build_dir()).expanduser().resolve()
     socket_path = Path(args.socket).expanduser().absolute()
     if not manifest.get("host"):
@@ -1541,7 +1606,8 @@ def host_up(args: argparse.Namespace) -> int:
         client = attach_host(socket_path)
         if client is None and args.plan:
             print_json({"plan": True, "socket": str(socket_path), "started": False,
-                        "note": "no host listens on the socket; up would start one and load every module with its request"},
+                        "note": "no host listens on the socket; up would start one and load every module with its request",
+                        "checks": host_state.plan(keep, args.expect_change)},
                        args.compact)
             return 0
         try:
@@ -1571,9 +1637,19 @@ def host_up(args: argparse.Namespace) -> int:
             stash = None
             if args.stash_file and not args.plan:
                 stash = persist_stash(client, Path(args.stash_file).expanduser().resolve(), restore=process is not None)
-            code, report = bring_up(client, manifest, build, variables, reload=not args.no_reload,
-                                    force=args.force, release_first=args.release_first, timeout=args.timeout, plan_only=args.plan,
-                                    allow_split=args.allow_layout_split)
+            watch = host_state.Watch(client, keep, expect=args.expect_change, allow_split=args.allow_layout_split,
+                                     timeout=args.timeout)
+            try:
+                code, report = bring_up(client, manifest, build, variables, reload=not args.no_reload,
+                                        force=args.force, release_first=args.release_first, timeout=args.timeout,
+                                        plan_only=args.plan, allow_split=args.allow_layout_split, watch=watch)
+            except (ProtocolError, TimeoutError, ValueError) as exc:
+                # A host this call started is ended after an error, as before;
+                # one it attached to keeps running, and the checks say what it
+                # holds now.
+                if process is not None or not stopped_with_checks(watch, exc, args.compact):
+                    raise
+                return 2
             if stash is not None:
                 report["stash"] = stash
         except BaseException:
@@ -1818,7 +1894,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="replace a loaded snippet with a rebuilt object of the same name",
         description="Take the installed generation off, then load the rebuilt object "
                     "under a path dlopen() has not seen, so the new code takes effect "
-                    "in the running process.",
+                    "in the running process. It reads the host before its first write and after "
+                    "its last, and its report's checks compare the two (tools/host_state.py); a "
+                    "failed check makes the exit code 1.",
     )
     reload_cmd.add_argument("paths", nargs="+", metavar="path",
                             help="the rebuilt shared objects, or sources to build first; every outgoing generation "
@@ -1867,7 +1945,9 @@ def build_parser() -> argparse.ArgumentParser:
                     "through reload each whose installed generation runs other code than its build "
                     "output, and leaves the rest, also a module whose file differs only in where it "
                     "came from (sameCodeDespite in the report). After a crash it starts a new host and "
-                    "brings the same modules up again.",
+                    "brings the same modules up again. It reads the host before its first write and after its "
+                    "last, and its report's checks compare the two (tools/host_state.py), with what the "
+                    "manifest's \"keep\" field lists; a failed check makes the exit code 1.",
     )
     up.add_argument("manifest", help='JSON: {"host": <binary>, "name": <hello name>, "modules": [{"path", "request"}]}')
     up.add_argument("--build-dir", default=None,
@@ -1888,6 +1968,15 @@ def build_parser() -> argparse.ArgumentParser:
                     help="the file the host keeps persisted stash entries in, such as the modules' handovers; a "
                          "host up starts takes them back from it, so its modules come up as they were before a crash")
 
+    reload_cmd.add_argument("--manifest",
+                            help="a manifest whose \"keep\" field lists what the reload must keep (tools/host_state.py), "
+                                 "such as the one up brought the modules up with")
+    for command in (reload_cmd, up, patch):
+        command.add_argument(
+            "--expect-change", action="append", default=[], metavar="CHECK",
+            help="a check of the host before and after the change (tools/host_state.py) that the change is planned "
+                 "to alter, such as object:<name> for an object an engine takeover replaces; it then passes when the "
+                 "value changed and fails when it did not")
     for command in (reload_cmd, up):
         command.add_argument("--release-first", action="store_true",
                              help="tear down the outgoing modules and reinstall, even when replacing drawing code")
@@ -2094,15 +2183,32 @@ def main(argv: list[str] | None = None) -> int:
                     target = {"id": args.target_id}
                 if args.executor == "object" and target is None:
                     raise ValueError("object executor requires --target-name or --target-id")
-                code, results, shared = reload_modules(
-                    client, [module_from(args, path)[0] for path in args.paths], replace=args.replace or None,
-                    executor=args.executor, target=target, request=parse_json(args.request, args.request_file),
-                    handover_request=args.handover_request, force=args.force, release_first=args.release_first, timeout=args.timeout,
-                    accept=args.accept_header, allow_split=args.allow_layout_split, on_event=show_event)
+                import host_state
+                keep = host_state.keep_from(json.loads(Path(args.manifest).expanduser().read_text(encoding="utf-8"))
+                                            if args.manifest else None)
+                host_state.check_expected(args.expect_change, keep)
+                watch = host_state.Watch(client, keep, expect=args.expect_change,
+                                         allow_split=args.allow_layout_split, timeout=args.timeout)
+                files = [module_from(args, path)[0] for path in args.paths]
+                try:
+                    code, results, shared = reload_modules(
+                        client, files, replace=args.replace or None,
+                        executor=args.executor, target=target, request=parse_json(args.request, args.request_file),
+                        handover_request=args.handover_request, force=args.force, release_first=args.release_first,
+                        timeout=args.timeout, accept=args.accept_header, allow_split=args.allow_layout_split,
+                        watch=watch, on_event=show_event)
+                except (ProtocolError, TimeoutError, ValueError) as exc:
+                    if not stopped_with_checks(watch, exc, args.compact):
+                        raise
+                    return 2
                 report: JsonObject = (results[0] if len(results) == 1 else
                                       {"reloads": results, "installed": all(r.get("installed") for r in results)})
                 if shown_shared(shared):
                     report = {**report, "sharedObjects": shared}
+                if watch.taken:
+                    report = {**report, "checks": watch.after(host_state.changes_from(results))}
+                    if not report["checks"]["passed"]:
+                        code = code or 1
                 print_json(report, args.compact)
                 return code
 

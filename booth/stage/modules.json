@@ -16,5 +16,16 @@
     {"path": "agent_snippet_party_dance.so",
      "defaults": {"stateFile": {"$var": "stateFile"}, "agentSocket": {"$var": "socket"}}},
     {"path": "agent_snippet_des.so", "request": {}}
-  ]
+  ],
+  "keep": {
+    "objects": ["qtraDes", "qtraDes/qtraDesEngine"],
+    "requests": [
+      {"module": "LARICS / LYRICS party stage", "request": {"handover": true},
+       "fields": {"composerDraft.composerId": "equal", "composerDraft.draftRevision": "rising"}},
+      {"module": "LARICS / LYRICS party stage", "request": {"status": true},
+       "fields": {"des.problems": "equal", "des.steps": "rising", "keepClear.avoids.*": "equal"}},
+      {"module": "LARICS procedural party dance", "request": {"status": true},
+       "fields": {"lensZoom": "equal", "formIntervalMs": "equal", "formPhaseMs": "equal"}}
+    ]
+  }
 }

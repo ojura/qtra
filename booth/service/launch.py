@@ -160,8 +160,13 @@ def start_stage(data, args):
                              '--socket', str(socket)], capture_output=True, text=True, timeout=8)
     stage['windowToggle'] = json.loads(toggle.stdout) if toggle.returncode == 0 else {'ok': False, 'error': toggle.stderr.strip()}
     if process.returncode:
+        # agentctl's report says what went wrong: modules that did not come
+        # up, and the checks of the host after the change that failed
+        # (tools/host_state.py).
+        failed = [c for c in (stage.get('checks') or {}).get('results', []) if c.get('outcome') == 'failed']
         raise RuntimeError('The request service is running, but the native stage needs attention: '
-                           + json.dumps([m for m in stage.get('modules', []) if not m.get('installed', True)], ensure_ascii=False))
+                           + json.dumps({'modules': [m for m in stage.get('modules', []) if not m.get('installed', True)],
+                                         'failedChecks': failed}, ensure_ascii=False))
     return stage
 
 

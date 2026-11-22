@@ -618,6 +618,146 @@ class ModuleReload(unittest.TestCase):
         self.assertEqual([r["supersedes"] for r in report["reloads"]], [ids["a.so"], c])
         self.assertTrue(all(s["split"] for module in self.shares(client).values() for s in module or []))
 
+    # The checks of the host before and after a change (tools/host_state.py):
+    # reload and up read the host before their first write and after their
+    # last, and their report's "checks" compares the two with what the
+    # manifest's "keep" lists. The keepers answer {"handover": true} without
+    # changing anything, so "value" is a field a manifest can keep.
+
+    def kept(self, manifest: dict, *names: str) -> dict:
+        manifest["keep"] = {"requests": [{"module": name, "request": {"handover": True}, "fields": {"value": "equal"}}
+                                         for name in names]}
+        (self.folder / "kept.json").write_text(json.dumps(manifest))
+        return manifest
+
+    @staticmethod
+    def results(report: dict) -> dict:
+        return {result["check"]: result for result in report["checks"]["results"]}
+
+    def test_a_reload_checks_that_the_others_stayed_and_its_successor_came_up(self) -> None:
+        manifest = self.kept(self.keepers(), "keeper a", "keeper b")
+        loaded = self.up(manifest, "a=one")
+        found = self.results(loaded)
+        self.assertTrue(loaded["checks"]["passed"], loaded["checks"])
+        self.assertEqual({found[f"successor:keeper {k}"]["outcome"] for k in "abc"}, {"passed"})
+        self.assertEqual(found["keeper a#value"]["outcome"], "not compared", found["keeper a#value"])
+        ids = {m["path"]: m["id"] for m in loaded["modules"]}
+
+        self.change("a.so")
+        code, report = agentctl(self.environment, self.socket, "reload", str(self.build / "a.so"),
+                                "--manifest", str(self.folder / "kept.json"))
+        self.assertEqual(code, 0, report)
+        self.assertTrue(report["checks"]["passed"], report["checks"])
+        found = self.results(report)
+        for name in ("host", "stayed", "successor:keeper a", "patch.entries", "shared.index"):
+            self.assertEqual(found[name]["outcome"], "passed", found[name])
+        # Every module that was not replaced was compared: b, c and nothing else.
+        self.assertEqual(found["stayed"]["compared"], 2)
+        self.assertEqual((found["successor:keeper a"]["module"], found["successor:keeper a"]["replaces"]),
+                         (str(report["loaded"]["moduleId"]), ids["a.so"]))
+        self.assertEqual((found["keeper a#value"]["outcome"], found["keeper a#value"]["value"]), ("passed", "one"))
+        self.assertEqual((found["keeper b#value"]["outcome"], found["keeper b#value"]["value"]),
+                         ("passed", "from the manifest"))
+        self.assertEqual(report["checks"]["requests"],
+                         [{"module": "keeper a", "request": {"handover": True}},
+                          {"module": "keeper b", "request": {"handover": True}}])
+        self.assertNotIn("rollback", report["checks"])
+
+        # up replaces through the same reload and reports the same checks.
+        self.change("b.so")
+        replaced = self.up(manifest)
+        self.assertTrue(replaced["checks"]["passed"], replaced["checks"])
+        found = self.results(replaced)
+        self.assertEqual(found["successor:keeper b"]["outcome"], "passed")
+        self.assertEqual(found["stayed"]["compared"], 3)
+
+    def test_a_kept_field_that_changes_fails_with_both_values(self) -> None:
+        manifest = self.kept(self.keepers(), "keeper a")
+        ids = {m["path"]: m["id"] for m in self.up(manifest, "a=one")["modules"]}
+        code, report = agentctl(self.environment, self.socket, "reload", str(self.build / "a.so"),
+                                "--manifest", str(self.folder / "kept.json"), "--request", '{"value": "two"}')
+        self.assertEqual(code, 1, report)
+        self.assertTrue(report["installed"], report)
+        self.assertFalse(report["checks"]["passed"])
+        found = self.results(report)
+        self.assertEqual(found["keeper a#value"]["outcome"], "failed")
+        self.assertEqual(found["keeper a#value"]["differences"], [{"field": "value", "before": "one", "after": "two"}])
+        self.assertEqual(found["stayed"]["outcome"], "passed")
+        # What taking it back starts from: the generation it replaced, its
+        # file, and the handover the new one came up from.
+        rollback, = report["checks"]["rollback"]
+        self.assertEqual((rollback["outgoing"], rollback["incoming"]), (ids["a.so"], str(report["loaded"]["moduleId"])))
+        self.assertEqual(rollback["file"], next(m["path"] for m in self.client().request("module.list", {})
+                                                if str(m["id"]) == ids["a.so"]))
+        self.assertEqual((rollback["handover"]["key"], rollback["handover"]["record"]["value"]), ("keeper a/handover", "one"))
+
+    def test_an_expected_change_passes_and_one_that_did_not_happen_fails(self) -> None:
+        manifest = self.kept(self.keepers(), "keeper a", "keeper b")
+        self.up(manifest, "a=one")
+        code, report = agentctl(self.environment, self.socket, "reload", str(self.build / "a.so"),
+                                "--manifest", str(self.folder / "kept.json"), "--request", '{"value": "two"}',
+                                "--expect-change", "keeper a#value")
+        self.assertEqual(code, 0, report)
+        found = self.results(report)
+        self.assertEqual((found["keeper a#value"]["outcome"], found["keeper a#value"]["expectChange"]),
+                         ("changed as planned", True))
+        code, report = agentctl(self.environment, self.socket, "reload", str(self.build / "a.so"),
+                                "--manifest", str(self.folder / "kept.json"), "--expect-change", "keeper b#value")
+        self.assertEqual(code, 1, report)
+        found = self.results(report)
+        self.assertEqual(found["keeper b#value"]["outcome"], "failed")
+        self.assertIn("unchanged", found["keeper b#value"]["note"])
+        self.assertEqual(found["keeper a#value"]["outcome"], "passed")
+        # A check the change could not run is refused before anything is loaded.
+        before = len(self.client().request("module.list", {}))
+        code, refused = agentctl(self.environment, self.socket, "reload", str(self.build / "a.so"),
+                                 "--manifest", str(self.folder / "kept.json"), "--expect-change", "keeper z#value")
+        self.assertEqual(code, 2, refused)
+        self.assertIn("no such check", refused["stderr"])
+        self.assertEqual(len(self.client().request("module.list", {})), before)
+
+    def test_another_modules_binding_that_changes_during_a_reload_fails(self) -> None:
+        import host_state
+        from agentctl import reload_modules
+        self.up(self.keepers(), "a=one")
+        client = self.client()
+        probe = self.build / "runtime-snippets" / "agent_snippet_bind_probe-000000000001.so"
+        probe.parent.mkdir(exist_ok=True)
+        shutil.copy2(BUILD / "agent_snippet_bind_probe.so", probe)
+        binder = str(client.request("snippet.load", {"path": str(probe)})["moduleId"])
+        self.run_module(client, binder)
+        watch = host_state.Watch(client, timeout=20)
+        watch.before()
+        # Between the two readings a module the reload does not load lets go
+        # of its binding.
+        self.assertEqual(self.run_module(client, binder, release=True), {"released": True})
+        code, results, _shared = reload_modules(client, [self.build / "a.so"], timeout=20, watch=watch)
+        self.assertEqual(code, 0, results)
+        checks = watch.after(host_state.changes_from(results))
+        self.assertFalse(checks["passed"])
+        found = self.results({"checks": checks})
+        self.assertEqual(found["patch.entries"]["outcome"], "failed")
+        self.assertTrue(any(d.get("field") == "bindings" and d["before"][0]["owner"] == binder
+                            for d in found["patch.entries"]["differences"]), found["patch.entries"])
+        self.assertEqual(found["stayed"]["outcome"], "passed", found["stayed"])
+
+    def test_the_plan_lists_the_checks(self) -> None:
+        manifest = self.kept(self.keepers(), "keeper a")
+        manifest["keep"]["objects"] = ["cubeView"]
+        (self.folder / "kept.json").write_text(json.dumps(manifest))
+        for started in (False, True):
+            if started:
+                self.up(manifest, "a=one")
+            status, plan = agentctl(self.environment, self.socket, "up", "--plan", str(self.folder / "kept.json"),
+                                    "--build-dir", str(self.build), "--expect-change", "object:cubeView")
+            with self.subTest(hostRunning=started):
+                self.assertEqual(status, 0, plan)
+                checks = {c["check"]: c for c in plan["checks"]["checks"]}
+                self.assertEqual(list(checks), ["host", "stayed", "successor:<name>", "patch.entries", "shared.index",
+                                                "object:cubeView", "keeper a#value"])
+                self.assertTrue(checks["object:cubeView"]["expectChange"])
+                self.assertEqual(plan["checks"]["requests"], [{"module": "keeper a", "request": {"handover": True}}])
+
 
 if __name__ == "__main__":
     unittest.main()

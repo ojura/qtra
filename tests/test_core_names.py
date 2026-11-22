@@ -23,6 +23,7 @@ NAMES = re.compile(r"cube|Cube|CUBE|party|Party|LARICS|booth|Booth|\bstage\b|\bd
 CORE = ["tools/agentctl.py", "tools/compile_snippet.py", "tools/private_display.py", "tools/read_build_id.py",
         "tools/analyze_coverage.py", "tools/pyattach.py", "tools/pyhandover.py", "tools/module_interface.py",
         "tools/deliver_units.py", "tools/inline_patch.py", "tools/inline_set.py", "tools/file_lock.py",
+        "tools/host_state.py",
         "include/agent/**/*", "src/agent/**/*.h", "src/agent/**/*.cpp"]
 
 KNOWN: dict[str, str] = {}

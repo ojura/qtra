@@ -22,8 +22,13 @@
 // configuration back. stash.list and stash.get show what is being handed over.
 //
 // A request {"handover": true} answers the configuration without changing
-// anything. A module declares the executor it needs in its descriptor
-// (executor_utf8), and the host keeps run and release to it.
+// anything, and a module that reports a status answers {"status": true} with
+// it the same way: no installed mark, no handover write, no configuration.
+// Every other run marks its generation installed and writes its handover, so
+// a tool that reads a module, as agentctl's checks before and after a change
+// do (tools/host_state.py), sends one of these two. A module declares the
+// executor it needs in its descriptor (executor_utf8), and the host keeps run
+// and release to it.
 #include "agent/agent_abi.h"
 
 #include <QByteArray>

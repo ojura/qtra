@@ -9105,6 +9105,10 @@ void run(const RuntimeAgentHost* host)
 {
     if (!host || host->abi_version != RUNTIME_AGENT_ABI) return;
     QJsonObject request = module_handover::request(host);
+    // Reads only (module_handover.h): no installed mark, no handover write.
+    if (request.value(QStringLiteral("status")).toBool()) {
+        module_handover::complete(host, stage ? stage->status() : QJsonObject{{QStringLiteral("active"), false}}); return;
+    }
     keeper.attach(host, descriptorName);
     if (request.value(QStringLiteral("handover")).toBool()) {
         module_handover::complete(host, stage ? handover() : module_handover::handed(host, descriptorName)); return;

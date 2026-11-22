@@ -429,6 +429,11 @@ public:
                 {QStringLiteral("availableActs"), QJsonArray::fromStringList(danceActs())},
                 {QStringLiteral("formIntervalMs"), formIntervalMs_},
                 {QStringLiteral("nextActAt"), act_ == QStringLiteral("auto") ? formStartedAt_ + formIntervalMs_ : 0},
+                // Where in its interval the act rotation is: the start of the
+                // form timer modulo its interval, which a rotation keeps
+                // (rotateForms) and a new generation takes over from the
+                // handover's resume, so a reload that keeps the timer keeps it.
+                {QStringLiteral("formPhaseMs"), formIntervalMs_ > 0 ? formStartedAt_ % formIntervalMs_ : 0},
                 {QStringLiteral("formation"), currentAct() == QStringLiteral("kolo") ? QStringLiteral("closed-ring")
                     : currentAct() == QStringLiteral("tram") ? QStringLiteral("tram-passengers") : currentAct()},
                 {QStringLiteral("frames"), static_cast<qint64>(frames_)},
@@ -1878,6 +1883,10 @@ void run(const RuntimeAgentHost* host)
     if (!cube) { host->fail(host->invocation_context, "cubeView was not found"); return; }
     if (request.value(QStringLiteral("handover")).toBool()) {
         module_handover::complete(host, dance ? handover(*dance) : module_handover::handed(host, descriptorName)); return;
+    }
+    // Reads only (module_handover.h): no installed mark, no handover write.
+    if (request.value(QStringLiteral("status")).toBool()) {
+        module_handover::complete(host, dance ? dance->status() : QJsonObject{{QStringLiteral("active"), false}}); return;
     }
     if (request.value(QStringLiteral("restore")).toBool()) { release(host); return; }
     keeper.attach(host, descriptorName);
