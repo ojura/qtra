@@ -16,6 +16,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -235,6 +236,17 @@ public:
     [[nodiscard]] void* continuation() const noexcept;
 
 private:
+    friend class PatchService;
+
+    // PatchService prepares capacity and final destinations before publishing
+    // a set, then commits only the metadata here. It publishes the selection
+    // words together, at the service level.
+    void reserveBinding();
+    void recordBinding(const PatchBinding& binding, void* replacement, std::uint64_t owner) noexcept;
+    void recordRelease(const std::unordered_set<std::uint64_t>& ids) noexcept;
+    [[nodiscard]] std::atomic<void*>* selectionWord() noexcept;
+    [[nodiscard]] void* destinationWithout(const std::unordered_set<std::uint64_t>& ids) const noexcept;
+
     // One replacement somebody bound. Kept for the life of the process: the code
     // it names is in a module that is never unloaded, and a thread can be
     // between the slot load and the jump at any instant.
@@ -246,7 +258,8 @@ private:
     };
 
     // The newest binding still live, or nothing when they have all gone.
-    [[nodiscard]] const Generation* newestLive() const noexcept;
+    [[nodiscard]] const Generation* newestLive(
+        const std::unordered_set<std::uint64_t>* excluded = nullptr) const noexcept;
     void publishSelection() noexcept;
 
     PatchState m_state = PatchState::NoGateway;

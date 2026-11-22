@@ -151,10 +151,11 @@ bool PatchManager::installGateway(const PatchSite& site,
     return true;
 }
 
-const PatchManager::Generation* PatchManager::newestLive() const noexcept
+const PatchManager::Generation* PatchManager::newestLive(
+    const std::unordered_set<std::uint64_t>* excluded) const noexcept
 {
     for (auto it = m_generations.rbegin(); it != m_generations.rend(); ++it) {
-        if (!it->released) {
+        if (!it->released && (excluded == nullptr || !excluded->contains(it->id))) {
             return &(*it);
         }
     }
@@ -288,12 +289,48 @@ bool PatchManager::prepareBinding(void* replacement,
     return true;
 }
 
+void PatchManager::reserveBinding()
+{
+    if (m_generations.size() == m_generations.capacity()) {
+        m_generations.reserve(m_generations.size() + std::max(m_generations.size(), std::size_t{1}));
+    }
+}
+
+void PatchManager::recordBinding(const PatchBinding& binding, void* replacement,
+                                 const std::uint64_t owner) noexcept
+{
+    m_generations.push_back(Generation{binding.id, owner, replacement, false});
+    m_state = PatchState::GatewayReplacement;
+}
+
 void PatchManager::commitBinding(const PatchBinding& binding,
                                  void* replacement,
                                  const std::uint64_t owner)
 {
-    m_generations.push_back(Generation{binding.id, owner, replacement, false});
+    reserveBinding();
+    recordBinding(binding, replacement, owner);
     publishSelection();
+}
+
+std::atomic<void*>* PatchManager::selectionWord() noexcept
+{
+    return &m_record->selected();
+}
+
+void* PatchManager::destinationWithout(const std::unordered_set<std::uint64_t>& ids) const noexcept
+{
+    const Generation* live = newestLive(&ids);
+    return live != nullptr ? live->replacement : m_record->continuation;
+}
+
+void PatchManager::recordRelease(const std::unordered_set<std::uint64_t>& ids) noexcept
+{
+    for (Generation& generation : m_generations) {
+        if (ids.contains(generation.id)) {
+            generation.released = true;
+        }
+    }
+    m_state = newestLive() != nullptr ? PatchState::GatewayReplacement : PatchState::GatewayOriginal;
 }
 
 PatchUnbindCheck PatchManager::checkUnbind(const std::uint64_t id,

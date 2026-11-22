@@ -259,6 +259,7 @@ qt_add_executable(qt_runtime_cube
     src/agent/module_interface.cpp
     src/agent/patch_service.h
     src/agent/patch_service.cpp
+        src/agent/selection_publication.cpp
     src/agent/trap_gateway.cpp
     src/agent/got_registry.cpp
     src/agent/spin_drain.h
@@ -659,6 +660,7 @@ if(BUILD_TESTING)
         src/agent/module_registry.cpp
         src/agent/module_interface.cpp
         src/agent/patch_service.cpp
+        src/agent/selection_publication.cpp
         src/agent/trap_gateway.cpp
         src/agent/got_registry.cpp
         src/agent/spin_drain.cpp
@@ -701,6 +703,7 @@ if(BUILD_TESTING)
         src/agent/coverage_manifest.cpp
         src/agent/build_id.cpp
         src/agent/patch_service.cpp
+        src/agent/selection_publication.cpp
         src/agent/trap_gateway.cpp
         src/agent/got_registry.cpp
         src/agent/got_site.cpp
@@ -899,6 +902,7 @@ if(BUILD_TESTING)
         tests/patch_service_selftest.cpp
         tests/patch_service_selftest_twin.cpp
         src/agent/patch_service.cpp
+        src/agent/selection_publication.cpp
         src/agent/trap_gateway.cpp
         src/agent/got_registry.cpp
         src/agent/got_site.cpp
@@ -978,6 +982,7 @@ if(BUILD_TESTING)
         src/agent/coverage_manifest.cpp
         src/agent/build_id.cpp
         src/agent/patch_service.cpp
+        src/agent/selection_publication.cpp
         src/agent/trap_gateway.cpp
         src/agent/got_registry.cpp
         src/agent/got_site.cpp

@@ -3,6 +3,7 @@
 #include "agent/elf_object.h"
 #include "agent/page_span.h"
 #include "agent/prologue_relocation.h"
+#include "agent/selection_publication.h"
 #include "agent/spin_drain.h"
 
 #include <cerrno>
@@ -30,6 +31,7 @@ constexpr std::uint8_t endbr64[] = {0xF3U, 0x0FU, 0x1EU, 0xFAU};
 struct KnownSite {
     std::atomic<std::uintptr_t> entry{0};
     std::atomic<std::atomic<void*>*> selection{nullptr};
+    std::atomic<const GatewaySelectionBanks*> pending{nullptr};
     std::atomic<void*> copy{nullptr};
     std::atomic<std::uint64_t> taken{0};
     std::uint8_t savedByte = 0;
@@ -133,7 +135,7 @@ void onTrap(const int signal, siginfo_t* const info, void* const raw)
     if (KnownSite* const site = knownSite(at)) {
         std::atomic<void*>* const selection = site->selection.load(std::memory_order_acquire);
         context->uc_mcontext.gregs[REG_RIP] =
-            static_cast<greg_t>(reinterpret_cast<std::uintptr_t>(selection->load(std::memory_order_acquire)));
+            static_cast<greg_t>(reinterpret_cast<std::uintptr_t>(readTrapSelection(*selection, site->pending)));
         site->taken.fetch_add(1, std::memory_order_relaxed);
         return;
     }
@@ -466,6 +468,7 @@ bool installTrapGateway(void* const entry, const TrapEvidence& evidence, TrapGat
         gateway.entry = at;
         gateway.original = used->copy.load();
         gateway.selection = used->selection.load();
+        gateway.pendingSelection = &used->pending;
         gateway.savedByte = used->savedByte;
         gateway.firstInstructionBytes = used->length;
         gateway.selection->store(gateway.original, std::memory_order_release);
@@ -521,6 +524,7 @@ bool installTrapGateway(void* const entry, const TrapEvidence& evidence, TrapGat
     gateway.entry = at;
     gateway.original = copy;
     gateway.selection = selection;
+    gateway.pendingSelection = &site->pending;
     gateway.savedByte = *at;
     gateway.firstInstructionBytes = decoded.length;
     installRecords()[reinterpret_cast<std::uintptr_t>(at)] = record;

@@ -83,6 +83,8 @@
 
 namespace runtime_agent {
 
+struct GatewaySelectionBanks;
+
 struct TrapGateway {
     void* entry = nullptr;
     // Runs the original: the moved first instruction, then the rest of the
@@ -90,6 +92,7 @@ struct TrapGateway {
     void* original = nullptr;
     // What a trapped thread resumes at: the replacement, or original.
     std::atomic<void*>* selection = nullptr;
+    std::atomic<const GatewaySelectionBanks*>* pendingSelection = nullptr;
     // The byte INT3 replaced, to put back.
     std::uint8_t savedByte = 0;
     std::size_t firstInstructionBytes = 0;
