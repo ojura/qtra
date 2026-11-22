@@ -279,10 +279,18 @@ showing its error; the client never retries that GET automatically.
   unavailable private local control, or a request in flight. Such a wait is shown
   only once it has lasted (`scene::Fade::Wait`, one second): before that the
   button and the shortcut buttons keep their look and the line under the button
-  stays empty; after it the buttons look disabled and the line fades in with
-  **Provjeravam…** or **Čekam potvrđeno stanje**. Status reports the wait as
-  `playbackControl.wait` and the buttons' look as `looksEnabled`. The client does
-  not retry or toggle an uncertain command.
+  stays empty; after it the buttons look disabled and the line fades in with the
+  reason, such as **Provjeravam promjenu reprodukcije…**. Status reports the wait
+  as `playbackControl.wait` and the buttons' look as `looksEnabled`. The client
+  does not retry or toggle an uncertain command.
+  Every wait text the stage, its desk and the console show is one entry of the
+  table `WaitWords` in `stage.cpp` and is shown only through a wait: a label
+  through `ShownWait` and `presentWait` (the playback line, the desk's notice
+  while a request is sent, `waitNotice`), the lyrics card through its own
+  `scene::Fade::Wait`, and the console's running row and a playback command's
+  progress line only once the command has lasted the same second. Status:
+  `waits`, with the table (`words`) and the `playback`, `notice` and `lyrics`
+  waits.
   The current-track progress bar also holds its last accepted position on an
   invalid/future clock and caps interpolation at the ten-second observation
   deadline; an invalid compatibility value cannot reset it to zero.

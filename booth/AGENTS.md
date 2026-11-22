@@ -62,7 +62,9 @@ act:
 - a wait the screen passes through (a command being confirmed, content
   being read, a fresh state awaited) goes through `scene::Fade::Wait`: it
   shows nothing until it has lasted, so a short one never flashes text or
-  greys a control. Content a screen will show is read before anyone asks
+  greys a control. Its words are an entry of `WaitWords` (`stage.cpp`),
+  shown in a label through `ShownWait` and `presentWait`, and a desk notice
+  that announces a wait goes through `waitNotice`, not `setNotice`. Content a screen will show is read before anyone asks
   for it wherever it can be, as the stage does with the covers of the songs
   on the queue strip and the service with the lyrics of the songs that can
   start next; a read that starts only when its content is due is a defect.

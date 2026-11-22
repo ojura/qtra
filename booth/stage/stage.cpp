@@ -2041,6 +2041,82 @@ struct DeskLimits {
     static constexpr int longestLine = 400, longestOutput = 600, mostNotes = 120, mostHistory = 200, keptJobs = 40, statusHistory = 20, shownHistory = 15;
     static constexpr int conversationSpaces = 8;
 };
+// The booth's wait texts, in one table: what the desk, the console and the
+// stage say while a command is being confirmed, a reply is awaited or
+// content is read. A wait text is shown only through a wait
+// (scene::Fade::Wait, ShownWait): once the wait has lasted, fading in, so a
+// short wait shows nothing and what the screen showed stays until the
+// outcome replaces it. Status lists the table (waits.words), and
+// booth/tests/test_stage.py checks that every wait text in this file is
+// one of these and is written nowhere else.
+namespace WaitWords {
+inline const QString sendingRequest = QStringLiteral("Šaljem pjesmu i posvetu…");
+inline const QString sendingToSpotify = QStringLiteral("Šaljem Spotifyju…");
+inline const QString findingNext = QStringLiteral("Tražim sljedeću pjesmu…");
+inline const QString goingBack = QStringLiteral("Vraćam pjesmu…");
+inline const QString jobRunning = QStringLiteral("radi već %1");
+inline const QString jobSlow = QStringLiteral("još bez odgovora nakon %1");
+inline const QString checkingPlayback = QStringLiteral("Provjeravam promjenu reprodukcije…");
+inline const QString spotifyAway = QStringLiteral("Spotify nije povezan.");
+inline const QString freshSpotify = QStringLiteral("Čekam svježe stanje Spotifyja.");
+inline const QString spotifyLoading = QStringLiteral("Spotify učitava pjesmu.");
+inline const QString positionUnconfirmed = QStringLiteral("Položaj i stanje pjesme još nisu potvrđeni.");
+inline const QString exactTrack = QStringLiteral("Čekam točnu pjesmu i uređaj.");
+inline const QString needsLocalDj = QStringLiteral("Kontrola treba privatnu lokalnu DJ vezu.");
+inline const QString confirmedTrackAndSpotify = QStringLiteral("Čekam potvrđenu pjesmu i Spotify vezu.");
+inline const QString loadingLyrics = QStringLiteral("Učitavam stihove ove pjesme…");
+inline const QString freshStateForLyrics = QStringLiteral("Čekam svježe stanje za čitanje stihova.");
+inline const QString confirmedCurrentTrack = QStringLiteral("Čekam potvrđenu trenutnu pjesmu.");
+inline const QString spotifyAwayForLyrics = QStringLiteral("Spotify nije povezan. Čekam stanje pjesme.");
+inline const QString songPosition = QStringLiteral("Čekam položaj pjesme");
+inline const QString waitingForSong = QStringLiteral("Čekamo pjesmu");
+inline const QString waitingForPosition = QStringLiteral("Čekamo položaj pjesme");
+inline QStringList all()
+{
+    return {sendingRequest, sendingToSpotify, findingNext, goingBack, jobRunning, jobSlow, checkingPlayback, spotifyAway, freshSpotify,
+            spotifyLoading, positionUnconfirmed, exactTrack, needsLocalDj, confirmedTrackAndSpotify, loadingLyrics, freshStateForLyrics,
+            confirmedCurrentTrack, spotifyAwayForLyrics, songPosition, waitingForSong, waitingForPosition};
+}
+} // namespace WaitWords
+
+// One way to show a wait in a widget: the wait (scene::Fade::Wait) and its
+// words, kept while it fades out after it ends. advance says the words now,
+// empty when no wait is under way.
+class ShownWait {
+public:
+    bool advance(const QString& words, double elapsed)
+    {
+        if (!words.isEmpty()) words_ = words;
+        const bool moved = wait_.advance(!words.isEmpty(), elapsed);
+        if (words.isEmpty() && wait_.hidden()) words_.clear();
+        return moved;
+    }
+    const scene::Fade::Wait& wait() const { return wait_; }
+    QString words() const { return wait_.hidden() ? QString() : words_; }
+    QJsonObject status() const
+    {
+        return {{QStringLiteral("lastedSeconds"), wait_.lasted()}, {QStringLiteral("thresholdSeconds"), scene::Fade::waitSeconds},
+                {QStringLiteral("shown"), wait_.shown()}, {QStringLiteral("strength"), wait_.value()}, {QStringLiteral("words"), words()}};
+    }
+private:
+    scene::Fade::Wait wait_;
+    QString words_;
+};
+// Shows a wait's words in a label at the wait's strength, through an opacity
+// effect that is on only while the words are partly shown. True while the
+// wait shows anything.
+inline bool presentWait(QLabel* label, const ShownWait& wait)
+{
+    if (!label) return false;
+    const QString words = wait.words();
+    if (label->text() != words) label->setText(words);
+    const double strength = wait.wait().value();
+    auto* fade = qobject_cast<QGraphicsOpacityEffect*>(label->graphicsEffect());
+    if (!fade && strength < 1) { fade = new QGraphicsOpacityEffect(label); label->setGraphicsEffect(fade); }
+    if (fade) { fade->setOpacity(strength); fade->setEnabled(strength < 1); }
+    return strength > 0 && !words.isEmpty();
+}
+
 class RequestDesk final : public QDockWidget {
 public:
     // The transcript's links that act when clicked. The click handler, the
@@ -2699,8 +2775,22 @@ private:
         return selectedPage_->sizeHint().height() + match + searchActivity_->height();
     }
     // The notice floats over the chat at the height its message takes there.
+    // A notice says an outcome (setNotice) or a wait (waitNotice). A wait's
+    // words are shown only once it has lasted (ShownWait), and the outcome
+    // that ends it replaces them.
+    void waitNotice(const QString& words) { noticeWaitWords_ = words; }
+    void advanceWaits(double elapsed)
+    {
+        const bool moved = noticeWait_.advance(noticeWaitWords_, elapsed);
+        if (!moved && noticeWait_.wait().hidden()) return;
+        if (presentWait(notice_, noticeWait_)) { noticeDismiss_.stop(); notice_->setVisible(true); notice_->raise(); }
+        else if (noticeWait_.wait().hidden()) notice_->setVisible(false);
+    }
+    QJsonObject noticeWaitStatus() const { return noticeWait_.status(); }
     void setNotice(const QString& words)
     {
+        noticeWaitWords_.clear(); noticeWait_ = {};
+        if (auto* fade = qobject_cast<QGraphicsOpacityEffect*>(notice_->graphicsEffect())) fade->setEnabled(false);
         notice_->setToolTip(words);
         notice_->setText(words);
         notice_->setVisible(!words.isEmpty());
@@ -3422,10 +3512,15 @@ private:
         }
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
         if (job.state == JobRunning) {
+            // A running job's row is a wait: it shows once the job has lasted
+            // (scene::Fade::waitSeconds), so a quick command shows only its
+            // outcome. The console is a log redrawn when it changes, so the
+            // row comes in with the next redraw and does not fade.
             const qint64 waited = now - job.started;
-            html += waited >= C::slowMs
-                ? consoleRow(depth, QStringLiteral("⋯"), ConsoleStyle::warning, QStringLiteral("još bez odgovora nakon %1").arg(duration(waited)), 0, C::endGap(depth))
-                : consoleRow(depth, QStringLiteral("⋯"), ConsoleStyle::progress, QStringLiteral("radi već %1").arg(duration(waited)), 0, C::endGap(depth));
+            if (waited >= qint64(scene::Fade::waitSeconds * 1000))
+                html += waited >= C::slowMs
+                    ? consoleRow(depth, QStringLiteral("⋯"), ConsoleStyle::warning, WaitWords::jobSlow.arg(duration(waited)), 0, C::endGap(depth))
+                    : consoleRow(depth, QStringLiteral("⋯"), ConsoleStyle::progress, WaitWords::jobRunning.arg(duration(waited)), 0, C::endGap(depth));
         } else if (job.state == JobInterrupted) {
             html += consoleRow(depth, QStringLiteral("⊘"), ConsoleStyle::warning, QStringLiteral("prekinuto: pozornica je ponovo učitana"), 0, C::endGap(depth));
         } else {
@@ -3826,7 +3921,7 @@ private:
         if (signature != lastRequestSignature_) { requestId_ = uuid(); lastRequestSignature_ = signature; }
         QJsonObject data{{QStringLiteral("requestId"), requestId_}, {QStringLiteral("uri"), uri},
                          {QStringLiteral("requestedBy"), name()}, {QStringLiteral("dedication"), words}};
-        requestBusy_ = true; updateComposerMode(); setNotice(QStringLiteral("Šaljem pjesmu i posvetu…"));
+        requestBusy_ = true; updateComposerMode(); waitNotice(WaitWords::sendingRequest);
         call(QStringLiteral("/api/request"), &data, [this, title = text(selectedTrack_, "title"), words](QJsonObject data, QString error) {
             requestBusy_ = false;
             if (!error.isEmpty()) { updateComposerMode(); setNotice(error); return; }
@@ -4121,6 +4216,8 @@ private:
     }
     QNetworkAccessManager network_{this};
     QTimer searchDelay_, chatPoll_, idleReturn_, descriptionPoll_, noticeDismiss_;
+    ShownWait noticeWait_;          // the notice's wait (waitNotice)
+    QString noticeWaitWords_;
     QElapsedTimer idleClock_;
     QString quietCause_ = QStringLiteral("start"); quint64 quietRestarts_ = 0;
     QPropertyAnimation* chatScroll_;
@@ -4237,6 +4334,8 @@ public:
         playbackStatus_ = overSet(new FitLabel(cube_)); playbackStatus_->setObjectName(QStringLiteral("partyPlaybackStatus"));
         playbackStatus_->setAttribute(Qt::WA_TransparentForMouseEvents);
         playbackStatus_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        // Its words are a wait's (presentWait), at the wait's strength.
+        playbackStatus_->setStyleSheet(QStringLiteral("color:%1; background:transparent;").arg(StageInk::playbackStatus().name(QColor::HexArgb)));
         sourceLyricsText_ = overSet(new QTextBrowser(cube_)); sourceLyricsText_->setObjectName(QStringLiteral("partySourceLyricsText"));
         sourceLyricsText_->setReadOnly(true); sourceLyricsText_->setFocusPolicy(Qt::NoFocus);
         sourceLyricsFade_ = new QGraphicsOpacityEffect(sourceLyricsText_); sourceLyricsFade_->setEnabled(false);
@@ -4469,7 +4568,7 @@ public:
                 {QStringLiteral("caption"), cue_.text}, {QStringLiteral("captionSeconds"), cue_.seconds},
                 {QStringLiteral("pendingCaptions"), des_ ? des_->waiting(QStringLiteral("cue")) : 0},
                 {QStringLiteral("effect"), effectIndex_}, {QStringLiteral("effectError"), effectError_},
-                {QStringLiteral("fileError"), fileError_}, {QStringLiteral("paintCount"), QString::number(paints_)}, {QStringLiteral("tickCount"), QString::number(ticks_)}, {QStringLiteral("frameTickCount"), QString::number(frameTicks_)}, {QStringLiteral("movers"), moverStatus()}, {QStringLiteral("overlayPaintMs"), paintMs_}, {QStringLiteral("overlayLayerPaints"), qint64(layerPaints_)},
+                {QStringLiteral("fileError"), fileError_}, {QStringLiteral("paintCount"), QString::number(paints_)}, {QStringLiteral("tickCount"), QString::number(ticks_)}, {QStringLiteral("frameTickCount"), QString::number(frameTicks_)}, {QStringLiteral("movers"), moverStatus()}, {QStringLiteral("waits"), waitsStatus()}, {QStringLiteral("overlayPaintMs"), paintMs_}, {QStringLiteral("overlayLayerPaints"), qint64(layerPaints_)},
                 {QStringLiteral("requestUrl"), requestUrl()},
                 {QStringLiteral("djCursorPixels"), cube_->window()->cursor().pixmap().width()},
                 {QStringLiteral("tooltip"), toolTip_ ? toolTip_->status() : QJsonObject{}},
@@ -4488,7 +4587,7 @@ public:
             {QStringLiteral("paused"), control.paused}, {QStringLiteral("known"), control.known},
             {QStringLiteral("busy"), transportBusy()}, {QStringLiteral("reason"), control.reason},
             {QStringLiteral("label"), playbackButton_->text()}, {QStringLiteral("verification"), playbackStatus_->text()},
-            {QStringLiteral("looksEnabled"), playbackButton_->isEnabled()}, {QStringLiteral("wait"), waitStatus(playbackWait_)},
+            {QStringLiteral("looksEnabled"), playbackButton_->isEnabled()}, {QStringLiteral("wait"), playbackWait_.status()},
             {QStringLiteral("cursorPixels"), playbackButton_->cursor().pixmap().width()},
             {QStringLiteral("bounds"), rectJson(r)}});
         QJsonArray shortcutStatus;
@@ -5203,6 +5302,16 @@ protected:
             },
             [this](QPainter& p) { drawMovingBook(p); }, [this] { bookSprite_ = {}; }};
     }
+    // Every wait the stage and its desk show, with the table of wait texts
+    // (WaitWords); a wait text appears on the screen only through one of
+    // these.
+    QJsonObject waitsStatus() const
+    {
+        QJsonObject lyrics = waitStatus(lyricsWait_);
+        lyrics.insert(QStringLiteral("words"), lyricsWait_.hidden() ? QString() : lyricsWaitLabel_.isEmpty() ? lyricsWaitReason_ : lyricsWaitLabel_);
+        return {{QStringLiteral("words"), QJsonArray::fromStringList(WaitWords::all())}, {QStringLiteral("playback"), playbackWait_.status()},
+                {QStringLiteral("lyrics"), lyrics}, {QStringLiteral("notice"), desk_ ? desk_->noticeWaitStatus() : QJsonObject()}};
+    }
     QJsonArray moverStatus() const
     {
         QJsonArray list;
@@ -5543,18 +5652,18 @@ private:
         view.uid = text(now, "uid"); view.device = text(playback.value(QStringLiteral("device")).toObject(), "id");
         const auto stampValue = spotify.value(QStringLiteral("observedAt"));
         const double stamp = stampValue.toDouble(), age = QDateTime::currentMSecsSinceEpoch() - stamp;
-        if (!ready && transportBusy()) view.reason = QStringLiteral("Provjeravam promjenu reprodukcije…");
-        else if (!spotify.value(QStringLiteral("connected")).toBool()) view.reason = QStringLiteral("Spotify nije povezan.");
+        if (!ready && transportBusy()) view.reason = WaitWords::checkingPlayback;
+        else if (!spotify.value(QStringLiteral("connected")).toBool()) view.reason = WaitWords::spotifyAway;
         else if (!stampValue.isDouble() || !std::isfinite(stamp) || age < -TrackClock::clockSkewMs || age > TrackClock::holdsMs || stamp < playbackRefreshAfter_
-                 || spotify.value(QStringLiteral("stale")).toBool()) view.reason = QStringLiteral("Čekam svježe stanje Spotifyja.");
-        else if (now.value(QStringLiteral("buffering")).toBool() || playback.value(QStringLiteral("buffering")).toBool()) view.reason = QStringLiteral("Spotify učitava pjesmu.");
+                 || spotify.value(QStringLiteral("stale")).toBool()) view.reason = WaitWords::freshSpotify;
+        else if (now.value(QStringLiteral("buffering")).toBool() || playback.value(QStringLiteral("buffering")).toBool()) view.reason = WaitWords::spotifyLoading;
         else if (!view.known || !now.value(QStringLiteral("clockValid")).isBool() || !now.value(QStringLiteral("clockValid")).toBool()
                  || (playback.contains(QStringLiteral("clockValid")) && !playback.value(QStringLiteral("clockValid")).toBool())
                  || (now.value(QStringLiteral("paused")).isBool() && now.value(QStringLiteral("paused")).toBool() != view.paused))
-            view.reason = QStringLiteral("Položaj i stanje pjesme još nisu potvrđeni.");
-        else if (view.uid.isEmpty() || view.device.isEmpty()) view.reason = QStringLiteral("Čekam točnu pjesmu i uređaj.");
+            view.reason = WaitWords::positionUnconfirmed;
+        else if (view.uid.isEmpty() || view.device.isEmpty()) view.reason = WaitWords::exactTrack;
         else if (!serviceIsLocal() || !QFileInfo::exists(adminTokenFile()))
-            view.reason = QStringLiteral("Kontrola treba privatnu lokalnu DJ vezu.");
+            view.reason = WaitWords::needsLocalDj;
         else view.enabled = true;
         return view;
     }
@@ -5574,7 +5683,7 @@ private:
             : control.paused ? QStringLiteral("Pauzirano  ▶") : QStringLiteral("Svira  Ⅱ"));
         playbackButton_->setToolTip(control.enabled ? (control.paused ? QStringLiteral("Nastavi ovu pjesmu na istom uređaju.")
             : QStringLiteral("Pauziraj ovu pjesmu na istom uređaju.")) + QStringLiteral("  ") + shortcutKey(GuestShortcut::Playback) : control.reason);
-        playbackButton_->setStyleSheet(controlStyle(u));
+        if (const QString style = controlStyle(u); playbackButton_->styleSheet() != style) playbackButton_->setStyleSheet(style);
         playbackStatus_->setFont(uiFont(u, UiMetrics::small));
         playbackStatus_->setToolTip(control.reason);
         playbackStatus_->setVisible(isVisible()); playbackStatus_->raise();
@@ -5606,9 +5715,10 @@ private:
                                                  shortcutKey(kind))
                 : action->isEnabled() ? QStringLiteral("%1 (%2)").arg(action->text(), shortcutKey(kind)) : control.reason);
             button->setGeometry(qRound(rowX + i * (cell + gap)), qRound(C::top * u), qRound(cell), qRound(C::height * u));
-            button->setStyleSheet(controlStyle(u, UiMetrics::small)); button->setVisible(isVisible()); button->raise();
+            if (const QString style = controlStyle(u, UiMetrics::small); button->styleSheet() != style) button->setStyleSheet(style);
+            button->setVisible(isVisible()); button->raise();
         }
-        presentPlaybackWait(control);
+        applyPlaybackLook(control);
         applyControlCover();
         updateSourceLyrics();
     }
@@ -5621,22 +5731,19 @@ private:
     {
         return kind == GuestShortcut::Playback || kind == GuestShortcut::Previous || kind == GuestShortcut::Next;
     }
-    void presentPlaybackWait(const PlaybackView& control)
+    // A playback control keeps its look through a short wait: it looks
+    // enabled until the wait shows (ShownWait).
+    void applyPlaybackLook(const PlaybackView& control)
     {
         if (!playbackButton_ || !playbackStatus_) return;
-        const bool waitShown = playbackWait_.shown();
+        const bool waitShown = playbackWait_.wait().shown();
         playbackButton_->setEnabled(control.enabled || !waitShown);
         for (std::size_t i = 0; i < guestShortcuts.size(); ++i) {
             auto* button = shortcutButtons_[i].data(); if (!button) continue;
             const auto kind = static_cast<GuestShortcut>(i);
             button->setEnabled(shortcutAction(kind)->isEnabled() || (waitsOnPlayback(kind) && !waitShown));
         }
-        if (waitShown) playbackWaitWords_ = transportBusy() ? QStringLiteral("Provjeravam…") : QStringLiteral("Čekam potvrđeno stanje");
-        else if (playbackWait_.hidden()) playbackWaitWords_.clear();
-        if (playbackStatus_->text() != playbackWaitWords_) playbackStatus_->setText(playbackWaitWords_);
-        const QColor ink = StageInk::playbackStatus();
-        playbackStatus_->setStyleSheet(QStringLiteral("color:rgba(%1,%2,%3,%4); background:transparent;").arg(ink.red()).arg(ink.green()).arg(ink.blue())
-            .arg(qRound(ink.alpha() * playbackWait_.value())));
+        presentWait(playbackStatus_, playbackWait_);
     }
     static QJsonObject waitStatus(const scene::Fade::Wait& wait)
     {
@@ -5982,7 +6089,7 @@ private:
             && !text(target, "deviceId").isEmpty() && target == sourceLyricsTarget_
             && sourceLyricsBase_ == requestUrl() && sourceLyricsFile_ == stateFile_;
         if (!matches) {
-            frame.state = QStringLiteral("waiting"); frame.reason = QStringLiteral("Čekam potvrđenu pjesmu i Spotify vezu."); return frame;
+            frame.state = QStringLiteral("waiting"); frame.reason = WaitWords::confirmedTrackAndSpotify; return frame;
         }
         const bool live = spotify.value(QStringLiteral("connected")).toBool() && fileError_.isEmpty();
         const auto provider = sourceLyricsPayload_.value(QStringLiteral("provider")).toObject();
@@ -5991,11 +6098,11 @@ private:
         const QUrl url(text(provider, "sourceUrl"));
         if ((url.scheme() == QStringLiteral("https") || url.scheme() == QStringLiteral("http")) && url.userInfo().isEmpty())
             frame.sourceUrl = url.toString();
-        if (frame.state == QStringLiteral("loading")) frame.reason = QStringLiteral("Učitavam stihove ove pjesme…");
+        if (frame.state == QStringLiteral("loading")) frame.reason = WaitWords::loadingLyrics;
         else if (frame.state == QStringLiteral("instrumental")) frame.reason = QStringLiteral("Ova je snimka označena kao instrumental.");
         else if (frame.state == QStringLiteral("unavailable")) frame.reason = QStringLiteral("Za ovu snimku izvor nema dostupne stihove.");
         else if (frame.state == QStringLiteral("error")) frame.reason = sourceLyricsError_;
-        else if (frame.state != QStringLiteral("ready")) frame.reason = QStringLiteral("Čekam svježe stanje za čitanje stihova.");
+        else if (frame.state != QStringLiteral("ready")) frame.reason = WaitWords::freshStateForLyrics;
         if (frame.state != QStringLiteral("ready")) return frame;
         frame.available = true; frame.lines = sourceLyricsPayload_.value(QStringLiteral("lines")).toArray();
         frame.untimed = text(sourceLyricsPayload_, "timing") == QStringLiteral("none");
@@ -6064,7 +6171,7 @@ private:
             const QString uid = text(playback, "uid");
             if (uid.isEmpty()) {
                 frame.status = frame.phase = QStringLiteral("waiting");
-                frame.reason = QStringLiteral("Čekam potvrđenu trenutnu pjesmu."); return frame;
+                frame.reason = WaitWords::confirmedCurrentTrack; return frame;
             }
             // An occurrence stays authoritative across relinked Spotify URIs.
             // A preloaded URI-only sheet is not current until the service binds it.
@@ -6074,7 +6181,7 @@ private:
             if (text(sheet, "clockState") == QStringLiteral("disconnected")
                 || (connection.contains(QStringLiteral("connected")) && !connection.value(QStringLiteral("connected")).toBool())) {
                 frame.status = frame.phase = QStringLiteral("waiting");
-                frame.reason = QStringLiteral("Spotify nije povezan. Čekam stanje pjesme."); return frame;
+                frame.reason = WaitWords::spotifyAwayForLyrics; return frame;
             }
             if (text(sheet, "status") == QStringLiteral("waiting")) return frame;
         } else if (source == QStringLiteral("manual")) {
@@ -6282,7 +6389,7 @@ private:
         }
         const QString hint = QStringLiteral("%1 zatvara prikaz.").arg(shortcutKey(GuestShortcut::Lyrics));
         if (lyricsWaiting()) {
-            if (frame.available) noteLyricsWait(QStringLiteral("Čekam položaj pjesme"), {}, {}, 1);
+            if (frame.available) noteLyricsWait(WaitWords::songPosition, {}, {}, 1);
             else noteLyricsWait({}, frame.reason, hint, 1);
         }
         drawLyricsSlot(p, at, u, label);
@@ -6390,9 +6497,9 @@ private:
             return;
         }
         QString stateLabel, waitLabel;
-        if (frame.status == QStringLiteral("waiting")) waitLabel = QStringLiteral("Čekamo pjesmu");
+        if (frame.status == QStringLiteral("waiting")) waitLabel = WaitWords::waitingForSong;
         else if (frame.status == QStringLiteral("paused")) stateLabel = QStringLiteral("Pauza");
-        else if (frame.status == QStringLiteral("held")) waitLabel = QStringLiteral("Čekamo položaj pjesme");
+        else if (frame.status == QStringLiteral("held")) waitLabel = WaitWords::waitingForPosition;
         else if (frame.phase == QStringLiteral("finished")) stateLabel = QStringLiteral("Bravo, ekipa!");
         else if (frame.countIn > 0) stateLabel = QStringLiteral("Za %1 s").arg(static_cast<int>(std::ceil(frame.countIn / 1000)));
         else if (frame.phase == QStringLiteral("outro")) stateLabel = QStringLiteral("Završni taktovi");
@@ -6523,7 +6630,9 @@ private:
         // The waits move with the frame; what they show changes only once
         // they have lasted (scene::Fade::Wait).
         const double waited = lapSeconds(waitClock_);
-        if (const auto control = playbackView(); playbackWait_.advance(!control.enabled, waited)) presentPlaybackWait(control);
+        if (const auto control = playbackView(); playbackWait_.advance(control.enabled ? QString() : control.reason, waited))
+            applyPlaybackLook(control);
+        if (desk_) desk_->advanceWaits(waited);
         lyricsWait_.advance(lyricsWaiting(), waited);
         if (const QString key = lyricsContentKeyOf(state_); key != lyricsContentKey_) { lyricsContentKey_ = key; lyricsContent_ = scene::Fade::Level(); }
         // The card comes and goes as the screen opens and closes, and the
@@ -8419,9 +8528,15 @@ private:
         // The run's console lists what Spotify's rule lacked, and the reply says why.
         const auto playbackCommand = [this](const Transport& transport, QString started) {
             return [this, &transport, started](const CommandCall& call, CommandReply reply) {
-                // A request that is on its way says so; one that failed before sending has replied.
-                if (dispatchPlayback(transport, [reply](bool ok, const QString& notice) { reply(ok, notice); }, &call) && transportBusy())
-                    call.say(started, party::Output::Progress);
+                // A request still on its way once the wait has lasted says so
+                // (WaitWords); a quick one shows only its outcome, and one
+                // that failed before sending has replied.
+                if (dispatchPlayback(transport, [reply](bool ok, const QString& notice) { reply(ok, notice); }, &call) && transportBusy()) {
+                    const quint64 token = transportToken_;
+                    QTimer::singleShot(int(scene::Fade::waitSeconds * 1000), this, [this, call, started, token] {
+                        if (transportToken_ == token) call.say(started, party::Output::Progress);
+                    });
+                }
             };
         };
         const auto& [pause, resume, next, previous] = transports();
@@ -8433,21 +8548,21 @@ private:
             return [this, hook = command.blockedHook(des_)](const QString& argument) { reportSpotify(); return hook(argument); };
         };
         add(pause.command.name(), {QStringLiteral("pause"), QStringLiteral("play"), QStringLiteral("pusti")}, QString(),
-            QStringLiteral("Pauza ili nastavak (Ctrl+P)"), playback, {}, playbackCommand(pause, QStringLiteral("Šaljem Spotifyju…")),
+            QStringLiteral("Pauza ili nastavak (Ctrl+P)"), playback, {}, playbackCommand(pause, WaitWords::sendingToSpotify),
             [this] {
                 const auto now = state_.value(QStringLiteral("nowPlaying")).toObject();
                 if (text(now, "title").isEmpty()) return QString();
                 return now.value(QStringLiteral("playing")).toBool() ? QStringLiteral("svira → stoji") : QStringLiteral("stoji → svira");
             }, playbackBlocked(pause.command));
         add(next.command.name(), {QStringLiteral("next"), QStringLiteral("skip"), QStringLiteral("sljedeća")}, QString(),
-            QStringLiteral("Sljedeća pjesma (Ctrl+N)"), playback, {}, playbackCommand(next, QStringLiteral("Tražim sljedeću pjesmu…")),
+            QStringLiteral("Sljedeća pjesma (Ctrl+N)"), playback, {}, playbackCommand(next, WaitWords::findingNext),
             [this] {
                 const QString next = text(state_.value(QStringLiteral("queue")).toArray().at(0).toObject(), "title");
                 return next.isEmpty() ? QString() : QStringLiteral("→ ") + next;
             }, playbackBlocked(next.command));
         // Spotify's previous restarts a song that has played for a while.
         add(previous.command.name(), {QStringLiteral("back"), QStringLiteral("prev"), QStringLiteral("previous")}, QString(),
-            QStringLiteral("Prethodna pjesma ili početak ove (Ctrl+B)"), playback, {}, playbackCommand(previous, QStringLiteral("Vraćam pjesmu…")),
+            QStringLiteral("Prethodna pjesma ili početak ove (Ctrl+B)"), playback, {}, playbackCommand(previous, WaitWords::goingBack),
             [this] {
                 if (!trackClockKnown_) return QString();
                 return trackProgress() > TrackClock::previousRestartsMs ? QStringLiteral("→ početak pjesme") : QStringLiteral("→ prethodna");
@@ -8779,12 +8894,12 @@ private:
     // The waits the stage passes through (scene::Fade::Wait): the playback
     // controls' while Spotify's state is being confirmed, and the lyrics
     // card's while its lines or their clock are not there yet.
-    scene::Fade::Wait playbackWait_, lyricsWait_;
+    ShownWait playbackWait_;
+    scene::Fade::Wait lyricsWait_;
     QElapsedTimer waitClock_;
     QElapsedTimer ticked_;   // since the last tick, from a cube frame or the timer
     quint64 ticks_ = 0, frameTicks_ = 0; // every tick, and those on the scene's frame clock
     bool repaintDue_ = false, controlsDue_ = false; // a repaint, and the controls' update, waiting for the next frame
-    QString playbackWaitWords_;                                  // what the controls' wait says, kept while it fades out
     QString lyricsWaitLabel_, lyricsWaitReason_, lyricsWaitHint_; // what the lyrics card's wait says, kept while it fades out
     int lyricsWaitHintLines_ = 1;
     scene::Fade::Level lyricsContent_; // how far the lyrics card's content has come in since it arrived

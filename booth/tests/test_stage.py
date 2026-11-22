@@ -2231,6 +2231,36 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
             self.assertTrue(sample["looksEnabled"], sample)
             self.assertTrue(all(shortcuts.values()), shortcuts)
         self.assertEqual(self.server.playback_commands, [True])
+        # The quick pause wrote no progress line to the console either: a
+        # request's line comes only once it has lasted (WaitWords).
+        console = self.run_stage().get("console", {})
+        self.assertNotIn("Šaljem Spotifyju…", json.dumps(console, ensure_ascii=False), "a quick pause wrote its wait to the console")
+
+    def test_every_wait_text_shows_only_through_its_wait(self):
+        """The stage reports its table of wait texts (waits.words), the one in
+        its source, and a wait text is on the screen only while its wait
+        shows: the playback status line says a wait's words only at a
+        strength above zero, and the notice and the lyrics card report the
+        same for theirs."""
+        sys.path.insert(0, str(Path(__file__).parent))
+        from test_wait_words import STAGE, wait_table  # noqa: E402
+        unused, unused_end, table = wait_table(STAGE.read_text(encoding="utf-8"))
+        self.run_stage(stateFile=str(self.state_file), fullscreen=False)
+        waits = self.run_stage()["waits"]
+        self.assertEqual(waits["words"], table)
+        deadline = time.time() + 3
+        while time.time() < deadline:
+            stage = self.run_stage()
+            words = stage["playbackControl"]["verification"]
+            if words:
+                self.assertIn(words, table, "the playback status line says a text that is not a wait text")
+                self.assertGreater(stage["playbackControl"]["wait"]["strength"], 0, "a wait text showed without its wait")
+            for name in ("playback", "notice", "lyrics"):
+                wait = stage["waits"].get(name) or {}
+                if wait.get("words"):
+                    self.assertIn(wait["words"], table, (name, wait))
+                    self.assertGreater(wait["strength"], 0, (name, wait))
+            time.sleep(.1)
 
     def test_playback_feedback_cursor_and_shortcuts_preserve_editor_intent(self):
         admin_token_file(self.folder).write_text("private-fixture-token")
