@@ -1085,7 +1085,7 @@ def host_relocations(image: HostImage) -> dict[int, tuple[str, Any]]:
         for line in subprocess.run(["readelf", "-rW", str(image.binary)], capture_output=True, text=True,
                                    check=False).stdout.splitlines():
             parts = line.split()
-            if len(parts) >= 4 and parts[2] == "R_X86_64_RELATIVE":
+            if len(parts) >= 4 and parts[2] in ("R_X86_64_RELATIVE", "R_X86_64_RELATIVE64"):
                 found[int(parts[0], 16)] = ("address", int(parts[3], 16))
             elif len(parts) >= 5 and parts[2] in ("R_X86_64_GLOB_DAT", "R_X86_64_64"):
                 found[int(parts[0], 16)] = ("symbol", parts[4].split("@")[0])

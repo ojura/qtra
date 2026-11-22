@@ -25,6 +25,7 @@ if __name__ == "__main__":
 SHT_SYMTAB = 2
 SHT_NOBITS = 8
 SHT_DYNSYM = 11
+SHT_RELR = 19
 SHF_ALLOC = 0x2  # the loader maps the section
 
 

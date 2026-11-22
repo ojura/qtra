@@ -714,6 +714,89 @@ class DeliveryPlan(unittest.TestCase):
                 with self.assertRaisesRegex(deliver_units.PatchRefused, "could not verify imports"):
                     deliver_units.module_imports(self, os.getpid(), [])
 
+    TABLE_SOURCE = '''
+static const int lookup[] = {3, 7, 11, 17};
+extern "C" int value(unsigned i) { return lookup[i & 3]; }
+extern "C" int other(unsigned i) { return lookup[(i + 1) & 3]; }
+extern "C" int unrelated() { return 5; }
+'''
+
+    def test_data_only_change_selects_table_readers_and_extracts_the_table(self):
+        source = self.repo / self.UNIT
+        source.write_text(self.TABLE_SOURCE)
+        binary, _, hello = self.build_host("host", {self.UNIT: ["value", "other", "unrelated"]})
+        self.start(binary, hello)
+        unchanged = self.plan(name="unchanged")
+        self.assertEqual(unchanged.members, [])
+        self.assertEqual(unchanged.changedObjects, [])
+        self.assertIsNone(unchanged.module)
+
+        source.write_text(self.TABLE_SOURCE.replace("3, 7", "19, 7"))
+        plan = self.plan()
+        self.assertEqual({m["name"] for m in plan.members}, {"value", "other"})
+        self.assertEqual(len(plan.changedObjects), 1)
+        table, = plan.changedObjects
+        self.assertEqual(table["usedBy"], ["other", "value"])
+        self.assertTrue(table["readByTheDelivery"])
+        self.assertEqual(table["leftUsingOldData"], [])
+        own, = plan.own
+        self.assertEqual((own["name"], own["size"], own["usedBy"]),
+                         (table["name"], 16, ["other", "value"]))
+        assembly = (self.build / "plan/tree/unit.members.s").read_text()
+        self.assertRegex(assembly, r"\.long\s+19\b")
+
+        named = self.plan(name="both", functions=["value", "other"])
+        self.assertEqual(named.changedObjects, plan.changedObjects)
+        with self.assertRaisesRegex(deliver_units.PatchRefused, "leaves these readers using the old data: other"):
+            self.plan(name="partial", functions=["value"])
+
+        source.write_text(source.read_text().replace("return 5", "return 23"))
+        left = self.plan(name="unrelated", functions=["unrelated"])
+        self.assertEqual([m["name"] for m in left.members], ["unrelated"])
+        self.assertFalse(left.changedObjects[0]["readByTheDelivery"])
+        self.assertEqual(left.changedObjects[0]["leftUsingOldData"], ["other", "value"])
+        self.assertEqual(left.own, [])
+
+    def test_data_only_change_refuses_a_table_address_stored_in_data(self):
+        source = self.repo / self.UNIT
+        text = self.TABLE_SOURCE + '''
+static const int* volatile saved = lookup;
+extern "C" int indirect(unsigned i) { return saved[i & 3]; }
+'''
+        source.write_text(text)
+        binary, _, hello = self.build_host("host", {self.UNIT: ["value", "other", "indirect"]})
+        self.start(binary, hello)
+        source.write_text(text.replace("3, 7", "19, 7"))
+        with self.assertRaisesRegex(deliver_units.PatchRefused, "data relocation.*takes the object's address"):
+            self.plan()
+
+    def test_data_only_change_rebuilds_a_local_table_reader_with_its_caller(self):
+        source = self.repo / self.UNIT
+        text = '''
+static const int lookup[] = {3, 7, 11, 17};
+static __attribute__((noipa)) int local(unsigned i) { return lookup[i & 3]; }
+extern "C" int value(unsigned i) { return local(i); }
+'''
+        source.write_text(text)
+        binary, _, hello = self.build_host("host", {self.UNIT: ["_ZL5localj", "value"]})
+        self.start(binary, hello)
+        source.write_text(text.replace("3, 7", "19, 7"))
+        plan = self.plan()
+        self.assertEqual({m["name"]: m["role"] for m in plan.members}, {"_ZL5localj": "rebuilt", "value": "entry"})
+        self.assertEqual(plan.changedObjects[0]["usedBy"], ["_ZL5localj"])
+        self.assertEqual(plan.changedObjects[0]["leftUsingOldData"], [])
+        self.assertEqual(plan.own[0]["usedBy"], ["_ZL5localj"])
+
+    def test_data_only_change_refuses_a_table_address_returned_by_code(self):
+        source = self.repo / self.UNIT
+        text = self.TABLE_SOURCE + 'extern "C" const int* address() { return lookup; }\n'
+        source.write_text(text)
+        binary, _, hello = self.build_host("host", {self.UNIT: ["value", "other", "address"]})
+        self.start(binary, hello)
+        source.write_text(text.replace("3, 7", "19, 7"))
+        with self.assertRaisesRegex(deliver_units.PatchRefused, 'address takes the address.*return.*can expose'):
+            self.plan()
+
     def test_a_second_plan_does_not_reuse_a_delivery_after_its_inline_header_changes(self):
         from unittest import mock
 

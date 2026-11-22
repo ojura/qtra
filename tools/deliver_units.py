@@ -55,6 +55,7 @@ if str(TOOLS) not in sys.path:
 
 import delivery_history  # noqa: E402
 import elf_file  # noqa: E402
+import immutable_readers  # noqa: E402
 import module_interface  # noqa: E402
 from compile_snippet import (  # noqa: E402
     BuildOracleError,
@@ -1454,8 +1455,8 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
             if defined.kind != "OBJECT" or name not in before or not image.lookup(name):
                 continue
             if object_content(work["base"], before[name]) != object_content(tree_obj, defined):
-                work["changedObjects"].append({"name": name, "readOnly": read_only(tree_obj, defined),
-                                               "section": defined.section})
+                work["changedObjects"].append({"name": name, "readOnly": read_only(tree_obj, defined)
+                                               and read_only(work["base"], before[name]), "section": defined.section})
         rebuild_assembly(unit, work["entry"])
         unit_reports.append({"unit": unit, "baseBlob": work["baseBlob"],
                              "treeBlob": git(repository, "hash-object", unit).strip(),
@@ -1470,17 +1471,36 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
         return any(s.kind == "FUNC" for s in image.lookup(name))
 
     # A cold part is code of its function: a change in it is the function's.
-    def parent(name: str) -> str:
-        return name[:-5] if name.endswith(".cold") else name
+    parent = image.owner_of
     source_changed = {parent(name) for name in source_changed}
     optimized_differs = {parent(name) for name in optimized_differs}
+    immutable_objects: dict[tuple[str, str], HostSymbol] = {}
+    immutable_readers_of: dict[str, set[str]] = {}
+    for unit, work in compiled.items():
+        for obj in work["changedObjects"]:
+            if not obj["readOnly"]:
+                continue
+            hosts = [s for s in image.lookup(obj["name"], work["file"]) if s.kind == "OBJECT"]
+            if len(hosts) != 1:
+                raise refuse(obj["name"], "the host's read-only object does not have a unique symbol in this unit",
+                             "identify the object in the linked executable")
+            symbol = hosts[0]
+            readers, unknown = immutable_readers.evidence(image, symbol, disassembly(image))
+            if unknown:
+                raise refuse(obj["name"], "the readers of this changed read-only object are not established: "
+                             + "; ".join(unknown), "prove where each reference to the object's address can reach")
+            obj["usedBy"] = readers
+            immutable_objects[unit, obj["name"]] = symbol
+            for name in readers:
+                if not name.startswith("_GLOBAL__sub_I_") and name not in base_only:
+                    immutable_readers_of.setdefault(name, set()).add(obj["name"])
     # A unit's initializer runs only at start, so rebinding it has no effect;
     # whatever it would set up differently needs a step that runs once at bind.
     start_only = sorted(name for name in source_changed | optimized_differs
                         if name.startswith("_GLOBAL__sub_I_") and host_function(name))
-    seeds = sorted(name for name in source_changed if not name.startswith("_GLOBAL__sub_I_")
-                   and name not in base_only and name in tree_source_names
-                   and (host_function(name) or name in graph["functions"]))
+    seeds = {name for name in source_changed if not name.startswith("_GLOBAL__sub_I_")
+             and name not in base_only and name in tree_source_names
+             and (host_function(name) or name in graph["functions"])}
     removed = set(base_only)
 
     def chosen(name: str) -> bool:
@@ -1518,9 +1538,10 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
     # A function the operator names by symbol is rebuilt with the set too, so
     # an address it takes of a member is the new copy's (below).
     named_host = {n for n in named if not n.startswith("@") and host_function(n)}
-    inside = {name for name in seeds if host_function(name)} | set(base_only) | named_host
+    inside = {name for name in seeds | {n for n in immutable_readers_of if chosen(n)} if host_function(name)} \
+        | set(base_only) | named_host
     affected: set[str] = set()
-    for name in seeds:
+    for name in sorted(seeds | immutable_readers_of.keys()):
         found = compute_set(image, graph, name, address_inside=inside)
         # A unit's initializer holding a copy ran at start and does not run
         # again: listed as start-only, neither a member nor a refusal.
@@ -1535,7 +1556,9 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
         affected |= names
         if not (chosen(name) or any(chosen(n) for n in names)):
             continue
-        refusals += [dict(r.to_json(), changedInSource=name,
+        tables = sorted(immutable_readers_of.get(name, ()))
+        cause = {"changedReadOnlyObjects": tables} if tables and name not in seeds else {"changedInSource": name}
+        refusals += [dict(r.to_json(), **cause,
                           chain=next((m.reason for m in found.members if m.name == r.name), ""))
                      for r in found.refusals if r.name not in skipped]
         for member in found.members:
@@ -1556,9 +1579,12 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
                                                     "object": member.object, "address": whole.address,
                                                     "reason": f"its cold part {member.reason}"})
                 continue
+            reason = member.reason
+            if tables and member.name == name:
+                reason = "reads changed read-only data: " + ", ".join(tables)
             members.setdefault(member.name, {"name": member.name, "role": member.role,
                                              "object": member.object, "address": member.symbol.address,
-                                             "reason": member.reason})
+                                             "reason": reason})
     # A named function that takes the address of a member (a lambda's invoker
     # that it stores in a std::function, for one) joins the set, so that the
     # pointer it stores from the bind on reaches the new copy. A pointer it
@@ -1768,6 +1794,40 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
                      "none of the delivered units defines, so the dynamic loader could not resolve them",
                      "deliver the unit that defines each too (--deliver), naming only what the set needs")
 
+    compiled_outputs = {work["output"] for work in compiled.values()}
+    unreachable_names = {row["name"] for row in unreachable}
+
+    def keeps_old_table_effect(reader: str) -> bool:
+        pending = [reader]
+        seen = set()
+        while pending:
+            name = pending.pop()
+            if name in seen:
+                continue
+            seen.add(name)
+            if name.startswith("_GLOBAL__sub_I_"):
+                return True  # re-extracting a reader does not redo startup
+            member = members.get(name, {})
+            if member and member["object"] not in compiled_outputs:
+                return True
+            role = member.get("role")
+            if role == "entry":
+                continue
+            if role == "word":
+                return True
+            if name not in members and name not in unreachable_names:
+                return True
+            symbol = image.function(name)
+            if symbol is None:
+                return True
+            for use in image.uses_of(symbol):
+                if use.how == "address" or use.function is None:
+                    return True  # a saved pointer can still enter the old function
+                pending.append(use.function)
+        return False
+
+    immutable_addresses = {host_base + s.address: s.name for s in immutable_objects.values()}
+    earlier_references: dict[str, set[tuple[int, int, str]]] = {}
     for unit in units:
         work = compiled[unit]
         holders = [m for m in members.values() if m["object"] == work["output"]]
@@ -1784,25 +1844,42 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
         probe.run()
         read_by_delivery = {b.symbol for b in probe.bindings.values() if b.to == "host"}
         for changed_object in work["changedObjects"]:
-            hosts = [s for s in image.lookup(changed_object["name"]) if not s.local or s.file == work["file"]]
-            changed_object["usedBy"] = data_readers(image, hosts[0]) if hosts else []
-            changed_object["readByTheDelivery"] = changed_object["name"] in read_by_delivery
-            if not changed_object["readByTheDelivery"]:
-                # The host's own code keeps reading its own copy, as before.
-                changed_objects.append(changed_object)
-                continue
-            if not changed_object["readOnly"]:
-                raise refuse(changed_object["name"], "the tree changed the initial content of this writable "
-                             "object, which the host has: it holds the base's initial content or whatever the "
-                             "host has written since, and the delivered code would read that",
-                             "a conversion written for the delivery, applied at bind")
-            outside = [f for f in changed_object["usedBy"] if f not in members
-                       and not any(u["name"] == f for u in unreachable)]
-            if outside:
-                raise refuse(changed_object["name"], "the tree changed this read-only object, which the delivered "
-                             "code takes as its own, and host functions outside the set read the host's copy: "
-                             + ", ".join(outside), "deliver those functions too")
+            name = changed_object["name"]
             changed_objects.append(changed_object)
+            symbol = immutable_objects.get((unit, name))
+            if symbol is None:
+                hosts = image.lookup(name, work["file"])
+                changed_object["usedBy"] = data_readers(image, hosts[0]) if hosts else []
+                changed_object["readByTheDelivery"] = name in read_by_delivery
+                if name in read_by_delivery:
+                    raise refuse(name, "the tree changed the initial content of this writable object, which the "
+                                 "host has: it holds the base's initial content or whatever the host has written "
+                                 "since, and the delivered code would read that",
+                                 "a conversion written for the delivery, applied at bind")
+                continue
+            address = host_base + symbol.address
+            reads = any(b.symbol == name and b.to == "host" and b.address == address
+                        for b in probe.bindings.values())
+            changed_object["readByTheDelivery"] = reads
+            outside = [f for f in changed_object["usedBy"] if keeps_old_table_effect(f)]
+            changed_object["leftUsingOldData"] = outside
+            if not reads:
+                if (outside and not named) or members.keys() & set(changed_object["usedBy"]):
+                    raise refuse(name, "the extraction did not take the changed read-only object for its readers: "
+                                 + ", ".join(changed_object["usedBy"]),
+                                 "deliver its readers together and verify that they use the new object")
+                continue
+            if outside:
+                raise refuse(name, "the tree changed this read-only object, which the delivered code takes as its own, "
+                             "but the plan leaves these readers using the old data: " + ", ".join(outside),
+                             "deliver every reader without leaving calls to the old copies")
+            for previous in earlier:
+                if previous.module_id not in earlier_references:
+                    earlier_references[previous.module_id] = delivery_history.references(previous.image_file)
+                if any(address <= target < address + symbol.size
+                       for _, target, _ in earlier_references[previous.module_id]):
+                    raise refuse(name, f"earlier delivery {previous.module_id} still references the host's copy",
+                                 "account for the earlier delivery's readers before replacing the object")
         extractor = Extractor(unit_asm, resolving, work["file"], symbols, module_base, host_base,
                               member_addresses=True, exported=exported,
                               own_names={c["name"] for c in work["changedObjects"] if c.get("readByTheDelivery")})
@@ -1815,6 +1892,17 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
         extractor.run()
         if extractor.refusals:
             raise PatchRefused(extractor.refusals)
+        for binding in extractor.bindings.values():
+            if binding.to == "host" and binding.address in immutable_addresses:
+                raise refuse(immutable_addresses[binding.address], f"rebuilt code in {unit} still reads the host's "
+                             "copy of this changed read-only object",
+                             "make the rebuilt readers use the delivered object across units")
+        for obj in work["changedObjects"]:
+            if obj["readOnly"] and obj["readByTheDelivery"] and not any(
+                    b.symbol == obj["name"] and b.to == "module" and unit_asm.types.get(b.symbol) == "@object"
+                    for b in extractor.bindings.values()):
+                raise refuse(obj["name"], "the final extraction did not include a copy of the changed read-only object",
+                             "verify the object definition and its references in the rebuilt unit")
         # 6: a changed function outside the set, reached by the rebuilt code,
         # would run the host's old copy, unless an earlier delivery of the same
         # tree already runs it (its entry is redirected, or the name resolves
