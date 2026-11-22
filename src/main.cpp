@@ -7,26 +7,10 @@
 #include <QCommandLineOption>
 #include <QCommandLineParser>
 #include <QDebug>
-#include <QDir>
 #include <QProcessEnvironment>
 #include <QSurfaceFormat>
 
 #include <memory>
-#include <unistd.h>
-
-namespace {
-
-QString defaultSocketName()
-{
-    const QString configured = qEnvironmentVariable("QT_RUNTIME_AGENT_SOCKET");
-    if (!configured.isEmpty()) {
-        return configured;
-    }
-    return QDir::temp().filePath(
-        QStringLiteral("qt-runtime-cube-%1.sock").arg(static_cast<qulonglong>(::getuid())));
-}
-
-} // namespace
 
 int main(int argc, char** argv)
 {
@@ -54,7 +38,7 @@ int main(int argc, char** argv)
         QStringList{QStringLiteral("s"), QStringLiteral("agent-socket")},
         QStringLiteral("Unix-domain socket path for the in-process runtime agent."),
         QStringLiteral("path"),
-        defaultSocketName());
+        RuntimeAgent::defaultSocketName());
     QCommandLineOption noAgentOption(
         QStringLiteral("no-agent"),
         QStringLiteral("Run the visual demo without the runtime-control endpoint."));

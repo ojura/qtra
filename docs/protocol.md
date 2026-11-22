@@ -60,7 +60,8 @@ without a selector shows the root.
 - `object.list`
 - `object.describe {selector, includeValues?}`
 - `object.get {selector, property}`
-- `object.set {selector, property, value}`
+- `object.set {selector, property, value}`: a property the object does not
+  declare is set as a dynamic property, and a null `value` removes it
 - `object.invoke {selector, method}`: zero-argument methods only
 - `action.trigger {selector}`
 - `widget.click {selector}`
@@ -279,8 +280,8 @@ not follow them.
   it. The host stamps the entry with the writer's module id, so `stash.get`
   answers which generation is current, and every other generation of that name
   is superseded. For modules that write no entry, tools take the newest
-  generation of that name that has run, and say so; one that never ran
-  installed nothing.
+  generation of that name whose run completed, and say so; one that never ran
+  installed nothing, and one whose run failed is not taken as installed.
 - **State.** `<descriptor name>/handover` is a JSON object in the fields of the
   module's run request, holding everything a new generation needs to come up as
   the installed one is. The installed generation keeps it current, writing it

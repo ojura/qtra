@@ -64,6 +64,13 @@ public:
 
     [[nodiscard]] bool start(QString& error);
     [[nodiscard]] QString socketName() const { return m_socketName; }
+
+    // The socket a host listens on when its application names none:
+    // QT_RUNTIME_AGENT_SOCKET when set, else qtra-agent-<uid>.sock in the
+    // temporary folder (QDir::tempPath, which reads TMPDIR). tools/agentctl.py
+    // connects there by default, and tests/test_default_socket.py checks that
+    // the two agree.
+    [[nodiscard]] static QString defaultSocketName();
     [[nodiscard]] bool unsafeEnabled() const noexcept { return m_unsafeEnabled; }
 
     [[nodiscard]] QObject* findObject(const QString& objectName) const;

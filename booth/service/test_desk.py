@@ -208,7 +208,7 @@ class DeskTests(unittest.TestCase):
 
     def test_a_stage_that_never_ran_is_refused(self):
         client = self.native_fixture({}, installed=None, ran=False)
-        with patch.object(desk, 'AgentClient', return_value=client), self.assertRaisesRegex(desk.DeskError, 'has run'):
+        with patch.object(desk, 'AgentClient', return_value=client), self.assertRaisesRegex(desk.DeskError, 'completed a run'):
             desk.read_composer(self.data)
         self.assertNotIn('snippet.run', [call.args[0] for call in client.request.call_args_list])
         client.wait_for_operation.assert_not_called()

@@ -274,10 +274,14 @@ class AgentClient:
 
 
 def default_socket_path() -> str:
-    return os.environ.get(
-        "QT_RUNTIME_AGENT_SOCKET",
-        f"/tmp/qt-runtime-cube-{os.getuid()}.sock",
-    )
+    """The socket a host listens on when its application names none, as
+    RuntimeAgent::defaultSocketName (src/agent/runtime_agent.cpp) gives it:
+    QT_RUNTIME_AGENT_SOCKET when set, else qtra-agent-<uid>.sock in the
+    temporary folder, which Qt reads from TMPDIR."""
+    configured = os.environ.get("QT_RUNTIME_AGENT_SOCKET")
+    if configured:
+        return configured
+    return str(Path(os.environ.get("TMPDIR") or "/tmp") / f"qtra-agent-{os.getuid()}.sock")
 
 
 def parse_json(text: str | None, path: str | None = None) -> Any:
@@ -639,11 +643,12 @@ def current_generation(client: "AgentClient", name: str,
     entry with the writer's module id, so the writer is the current generation
     and every other generation of that name is superseded. A module that does
     not follow that convention, as most sample snippets do not, writes no
-    entry; then the newest generation of that name that has run stands in for
-    it, and the second value says so. A generation
-    that never ran installed nothing, as the host says when asked to release
-    one, so a copy loaded and left unrun, such as one a reload loaded before it
-    stopped, never stands in.
+    entry; then the newest generation of that name whose run completed stands
+    in for it, and the second value says so. A generation that never ran
+    installed nothing, as the host says when asked to release one, so a copy
+    loaded and left unrun, such as one a reload loaded before it stopped, never
+    stands in; nor does one whose run failed, so that `up` replaces it again
+    instead of reusing it as if it were installed.
     """
     modules = loaded_snippet_modules(client) if modules is None else modules
     entry = stash_entry(client, f"{name}/installed")
@@ -654,11 +659,11 @@ def current_generation(client: "AgentClient", name: str,
     candidates = [m for m in modules if m.get("name") == name and str(m.get("id", "")).isdigit()]
     if not candidates:
         return None, "none loaded"
-    ran = [m for m in candidates if m.get("hadSuccessfulRun") or m.get("hadAttemptedRun")]
+    ran = [m for m in candidates if m.get("hadSuccessfulRun")]
     if not ran:
-        return None, "none of that name has run"
+        return None, "none of that name has completed a run"
     return (max(ran, key=lambda m: int(m["id"])),
-            "newest of that name that has run: no generation has written an installed entry")
+            "newest of that name whose run completed: no generation has written an installed entry")
 
 
 def run_generation(client: "AgentClient", module_id: str, outgoing: JsonObject | None, explicit: str | None,
@@ -705,7 +710,8 @@ def run_generation(client: "AgentClient", module_id: str, outgoing: JsonObject |
 
 def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[str | None] | None = None,
                    executor: str | None = None, target: JsonObject | None = None, request: Any = None,
-                   fallback_requests: list[Any] | None = None, handover_request: str | None = None,
+                   fallback_requests: list[Any] | None = None, defaults: list[Any] | None = None,
+                   handover_request: str | None = None,
                    force: bool = False, timeout: float = 10.0, accept: list[str] | None = None,
                    allow_split: bool = False, shared: JsonObject | None = None, rebuild: Rebuild | None = None,
                    on_event: EventHandler | None = None) -> tuple[int, list[JsonObject], JsonObject]:
@@ -722,6 +728,11 @@ def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[
     module takes its state from what its predecessor handed over through the
     stash. `fallback_requests` holds the request a new generation gets when its
     predecessor handed nothing over, as a generation with no predecessor does.
+    `defaults` holds, per module, configuration it gets either way: when the
+    predecessor handed its configuration over, each default field the handover
+    and the request lack is added to the request, so a field a manifest gained
+    since that generation came up reaches the new one, while what the handover
+    holds stays as it was.
     Each result's `handedOver` is that entry as read just before the new
     generation ran (handed_over), or None when there was none.
 
@@ -742,11 +753,12 @@ def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[
         raise ValueError("give --replace once for every module, or not at all")
     replace = list(replace) if replace else [None] * len(sources)
     fallback_requests = fallback_requests or [None] * len(sources)
+    defaults = defaults or [None] * len(sources)
     client.subscribe(["operation."], on_event=on_event)
     entries: list[JsonObject] = [
         {"source": source, "result": {"source": str(source)}, "replaceId": wanted, "fallback": fallback,
-         "request": request}
-        for source, wanted, fallback in zip(sources, replace, fallback_requests)]
+         "defaults": default, "request": request}
+        for source, wanted, fallback, default in zip(sources, replace, fallback_requests, defaults)]
 
     def load(entry: JsonObject) -> None:
         fresh = fresh_object_path(entry["source"])
@@ -807,7 +819,7 @@ def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[
     added = [{"source": Path(extra["source"]).resolve(),
               "result": {"source": str(Path(extra["source"]).resolve()), "sharedObject": extra["reasons"],
                          "checkout": extra["checkout"]},
-              "replaceId": extra["replace"], "fallback": None, "request": None}
+              "replaceId": extra["replace"], "fallback": None, "defaults": None, "request": None}
              for extra in shared.get("added", []) if extra.get("source")]
     outgoing_by_id(added)
     failed = load_all(added)
@@ -845,6 +857,13 @@ def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[
         if fallback is not None and handed is None:
             run_request = {**fallback, **(run_request or {})}
             entry["result"]["request"] = "the predecessor handed nothing over, so the fallback request applies"
+        elif handed is not None and entry["defaults"]:
+            record = handed.get("record") if isinstance(handed.get("record"), dict) else {}
+            lacking = {key: value for key, value in entry["defaults"].items()
+                       if key not in record and key not in (run_request or {})}
+            if lacking:
+                run_request = {**lacking, **(run_request or {})}
+                entry["result"]["defaultsAdded"] = sorted(lacking)
         try:
             ran = run_generation(client, str(entry["loaded"]["moduleId"]), entry["outgoing"], executor, target,
                                  run_request, timeout, on_event)
@@ -1146,10 +1165,11 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
     """Brings a manifest's modules up in the host.
 
     A module with no installed generation is loaded from a fresh copy and run
-    with the manifest's request. A module whose installed generation was loaded
-    from bytes other than the build output's is replaced through reload_modules,
-    all such modules in one call, and comes up with what its predecessor handed
-    over. The rest are left as they are. The file a generation was loaded from
+    with the manifest's defaults and request, the request's fields over the
+    defaults'. A module whose installed generation was loaded from bytes other
+    than the build output's is replaced through reload_modules, all such
+    modules in one call, and comes up with what its predecessor handed over,
+    plus each default field the handover lacks. The rest are left as they are. The file a generation was loaded from
     is the record of what it holds: a fresh copy keeps those bytes, while the
     build output's own path holds whatever was built last, so a generation
     loaded from it counts as changed.
@@ -1169,7 +1189,10 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
         source = (build / spec["path"]).resolve()
         if not source.is_file():
             raise ValueError(f"build the module first: {source}")
-        request = substitute(spec.get("request", {}), variables)
+        # A module's defaults are configuration it gets at every bring-up; its
+        # request is what a generation with no predecessor starts from.
+        defaults = substitute(spec.get("defaults", {}), variables)
+        request = {**defaults, **substitute(spec.get("request", {}), variables)}
         generations = generations_of(source, modules)
         current, found = (None, "none loaded")
         if generations:
@@ -1186,7 +1209,7 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
                 action = "reuse" if file_digest(Path(current["path"])) == file_digest(source) else "replace"
             except OSError:
                 action = "replace"
-        plan = {"spec": spec, "source": source, "request": request, "current": current,
+        plan = {"spec": spec, "source": source, "request": request, "defaults": defaults, "current": current,
                 "found": found, "action": action}
         if action != "reuse":
             plan["predicted"] = module_interface.admits(module_interface.read(source), host_record)
@@ -1265,6 +1288,7 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
         code, results, _shared = reload_modules(client, [plan["source"] for plan in replacing],
                                                 replace=[str(plan["current"]["id"]) for plan in replacing],
                                                 fallback_requests=[plan["request"] for plan in replacing],
+                                                defaults=[plan["defaults"] for plan in replacing],
                                                 force=force, timeout=timeout, shared=shared, on_event=on_event)
         for plan in replacing:
             plan["result"] = next(r for r in results if r["source"] == str(Path(plan["source"]).resolve()))
@@ -1302,7 +1326,7 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
         if plan["action"] != "reuse":
             entry["id"] = str((result.get("loaded") or {}).get("moduleId", ""))
             entry["installed"] = result.get("installed", False)
-            for key in ("executor", "handover", "handedOver", "request", "note", "admission"):
+            for key in ("executor", "handover", "handedOver", "defaultsAdded", "request", "note", "admission"):
                 if key in result:
                     entry[key] = result[key]
             data = (result.get("finished") or {}).get("data") or {}

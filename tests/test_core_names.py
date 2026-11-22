@@ -25,10 +25,7 @@ CORE = ["tools/agentctl.py", "tools/compile_snippet.py", "tools/private_display.
         "tools/deliver_units.py", "tools/inline_patch.py", "tools/inline_set.py", "tools/file_lock.py",
         "include/agent/**/*", "src/agent/**/*.h", "src/agent/**/*.cpp"]
 
-KNOWN = {
-    "tools/agentctl.py": "the default socket repeats the cube application's default (src/main.cpp); a neutral "
-                         "default moves into src/agent, and the cube passes its own",
-}
+KNOWN: dict[str, str] = {}
 
 
 def core_files() -> list[Path]:

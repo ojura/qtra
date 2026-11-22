@@ -13,6 +13,7 @@
 #include <QAbstractButton>
 #include <QAction>
 #include <QCoreApplication>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QSaveFile>
@@ -233,6 +234,16 @@ RuntimeAgent::Client::Client(RuntimeAgent* owner, QLocalSocket* socket)
     , m_lifetime(owner != nullptr ? owner->m_callbackLifetime : nullptr)
     , m_socket(socket)
 {
+}
+
+QString RuntimeAgent::defaultSocketName()
+{
+    const QString configured = qEnvironmentVariable("QT_RUNTIME_AGENT_SOCKET");
+    if (!configured.isEmpty()) {
+        return configured;
+    }
+    return QDir::temp().filePath(
+        QStringLiteral("qtra-agent-%1.sock").arg(static_cast<qulonglong>(::getuid())));
 }
 
 RuntimeAgent::RuntimeAgent(QObject* root,
@@ -975,13 +986,17 @@ void RuntimeAgent::handleObjectSet(QLocalSocket* socket,
         }
         written = property.write(object, value);
     } else {
-        (void)object->setProperty(
-            propertyUtf8.constData(),
-            parameters.value(QStringLiteral("value")).toVariant());
-        // QObject::setProperty() returns false when it successfully creates
-        // a dynamic property, so verify its presence instead of trusting
-        // the return value for the undeclared-property path.
-        written = object->dynamicPropertyNames().contains(propertyUtf8);
+        // A JSON null clears a dynamic property: QObject removes one that is
+        // set to an invalid QVariant, while QJsonValue::toVariant() of a null
+        // gives a valid variant holding nullptr, which would keep it.
+        const QJsonValue requested = parameters.value(QStringLiteral("value"));
+        const bool clearing = requested.isNull();
+        (void)object->setProperty(propertyUtf8.constData(),
+                                  clearing ? QVariant() : requested.toVariant());
+        // QObject::setProperty() returns false both when it creates a
+        // dynamic property and when it removes one, so the outcome is read
+        // from the object's list of dynamic properties instead.
+        written = object->dynamicPropertyNames().contains(propertyUtf8) != clearing;
     }
     if (!written) {
         sendError(socket, requestId, QStringLiteral("property_write_failed"), propertyName);

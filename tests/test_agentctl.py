@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 import os
 import socket
@@ -658,7 +659,16 @@ class CurrentGenerationTests(unittest.TestCase):
         self.assertIn("newest", found)
         self.assertEqual(current_generation(ScriptedClient(modules), "absent"), (None, "none loaded"))
         unrun = [m for m in modules if m["id"] == "11"]
-        self.assertEqual(current_generation(ScriptedClient(unrun), "m"), (None, "none of that name has run"))
+        self.assertEqual(current_generation(ScriptedClient(unrun), "m"), (None, "none of that name has completed a run"))
+
+    def test_a_newer_generation_whose_run_failed_does_not_stand_in(self) -> None:
+        modules = [{"id": "7", "name": "m", "kind": "snippet", "hadSuccessfulRun": True},
+                   {"id": "12", "name": "m", "kind": "snippet", "hadSuccessfulRun": False, "hadAttemptedRun": True}]
+        current, found = current_generation(ScriptedClient(modules), "m")
+        self.assertEqual(current, modules[0])
+        self.assertIn("completed", found)
+        self.assertEqual(current_generation(ScriptedClient(modules[1:]), "m"),
+                         (None, "none of that name has completed a run"))
 
 
 class PersistStashTests(unittest.TestCase):
@@ -778,6 +788,54 @@ class ReloadOrderTests(unittest.TestCase):
         self.assertEqual(host.sent, [("load", "6"), ("load", "7"), ("release", "5"), ("release", "4"),
                                      ("run", "6"), ("run", "7")])
         self.assertEqual([r["supersedes"] for r in results], ["4", "5"])
+
+
+
+class ManifestDefaultsTests(unittest.TestCase):
+    """A manifest's defaults reach a replaced module when its predecessor's
+    handover lacks them, and leave what the handover holds as it was; a module
+    whose predecessor handed nothing over gets the defaults and the request."""
+
+    class Host(ReloadOrderTests.Host):
+        def __init__(self, handovers: dict[str, dict]) -> None:
+            super().__init__()
+            self.handovers = handovers
+            self.requests: dict[str, Any] = {}
+
+        def request(self, command: str, params: dict | None = None, on_event: Any = None) -> Any:
+            params = params or {}
+            if command == "stash.get":
+                name = params["key"].removesuffix("/handover")
+                if params["key"].endswith("/handover") and name in self.handovers:
+                    raw = json.dumps(self.handovers[name]).encode()
+                    return {"key": params["key"], "base64": base64.b64encode(raw).decode(), "moduleId": "4"}
+                raise ProtocolError("no stash entry under that key", "stash_key_not_found")
+            if command == "snippet.run":
+                self.requests[str(params["moduleId"])] = params.get("request")
+            return super().request(command, params, on_event)
+
+    def reload(self, host: "ManifestDefaultsTests.Host") -> list[dict]:
+        with tempfile.TemporaryDirectory() as directory:
+            sources = [Path(directory) / f"{name}.so" for name in ("stage", "dance")]
+            for source in sources:
+                source.write_bytes(b"\x7fELF")
+            defaults = [{"stateFile": "/new/state.json", "styleKey": "scene.style"}, {"agentSocket": "/run/a.sock"}]
+            fallbacks = [{**defaults[0], "fullscreen": True}, dict(defaults[1])]
+            code, results, _shared = reload_modules(host, sources, replace=["4", "5"], fallback_requests=fallbacks,
+                                                    defaults=defaults, timeout=1.0)
+        self.assertEqual(code, 0, results)
+        return results
+
+    def test_a_default_the_handover_lacks_is_added_and_one_it_holds_is_kept(self) -> None:
+        host = self.Host({"stage": {"stateFile": "/old/state.json", "panel": "chat"}})
+        results = self.reload(host)
+        self.assertEqual(host.requests["6"], {"styleKey": "scene.style"})
+        self.assertEqual(results[0]["defaultsAdded"], ["styleKey"])
+
+    def test_a_module_whose_predecessor_handed_nothing_over_gets_defaults_and_request(self) -> None:
+        host = self.Host({"stage": {"stateFile": "/old/state.json"}})
+        self.reload(host)
+        self.assertEqual(host.requests["7"], {"agentSocket": "/run/a.sock"})
 
 
 SCENE_HEADER = "source:include/demo/scene.h"

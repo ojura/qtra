@@ -34,6 +34,7 @@ from agentctl import AgentClient, ProtocolError  # noqa: E402
 from private_display import OwnDisplay, can_draw, child_environment  # noqa: E402
 
 from compile_snippet import preset_tree  # noqa: E402
+import module_interface  # noqa: E402
 BUILD = Path(os.environ.get("RUNTIME_AGENT_TEST_BUILD_DIR", preset_tree(ROOT)))
 
 KEEPER = r"""#include "agent/agent_abi.h"
@@ -204,21 +205,33 @@ class ModuleReload(unittest.TestCase):
                             {"path": "b.so", "request": {"value": "from the manifest"}},
                             {"path": "c.so", "request": {"value": {"$var": "unset"}}}]}
 
-    def test_up_plans_and_loads_on_a_host_without_an_interface_record(self) -> None:
+    def test_up_plans_on_a_host_without_an_interface_record_and_reports_its_refusal(self) -> None:
         # When the host binary has no interface record, agentctl finds no
-        # record to check against; that answer must not stop up. It did while agentctl, run as a script, raised a ProtocolError
-        # class that the module reading the record did not catch
-        # (tests/test_tool_modules.py).
+        # record to check against; that answer must not stop up's plan. It did
+        # while agentctl, run as a script, raised a ProtocolError class that
+        # the module reading the record did not catch
+        # (tests/test_tool_modules.py). The host itself then refuses a module
+        # it cannot compare, and up reports that refusal. The host here is a
+        # copy of the built one with its record taken out, as a host built
+        # where CMake found no Python has none.
+        host = self.build / "qt_runtime_cube"
+        host.unlink()
+        subprocess.run(["objcopy", "--remove-section", module_interface.SECTION, str(BUILD / "qt_runtime_cube"),
+                        str(host)], check=True)
         self.build_keeper("a.so", "keeper a")
         manifest = {"host": "qt_runtime_cube", "modules": [{"path": "a.so", "request": {"value": "here"}}]}
-        first = self.up(manifest)
-        self.assertEqual([(m["action"], m["result"]["value"]) for m in first["modules"]], [("loaded", "here")])
+        self.up({"host": "qt_runtime_cube", "modules": []})
+        (self.folder / "manifest.json").write_text(json.dumps(manifest))
         status, plan = agentctl(self.environment, self.socket, "up", "--plan", str(self.folder / "manifest.json"),
                                 "--build-dir", str(self.build))
         self.assertEqual(status, 0, plan)
         self.assertTrue(plan["plan"])
         self.assertIsNone(plan["hostRecord"]["from"], plan)
-        self.assertEqual([m["action"] for m in plan["modules"]], ["would reuse"])
+        self.assertEqual([m["action"] for m in plan["modules"]], ["would load"])
+        status, refused = agentctl(self.environment, self.socket, "up", str(self.folder / "manifest.json"),
+                                   "--build-dir", str(self.build))
+        self.assertNotEqual(status, 0, refused)
+        self.assertIn("contains no interface record", refused.get("stderr", ""), refused)
 
     def test_up_loads_reuses_replaces_and_recovers_after_a_crash(self) -> None:
         manifest = self.keepers()
@@ -470,7 +483,7 @@ class ModuleReload(unittest.TestCase):
         (self.build / "plain.so").write_bytes(b"not a shared object")
         entry = self.up(manifest, code=1)["modules"][0]
         self.assertEqual((entry["action"], entry["current"], entry["installed"]), ("replaced", installed, False))
-        self.assertIn("has run", entry["currentFrom"])
+        self.assertIn("run completed", entry["currentFrom"])
         self.assertIn("did not load", entry["note"])
         self.assertNotIn("handover", entry)
         self.assertEqual(self.run_module(client, installed, "render", handover=True), {"value": "live", "installed": True})

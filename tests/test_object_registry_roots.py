@@ -47,6 +47,14 @@ class ApplicationChildren(unittest.TestCase):
         self.assertNotIn("runtimeAgent", names)
         self.assertEqual(self.host.ok("object.describe", objectName="qtraDesEngine")["objectName"], "qtraDesEngine")
 
+    def test_a_null_value_clears_a_dynamic_property(self) -> None:
+        name = "qtraTestMark"
+        set_answer = self.host.ok("object.set", objectName="cubeView", property=name, value="here")
+        self.assertEqual(set_answer["dynamicProperties"].get(name), "here")
+        cleared = self.host.ok("object.set", objectName="cubeView", property=name, value=None)
+        self.assertNotIn(name, cleared["dynamicProperties"])
+        self.assertNotIn(name, self.host.ok("object.describe", objectName="cubeView")["dynamicProperties"])
+
 
 if __name__ == "__main__":
     unittest.main()

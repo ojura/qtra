@@ -166,7 +166,7 @@ What it does not do:
 
 The application leaves nothing behind but its socket, which it removes on a
 clean exit. A process killed with `SIGKILL` leaves a stale
-`/tmp/qt-runtime-cube-<uid>.sock`; delete it and start again.
+`/tmp/qtra-agent-<uid>.sock`; delete it and start again.
 
 | symptom | cause |
 |---|---|
@@ -177,7 +177,7 @@ clean exit. A process killed with `SIGKILL` leaves a stale
 | a rebuilt snippet runs its old code | `dlopen()` keys objects by pathname and returned the resident handle. Use `agentctl.py reload`. |
 | queued `render` work never runs | the window is hidden and the compositor has stopped sending frame callbacks. A 100 ms watchdog drains the queue through `grabFramebuffer()`, so this resolves itself. |
 | `unknown_parameter` | the command does not read that parameter, and the error names what it does read. |
-| `agentctl.py` cannot connect | it waits up to 10 seconds (`--wait`) for an application that is still starting, so running it straight after starting the application is fine; after that it names the path it tried. The application prints the path it is listening on. Both sides default to `/tmp/qt-runtime-cube-<uid>.sock`; a custom one has to be given to both with `--agent-socket`. |
+| `agentctl.py` cannot connect | it waits up to 10 seconds (`--wait`) for an application that is still starting, so running it straight after starting the application is fine; after that it names the path it tried. The application prints the path it is listening on. Both sides default to `/tmp/qtra-agent-<uid>.sock` (`RuntimeAgent::defaultSocketName`, read from `TMPDIR`'s folder when it is set); a custom one has to be given to both with `--agent-socket`. |
 | cmake cannot find Qt | install the distribution's Qt 6 development packages, or point `CMAKE_PREFIX_PATH` at another installation. |
 | no display, or no OpenGL context | `./scripts/run_xvfb.sh` starts one with software rendering. `scripts/install_deps_debian.sh` installs Xvfb and Mesa. |
 | the build oracle calls a context ambiguous | the application and the self-test both compile `src/cube_step.cpp`, so name the object the error lists, such as `qt_runtime_cube.dir/src/cube_step.cpp.o`. |
@@ -347,7 +347,7 @@ Mesa software rendering:
 By default the Unix socket is:
 
 ```text
-/tmp/qt-runtime-cube-<uid>.sock
+/tmp/qtra-agent-<uid>.sock
 ```
 
 Override it with `--agent-socket PATH` or `QT_RUNTIME_AGENT_SOCKET`.
@@ -1262,10 +1262,10 @@ The generation being replaced is the current one, which the host reports: an
 installed generation writes the stash entry `<descriptor name>/installed`, the
 host stamps it with the writer's module id (`stash.get`), and its release drops
 it. A module that does not follow that convention, as most sample snippets do
-not, writes no entry; then the newest generation of that name that has run
-stands in, and the output's `outgoingFrom` says so. A
-generation that never ran installed nothing, so a copy loaded and left unrun
-never stands in.
+not, writes no entry; then the newest generation of that name whose run
+completed stands in, and the output's `outgoingFrom` says so. A generation that
+never ran installed nothing, so a copy loaded and left unrun never stands in,
+and neither does one whose run failed, which `up` replaces again.
 
 A module hands its state to its next generation through the same stash
 (`include/agent/module_handover.h`, [protocol](docs/protocol.md#module-handover)):
@@ -1336,15 +1336,21 @@ the manifest's modules up in it:
 ```json
 {"host": "qt_runtime_cube",
  "modules": [{"path": "agent_snippet_orbit_sphere.so", "request": {"restore": true}},
-             {"path": "agent_snippet_party_stage.so", "request": {"stateFile": {"$var": "stateFile"}}}]}
+             {"path": "agent_snippet_party_stage.so", "defaults": {"stateFile": {"$var": "stateFile"}},
+              "request": {"fullscreen": {"$var": "fullscreen"}}}]}
 ```
 
-A module with no installed generation is loaded from a fresh copy and run with
-the manifest's request. A module whose installed generation was loaded from
-bytes other than its build output's is replaced through `reload`, all such
-modules in one call, and comes up with what its predecessor handed over; the
-manifest's request applies only when the predecessor handed nothing over. The
-rest are left as they are. The file a generation was loaded from is the record
+A module's `defaults` are its configuration, which it gets at every bring-up,
+and its `request` is the state a generation with no predecessor starts from. A
+module with no installed generation is loaded from a fresh copy and run with
+both, the request's fields over the defaults'. A module whose installed
+generation was loaded from bytes other than its build output's is replaced
+through `reload`, all such modules in one call, and comes up with what its
+predecessor handed over; each default field the handover lacks is added
+(`defaultsAdded` in the report), so a field the manifest gained since the
+predecessor came up reaches the new generation, while what the handover holds
+stays as it was. When the predecessor handed nothing over, the defaults and the
+request apply as for a module loaded fresh. The rest are left as they are. The file a generation was loaded from is the record
 of its bytes: a fresh copy keeps them, while the build output's own path holds
 whatever was built last, so a generation loaded from it counts as changed, once.
 
@@ -1358,16 +1364,17 @@ load. Each module's entry in the report keeps the prediction under
 `predictedAdmission`, and, for a module it loaded or replaced, the host's own
 answer from `module.list` under `admission`.
 
-`{"$var": NAME}` in a request takes the value of `--var NAME=VALUE` (JSON, or
-else a string), or the object's `"default"`; a field whose variable is not set
-and has no default is left out. `socket` and `buildDir` are always set. After a
-crash, `up` starts a new host and brings the same modules up with the
-manifest's requests, because the stash dies with the host. `--no-reload` reuses
-every installed generation; `--log` and `--pid-file` record the started host.
-`--stash-file` names the file the host keeps its persisted stash entries in,
-among them the modules' handovers: a host `up` starts takes them back from it,
-so after a crash the modules come up as they were rather than from the
-manifest's requests alone ([protocol](docs/protocol.md#the-stash-file)).
+`{"$var": NAME}` in a request or defaults takes the value of `--var NAME=VALUE`
+(JSON, or else a string), or the object's `"default"`; a field whose variable
+is not set and has no default is left out. `socket` and `buildDir` are always
+set. After a crash, `up` starts a new host and brings the same modules up with
+the manifest's defaults and requests, because the stash dies with the host.
+`--no-reload` reuses every installed generation; `--log` and `--pid-file`
+record the started host. `--stash-file` names the file the host keeps its
+persisted stash entries in, among them the modules' handovers: a host `up`
+starts takes them back from it, so after a crash the modules come up as they
+were rather than from the manifest's defaults and requests alone
+([protocol](docs/protocol.md#the-stash-file)).
 
 Work queued for the `render` executor runs inside `paintGL()`, and `update()`
 only asks for a repaint. A window the compositor has stopped sending frame

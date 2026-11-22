@@ -132,9 +132,9 @@ def answering(port, pid):
 
 def start_stage(data, args):
     """Brings the party's modules up in the host on the party's socket through
-    agentctl, which starts the host when none runs there. The manifest's
-    requests reach only a module with no predecessor; the others come up with
-    what their predecessor handed over."""
+    agentctl, which starts the host when none runs there. A module with no
+    predecessor starts from the manifest's defaults and request; the others
+    come up with what their predecessor handed over, and the defaults it lacks."""
     runtime = Path(os.environ.get('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}'))
     socket = (runtime if runtime.is_dir() else data) / 'larics-dj-qtra.sock'
     variables = {'stateFile': str(data / 'state.json'), 'baseUrl': f'http://127.0.0.1:{args.port}',

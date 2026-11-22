@@ -3,18 +3,18 @@
   "name": "qt-runtime-cube",
   "modules": [
     {"path": "agent_snippet_audio_pulse.so",
-     "request": {"events": true, "stateFile": {"$var": "stateFile"}, "styleKey": "scene.audioStyle",
-                 "device": {"$var": "audioDevice"}}},
+     "defaults": {"events": true, "stateFile": {"$var": "stateFile"}, "styleKey": "scene.audioStyle",
+                  "device": {"$var": "audioDevice"}}},
     {"path": "agent_snippet_orbit_sphere.so", "request": {"restore": true}},
     {"path": "agent_snippet_mobius_ring.so", "request": {"restore": true}},
     {"path": "agent_snippet_party_stage.so",
-     "request": {"stateFile": {"$var": "stateFile"}, "requestBaseUrl": {"$var": "baseUrl"},
-                 "commandsFile": {"$var": "commandsFile"}, "fullscreen": {"$var": "fullscreen"},
-                 "panel": {"$var": "panel"},
-                 "windowToggle": {"program": {"$var": "python"}, "script": {"$var": "windowToggleScript"},
-                                  "socket": {"$var": "socket"}, "data": {"$var": "dataDir"}}}},
+     "defaults": {"stateFile": {"$var": "stateFile"}, "requestBaseUrl": {"$var": "baseUrl"},
+                  "commandsFile": {"$var": "commandsFile"},
+                  "windowToggle": {"program": {"$var": "python"}, "script": {"$var": "windowToggleScript"},
+                                   "socket": {"$var": "socket"}, "data": {"$var": "dataDir"}}},
+     "request": {"fullscreen": {"$var": "fullscreen"}, "panel": {"$var": "panel"}}},
     {"path": "agent_snippet_party_dance.so",
-     "request": {"stateFile": {"$var": "stateFile"}, "agentSocket": {"$var": "socket"}}},
+     "defaults": {"stateFile": {"$var": "stateFile"}, "agentSocket": {"$var": "socket"}}},
     {"path": "agent_snippet_des.so", "request": {}}
   ]
 }

@@ -34,8 +34,10 @@ python3 booth/service/launch.py start --fullscreen
 
 `launch.py` manages the request service and hands the stage to
 `tools/agentctl.py up` with the party's manifest,
-`booth/stage/modules.json`: the five modules in launch order and the
-request each gets when it has no predecessor. `agentctl up` attaches to the host
+`booth/stage/modules.json`: the modules in launch order, each with its
+configuration (`defaults`), which it gets at every bring-up under what its
+predecessor handed over, and the request a module with no predecessor starts
+from. `agentctl up` attaches to the host
 on the party's socket, or starts one, and brings the modules up: it loads a
 module that is not loaded, replaces through `agentctl reload` a module whose
 loaded generation holds other bytes than its build output, and leaves the rest
