@@ -1305,12 +1305,15 @@ protected:
         // did not paint composited the window apart from the cube's frames:
         // something repainted outside the frame clock. A request that finds
         // nothing dirty composites nothing and is counted all the same.
-        // The widgets each pass paints, so a pass without a cube frame names
-        // what made it (offFrame). The scene watches the application's events
-        // for that; it looks at nothing but the event's type for any other.
+        // The widgets each pass paints, and the events that came before it,
+        // so a pass without a cube frame names what painted in it and what
+        // made it (offFrame). The scene watches the application's events for
+        // that; it looks at nothing but the event's type for any other.
         if (event->type() == QEvent::Paint && object->isWidgetType()) {
             auto* widget = static_cast<QWidget*>(object);
-            if (widget->window() == window_ && widget != cube_) passPainted_.insert(painterName(widget));
+            if (widget->window() == window_ && widget != cube_) passPainted_.insert(objectLabel(widget));
+        } else if (const char* kind = causeKind(event->type())) {
+            noteCause(kind, event->type(), object);
         }
         if (object == window_ && event->type() == QEvent::UpdateRequest) {
             if (windowPasses_ > 0 && !cubePaintedSincePass_) {
@@ -1318,6 +1321,7 @@ protected:
                 recordOffFrame();
             }
             ++windowPasses_; cubePaintedSincePass_ = false; passPainted_.clear();
+            passCauses_ = std::exchange(sinceRequest_, {}); passCausesMore_ = std::exchange(sinceRequestMore_, 0); sinceRequestKeys_.clear();
         }
         return QObject::eventFilter(object, event);
     }
@@ -1914,48 +1918,109 @@ void main() {
     QPointer<QWidget> window_;
     quint64 windowPasses_ = 0, passesWithoutCubeFrame_ = 0;
     bool cubePaintedSincePass_ = false;
-    // What painted in the passes without a cube frame: the last
-    // offFrameRecords such passes, each with the widgets it painted, and a
-    // count per widget since the scene began. At the four such passes a
-    // second the party showed, 16 records span about four seconds, enough to
-    // show a source that repeats each second or faster while keeping the
-    // status small; the count keeps at most offFrameNames widgets, the rest
-    // counted under "other", since a window holds a bounded set of widgets.
-    static constexpr int offFrameRecords = 16, offFrameNames = 64;
+    // What painted in the passes without a cube frame and what came before
+    // them: the last offFrameRecords such passes, each with the widgets it
+    // painted and the events since the window's previous update request, and
+    // a count per widget and per event since the scene began. At the four
+    // such passes a second the party showed, 16 records span about four
+    // seconds, enough to show a source that repeats each second or faster
+    // while keeping the status small. The counts keep at most offFrameNames
+    // names each, the rest counted under "other", since a window holds a
+    // bounded set of widgets and timers.
+    //
+    // Each record keeps the first offFrameCauses events (by kind and
+    // receiver, each pair once) and counts the rest (moreEvents). The time
+    // between two update requests is a frame or two. In it the host delivers
+    // the cube's and the scene's timer ticks, the other timers that are due,
+    // socket activity, and whatever made the pass; a layout that runs through
+    // a dock's widgets sends each of them a layout request, and a move and a
+    // resize to each that changes place. 24 pairs hold that with room, and
+    // the 16 records then hold at most 384 names.
+    static constexpr int offFrameRecords = 16, offFrameNames = 64, offFrameCauses = 24;
+    struct OffFramePass { qint64 atMs; QStringList painted, before; int moreEvents; };
     QSet<QString> passPainted_;
-    std::vector<std::pair<qint64, QStringList>> offFramePasses_;
-    QHash<QString, quint64> offFramePainters_;
+    // The events since the window's last update request (sinceRequest_), and
+    // those that came before the pass now painting (passCauses_). A receiver
+    // is named when its event arrives: a network reply or a queued call's
+    // target may be gone by the time its pass is known to lack a cube frame.
+    struct CauseKey { QEvent::Type type; const QObject* object; };
+    std::vector<CauseKey> sinceRequestKeys_;
+    QStringList sinceRequest_, passCauses_;
+    int sinceRequestMore_ = 0, passCausesMore_ = 0;
+    std::vector<OffFramePass> offFramePasses_;
+    QHash<QString, quint64> offFramePainters_, offFrameCauses_;
     QElapsedTimer passClock_;
-    static QString painterName(const QWidget* widget)
+    // A widget or object by its name, or else by its class inside the
+    // nearest named ancestor; a QTimer also by its interval, since a member
+    // timer usually has neither a name nor a parent.
+    static QString objectLabel(const QObject* object)
     {
-        if (!widget->objectName().isEmpty()) return widget->objectName();
-        const QObject* named = widget->parent();
+        if (!object->objectName().isEmpty()) return object->objectName();
+        QString label = QString::fromLatin1(object->metaObject()->className());
+        if (const auto* timer = qobject_cast<const QTimer*>(object)) label += QStringLiteral(" %1 ms").arg(timer->interval());
+        const QObject* named = object->parent();
         while (named && named->objectName().isEmpty()) named = named->parent();
-        return QString::fromLatin1(widget->metaObject()->className()) + (named ? QStringLiteral(" in ") + named->objectName() : QString());
+        return named ? label + QStringLiteral(" in ") + named->objectName() : label;
+    }
+    // The events that make a window repaint or run the code that does: a
+    // timer or a queued call that runs code, a socket that delivers a network
+    // reply, and the layout, geometry, visibility, style and stacking changes
+    // that mark a widget's region for repainting.
+    static const char* causeKind(QEvent::Type type)
+    {
+        switch (type) {
+        case QEvent::Timer: return "timer";
+        case QEvent::MetaCall: return "queued call";
+        case QEvent::SockAct: return "socket";
+        case QEvent::LayoutRequest: return "layout";
+        case QEvent::Move: return "move";
+        case QEvent::Resize: return "resize";
+        case QEvent::Show: return "show";
+        case QEvent::Hide: return "hide";
+        case QEvent::StyleChange: return "style";
+        case QEvent::ZOrderChange: return "raise";
+        default: return nullptr;
+        }
+    }
+    void noteCause(const char* kind, QEvent::Type type, const QObject* object)
+    {
+        for (const auto& key : sinceRequestKeys_) if (key.type == type && key.object == object) return;
+        if (int(sinceRequestKeys_.size()) >= offFrameCauses) { ++sinceRequestMore_; return; }
+        sinceRequestKeys_.push_back({type, object});
+        sinceRequest_.append(QString::fromLatin1(kind) + QStringLiteral(": ") + objectLabel(object));
+    }
+    static void countName(QHash<QString, quint64>& counts, const QString& name)
+    {
+        if (counts.contains(name) || counts.size() < offFrameNames) ++counts[name];
+        else ++counts[QStringLiteral("other")];
     }
     void recordOffFrame()
     {
         QStringList painted(passPainted_.begin(), passPainted_.end());
         painted.sort();
-        for (const auto& name : std::as_const(painted)) {
-            const bool known = offFramePainters_.contains(name);
-            if (known || offFramePainters_.size() < offFrameNames) ++offFramePainters_[name];
-            else ++offFramePainters_[QStringLiteral("other")];
-        }
+        for (const auto& name : std::as_const(painted)) countName(offFramePainters_, name);
         if (painted.isEmpty()) ++offFramePainters_[QStringLiteral("nothing painted")];
-        offFramePasses_.emplace_back(passClock_.elapsed(), painted);
+        for (const auto& name : std::as_const(passCauses_)) countName(offFrameCauses_, name);
+        offFramePasses_.push_back({passClock_.elapsed(), painted, passCauses_, passCausesMore_});
         if (int(offFramePasses_.size()) > offFrameRecords) offFramePasses_.erase(offFramePasses_.begin());
     }
     QJsonObject windowStatus() const
     {
-        QJsonObject painters;
-        for (auto i = offFramePainters_.constBegin(); i != offFramePainters_.constEnd(); ++i) painters.insert(i.key(), qint64(i.value()));
+        const auto counts = [](const QHash<QString, quint64>& names) {
+            QJsonObject result;
+            for (auto i = names.constBegin(); i != names.constEnd(); ++i) result.insert(i.key(), qint64(i.value()));
+            return result;
+        };
         QJsonArray last;
-        for (const auto& [at, painted] : offFramePasses_)
-            last.append(QJsonObject{{QStringLiteral("atMs"), at}, {QStringLiteral("painted"), QJsonArray::fromStringList(painted)}});
+        for (const auto& pass : offFramePasses_)
+            last.append(QJsonObject{{QStringLiteral("atMs"), pass.atMs}, {QStringLiteral("painted"), QJsonArray::fromStringList(pass.painted)},
+                                    {QStringLiteral("before"), QJsonArray::fromStringList(pass.before)},
+                                    {QStringLiteral("moreEvents"), pass.moreEvents}});
         return {{QStringLiteral("passes"), qint64(windowPasses_)}, {QStringLiteral("passesWithoutCubeFrame"), qint64(passesWithoutCubeFrame_)},
-                {QStringLiteral("offFrame"), QJsonObject{{QStringLiteral("painters"), painters}, {QStringLiteral("last"), last},
-                                                         {QStringLiteral("records"), offFrameRecords}}}};
+                {QStringLiteral("offFrame"), QJsonObject{{QStringLiteral("painters"), counts(offFramePainters_)},
+                                                         {QStringLiteral("causes"), counts(offFrameCauses_)}, {QStringLiteral("last"), last},
+                                                         {QStringLiteral("records"), offFrameRecords},
+                                                         {QStringLiteral("eventsPerRecord"), offFrameCauses}}}};
     }
     // The layer is the window's child, not the cube's, and covers the cube's rectangle.
     void placeFront()

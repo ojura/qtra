@@ -2693,6 +2693,31 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
             self.assertFalse([name for name in record["painted"] if "partyRequestPanel" in name or name.startswith("party")],
                              f"a pass without a cube frame painted the desk: {record}")
 
+    def test_a_pass_without_a_cube_frame_names_the_events_before_it(self):
+        """A repaint asked for between two of the cube's frames, here the main
+        window's update() invoked through the agent's endpoint, makes a pass
+        without a cube frame. Its record names what it painted and the events
+        delivered since the window's previous update request (the endpoint's
+        socket among them), bounded per record (eventsPerRecord) and counted
+        per event (offFrame.causes)."""
+        self.run_stage(stateFile=str(self.state_file), fullscreen=False)
+        window = lambda: self.run_stage()["sceneDepth"]["window"]
+        self.assertEqual(window()["offFrame"]["eventsPerRecord"], 24)
+
+        def repainted_alone():
+            self.client.request("object.invoke", {"objectName": "mainWindow", "method": "update"})
+            time.sleep(.05)
+            return [record for record in window()["offFrame"]["last"] if "mainWindow" in record["painted"] and record["before"]]
+        self.eventually(repainted_alone, "an update of the main window between frames made no record of a pass without a cube frame")
+        offFrame = window()["offFrame"]
+        for record in offFrame["last"]:
+            self.assertLessEqual(len(record["before"]), offFrame["eventsPerRecord"], record)
+            self.assertGreaterEqual(record["moreEvents"], 0, record)
+            for event in record["before"]:
+                self.assertRegex(event, r"^(timer|queued call|socket|layout|move|resize|show|hide|style|raise): .+", record)
+                self.assertGreater(offFrame["causes"].get(event, offFrame["causes"].get("other", 0)), 0, (event, offFrame["causes"]))
+        self.assertLessEqual(len(offFrame["causes"]), 65, "the event counts keep at most 64 names and other")
+
     def test_released_generation_composer_rpcs_fail_without_recreating_the_stage(self):
         self.run_stage(stateFile=str(self.state_file), fullscreen=False)
         self.set_text("partyMessage", "Original private draft")
