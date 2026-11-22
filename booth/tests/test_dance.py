@@ -597,17 +597,28 @@ class PartyDance(unittest.TestCase):
         builds = shown["builds"]
         rules = [rule["key"] for rule in model["rules"]]
         number = lambda key: "".join(chr(0x2080 + int(digit)) for digit in str(1 + rules.index(key)))
+        # The board shows each firing large in turn, and one that would wait
+        # longer than its lag behind the others only on the map, so the
+        # delivery's firings end first.
+        self.stage.eventually(lambda: board()["focus"]["kind"] != "fired" and board()["focus"]["queued"] == 0,
+                              "the board did not finish showing the delivery's firings", seconds=40)
         self.stage.magic("/konfeti")
         self.stage.eventually(lambda: board()["flying"] > 0, "no dots ran along the fired rule's arcs", seconds=2)
         self.stage.eventually(lambda: board()["readingRule"] == "fire", "the fired rule was not read out")
-        # The lens holds still on the fired rule before its dots run: 1.45 s
-        # after it rose (0.35 s rise and 1.1 s), 0.6 s when it was up already.
+        # The lens holds still on the fired rule before its dots run: 1.1 s
+        # after it opened on the rule's flow (openedMs after the rule's entry
+        # began), or 0.6 s after the entry began when it was open on that
+        # flow already.
+        self.stage.eventually(lambda: board()["focus"]["rule"] == "fire" and board()["focus"]["leadMs"] >= 0,
+                              "the lens did not open on the fired rule's flow", seconds=10)
         focus = board()["focus"]
-        if focus["kind"] == "fired":
-            self.assertIn(focus["leadMs"], (1450, 600), "the lens did not hold still on the fired rule before its dots ran")
+        self.assertEqual(focus["leadMs"], 600 if focus["openedMs"] <= 0 else focus["openedMs"] + 1100,
+                         f"the lens did not hold still on the fired rule before its dots ran: {focus}")
         self.assertEqual(board()["reading"], "x%s = /konfeti ⊗ topovi konfeta   →   salva" % number("fire"))
         # The flow where it fired lifts out of the map with its labels large
-        # enough to read from across a room, while the volley's place lights.
+        # enough to read from across a room, while the volley's place lights:
+        # the volley ends after 2 s, before the board shows its dot
+        # arriving, and its place glows from then on for as long as it ran.
         seen = {"lens": None, "volley": False}
 
         def watch():
@@ -624,13 +635,16 @@ class PartyDance(unittest.TestCase):
         self.stage.eventually(lambda: board()["readingRule"] == "reload" and "resource:cannons" in board()["lit"],
                               "the cannons did not return to the board", seconds=6)
         # A rule that feeds an input reads it out with what else it starts.
+        self.stage.eventually(lambda: board()["focus"]["kind"] != "fired" and board()["focus"]["queued"] == 0,
+                              "the board did not finish showing the volley's firings", seconds=20)
         self.stage.magic("/odbrojavanje 1")
         readings = lambda: {entry["rule"]: entry["text"] for entry in board()["readings"]}
-        # The countdown's end and the volley it feeds fire in one step; each
-        # gets the top line and the lens in turn.
+        # The countdown's end and the volley it feeds fire in one step, a
+        # second after the countdown began; each gets the top line and the
+        # lens in turn, the volley two entries (10.4 s) after the countdown.
         shown = set()
         self.stage.eventually(lambda: shown.add(board()["focus"]["rule"]) or {"count.zero", "fire"} <= shown,
-                              "the rules that fired in one step were not shown in turn", seconds=12)
+                              "the rules that fired in one step were not shown in turn", seconds=20)
         self.stage.eventually(lambda: "count.zero" in readings(), "the countdown's end was not read out", seconds=6)
         # count.zero competes with count.cut for the counting job, so the
         # dispatcher's grant is one of its conditions.
@@ -985,10 +999,13 @@ class PartyDance(unittest.TestCase):
                   ("laser", "laser"), ("strobe", "stroboskop"), ("mirrorball", "disko kugla")]
         for key, label in lights:
             des("declare", kind="input", key=key, label=label, group="rasvjeta", admit="condition")
-        des("declare", kind="input", key="cue", label="/svjetla", group="rasvjeta")
+        # The client's keys are its own: a declaration of a key the stage
+        # registered, such as the captions' "cue", would take the stage's
+        # element over.
+        des("declare", kind="input", key="lights.cue", label="/svjetla", group="rasvjeta")
         des("declare", kind="job", key="show", label="svjetlosni show", group="rasvjeta")
         conditions = " ⊗ ".join(key for key, _ in lights)
-        self.assertEqual(des("rules", text=f"light.show: cue ⊗ {conditions} → show", group="rasvjeta")["problems"], [])
+        self.assertEqual(des("rules", text=f"light.show: lights.cue ⊗ {conditions} → show", group="rasvjeta")["problems"], [])
 
         def settled():
             model, keys = self.board_model()
@@ -1021,7 +1038,13 @@ class PartyDance(unittest.TestCase):
             des("level", key=key, on=True)
         rules = [rule["key"] for rule in self.board_model()[0]["rules"]]
         number = "".join(chr(0x2080 + int(digit)) for digit in str(1 + rules.index("light.show")))
-        self.assertTrue(des("post", key="cue", data={})["started"])
+        # The board shows each firing large in turn, and one that would wait
+        # longer than its lag behind the others only on the map, so the
+        # stage's first delivery and its firings end first.
+        self.stage.eventually(lambda: not self.stage.run_stage()["deliveries"], "the first delivery did not finish", seconds=40)
+        self.stage.eventually(lambda: board()["focus"]["kind"] != "fired" and board()["focus"]["queued"] == 0,
+                              "the board did not finish showing the delivery's firings", seconds=40)
+        self.assertTrue(des("post", key="lights.cue", data={})["started"])
         seen = {}
 
         def watch():

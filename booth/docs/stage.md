@@ -1063,7 +1063,13 @@ run: 1.1 seconds after the lens has opened, or 0.6 seconds when it was open
 on that flow already. Meanwhile a soft glow breathes along the rule's arcs,
 round its bar and round each place it is going to mark, and it fades as the
 dots arrive; the places and the rule's column in the matrices light when the
-dots get there. An entry of the queue therefore stays at least 5.2 seconds.
+dots get there. An entry of the queue therefore stays at least 5.2 seconds,
+and it waits at most two entries' time (10.4 seconds) behind the firings
+before it, so the rules that fire in one step after another firing, such as
+a countdown's end and the volley it feeds, are each shown in turn; a firing
+that would wait longer shows on the map only. A job that the rule in focus
+started and that ended before the board shows its dot arriving, such as the
+2-second volley, glows from then on for as long as it ran.
 The board's `focus` status reports the hold as `leadMs` (-1 while the lens
 is not open on the rule's flow) and the flow the lens shows as `lensFlow`.
 

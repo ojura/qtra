@@ -387,7 +387,19 @@ produce, joined by the resources the rules share, running from left to right. A
 family of rules lays its flow out as parallel tracks, one per value of its set,
 so the fleet's rules make one track per robot. A resource that rules of several
 tracks share stands in a lane of its own; a condition is a lamp at each rule
-that reads it, and stands itself on the top line beside the step counter. An
+that reads it, and stands itself on the top line beside the step counter. In
+an enlarged flow a rule's lamps are followed by the names of the conditions
+they read. The layout gives those names a place like any label: below the arc
+that leaves the rule, or else above it, clear of the flow's places, lamps,
+arcs, headers and labels. Where neither is free, the gap after the rule's
+layer widens, and in a track the line on which the track's own resource
+returns runs lower, until the names fit; an arc that leaves another rule of
+the same track and layer up or down past the names bends after them, and a
+rule's lamps that reach a rule of a lower sub-lane spread the track's
+sub-lanes too. The board's overlap check (the `overlaps` of the dance's
+`matrix` status) counts a rule's lamps and names as its labels,
+`<rule> conditions`, and reports names that found no place as
+`<rule> conditions without a free place`. An
 element that a module registers later, or a rule an overlay adds, gets its place
 the same way when the model's structure changes. The colours come from the
 `tint` attribute.

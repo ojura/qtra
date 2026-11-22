@@ -445,7 +445,8 @@ public:
         QJsonObject focus{{QStringLiteral("kind"), QLatin1String(focusKinds[std::clamp(focus_.kind, int(NoFocus), int(TourMap))])}, {QStringLiteral("rule"), focus_.key},
                           {QStringLiteral("flow"), focus_.flow}, {QStringLiteral("term"), focus_.term}, {QStringLiteral("queued"), focus_.queued},
                           {QStringLiteral("lens"), focus_.lens}, {QStringLiteral("changes"), focusChanges_},
-                          {QStringLiteral("leadMs"), leadMs_}, {QStringLiteral("lensFlow"), lensFlow_}, {QStringLiteral("lensZoom"), settings_.lensZoom}};
+                          {QStringLiteral("leadMs"), leadMs_}, {QStringLiteral("openedMs"), leadMs_ < 0 ? qint64(-1) : lensOpenedAt_ - focus_.start},
+                          {QStringLiteral("lensFlow"), lensFlow_}, {QStringLiteral("lensZoom"), settings_.lensZoom}};
         if (focus_.flow >= 0 && std::size_t(focus_.flow) < lenses_.size()) {
             const QRectF box = focusBox();
             focus.insert(QStringLiteral("zoom"), lenses_[std::size_t(focus_.flow)].zoom);
@@ -542,7 +543,11 @@ private:
         QPolygonF path;
         std::vector<double> reach;
     };
-    struct Lamp { int rule = -1, condition = -1; QRectF box; };
+    // A lamp beside a rule that reads a condition. A rule's last lamp also
+    // holds the names of the conditions its lamps read, in their order, and
+    // the box the enlarged flow shows them in, after that lamp (the layout
+    // leaves room for them).
+    struct Lamp { int rule = -1, condition = -1; QRectF box; QString names; QRectF namesBox; };
     struct Header { QString text; int flow = -1, layer = 0; double sub = 0; QRectF box; int font = 18; };
     struct Flow {
         std::vector<int> nodes;
@@ -551,6 +556,7 @@ private:
         bool docked = false;
         int failed = 0;                  // labels that found no free place
         QStringList unlabelled;          // the elements whose labels those are
+        QStringList unnamed;             // the rules whose conditions' names found no free place
         double scale = 1;                // the flow's sizes, as a fraction of the board's unit
         QRectF box;                      // after packing, in board pixels
     };
@@ -663,6 +669,8 @@ public:
         static constexpr int widenPasses = 8;          // passes that widen layers and lanes where labels meet
         static constexpr double labelMargin = 3;
         static constexpr double lamp = 7, lampGap = 2.5, lampStep = 2, lampDrop = .6, lampPad = 2;   // a rule's lamps: radius, gaps and how far below the bar's middle
+        static constexpr double nameSlack = 2;         // pixels the box of the names after a rule's lamps is wider than their text
+        static constexpr int namesWidenings = 4;       // how often a rule's layer widens for the names after its lamps
         static constexpr double axisTolerance = .5;    // a segment within half a pixel of an axis is straight
         static constexpr double sampleStep = 4;        // an oblique segment is sampled every 4 units
         static constexpr double wideAlong = .5, wideAcross = .3;   // a label's free place is checked this share of a gap wider
@@ -856,7 +864,10 @@ private:
     // lensHoldMs after that; both wait for the lens to close on another
     // flow, to open on this one, and the brace.
     static constexpr qint64 entryMs = 2300, lensHoldMs = 3200;
-    static constexpr qint64 showMs = entryMs + lensSinkMs + lensRiseMs + braceMs, lagMs = 7000,
+    // An entry may wait behind two others (lagMs), so that the rules that
+    // fire in one step after another firing, such as a countdown's end and
+    // the volley it feeds, are each shown in turn.
+    static constexpr qint64 showMs = entryMs + lensSinkMs + lensRiseMs + braceMs, lagMs = 2 * showMs,
                             lensMs = lensHoldMs + lensRiseMs + braceMs + lensSinkMs, historyMs = 30000,
                             tourRuleMs = 2600, tourTermMs = 3200, tourMapMs = 3200, tourAfterMs = 1200;
     // The tour shows at most this many rules of one flow.
@@ -1668,7 +1679,7 @@ private:
             eachPlace(rule, [&](Kind kind, int j, Relation relation, bool into) {
                 if (j < 0 || std::size_t(j) >= nodeOf_[kind].size()) return;
                 const int place = nodeOf_[kind][std::size_t(j)];
-                if (nodes_[std::size_t(place)].condition) { lamps_.push_back({bar, place, {}}); return; }
+                if (nodes_[std::size_t(place)].condition) { lamps_.push_back({bar, place, {}, {}, {}}); return; }
                 Arc arc; arc.rule = bar; arc.place = place; arc.relation = relation; arc.into = into;
                 arcsOf_[std::size_t(bar)].push_back(int(arcs_.size())); arcsOf_[std::size_t(place)].push_back(int(arcs_.size()));
                 arcs_.push_back(std::move(arc));
@@ -1702,6 +1713,12 @@ private:
             flows_[std::size_t(flow)].nodes.push_back(i);
         }
         links_.clear();
+        for (std::size_t k = 0; k < lamps_.size(); ++k) {
+            if (k + 1 < lamps_.size() && lamps_[k + 1].rule == lamps_[k].rule) continue;
+            QStringList names;
+            for (const auto& lamp : lamps_) if (lamp.rule == lamps_[k].rule) names << nodes_[std::size_t(lamp.condition)].label;
+            lamps_[k].names = names.join(QStringLiteral(", "));
+        }
         for (auto& arc : arcs_) {
             arc.cross = nodes_[std::size_t(arc.rule)].flow != nodes_[std::size_t(arc.place)].flow;
             if (arc.cross) links_.push_back({nodes_[std::size_t(arc.rule)].flow, nodes_[std::size_t(arc.place)].flow});
@@ -2251,6 +2268,8 @@ private:
         return fitted(text, pixels, QRectF(0, 0, widest, metrics.lineSpacing() * lines + 1), Qt::AlignLeft | Qt::AlignTop, lines).bounds.size();
     }
     static double lineHeight(int pixels) { return QFontMetricsF(font(pixels)).lineSpacing(); }
+    // The size of the names after a rule's lamps.
+    static int lampNamePixels(const Measures& m) { return std::max(Look::Net::lampNameSmallest, qRound(m.font * Look::Net::lampNameShare)); }
     // Runs of text as one text with a format for each run.
     struct Formatted { QString text; QList<QTextLayout::FormatRange> formats; };
     static Formatted formatted(const std::vector<Run>& runs)
@@ -2300,6 +2319,26 @@ private:
             node.counter = node.kind == OutputNode;
         }
 
+        // A rule's lamps stand in a row right of its bar, below its middle.
+        // After the last of them come the names of the conditions they read,
+        // which the enlarged flow shows: below the arc that leaves the rule,
+        // as near the lamps' middle as that arc lets them, or else above it.
+        const double lampRadius = Net::lamp * m.u;
+        const int namePixels = lampNamePixels(m);
+        const auto lampBox = [&](const Node& rule, int before) {
+            const QPointF c(rule.at.x() + m.thick / 2 + lampRadius + Net::lampGap * m.u + before * (2 * lampRadius + Net::lampStep * m.u),
+                            rule.at.y() + rule.size - lampRadius * Net::lampDrop);
+            return padded(QRectF(c, QSizeF()), lampRadius + Net::lampPad * m.u);
+        };
+        const auto namesPlaces = [&](const Lamp& last) {
+            const Node& rule = nodes_[std::size_t(last.rule)];
+            const double w = measured(last.names, namePixels).width() + Net::nameSlack, h = lineHeight(namePixels) + 1, left = last.box.right() + m.u;
+            return std::array<QRectF, 2>{QRectF(left, std::max(last.box.center().y() - h / 2, rule.at.y() + m.line), w, h),
+                                         QRectF(left, rule.at.y() - m.line - h, w, h)};
+        };
+        std::map<int, int> namesWidened;   // per lamp holding names: how often its rule's layer widened for them
+        std::map<int, int> lampsSpread;    // per rule: how often its lamps spread its track's sub-lanes
+
         // Layers and lanes, and the room each needs before labels.
         int minLayer = INT_MAX, maxLayer = INT_MIN, minLane = INT_MAX, maxLane = INT_MIN;
         for (const int i : flow.nodes) {
@@ -2325,6 +2364,13 @@ private:
             const std::size_t l = std::size_t(node.layer - minLayer);
             double r = node.size, lt = node.size;
             if (node.kind == RuleNode) { lt = std::max(lt, m.bendIn + m.gap); r = std::max(r, m.bendOut + m.gap); }
+            // A rule's row of lamps belongs to it like its bar.
+            if (node.kind == RuleNode)
+                if (const auto lampsOf = std::count_if(lamps_.begin(), lamps_.end(), [&](const Lamp& lamp) { return lamp.rule == i; }); lampsOf > 0) {
+                    Node probe = node;
+                    probe.at = QPointF();
+                    r = std::max(r, lampBox(probe, int(lampsOf) - 1).right() + m.gap);
+                }
             right[l] = std::max(right[l], r); left[l] = std::max(left[l], lt);
         }
         for (const auto& header : headers_) {
@@ -2334,8 +2380,11 @@ private:
         }
         // A track is as tall as its sub-lanes, and leaves room between tracks
         // for the line on which a track's own resource gets its token back.
-        const double extent = flow.subs > 1 ? (flow.subs - 1) * m.sub / 2 + m.barSub : std::max(m.job, m.bar);
-        const double trackPitch = std::max(m.row, 2 * extent + (returns ? Net::returnRoom : Net::trackRoom) * m.u);
+        // Where the names after a rule's lamps need room above what lies
+        // below them in the track, its sub-lanes stand subRoom further apart,
+        // and the track's returning line runs returnDrop lower, with the
+        // tracks below it.
+        double subRoom = 0, returnDrop = 0, sub = m.sub, extent = 0, basePitch = 0, trackPitch = 0;
         double headerSpace = 0;
         for (const auto& header : headers_) if (header.flow == f) headerSpace = std::max(headerSpace, lineHeight(m.headerFont) + m.gap);
         const double headStep = std::max(m.row * Net::headStepShare, lineHeight(m.font) + 2 * m.gap);
@@ -2366,10 +2415,14 @@ private:
         };
 
         std::vector<QRectF> obstacles, labels;
-        std::vector<int> failed;
+        std::vector<int> failed, namesFailed;   // nodes whose labels, and lamps whose names, found no free place
         std::map<int, int> widened;   // per node: 1 widened across the layers, 2 across the lanes
         QRectF box;
         for (int pass = 0; pass < Net::widenPasses; ++pass) {
+            sub = m.sub + subRoom;
+            extent = flow.subs > 1 ? (flow.subs - 1) * sub / 2 + m.barSub : std::max(m.job, m.bar);
+            basePitch = std::max(m.row, 2 * extent + (returns ? Net::returnRoom : Net::trackRoom) * m.u);
+            trackPitch = basePitch + returnDrop;
             // Columns and lanes.
             for (int l = 1; l < layers; ++l) {
                 const std::size_t a = std::size_t(l - 1), b = std::size_t(l);
@@ -2389,13 +2442,30 @@ private:
                 if (node.head) {
                     const double bars = xAt(node.headLayer);
                     node.at = QPointF(bars - m.busInset - m.busStep * (node.heads - 1 - node.headRank), bandTop - headerSpace - m.gap - headStep / 2);
-                } else node.at = QPointF(xAt(node.along), yAt(node.lane) + node.sub * m.sub);
+                } else node.at = QPointF(xAt(node.along), yAt(node.lane) + node.sub * sub);
                 node.placed = true;
                 const double margin = Net::labelMargin * m.u;
                 node.glyph = node.kind == RuleNode ? QRectF(node.at.x() - m.thick / 2 - margin, node.at.y() - node.size - margin, m.thick + 2 * margin, 2 * node.size + 2 * margin)
                                                    : QRectF(node.at - QPointF(node.size + margin, node.size + margin), QSizeF(2 * (node.size + margin), 2 * (node.size + margin)));
             }
-            route(f, m, trackPitch, extent);
+            // Lamps beside the rules that read a condition.
+            {
+                std::map<int, int> before;   // per rule, its lamps placed so far
+                for (auto& lamp : lamps_) if (nodes_[std::size_t(lamp.rule)].flow == f) lamp.box = lampBox(nodes_[std::size_t(lamp.rule)], before[lamp.rule]++);
+            }
+            // An arc that leaves a rule up or down past the names after the
+            // lamps of another rule of its track and layer bends after them.
+            std::map<int, std::vector<QRectF>> namesBeside;   // per rule, the names of the other rules of its track and layer
+            for (const auto& lamp : lamps_) {
+                if (lamp.names.isEmpty() || nodes_[std::size_t(lamp.rule)].flow != f) continue;
+                const Node& owner = nodes_[std::size_t(lamp.rule)];
+                if (owner.track < 0) continue;
+                for (const int i : flow.nodes) {
+                    const Node& node = nodes_[std::size_t(i)];
+                    if (i != lamp.rule && node.kind == RuleNode && node.track == owner.track && node.layer == owner.layer) namesBeside[i].push_back(namesPlaces(lamp).front());
+                }
+            }
+            route(f, m, trackPitch, extent, returnDrop, namesBeside);
             for (auto& header : headers_) {
                 if (header.flow != f) continue;
                 header.font = m.headerFont;
@@ -2403,45 +2473,52 @@ private:
                 const double w = size.width(), h = size.height();
                 header.box = QRectF(xAt(header.layer) - w / 2, bandTop - m.gap * Net::headerGapShare - h, w, h);
             }
-            // Lamps beside the rules that read a condition.
-            for (std::size_t k = 0; k < lamps_.size(); ++k) {
-                Lamp& lamp = lamps_[k];
-                const Node& rule = nodes_[std::size_t(lamp.rule)];
-                if (rule.flow != f) continue;
-                int before = 0;
-                for (std::size_t o = 0; o < k; ++o) before += lamps_[o].rule == lamp.rule;
-                const double r = Net::lamp * m.u;
-                const QPointF c(rule.at.x() + m.thick / 2 + r + Net::lampGap * m.u + before * (2 * r + Net::lampStep * m.u), rule.at.y() + rule.size - r * Net::lampDrop);
-                lamp.box = padded(QRectF(c, QSizeF()), r + Net::lampPad * m.u);
-            }
 
             // What a label may not cover.
-            obstacles.clear(); labels.clear(); failed.clear();
+            obstacles.clear(); labels.clear(); failed.clear(); namesFailed.clear();
             for (const int i : flow.nodes) obstacles.push_back(nodes_[std::size_t(i)].glyph);
             for (const auto& lamp : lamps_) if (nodes_[std::size_t(lamp.rule)].flow == f) obstacles.push_back(lamp.box);
             for (const auto& header : headers_) if (header.flow == f) obstacles.push_back(header.box);
-            std::vector<std::pair<QRectF, int>> lines;   // arc pieces, by the place they lead to
-            for (const auto& arc : arcs_) {
+            std::vector<std::pair<QRectF, int>> lines;   // arc pieces, by their arc
+            for (std::size_t index = 0; index < arcs_.size(); ++index) {
+                const Arc& arc = arcs_[index];
                 if (arc.cross || nodes_[std::size_t(arc.rule)].flow != f) continue;
                 for (qsizetype k = 1; k < arc.path.size(); ++k) {
                     const QPointF a = arc.path[k - 1], b = arc.path[k];
                     const double pad = m.line;
-                    if (std::abs(a.x() - b.x()) < Net::axisTolerance || std::abs(a.y() - b.y()) < Net::axisTolerance) lines.push_back({padded(QRectF(a, b).normalized(), pad), arc.place});
+                    if (std::abs(a.x() - b.x()) < Net::axisTolerance || std::abs(a.y() - b.y()) < Net::axisTolerance) lines.push_back({padded(QRectF(a, b).normalized(), pad), int(index)});
                     else for (double s = 0; s <= 1 + 1e-4; s += 1.0 / std::max(1.0, QLineF(a, b).length() / (Net::sampleStep * m.u)))
-                        lines.push_back({QRectF(a + (b - a) * s - QPointF(pad, pad), QSizeF(2 * pad, 2 * pad)), arc.place});
+                        lines.push_back({QRectF(a + (b - a) * s - QPointF(pad, pad), QSizeF(2 * pad, 2 * pad)), int(index)});
                 }
             }
-            // What a candidate box covers; empty when it is free.
-            const auto blocking = [&](const QRectF& candidate, int self) {
+            // An arc that brings a track's own resource back, on the line
+            // below the track.
+            const auto returning = [&](int arc) { const Node& node = nodes_[std::size_t(arcs_[std::size_t(arc)].place)]; return node.kind == ResourceNode && node.start; };
+            // What a candidate box covers; empty when it is free. With own,
+            // a label placed there already is not what covers it; without
+            // returns, neither is a track's returning line running across it.
+            const auto blocking = [&](const QRectF& candidate, int self, bool own = false, bool returns = true) {
                 const QRectF inner = padded(candidate, -m.u), wide = inner.adjusted(-m.gap * Net::wideAlong, -m.gap * Net::wideAcross, m.gap * Net::wideAlong, m.gap * Net::wideAcross);
                 QRectF hit;
                 for (const int i : flow.nodes) if (i != self && nodes_[std::size_t(i)].glyph.intersects(inner)) hit = hit.united(nodes_[std::size_t(i)].glyph);
                 for (std::size_t k = flow.nodes.size(); k < obstacles.size(); ++k) if (obstacles[k].intersects(inner)) hit = hit.united(obstacles[k]);
-                for (const auto& [piece, place] : lines) if (piece.intersects(inner)) hit = hit.united(piece);
-                for (const auto& other : labels) if (other.intersects(wide)) hit = hit.united(other);
+                for (const auto& [piece, arc] : lines)
+                    if (piece.intersects(inner) && (returns || !returning(arc) || piece.width() <= piece.height())) hit = hit.united(piece);
+                for (const auto& other : labels) if (other.intersects(wide) && !(own && other == candidate)) hit = hit.united(other);
                 return hit;
             };
             const auto clear = [&](const QRectF& candidate, int self) { return blocking(candidate, self).isNull(); };
+            // The names after each rule's lamps, which have the fewest
+            // places to go, first.
+            for (std::size_t k = 0; k < lamps_.size(); ++k) {
+                Lamp& lamp = lamps_[k];
+                if (lamp.names.isEmpty() || nodes_[std::size_t(lamp.rule)].flow != f) continue;
+                const auto places = namesPlaces(lamp);
+                lamp.namesBox = QRectF();
+                for (const QRectF& place : places) if (clear(place, lamp.rule)) { lamp.namesBox = place; break; }
+                if (lamp.namesBox.isNull()) { lamp.namesBox = places.front(); namesFailed.push_back(int(k)); }
+                labels.push_back(lamp.namesBox);
+            }
             // Labels, the long ones and those with few choices first.
             std::vector<int> order;
             for (const int i : flow.nodes) if (nodes_[std::size_t(i)].labelled) order.push_back(i);
@@ -2455,22 +2532,84 @@ private:
                 node.side = NoSide;
                 for (const Side side : sides) {
                     node.side = side;
-                    const QRectF candidate = labelBox(node, m, true, side == TrackStart ? trackStart(node.track) : 0);
+                    const QRectF candidate = labelBox(node, m, true, side == TrackStart ? trackStart(node.track) : 0, sub);
                     if (clear(candidate, i)) break;
                     node.side = NoSide;
                 }
                 if (node.side == NoSide) { node.side = sides.front(); failed.push_back(i); }
-                node.text = labelBox(node, m, true, node.side == TrackStart ? trackStart(node.track) : 0);
-                node.words = labelBox(node, m, false, node.side == TrackStart ? trackStart(node.track) : 0);
+                node.text = labelBox(node, m, true, node.side == TrackStart ? trackStart(node.track) : 0, sub);
+                node.words = labelBox(node, m, false, node.side == TrackStart ? trackStart(node.track) : 0, sub);
                 labels.push_back(node.text);
             }
-            if (failed.empty()) break;
+            // Names that found no free place below their rule's arc nor above
+            // it make room there. Below them in their track, a track's
+            // returning line runs lower, and a rule of a lower sub-lane with
+            // its arcs and lamps moves down as the sub-lanes stand further
+            // apart, each by as much as the names reach into it. What else
+            // they meet after their start moves right: the gap after the
+            // rule's layer widens by as much as they reach into it, once for
+            // all the rules of that layer, and a place between two layers
+            // moves that share of the widening. What lies across their start
+            // does not move away so, and they are reported.
+            bool grew = false;
+            std::map<int, double> namesWiden;   // per layer
+            double drop = 0, spread = 0;
+            for (const int k : namesFailed) {
+                const Lamp& lamp = lamps_[std::size_t(k)];
+                const Node& rule = nodes_[std::size_t(lamp.rule)];
+                if (namesWidened[k] >= Net::namesWidenings) continue;
+                const QRectF wanted = lamp.namesBox, inner = padded(wanted, -m.u);
+                bool widened = false;
+                // How far below a rule of the same track a sub-lane further down stands.
+                const auto lower = [&](int other) {
+                    const Node& node = nodes_[std::size_t(other)];
+                    return rule.track >= 0 && node.track == rule.track && node.sub > rule.sub ? node.sub - rule.sub : 0.0;
+                };
+                const auto spreadFor = [&](const QRectF& met, double lanes) { spread = std::max(spread, (inner.bottom() - met.top() + m.u) / lanes); widened = true; };
+                for (const auto& [piece, arc] : lines) {
+                    if (!piece.intersects(inner) || piece.width() <= piece.height() || piece.top() <= wanted.top()) continue;
+                    if (returning(arc)) { drop = std::max(drop, inner.bottom() - piece.top() + m.u); widened = true; }
+                    else if (const double lanes = lower(arcs_[std::size_t(arc)].rule); lanes > 0) spreadFor(piece, lanes);
+                }
+                for (const int i : flow.nodes)
+                    if (const double lanes = lower(i); lanes > 0 && nodes_[std::size_t(i)].glyph.intersects(inner)) spreadFor(nodes_[std::size_t(i)].glyph, lanes);
+                for (const auto& other : lamps_)
+                    if (const double lanes = lower(other.rule); lanes > 0 && other.box.intersects(inner)) spreadFor(other.box, lanes);
+                const QRectF hit = blocking(wanted, lamp.rule, true, false);
+                const int layer = std::clamp(rule.layer - minLayer, 0, layers - 1);
+                if (!hit.isNull() && hit.left() > wanted.left() + m.u && layer < layers - 1) {
+                    double share = 1;
+                    for (const int i : flow.nodes) {
+                        const Node& node = nodes_[std::size_t(i)];
+                        if (!node.head && node.glyph.intersects(wanted) && node.along > rule.along && node.along < rule.along + 1) share = std::min(share, node.along - rule.along);
+                    }
+                    namesWiden[layer] = std::max(namesWiden[layer], (wanted.right() - hit.left() + m.gap) / share);
+                    widened = true;
+                }
+                namesWidened[k] += widened;
+            }
+            // A rule's lamps that reach a rule of a lower sub-lane of their
+            // track spread the sub-lanes too.
+            for (const auto& lamp : lamps_) {
+                const Node& rule = nodes_[std::size_t(lamp.rule)];
+                if (rule.flow != f || rule.track < 0 || lampsSpread[lamp.rule] >= Net::namesWidenings) continue;
+                double reach = 0;
+                for (const int i : flow.nodes) {
+                    const Node& node = nodes_[std::size_t(i)];
+                    if (node.kind != RuleNode || node.track != rule.track || node.sub <= rule.sub || !node.glyph.intersects(lamp.box)) continue;
+                    reach = std::max(reach, (lamp.box.bottom() - node.glyph.top() + m.u) / (node.sub - rule.sub));
+                }
+                if (reach > 0) { spread = std::max(spread, reach); ++lampsSpread[lamp.rule]; }
+            }
+            for (const auto& [layer, amount] : namesWiden) { extraX[std::size_t(layer)] += amount; grew = true; }
+            if (drop > 0) { returnDrop += drop; grew = true; }
+            if (spread > 0) { subRoom += spread; grew = true; }
+            if (failed.empty() && !grew) break;
             // Make room where a label found none, in the direction of what
             // covers its first choice: between its layer and the next or the
             // one before, or between its lane and the one above or below.
             // Each label widens each way once; a label that still finds no
             // place is reported.
-            bool grew = false;
             for (const int i : failed) {
                 Node& node = nodes_[std::size_t(i)];
                 if (node.head) continue;
@@ -2515,6 +2654,8 @@ private:
         flow.failed = int(failed.size());
         flow.unlabelled.clear();
         for (const int i : failed) flow.unlabelled << nodes_[std::size_t(i)].key;
+        flow.unnamed.clear();
+        for (const int k : namesFailed) flow.unnamed << nodes_[std::size_t(lamps_[std::size_t(k)].rule)].key;
         for (const int i : flow.nodes) {
             const Node& node = nodes_[std::size_t(i)];
             box = box.united(node.glyph);
@@ -2522,7 +2663,7 @@ private:
         }
         for (auto& node : nodes_) if (node.flow == f && node.counter) node.count = QPointF(node.words.right() + m.gap, node.words.center().y());
         for (const auto& header : headers_) if (header.flow == f) box = box.united(header.box);
-        for (const auto& lamp : lamps_) if (nodes_[std::size_t(lamp.rule)].flow == f) box = box.united(lamp.box);
+        for (const auto& lamp : lamps_) if (nodes_[std::size_t(lamp.rule)].flow == f) box = box.united(lamp.box).united(lamp.namesBox);
         for (const auto& arc : arcs_) if (!arc.cross && nodes_[std::size_t(arc.rule)].flow == f && arc.path.size() >= 2) box = box.united(arc.path.boundingRect());
         return box.adjusted(-m.margin, -m.margin, m.margin, m.margin);
     }
@@ -2542,7 +2683,9 @@ private:
         return {RightSide};
     }
     // The arcs of one flow, in the flow's own pixels.
-    void route(int f, const Measures& m, double trackPitch, double extent)
+    // namesBeside: per rule, the names of the other rules of its track and
+    // layer, which an arc leaving it up or down bends after.
+    void route(int f, const Measures& m, double trackPitch, double extent, double returnDrop, const std::map<int, std::vector<QRectF>>& namesBeside)
     {
         const Flow& flow = flows_[std::size_t(f)];
         const auto blocked = [&](QPointF a, QPointF b, int skipA, int skipB) {
@@ -2566,7 +2709,7 @@ private:
                 // and comes back on the line below it.
                 if (arc.into) path = level ? QPolygonF{q, r} : QPolygonF{q, QPointF(r.x() - m.bendRes, q.y()), QPointF(r.x() - m.bendRes, r.y()), r};
                 else {
-                    const double under = q.y() + (extent + trackPitch / 2) / 2 + m.u;
+                    const double under = q.y() + (extent + (trackPitch - returnDrop) / 2) / 2 + m.u + returnDrop;
                     path = {r, QPointF(r.x() + m.bendRes, r.y()), QPointF(r.x() + m.bendRes, under), QPointF(q.x(), under), q};
                 }
             } else if (place.kind == ResourceNode) {
@@ -2592,7 +2735,11 @@ private:
                     path = {r, QPointF(r.x() + m.bendOut, r.y()), QPointF(r.x() + m.bendOut, under), QPointF(q.x() - m.bendIn, under), QPointF(q.x() - m.bendIn, q.y()), q};
                 } else if (level) path = blocked(r, q, arc.place, arc.rule) ? detour(r, q, m, trackPitch) : QPolygonF{r, q};
                 else {
-                    const double bend = r.x() + m.bendOut, dy = std::abs(r.y() - q.y());
+                    double bend = r.x() + m.bendOut;
+                    if (const auto beside = namesBeside.find(arc.rule); beside != namesBeside.end())
+                        for (const QRectF& names : beside->second)
+                            if (names.bottom() > std::min(r.y(), q.y()) && names.top() < std::max(r.y(), q.y())) bend = std::max(bend, names.right() + m.gap);
+                    const double dy = std::abs(r.y() - q.y());
                     path = bend + dy <= q.x() - place.size ? QPolygonF{r, QPointF(bend, r.y()), QPointF(bend + dy, q.y()), q}
                                                            : QPolygonF{r, QPointF(bend, r.y()), QPointF(bend, q.y()), q};
                 }
@@ -2607,7 +2754,8 @@ private:
         return {a, QPointF(a.x() + m.bendOut, a.y()), QPointF(a.x() + m.bendOut, under), QPointF(b.x() - m.bendIn, under), QPointF(b.x() - m.bendIn, b.y()), b};
     }
     // A label's box on one side of its place; a track's label ends at `start`.
-    QRectF labelBox(const Node& node, const Measures& m, bool withCounter = true, double start = 0) const
+    // sub: the flow's distance between sub-lanes, when it is not m.sub.
+    QRectF labelBox(const Node& node, const Measures& m, bool withCounter = true, double start = 0, double sub = -1) const
     {
         if (node.side == NoSide || !node.labelled) return {};
         const double w = node.textSize.width() + (node.counter && withCounter ? QFontMetricsF(font(node.font)).horizontalAdvance(QStringLiteral("000")) + m.gap : 0);
@@ -2622,7 +2770,7 @@ private:
         case UpperLeft: return QRectF(c.x() - corner - w, c.y() - corner - h, w, h);
         case BelowSide: return QRectF(c.x() - w / 2, c.y() + reach, w, h);
         case AboveSide: return QRectF(c.x() - w / 2, c.y() - reach - h, w, h);
-        case TrackStart: return QRectF(start - w, c.y() - node.sub * m.sub - h / 2, w, h);
+        case TrackStart: return QRectF(start - w, c.y() - node.sub * (sub >= 0 ? sub : m.sub) - h / 2, w, h);
         case NoSide: break;
         }
         return {};
@@ -2779,7 +2927,7 @@ private:
                 node.count += shift;
             }
             for (auto& header : headers_) if (header.flow == int(f)) header.box.translate(shift);
-            for (auto& lamp : lamps_) if (nodes_[std::size_t(lamp.rule)].flow == int(f)) lamp.box.translate(shift);
+            for (auto& lamp : lamps_) if (nodes_[std::size_t(lamp.rule)].flow == int(f)) { lamp.box.translate(shift); lamp.namesBox.translate(shift); }
             for (auto& arc : arcs_) if (!arc.cross && nodes_[std::size_t(arc.rule)].flow == int(f)) arc.path.translate(shift);
         }
         // An input that a rule of another flow feeds: the arc arches over.
@@ -2916,21 +3064,26 @@ private:
             }
             planTour(des);
         }
-        // Where label boxes cover each other or a place.
+        // Where label boxes cover each other or a place. A rule's lamps and
+        // the names after them count as its labels ("conditions").
         overlaps_.clear();
-        std::vector<std::pair<QString, QRectF>> boxes;
-        for (const auto& node : nodes_) {
-            if (!node.text.isEmpty()) boxes.push_back({node.key + QStringLiteral(" label"), node.text});
-            if (node.placed) boxes.push_back({node.key, node.glyph.adjusted(2 * m.u, 2 * m.u, -2 * m.u, -2 * m.u)});
+        struct Box { QString name; int owner; QRectF box; bool label; };   // owner: the node, or -1
+        std::vector<Box> boxes;
+        for (std::size_t i = 0; i < nodes_.size(); ++i) {
+            const Node& node = nodes_[i];
+            if (!node.text.isEmpty()) boxes.push_back({node.key + QStringLiteral(" label"), int(i), node.text, true});
+            if (node.placed) boxes.push_back({node.key, int(i), node.glyph.adjusted(2 * m.u, 2 * m.u, -2 * m.u, -2 * m.u), false});
         }
-        const auto own = [](const QString& a, const QString& b) { return a + QStringLiteral(" label") == b || b + QStringLiteral(" label") == a; };
-        for (const auto& header : headers_) boxes.push_back({header.text + QStringLiteral(" header"), header.box});
+        for (const auto& lamp : lamps_) {
+            const QString name = nodes_[std::size_t(lamp.rule)].key + QStringLiteral(" conditions");
+            boxes.push_back({name, lamp.rule, lamp.box, true});
+            if (!lamp.names.isEmpty()) boxes.push_back({name, lamp.rule, lamp.namesBox, true});
+        }
+        for (const auto& header : headers_) boxes.push_back({header.text + QStringLiteral(" header"), -1, header.box, true});
         for (std::size_t a = 0; a < boxes.size(); ++a)
             for (std::size_t b = a + 1; b < boxes.size(); ++b) {
-                const bool labelA = boxes[a].first.endsWith(QStringLiteral(" label")) || boxes[a].first.endsWith(QStringLiteral(" header"));
-                const bool labelB = boxes[b].first.endsWith(QStringLiteral(" label")) || boxes[b].first.endsWith(QStringLiteral(" header"));
-                if ((!labelA && !labelB) || own(boxes[a].first, boxes[b].first)) continue;
-                if (boxes[a].second.intersects(boxes[b].second)) overlaps_ << boxes[a].first + QStringLiteral(" / ") + boxes[b].first;
+                if ((!boxes[a].label && !boxes[b].label) || (boxes[a].owner >= 0 && boxes[a].owner == boxes[b].owner)) continue;
+                if (boxes[a].box.intersects(boxes[b].box)) overlaps_ << boxes[a].name + QStringLiteral(" / ") + boxes[b].name;
             }
         for (std::size_t f = 0; f < flows_.size(); ++f)
             for (std::size_t g = f + 1; g < flows_.size(); ++g)
@@ -2940,6 +3093,7 @@ private:
             if (flows_[f].box.right() > matricesLeft()) overlaps_ << QStringLiteral("flow %1 / matrices").arg(f);
         for (const auto& node : nodes_) if (!node.placed) overlaps_ << node.key + QStringLiteral(" unplaced");
         for (const auto& flow : flows_) for (const auto& key : flow.unlabelled) overlaps_ << key + QStringLiteral(" label without a free place");
+        for (const auto& flow : flows_) for (const auto& key : flow.unnamed) overlaps_ << key + QStringLiteral(" conditions without a free place");
     }
 
     // Packs the flows' boxes into the region: the docked flow at the top
@@ -3212,17 +3366,11 @@ private:
             p.setPen(QPen(lit ? Ink::lampEdge() : Ink::conditionEdgeUnlit(), N::ruleLampPen * m.u)); p.setBrush(lit ? Ink::conditionOn() : Ink::paper());
             p.drawEllipse(c, r, r);
             // In an enlarged flow, a rule's lamps are followed by the names of
-            // the conditions they read, in the order of the lamps.
-            if (only < 0) continue;
-            const bool last = std::none_of(&lamp + 1, lamps_.data() + lamps_.size(), [&](const Lamp& other) { return other.rule == lamp.rule; });
-            if (!last) continue;
-            QStringList names;
-            for (const auto& other : lamps_) if (other.rule == lamp.rule) names << nodes_[std::size_t(other.condition)].label;
-            const QString text = names.join(QStringLiteral(", "));
-            const int pixels = std::max(N::lampNameSmallest, qRound(m.font * N::lampNameShare));
+            // the conditions they read, in the order of the lamps, in the box
+            // the layout left for them.
+            if (only < 0 || lamp.names.isEmpty()) continue;
             p.setPen(lit ? Ink::lampEdge() : Ink::counterUnlit());
-            text_fit::draw(p, fitted(text, pixels, QRectF(lamp.box.right() + m.u, c.y() - lineHeight(pixels) / 2, measured(text, pixels).width() + 2, lineHeight(pixels) + 1),
-                                       Qt::AlignLeft | Qt::AlignTop, 1));
+            text_fit::draw(p, fitted(lamp.names, lampNamePixels(m), lamp.namesBox, Qt::AlignLeft | Qt::AlignTop, 1));
         }
         // Column headers.
         for (const auto& header : headers_) {
@@ -3321,9 +3469,15 @@ private:
             case JobNode: {
                 const auto& job = des.jobs()[std::size_t(node.index)];
                 // A job in progress glows once its dot has arrived; a finished
-                // job whose next rule has not taken it blinks.
-                if (!job.active.empty())
-                    level = scene::Ease::inOut((shown(i, job.lastStarted) - arrives) / lightRise) * (V::jobLow + (1 - V::jobLow) * std::sin(t * Pulse::jobLit + double(i)));
+                // job whose next rule has not taken it blinks. A job the rule
+                // in focus started that ended before the board shows its dot
+                // arriving glows from then on for as long as it ran.
+                const double glow = V::jobLow + (1 - V::jobLow) * std::sin(t * Pulse::jobLit + double(i));
+                const double since = shown(i, job.lastStarted) - arrives;
+                if (!job.active.empty()) level = scene::Ease::inOut(since / lightRise) * glow;
+                else if (held[i] && job.lastStarted != DesMirror::never && job.lastCompleted >= job.lastStarted
+                         && since >= 0 && since < seconds(job.lastCompleted - job.lastStarted))
+                    level = scene::Ease::inOut(since / lightRise) * glow;
                 else if (!job.done.empty()) level = V::doneLow + V::doneSwing * wave(t * Pulse::done);
                 break;
             }
