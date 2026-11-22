@@ -1181,17 +1181,17 @@ class ServiceWorkflows(unittest.TestCase):
         self.addCleanup(restored.db.close)
         self.assertEqual(restored.chat()['withdrawnMessageIds'], [sent['id']])
         with self.assertRaises(ValueError):
-            self.party.admin('processing', {'messageIds': [sent['id']], 'active': True})
+            self.party.admin('work', {'messageIds': [sent['id']], 'state': 'active', 'summary': 'Working on it.'})
 
-    def test_recall_checks_guest_latest_message_and_processing_acceptance(self):
+    def test_recall_checks_guest_latest_message_and_work_acceptance(self):
         first = self.message('First')
         last = self.message('Second')
         for body in ({'guestId': 'different-guest', 'messageId': last['id']},
                      {'guestId': 'fixture-guest', 'messageId': first['id']}):
             with self.assertRaises(ValueError):
                 self.party.recall_message(body)
-        self.party.admin('processing', {'messageIds': [last['id']], 'active': True})
-        self.party.admin('processing', {'messageIds': [last['id']], 'active': False})
+        self.party.admin('work', {'messageIds': [last['id']], 'state': 'active', 'summary': 'Working on it.'})
+        self.party.admin('work', {'messageIds': [last['id']], 'state': 'waiting', 'summary': 'Waiting for the room.'})
         with self.assertRaises(ValueError):
             self.party.recall_message({'guestId': 'fixture-guest', 'messageId': last['id']})
         self.assertEqual(len(self.party.chat()['messages']), 2)
@@ -1354,13 +1354,13 @@ class ServiceWorkflows(unittest.TestCase):
         identifier = sent['message']['id']
         created = self.stamp
         self.stamp += 100
-        self.party.admin('processing', {'messageIds': [identifier], 'active': True})
+        self.party.admin('work', {'messageIds': [identifier], 'state': 'active', 'summary': 'Working on it.'})
         accepted = self.stamp
         self.stamp += 100
         self.party.admin('heartbeat', {'readThrough': identifier})
         read = self.stamp
         self.stamp += 100
-        self.party.admin('processing', {'messageIds': [identifier], 'active': True})
+        self.party.admin('work', {'messageIds': [identifier], 'state': 'waiting', 'summary': 'Waiting for the room.'})
         self.party.admin('heartbeat', {'readThrough': identifier})
         info = self.party.message_info(identifier)
         self.assertEqual([info['message'][field] for field in ('createdAt', 'acceptedAt', 'readAt')],
@@ -1425,7 +1425,7 @@ class ServiceWorkflows(unittest.TestCase):
             self.assertEqual(origin['operatorLabel'], f'Operator {number}')
             self.assertEqual(origin['httpPeer'], {'address': f'198.51.100.{number}', 'port': 42000 + number})
 
-    def test_explicit_test_message_is_labeled_and_cannot_enter_guest_processing_or_queue(self):
+    def test_explicit_test_message_is_labeled_and_cannot_enter_guest_work_or_queue(self):
         body = {'requestId': 'explicit-test-message', 'guestId': 'fixture-guest', 'source': 'test', 'text': 'Fixture instruction.'}
         status, result = self.http('/api/message', body)
         self.assertEqual(status, 200)
@@ -1434,7 +1434,8 @@ class ServiceWorkflows(unittest.TestCase):
         self.assertTrue(item['name'].startswith('TEST / '))
         self.assertEqual(item['text'], '[TEST] Fixture instruction.')
         self.assertEqual([row[0] for row in self.party.db.execute('SELECT kind FROM events ORDER BY id')], ['test_message'])
-        self.assertEqual(self.http('/api/admin/processing', {'messageIds': [item['id']], 'active': True}, authorized=True)[0], 400)
+        self.assertEqual(self.http('/api/admin/work', {'messageIds': [item['id']], 'state': 'active',
+                                                       'summary': 'Working on it.'}, authorized=True)[0], 400)
         self.party.admin('heartbeat', {'readThrough': item['id']})
         self.assertIsNone(self.party.message_info(item['id'])['message']['readAt'])
         self.assertEqual(self.http('/api/request', {**body, 'uri': TRACK_A})[0], 400)
@@ -1448,13 +1449,14 @@ class ServiceWorkflows(unittest.TestCase):
         self.assertEqual(self.party.chat()['messages'], [])
         self.assertEqual(self.party.db.execute('SELECT COUNT(*) FROM events').fetchone()[0], 0)
 
-    def test_processing_and_recall_race_has_one_winner_and_retains_origin(self):
+    def test_work_and_recall_race_has_one_winner_and_retains_origin(self):
         unused, sent = self.http('/api/message', {'requestId': 'recall-race-message', 'guestId': 'fixture-guest',
                                                 'source': 'native', 'text': 'Race only in a private fixture.'})
         identifier = sent['message']['id']
         origin = self.party.message_info(identifier)['attribution']
         results = self.parallel(
-            lambda: self.http('/api/admin/processing', {'messageIds': [identifier], 'active': True}, authorized=True),
+            lambda: self.http('/api/admin/work', {'messageIds': [identifier], 'state': 'active',
+                                                  'summary': 'Working on it.'}, authorized=True),
             lambda: self.http('/api/message/recall', {'guestId': 'fixture-guest', 'messageId': identifier}))
         self.assertEqual(sorted(status for status, unused in results), [200, 400])
         info = self.party.message_info(identifier)
@@ -1605,7 +1607,6 @@ class ServiceWorkflows(unittest.TestCase):
         stored = result['dj']['messageWork'][str(sent['id'])]
         self.assertEqual((stored['state'], stored['effectiveState']), ('active', 'active'))
         self.assertEqual(stored['activeUntil'], self.stamp + 300000)
-        self.assertEqual(result['dj']['processingMessageIds'], [sent['id']])
         message = self.party.chat()['messages'][0]
         self.assertEqual(message['work'], stored)
         self.assertEqual(message['acceptedAt'], self.stamp)
@@ -1618,7 +1619,6 @@ class ServiceWorkflows(unittest.TestCase):
         self.assertEqual(empty_poll['dj']['messageWork'][str(sent['id'])], stored)
         self.stamp = stored['activeUntil']
         expired = self.party.snapshot()['dj']
-        self.assertEqual(expired['processingMessageIds'], [])
         self.assertEqual(expired['messageWork'][str(sent['id'])], {**stored, 'effectiveState': 'unconfirmed'})
         self.assertEqual(self.party.db.execute('SELECT state,outcome FROM message_work WHERE message_id=?', (sent['id'],)).fetchone()[:],
                          ('active', 'First step ready.'))
@@ -1638,7 +1638,6 @@ class ServiceWorkflows(unittest.TestCase):
         self.assertEqual(reopened.snapshot()['dj']['messageWork'][str(sent['id'])], completed)
         self.assertEqual(reopened.chat()['messages'][0]['acceptedAt'], accepted)
         self.assertIsNone(reopened.chat()['messages'][0]['readAt'])
-        self.assertEqual(reopened.snapshot()['dj']['processingMessageIds'], [])
         self.assertEqual(reopened.db.execute("SELECT COUNT(*) FROM events WHERE kind='work_changed'").fetchone()[0], 2)
         with self.assertRaises(ValueError):
             reopened.recall_message({'guestId': 'fixture-guest', 'messageId': sent['id']})
@@ -1654,7 +1653,6 @@ class ServiceWorkflows(unittest.TestCase):
                 work = result['dj']['messageWork'][str(sent['id'])]
                 self.assertEqual((work['state'], work['effectiveState'], work['activeUntil']), (state, state, None))
                 self.assertEqual(work['outcome'], outcome)
-                self.assertEqual(result['dj']['processingMessageIds'], [])
                 with self.assertRaises(ValueError):
                     self.party.recall_message({'guestId': 'fixture-guest', 'messageId': sent['id']})
 
@@ -1679,130 +1677,13 @@ class ServiceWorkflows(unittest.TestCase):
         def state():
             return (self.party.revision, self.party.last_seen, self.party.snapshot()['dj']['messageWork'],
                     [tuple(row) for row in self.party.db.execute('SELECT id,accepted_at,read_at FROM chat ORDER BY id')],
-                    self.party.setting('processingMessages'), (self.party.data / 'state.json').read_bytes())
+                    (self.party.data / 'state.json').read_bytes())
         before = state()
         self.assertEqual(self.http('/api/admin/work', valid)[0], 401)
         for changed in changes:
             with self.subTest(changed=changed):
                 self.assertEqual(self.http('/api/admin/work', {**valid, **changed}, authorized=True)[0], 400)
                 self.assertEqual(state(), before)
-
-    def test_legacy_processing_clear_waits_and_cannot_overwrite_terminal_work(self):
-        first, second = self.message('First request.'), self.message('Second request.')
-        self.party.admin('processing', {'messageIds': [first['id']], 'active': True})
-        accepted = self.party.message_info(first['id'])['message']['acceptedAt']
-        self.party.admin('processing', {'messageIds': [first['id']], 'active': False})
-        waiting = self.party.message_info(first['id'])['message']['work']
-        self.assertEqual((waiting['state'], waiting['effectiveState']), ('waiting', 'waiting'))
-        self.assertTrue(waiting['outcome'])
-        terminal = self.party.admin('work', {'messageIds': [first['id']], 'state': 'completed',
-            'outcome': 'Requested change is available.', 'evidence': ['Observed the private fixture output.']})['dj']['messageWork'][str(first['id'])]
-        self.party.admin('processing', {'messageIds': [first['id']], 'active': False})
-        self.assertEqual(self.party.message_info(first['id'])['message']['work'], terminal)
-        with self.assertRaises(ValueError):
-            self.party.admin('processing', {'messageIds': [first['id'], second['id']], 'active': True})
-        self.assertIsNone(self.party.message_info(second['id'])['message']['work'])
-        self.party.admin('work', {'messageIds': [first['id']], 'state': 'active', 'summary': 'Explicitly requested follow-up.'})
-        self.assertEqual(self.party.message_info(first['id'])['message']['work']['state'], 'active')
-        self.assertEqual(self.party.message_info(first['id'])['message']['acceptedAt'], accepted)
-
-    def test_memory_http_processing_requires_admin_and_updates_an_empty_chat_poll(self):
-        sent = self.message()
-        body = {'messageIds': [sent['id']], 'active': True}
-        self.assertEqual(self.http('/api/admin/processing', body)[0], 401)
-        self.assertEqual(self.party.last_seen, 0)
-        self.assertEqual(self.party.snapshot()['dj']['processingMessageIds'], [])
-        status, result = self.http('/api/admin/processing', body, authorized=True)
-        self.assertEqual(status, 200)
-        self.assertEqual(result['dj']['processingMessageIds'], [sent['id']])
-        status, chat = self.http('/api/chat?after=' + str(sent['id']))
-        self.assertEqual(status, 200)
-        self.assertEqual(chat['messages'], [])
-        self.assertEqual(chat['dj']['processingMessageIds'], [sent['id']])
-        self.assertEqual(chat['dj']['messageWork'][str(sent['id'])]['effectiveState'], 'active')
-        self.assertEqual(self.http('/api/admin/processing', {'messageIds': [sent['id'], 999999], 'active': False}, authorized=True)[0], 400)
-        self.assertEqual(self.party.snapshot()['dj']['processingMessageIds'], [sent['id']])
-        self.assertEqual(self.http('/api/admin/processing', {'messageIds': [sent['id']], 'active': False}, authorized=True)[0], 200)
-        self.assertEqual(self.party.snapshot()['dj']['processingMessageIds'], [])
-        self.assertEqual(self.party.message_info(sent['id'])['message']['work']['state'], 'waiting')
-
-    def test_legacy_marker_migration_is_once_only_waiting_and_never_guesses_acceptance_time(self):
-        first, second = self.message('Earlier work.'), self.message('Expired earlier work.')
-        self.party.set_setting('processingMessages', {str(first['id']): self.stamp + 900000,
-                                                      str(second['id']): self.stamp - 1000, '999999': self.stamp + 1000})
-        self.party.db.execute("DELETE FROM settings WHERE key='messageWorkMigrated'")
-        self.party.db.commit()
-        restored = server.Party(self.party.data, client=self.client)
-        self.addCleanup(restored.db.close)
-        work = restored.snapshot()['dj']['messageWork']
-        self.assertEqual(set(work), {str(first['id']), str(second['id'])})
-        for record in work.values():
-            self.assertEqual((record['state'], record['effectiveState'], record['activeUntil']), ('waiting', 'waiting', None))
-            self.assertEqual(record['summary'], 'Raniji rad čeka zabilježen ishod')
-            self.assertEqual(record['outcome'], '')
-        self.assertTrue(all(message['acceptedAt'] is None for message in restored.chat()['messages']))
-        with self.assertRaises(ValueError):
-            restored.recall_message({'guestId': 'fixture-guest', 'messageId': second['id']})
-        self.assertEqual(restored.setting('processingMessages'), {})
-        event_count = restored.db.execute("SELECT COUNT(*) FROM events WHERE kind='work_changed'").fetchone()[0]
-        self.stamp += 5000
-        reopened = server.Party(self.party.data, client=self.client)
-        self.addCleanup(reopened.db.close)
-        self.assertEqual(reopened.snapshot()['dj']['messageWork'], work)
-        self.assertEqual(reopened.db.execute("SELECT COUNT(*) FROM events WHERE kind='work_changed'").fetchone()[0], event_count)
-
-    def test_terminal_work_wins_a_race_with_legacy_renewal(self):
-        sent = self.message()
-        self.party.admin('processing', {'messageIds': [sent['id']], 'active': True})
-        completed = {'messageIds': [sent['id']], 'state': 'completed', 'outcome': 'The requested fixture is delivered.',
-                     'evidence': ['Delivery observed in the private fixture.']}
-        results = self.parallel(
-            lambda: self.http('/api/admin/work', completed, authorized=True),
-            lambda: self.http('/api/admin/processing', {'messageIds': [sent['id']], 'active': True}, authorized=True))
-        self.assertEqual(results[0][0], 200)
-        self.assertIn(results[1][0], (200, 400))
-        work = self.party.message_info(sent['id'])['message']['work']
-        self.assertEqual((work['state'], work['outcome'], work['evidence']),
-                         ('completed', completed['outcome'], completed['evidence']))
-
-    def test_migrated_unknown_acceptance_survives_completion_reopen_and_legacy_updates(self):
-        sent = self.message('Historical work with an unknown acceptance time.')
-        self.party.set_setting('processingMessages', {str(sent['id']): self.stamp + 900000})
-        self.party.db.execute("DELETE FROM settings WHERE key='messageWorkMigrated'")
-        self.party.db.commit()
-        restored = server.Party(self.party.data, client=self.client)
-        self.addCleanup(restored.db.close)
-
-        def check(party, expected_state):
-            info = party.message_info(sent['id'])
-            self.assertIsNone(info['message']['acceptedAt'])
-            self.assertEqual(info['message']['work']['state'], expected_state)
-            with self.assertRaises(ValueError):
-                party.recall_message({'guestId': 'fixture-guest', 'messageId': sent['id']})
-
-        check(restored, 'waiting')
-        self.stamp += 1000
-        restored.admin('work', {'messageIds': [sent['id']], 'state': 'completed',
-            'outcome': 'The historical fixture outcome is now recorded.',
-            'evidence': ['The original fixture result was inspected.']})
-        check(restored, 'completed')
-        reopened = server.Party(self.party.data, client=self.client)
-        self.addCleanup(reopened.db.close)
-        check(reopened, 'completed')
-        self.stamp += 1000
-        reopened.admin('work', {'messageIds': [sent['id']], 'state': 'active',
-                                'summary': 'Explicit follow-up to historical work.'})
-        check(reopened, 'active')
-        self.stamp += 1000
-        reopened.admin('processing', {'messageIds': [sent['id']], 'active': True})
-        check(reopened, 'active')
-        self.stamp += 1000
-        reopened.admin('processing', {'messageIds': [sent['id']], 'active': False})
-        check(reopened, 'waiting')
-        self.stamp += 1000
-        reopened.admin('work', {'messageIds': [sent['id']], 'state': 'waiting',
-                                'summary': 'The follow-up is waiting for more input.'})
-        check(reopened, 'waiting')
 
     def test_explicit_work_acceptance_and_recall_have_one_atomic_winner(self):
         sent = self.message()

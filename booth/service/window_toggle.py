@@ -6,9 +6,7 @@ The helper's code changes in place, as the request service's does
 this checkout on the same PID, keeping its lock and its control socket, so the
 stage's Ctrl+Tab requests wait in the socket's queue instead of failing. Its
 Ctrl+Tab and F11 grabs belong to its X connection; the next generation grabs
-the Spotify windows again on its first refresh. `adopt` does the same for a
-helper whose code predates `reload`, by running the takeover inside it
-(tools/pyattach.py).
+the Spotify windows again on its first refresh.
 """
 from __future__ import annotations
 
@@ -24,9 +22,6 @@ import subprocess
 import sys
 import time
 
-# Run inside an older helper by `adopt`, this file is not that process's main
-# script, so its own folder goes on the path first.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 import deps
 from state_dir import DEFAULT_DATA
 from stage_host import host_name
@@ -456,72 +451,12 @@ def reload(data, script=None):
     raise RuntimeError(f'The window switcher did not report the reload within 30 s. Read {data / "window-toggle.log"}.')
 
 
-def adopt(data, pid, via=None):
-    """Move a running helper whose code predates `reload` onto this file, on
-    its PID, with its lock and control socket: tools/pyattach.py runs
-    take_over_in_place() inside it, which executes this code as a reload does."""
-    import pyattach
-    status = request(data, 'status')
-    if status.get('pid') != pid:
-        raise RuntimeError(f'The window switcher on {data} is process {status.get("pid")}, not {pid}.')
-    if 'generation' in status:
-        raise RuntimeError('This window switcher already has the reload code; use reload.')
-    state = {'generation': 1, 'agentSocket': status['agentSocket'], 'lastError': status.get('error', '')}
-    check = pyhandover.preflight(Path(__file__).resolve(), state, data, name=HANDOVER)
-    if not check['ok']:
-        raise RuntimeError('This code cannot take the window switcher over: ' + check['error'])
-    pyattach.attach(pid, Path(__file__).resolve(), {'data': str(data), **state}, via=via)
-    deadline = time.monotonic() + 30
-    while time.monotonic() < deadline:
-        try:
-            status = request(data, 'status')
-        except (OSError, ValueError, RuntimeError):
-            status = {}
-        if status.get('generation') == 2:
-            if status['pid'] != pid:
-                raise RuntimeError(f'Process {status["pid"]} answers instead of {pid}.')
-            return {'pid': pid, 'generation': 2, 'check': check['report'], 'windows': status['windows'],
-                    'fullscreenWindows': status['fullscreenWindows']}
-        time.sleep(.1)
-    raise RuntimeError(f'The adopted window switcher did not answer as generation 2 within 30 s. Read {data / "window-toggle.log"}.')
-
-
-def take_over_in_place(arguments):
-    """Runs inside an older helper (adopt): finds its lock and its listening
-    control socket among its open files and hands them to this code."""
-    data = Path(arguments['data'])
-    lock_fd = control_fd = None
-    for name in os.listdir('/proc/self/fd'):
-        descriptor = int(name)
-        try:
-            target = os.readlink(f'/proc/self/fd/{descriptor}')
-        except OSError:
-            continue
-        if target == str(data / 'window-toggle.lock'):
-            lock_fd = descriptor
-        elif target.startswith('socket:'):
-            probe = socket.socket(fileno=os.dup(descriptor))
-            with probe:
-                if (probe.family == socket.AF_UNIX and probe.getsockname() == str(data / 'window-toggle.sock')
-                        and probe.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN)):
-                    control_fd = descriptor
-    if lock_fd is None or control_fd is None:
-        raise RuntimeError(f'The helper holds no lock or control socket for {data}.')
-    state = {key: arguments[key] for key in ('generation', 'agentSocket', 'lastError')}
-    # Its X connection closes with the exec, and the X server drops its grabs.
-    pyhandover.execute(Path(__file__).resolve(), state, name=HANDOVER, folder=data, release=lambda: None,
-                       keep=[control_fd, lock_fd],
-                       argv=lambda path: serve_argv(data, arguments['agentSocket'], path, control_fd, lock_fd))
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('action', nargs='?', choices=('start', 'serve', 'status', 'stop', 'spotify', 'qtra', 'reload', 'adopt'))
+    parser.add_argument('action', nargs='?', choices=('start', 'serve', 'status', 'stop', 'spotify', 'qtra', 'reload'))
     parser.add_argument('--data', type=Path, default=DEFAULT_DATA)
     parser.add_argument('--socket', type=Path, default=Path(os.environ.get('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}')) / 'larics-dj-qtra.sock')
     parser.add_argument('--script', type=Path, help='reload: the code to hand over to, this file by default')
-    parser.add_argument('--pid', type=int, help='adopt: the running helper to move onto this code')
-    parser.add_argument('--via', help='adopt: a shell command that runs {command} with CAP_SYS_PTRACE (tools/pyattach.py)')
     parser.add_argument('--handover', type=Path, help=argparse.SUPPRESS)
     parser.add_argument('--listen-fd', type=int, help=argparse.SUPPRESS)
     parser.add_argument('--lock-fd', type=int, help=argparse.SUPPRESS)
@@ -545,11 +480,6 @@ def main():
     if args.action == 'reload':
         print(json.dumps(reload(data, args.script), ensure_ascii=False))
         return
-    if args.action == 'adopt':
-        if args.pid is None:
-            parser.error('adopt needs --pid')
-        print(json.dumps(adopt(data, args.pid, args.via), ensure_ascii=False))
-        return
     if args.action in ('start', 'spotify', 'qtra'):
         result = start(data, args.socket)
         if args.action != 'start':
@@ -558,9 +488,6 @@ def main():
         result = request(data, args.action)
     print(json.dumps(result, ensure_ascii=False))
 
-
-if __name__ == '__pyattach__':
-    take_over_in_place(attach_args)  # noqa: F821, given by tools/pyattach.py
 
 if __name__ == '__main__':
     try:

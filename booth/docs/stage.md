@@ -195,8 +195,8 @@ showing its error; the client never retries that GET automatically.
   or reported remaining time changes, including across unavailable/offline replies.
 - **Escape**, or the small **×** beside the latest pending own message, recalls it
   only before the DJ has accepted it for processing. A read receipt alone keeps
-  recall available; an acceptance timestamp, durable work record or legacy active
-  processing claim closes it. The text returns to
+  recall available; an acceptance timestamp or a durable work record closes it.
+  The text returns to
   the composer for editing. **Vrati skicu** restores the previous draft, including
   any selected song, dedication and text selection. If typing races the reply,
   the new draft stays in place and **Uredi povučenu** opens the recovered text.
@@ -208,8 +208,7 @@ showing its error; the client never retries that GET automatically.
   without confirmation, green **◆** means completed, and **–** means cancelled.
   Hover a work mark for its actual summary, outcome and evidence. `chat.work` and
   `dj.messageWork` update existing rows even when no new chat arrives. An expired
-  lease never becomes a completion check. Legacy `processingMessageIds` is used
-  only for messages that have no durable work record yet.
+  lease never becomes a completion check.
 - Incoming messages scroll smoothly while the transcript is following its
   bottom. Sending a guest message follows it to the bottom as well. Typing,
   scrolling or clicking interrupts that motion. After about
@@ -403,7 +402,7 @@ page number, separate from the PDF page number.
 | `POST /api/search/describe` with `{guestId,requestId,text}` | `{search:{id,text,status:"pending"\|"resolved",tracks:[],note}}` |
 | `GET /api/search/describe?id=...` | The same descriptive-search result; resolved tracks use the catalogue format |
 | `POST /api/request` with `{requestId,uri,requestedBy,dedication}` | Request status, optionally inside `request` |
-| `GET /api/chat?after=...` | `{messages:[{id,role,name,text,createdAt,status,readAt,acceptedAt,work}],withdrawnMessageIds:[],dj:{status,lastSeen,processingMessageIds,messageWork}}` |
+| `GET /api/chat?after=...` | `{messages:[{id,role,name,text,createdAt,status,readAt,acceptedAt,work}],withdrawnMessageIds:[],dj:{status,lastSeen,messageWork}}` |
 | `POST /api/message` with `{guestId,name,text,requestId,source:"native"}` | `{message:{id,role,name,text,createdAt}}` |
 | `POST /api/message/recall` with `{guestId,messageId}` | `{recalled:{id,text,requestId}}`; retries of a successful recall return the same result |
 | Authenticated `POST /api/admin/playback` with `{paused,expectedCurrentUid,expectedDeviceId,source:"native"}` | `{ok,action:"setPaused",paused,changed,device,status}`; failures report `dispatched` |

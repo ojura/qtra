@@ -245,7 +245,7 @@ assert.equal(f.presence().state, 'away');
         self.run_js(r'''
 const f = await fixture();
 await f.reply({status: 'working', lastSeen: START, watcher: {status: 'online'},
-  processingMessageIds: [1], messageWork: {'1': {state: 'active', effectiveState: 'active'}}},
+  messageWork: {'1': {state: 'active', effectiveState: 'active'}}},
   [{id: 1, role: 'user', name: 'Fixture', text: 'A private fixture message.', status: 'read', createdAt: START}]);
 assert.equal(f.presence().state, 'away');
 const delivery = f.elements.get('chat-log').querySelector('.chat-delivery');

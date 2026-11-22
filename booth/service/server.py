@@ -39,8 +39,9 @@ MOODS = {'chill': ('Lagano', .22), 'groove': ('Groove', .48),
 TRACK = re.compile(r'^spotify:track:[A-Za-z0-9]{22}$')
 AUDIO_STYLES = ('ring', 'city', 'waterfall')
 AUDIO_ACT_MS = 10 * 60 * 1000
-PROCESSING_LEASE_MS = 15 * 60 * 1000
-PROCESSING_LIMIT = 50
+# The most guest messages one work update names, and the most that can have
+# active work at once.
+WORK_LIMIT = 50
 OBSERVATION_TTL_MS = 10000
 WATCHER_LEASE_MS = 90000
 AGENT_SESSION_LIMIT = 256
@@ -277,7 +278,6 @@ class Party:
         self.agent_presence = {}
         self.watcher_last_seen = 0
         self.watcher_deadline = 0
-        self.processing_messages = self.setting('processingMessages', {})
         self.last_track = ''
         self._queue_signature = None
         self.missing_requests = {}
@@ -319,7 +319,6 @@ class Party:
             self.audio.set_enabled(self.setting('speechEnabled', False))
         self.handover_report = self._restore(handover) if handover is not None else None
         self._write_qr()
-        self._migrate_work()
         self._publish()
 
     def handover_state(self):
@@ -478,9 +477,7 @@ class Party:
                    'expiresAt': self.watcher_last_seen + WATCHER_LEASE_MS if watcher_remaining else 0,
                    'remainingMs': watcher_remaining}
         return {'status': 'listening' if active else 'away', 'lastSeen': llm['lastSeen'],
-                'llm': llm, 'watcher': watcher,
-                'processingMessageIds': sorted(int(key) for key in self._active_processing(stamp)),
-                'messageWork': self._work_map(stamp)}
+                'llm': llm, 'watcher': watcher, 'messageWork': self._work_map(stamp)}
 
     def _set_presence(self, body):
         """Validate and update one explicit producer while the caller holds lock."""
@@ -532,38 +529,14 @@ class Party:
         return {str(row['message_id']): self._work_dict(row, stamp) for row in self.db.execute(
             "SELECT w.* FROM message_work w JOIN chat c ON c.id=w.message_id WHERE c.role='user' AND c.withdrawn_at IS NULL")}
 
-    def _sync_processing_work(self, stamp):
-        self.processing_messages = {str(row[0]): row[1] for row in self.db.execute(
-            "SELECT message_id,active_until FROM message_work WHERE state='active' AND active_until>?", (stamp,))}
-        self.db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',
-                        ('processingMessages', json.dumps(self.processing_messages)))
-
-    def _migrate_work(self):
-        with self.lock:
-            stamp = now_ms()
-            changed = []
-            if not self.setting('messageWorkMigrated', False):
-                legacy = self.processing_messages if isinstance(self.processing_messages, dict) else {}
-                for key in legacy:
-                    if not isinstance(key, str) or not key.isdecimal() or not 0 < int(key) <= 2**53 - 1:
-                        continue
-                    identifier = int(key)
-                    if not self.db.execute("SELECT 1 FROM chat WHERE id=? AND role='user' AND withdrawn_at IS NULL", (identifier,)).fetchone():
-                        continue
-                    cursor = self.db.execute('INSERT OR IGNORE INTO message_work VALUES(?,?,?,?,?,?,?)',
-                        (identifier, 'waiting', 'Raniji rad čeka zabilježen ishod', '', '[]', stamp, None))
-                    if cursor.rowcount:
-                        changed.append(identifier)
-                self.db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)', ('messageWorkMigrated', 'true'))
-            self._sync_processing_work(stamp)
-            self.db.commit()
-            if changed:
-                self._event('work_changed', {'messageIds': changed,
-                    'messageWork': {str(identifier): self._message_work(identifier) for identifier in changed}})
+    def _active_work_ids(self, stamp):
+        """The guest messages whose work is active and whose lease has not expired."""
+        return {row[0] for row in self.db.execute(
+            "SELECT message_id FROM message_work WHERE state='active' AND active_until>?", (stamp,))}
 
     def _guest_message_ids(self, identifiers):
-        if not isinstance(identifiers, list) or not 1 <= len(identifiers) <= PROCESSING_LIMIT:
-            raise ValueError(f'messageIds must contain 1 to {PROCESSING_LIMIT} guest message IDs.')
+        if not isinstance(identifiers, list) or not 1 <= len(identifiers) <= WORK_LIMIT:
+            raise ValueError(f'messageIds must contain 1 to {WORK_LIMIT} guest message IDs.')
         if any(type(value) is not int or not 0 < value <= 2**53 - 1 for value in identifiers):
             raise ValueError('messageIds must contain positive integer guest message IDs.')
         identifiers = sorted(set(identifiers))
@@ -595,8 +568,8 @@ class Party:
         if type(lease) is not int or not 30 <= lease <= 900:
             raise ValueError('leaseSeconds must be an integer from 30 to 900.')
         stamp = now_ms()
-        if state == 'active' and len(set(self._active_processing(stamp)) | {str(value) for value in identifiers}) > PROCESSING_LIMIT:
-            raise ValueError(f'At most {PROCESSING_LIMIT} guest messages can be active at once.')
+        if state == 'active' and len(self._active_work_ids(stamp) | set(identifiers)) > WORK_LIMIT:
+            raise ValueError(f'At most {WORK_LIMIT} guest messages can be active at once.')
         return {'messageIds': identifiers, 'state': state, 'summary': summary, 'outcome': outcome,
                 'evidence': evidence, 'updatedAt': stamp,
                 'activeUntil': stamp + lease * 1000 if state == 'active' else None}
@@ -610,58 +583,13 @@ class Party:
                 active_until=excluded.active_until''',
                 (identifier, work['state'], work['summary'], work['outcome'], json.dumps(work['evidence'], ensure_ascii=False),
                  work['updatedAt'], work['activeUntil']))
-            # Existing legacy work may have an unknown historical acceptance time.
+            # A message's first work record accepts it, unless it was accepted before.
             if accept and first_work:
                 self.db.execute('UPDATE chat SET accepted_at=COALESCE(accepted_at,?) WHERE id=?', (work['updatedAt'], identifier))
 
     def _work_changed(self, identifiers):
-        self._sync_processing_work(now_ms())
         self._event('work_changed', {'messageIds': identifiers,
             'messageWork': {str(identifier): self._message_work(identifier) for identifier in identifiers}})
-
-    def _legacy_processing_work(self, body):
-        stamp = now_ms()
-        changed = []
-        for identifier in sorted(set(body['messageIds'])):
-            previous = self._message_work(identifier)
-            if body['active']:
-                work = {'state': 'active', 'summary': (previous or {}).get('summary') or 'DJ obrađuje poruku; ishod još nije zabilježen.',
-                        'outcome': (previous or {}).get('outcome', ''), 'evidence': (previous or {}).get('evidence', []),
-                        'updatedAt': stamp, 'activeUntil': stamp + PROCESSING_LEASE_MS}
-            elif previous and previous['state'] == 'active':
-                work = {**previous, 'state': 'waiting', 'outcome': 'Ishod rada još nije potvrđen.',
-                        'updatedAt': stamp, 'activeUntil': None}
-            else:
-                continue
-            self._save_work([identifier], work)
-            changed.append(identifier)
-        if changed:
-            self._work_changed(changed)
-        else:
-            self._sync_processing_work(stamp)
-            self.db.commit()
-
-    def _active_processing(self, stamp):
-        return {key: expires for key, expires in self.processing_messages.items() if expires > stamp}
-
-    def _prepare_processing(self, body):
-        """Validate the complete batch before any admin side effect."""
-        identifiers = self._guest_message_ids(body.get('messageIds'))
-        active = body.get('active')
-        if type(active) is not bool:
-            raise ValueError('active must be true or false.')
-        if active and any((self._message_work(identifier) or {}).get('state') in ('completed', 'cancelled') for identifier in identifiers):
-            raise ValueError('Terminal work can be reopened only through the explicit work action.')
-        stamp = now_ms()
-        updated = self._active_processing(stamp)
-        for identifier in identifiers:
-            if active:
-                updated[str(identifier)] = stamp + PROCESSING_LEASE_MS
-            else:
-                updated.pop(str(identifier), None)
-        if len(updated) > PROCESSING_LIMIT:
-            raise ValueError(f'At most {PROCESSING_LIMIT} guest messages can be processing at once.')
-        return updated
 
     def _mood(self):
         active = [m for m, stamp in self.mood_votes.values() if now_ms() - stamp < 20 * 60000]
@@ -1044,8 +972,7 @@ class Party:
                                      (guest,)).fetchone()[0]
             if identifier != latest:
                 raise ValueError('Only your latest message can be recalled.')
-            if (row['accepted_at'] is not None or self._message_work(identifier) is not None
-                    or str(identifier) in self._active_processing(now_ms())):
+            if row['accepted_at'] is not None or self._message_work(identifier) is not None:
                 raise ValueError('The DJ has already accepted this message for processing.')
             self.db.execute('UPDATE chat SET withdrawn_at=? WHERE id=?', (now_ms(), identifier))
             self._event('message_recalled', {'messageId': identifier})
@@ -1333,7 +1260,6 @@ class Party:
                 if self._set_presence(body):
                     self._publish()
                 return {'dj': self._dj()}
-            processing = self._prepare_processing(body) if action == 'processing' else None
             work = self._prepare_work(body) if action == 'work' else None
             if action == 'configure' and 'bookEnabled' in body and not isinstance(body['bookEnabled'], bool):
                 raise ValueError('bookEnabled must be true or false.')
@@ -1415,9 +1341,6 @@ class Party:
                                 (json.dumps(tracks, ensure_ascii=False), note, now_ms(), search_id))
                 self._event('search_resolved', {'id': search_id, 'uris': uris})
                 result = self.description_search(search_id)
-            elif action == 'processing':
-                self._legacy_processing_work(body)
-                result = {'dj': self._dj()}
             elif action == 'work':
                 self._save_work(work['messageIds'], work)
                 self._work_changed(work['messageIds'])

@@ -145,7 +145,7 @@ def concise_state(state):
             'progressMs', 'durationMs', 'observedAt', 'requestedBy')
     current = state.get('nowPlaying')
     dj = state.get('dj') or {}
-    presence = {key: dj[key] for key in ('status', 'lastSeen', 'llm', 'watcher', 'processingMessageIds') if key in dj}
+    presence = {key: dj[key] for key in ('status', 'lastSeen', 'llm', 'watcher') if key in dj}
     work_counts = {}
     for work in (dj.get('messageWork') or {}).values():
         if isinstance(work, dict):

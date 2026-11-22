@@ -2296,7 +2296,7 @@ public:
         const QUrl next(url);
         if (next == base_) return;
         invalidateSearchIntent(); ++serviceGeneration_; chatBusy_ = false;
-        base_ = next; cursor_.clear(); messages_ = {}; messageIds_.clear(); processingIds_.clear(); messageWork_ = {}; workPresentation_ = {}; chatFetches_ = 0;
+        base_ = next; cursor_.clear(); messages_ = {}; messageIds_.clear(); messageWork_ = {}; workPresentation_ = {}; chatFetches_ = 0;
         presenceExpiryWatermark_ = 0; presenceWatermarkDeadline_ = 0;
         observeDjPresence({});
         withdrawnIds_.clear(); lastSentId_ = 0; recallBusy_ = false; alternateDraft_ = {}; cancelDescription(); ++searchVersion_;
@@ -3911,8 +3911,7 @@ private:
         QString work;
         if (!dj) {
             const bool recorded = messageWork_.contains(id);
-            const QString state = recorded ? effectiveWork(messageWork_.value(id).toObject())
-                : processingIds_.contains(id) ? QStringLiteral("active") : QString();
+            const QString state = recorded ? effectiveWork(messageWork_.value(id).toObject()) : QString();
             // Each state of a message's work, its mark and its colour; a
             // message without work gets a blank in the field's colour.
             QString mark = QStringLiteral("&nbsp;"), colour = palette.field.name();
@@ -3952,10 +3951,7 @@ private:
             const auto dj = data.value(QStringLiteral("dj")).toObject();
             observeDjPresence(dj);
             const bool workChanged = mergeWork(incoming, dj.value(QStringLiteral("messageWork")).toObject());
-            QSet<QString> processing;
-            for (const auto& id : dj.value(QStringLiteral("processingMessageIds")).toArray()) processing.insert(id.toVariant().toString());
-            const bool processingChanged = processing != processingIds_; processingIds_ = processing;
-            appendMessages(incoming, processingChanged || withdrawn || workChanged);
+            appendMessages(incoming, withdrawn || workChanged);
             // Only a fetched history response advances the read cursor. A POST
             // can finish while older replies are still in flight.
             // Receipt refreshes revisit recent IDs without skipping any IDs that
@@ -4015,7 +4011,7 @@ private:
         const QString id = message.value(QStringLiteral("id")).toVariant().toString();
         return lastSentId_ > 0 && id == QString::number(lastSentId_) && text(message, "role") == QStringLiteral("user")
             && (text(message, "status", QStringLiteral("delivered")) == QStringLiteral("delivered") || text(message, "status") == QStringLiteral("read"))
-            && number(message, "acceptedAt", 0) <= 0 && !processingIds_.contains(id) && !messageWork_.contains(id)
+            && number(message, "acceptedAt", 0) <= 0 && !messageWork_.contains(id)
             && !message.value(QStringLiteral("work")).isObject() && !withdrawnIds_.contains(id);
     }
     void recallMessage()
@@ -4113,11 +4109,10 @@ private:
     }
     int activeWorkCount() const
     {
-        QSet<QString> active;
-        for (const auto& id : processingIds_) if (!messageWork_.contains(id)) active.insert(id);
+        int active = 0;
         for (auto it = messageWork_.begin(); it != messageWork_.end(); ++it)
-            if (effectiveWork(it.value().toObject()) == QStringLiteral("active")) active.insert(it.key());
-        return active.size();
+            if (effectiveWork(it.value().toObject()) == QStringLiteral("active")) ++active;
+        return active;
     }
     void refreshWorkBadges()
     {
@@ -4200,7 +4195,7 @@ private:
     int savedQueryCursor_ = 0, savedQueryAnchor_ = 0;
     QJsonObject selectedTrack_;
     QJsonArray messages_;
-    QSet<QString> messageIds_, processingIds_, withdrawnIds_;
+    QSet<QString> messageIds_, withdrawnIds_;
     quint64 searchVersion_ = 0, composerGeneration_ = 0, draftRevision_ = 0;
     quint64 chatFetches_ = 0, serviceGeneration_ = 0;
     bool chatBusy_ = false, requestBusy_ = false, messageBusy_ = false, followingBottom_ = false;

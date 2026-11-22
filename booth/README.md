@@ -133,9 +133,7 @@ the process, its generation and the last refused reload.
 Ctrl+Tab (`window_toggle.py reload`), on its PID, lock and control socket; its
 result is under `windowToggle`. Its Ctrl+Tab and F11 grabs belong to its X
 connection, so the next generation grabs the Spotify windows again within a
-second. A switcher started before it had this code is moved onto it once with
-`window_toggle.py adopt --pid PID`, which runs the takeover inside it through
-`tools/pyattach.py` and needs ptrace permission for that process (`--via`).
+second.
 
 `stop` stops the request service and releases its Spotify control connection.
 The qtra host keeps rendering; it may also contain other loaded modules. A
@@ -232,11 +230,6 @@ reason. Durable records survive restart and appear in each chat row's `work`
 and the `dj.messageWork` map, so old displayed messages can update without new
 chat text. Active lease expiry yields `effectiveState:unconfirmed`, retaining
 the stored work. Read receipts, acceptance and completion remain distinct.
-
-The legacy `processing` endpoint remains compatible for explicitly active IDs.
-Clearing its active marker means waiting for a recorded outcome, not completed.
-Legacy markers migrate to waiting; settled terminal work cannot be reactivated
-by a blanket lease renewal. Use the work API for an intentional reopen.
 
 New submissions retain caller-declared `source` (`native`, `web`, `api`, `test`),
 guest ID and actual HTTP peer privately. Public chat exposes safe source labels

@@ -181,8 +181,7 @@ class Service(BaseHTTPRequestHandler):
             data = copy.deepcopy({"messages": [m for m in self.server.messages if m["id"] > after and m["id"] not in self.server.withdrawn_ids],
                                "withdrawnMessageIds": self.server.withdrawn_ids,
                                "dj": {"status": "listening", "lastSeen": int(time.time() * 1000),
-                                      "llm": self.server.llm,
-                                      "processingMessageIds": self.server.processing_ids, "messageWork": self.server.message_work}})
+                                      "llm": self.server.llm, "messageWork": self.server.message_work}})
             if self.server.chat_reply_gate:
                 self.server.chat_reply_gate.wait(10)
             self.reply(data); self.server.chat_last_llm_reply = data["dj"]["llm"]; self.server.chat_finished += 1
@@ -299,7 +298,7 @@ class Service(BaseHTTPRequestHandler):
             if not own or own[-1]["id"] != identifier:
                 return self.reply({"error": "Only your latest message can be recalled."})
             message = own[-1]
-            if message.get("acceptedAt") or str(identifier) in self.server.message_work or identifier in self.server.processing_ids:
+            if message.get("acceptedAt") or str(identifier) in self.server.message_work:
                 return self.reply({"error": "The DJ has already accepted this message."})
             result = {"id": identifier, "text": message["text"], "requestId": message["requestId"]}
             self.server.recalled[identifier] = result
@@ -443,7 +442,6 @@ void pa_simple_free(pa_simple *stream) { free(stream); }
         self.server.request_attempts, self.server.message_attempts = [], []
         self.server.reject_requests = self.server.reject_messages = 0
         self.server.message_reply_gate = None
-        self.server.processing_ids = []
         self.server.message_work = {}
         self.server.lyrics_requests = []
         self.server.admin_actions = []
@@ -2626,7 +2624,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         other = ThreadingHTTPServer(("127.0.0.1", 0), Service)
         self.assertNotEqual(other.server_port, 8787)
         other.messages = [{"id": 901, "role": "assistant", "name": "DJ", "text": "New private service conversation", "createdAt": stamp}]
-        other.withdrawn_ids, other.processing_ids, other.message_work = [], [], {}
+        other.withdrawn_ids, other.message_work = [], {}
         other.llm = {"status": "offline", "lastSeen": stamp, "expiresAt": 0, "remainingMs": 0, "activeCount": 0}
         other.chat_requests = other.chat_finished = 0; other.chat_reply_gate = None
         other.search_cancels, other.search_cancelled, other.search_cancel_reply_gate = [], set(), None
@@ -2983,7 +2981,11 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.server.messages = [{"id": i, "role": "user" if i == 30 else "assistant", "name": "Laptop", "status": "read",
                                  "text": f"Original test message {i}.\nThe conversation keeps its place.", "createdAt": stamp + i}
                                 for i in range(1, 31)]
-        self.server.processing_ids = [30]
+        def work(state):
+            self.server.message_work = {"30": {"state": state, "effectiveState": state, "summary": "Private fixture work.",
+                                               "outcome": "", "evidence": [], "updatedAt": int(time.time() * 1000),
+                                               "activeUntil": int(time.time() * 1000) + 600000 if state == "active" else None}}
+        work("active")
         self.run_stage(stateFile=str(self.state_file), fullscreen=False)
         windows = subprocess.check_output(["xdotool", "search", "--pid", str(self.process.pid), "--name", "LARICS"],
                                           env=self.environment, text=True).splitlines()
@@ -3025,8 +3027,8 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         capture = os.environ.get("PARTY_CHAT_CAPTURE")
         if capture:
             self.capture_window(capture)
-        self.server.processing_ids = []
-        self.eventually(lambda: self.run_stage()["processingCount"] == 0, "explicit completion did not clear the processing dot")
+        work("waiting")
+        self.eventually(lambda: self.run_stage()["processingCount"] == 0, "waiting work did not clear the active dot")
         self.assertNotIn("●", self.client.request("object.get", {"objectName": "partyChat", "property": "plainText"}))
         self.assertEqual(scroll("maximum"), height, "the processing badge changed transcript height")
         self.assertEqual(self.magic_bounds(), bounds)
@@ -3169,11 +3171,8 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.eventually(lambda: len(self.server.posts) == 1 and self.composer_text() == "", "the private work fixture was not sent")
         identifier = self.server.messages[-1]["id"]
         self.server.messages[-1].update(status="read", readAt=int(time.time() * 1000))
-        self.server.processing_ids = [identifier]
         plain = lambda: self.client.request("object.get", {"objectName": "partyChat", "property": "plainText"})
         html = lambda: self.client.request("object.get", {"objectName": "partyChat", "property": "html"})
-        self.eventually(lambda: "●" in plain() and "✓" in plain(), "read and legacy processing were not separate marks")
-        bounds = self.magic_bounds()
         updated = int(time.time() * 1000)
         def work(state, **fields):
             nonlocal updated
@@ -3183,10 +3182,13 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
             record.update(fields)
             self.server.message_work[str(identifier)] = record
             self.eventually(lambda: self.run_stage()["workStates"].get(str(identifier)) == state, f"work did not become {state}")
+        work("active", activeUntil=int(time.time() * 1000) + 600000)
+        self.eventually(lambda: "●" in plain() and "✓" in plain(), "the read receipt and active work were not separate marks")
+        bounds = self.magic_bounds()
         work("waiting")
-        self.eventually(lambda: "◷" in plain() and "●" not in plain(), "waiting retained the legacy orange dot")
+        self.eventually(lambda: "◷" in plain() and "●" not in plain(), "waiting kept the active dot")
         self.assertIn("✓", plain(), "waiting removed the independent read receipt")
-        self.assertNotIn(f"recall:{identifier}", html(), "migrated work with no acceptedAt remained recallable")
+        self.assertNotIn(f"recall:{identifier}", html(), "work with no acceptedAt left the message recallable")
         before_attempts = len(self.server.recall_attempts)
         self.run_stage(composerDraft={"text": "Keep this work draft.", "cursor": 8, "anchor": 3})
         draft = self.editor_draft(); self.key("Escape")
@@ -3202,7 +3204,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.eventually(lambda: "●" in plain(), "active work did not show its actual processing mark")
         self.eventually(lambda: self.run_stage()["workStates"].get(str(identifier)) == "unconfirmed" and "?" in plain()
                         and "●" not in plain(), "expired work was not shown as unconfirmed", seconds=5)
-        self.assertEqual(self.run_stage()["processingCount"], 0, "an expired durable record fell back to the legacy dot")
+        self.assertEqual(self.run_stage()["processingCount"], 0, "an expired work record still counted as active")
         self.assertEqual(self.run_stage()["chatCount"], 2, "work updates duplicated an old message")
         self.assertEqual(self.magic_bounds(), bounds)
 
@@ -3562,7 +3564,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         other = ThreadingHTTPServer(("127.0.0.1", 0), Service)
         self.assertNotEqual(other.server_port, 8787)
         for name in ("state_reads", "state_snapshot", "state_reply_gate", "chat_requests", "chat_finished", "chat_reply_gate",
-                     "messages", "withdrawn_ids", "llm", "processing_ids", "message_work"):
+                     "messages", "withdrawn_ids", "llm", "message_work"):
             setattr(other, name, getattr(self.server, name))
         other.lyrics_requests = []; other.lyrics_gates = {}; other.lyrics_statuses = {}; other.lyrics_mutators = {}
         other.lyrics_results = {"source-base": self.source_lyric_result(words=["Drugi privatni izvor."])}
