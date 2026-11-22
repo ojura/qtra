@@ -263,7 +263,19 @@ inline QPointF step(Follower& follower, QPointF target, double now, double top)
     follower.time = now;
     const QPointF offset = target - follower.at;
     const double distance = std::hypot(offset.x(), offset.y()), accel = top / rampSeconds;
-    if (distance < 1e-3 * top) return place(follower, target, now);
+    // A step that reaches the target, at once or by moving, moves there at
+    // the speed that took it there, so a target that moves on a little each
+    // frame, as a drift back to a mark does down to its last pixels, keeps the
+    // follower's speed above zero while it follows; a target that stands
+    // still leaves it at zero. Two steps a moment apart do not make that speed
+    // exceed `top`.
+    const auto reach = [&] {
+        follower.at = target; follower.velocity = dt > 0 ? offset / dt : QPointF();
+        if (const double speed = std::hypot(follower.velocity.x(), follower.velocity.y()); speed > top)
+            follower.velocity *= top / speed;
+        return target;
+    };
+    if (distance < 1e-3 * top) return reach();
     // The speed it may have here and still stop at the target, at most top.
     const QPointF wanted = offset / distance * std::min(top, std::sqrt(2 * accel * distance));
     QPointF change = wanted - follower.velocity;
@@ -271,7 +283,7 @@ inline QPointF step(Follower& follower, QPointF target, double now, double top)
     if (length > accel * dt) change *= accel * dt / length;
     follower.velocity += change;
     const QPointF moved = follower.velocity * dt;
-    if (std::hypot(moved.x(), moved.y()) >= distance) return place(follower, target, now);
+    if (std::hypot(moved.x(), moved.y()) >= distance) return reach();
     follower.at += moved;
     return follower.at;
 }
@@ -283,7 +295,8 @@ inline QPointF follow(Follower& follower, QPointF target, double now, double pan
     return step(follower, target, now, topSpeed(paneWidth, unitPixels));
 }
 
-// The current speed of a follower, in pane pixels per second.
+// The current speed of a follower, in pane pixels per second: the speed of
+// its last step, zero once it has arrived.
 inline double pixelsPerSecond(const Follower& follower, double unitPixels = 1)
 {
     return std::hypot(follower.velocity.x(), follower.velocity.y()) * unitPixels;
