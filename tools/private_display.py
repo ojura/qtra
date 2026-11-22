@@ -14,6 +14,11 @@ applications and five Xvfb servers running.
 Both the activation tests and tools/smoke_test.py use this, so there is one
 answer to which display the application gets and one implementation that stops
 what it started.
+
+What this starts also yields to the hosts that run live on the same machine:
+the display server and every process started after child_environment run at a
+lower scheduling priority (TEST_NICENESS), and a host draws with a capped
+number of software rasterizer threads (TEST_LLVMPIPE_THREADS).
 """
 
 from __future__ import annotations
@@ -22,7 +27,37 @@ import os
 import select
 import shutil
 import subprocess
+import sys
 import time
+
+# A test host draws in software (llvmpipe), which starts one rasterizer thread
+# per CPU, 32 on the machine this was measured on, and then took 8 cores on
+# average through the stage's transparency test. Four threads took 3.4 there,
+# with the test 19% longer; two kept it under the 8 frames a second at
+# 2560x1600 that the test needs. A caller's own LP_NUM_THREADS is kept.
+TEST_LLVMPIPE_THREADS = 4
+# Live hosts run at niceness 0. At 10 a test host gets about a tenth of the CPU
+# time a live host gets while both want more than the machine has, and all of
+# it while the live host does not.
+TEST_NICENESS = 10
+_yield_reported = False
+
+
+def yield_to_live_hosts() -> int:
+    """Lowers this process's scheduling priority to TEST_NICENESS, unless it
+    is lower already, so that every process it starts afterwards inherits
+    that priority: a display server, a host, agentctl and the hosts it starts,
+    a compiler. Says so once on standard error. Returns the niceness now."""
+    global _yield_reported
+    if os.getpriority(os.PRIO_PROCESS, 0) < TEST_NICENESS:
+        os.setpriority(os.PRIO_PROCESS, 0, TEST_NICENESS)
+    niceness = os.getpriority(os.PRIO_PROCESS, 0)
+    if not _yield_reported:
+        _yield_reported = True
+        print(f"private_display: test processes run at niceness {niceness}, and their hosts draw with "
+              f"LP_NUM_THREADS={os.environ.get('LP_NUM_THREADS', TEST_LLVMPIPE_THREADS)} llvmpipe threads, "
+              "below the live hosts", file=sys.stderr)
+    return niceness
 
 def on_host() -> bool:
     """Whether the caller asked to use the display this shell already has."""
@@ -72,6 +107,7 @@ class OwnDisplay:
         # it to this pipe once it is ready to accept connections, so what comes
         # back names a server this call started and one that is already up.
         readable, writable = os.pipe()
+        yield_to_live_hosts()
         try:
             self.server = subprocess.Popen(
                 ["Xvfb", "-displayfd", str(writable), "-screen", "0", self.screen,
@@ -148,7 +184,10 @@ def child_environment(display: OwnDisplay | None = None, *, poison_freed: bool =
     """The environment to launch the application with.
 
     Freed memory is poisoned (POISON_FREED_MEMORY) unless `poison_freed` is
-    false, for a test that needs the allocator as it ships.
+    false, for a test that needs the allocator as it ships. The application
+    draws with TEST_LLVMPIPE_THREADS rasterizer threads unless LP_NUM_THREADS
+    is set, and this process yields to live hosts (yield_to_live_hosts), so
+    the application started with this environment inherits TEST_NICENESS.
 
     Raises RuntimeError when a private display was wanted and there is none.
     The alternative is using whichever display is around, which puts a window on
@@ -159,6 +198,8 @@ def child_environment(display: OwnDisplay | None = None, *, poison_freed: bool =
         environment["GLIBC_TUNABLES"] = POISON_FREED_MEMORY
     # A virtual display has no GPU behind it, and the host one may be remote.
     environment.setdefault("LIBGL_ALWAYS_SOFTWARE", "1")
+    environment.setdefault("LP_NUM_THREADS", str(TEST_LLVMPIPE_THREADS))
+    yield_to_live_hosts()
     if on_host():
         if not can_draw():
             raise RuntimeError("asked for the host display and there is none")

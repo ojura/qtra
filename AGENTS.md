@@ -171,6 +171,10 @@ reports you relay.
   touches destroyed memory fails inside the test. `child_environment` in
   `tools/private_display.py` sets it for every private host, unless a test
   passes `poison_freed=False`.
+- Test hosts yield to the live ones: `child_environment` and the private
+  display run them and everything a test starts at niceness 10, drawing with 4
+  llvmpipe threads (`TEST_NICENESS`, `TEST_LLVMPIPE_THREADS`, with their
+  reasons).
 - Report a frame-rate measurement together with the load average it was taken
   at; other agents' software-rendered test hosts load the machine heavily.
 
