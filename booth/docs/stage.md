@@ -374,7 +374,9 @@ records immediately; 1.5 makes them fifty percent larger. The stage owns its
 range (`GraphicsScale` in `stage.cpp`), applies it to the value it reads, and
 reports the applied value as `graphicsScale` in runtime status. `/veličina`
 sets it in percent of the range's largest value, so `/veličina 100` is a scale
-of 4 and the default scale of 1 reads as 25 %. Photographs fit within 75% of
+of 4 and the default scale of 1 reads as 25 %. The status lists each number
+command's range with its value now under `commands.ranges`, for `/veličina` and
+`/energija` alike. Photographs fit within 75% of
 the free main pane's width, after excluding the right panel. They stay centered
 and preserve their aspect ratio. The photo's title and book page sit on their
 own dark band between the photo and the queue strip, so their contrast does not

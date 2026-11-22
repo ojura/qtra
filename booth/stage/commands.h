@@ -145,6 +145,10 @@ struct Command {
     // the name, each with what it does, such as "govor=" and then
     // "govor=uključeno" for /postavi; without it, the choices.
     std::function<QList<Completion>(const QString& arguments)> complete;
+    // The range of a command whose argument is a number (/energija,
+    // /veličina): the stage's status lists it with the value now, so the range
+    // can be read without typing the command into the Magic box.
+    std::optional<NumberRange> range;
     QList<Completion> completions(const QString& arguments) const
     {
         if (complete) return complete(arguments);

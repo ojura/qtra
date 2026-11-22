@@ -1682,7 +1682,10 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertTrue(listed["mode"])
         for name in ("/posveta ", "/reci ", "/govor ", "/natpis ", "/robot ", "/odbrojavanje ", "/scena ", "/motiv ", "/pomoć "):
             self.assertIn(name, listed["suggestions"])
-        self.assertEqual(self.magic("/pos", enter=False)["commands"]["suggestions"], ["/posveta "])
+        # /postavi takes an argument, so it completes with a space; its alias
+        # /postavke completes to itself.
+        self.assertEqual(self.magic("/pos", enter=False)["commands"]["suggestions"],
+                         ["/posveta ", "/postavi ", "/postavke"])
         # Diacritics are optional, and an alias completes to itself.
         # /pomoć takes an optional command name, so it completes with a space.
         self.assertEqual(self.magic("/pomoc", enter=False)["commands"]["suggestions"], ["/pomoć "])
@@ -1768,10 +1771,18 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual(sizes["details"], {"/veličina +5": "Veći roboti: 30 %", "/veličina -5": "Manji roboti: 20 %",
                                             "/veličina 100": "Najveći: 100 %", "/veličina 10": "Najmanji: 10 %"})
         self.assertEqual(self.magic("/veličina +", enter=False)["commands"]["suggestions"], ["/veličina +5"])
+        # The status lists each number command's range with its value now,
+        # without anything typed into the box.
+        ranges = self.run_stage()["commands"]["ranges"]
+        self.assertEqual(ranges["veličina"], {"smallest": 10, "largest": 100, "step": 5, "now": "25 %"})
+        self.assertEqual(ranges["energija"], {"smallest": 0, "largest": 100, "step": 10, "now": "70"})
         self.assertEqual(self.magic("/energija ", enter=False)["commands"]["suggestions"],
                          ["/energija +10", "/energija -10", "/energija 100", "/energija 0"])
+        # The scene actions the size and energy commands send; earlier ones in
+        # this test (/scena, /motiv) carry words, which are left out.
         scenes = lambda: [{key: round(value, 6) for key, value in a["body"].items()}
-                          for a in self.server.admin_actions if a["action"] == "scene"]
+                          for a in self.server.admin_actions if a["action"] == "scene"
+                          and all(isinstance(value, (int, float)) for value in a["body"].values())]
         sent = len(scenes())
         # The fixture's service does not change the state file, so every step
         # starts from 25 % and from an energy of 70.

@@ -1159,7 +1159,7 @@ void paintGroupIcon(QPainter& p, const QString& group, const QPointF& centre, do
 // text shrinks from the label's font size down to its minimum, wraps at word
 // boundaries up to its line count, and is cut at a whole word with "…" when it
 // still does not fit. QLabel keeps the whole text, so the `text` property and
-// the tooltip stay complete; shown() is what the reader sees.
+// the tooltip stay complete; record() says how it is drawn.
 class FitLabel : public QLabel {
 public:
     explicit FitLabel(QWidget* parent, int lines = 1, double minimumScale = .8)
@@ -1178,7 +1178,6 @@ public:
     }
     // How the text fits now, for status; empty while hidden or empty.
     QJsonObject record() const { return isVisible() && !text().isEmpty() ? text_fit::record(fitted()) : QJsonObject{}; }
-    QString shown() const { return text().isEmpty() ? QString() : QString(fitted().text).replace(QChar::LineSeparator, QLatin1Char('\n')); }
     bool hasHeightForWidth() const override { return lines_ > 1; }
     // The height the text takes at its own size, up to the line count.
     int heightForWidth(int width) const override
@@ -2455,7 +2454,7 @@ public:
                 {QStringLiteral("transcript"), QJsonObject{{QStringLiteral("renders"), qint64(transcriptRenders_)},
                     {QStringLiteral("sameHtml"), qint64(transcriptSameHtml_)}, {QStringLiteral("writes"), qint64(transcriptWrites_)}}},
                 {QStringLiteral("composerCursorPixels"), message_->viewport()->cursor().pixmap().width()},
-                {QStringLiteral("searchCount"), results_->count()}, {QStringLiteral("panelNotice"), notice_->shown()},
+                {QStringLiteral("searchCount"), results_->count()}, {QStringLiteral("panelNotice"), notice_->text()},
                 {QStringLiteral("panelNoticeVisible"), notice_->isVisible()},
                 {QStringLiteral("panelBottomGap"), widget()->height() - magicHelp_->geometry().bottom() - 1},
                 {QStringLiteral("composerMode"), selectedTrack_.isEmpty() ? QStringLiteral("message") : QStringLiteral("dedication")},
@@ -2974,6 +2973,14 @@ private:
                 blocked.insert(item->data(commandRole).toString(), missing);
         }
         if (commands_) for (const auto* command : commands_->list()) names.append(command->name);
+        // Each number command's range, with its value now as the command shows it.
+        QJsonObject ranges;
+        if (commands_) for (const auto* command : commands_->list())
+            if (command->range)
+                ranges.insert(command->name, QJsonObject{{QStringLiteral("smallest"), command->range->smallest},
+                                                         {QStringLiteral("largest"), command->range->largest},
+                                                         {QStringLiteral("step"), command->range->step},
+                                                         {QStringLiteral("now"), command->now ? command->now() : QString()}});
         if (commands_) for (const auto& word : commands_->words()) words.append(word.word);
         // The modules' settings as /postavi lists them, with the values now.
         QJsonArray settings;
@@ -2992,7 +2999,7 @@ private:
         return {{QStringLiteral("mode"), commandMode()}, {QStringLiteral("busy"), commandBusy_}, {QStringLiteral("runs"), commandRuns_},
                 {QStringLiteral("suggestions"), rows}, {QStringLiteral("whole"), whole}, {QStringLiteral("details"), details},
                 {QStringLiteral("blocked"), blocked},
-                {QStringLiteral("names"), names},
+                {QStringLiteral("names"), names}, {QStringLiteral("ranges"), ranges},
                 {QStringLiteral("words"), words}, {QStringLiteral("settings"), settings}, {QStringLiteral("expanded"), expanded},
                 {QStringLiteral("last"), lastCommand_}};
     }
@@ -8520,7 +8527,7 @@ private:
             [energies, energyNow](const QString&) {
                 return energies.completions(energyNow(), [](int value) { return QString::number(value); },
                     {QStringLiteral("Življe"), QStringLiteral("Mirnije"), QStringLiteral("Najživlje"), QStringLiteral("Najmirnije")});
-            }});
+            }, energies});
         add(QStringLiteral("paleta"), {QStringLiteral("palette")}, QStringLiteral("narančasta|led"), QStringLiteral("Boje pozornice"), look,
             {QStringLiteral("narančasta"), QStringLiteral("led")},
             [this](const CommandCall& call, CommandReply reply) {
@@ -8546,7 +8553,7 @@ private:
             [sizes, sizeNow, asPercent](const QString&) {
                 return sizes.completions(sizeNow(), asPercent,
                     {QStringLiteral("Veći roboti"), QStringLiteral("Manji roboti"), QStringLiteral("Najveći"), QStringLiteral("Najmanji")});
-            }});
+            }, sizes});
         // The effects' words, from sceneEffects(), and the word for none.
         const QString noEffect = QStringLiteral("ništa");
         QStringList effectWords{noEffect};
