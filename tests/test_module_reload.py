@@ -530,7 +530,6 @@ class ModuleReload(unittest.TestCase):
         self.assertGreater(int(unrun), int(installed))
 
         # The successor is an object the host refuses to load.
-        built = (self.build / "plain.so").read_bytes()
         (self.build / "plain.so").write_bytes(b"not a shared object")
         entry = self.up(manifest, code=1)["modules"][0]
         self.assertEqual((entry["action"], entry["current"], entry["installed"]), ("replaced", installed, False))
@@ -539,10 +538,10 @@ class ModuleReload(unittest.TestCase):
         self.assertNotIn("handover", entry)
         self.assertEqual(self.run_module(client, installed, "render", handover=True), {"value": "live", "installed": True})
 
-        # Built again, it replaces the installed generation under the executor
-        # recorded for it, with the manifest's request, since nothing was
-        # handed over.
-        (self.build / "plain.so").write_bytes(built + b"\0")
+        # Built again with changed code, it replaces the installed generation
+        # under the executor recorded for it, with the manifest's request,
+        # since nothing was handed over.
+        self.change("plain.so")
         entry = self.up(manifest)["modules"][0]
         self.assertEqual((entry["action"], entry["current"], entry["installed"]), ("replaced", installed, True))
         self.assertEqual((entry["executor"]["executor"], entry["executor"]["source"]), ("render", "recorded"))
