@@ -81,17 +81,18 @@ act:
   (`include/demo/registries.h`, `include/agent/shared_object.h`). Change
   them as freely as any other code: agentctl's reload and up bring every module
   that joins a changed registry in together.
-- **Widget looks:** the stage and the desk write a widget's style sheet,
-  text and tooltip only through `showLook` (`booth/stage/stage.cpp`), which
-  writes each only when it differs from what the widget holds. Qt restyles a
-  widget on every `setStyleSheet` call, an equal sheet included, and its
-  repaint and the layouts that run again after it repaint the window outside
-  the frame clock. Widgets laid out together are raised through
-  `raiseInOrder`, which raises them only when their stacking order is wrong;
-  each raise that moves a widget repaints what lies under it
+- **Widget looks:** the stage, the desk and the dance write a widget's style
+  sheet, text, plain text and tooltip only through `showLook`, and raise a
+  widget only through `raiseInOrder` (`booth/stage/widget_looks.h`). Each
+  changes something only when it differs from what the widget holds: Qt
+  restyles a widget on every `setStyleSheet` call, an equal sheet included,
+  and its repaint and the layouts that run again after it repaint the window
+  outside the frame clock; `QWidget::raise` moves a widget past any later
+  child of its parent, and each move repaints what lies under it
   (`booth/tests/test_widget_looks.py`). What a network reply or a timer
-  brings is stored and shown by the next frame step, as the DJ's presence
-  from the chat's reply and the playback controls after a state read are.
+  brings is stored and shown by the next frame step, as the DJ's presence and
+  the chat's failure from the chat's reply, and the playback controls after a
+  state read, are.
 - **Network replies:** the stage and the desk read a reply only through
   `replyBody` or `readBounded`, which read nothing from a closed (aborted)
   reply, and let a reply go only through `dropReply`, which cuts its

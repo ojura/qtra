@@ -9,6 +9,7 @@
 #include "formation.h"
 #include "scene_defaults.h"
 #include "themes.h"
+#include "widget_looks.h"
 #include "demo/scene.h"
 #include "agent/module_handover.h"
 #include "scene_toggle.h"
@@ -568,8 +569,8 @@ private:
         if (lensButton_) {
             const QSignalBlocker quiet(lensButton_);
             lensButton_->setChecked(on);
-            lensButton_->setToolTip(on ? QStringLiteral("Povećavanje aktivnog dijela je uključeno; klik ga isključuje")
-                                       : QStringLiteral("Povećavanje aktivnog dijela je isključeno; klik ga uključuje"));
+            booth::showLook(lensButton_, {.tip = on ? QStringLiteral("Povećavanje aktivnog dijela je uključeno; klik ga isključuje")
+                                                    : QStringLiteral("Povećavanje aktivnog dijela je isključeno; klik ga uključuje")});
         }
         saveFormCycle(); invalidateScene();
     }
@@ -603,10 +604,10 @@ private:
                 lensButton_->setGeometry(place);
                 lensButton_->setIconSize(place.size() * lensIconShare);
                 lensButton_->setIcon(lensIcon(place.height()));
-                lensButton_->setStyleSheet(lensButtonStyle(place.height()));
+                booth::showLook(lensButton_, {.sheet = lensButtonStyle(place.height())});
             }
         }
-        if (lensButton_->isVisible() != shown) { lensButton_->setVisible(shown); if (shown) lensButton_->raise(); }
+        if (lensButton_->isVisible() != shown) { lensButton_->setVisible(shown); if (shown) booth::raiseInOrder({lensButton_}); }
     }
     // A play triangle with a magnifying glass over its corner, in the board's
     // colour; the button's own state says whether it is on. The icon takes

@@ -3191,7 +3191,9 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
                         "initial history did not smoothly reach the bottom")
         self.assertEqual(self.run_stage()["processingCount"], 1)
         self.assertIn("●", self.client.request("object.get", {"objectName": "partyChat", "property": "plainText"}))
-        self.assertIn("radi", self.client.request("object.get", {"objectName": "partyDjPresence", "property": "text"}))
+        # The line above the transcript shows what the desk set with its next frame.
+        self.eventually(lambda: "radi" in self.client.request("object.get", {"objectName": "partyDjPresence", "property": "text"}),
+                        "the presence line did not say the DJ works on a message", seconds=1)
         bounds = self.magic_bounds()
         height = scroll("maximum")
         capture = os.environ.get("PARTY_CHAT_CAPTURE")

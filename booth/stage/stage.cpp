@@ -9,6 +9,7 @@
 #include "formation.h"
 #include "scene_defaults.h"
 #include "themes.h"
+#include "widget_looks.h"
 #include "demo/scene.h"
 #include "demo/text_fit.h"
 #include "agent/module_handover.h"
@@ -356,51 +357,11 @@ void dropReply(QNetworkReply* reply, QObject* owner)
     QObject::disconnect(reply, nullptr, owner, nullptr);
     reply->abort(); reply->deleteLater();
 }
-// What the stage and the desk show in a widget or an action besides what it
-// paints: its style sheet, its text and its tooltip. showLook writes each one
-// given, and only when it differs from what the widget holds; every such
-// write in this file goes through it (booth/tests/test_widget_looks.py).
-// Qt's setStyleSheet restyles a widget on every call, an equal sheet
-// included: the widget repaints and the layout it is in runs again, and in a
-// later turn of the event loop so does the main window's, which repaints the
-// main window's own area. Each made a pass of the window without a cube
-// frame (sceneDepth.window.offFrame): one with a restyle of the DJ's badge
-// and a layout of the desk's title bar before it, and one that painted only
-// the main window after a layout of it. A field the type does not have, such
-// as a dock's text, is not written.
-struct Look { std::optional<QString> sheet, text, tip; };
-template <class Shown>
-void showLook(const Shown& shown, const Look& look)
-{
-    if (!shown) return;
-    if constexpr (requires { shown->styleSheet() != QString(); shown->setStyleSheet(QString()); })
-        if (look.sheet && shown->styleSheet() != *look.sheet) shown->setStyleSheet(*look.sheet);
-    if constexpr (requires { shown->text() != QString(); shown->setText(QString()); })
-        if (look.text && shown->text() != *look.text) shown->setText(*look.text);
-    if (look.tip && shown->toolTip() != *look.tip) shown->setToolTip(*look.tip);
-}
-// Puts widgets on top of their parent's other widgets, the last given
-// topmost, and changes nothing when they already stand so. A raise that
-// moves a widget repaints its region and what lies under it; raising a row
-// of controls one by one moves every one of them each time, and the stage
-// raised its playback controls each time it laid them out, which repainted
-// the overlay under them in a pass of the window without a cube frame
-// (sceneDepth.window.offFrame, "raise:" before it). A null entry is skipped.
-void raiseInOrder(const QList<QWidget*>& widgets)
-{
-    QHash<QWidget*, QList<QWidget*>> wanted;   // per parent, bottom to top
-    for (auto* widget : widgets) if (widget && widget->parentWidget()) wanted[widget->parentWidget()].append(widget);
-    const auto standing = [](QWidget* parent, const QList<QWidget*>& order) {
-        QList<QWidget*> stack;   // the parent's own widgets, bottom to top
-        for (auto* child : parent->children())
-            if (child->isWidgetType() && !static_cast<QWidget*>(child)->isWindow()) stack.append(static_cast<QWidget*>(child));
-        return stack.size() >= order.size() && stack.mid(stack.size() - order.size()) == order;
-    };
-    for (auto i = wanted.cbegin(); i != wanted.cend(); ++i) {
-        if (standing(i.key(), i.value())) continue;
-        for (auto* widget : i.value()) widget->raise();
-    }
-}
+// What a widget shows and how widgets stack change only through these
+// (booth/stage/widget_looks.h).
+using booth::Look;
+using booth::showLook;
+using booth::raiseInOrder;
 QString coverUrl(const QJsonObject& track)
 {
     QString wanted = text(track, "artUrl");
@@ -1328,7 +1289,7 @@ public:
         if (y + height > area.bottom() + 1) y = at.y() - height - gapAbove;
         const int x = std::clamp(at.x() - width / leftShare, area.left(), std::max(area.left(), area.right() + 1 - width));
         y = std::clamp(y, area.top(), std::max(area.top(), area.bottom() + 1 - height));
-        label_->setGeometry(x, y, width, height); label_->raise(); label_->show();
+        label_->setGeometry(x, y, width, height); raiseInOrder({label_}); label_->show();
         ++shown_;
         // Qt keeps a tooltip up for ten seconds, and longer for long text.
         expire_.start(shownMs + msPerExtraChar * std::max(0, int(tip.text.size()) - shortText));
@@ -2263,7 +2224,7 @@ public:
             QSettings(QStringLiteral("qtra"), QStringLiteral("party")).setValue(QStringLiteral("name"), name_->text().trimmed());
         });
         layout->addWidget(name_);
-        presence_ = new FitLabel(body, 2); showLook(presence_, {.text = QStringLiteral("Razgovor s DJ-em")}); layout->addWidget(presence_);
+        presence_ = new FitLabel(body, 2); showLook(presence_, {.text = presenceWords_}); layout->addWidget(presence_);
         presence_->setObjectName(QStringLiteral("partyDjPresence"));
         presence_->setFixedHeight(L::presenceHeight); presence_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         chat_ = new QTextBrowser(body); chat_->setObjectName(QStringLiteral("partyChat"));
@@ -2845,9 +2806,11 @@ private:
     {
         advanceWaits(elapsed);
         const bool tick = deskTick_.elapsed() >= DeskPace::tickMs;
-        // A presence the chat's reply brought (observeDjPresence) shows with
-        // the next frame, and the badge's countdown with the desk's tick.
-        if (std::exchange(presenceDue_, false) || tick) updateDjPresence();
+        // The DJ's presence and the line above the transcript, as the chat's
+        // reply or the desk's own state left them (observeDjPresence,
+        // showPresence), show with the next frame, and the badge's countdown
+        // with the desk's tick.
+        if (std::exchange(presenceDue_, false) || tick) { updateDjPresence(); showLook(presence_, {.text = presenceWords_}); }
         if (!tick) return;
         deskTick_.restart();
         refreshWorkBadges(); tickConsole();
@@ -2864,7 +2827,7 @@ private:
     {
         const bool moved = noticeWait_.advance(noticeWaitWords_, elapsed);
         if (!moved && noticeWait_.wait().hidden()) return;
-        if (presentWait(notice_, noticeWait_)) { noticeDismiss_.stop(); notice_->setVisible(true); notice_->raise(); }
+        if (presentWait(notice_, noticeWait_)) { noticeDismiss_.stop(); notice_->setVisible(true); raiseInOrder({notice_}); }
         else if (noticeWait_.wait().hidden()) notice_->setVisible(false);
     }
     QJsonObject noticeWaitStatus() const { return noticeWait_.status(); }
@@ -2876,7 +2839,7 @@ private:
         notice_->setVisible(!words.isEmpty());
         if (words.isEmpty()) { noticeDismiss_.stop(); return; }
         updateSuggestionOverlay();
-        notice_->raise();
+        raiseInOrder({notice_});
         // Longer messages stay up longer.
         using P = DeskPace;
         noticeDismiss_.start(std::clamp(int(P::noticeBase + words.size() * P::noticePerChar), P::noticeShortest, P::noticeLongest));
@@ -2891,7 +2854,7 @@ private:
     {
         ++composerGeneration_; invalidateSearchIntent();
         const QSignalBlocker block(message_);
-        message_->setPlainText(words);
+        showLook(message_, {.plainText = words});
         auto cursor = message_->textCursor();
         cursor.setPosition(std::clamp(anchor, 0, static_cast<int>(words.size())));
         cursor.setPosition(std::clamp(position, 0, static_cast<int>(words.size())), QTextCursor::KeepAnchor);
@@ -3632,7 +3595,7 @@ private:
         if (consoleView_ == QStringLiteral("konzola"))
             words += unseenMessages_ ? QStringLiteral(" (samo konzola, skrivenih poruka: %1)").arg(unseenMessages_) : QStringLiteral(" (samo konzola)");
         else if (consoleView_ == QStringLiteral("razgovor")) words += QStringLiteral(" (samo razgovor)");
-        showLook(presence_, {.text = words});
+        presenceWords_ = words; presenceDue_ = true;
     }
     void putInComposer(const QString& line)
     {
@@ -3727,7 +3690,7 @@ private:
         return {{QStringLiteral("view"), consoleView_}, {QStringLiteral("attached"), commands_ && commands_->hasConsole()},
                 {QStringLiteral("jobs"), jobs}, {QStringLiteral("notes"), notes}, {QStringLiteral("unseenMessages"), unseenMessages_},
                 {QStringLiteral("history"), QJsonArray::fromStringList(history_.mid(std::max<qsizetype>(0, history_.size() - DeskLimits::statusHistory)))},
-                {QStringLiteral("browsingHistory"), browsingHistory()}, {QStringLiteral("presence"), presence_->text()}};
+                {QStringLiteral("browsingHistory"), browsingHistory()}, {QStringLiteral("presence"), presenceWords_}};
     }
     quint64 nextJobId() const { return nextJob_; }
     using Done = std::function<void(QJsonObject, QString)>;
@@ -4118,7 +4081,7 @@ private:
         call(path, nullptr, [this, receipts, service](QJsonObject data, QString error) {
             if (service != serviceGeneration_) return;
             chatBusy_ = false;
-            if (!error.isEmpty()) { showLook(presence_, {.text = QStringLiteral("DJ veza: ") + error}); observeDjPresence({}); return; }
+            if (!error.isEmpty()) { presenceWords_ = QStringLiteral("DJ veza: ") + error; observeDjPresence({}); return; }
             const auto incoming = data.value(QStringLiteral("messages")).toArray();
             const bool withdrawn = withdrawMessages(data.value(QStringLiteral("withdrawnMessageIds")).toArray());
             const auto dj = data.value(QStringLiteral("dj")).toObject();
@@ -4367,6 +4330,7 @@ private:
     qint64 presenceWatermarkDeadline_ = 0;
     int presenceActiveCount_ = 0;
     bool presenceKnown_ = false, presenceSeen_ = false, presenceDue_ = false;   // presenceDue_: shown with the next frame (stepFrame)
+    QString presenceWords_ = presenceBase_;   // the line above the transcript (showPresence), shown with the next frame
     qint64 lastSentId_ = 0;
     int savedQueryCursor_ = 0, savedQueryAnchor_ = 0;
     QJsonObject selectedTrack_;
@@ -4504,7 +4468,7 @@ public:
         formations_ = party::Formations::acquire(cube_, this);
         // The act's props keep clear of the stage's own panels.
         if (formations_) formations_->setPanels(this, [this] { return panelRegions(); });
-        show(); raise();
+        show(); raiseInOrder({this});
     }
     ~PartyStage() override
     {
@@ -4943,7 +4907,7 @@ protected:
         if ((e->type() == QEvent::Enter || e->type() == QEvent::Leave) && isControl(o))
             QMetaObject::invokeMethod(this, [this] { applyControlCover(); }, Qt::QueuedConnection);
         if (o == cube_) {
-            if (e->type() == QEvent::Resize) { setGeometry(cube_->rect()); raise(); updatePlaybackControl(); }
+            if (e->type() == QEvent::Resize) { setGeometry(cube_->rect()); raiseInOrder({this}); updatePlaybackControl(); }
             if (e->type() == QEvent::MouseButtonRelease) {
                 auto* mouse = static_cast<QMouseEvent*>(e);
                 if (mouse->button() == Qt::LeftButton && requestRect_.contains(mouse->position())) {
@@ -6136,7 +6100,7 @@ private:
                 if (text(payload, "timing") == QStringLiteral("none")) {
                     QStringList words;
                     for (const auto value : payload.value(QStringLiteral("lines")).toArray()) words.append(text(value.toObject(), "text"));
-                    sourceLyricsText_->setPlainText(words.join(QChar('\n')));
+                    showLook(sourceLyricsText_, {.plainText = words.join(QChar('\n'))});
                 }
             } else if (code == 409 && text(payload, "code") == QStringLiteral("stale_target")) {
                 sourceLyricsError_ = QStringLiteral("Pjesma ili uređaj su se promijenili. Čekam potvrđeno stanje.");
@@ -6495,7 +6459,7 @@ private:
                 const double shown = staticTextShown();
                 sourceLyricsFade_->setEnabled(shown < 1); sourceLyricsFade_->setOpacity(shown);
                 if (shown <= 0) sourceLyricsText_->hide();
-                else if (!sourceLyricsText_->isVisible() && isVisible()) { sourceLyricsText_->show(); sourceLyricsText_->raise(); }
+                else if (!sourceLyricsText_->isVisible() && isVisible()) { sourceLyricsText_->show(); raiseInOrder({sourceLyricsText_}); }
                 karaokeGeometry_.insert(QStringLiteral("lineBounds"), rectJson(sourceLyricsText_->geometry()));
             }
         } else {
