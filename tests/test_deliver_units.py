@@ -1023,7 +1023,7 @@ class SourceComparison(unittest.TestCase):
             self.assertIn("opens", subprocess.run(["nm", "-C", str(output)], capture_output=True, text=True).stdout)
 
 
-class HistoricalDeliveryReplay(unittest.TestCase):
+class HistoricalDeliveryFixture(unittest.TestCase):
     UNIT = "model.cpp"
     BASE = "0x22000000"
 
@@ -1108,6 +1108,8 @@ set_property(TARGET model PROPERTY POSITION_INDEPENDENT_CODE ON)
             return deliver_units.delivery_history.verify(module or self.module, self.identity, {}, (), self.repo,
                                                          self.build, Path(replay), {self.UNIT: self.entry.output})
 
+
+class HistoricalDeliveryReplay(HistoricalDeliveryFixture):
     def test_historical_link_does_not_make_the_old_helper_or_layout_current(self):
         from compile_snippet import derive_unit_command
         from inline_set import HostImage
@@ -1201,6 +1203,65 @@ set_property(TARGET model PROPERTY POSITION_INDEPENDENT_CODE ON)
         deliver_units.historical_dependencies([dependent, earlier])
         self.assertFalse(proof.verified)
         self.assertIn("verified mapped image for earlier dependency prior", proof.missing)
+
+
+class HistoricalSupersession(HistoricalDeliveryFixture):
+    def baseline(self):
+        proof = self.verify()
+        self.assertTrue(proof.verified)
+        proof.mapped = True
+        member = proof.members["replacement"]
+        self.target = int(member["host"], 16)
+        self.entry = {"entry": member["host"], "selectedOwner": "old", "selectedBinding": "17"}
+        old = deliver_units.EarlierDelivery(
+            "old", str(self.module), {self.UNIT: None},
+            {"replacement": {"role": "entry", "host": self.target,
+                             "replacement": int(member["replacement"], 16)}},
+            deliver_units.file_definitions(str(self.module)), history=proof, binding_ids=("17",))
+        return old
+
+    def test_proposal_replaces_observed_selection_and_keeps_live_state(self):
+        from compile_snippet import derive_unit_command
+        from inline_set import HostImage
+
+        self.header.write_text("struct Held { int value; };\ninline int old_helper() { return 23; }\n")
+        old = self.baseline()
+        old.history.ownedObjects["owned_state"]["changed"] = True
+        proposed = self.root / "new.s"
+        from compile_snippet import load_database
+        context, = load_database(self.build / "compile_commands.json")
+        deliver_units.run_command(derive_unit_command(context, "assemble", proposed,
+                                  extra=deliver_units.REBUILD_OPTIONS), context.directory)
+        deliver_units.compare_proposed_delivery(old, HostImage(self.module), {self.UNIT: proposed}, self.root)
+        deliver_units.historical_dependencies([old])
+        plan = deliver_units.delivery_supersession.propose([old], {("replacement", self.target)}, [self.entry])
+        self.assertEqual(plan["conflicts"], [])
+        self.assertFalse(plan["admitted"])
+        selected, = plan["modules"][0]["selections"]
+        self.assertEqual((selected["selectedBinding"], selected["expectedOwner"], selected["proposed"]),
+                         ("17", "proposed delivery", "replace selection"))
+        owned, = plan["modules"][0]["ownedObjects"]
+        self.assertEqual((owned["changed"], owned["expectedOwner"], owned["proposed"]), (True, "old", "retain"))
+        self.assertTrue(any(p["subject"] == "owned_state" for p in plan["missingProofs"]))
+
+    def test_nominal_helper_candidate_does_not_replace_its_retained_caller(self):
+        old = self.baseline()
+        helper = old.definitions["first_helper"][0]
+        caller = old.definitions["replacement"][0]
+        old.history.proposed[self.UNIT] = {"changedLinkedDefinitions": {"first_helper": "changed"}}
+        deliver_units.historical_dependencies([old])
+        proposal = deliver_units.delivery_supersession.propose([old], {("first_helper", helper)}, [self.entry])
+        conflict, = proposal["conflicts"]
+        self.assertEqual(conflict["caller"], "replacement")
+        self.assertGreaterEqual(int(conflict["at"], 16), caller)
+        self.assertEqual(proposal["modules"][0]["selections"][0]["proposed"], "retain")
+
+    def test_unverified_dependency_refuses_retirement(self):
+        old = self.baseline()
+        old.history.recordedDependencies = ["missing"]
+        plan = deliver_units.delivery_supersession.propose([old], {("replacement", self.target)}, [self.entry])
+        self.assertTrue(any(row["subject"] == "missing" for row in plan["conflicts"]))
+        self.assertFalse(plan["admitted"])
 
 
 if __name__ == "__main__":

@@ -409,6 +409,8 @@ def deliver_command(client: AgentClient, args: argparse.Namespace) -> tuple[int,
         result = {"refused": refused.reasons}
         if history := getattr(refused, "earlier_deliveries", []):
             result["earlierDeliveries"] = history
+        if supersession := getattr(refused, "supersession", None):
+            result["supersession"] = supersession
         return 1, result
     if args.dry_run or args.build_only or delivery.module is None:
         return 0, delivery.to_json()

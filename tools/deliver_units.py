@@ -54,6 +54,7 @@ if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
 import delivery_history  # noqa: E402
+import delivery_supersession  # noqa: E402
 import elf_file  # noqa: E402
 import immutable_readers  # noqa: E402
 import module_interface  # noqa: E402
@@ -74,6 +75,7 @@ from inline_patch import (  # noqa: E402
     check_module_layout,
     compare_objects,
     choose_module_base,
+    host_layout,
     demangle,
     reproduction_difference,
     run_command,
@@ -786,6 +788,8 @@ class EarlierDelivery:
     # An offline fixture reads its own file. Live planning supplies a pinned
     # descriptor whose lifetime covers all ELF reads for this plan.
     pin: elf_file.PinnedMapping | None = None
+    binding_ids: tuple[str, ...] = ()
+    words: tuple[dict[str, Any], ...] = ()
 
     @property
     def image_file(self) -> pathlib.Path:
@@ -853,7 +857,8 @@ def earlier_deliveries(client: Any, pid: int, opened: ExitStack) -> list[Earlier
                      for m in status.get("members", [])},
             definitions=file_definitions(str(pinned.file)), dependencies=tuple(identity.get("usesDeliveries", [])),
             changed_objects=tuple(status.get("ownChanged", [])), identity=identity, mapped=(pinned.ranges[0][0], pinned.ranges[-1][1]),
-            pin=pinned))
+            pin=pinned, binding_ids=tuple(str(i) for i in status.get("bindingIds", [])),
+            words=tuple(status.get("words", []))))
     return found
 
 
@@ -871,6 +876,7 @@ class EarlierDeliveryRefused(PatchRefused):
     def __init__(self, reasons: list[dict[str, str]], earlier: Iterable[EarlierDelivery]) -> None:
         super().__init__(reasons)
         self.earlier_deliveries = earlier_history(earlier)
+        self.supersession: dict[str, Any] | None = None
 
 
 def earlier_refusal(delivery: EarlierDelivery, name: str,
@@ -950,9 +956,11 @@ def own_calls_to_changed_definitions(delivery: EarlierDelivery, calls: set[tuple
         if target not in changed:
             continue
         name, row = changed[target]
-        owner = next((symbol for start, end, symbol in defined if start <= at < end), None)
-        row.setdefault("referencesToChangedDefinitions", []).append({"at": hex(at), "caller": owner,
-                                                                      "target": name, "kind": kind})
+        owner = next(((start, symbol) for start, end, symbol in defined if start <= at < end), None)
+        row.setdefault("referencesToChangedDefinitions", []).append({
+            "at": hex(at), "caller": owner[1] if owner else None,
+            "callerAddress": hex(owner[0]) if owner else None,
+            "target": name, "targetAddress": hex(target), "kind": kind})
 
 
 def verify_earlier_history(earlier: list[EarlierDelivery], image: HostImage,
@@ -1533,7 +1541,23 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
     for delivery in earlier:
         overlap = sorted(delivery.units.keys() & compiled.keys())
         if delivery.module_id not in same_tree and (overlap or not delivery.units):
-            raise earlier_refusal(delivery, ", ".join(overlap) or delivery.path, earlier)
+            error = earlier_refusal(delivery, ", ".join(overlap) or delivery.path, earlier)
+            if dry_run:
+                affected = set(source_changed) | set(optimized_differs) | named
+                for old in earlier:
+                    if old.history:
+                        for report in old.history.proposed.values():
+                            affected.update(report.get("changedLinkedDefinitions", {}))
+                            affected.update(call["caller"].removesuffix(".cold")
+                                            for call in report.get("referencesToChangedDefinitions", ())
+                                            if call.get("caller"))
+                observed_base, _, _ = host_layout(pid)
+                candidates = {(name, observed_base + symbol.address)
+                              for name in affected if chosen(name) and name in tree_source_names
+                              for symbol in image.lookup(name) if symbol.kind == "FUNC"}
+                error.supersession = delivery_supersession.propose(earlier, candidates,
+                                                                  client.request("patch.entries"))
+            raise error
         if duplicate_adapters := sorted(delivery.members.keys() & adapters.keys()):
             raise refuse(", ".join(duplicate_adapters), f"earlier delivery {delivery.module_id} already binds them",
                          "keep those bindings or arrange to replace that delivery while preserving its state")
