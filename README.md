@@ -1810,6 +1810,87 @@ keep values in registers they know it leaves alone. `patch.check` says, before
 anything is built, which entries the core would refuse and why. The details
 and the refusals are in `tools/inline_set.py` and `tools/inline_patch.py`.
 
+### Bringing the host's own code to the tree's version
+
+A host is never restarted, so a change to its own code (src/agent, the
+application's units) reaches it as a delivery: the changed functions compiled
+from the tree, against the unit as the host was built, and bound over the
+host's functions as one set by a module.
+
+```bash
+python3 tools/agentctl.py patch --deliver src/agent/trap_gateway.cpp --deliver src/agent/patch_service.cpp \
+    --function @src/agent/trap_gateway.cpp --function <symbol> --dry-run --workdir <dir>
+python3 tools/agentctl.py patch --deliver ... --build-only --workdir <dir>
+python3 tools/agentctl.py call snippet.load --params '{"path": "<module>", "acceptHeaders": [...]}'
+python3 tools/agentctl.py run --id <module> --request '{"action": "status"}'
+python3 tools/agentctl.py run --id <module> --request '{"action": "bind"}'
+```
+
+`--dry-run` prints the plan and builds nothing; `--build-only` builds the
+module and does not load it, so a procedure loads and binds it in separate
+steps; without either, agentctl loads and binds it at once. The plan is worked
+out in this order, and each step refuses with what blocks it and what would
+remove it (`tools/deliver_units.py`):
+
+1. The base: the commit the host was built from, from `hello`'s `builtFrom`,
+   or, for a host built before its record held the revision, searched among
+   the commits whose header blobs are the host's record's.
+2. The proof: the base's units, compiled with the build's own options against
+   the host's headers, reproduce every function of those units the host has.
+3. The set: a function is changed in source when its unoptimized code differs
+   between base and tree or the tree removed it; the host functions holding an
+   inlined copy of one are affected too. The functions the operator names
+   (`--function SYMBOL`, or `@UNIT` for a unit's) are taken; the other
+   affected ones are listed as left at the host's version, and functions whose
+   source is unchanged but compile differently are listed as such.
+4. The entries: the planner's answer (`patch.check`) for every function bound
+   at its entry. An entry the planner refuses is rebuilt when every caller is
+   in the set, or reached through the data words that hold its address (the
+   address-word route, `&name@0x<offset>` through `patch_bind_slot`), which a
+   function the host copies from its own table into each invocation's struct
+   is reached by.
+5. Functions only the base has: unreachable once the set is bound, left at
+   the host's version when not chosen, or bound to an adapter, a function of
+   the base's signature in the delivery's inputs (`--adapter BASE=FUNCTION
+   --adapter-source FILE`) that calls the tree's code; otherwise refused.
+6. What the rebuilt code refers to: the host's objects and unchanged
+   functions at the host's addresses, the tree-only code as the module's own,
+   and names an earlier delivery bound in the host already holds resolved
+   into that module; a call into a changed function outside the set, or a
+   name nothing in the process defines, refuses.
+7. Objects: one the tree no longer has may be read only by functions in the
+   set or left unreachable, and bind checks that its bytes still equal its
+   initial bytes in the executable file; one whose initial content the tree
+   changed is taken as the module's own when it is read-only, and refuses
+   when it is writable.
+8. Layouts: every class whose objects pass between the delivered code and the
+   host's is compared between base and tree from debug information, enums by
+   value. A class that differs refuses, unless it is declared in an unnamed
+   namespace and only the set's code creates and uses its objects.
+9. Admission: the module's interface record covers the delivered units, and
+   the load accepts exactly the headers that differ from the host's record.
+10. The build: the module is linked for an address near the host, and every
+    symbol it leaves to the dynamic loader is defined by the host or its
+    libraries.
+
+At bind the module checks again, before it writes, that it is loaded where it
+was linked, that every entry is at its address, the delivery's precondition
+(`--precondition`, a function of the inputs that answers why the host is not
+in the state the delivery starts from), and the retired objects; its status
+reports each of these first. It binds the set all or none, then the words,
+and unbinds the set when a word is refused. A function that ran only at the
+host's start and is not called again gains nothing from being rebound; its
+change takes effect through a run-once function at bind (`--at-bind`), which
+the delivery takes as an input like an adapter.
+
+A delivery can be unbound (`{"action": "unbind"}`, or the module's release)
+until one of its own objects that a function with a copy in the host uses
+differs from what it held at load: the host's code would then run again
+without the state that object holds, so from then on the module refuses, and
+the delivery stays for the life of the process. A restart of the host starts
+the executable as it was built and loses every delivery; the next host gets
+the change from its build.
+
 ### Writing safely
 
 For the step function, the build declares that its only caller runs on the

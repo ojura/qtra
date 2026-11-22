@@ -455,6 +455,32 @@ into them do not pass through the entry.
   `patch_bind` would refuse with. Tools ask it before
   building a replacement the host would refuse.
 
+#### A delivery module
+
+`agentctl patch --deliver` (tools/deliver_units.py, README "Bringing the
+host's own code to the tree's version") builds a module from the shell
+`src/agent/inline_patch_module.cpp` that binds a set of the host's functions
+to the tree's code. It runs under `gui` and answers three requests:
+- `{"action": "status"}`: `bound`, the binding ids, each member with its role
+  (`entry`, bound at its entry; `rebuilt`, reached only through the module's
+  code), its host address and its replacement; each word it binds (`at`,
+  `holds`, `holdsTheFunction`, `holdsTheReplacement`, `pageProtection`,
+  `bindingId`); the checks bind makes before it writes: `placed` (loaded at the
+  address it was linked for, every entry at its recorded address) with
+  `placement` saying why not, `precondition` (null when the host is in the
+  state the delivery starts from), and each retired object's
+  `equalsInitialBytes`; `ownChanged`, the module's own objects that differ from
+  their content at load, and `ownChangedBlockingRelease`, those of them that
+  stop a release; `atBindRan`; and `identity`, the base, the tree and each
+  unit's blobs.
+- `{"action": "bind"}`: the checks, then the set through `patch_bind_set`
+  (all or none), then the words through `patch_bind_slot`, unbinding the set
+  when a word is refused (`failedWord`), then the run-once function at bind if
+  the delivery has one (`atBindFailed` unbinds everything again).
+- `{"action": "unbind"}` and the module's release: the words, then the set;
+  refused while `ownChangedBlockingRelease` is not empty, after which the
+  delivery stays for the life of the process.
+
 ### Explicitly unsafe operations
 
 Available only with `QT_RUNTIME_AGENT_UNSAFE=1` or `--unsafe-agent`:

@@ -11,65 +11,11 @@ as the host was built (the base), and binds what differs. Everything it says
 about the host is read from the host the client is connected to and from its
 executable. agentctl patch --deliver is its command line.
 
-What it does, in order (each step refuses with what blocks it and what
-removes it):
-
-  1. The base. The host reports the commit it was built from in hello
-     (builtFrom, from its interface record), and the record holds each unit's
-     blob. A host built before c21714d, whose record has neither, is searched
-     for: commits not younger than its executable, narrowed to those whose
-     header blobs are the record's, newest first. Only such hosts need the
-     search (host 1298301 is one), and it is removed once all of them have
-     ended.
-  2. Proof of base and context. The base's unit, compiled with the build's own
-     context against the host's headers (module_interface.overlay), has to
-     reproduce the host's code for every function of the unit the host has
-     (inline_patch.reproduction_difference). The first candidate that does is
-     the base.
-  3. The set. A function is changed in source when its code compiled without
-     optimization differs between base and tree, or when only one side defines
-     it and it is not an inline function or a template instance. A host
-     function is affected when it is changed in source or contains an inlined
-     copy of one (inline_set.compute_set over the host's inline graph). The
-     set is the affected functions the operator chose (all of them when none
-     are named). The other affected ones are listed as left at the host's
-     version; a function whose optimized code differs but is not affected is
-     the same source compiled differently, and is listed as such.
-  4. What the rebuilt code refers to: the host's objects and unchanged
-     functions at the host's addresses, members and tree-only code as the
-     module's own (inline_patch.Extractor). A changed function that is not a
-     member, reached by the rebuilt code, refuses; so does a module-own object
-     the unit's initializer writes, since a delivery takes functions and not
-     the unit's initializer.
-  5. Old code that stays reachable. A function the base has and the tree lacks
-     (or gives another signature) is reachable when a caller outside the set,
-     a copy of a word's old value, or a loaded module's import reaches it. A
-     chosen one then needs an adapter of the delivery's inputs, a function of
-     the base's signature calling the tree's code, or the delivery is refused;
-     one the operator did not choose is left at the host's version with its
-     callers.
-  6. State. Every class whose objects pass between the delivered code and the
-     host's code is compared between base and tree, from -g compilations of
-     both. A class whose layout differs refuses the delivery, unless it is
-     declared in an unnamed namespace and its objects are created and used
-     only by the set's code (used_only_by_the_set). A host object that the
-     tree no longer has may only be read by host functions that are in the set
-     or that the set leaves unreachable, and at bind the module compares the
-     object's bytes in memory with its initial bytes as stored in the
-     executable file (zeros for .bss): equal bytes show that the host never
-     wrote to it.
-  7. Admission. The module's interface record covers the rebuilt units, and
-     the load accepts exactly the headers that differ between the host's
-     record and the module's.
-  8. Entries. The planner's answer for every entry member (patch.check). An
-     entry it refuses is reached through the words that hold its address when
-     those are its only uses (src/agent/got_site.h, "&name"), listing each word
-     and the functions that read it; otherwise the delivery is refused.
-  9. Bind and release. The set is bound all or none (patch_bind_set), then the
-     words; release unbinds the words and then the set, and refuses while one
-     of the module's own objects differs from what it held at load.
- 10. The module, its table and the delivery's adapters are written to the work
-     directory, outside the repository.
+The plan's steps, in the order this module makes them, and the checks the
+module makes at bind, are described in README.md ("Bringing the host's own code
+to the tree's version"), and the comments below ("# 3:", "# 8:") carry the
+same numbers. The module, its table and the
+delivery's adapters are written to the work directory, outside the repository.
 
 Limits of this version, each with what removes it:
 - A retired host object whose initial bytes are stored in the file (not
@@ -1210,7 +1156,7 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
     # host's copy of one that changed in source.
     changed = sorted(affected)
 
-    # 8: the planner on every entry, and the words of an entry it refuses.
+    # 4: the planner on every entry, and the words of an entry it refuses.
     words: list[dict[str, Any]] = []
     # The planner's answer for every entry member and adapter target, kept in
     # the plan beside each.
@@ -1305,7 +1251,7 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
     if entry_answers:
         raise PatchRefused([r.to_json() for r in entry_answers])
 
-    # 4, 6 and the module's own objects: extraction from the tree's assembly.
+    # 6 and 7: extraction from the tree's assembly.
     host_base, module_base = choose_module_base(pid)
     # The delivered code finds names in the host and in the earlier deliveries.
     resolving = ImageWithDeliveries(image, host_base, earlier, current_blobs)
@@ -1427,7 +1373,7 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
         extractor.run()
         if extractor.refusals:
             raise PatchRefused(extractor.refusals)
-        # 4: a changed function outside the set, reached by the rebuilt code,
+        # 6: a changed function outside the set, reached by the rebuilt code,
         # would run the host's old copy, unless an earlier delivery of the same
         # tree already runs it (its entry is redirected, or the name resolves
         # into that module).
@@ -1438,7 +1384,7 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
             raise refuse(", ".join(stale), "the delivered code calls these, which differ in the tree and "
                          "are not delivered, so it would call the host's old copies",
                          "deliver them too (name them)")
-        # 4 (b): a module-own object the unit's initializer writes.
+        # 7: a module-own object the unit's initializer writes.
         initializers = [c for c in unit_asm.chunks if c.section.startswith(".text.startup")]
         own_objects = [b.symbol for b in extractor.bindings.values()
                        if b.to == "module" and b.kind in ("global", "file-local static",
@@ -1475,7 +1421,7 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
         source = workdir / "tree" / (pathlib.Path(unit).stem + ".members.s")
         source.write_text(extractor.assembly())
         extracted_sources.append((work["entry"], source))
-        # 6, case 3: host objects the tree no longer has.
+        # 7: host objects the tree no longer has.
         for name in work["retiredObjects"]:
             hosts = [s for s in image.lookup(name) if not s.local or s.file == work["file"]]
             if not hosts:
@@ -1507,7 +1453,7 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
                             "image": 0 if zero else 1, "section": section.name if section else "?",
                             "fileBytes": file_bytes.hex() if not zero else "zero-filled at load",
                             "usedBy": referencing})
-        # 6: class layouts the members reach.
+        # 8: class layouts the members reach.
         base_g = workdir / "layout" / (pathlib.Path(unit).stem + ".base.o")
         tree_g = workdir / "layout" / (pathlib.Path(unit).stem + ".tree.o")
         base_g.parent.mkdir(parents=True, exist_ok=True)
@@ -1537,7 +1483,7 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
             reached_by = {m for m, text in texts.items() if binding.symbol in text} or {"(the module's code)"}
             for name in type_names(binding.symbol):
                 crossing.setdefault(name, set()).update(reached_by)
-    # 6: each of those classes must compare equal, together with the classes
+    # 8: each of those classes must compare equal, together with the classes
     # it contains as members or as template arguments of members' types. A
     # project class that neither build's debug information describes is
     # listed as not compared. A class that differs is admitted only when
@@ -1590,7 +1536,7 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
             # value it does not know; the plan lists the new values for that check.
             entry["enumeratorsAdded"] = added
         layouts.append(entry)
-    # 7: the headers the load accepts, from the units as the tree compiles them
+    # 9: the headers the load accepts, from the units as the tree compiles them
     # (the shell and the adapters add theirs when the module is built).
     accept_now = differing_headers
     for word in words:
@@ -1614,7 +1560,7 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
     if dry_run:
         return delivery
 
-    # Build the module: the extracted units, the adapters, the shell.
+    # 10: build the module: the extracted units, the adapters, the shell.
     objects = []
     for entry, source in extracted_sources:
         built = source.with_suffix(".o")
@@ -1683,7 +1629,7 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
         raise refuse(str(module), "the module needs symbols that it does not define and that the host's "
                      "loader cannot resolve: "
                      + ", ".join(unresolved), "deliver the units that define them")
-    # 7: the module's record covers what its code read: the shell, the units
+    # 9: the module's record covers what its code read: the shell, the units
     # as the tree has them, the adapters.
     shell = derive_unit_command(context, "compile", workdir / "shell.o", source=MODULE_SOURCE,
                                 extra=["-include", str(table)])
