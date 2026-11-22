@@ -18,10 +18,9 @@
 // used only when its device and inode are the mapping's and its build-id note
 // is the one in the loaded image's memory, so a file replaced by a rebuild,
 // by copy and rename or by a write in place is refused, never read for the
-// symbols of another build. An object whose .symtab was stripped could have
-// it supplied by its detached debug file, which debuggers find by build id
-// (/usr/lib/debug/.build-id/<2 hex>/<rest>.debug): reading that file instead
-// is a lookup by the build id this file already reads, and is not built.
+// symbols of another build. If the verified file lacks .symtab, GNU build-ID
+// and debuglink paths are searched for a companion with the loaded build ID.
+// When the runtime ELF gives a debuglink CRC, the companion must match it too.
 //
 // Plain C++ and libc, so a module compiles it in to resolve a function the
 // host's find_symbol does not answer (a local function of another object, or
@@ -70,6 +69,9 @@ public:
     // The GNU build-id note as lowercase hex, empty when the file has none.
     [[nodiscard]] std::string buildId() const;
 
+    // The GNU debuglink CRC-32 of the exact bytes read from the file.
+    [[nodiscard]] std::uint32_t debugLinkCrc() const;
+
 private:
     struct Section {
         std::uint32_t nameOffset = 0;
@@ -99,8 +101,8 @@ struct LoadedObject {
     std::uintptr_t bias = 0;
     // The build id in the loaded image's memory, as hex.
     std::string buildId;
-    // How the file was opened: "map_files", "exe" or "path"; empty when it
-    // could not be read, and readError then says why.
+    // Where symbols were read: "map_files", "exe", "path", or the debug
+    // companion's discovery method and path. Empty on failure; see readError.
     std::string openedBy;
     std::string readError;
     bool hasSymtab = false;

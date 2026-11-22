@@ -3,6 +3,7 @@
 #include "agent/elf_note.h"
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <charconv>
 #include <cstdio>
@@ -159,18 +160,18 @@ void ElfFile::parse()
     }
     std::memcpy(&header, m_data.data(), sizeof header);
     if (std::memcmp(header.e_ident, ELFMAG, SELFMAG) != 0 || header.e_ident[EI_CLASS] != ELFCLASS64
-        || header.e_shoff == 0 || header.e_shstrndx == SHN_UNDEF
-        || header.e_shentsize < sizeof(Elf64_Shdr)) {
+        || header.e_ident[EI_DATA] != ELFDATA2LSB || header.e_shoff == 0
+        || header.e_shstrndx == SHN_UNDEF || header.e_shentsize < sizeof(Elf64_Shdr)) {
         m_error = m_name + " is not a 64-bit ELF file with section headers";
+        return;
+    }
+    if (header.e_shoff > m_data.size()
+        || header.e_shnum > (m_data.size() - header.e_shoff) / header.e_shentsize) {
+        m_error = m_name + "'s section headers run past the end of the file";
         return;
     }
     for (std::size_t index = 0; index < header.e_shnum; ++index) {
         const std::uint64_t at = header.e_shoff + index * header.e_shentsize;
-        if (at + sizeof(Elf64_Shdr) > m_data.size()) {
-            m_error = m_name + "'s section headers run past the end of the file";
-            m_sections.clear();
-            return;
-        }
         Elf64_Shdr raw{};
         std::memcpy(&raw, m_data.data() + at, sizeof raw);
         m_sections.push_back(Section{raw.sh_name, raw.sh_type, raw.sh_offset, raw.sh_size, raw.sh_link,
@@ -187,12 +188,12 @@ void ElfFile::parse()
 std::string ElfFile::sectionName(const Section& section) const
 {
     const Section& names = m_sections[m_names];
-    const std::uint64_t at = names.offset + section.nameOffset;
-    if (at >= m_data.size()) {
+    if (names.offset > m_data.size() || names.size > m_data.size() - names.offset
+        || section.nameOffset >= names.size) {
         return {};
     }
-    const char* begin = m_data.data() + at;
-    return std::string(begin, ::strnlen(begin, m_data.size() - at));
+    const char* begin = m_data.data() + names.offset + section.nameOffset;
+    return std::string(begin, ::strnlen(begin, names.size - section.nameOffset));
 }
 
 const ElfFile::Section* ElfFile::find(const char* name) const
@@ -225,7 +226,8 @@ std::vector<ElfSymbol> ElfFile::symbols(const char* table) const
 {
     std::vector<ElfSymbol> out;
     const Section* found = find(table);
-    if (found == nullptr || found->link >= m_sections.size() || found->entrySize < sizeof(Elf64_Sym)
+    if (found == nullptr || (found->type != SHT_SYMTAB && found->type != SHT_DYNSYM)
+        || found->link >= m_sections.size() || found->entrySize < sizeof(Elf64_Sym)
         || found->offset > m_data.size() || found->size > m_data.size() - found->offset) {
         return out;
     }
@@ -264,6 +266,26 @@ std::string ElfFile::buildId() const
         }
     }
     return {};
+}
+
+std::uint32_t ElfFile::debugLinkCrc() const
+{
+    static constexpr auto table = [] {
+        std::array<std::uint32_t, 256> values{};
+        for (std::uint32_t index = 0; index < values.size(); ++index) {
+            std::uint32_t crc = index;
+            for (int bit = 0; bit < 8; ++bit) {
+                crc = (crc >> 1U) ^ ((crc & 1U) ? 0xedb88320U : 0);
+            }
+            values[index] = crc;
+        }
+        return values;
+    }();
+    std::uint32_t crc = 0xffffffffU;
+    for (const unsigned char byte : m_data) {
+        crc = (crc >> 8U) ^ table[(crc ^ byte) & 0xffU];
+    }
+    return crc ^ 0xffffffffU;
 }
 
 namespace {
@@ -410,6 +432,92 @@ int openMappedFile(const Mapping& mapping, const bool mainProgram, std::string& 
     return -1;
 }
 
+struct DebugLink {
+    std::string name;
+    std::uint32_t crc = 0;
+};
+
+std::optional<DebugLink> debugLink(const ElfFile& file, std::string& refused)
+{
+    std::string bytes;
+    if (!file.hasSection(".gnu_debuglink")) {
+        return std::nullopt;
+    }
+    if (file.section(".gnu_debuglink", bytes)) {
+        const std::size_t end = bytes.find('\0');
+        if (end != std::string::npos && end > 0) {
+            const std::size_t crcAt = (end + 4) & ~std::size_t{3};
+            const std::string name = bytes.substr(0, end);
+            if (crcAt <= bytes.size() && bytes.size() - crcAt == sizeof(std::uint32_t)
+                && name != "." && name != ".." && name.find('/') == std::string::npos) {
+                DebugLink link{name};
+                std::memcpy(&link.crc, bytes.data() + crcAt, sizeof link.crc);
+                return link;
+            }
+        }
+    }
+    refused = "; the runtime ELF has an invalid .gnu_debuglink (expected a basename and CRC)";
+    return std::nullopt;
+}
+
+std::vector<ElfSymbol> separateSymbols(const ElfFile& runtime, const std::string& mappedPath,
+                                       const std::string& buildId, std::string& openedBy,
+                                       std::string& tried)
+{
+    const std::string debugRoot = "/usr/lib/debug";
+    const auto link = debugLink(runtime, tried);
+    std::vector<std::pair<std::string, std::string>> candidates;
+    if (buildId.size() > 2) {
+        candidates.emplace_back("build-id", debugRoot + "/.build-id/" + buildId.substr(0, 2)
+                                            + "/" + buildId.substr(2) + ".debug");
+    }
+    if (link && !mappedPath.empty() && mappedPath.front() == '/') {
+        const std::string directory = mappedPath.substr(0, mappedPath.rfind('/') + 1);
+        candidates.emplace_back("debuglink", directory + link->name);
+        candidates.emplace_back("debuglink", directory + ".debug/" + link->name);
+        candidates.emplace_back("debuglink", debugRoot + directory + link->name);
+    }
+    for (const auto& [how, path] : candidates) {
+        // An unexpected FIFO in a debug-file location must not block the host.
+        const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+        if (fd < 0) {
+            const int code = errno;
+            tried += "; " + path + ": " + std::strerror(code);
+            continue;
+        }
+        struct stat status {};
+        if (::fstat(fd, &status) != 0 || !S_ISREG(status.st_mode)) {
+            ::close(fd);
+            tried += "; " + path + ": not a readable regular file";
+            continue;
+        }
+        const ElfFile companion = ElfFile::fromDescriptor(fd, path);
+        ::close(fd);
+        if (!companion.valid()) {
+            tried += "; " + companion.error();
+            continue;
+        }
+        const std::string companionId = companion.buildId();
+        if (companionId != buildId) {
+            tried += "; " + path + ": build ID mismatch (file "
+                + (companionId.empty() ? "has no build ID" : companionId) + ", loaded " + buildId + ")";
+            continue;
+        }
+        if (link && companion.debugLinkCrc() != link->crc) {
+            tried += "; " + path + ": GNU debuglink CRC mismatch";
+            continue;
+        }
+        auto symbols = companion.symbols(".symtab");
+        if (symbols.empty()) {
+            tried += "; " + path + ": no readable .symtab";
+            continue;
+        }
+        openedBy = how + " debug file " + path;
+        return symbols;
+    }
+    return {};
+}
+
 std::mutex objectsLock;
 std::map<std::uintptr_t, std::shared_ptr<const LoadedObject>> objects;
 
@@ -448,9 +556,22 @@ std::shared_ptr<const LoadedObject> readObject(const ImageSearch& image, const s
                   + ": the file was rewritten in place since it was mapped";
         return object;
     }
-    object->openedBy = openedBy;
     object->hasSymtab = file.hasSection(".symtab");
-    for (ElfSymbol& symbol : file.symbols(".symtab")) {
+    std::vector<ElfSymbol> symbols;
+    if (object->hasSymtab) {
+        symbols = file.symbols(".symtab");
+    } else {
+        std::string tried;
+        symbols = separateSymbols(file, mapping.path, image.buildId, openedBy, tried);
+        if (symbols.empty()) {
+            object->readError = mapping.path + " has no .symtab. Separate debug lookup tried"
+                + tried + ". Supply a matching debug file or build without stripping";
+            return object;
+        }
+        object->hasSymtab = true;
+    }
+    object->openedBy = openedBy;
+    for (ElfSymbol& symbol : symbols) {
         if (symbol.type == STT_FUNC && symbol.section != SHN_UNDEF) {
             object->functions.push_back(std::move(symbol));
         }

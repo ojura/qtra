@@ -355,6 +355,58 @@ class LocalFunctions(unittest.TestCase):
                                                         "object": str(stripped)}])[0]
         self.assertIn("has no .symtab", checked["error"], checked)
 
+    def test_a_stripped_module_uses_only_a_matching_separate_symbol_table(self) -> None:
+        stripped = self.directory / "with-debuglink.so"
+        companion = stripped.with_suffix(".debug")
+        subprocess.run(["objcopy", "--only-keep-debug", str(LOCAL_TARGET), str(companion)], check=True)
+        subprocess.run(["objcopy", "--strip-all", f"--add-gnu-debuglink={companion}",
+                        str(LOCAL_TARGET), str(stripped)], check=True)
+        good = companion.read_bytes()
+        companion.unlink()
+        self.host.ok("snippet.load", path=str(stripped), acceptUnchecked=True)
+
+        def check(name: str, path: Path = stripped, **request: str) -> dict:
+            return self.host.ok("patch.check", symbols=[{"symbol": name, "object": str(path), **request}])[0]
+
+        original = check("local_hidden_step", LOCAL_TARGET)
+        build_id = original["objectBuildId"]
+        missing = check("local_hidden_step")["error"]
+        self.assertIn(f"/usr/lib/debug/.build-id/{build_id[:2]}/{build_id[2:]}.debug", missing)
+        self.assertIn(str(companion), missing)
+        self.assertIn(str(self.directory / ".debug" / companion.name), missing)
+
+        subprocess.run(["objcopy", "--only-keep-debug", str(OTHER_MODULE), str(companion)], check=True)
+        self.assertIn(f"{companion}: build ID mismatch", check("local_hidden_step")["error"])
+        companion.write_bytes(good + b"x")
+        self.assertIn(f"{companion}: GNU debuglink CRC mismatch", check("local_hidden_step")["error"])
+
+        # An invalid adjacent file does not prevent using the verified file in .debug/.
+        valid = self.directory / ".debug" / companion.name
+        valid.parent.mkdir()
+        valid.write_bytes(good)
+        checked = check("local_hidden_step")
+        self.assertEqual(checked["code"], 0, checked)
+        self.assertEqual(checked["symbolTable"], ".symtab", checked)
+        self.assertEqual(checked["symbolsReadBy"], f"debuglink debug file {valid}", checked)
+        self.assertEqual(checked["object"], str(stripped), checked)
+        self.assertEqual(checked["objectBuildId"], build_id, checked)
+        self.assertEqual(checked["offset"], original["offset"], checked)
+        self.assertNotEqual(checked["entry"], original["entry"], checked)
+        resolved = self.host.ok("symbol.resolve", name="local_hidden_step", object=str(stripped))
+        self.assertEqual(resolved["address"], checked["entry"])
+
+        # The symbol table in the companion keeps both local functions of one name.
+        ambiguity = check("local_twin")["error"]
+        self.assertIn("2 functions are called local_twin", ambiguity)
+        offsets = re.findall(r"local_twin at offset (0x[0-9a-f]+)", ambiguity)
+        self.assertEqual(len(set(offsets)), 2, ambiguity)
+        for offset in offsets:
+            chosen = check("local_twin", offset=offset)
+            self.assertEqual(chosen["code"], 0, chosen)
+            self.assertEqual(chosen["offset"], offset, chosen)
+            self.assertEqual(int(chosen["entry"], 16) - int(offset, 16),
+                             int(checked["entry"], 16) - int(checked["offset"], 16))
+
     def test_every_reader_names_a_function_by_one_rule(self) -> None:
         """patch.check, symbol.resolve, patch.release and the tracer read a
         request's {symbol, object, offset} by parseFunctionRequest
@@ -579,6 +631,40 @@ class MainProgramLocalNames(unittest.TestCase):
             self.assertIn(checked["symbolsReadBy"], ("map_files", "exe"), checked)
             resolved = self.host.ok("symbol.resolve", name=name, offset=offset)
             self.assertEqual(resolved["address"], checked["entry"], resolved)
+
+
+    def test_a_stripped_main_program_uses_the_mapped_file_after_its_path_is_replaced(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        folder = Path(directory.name)
+        stripped = folder / "stripped-host"
+        companion = folder / "stripped-host.debug"
+        subprocess.run(["objcopy", "--only-keep-debug", str(FIXTURE_HOST), str(companion)], check=True)
+        subprocess.run(["objcopy", "--strip-all", "--keep-section=.qtra_interface",
+                        f"--add-gnu-debuglink={companion}", str(FIXTURE_HOST), str(stripped)], check=True)
+        snapshot = host_for_tests(stripped)
+        debug_file = snapshot.with_name(companion.name)
+        shutil.copyfile(companion, debug_file)
+        host = Host(folder, stripped)
+        self.addCleanup(host.close)
+
+        replacement = snapshot.with_name("replacement")
+        shutil.copyfile(BINARY, replacement)
+        replacement.replace(snapshot)
+
+        original = self.host.ok("patch.check", symbols=[HOST_TWIN])[0]
+        offsets = re.findall(r"at offset (0x[0-9a-f]+)", original["error"])
+        self.assertEqual(len(offsets), 2, original)
+        for offset in offsets:
+            request = {"symbol": HOST_TWIN, "offset": offset}
+            expected = self.host.ok("patch.check", symbols=[request])[0]
+            found = host.ok("patch.check", symbols=[request])[0]
+            self.assertEqual(found["object"], f"{snapshot} (deleted)", found)
+            self.assertEqual(found["objectBuildId"], expected["objectBuildId"], found)
+            self.assertEqual((found["symbolTable"], found["offset"]), (".symtab", offset), found)
+            self.assertEqual(found["symbolsReadBy"], f"debuglink debug file {debug_file}", found)
+            resolved = host.ok("symbol.resolve", name=HOST_TWIN, offset=offset)
+            self.assertEqual(resolved["address"], found["entry"], found)
 
 
 if __name__ == "__main__":

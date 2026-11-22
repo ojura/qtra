@@ -444,12 +444,17 @@ into them do not pass through the entry.
 
 - `patch.entries` lists every entry the host has redirected: its `symbol`, the
   table it came from (`symbolTable`, `.dynsym` or `.symtab`), its `offset` and
-  `size` in the `object` it is in, that object's build id, how the object's
-  file was opened for its symbols (`symbolsReadBy`), the compiler's `clones` of
+  `size` in the `object` it is in, that object's build ID, where the agent read
+  the symbols (`symbolsReadBy`), the compiler's `clones` of
   the function, its state (`original` or `replacement`), the live `bindings`
   with the module that owns each, what admitted the write (`installedUnder`),
   how long the write held threads arriving at the entry (`write`), and the
-  coverage decision.
+  coverage decision. When the mapped ELF lacks `.symtab`, the agent checks the
+  GNU build-ID location under `/usr/lib/debug/.build-id` and the GNU debuglink
+  locations. It uses a companion only if its build ID matches the loaded image
+  and its bytes match the debuglink CRC when the runtime ELF provides one.
+  `symbolsReadBy` gives the companion's path on success; a local lookup that
+  fails reports the paths checked and why they were refused.
 - `patch.release {bindingIds}` or `patch.release {entry, object, offset}`
   releases bindings without their modules' help, by id or every binding on one
   entry. It checks that every id is distinct and live before changing any
