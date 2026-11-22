@@ -163,12 +163,15 @@ struct Fade {
     public:
         explicit Level(bool shown = false) : level_(shown ? 1 : 0) {}
         // Moves the level by `elapsed` seconds towards `shown`; true while it
-        // is still moving.
+        // is still moving: until it has reached `shown`'s end, and in the
+        // step that reaches it. A step with no time elapsed, as the first one
+        // after a frame clock starts, leaves a level that has yet to move
+        // moving.
         bool advance(bool shown, double elapsed)
         {
-            const double before = level_, step = std::max(0.0, elapsed) / seconds;
+            const double before = level_, step = std::max(0.0, elapsed) / seconds, end = shown ? 1 : 0;
             level_ = std::clamp(level_ + (shown ? step : -step), 0.0, 1.0);
-            return level_ != before || (level_ > 0 && level_ < 1);
+            return level_ != before || level_ != end;
         }
         double value() const { return Ease::inOut(level_); }   // eased, 0 hidden to 1 shown
         bool hidden() const { return level_ <= 0; }

@@ -558,6 +558,15 @@ target_compile_options(text_fit_selftest PRIVATE -Wall -Wextra -Wpedantic)
 add_test(NAME text-fit COMMAND text_fit_selftest)
 set_tests_properties(text-fit PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 
+# The scene's fade level (scene::Fade in include/demo/scene.h), on its own.
+# The header reads the cube widget's private members, as the scene's modules
+# do, so it compiles as they do (-fno-access-control).
+add_executable(scene_fade_selftest tests/scene_fade_selftest.cpp)
+target_include_directories(scene_fade_selftest PRIVATE include src)
+target_link_libraries(scene_fade_selftest PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::OpenGL Qt6::OpenGLWidgets)
+target_compile_options(scene_fade_selftest PRIVATE -Wall -fno-access-control)
+add_test(NAME scene-fade COMMAND scene_fade_selftest)
+
 add_library(agent_snippet_jack_in_the_box MODULE snippets/jack_in_the_box.cpp)
 target_include_directories(agent_snippet_jack_in_the_box PRIVATE include src)
 target_link_libraries(agent_snippet_jack_in_the_box PRIVATE
