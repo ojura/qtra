@@ -1,12 +1,13 @@
 """What the booth displays while agentctl replaces the audio and stage modules."""
 from pathlib import Path
+import json
 import shutil
 import subprocess
 import time
 import unittest
 
 import test_stage
-from agentctl import reload_modules, run_snippet
+from agentctl import bring_up, reload_modules, run_snippet
 
 
 @unittest.skipUnless(test_stage.can_draw(), "a private display is required")
@@ -133,6 +134,45 @@ class VisualReload(unittest.TestCase):
         booth.module = reinstalled[1]["loaded"]["moduleId"]
         self.assertEqual(booth.editor_draft(), draft)
         self.assertFalse(booth.server.playback_requests or booth.server.skip_requests or booth.server.requests)
+
+    def test_manifest_replaces_changed_renderers_and_reuses_them_on_the_next_up(self):
+        booth = test_stage.PartyStage()
+        self.addCleanup(booth.doCleanups)
+        booth.setUp(audio_stub=True)
+        booth.state["scene"]["audioStyle"] = "waterfall"
+        booth.write_state()
+        manifest = json.loads((test_stage.ROOT / "booth/stage/modules.json").read_text())
+        variants = {"agent_snippet_audio_pulse.so": "test_audio_draw.so",
+                    "agent_snippet_party_stage.so": "test_stage_draw.so"}
+        manifest["modules"] = [spec for spec in manifest["modules"] if spec["path"] in variants]
+        variables = {"stateFile": str(booth.state_file), "baseUrl": booth.state["requestLocalUrl"],
+                     "audioDevice": booth.audio_device, "panel": False, "fullscreen": False}
+
+        def up(**options):
+            code, result = bring_up(booth.client, manifest, booth.folder, variables, **options)
+            self.assertEqual(code, 0, result)
+            return result["modules"]
+
+        for name in variants:
+            shutil.copy2(test_stage.BUILD / name, booth.folder / name)
+        original = up()
+        self.assertEqual([m["action"] for m in original], ["loaded"] * 2)
+        booth.module = original[1]["id"]
+        booth.run_stage(composerDraft={"text": "Keep this during up", "cursor": 4, "anchor": 1})
+        draft = booth.editor_draft()
+        for name, variant in variants.items():
+            # up loads fresh paths, not these build outputs.
+            shutil.copy2(test_stage.BUILD / variant, booth.folder / name)
+        plan = up(plan_only=True)
+        self.assertEqual([m["action"] for m in plan], ["would replace"] * 2)
+        self.assertEqual([m["current"] for m in plan], [m["id"] for m in original])
+        changed = up()
+        self.assertEqual([m["mode"] for m in changed], ["coordinated"] * 2)
+        booth.module = changed[1]["id"]
+        self.assertEqual(booth.editor_draft(), draft)
+        same = up()
+        self.assertEqual([m["action"] for m in same], ["reused"] * 2)
+        self.assertEqual([m["id"] for m in same], [m["id"] for m in changed])
 
     @staticmethod
     def stop_presenter(presenter):
