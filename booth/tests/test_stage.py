@@ -2440,7 +2440,9 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         stamp = int(time.time() * 1000)
         self.server.llm = {"status": "online", "lastSeen": stamp, "expiresAt": stamp + 30000, "remainingMs": 2600, "activeCount": 1}
         self.eventually(lambda: presence()["status"] == "online", "valid explicit LLM lease was not shown")
-        self.assertIn("online", self.client.request("object.get", {"objectName": "partyDjOnlineBadge", "property": "text"}))
+        # The badge shows a presence the chat's reply brought with the desk's next frame.
+        self.eventually(lambda: "online" in self.client.request("object.get", {"objectName": "partyDjOnlineBadge", "property": "text"}),
+                        "the badge did not show the lease", seconds=1)
         self.eventually(lambda: presence()["status"] == "offline", "unchanged lease did not expire locally", seconds=4)
         time.sleep(1.6)
         self.assertEqual(presence()["status"], "offline", "repeated identical JSON renewed an expired lease")
@@ -2671,10 +2673,12 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
 
     def test_the_desks_own_work_paints_with_the_frame(self):
         """The desk's work every 250 ms (its badges, the DJ's presence, the
-        console's running rows) steps on the scene's frame clock through the
-        stage, so no pass of the window without a cube frame paints a widget
-        of the desk (sceneDepth.window.offFrame names what each such pass
-        painted)."""
+        console's running rows) and the presence the chat's reply brings step
+        on the scene's frame clock through the stage, and a widget is
+        restyled only when its sheet changes, so no pass of the window
+        without a cube frame paints a widget of the desk or follows a restyle
+        (sceneDepth.window.offFrame names what each such pass painted and the
+        events before it)."""
         self.run_stage(stateFile=str(self.state_file), fullscreen=False, panel=True)
         self.eventually(lambda: self.run_stage()["panelVisible"], "the desk did not show")
         time.sleep(1)
@@ -2692,6 +2696,32 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         for record in after["offFrame"]["last"][-new:] if new else []:
             self.assertFalse([name for name in record["painted"] if "partyRequestPanel" in name or name.startswith("party")],
                              f"a pass without a cube frame painted the desk: {record}")
+            # A restyle of a desk widget, and the main window's layout that
+            # runs after one, each made such a pass (showLook).
+            self.assertFalse([event for event in record["before"] if event.startswith("style: party") or event == "layout: mainWindow"],
+                             f"a restyle or a layout of the main window came before a pass without a cube frame: {record}")
+
+    def test_a_state_change_updates_the_controls_with_the_frame(self):
+        """A state read that finds a changed state applies it, and the
+        playback controls follow with the next frame (controlsDue_); they are
+        raised only when their stacking order is wrong (raiseInOrder). A
+        raise of the eight controls one by one moved every one of them and
+        repainted the overlay under them, which made a pass of the window
+        without a cube frame whenever it ran outside a frame step."""
+        self.run_stage(stateFile=str(self.state_file), fullscreen=False)
+        time.sleep(1)
+        first = self.run_stage()["sceneDepth"]["window"]
+        for _ in range(6):
+            self.state["revision"] = int(self.state.get("revision", 0)) + 1
+            self.write_state()
+            time.sleep(.6)
+        after = self.run_stage()["sceneDepth"]["window"]
+        new = after["passesWithoutCubeFrame"] - first["passesWithoutCubeFrame"]
+        for record in after["offFrame"]["last"][-new:] if new else []:
+            self.assertFalse([event for event in record["before"] if event.startswith("raise: party")],
+                             f"a raise of a stage control came before a pass without a cube frame: {record}")
+            self.assertFalse([name for name in record["painted"] if name.startswith("partyPlayback") or name.endswith("ShortcutButton")],
+                             f"a pass without a cube frame painted the playback controls: {record}")
 
     def test_a_pass_without_a_cube_frame_names_the_events_before_it(self):
         """A repaint asked for between two of the cube's frames, here the main

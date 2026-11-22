@@ -883,9 +883,18 @@ style and stacking changes, each as its kind and its receiver's name, up to
 `eventsPerRecord` of them, the rest counted in `moreEvents`).
 `window.offFrame.painters` and `window.offFrame.causes` count each widget's and
 each event's appearances in such passes. A timer without a name appears with its
-interval, such as `timer: QTimer 1500 ms`. The desk's own work every 250 ms (its badges, the DJ's
-presence, the console's running rows, the return to the chat's end when idle)
-steps on the same clock through the stage's frame step.
+interval, such as `timer: QTimer 1500 ms`. The desk's own work every 250 ms
+(its badges, the DJ's presence, the console's running rows, the return to the
+chat's end when idle) steps on the same clock through the stage's frame step, and
+so does the DJ's presence that the chat's reply brings. A state read, a
+transport reply and a lyrics or playback command update the playback controls
+with the next frame (`controlsDue_`). A widget's style sheet, text and tooltip
+are written only when they change (`showLook`): Qt restyles a widget on every
+`setStyleSheet` call, and its repaint and the layouts that run again after it
+repaint the window outside the frame clock. The playback controls, and the
+desk's popup and notice, are raised only when their stacking order is wrong
+(`raiseInOrder`): raising the eight controls one by one moved each of them and
+repainted the overlay under them every time they were laid out.
 
 ### Easing
 

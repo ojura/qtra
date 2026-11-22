@@ -93,6 +93,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 
 namespace {
 using text_fit::rectJson;
@@ -354,6 +355,51 @@ void dropReply(QNetworkReply* reply, QObject* owner)
     if (!reply) return;
     QObject::disconnect(reply, nullptr, owner, nullptr);
     reply->abort(); reply->deleteLater();
+}
+// What the stage and the desk show in a widget or an action besides what it
+// paints: its style sheet, its text and its tooltip. showLook writes each one
+// given, and only when it differs from what the widget holds; every such
+// write in this file goes through it (booth/tests/test_widget_looks.py).
+// Qt's setStyleSheet restyles a widget on every call, an equal sheet
+// included: the widget repaints and the layout it is in runs again, and in a
+// later turn of the event loop so does the main window's, which repaints the
+// main window's own area. Each made a pass of the window without a cube
+// frame (sceneDepth.window.offFrame): one with a restyle of the DJ's badge
+// and a layout of the desk's title bar before it, and one that painted only
+// the main window after a layout of it. A field the type does not have, such
+// as a dock's text, is not written.
+struct Look { std::optional<QString> sheet, text, tip; };
+template <class Shown>
+void showLook(const Shown& shown, const Look& look)
+{
+    if (!shown) return;
+    if constexpr (requires { shown->styleSheet() != QString(); shown->setStyleSheet(QString()); })
+        if (look.sheet && shown->styleSheet() != *look.sheet) shown->setStyleSheet(*look.sheet);
+    if constexpr (requires { shown->text() != QString(); shown->setText(QString()); })
+        if (look.text && shown->text() != *look.text) shown->setText(*look.text);
+    if (look.tip && shown->toolTip() != *look.tip) shown->setToolTip(*look.tip);
+}
+// Puts widgets on top of their parent's other widgets, the last given
+// topmost, and changes nothing when they already stand so. A raise that
+// moves a widget repaints its region and what lies under it; raising a row
+// of controls one by one moves every one of them each time, and the stage
+// raised its playback controls each time it laid them out, which repainted
+// the overlay under them in a pass of the window without a cube frame
+// (sceneDepth.window.offFrame, "raise:" before it). A null entry is skipped.
+void raiseInOrder(const QList<QWidget*>& widgets)
+{
+    QHash<QWidget*, QList<QWidget*>> wanted;   // per parent, bottom to top
+    for (auto* widget : widgets) if (widget && widget->parentWidget()) wanted[widget->parentWidget()].append(widget);
+    const auto standing = [](QWidget* parent, const QList<QWidget*>& order) {
+        QList<QWidget*> stack;   // the parent's own widgets, bottom to top
+        for (auto* child : parent->children())
+            if (child->isWidgetType() && !static_cast<QWidget*>(child)->isWindow()) stack.append(static_cast<QWidget*>(child));
+        return stack.size() >= order.size() && stack.mid(stack.size() - order.size()) == order;
+    };
+    for (auto i = wanted.cbegin(); i != wanted.cend(); ++i) {
+        if (standing(i.key(), i.value())) continue;
+        for (auto* widget : i.value()) widget->raise();
+    }
 }
 QString coverUrl(const QJsonObject& track)
 {
@@ -1244,7 +1290,7 @@ public:
         setObjectName(QStringLiteral("partyToolTips"));
         label_ = new FitLabel(window, 16, 1);
         label_->setObjectName(QStringLiteral("partyToolTip"));
-        label_->setStyleSheet(tooltipStyle(UiMetrics::secondary));
+        showLook(label_, {.sheet = tooltipStyle(UiMetrics::secondary)});
         label_->setAttribute(Qt::WA_TransparentForMouseEvents);
         label_->hide();
         expire_.setSingleShot(true);
@@ -1262,7 +1308,7 @@ public:
     {
         if (!label_ || !window_) return;
         owner_ = owner; keeps_ = tip.keeps ? std::move(tip.keeps) : [owner](QPoint at) { return owner->rect().contains(at); };
-        label_->setText(tip.text); label_->ensurePolished();
+        showLook(label_, {.text = tip.text}); label_->ensurePolished();
         // As wide as its widest line, up to a reading measure and the window.
         const QRect area = window_->rect().adjusted(margin, margin, -margin, -margin);
         const QFontMetricsF metrics(label_->font());
@@ -2131,7 +2177,7 @@ inline bool presentWait(QLabel* label, const ShownWait& wait)
 {
     if (!label) return false;
     const QString words = wait.words();
-    if (label->text() != words) label->setText(words);
+    showLook(label, {.text = words});
     const double strength = wait.wait().value();
     auto* fade = qobject_cast<QGraphicsOpacityEffect*>(label->graphicsEffect());
     if (!fade && strength < 1) { fade = new QGraphicsOpacityEffect(label); label->setGraphicsEffect(fade); }
@@ -2167,7 +2213,7 @@ public:
         setAllowedAreas(Qt::RightDockWidgetArea);
         setFeatures(QDockWidget::NoDockWidgetFeatures);
         setFixedWidth(DeskLayout::width);
-        setStyleSheet(QStringLiteral(
+        showLook(this, {.sheet = QStringLiteral(
             "QDockWidget,QLabel,QLineEdit,QPlainTextEdit,QListWidget,QTextBrowser,QPushButton { font:%1px 'DejaVu Sans'; }"
             "QDockWidget { color:%3; background:%4; }"
             "QDockWidget::title { background:%5; padding:15px; }"
@@ -2194,12 +2240,12 @@ public:
             .arg(StageInk::words().name(), deskPalette().dock.name(), deskPalette().titleBar.name(), deskPalette().label.name(),
                  deskPalette().field.name(), deskPalette().fieldEdge.name(), deskPalette().text.name())
             .arg(deskPalette().muted.name(), deskPalette().accent.name(), deskPalette().warm.name(), StageInk::warm(QString()).name())
-            .arg(deskPalette().scrollGroove.name(), deskPalette().scrollHandle.name()));
+            .arg(deskPalette().scrollGroove.name(), deskPalette().scrollHandle.name())});
         auto* titleBar = new QWidget(this); titleBar->setObjectName(QStringLiteral("partyDeskTitleBar"));
-        titleBar->setStyleSheet(QStringLiteral("QWidget#partyDeskTitleBar { background:%1; }").arg(deskPalette().titleBar.name()));
+        showLook(titleBar, {.sheet = QStringLiteral("QWidget#partyDeskTitleBar { background:%1; }").arg(deskPalette().titleBar.name())});
         auto* titleLayout = new QHBoxLayout(titleBar); titleLayout->setContentsMargins(DeskLayout::titleX, DeskLayout::titleY, DeskLayout::titleX, DeskLayout::titleY);
         title_ = new FitLabel(titleBar); title_->setObjectName(QStringLiteral("partyDeskTitle"));
-        title_->setText(QStringLiteral("Razgovor s DJ-em")); titleLayout->addWidget(title_, 1);
+        showLook(title_, {.text = QStringLiteral("Razgovor s DJ-em")}); titleLayout->addWidget(title_, 1);
         onlineBadge_ = new FitLabel(titleBar); onlineBadge_->setObjectName(QStringLiteral("partyDjOnlineBadge"));
         onlineBadge_->setAlignment(Qt::AlignRight | Qt::AlignVCenter); titleLayout->addWidget(onlineBadge_);
         setTitleBarWidget(titleBar); presenceClock_.start(); updateDjPresence();
@@ -2212,12 +2258,12 @@ public:
         guestId_ = settings.value(QStringLiteral("guestId")).toString();
         if (guestId_.isEmpty()) { guestId_ = uuid(); settings.setValue(QStringLiteral("guestId"), guestId_); }
         composerId_ = uuid();
-        name_->setText(settings.value(QStringLiteral("name"), QStringLiteral("Laptop")).toString());
+        showLook(name_, {.text = settings.value(QStringLiteral("name"), QStringLiteral("Laptop")).toString()});
         connect(name_, &QLineEdit::editingFinished, this, [this] {
             QSettings(QStringLiteral("qtra"), QStringLiteral("party")).setValue(QStringLiteral("name"), name_->text().trimmed());
         });
         layout->addWidget(name_);
-        presence_ = new FitLabel(body, 2); presence_->setText(QStringLiteral("Razgovor s DJ-em")); layout->addWidget(presence_);
+        presence_ = new FitLabel(body, 2); showLook(presence_, {.text = QStringLiteral("Razgovor s DJ-em")}); layout->addWidget(presence_);
         presence_->setObjectName(QStringLiteral("partyDjPresence"));
         presence_->setFixedHeight(L::presenceHeight); presence_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         chat_ = new QTextBrowser(body); chat_->setObjectName(QStringLiteral("partyChat"));
@@ -2254,20 +2300,20 @@ public:
         auto* suggestionLayout = new QVBoxLayout(suggestionArea); suggestionLayout->setContentsMargins(L::popupMargin, L::popupMargin, L::popupMargin, L::popupMargin); suggestionLayout->setSpacing(0);
         searchActivity_ = new QProgressBar(suggestionArea); searchActivity_->setObjectName(QStringLiteral("partySearchActivity"));
         searchActivity_->setTextVisible(false); searchActivity_->setFixedHeight(L::activityHeight); searchActivity_->setRange(0, 1); searchActivity_->setValue(0);
-        searchActivity_->setStyleSheet(QStringLiteral("QProgressBar { background:transparent; border:0; border-radius:1px; margin:0 14px; }"
-                                                      " QProgressBar::chunk { background:%1; border-radius:1px; }").arg(deskPalette().accent.name()));
+        showLook(searchActivity_, {.sheet = QStringLiteral("QProgressBar { background:transparent; border:0; border-radius:1px; margin:0 14px; }"
+                                                      " QProgressBar::chunk { background:%1; border-radius:1px; }").arg(deskPalette().accent.name())});
         suggestionLayout->addWidget(searchActivity_);
         suggestions_ = new QStackedWidget(suggestionArea); suggestions_->setObjectName(QStringLiteral("partySuggestionPages"));
         suggestions_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding); suggestionLayout->addWidget(suggestions_, 1);
         results_ = new MagicList(suggestions_); results_->setObjectName(QStringLiteral("partyResults"));
         results_->setItemDelegate(new MagicDelegate(results_)); results_->setFrameShape(QFrame::NoFrame);
         // The list's own sheet outranks the desk's general scroll bar rules.
-        results_->setStyleSheet(QStringLiteral(
+        showLook(results_, {.sheet = QStringLiteral(
             "QScrollBar:vertical { background:transparent; width:9px; margin:6px 2px 6px 0; border:0; }"
             "QScrollBar::handle:vertical { background:#334259; border-radius:3px; min-height:36px; }"
             "QScrollBar::handle:vertical:hover { background:%1; }"
             "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical { height:0; border:0; background:transparent; }"
-            "QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical { background:transparent; }").arg(deskPalette().muted.name()));
+            "QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical { background:transparent; }").arg(deskPalette().muted.name())});
         results_->viewport()->setAutoFillBackground(false);
         results_->setWordWrap(false); results_->setTextElideMode(Qt::ElideRight);
         results_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -2320,7 +2366,7 @@ public:
         keyGrid->setHorizontalSpacing(L::keyColumnGap); keyGrid->setVerticalSpacing(L::keyRowGap);
         for (std::size_t i = 0; i < keys_.size(); ++i) {
             keys_[i] = new FitLabel(magicHelp_); keys_[i]->setObjectName(QStringLiteral("partyMagicKey%1").arg(i + 1));
-            keys_[i]->setStyleSheet(QStringLiteral("font-size:%1px;").arg(UiMetrics::small));
+            showLook(keys_[i], {.sheet = QStringLiteral("font-size:%1px;").arg(UiMetrics::small)});
             keys_[i]->setAlignment(Qt::AlignLeft | Qt::AlignVCenter); keys_[i]->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
             keyGrid->addWidget(keys_[i], int(i % 2), int(i / 2));
         }
@@ -2341,7 +2387,7 @@ public:
         notice_ = new FitLabel(body, 1000, 1); notice_->setObjectName(QStringLiteral("partyNotice"));
         notice_->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
         notice_->setAttribute(Qt::WA_TransparentForMouseEvents);
-        notice_->setStyleSheet(QStringLiteral("background:#1d3446; color:#e7f8ff; border:1px solid #6bafc6; border-radius:10px; padding:9px; font-size:%1px;").arg(UiMetrics::secondary));
+        showLook(notice_, {.sheet = QStringLiteral("background:#1d3446; color:#e7f8ff; border:1px solid #6bafc6; border-radius:10px; padding:9px; font-size:%1px;").arg(UiMetrics::secondary)});
         notice_->hide(); noticeDismiss_.setSingleShot(true); noticeDismiss_.setInterval(DeskPace::noticeShortest);
         connect(&noticeDismiss_, &QTimer::timeout, notice_, &QWidget::hide);
         for (QWidget* control : std::array<QWidget*, 13>{name_, message_, message_->viewport(), chat_, chat_->viewport(),
@@ -2618,7 +2664,7 @@ private:
     void observeDjPresence(const QJsonObject& dj)
     {
         const auto llm = dj.value(QStringLiteral("llm")).toObject();
-        if (llm == observedPresence_ && presenceSeen_) { updateDjPresence(); return; }
+        if (llm == observedPresence_ && presenceSeen_) { presenceDue_ = true; return; }
         observedPresence_ = llm; presenceSeen_ = true; presenceKnown_ = false; presenceDeadline_ = 0; presenceActiveCount_ = 0;
         const QString status = text(llm, "status");
         if (status == QStringLiteral("offline")) presenceKnown_ = true;
@@ -2643,18 +2689,19 @@ private:
                 presenceExpiryWatermark_ = expiry.toDouble(); presenceWatermarkDeadline_ = presenceDeadline_;
             }
         }
-        updateDjPresence();
+        presenceDue_ = true;
     }
     void updateDjPresence()
     {
         if (!onlineBadge_) return;
         const auto state = djPresence(); const QString status = text(state, "status");
         const bool online = status == QStringLiteral("online");
-        onlineBadge_->setText(online ? QStringLiteral("● DJ online") : status == QStringLiteral("offline") ? QStringLiteral("○ DJ offline") : QStringLiteral("○ DJ nedostupan"));
-        onlineBadge_->setStyleSheet(QStringLiteral("font:%1px 'DejaVu Sans'; color:%2;").arg(UiMetrics::secondary)
-                                    .arg((online ? deskPalette().online : deskPalette().offline).name()));
-        onlineBadge_->setToolTip(online ? QStringLiteral("LLM DJ je potvrdio dostupnost. Potvrda vrijedi još %1 s.").arg(static_cast<int>(std::ceil(number(state, "remainingMs", 0) / msPerSecond)))
-            : QStringLiteral("Nema važeće potvrde dostupnosti LLM DJ-a."));
+        showLook(onlineBadge_, {
+            .sheet = QStringLiteral("font:%1px 'DejaVu Sans'; color:%2;").arg(UiMetrics::secondary)
+                         .arg((online ? deskPalette().online : deskPalette().offline).name()),
+            .text = online ? QStringLiteral("● DJ online") : status == QStringLiteral("offline") ? QStringLiteral("○ DJ offline") : QStringLiteral("○ DJ nedostupan"),
+            .tip = online ? QStringLiteral("LLM DJ je potvrdio dostupnost. Potvrda vrijedi još %1 s.").arg(static_cast<int>(std::ceil(number(state, "remainingMs", 0) / msPerSecond)))
+                          : QStringLiteral("Nema važeće potvrde dostupnosti LLM DJ-a.")});
     }
     void invalidateSearchIntent() { cancelSearch(); ++draftRevision_; searchOverride_.clear(); }
     QString automaticSearchIntent() const
@@ -2756,14 +2803,13 @@ private:
         const bool shown = selected || results || commandHint || descriptionActive_;
         suggestionArea_->setContentHeight(suggestionContentHeight(), suggestions_->currentWidget() == results_ && results_->opening());
         suggestionArea_->setShown(shown);
-        if (shown) suggestionArea_->raise();
         // The bubble's height follows its wrapped text in the label's own
         // stylesheet font, up to the height of the chat area.
         const int noticeWidth = std::max(1, chat.width() - 2 * L::noticeInset);
         notice_->ensurePolished();
         notice_->setGeometry(chat.x() + L::noticeInset, chat.y() + L::noticeInset, noticeWidth,
                              std::clamp(notice_->heightForWidth(noticeWidth), 1, std::max(1, chat.height() - 2 * L::noticeInset)));
-        if (notice_->isVisible()) notice_->raise();
+        raiseInOrder({shown ? suggestionArea_ : nullptr, notice_->isVisible() ? notice_ : nullptr});
     }
     // What plays now and what waits in the queue, for the song rows' markers.
     void setPlaybackContext(const QString& playingUri, const QSet<QString>& queuedUris)
@@ -2792,15 +2838,19 @@ private:
     // The desk's own work every DeskPace::tickMs (its badges, the DJ's
     // presence, the console's running rows, the return to the chat's end
     // when idle) runs on the scene's frame clock, through the stage's frame
-    // step, so what it changes is painted in the cube's frame: a timer of
-    // its own made the window composite apart from the cube's frames four
-    // times a second.
+    // step, so what it changes is painted in the cube's frame; a timer of
+    // its own would make the window composite apart from the cube's frames
+    // four times a second.
     void stepFrame(double elapsed)
     {
         advanceWaits(elapsed);
-        if (deskTick_.elapsed() < DeskPace::tickMs) return;
+        const bool tick = deskTick_.elapsed() >= DeskPace::tickMs;
+        // A presence the chat's reply brought (observeDjPresence) shows with
+        // the next frame, and the badge's countdown with the desk's tick.
+        if (std::exchange(presenceDue_, false) || tick) updateDjPresence();
+        if (!tick) return;
         deskTick_.restart();
-        refreshWorkBadges(); updateDjPresence(); tickConsole();
+        refreshWorkBadges(); tickConsole();
         if (isVisible() && idleClock_.elapsed() >= DeskPace::idleReturnMs && QApplication::mouseButtons() == Qt::NoButton
             && !chat_->verticalScrollBar()->isSliderDown()) {
             animateChatToBottom(DeskPace::idleScrollMs, QStringLiteral("idle")); restartQuiet(QStringLiteral("idle return"));
@@ -2822,8 +2872,7 @@ private:
     {
         noticeWaitWords_.clear(); noticeWait_ = {};
         if (auto* fade = qobject_cast<QGraphicsOpacityEffect*>(notice_->graphicsEffect())) fade->setEnabled(false);
-        notice_->setToolTip(words);
-        notice_->setText(words);
+        showLook(notice_, {.text = words, .tip = words});
         notice_->setVisible(!words.isEmpty());
         if (words.isEmpty()) { noticeDismiss_.stop(); return; }
         updateSuggestionOverlay();
@@ -2834,7 +2883,7 @@ private:
     }
     void suggestionHint(const QString& words, const QString& state)
     {
-        suggestionHint_->setText(words); suggestionHint_->setToolTip(words);
+        showLook(suggestionHint_, {.text = words, .tip = words});
         suggestions_->setCurrentWidget(suggestionHint_); suggestionState_ = state;
         updateSuggestionOverlay();
     }
@@ -2857,12 +2906,12 @@ private:
             {QStringLiteral("Shift+Enter"), QStringLiteral("novi red")}, {QStringLiteral("/"), QStringLiteral("naredbe")},
             {QStringLiteral("Esc"), QStringLiteral("vrati")}}};
         for (std::size_t i = 0; i < keys.size(); ++i) {
-            keys_[i]->setText(keys[i].first + QStringLiteral("  ") + keys[i].second);
+            showLook(keys_[i], {.text = keys[i].first + QStringLiteral("  ") + keys[i].second});
             keys_[i]->setFormats(keyFormats(int(keys[i].first.size()), deskPalette().accent));
         }
         const bool command = commandMode();
-        send_->setText(song ? QStringLiteral("Pošalji pjesmu (Enter)") : command ? QStringLiteral("Izvrši naredbu (Enter)")
-                                                                          : QStringLiteral("Pošalji poruku (Enter)"));
+        showLook(send_, {.text = song ? QStringLiteral("Pošalji pjesmu (Enter)") : command ? QStringLiteral("Izvrši naredbu (Enter)")
+                                                                          : QStringLiteral("Pošalji poruku (Enter)")});
         const bool busy = requestBusy_ || messageBusy_ || recallBusy_ || commandBusy_;
         send_->setEnabled(!busy && (song || !message_->toPlainText().trimmed().isEmpty()));
         cancelSong_->setEnabled(!busy);
@@ -2870,12 +2919,12 @@ private:
             && !(descriptionActive_ && descriptionStatus_ == QStringLiteral("pending"))
             && describable(message_->toPlainText().trimmed()));
         alternate_->setEnabled(!busy && !alternateDraft_.isEmpty());
-        alternate_->setText(alternateLabel_);
+        showLook(alternate_, {.text = alternateLabel_});
         if (song) {
             searchActivity_->setRange(0, 1); searchActivity_->setValue(0);
-            selectedTitle_->setText(text(selectedTrack_, "title"));
-            selectedArtist_->setText(text(selectedTrack_, "artist"));
-            selectedMatch_->setText(matchText(selectedTrack_)); selectedMatch_->setVisible(!selectedMatch_->text().isEmpty());
+            showLook(selectedTitle_, {.text = text(selectedTrack_, "title")});
+            showLook(selectedArtist_, {.text = text(selectedTrack_, "artist")});
+            showLook(selectedMatch_, {.text = matchText(selectedTrack_)}); selectedMatch_->setVisible(!selectedMatch_->text().isEmpty());
             suggestions_->setCurrentWidget(selectedPage_); suggestionState_ = QStringLiteral("selected");
         }
         updateSuggestionOverlay();
@@ -3583,7 +3632,7 @@ private:
         if (consoleView_ == QStringLiteral("konzola"))
             words += unseenMessages_ ? QStringLiteral(" (samo konzola, skrivenih poruka: %1)").arg(unseenMessages_) : QStringLiteral(" (samo konzola)");
         else if (consoleView_ == QStringLiteral("razgovor")) words += QStringLiteral(" (samo razgovor)");
-        presence_->setText(words);
+        showLook(presence_, {.text = words});
     }
     void putInComposer(const QString& line)
     {
@@ -4069,7 +4118,7 @@ private:
         call(path, nullptr, [this, receipts, service](QJsonObject data, QString error) {
             if (service != serviceGeneration_) return;
             chatBusy_ = false;
-            if (!error.isEmpty()) { presence_->setText(QStringLiteral("DJ veza: ") + error); observeDjPresence({}); return; }
+            if (!error.isEmpty()) { showLook(presence_, {.text = QStringLiteral("DJ veza: ") + error}); observeDjPresence({}); return; }
             const auto incoming = data.value(QStringLiteral("messages")).toArray();
             const bool withdrawn = withdrawMessages(data.value(QStringLiteral("withdrawnMessageIds")).toArray());
             const auto dj = data.value(QStringLiteral("dj")).toObject();
@@ -4317,7 +4366,7 @@ private:
     double presenceExpiryWatermark_ = 0;
     qint64 presenceWatermarkDeadline_ = 0;
     int presenceActiveCount_ = 0;
-    bool presenceKnown_ = false, presenceSeen_ = false;
+    bool presenceKnown_ = false, presenceSeen_ = false, presenceDue_ = false;   // presenceDue_: shown with the next frame (stepFrame)
     qint64 lastSentId_ = 0;
     int savedQueryCursor_ = 0, savedQueryAnchor_ = 0;
     QJsonObject selectedTrack_;
@@ -4367,7 +4416,7 @@ public:
         playbackStatus_->setAttribute(Qt::WA_TransparentForMouseEvents);
         playbackStatus_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
         // Its words are a wait's (presentWait), at the wait's strength.
-        playbackStatus_->setStyleSheet(QStringLiteral("color:%1; background:transparent;").arg(StageInk::playbackStatus().name(QColor::HexArgb)));
+        showLook(playbackStatus_, {.sheet = QStringLiteral("color:%1; background:transparent;").arg(StageInk::playbackStatus().name(QColor::HexArgb))});
         sourceLyricsText_ = overSet(new QTextBrowser(cube_)); sourceLyricsText_->setObjectName(QStringLiteral("partySourceLyricsText"));
         sourceLyricsText_->setReadOnly(true); sourceLyricsText_->setFocusPolicy(Qt::NoFocus);
         sourceLyricsFade_ = new QGraphicsOpacityEffect(sourceLyricsText_); sourceLyricsFade_->setEnabled(false);
@@ -4376,12 +4425,12 @@ public:
         sourceLyricsText_->setOpenLinks(false); sourceLyricsText_->setOpenExternalLinks(false);
         sourceLyricsText_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         sourceLyricsText_->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-        sourceLyricsText_->setStyleSheet(QStringLiteral(
+        showLook(sourceLyricsText_, {.sheet = QStringLiteral(
             "QTextBrowser { color:%1; background:transparent; border:0; padding:0; }"
             "QScrollBar:vertical { background:%2; width:9px; border:0; }"
             "QScrollBar::handle:vertical { background:%3; border-radius:4px; min-height:30px; }"
             "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical { height:0; }")
-            .arg(StageInk::words().name(), deskPalette().scrollGroove.name(), deskPalette().scrollHandle.name()));
+            .arg(StageInk::words().name(), deskPalette().scrollGroove.name(), deskPalette().scrollHandle.name())});
         sourceLyricsText_->verticalScrollBar()->setObjectName(QStringLiteral("partySourceLyricsScroll"));
         for (QWidget* widget : {static_cast<QWidget*>(sourceLyricsText_.data()), sourceLyricsText_->viewport(),
                                static_cast<QWidget*>(sourceLyricsText_->verticalScrollBar())}) {
@@ -4588,7 +4637,7 @@ public:
         setProperty("graphicsScale", graphicsScale());
         setProperty("trackTitle", text(now, "title"));
         applyEffect();
-        updatePlaybackControl();
+        controlsDue_ = true;
         invalidateLayer();
     }
     QJsonObject status() const
@@ -4849,7 +4898,7 @@ public:
         lyricsAction_->setChecked(enabled);
         karaokeGeometry_ = {};
         reportKaraoke();
-        updatePlaybackControl(); requestRepaint();
+        controlsDue_ = true; requestRepaint();
     }
     void showRequests(bool visible)
     {
@@ -5709,17 +5758,18 @@ private:
         reportSpotify();
         const auto control = playbackView();
         playbackAction_->setEnabled(control.enabled);
-        playbackAction_->setText(control.known && control.paused ? QStringLiteral("Nastavi") : QString::fromUtf8(shortcutSpec(GuestShortcut::Playback).label));
+        showLook(playbackAction_, {.text = control.known && control.paused ? QStringLiteral("Nastavi") : QString::fromUtf8(shortcutSpec(GuestShortcut::Playback).label)});
         previousAction_->setEnabled(control.enabled); nextAction_->setEnabled(control.enabled);
-        playbackButton_->setText(!control.known ? QStringLiteral("Reprodukcija")
-            : control.paused ? QStringLiteral("Pauzirano  ▶") : QStringLiteral("Svira  Ⅱ"));
-        playbackButton_->setToolTip(control.enabled ? (control.paused ? QStringLiteral("Nastavi ovu pjesmu na istom uređaju.")
-            : QStringLiteral("Pauziraj ovu pjesmu na istom uređaju.")) + QStringLiteral("  ") + shortcutKey(GuestShortcut::Playback) : control.reason);
-        if (const QString style = controlStyle(u); playbackButton_->styleSheet() != style) playbackButton_->setStyleSheet(style);
+        showLook(playbackButton_, {
+            .sheet = controlStyle(u),
+            .text = !control.known ? QStringLiteral("Reprodukcija") : control.paused ? QStringLiteral("Pauzirano  ▶") : QStringLiteral("Svira  Ⅱ"),
+            .tip = control.enabled ? (control.paused ? QStringLiteral("Nastavi ovu pjesmu na istom uređaju.")
+                                                     : QStringLiteral("Pauziraj ovu pjesmu na istom uređaju.")) + QStringLiteral("  ") + shortcutKey(GuestShortcut::Playback)
+                                   : control.reason});
         playbackStatus_->setFont(uiFont(u, UiMetrics::small));
-        playbackStatus_->setToolTip(control.reason);
-        playbackStatus_->setVisible(isVisible()); playbackStatus_->raise();
-        playbackButton_->setVisible(isVisible()); playbackButton_->raise();
+        showLook(playbackStatus_, {.tip = control.reason});
+        playbackStatus_->setVisible(isVisible()); playbackButton_->setVisible(isVisible());
+        QList<QWidget*> controls{playbackStatus_, playbackButton_};
         const double gap = C::gap * u, margin = StageLayout::margin * u;
         // A cell fits the widest key or label in the controls' own font and
         // padding (controlStyle), so a longer key such as Ctrl+Tab is not clipped.
@@ -5740,16 +5790,18 @@ private:
             auto* button = shortcutButtons_[i].data(); if (!button) continue;
             const auto kind = static_cast<GuestShortcut>(i); auto* action = shortcutAction(kind);
             const QString label = action->text();
-            button->setText(shortcutKey(kind) + QChar('\n') + label);
+            showLook(button, {
+                .sheet = controlStyle(u, UiMetrics::small),
+                .text = shortcutKey(kind) + QChar('\n') + label,
+                .tip = kind == GuestShortcut::Lyrics
+                    ? QStringLiteral("%1 (%2)").arg(lyricsMode_ ? QStringLiteral("Zatvori stihove") : QStringLiteral("Prikaži stihove trenutne pjesme"),
+                                                     shortcutKey(kind))
+                    : action->isEnabled() ? QStringLiteral("%1 (%2)").arg(action->text(), shortcutKey(kind)) : control.reason});
             button->setCheckable(action->isCheckable()); button->setChecked(action->isChecked());
-            button->setToolTip(kind == GuestShortcut::Lyrics
-                ? QStringLiteral("%1 (%2)").arg(lyricsMode_ ? QStringLiteral("Zatvori stihove") : QStringLiteral("Prikaži stihove trenutne pjesme"),
-                                                 shortcutKey(kind))
-                : action->isEnabled() ? QStringLiteral("%1 (%2)").arg(action->text(), shortcutKey(kind)) : control.reason);
             button->setGeometry(qRound(rowX + i * (cell + gap)), qRound(C::top * u), qRound(cell), qRound(C::height * u));
-            if (const QString style = controlStyle(u, UiMetrics::small); button->styleSheet() != style) button->setStyleSheet(style);
-            button->setVisible(isVisible()); button->raise();
+            button->setVisible(isVisible()); controls.append(button);
         }
+        raiseInOrder(controls);
         applyPlaybackLook(control);
         applyControlCover();
         updateSourceLyrics();
@@ -5798,7 +5850,7 @@ private:
                 && revisionCurrent && observationCurrent) applyState(incoming);
             // The job is complete: its rule releases Spotify.
             if (const quint64 part = std::exchange(transportToken_, 0); part && des_) des_->complete(transportJob_, part);
-            reply->deleteLater(); updatePlaybackControl();
+            reply->deleteLater(); controlsDue_ = true;
         });
     }
     void setPlaybackPaused()
@@ -5852,7 +5904,7 @@ private:
         const QNetworkRequest request = adminRequest(QUrl(requestUrl()).resolved(QUrl(navigation ? QStringLiteral("/api/admin/skip") : QStringLiteral("/api/admin/playback"))),
                                                      token, AdminService::controlMs);
         transportJob_ = job; transportToken_ = part.id;
-        const qint64 started = QDateTime::currentMSecsSinceEpoch(); updatePlaybackControl();
+        const qint64 started = QDateTime::currentMSecsSinceEpoch(); controlsDue_ = true;
         auto* reply = controlNetwork_.post(request, QJsonDocument(data).toJson(QJsonDocument::Compact));
         connect(reply, &QNetworkReply::finished, this, [this, reply, started, direction, done, desired = transport.pauses, uid = control.uid, device = control.device] {
             const auto document = QJsonDocument::fromJson(replyBody(reply)); const auto result = document.object();
@@ -5909,7 +5961,7 @@ private:
                 if (done) done(false, words); else if (desk_) desk_->showNotice(words);
             }
             playbackRefreshAfter_ = started;
-            reply->deleteLater(); refreshPlaybackState(); updatePlaybackControl();
+            reply->deleteLater(); refreshPlaybackState(); controlsDue_ = true;
         });
     }
     // The song card shows the cover of the song playing. Covers are read
@@ -6439,7 +6491,7 @@ private:
             if (!lyricsImaging_) {
                 sourceLyricsText_->setGeometry(at.card.adjusted(inset, L::untimedTop * v, -inset, -L::untimedBottom * v).toAlignedRect());
                 sourceLyricsText_->setFont(stageFont(L::untimedPixels * u));
-                sourceLyricsText_->setToolTip(frame.provider + (frame.sourceUrl.isEmpty() ? QString() : QChar('\n') + frame.sourceUrl));
+                showLook(sourceLyricsText_, {.tip = frame.provider + (frame.sourceUrl.isEmpty() ? QString() : QChar('\n') + frame.sourceUrl)});
                 const double shown = staticTextShown();
                 sourceLyricsFade_->setEnabled(shown < 1); sourceLyricsFade_->setOpacity(shown);
                 if (shown <= 0) sourceLyricsText_->hide();
