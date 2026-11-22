@@ -916,10 +916,13 @@ def generations_of(source: Path, modules: list[JsonObject]) -> list[JsonObject]:
 # module joins such an object at the identity of the code it compiled it from,
 # so a change to the class changes the identity of every module that joins it,
 # and the modules that stay in the host would keep the object of the old code.
-# A reload therefore takes every joiner of a changed object along: shared_closure
-# plans the set before anything is loaded, rebuilding each joiner that stays
-# from its interface record's sources in the checkout the reload's own files
-# were built from, and reload_modules and bring_up both run it.
+# A reload therefore takes every joiner of a changed object along, and every
+# installed module whose interface record lists the object, which joins it
+# when it acquires it later, as a module switched off does when it is switched
+# on: shared_closure plans the set before anything is loaded, rebuilding each
+# such module that stays from its interface record's sources in the checkout
+# the reload's own files were built from, and reload_modules and bring_up both
+# run it.
 
 def shared_index(client: "AgentClient") -> list[JsonObject]:
     """The host's index of shared objects and their joins
@@ -984,6 +987,13 @@ def rebuild_joiner(client: "AgentClient", module: JsonObject, record: JsonObject
 Rebuild = Callable[["AgentClient", JsonObject, JsonObject, Path, Path], Path]
 
 
+def shown_shared(shared: JsonObject) -> bool:
+    """Whether a shared_closure answer goes into the report of a reload or a
+    bring-up: when it found shared objects, a fault, a module without a record
+    or one whose record could not be read, or refused."""
+    return any(shared.get(part) for part in ("objects", "faults", "unrecorded", "unread", "refused"))
+
+
 def shared_closure(client: "AgentClient", files: list[Path], replaced: list[str | None], *,
                    allow_split: bool = False, plan_only: bool = False,
                    rebuild: Rebuild | None = None) -> JsonObject:
@@ -992,9 +1002,12 @@ def shared_closure(client: "AgentClient", files: list[Path], replaced: list[str 
 
     `replaced` holds, per file, the id of the generation it replaces, or None
     for a module with no installed generation. The objects
-    the files join, at the identities their records list, are the target. A
-    module that stays in the host joins in the same step when the host's index
-    shows it joined to a target object at another identity. Each is rebuilt
+    the files join, at the identities their records list, are the target. An
+    installed module that stays in the host joins in the same step when the
+    host's index shows it joined to a target object at another identity, or
+    when its interface record's shares list a target object at another
+    identity: such a module has not acquired the object yet, as one switched
+    off, and joins it at that identity when it does. Each is rebuilt
     (`rebuild`, by default
     rebuild_joiner) in the checkout the files' build tree was configured for,
     and the objects it joins in turn join the target, until the set is closed.
@@ -1004,8 +1017,10 @@ def shared_closure(client: "AgentClient", files: list[Path], replaced: list[str 
     "faults" (joins held by a generation that is not the installed one of its
     name, or by a file that is not a loaded module: such a join is reported,
     not rebuilt), "unrecorded" (joins whose module was built without the
-    record step) and "splits" (module_interface.shared_splits over the set and
-    the joiners that stay). It holds "refused" with the reason, and the caller
+    record step), "unread" (installed modules that stay and whose file holds no
+    interface record that could be read, so only the joins they have made
+    count) and "splits" (module_interface.shared_splits over the set and the
+    modules that stay, by their joins and their records' shares). It holds "refused" with the reason, and the caller
     hands over and runs nothing, when the files disagree on an object's
     identity, come from build trees whose headers differ, when a joiner has no
     record or does not rebuild, or when a split remains and `allow_split` is
@@ -1015,7 +1030,7 @@ def shared_closure(client: "AgentClient", files: list[Path], replaced: list[str 
     import module_interface
     rebuild = rebuild or rebuild_joiner
     records = [module_interface.read(Path(f)) if Path(f).is_file() else None for f in files]
-    report: JsonObject = {"objects": {}, "added": [], "faults": [], "unrecorded": [], "splits": []}
+    report: JsonObject = {"objects": {}, "added": [], "faults": [], "unrecorded": [], "unread": [], "splits": []}
     shares = [(str(f), (r or {}).get("shares") or []) for f, r in zip(files, records)]
     if not any(each for _label, each in shares):
         return report
@@ -1078,15 +1093,33 @@ def shared_closure(client: "AgentClient", files: list[Path], replaced: list[str 
             else:
                 joins.setdefault(str(module["id"]), []).append(entry)
 
+    # What each module that stays joins, or will join: its joins in the index,
+    # and the shares its interface record lists, at which it joins once it
+    # acquires the object, as a module switched off does when it is switched on.
+    held: dict[str, list[JsonObject]] = {}
+    for module_id in staying:
+        entries = [{"object": e["object"], "identity": e["identity"], "joined": True} for e in joins.get(module_id, [])]
+        record = current_records.get(module_id)
+        if record is None:
+            report["unread"].append({"module": module_id, "name": staying[module_id].get("name"),
+                                     "path": staying[module_id].get("path"),
+                                     "problem": "its file holds no interface record that could be read, so only "
+                                                "the joins it has made count"})
+        for share in (record or {}).get("shares") or []:
+            if not any(e["object"] == share["object"] and e["identity"] == share["identity"] for e in entries):
+                entries.append({"object": share["object"], "identity": share["identity"], "joined": False})
+        held[module_id] = entries
+
     rebuilt: set[str] = set()
     while True:
         needed = []
         for module_id, module in staying.items():
             if module_id in rebuilt:
                 continue
-            reasons = [f"joins {e['object']} at {e['identity']}, and the reload brings it at "
-                       f"{target[e['object']]['identity']}"
-                       for e in joins.get(module_id, [])
+            reasons = [(f"joins {e['object']} at {e['identity']}" if e["joined"] else
+                        f"has not joined {e['object']} yet, and its interface record lists it at {e['identity']}")
+                       + f", and the reload brings it at {target[e['object']]['identity']}"
+                       for e in held[module_id]
                        if e["object"] in target and e["identity"] != target[e["object"]]["identity"]]
             record = current_records.get(module_id)
             if reasons:
@@ -1117,7 +1150,7 @@ def shared_closure(client: "AgentClient", files: list[Path], replaced: list[str 
                 target.setdefault(share["object"], {**share, "from": str(output)})
     report["objects"] = {name: share["identity"] for name, share in sorted(target.items())}
     staying_shares = [(f"module {module_id}", [{"object": e["object"], "identity": e["identity"]}
-                                                for e in joins.get(module_id, []) if e["object"] in target])
+                                                for e in held[module_id] if e["object"] in target])
                       for module_id in staying if module_id not in rebuilt]
     report["splits"] = module_interface.shared_splits(shares + staying_shares)
     if report["splits"] and not allow_split:
@@ -1243,7 +1276,7 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
     shared = shared_closure(client, [plan["source"] for plan in changing],
                             [str(plan["current"]["id"]) if plan["action"] == "replace" else None for plan in changing],
                             allow_split=allow_split, plan_only=plan_only or not reload, rebuild=rebuild)
-    if shared.get("objects") or shared.get("faults") or shared.get("unrecorded") or shared.get("refused"):
+    if shown_shared(shared):
         report["sharedObjects"] = shared
     if not reload and shared.get("added") and not shared.get("refused"):
         kept = ", ".join(f"{extra['replace']} ({extra['name']})" for extra in shared["added"])
@@ -2006,7 +2039,7 @@ def main(argv: list[str] | None = None) -> int:
                     accept=args.accept_header, allow_split=args.allow_layout_split, on_event=show_event)
                 report: JsonObject = (results[0] if len(results) == 1 else
                                       {"reloads": results, "installed": all(r.get("installed") for r in results)})
-                if shared.get("objects") or shared.get("faults") or shared.get("unrecorded") or shared.get("refused"):
+                if shown_shared(shared):
                     report = {**report, "sharedObjects": shared}
                 print_json(report, args.compact)
                 return code

@@ -953,6 +953,43 @@ class SharedClosureTests(unittest.TestCase):
         self.assertEqual(self.rebuilt, [])
         self.assertEqual([(a["replace"], a["action"]) for a in shared["added"]], [("5", "would rebuild")])
 
+    def test_an_installed_module_that_has_not_joined_yet_is_rebuilt_by_its_record(self) -> None:
+        # The orbit is installed and switched off, so it has not acquired the
+        # scene and the index holds only the stage's join. Its interface record
+        # lists the scene at the identity it joins at once it is switched on.
+        stage = self.module("4", "stage", "booth/stage/stage.cpp", self.scene("a" * 16), (SCENE_HEADER,))
+        orbit = self.module("2", "orbit", "snippets/orbit_sphere.cpp", self.scene("a" * 16), (SCENE_HEADER,))
+        host = self.Host([orbit, stage], {"orbit": "2", "stage": "4"},
+                         [("sceneDepth", "a" * 16, [stage["path"]])], self.names)
+        new_stage = self.elf("stage.so", self.record("booth/stage/stage.cpp", self.scene("b" * 16), (SCENE_HEADER,)))
+        planned = shared_closure(host, [new_stage], ["4"], plan_only=True, rebuild=self.rebuild_to("b" * 16))
+        self.assertEqual([(a["replace"], a["action"]) for a in planned["added"]], [("2", "would rebuild")])
+        self.assertIn("has not joined sceneDepth yet, and its interface record lists it at " + "a" * 16,
+                      planned["added"][0]["reasons"][0])
+        shared = shared_closure(host, [new_stage], ["4"], rebuild=self.rebuild_to("b" * 16))
+        self.assertNotIn("refused", shared)
+        self.assertEqual(self.rebuilt, ["2"])
+        self.assertEqual(shared["splits"], [])
+        self.assertEqual(shared["unread"], [])
+        # Installed at the reload's identity, it stays as it is.
+        self.rebuilt.clear()
+        current = self.module("3", "orbit", "snippets/orbit_sphere.cpp", self.scene("b" * 16), (SCENE_HEADER,))
+        host = self.Host([current, stage], {"orbit": "3", "stage": "4"},
+                         [("sceneDepth", "a" * 16, [stage["path"]])], self.names)
+        shared = shared_closure(host, [new_stage], ["4"], rebuild=self.rebuild_to("b" * 16))
+        self.assertEqual((shared["added"], self.rebuilt, shared["splits"]), ([], [], []))
+
+    def test_a_module_whose_record_cannot_be_read_is_reported(self) -> None:
+        stage = self.module("4", "stage", "booth/stage/stage.cpp", self.scene("a" * 16), (SCENE_HEADER,))
+        orbit = self.module("2", "orbit", "snippets/orbit_sphere.cpp", self.scene("a" * 16), (SCENE_HEADER,))
+        Path(orbit["path"]).unlink()
+        host = self.Host([orbit, stage], {"orbit": "2", "stage": "4"},
+                         [("sceneDepth", "a" * 16, [stage["path"]])], self.names)
+        new_stage = self.elf("stage.so", self.record("booth/stage/stage.cpp", self.scene("b" * 16), (SCENE_HEADER,)))
+        shared = shared_closure(host, [new_stage], ["4"], plan_only=True)
+        self.assertEqual(shared["added"], [])
+        self.assertEqual([(u["module"], u["name"]) for u in shared["unread"]], [("2", "orbit")])
+
     def test_a_join_a_released_generation_still_holds_is_a_fault(self) -> None:
         old = self.module("2", "stage", "booth/stage/stage.cpp", self.scene("a" * 16), (SCENE_HEADER,))
         stage = self.module("4", "stage", "booth/stage/stage.cpp", self.scene("b" * 16), (SCENE_HEADER,))
