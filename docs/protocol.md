@@ -504,15 +504,21 @@ to the tree's code. It runs under `gui` and answers three requests:
   state the delivery starts from), and each retired object's
   `equalsInitialBytes`; `ownChanged`, the module's own objects that differ from
   their content at load, and `ownChangedBlockingRelease`, those of them that
-  stop a release; `atBindRan`; and `identity`, the base, the tree and each
+  stop a release; `atBindRan`; `mixedReleaseSupported`, whether the running
+  host advertises the checked mixed release callback; and `identity`, the base, the tree and each
   unit's blobs.
-- `{"action": "bind"}`: the checks, then the set through `patch_bind_set`
-  (all or none), then the words through `patch_bind_slot`, unbinding the set
-  when a word is refused (`failedWord`), then the run-once function at bind if
-  the delivery has one (`atBindFailed` unbinds everything again).
-- `{"action": "unbind"}` and the module's release: the words, then the set;
-  refused while `ownChangedBlockingRelease` is not empty, after which the
-  delivery stays for the life of the process.
+- `{"action": "bind"}`: the checks, then the entries through `patch_bind_set`,
+  then the words through `patch_bind_slot`. A delivery with words refuses
+  before binding unless the host supplies `patch_unbind_set_report`. If a word
+  fails (`failedWord`) or the run-once hook fails (`atBindFailed`), the shell
+  asks the host to release every binding it installed in one call. A refused
+  rollback reports `rollbackCode`, `rollbackError` and the bindings still
+  recorded by the shell.
+- `{"action": "unbind"}` and the module's release ask the host to release the
+  whole owned list together. The shell removes only the IDs the host reports
+  released. An entry-only delivery on an older host uses its entry-only set
+  operation. A release refuses while `ownChangedBlockingRelease` is not empty,
+  so the delivery stays bound while its code is needed to read that state.
 
 ### Explicitly unsafe operations
 

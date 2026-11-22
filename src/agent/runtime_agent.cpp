@@ -2218,6 +2218,7 @@ RuntimeAgentHost RuntimeAgent::hostFor(LoadedModule* module, SnippetInvocation* 
         &RuntimeAgent::hostCommandContinue,
         &RuntimeAgent::hostPatchBindSlot,
         &RuntimeAgent::hostPatchBindTrap,
+        &RuntimeAgent::hostPatchUnbindSetReport,
     };
 }
 
@@ -2814,21 +2815,38 @@ std::int32_t RuntimeAgent::hostPatchUnbindSet(void* agentContext,
                                               const std::uint64_t* bindingIds,
                                               const std::uint32_t count)
 {
+    return hostPatchUnbindSetReport(agentContext, bindingIds, count, nullptr, nullptr);
+}
+
+std::int32_t RuntimeAgent::hostPatchUnbindSetReport(void* agentContext,
+                                                  const std::uint64_t* bindingIds,
+                                                  const std::uint32_t count,
+                                                  RuntimeAgentPatchReleaseReport report,
+                                                  void* reportContext)
+{
     auto* context = static_cast<ModuleContext*>(agentContext);
     CallbackLease lease = agentOf(agentContext);
     if (!lease || context == nullptr || context->module == nullptr || bindingIds == nullptr
         || count == 0) {
+        if (report != nullptr) {
+            report(reportContext, "invalid release request or module context", nullptr, 0);
+        }
         return RUNTIME_AGENT_PATCH_UNBIND_REFUSED;
     }
     QString error;
+    std::vector<std::uint64_t> released;
     const std::int32_t result = runtime_agent::PatchService::instance().unbind(
-        std::vector<std::uint64_t>(bindingIds, bindingIds + count), context->module->id, error);
+        std::vector<std::uint64_t>(bindingIds, bindingIds + count), context->module->id, released, error);
     if (result != RUNTIME_AGENT_PATCH_OK) {
         lease->publishEvent(QStringLiteral("patch.unbindRefused"), QJsonObject{
             {QStringLiteral("moduleId"), QString::number(context->module->id)},
             {QStringLiteral("code"), result},
             {QStringLiteral("error"), error},
         });
+    }
+    if (report != nullptr) {
+        report(reportContext, error.toUtf8().constData(), released.data(),
+               static_cast<std::uint32_t>(released.size()));
     }
     return result;
 }

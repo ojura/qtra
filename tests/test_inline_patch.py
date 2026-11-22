@@ -492,6 +492,131 @@ class RetiredDelivery(unittest.TestCase):
             inline_patch.unbind(host.client, module_id)
 
 
+class MixedDeliveryRelease(unittest.TestCase):
+    """Use the delivery shell over a real entry and relocated address word."""
+
+    def load_mixed(self, binary, case, *, refused_word=False):
+        from compile_snippet import compile_module
+        from inline_set import HostImage
+
+        host = Host(binary, "inline-fixture-host", case)
+        self.addCleanup(host.close)
+        exe = Path(f"/proc/{host.pid}/exe")
+        image = HostImage(exe)
+        def address(name):
+            return image.lookup(name)[0].address
+
+        base, module_base = inline_patch.choose_module_base(host.pid)
+        word = address("_ZN14inline_fixture12_GLOBAL__N_112pointerTableE")
+        second_word = f' X("", "&missing_test_word", testWord, {base + word:#x}ULL, ' \
+            f'{base + address(VIA_POINTER):#x}ULL)' if refused_word else ""
+        table = case / "mixed.h"
+        table.write_text(f'''#define QTRA_INLINE_TARGET "mixed release test"
+#define QTRA_INLINE_MODULE_BASE {module_base:#x}ULL
+#define QTRA_INLINE_RANGE_COUNT 1
+#define QTRA_INLINE_MEMBERS(X) X("{ALPHA}", {base + address(ALPHA):#x}ULL, true, testEntry)
+#define QTRA_DELIVERY_WORDS(X) X("", "&{base + address(VIA_POINTER):#x}@{word:#x}", testWord, {base + word:#x}ULL, {base + address(VIA_POINTER):#x}ULL){second_word}
+asm(R"(
+.text
+.hidden testEntry
+.type testEntry,@function
+testEntry:
+    endbr64
+    mov $61, %eax
+    ret
+.LentryEnd:
+.hidden testWord
+.type testWord,@function
+testWord:
+    endbr64
+    mov $62, %eax
+    ret
+.pushsection qtra_ranges,"aw",@progbits
+.quad testEntry, .LentryEnd, 0
+.popsection
+)");
+''')
+        module = case / "mixed.so"
+        database = BUILD / "compile_commands.json"
+        context = next(e for e in load_database(database) if e.file.name == "inline_fixture.cpp"
+                       and e.output and "inline_fixture_host.dir" in e.output)
+        compile_module(inline_patch.MODULE_SOURCE, database, context=str(context.output), output=module,
+                       host_binary=exe, respect_access_control=True,
+                       extra=["-include", str(table), "-fvisibility=hidden",
+                              f"-Wl,-Ttext-segment={module_base:#x}", "-Wl,-z,max-page-size=4096"])
+        loaded = host.client.request("snippet.load", {"path": str(module)})
+        return host.client, str(loaded["moduleId"])
+
+    def test_release_restores_both_and_refusal_preserves_the_word(self):
+        directory = tempfile.TemporaryDirectory(prefix="qtra-mixed-release-")
+        self.addCleanup(directory.cleanup)
+        client, module = self.load_mixed(FIXTURE_HOST, Path(directory.name))
+        initial = inline_patch.status(client, module)
+        self.assertTrue(initial["mixedReleaseSupported"], initial)
+        self.assertTrue(initial["words"][0]["holdsTheFunction"], initial)
+        bound = inline_patch.run_module(client, module, {"action": "bind"})
+        self.assertTrue(bound["bound"], bound)
+        self.assertTrue(bound["words"][0]["holdsTheReplacement"], bound)
+        called = client.request("fixture.call", {"x": 2})
+        self.assertEqual((called["alpha"], called["delta"]), (61, 62))
+        restored = inline_patch.unbind(client, module)
+        self.assertEqual(restored["code"], 0, restored)
+        self.assertFalse(restored["bound"], restored)
+        self.assertEqual(restored["bindingIds"], [])
+        self.assertEqual(restored["words"], initial["words"])
+        called = client.request("fixture.call", {"x": 2})
+        self.assertNotEqual(called["alpha"], 61)
+        self.assertEqual(called["delta"], 5)
+
+        bound = inline_patch.run_module(client, module, {"action": "bind"})
+        entry_id = bound["bindingIds"][0]
+        word_id = bound["words"][0]["bindingId"]
+        client.request("patch.release", {"bindingIds": [entry_id]})
+        entries = client.request("patch.entries")
+        refused = inline_patch.unbind(client, module)
+        self.assertLess(refused["code"], 0, refused)
+        self.assertIn(f"binding {entry_id} is not live", refused["error"])
+        self.assertEqual(refused["bindingIds"], bound["bindingIds"])
+        self.assertEqual(refused["words"], bound["words"])
+        self.assertEqual(client.request("patch.entries"), entries)
+        self.assertEqual(client.request("fixture.call", {"x": 2})["delta"], 62)
+        from agentctl import release_snippet
+
+        outcome, detail = release_snippet(client, module, None, None, 30)
+        self.assertEqual(outcome, "failed", detail)
+        self.assertIn(refused["error"], str(detail))
+        self.assertEqual(client.request("patch.entries"), entries)
+        client.request("patch.release", {"bindingIds": [word_id]})
+
+    def test_failed_word_bind_releases_the_entry_and_first_word(self):
+        directory = tempfile.TemporaryDirectory(prefix="qtra-mixed-rollback-")
+        self.addCleanup(directory.cleanup)
+        client, module = self.load_mixed(FIXTURE_HOST, Path(directory.name), refused_word=True)
+        initial = inline_patch.status(client, module)
+        refused = inline_patch.run_module(client, module, {"action": "bind"})
+        self.assertLess(refused["code"], 0, refused)
+        self.assertEqual(refused["failedWord"], "&missing_test_word")
+        self.assertNotIn("rollbackCode", refused)
+        self.assertFalse(refused["bound"], refused)
+        self.assertEqual(refused["bindingIds"], [])
+        self.assertEqual(refused["words"], initial["words"])
+        called = client.request("fixture.call", {"x": 2})
+        self.assertNotEqual(called["alpha"], 61)
+        self.assertEqual(called["delta"], 5)
+
+    @unittest.skipUnless(os.environ.get("QTRA_TEST_PRE_REPORT_HOST"), "set a privately built host without release reports")
+    def test_older_host_refuses_before_binding(self):
+        directory = tempfile.TemporaryDirectory(prefix="qtra-old-mixed-release-")
+        self.addCleanup(directory.cleanup)
+        client, module = self.load_mixed(Path(os.environ["QTRA_TEST_PRE_REPORT_HOST"]), Path(directory.name))
+        before = client.request("patch.entries")
+        self.assertFalse(inline_patch.status(client, module)["mixedReleaseSupported"])
+        with self.assertRaisesRegex(RuntimeError, "needs a host with checked mixed release"):
+            inline_patch.run_module(client, module, {"action": "bind"})
+        self.assertEqual(client.request("patch.entries"), before)
+        self.assertTrue(inline_patch.status(client, module)["words"][0]["holdsTheFunction"])
+
+
 class RunningHostPatch(unittest.TestCase):
     """A Qt function the cube's host really inlined: a printf on every path."""
 

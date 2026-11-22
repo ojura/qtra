@@ -30,7 +30,8 @@
 //                               hold the address of a member whose entry cannot
 //                               be redirected, bound after the set through
 //                               patch_bind_slot ("&name@0x<offset>",
-//                               src/agent/got_site.h), all or none with it
+//                               src/agent/got_site.h). On bind failure, the
+//                               shell asks the host to release the full set.
 //   QTRA_DELIVERY_RETIRED(X)    X(name, host address, size, initial hex): host
 //                               objects the tree no longer has. nullptr means
 //                               zero-filled. For stored bytes, bind verifies
@@ -83,10 +84,6 @@
 #include <QStringList>
 
 #include <algorithm>
-#include <cstring>
-#include <string>
-#include <vector>
-
 #include <atomic>
 #include <cstdarg>
 #include <cstddef>
@@ -94,6 +91,8 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <string>
+#include <vector>
 
 #include <sys/mman.h>
 #include <unistd.h>
@@ -197,7 +196,7 @@ const Word words[] = {QTRA_DELIVERY_WORDS(QTRA_WORD) Word{nullptr, nullptr, null
 #undef QTRA_WORD
 constexpr std::size_t wordCount = sizeof words / sizeof words[0] - 1;
 RuntimeAgentPatchBinding wordBound[wordCount + 1]{};
-std::size_t wordsBound = 0;
+
 
 struct Retired {
     const char* name;
@@ -337,6 +336,22 @@ bool placed(const RuntimeAgentHost* host, QString& error);
 // host addresses in the table (placed), whether each retired object's bytes
 // equal its initial bytes (equalsInitialBytes), and the delivery's
 // precondition.
+bool mixedReleaseSupported(const RuntimeAgentHost* host)
+{
+    return host->struct_size >= offsetof(RuntimeAgentHost, patch_unbind_set_report)
+                               + sizeof(host->patch_unbind_set_report)
+        && host->patch_unbind_set_report != nullptr;
+}
+
+constexpr const char* mixedReleaseRequired =
+    "this delivery binds address words and needs a host with checked mixed release";
+
+bool hasBindings()
+{
+    return boundCount != 0 || std::any_of(wordBound, wordBound + wordCount,
+                                         [](const auto& binding) { return binding.id != 0; });
+}
+
 QJsonObject statusOf(const RuntimeAgentHost* host)
 {
     QJsonArray probeStates;
@@ -403,7 +418,7 @@ QJsonObject statusOf(const RuntimeAgentHost* host)
                                    .arg((protection & PROT_EXEC) != 0 ? QLatin1Char('x') : QLatin1Char('-')))
                   : QJsonValue(QString::fromStdString(why))},
             {QStringLiteral("replacement"), runtime_agent::addressText(words[index].replacement)},
-            {QStringLiteral("bindingId"), index < wordsBound ? QJsonValue(QString::number(wordBound[index].id))
+            {QStringLiteral("bindingId"), wordBound[index].id != 0 ? QJsonValue(QString::number(wordBound[index].id))
                                                              : QJsonValue()},
         });
     }
@@ -423,7 +438,8 @@ QJsonObject statusOf(const RuntimeAgentHost* host)
     const bool isPlaced = placed(host, placement);
     QJsonObject status{
         {QStringLiteral("target"), QStringLiteral(QTRA_INLINE_TARGET)},
-        {QStringLiteral("bound"), boundCount > 0},
+        {QStringLiteral("bound"), hasBindings()},
+        {QStringLiteral("mixedReleaseSupported"), mixedReleaseSupported(host)},
         {QStringLiteral("bindingIds"), ids},
         {QStringLiteral("members"), memberStates},
         {QStringLiteral("probes"), probeStates},
@@ -481,12 +497,29 @@ bool placed(const RuntimeAgentHost* host, QString& error)
     return true;
 }
 
-std::int32_t unbindSet(const RuntimeAgentHost* host);
+struct ReleaseResult {
+    std::int32_t code = RUNTIME_AGENT_PATCH_OK;
+    QString error;
+};
+
+ReleaseResult unbindSet(const RuntimeAgentHost* host);
+
+void reportRollback(QJsonObject& result, const ReleaseResult& rollback)
+{
+    if (rollback.code != RUNTIME_AGENT_PATCH_OK) {
+        result.insert(QStringLiteral("rollbackCode"), rollback.code);
+        result.insert(QStringLiteral("rollbackError"), rollback.error);
+    }
+}
 
 void bindSet(const RuntimeAgentHost* host)
 {
-    if (boundCount > 0) {
+    if (hasBindings()) {
         host->fail(host->invocation_context, "the set is already bound");
+        return;
+    }
+    if (wordCount != 0 && !mixedReleaseSupported(host)) {
+        host->fail(host->invocation_context, mixedReleaseRequired);
         return;
     }
     QString error;
@@ -538,31 +571,30 @@ void bindSet(const RuntimeAgentHost* host)
         boundIds[index] = bound[index].id;
     }
     boundCount = count;
-    // Then each word, and on a refusal every word bound so far and the set,
-    // so the set and its words are bound together or not at all.
-    for (wordsBound = 0; wordsBound < wordCount; ++wordsBound) {
-        const Word& word = words[wordsBound];
+    // Then each word. On refusal release what was installed in one request.
+    for (std::size_t index = 0; index < wordCount; ++index) {
+        const Word& word = words[index];
+        RuntimeAgentPatchBinding binding{};
         const std::int32_t wordCode = host->patch_bind_slot(host->agent_context, word.caller, word.spelled,
-                                                            word.replacement, &wordBound[wordsBound]);
+                                                            word.replacement, &binding);
         if (wordCode == RUNTIME_AGENT_PATCH_OK) {
+            wordBound[index] = binding;
             continue;
         }
-        const std::size_t failedWord = wordsBound;
-        while (wordsBound > 0) {
-            (void)host->patch_unbind(host->agent_context, wordBound[--wordsBound].id);
-        }
-        (void)unbindSet(host);
+        const ReleaseResult rollback = unbindSet(host);
         QJsonObject refused = statusOf(host);
         refused.insert(QStringLiteral("code"), wordCode);
-        refused.insert(QStringLiteral("failedWord"), QString::fromLatin1(words[failedWord].spelled));
+        refused.insert(QStringLiteral("failedWord"), QString::fromLatin1(word.spelled));
+        reportRollback(refused, rollback);
         finish(host, refused);
         return;
     }
 #ifdef QTRA_DELIVERY_AT_BIND
     if (!atBindRan) {
         if (const char* why = QTRA_DELIVERY_AT_BIND(host); why != nullptr) {
-            (void)unbindSet(host);
+            const ReleaseResult rollback = unbindSet(host);
             QJsonObject refused = statusOf(host);
+            reportRollback(refused, rollback);
             refused.insert(QStringLiteral("atBindFailed"), QString::fromUtf8(why));
             finish(host, refused);
             return;
@@ -573,24 +605,51 @@ void bindSet(const RuntimeAgentHost* host)
     finish(host, statusOf(host));
 }
 
-std::int32_t unbindSet(const RuntimeAgentHost* host)
+ReleaseResult unbindSet(const RuntimeAgentHost* host)
 {
-    // The words first, which reach members of the set.
-    while (wordsBound > 0) {
-        const std::int32_t code = host->patch_unbind(host->agent_context, wordBound[wordsBound - 1].id);
-        if (code != RUNTIME_AGENT_PATCH_OK) {
-            return code;
+    ReleaseResult result;
+    if (!hasBindings()) {
+        return result;
+    }
+    if (!mixedReleaseSupported(host)) {
+        if (wordCount != 0) {
+            return {RUNTIME_AGENT_PATCH_UNBIND_REFUSED, QString::fromLatin1(mixedReleaseRequired)};
         }
-        --wordsBound;
+        // Old hosts check the whole entry-only set before releasing it. Their
+        // callback does not provide that guarantee for sets containing words.
+        result.code = host->patch_unbind_set(host->agent_context, boundIds, boundCount);
+        if (result.code == RUNTIME_AGENT_PATCH_OK) {
+            boundCount = 0;
+        } else {
+            result.error = QStringLiteral("the host refused the entry-only release; see patch.unbindRefused");
+        }
+        return result;
     }
-    if (boundCount == 0) {
-        return RUNTIME_AGENT_PATCH_OK;
+    std::uint64_t ids[memberCount + wordCount + 1]{};
+    auto* end = ids;
+    for (std::size_t index = 0; index < memberCount && index < boundCount; ++index) {
+        *end++ = boundIds[index];
     }
-    const std::int32_t code = host->patch_unbind_set(host->agent_context, boundIds, boundCount);
-    if (code == RUNTIME_AGENT_PATCH_OK) {
-        boundCount = 0;
+    for (std::size_t index = 0; index < wordCount; ++index) {
+        if (wordBound[index].id != 0) {
+            *end++ = wordBound[index].id;
+        }
     }
-    return code;
+    result.code = host->patch_unbind_set_report(
+        host->agent_context, ids, static_cast<std::uint32_t>(end - ids),
+        [](void* context, const char* error, const std::uint64_t* released, std::uint32_t count) {
+            static_cast<ReleaseResult*>(context)->error = QString::fromUtf8(error);
+            for (std::uint32_t index = 0; index < count; ++index) {
+                const auto id = released[index];
+                boundCount = static_cast<std::uint32_t>(std::remove(boundIds, boundIds + boundCount, id) - boundIds);
+                for (std::size_t word = 0; word < wordCount; ++word) {
+                    if (wordBound[word].id == id) {
+                        wordBound[word] = {};
+                    }
+                }
+            }
+        }, &result);
+    return result;
 }
 
 extern const RuntimeAgentSnippet descriptor;
@@ -614,22 +673,25 @@ void run(const RuntimeAgentHost* host)
     const QString action = request.value(QStringLiteral("action")).toString();
     if (action == QStringLiteral("bind")) {
         bindSet(host);
-        if (boundCount > 0) {
+        if (hasBindings()) {
             module_handover::markInstalled(host, descriptor.name_utf8);
         }
         return;
     }
     if (action == QStringLiteral("unbind")) {
-        if (const QStringList changed = ownChanged(true); !changed.isEmpty() && boundCount > 0) {
+        if (const QStringList changed = ownChanged(true); !changed.isEmpty() && hasBindings()) {
             host->fail(host->invocation_context, refusalToRelease(changed).constData());
             return;
         }
-        const std::int32_t code = unbindSet(host);
-        if (boundCount == 0) {
+        const ReleaseResult unbound = unbindSet(host);
+        if (!hasBindings()) {
             module_handover::markReleased(host, descriptor.name_utf8);
         }
         QJsonObject result = statusOf(host);
-        result.insert(QStringLiteral("code"), code);
+        result.insert(QStringLiteral("code"), unbound.code);
+        if (!unbound.error.isEmpty()) {
+            result.insert(QStringLiteral("error"), unbound.error);
+        }
         finish(host, result);
         return;
     }
@@ -638,16 +700,18 @@ void run(const RuntimeAgentHost* host)
 
 void release(const RuntimeAgentHost* host)
 {
-    if (const QStringList changed = ownChanged(true); !changed.isEmpty() && boundCount > 0) {
+    if (const QStringList changed = ownChanged(true); !changed.isEmpty() && hasBindings()) {
         host->fail(host->invocation_context, refusalToRelease(changed).constData());
         return;
     }
-    const std::int32_t code = unbindSet(host);
-    if (code != RUNTIME_AGENT_PATCH_OK) {
-        host->fail(host->invocation_context, "releasing the set's bindings was refused");
+    const ReleaseResult unbound = unbindSet(host);
+    if (!hasBindings()) {
+        module_handover::markReleased(host, descriptor.name_utf8);
+    }
+    if (unbound.code != RUNTIME_AGENT_PATCH_OK) {
+        host->fail(host->invocation_context, unbound.error.toUtf8().constData());
         return;
     }
-    module_handover::markReleased(host, descriptor.name_utf8);
     finish(host, statusOf(host));
 }
 

@@ -117,6 +117,12 @@ struct RuntimeAgentPatchRequest {
     void* replacement;
 };
 
+// Called synchronously before patch_unbind_set_report returns. The error and
+// released IDs are valid during the callback only.
+using RuntimeAgentPatchReleaseReport = void (*)(void* context, const char* error_utf8,
+                                                const std::uint64_t* released_ids,
+                                                std::uint32_t released_count);
+
 struct RuntimeAgentHost {
     std::uint32_t abi_version;
     std::uint32_t struct_size;
@@ -308,10 +314,10 @@ struct RuntimeAgentHost {
                                    RuntimeAgentPatchBinding* out,
                                    std::uint32_t* failed_index);
 
-    // Checks every binding before changing any selection. If a slot write
-    // fails, restores the pre-call selections and permissions. If recovery
-    // itself is refused, patch.unbindRefused reports any binding left released
-    // and any page left writable. Returns the codes patch_unbind does.
+    // Checks every binding before changing any selection. Hosts with
+    // patch_unbind_set_report also restore selections and permissions on an
+    // ordinary slot write failure. Refusals are published as patch.unbindRefused.
+    // Returns the codes patch_unbind does.
     std::int32_t (*patch_unbind_set)(void* agent_context,
                                      const std::uint64_t* binding_ids,
                                      std::uint32_t count);
@@ -398,6 +404,17 @@ struct RuntimeAgentHost {
                                     void* replacement,
                                     std::uint32_t flags,
                                     RuntimeAgentPatchBinding* out);
+
+    // Releases a checked set that may mix entry, trap and slot bindings. The
+    // report gives the IDs actually released, even if recovery failed, and
+    // the reason for a refusal. Presence of this callback (check struct_size
+    // first) identifies hosts that restore mixed sets on ordinary failure.
+    std::int32_t (*patch_unbind_set_report)(void* agent_context,
+                                           const std::uint64_t* binding_ids,
+                                           std::uint32_t count,
+                                           RuntimeAgentPatchReleaseReport report,
+                                           void* report_context);
+
 };
 
 inline constexpr int RUNTIME_AGENT_STASH_WRITE_INTERVAL_MS = 250;

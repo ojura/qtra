@@ -448,6 +448,11 @@ private:
     static std::int32_t hostPatchUnbindSet(void* agentContext,
                                            const std::uint64_t* bindingIds,
                                            std::uint32_t count);
+    static std::int32_t hostPatchUnbindSetReport(void* agentContext,
+                                                const std::uint64_t* bindingIds,
+                                                std::uint32_t count,
+                                                RuntimeAgentPatchReleaseReport report,
+                                                void* reportContext);
     static std::int64_t hostStashList(void* agentContext, char* buffer, std::int64_t capacity);
     static std::int32_t hostStashPersist(void* agentContext, const char* key, std::int32_t persist);
 

@@ -114,6 +114,10 @@ public:
                                       std::uint64_t owner,
                                       QString& error);
 
+    [[nodiscard]] std::int32_t unbind(const std::vector<std::uint64_t>& bindingIds,
+                                      std::uint64_t owner, std::vector<std::uint64_t>& released,
+                                      QString& error);
+
     // Releases bindings whoever owns them. released lists the bindings that
     // actually went, including on a recovery failure. removeGateways attempts
     // to put back the opening bytes of idle entries after a successful release;

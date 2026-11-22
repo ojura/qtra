@@ -522,6 +522,13 @@ std::int32_t PatchService::unbind(const std::vector<std::uint64_t>& bindingIds,
                                   QString& error)
 {
     std::vector<std::uint64_t> released;
+    return unbind(bindingIds, owner, released, error);
+}
+
+std::int32_t PatchService::unbind(const std::vector<std::uint64_t>& bindingIds,
+                                  const std::uint64_t owner, std::vector<std::uint64_t>& released,
+                                  QString& error)
+{
     return releaseBindings(bindingIds, owner, false, released, error);
 }
 
