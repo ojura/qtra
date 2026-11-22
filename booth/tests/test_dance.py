@@ -790,7 +790,15 @@ class PartyDance(unittest.TestCase):
         self.assertFalse({"dance.matrix.reading", "dance.matrix.focus"} & regions, f"the board still pushes performers: {regions}")
         panels = {r["name"] for r in self.run_dance()["keepClear"] if r["kind"] == "panel"}
         self.assertFalse(panels & {"stage.playing", "stage.request", "stage.qr"}, f"a covered card still repels: {panels}")
-        self.assertIn("partyPlaybackButton", stage["faintControls"])
+        def controls_at_full_cover():
+            status = self.stage.run_stage()
+            if status["covered"] == 1 and status["playbackControl"]["wait"]["strength"] == 1:
+                return True
+
+        self.stage.eventually(controls_at_full_cover, "the playback wait and board did not finish fading in")
+        opacity = self.stage.run_stage()["controlOpacity"]
+        for name in ("partyPlaybackButton", "partyPlaybackStatus"):
+            self.assertAlmostEqual(opacity[name], .08, msg=name)
         scene = {a["name"]: a for a in self.stage.run_stage()["sceneDepth"]["actors"]}
         board = scene["dance.matrix.board"]
         # A flyer's shadow is drawn on the ground (frame.ground), which lies

@@ -32,7 +32,6 @@
 #include <QFileInfo>
 #include <QFileSystemWatcher>
 #include <QFontMetricsF>
-#include <QGraphicsOpacityEffect>
 #include <QHash>
 #include <QHelpEvent>
 #include <QGridLayout>
@@ -368,6 +367,8 @@ using booth::Look;
 using booth::showLook;
 using booth::raiseInOrder;
 using booth::FrameCarets;
+using booth::opacityShare;
+using booth::showOpacity;
 QString coverUrl(const QJsonObject& track)
 {
     QString wanted = text(track, "artUrl");
@@ -1928,6 +1929,13 @@ public:
         setAttribute(Qt::WA_NoSystemBackground); setAutoFillBackground(false);
         grow_.setDuration(growMs); grow_.setEasingCurve(Ease::settle());
         connect(&grow_, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) { apply(value.toDouble()); });
+        // The panel fades in and out through its "shown" share of its
+        // opacity (showOpacity), hidden once a fade out ends.
+        fade_.setEasingCurve(Ease::responseFade());
+        connect(&fade_, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) { showOpacity(this, QStringLiteral("shown"), value.toDouble()); });
+        connect(&fade_, &QVariantAnimation::finished, this, [this] {
+            if (hiding_) { grow_.stop(); setVisible(false); hiding_ = false; }
+        });
     }
     // The content area's natural height; the panel follows it up to the room
     // it has, with its own ease, or in the same frame when the content is
@@ -1946,23 +1954,17 @@ public:
     void setShown(bool shown)
     {
         if (shown == (isVisible() && !hiding_)) return;
-        auto* fade = qobject_cast<QGraphicsOpacityEffect*>(graphicsEffect());
-        const double from = fade ? fade->opacity() : (isVisible() ? 1.0 : 0.0);
-        if (!fade) { fade = new QGraphicsOpacityEffect(this); fade->setOpacity(from); setGraphicsEffect(fade); }
+        const double from = isVisible() ? opacityShare(this, QStringLiteral("shown")) : 0.0;
+        showOpacity(this, QStringLiteral("shown"), from);
         if (shown && !isVisible()) {
             apply(std::max(smallest, target_ * unfoldsFrom)); setVisible(true);
             grow_.stop(); grow_.setStartValue(surface_); grow_.setEndValue(target_); grow_.start();
         }
         hiding_ = !shown;
-        auto* opacity = new QPropertyAnimation(fade, QByteArrayLiteral("opacity"), fade);
-        opacity->setDuration(int(scene::Fade::responseSeconds * msPerSecond * std::abs((shown ? 1.0 : 0.0) - from)));
-        opacity->setStartValue(from); opacity->setEndValue(shown ? 1.0 : 0.0); opacity->setEasingCurve(Ease::responseFade());
-        connect(opacity, &QPropertyAnimation::finished, this, [this, fade, shown] {
-            if (graphicsEffect() != fade) return;
-            if (!shown && hiding_) { grow_.stop(); setVisible(false); hiding_ = false; }
-            setGraphicsEffect(nullptr);
-        });
-        opacity->start(QAbstractAnimation::DeleteWhenStopped);
+        fade_.stop();
+        fade_.setDuration(int(scene::Fade::responseSeconds * msPerSecond * std::abs((shown ? 1.0 : 0.0) - from)));
+        fade_.setStartValue(from); fade_.setEndValue(shown ? 1.0 : 0.0);
+        fade_.start();
     }
     QRectF surface() const { return {double(side), height() - below - surface_, double(width() - 2 * side), surface_}; }
 protected:
@@ -2001,6 +2003,7 @@ private:
         update();
     }
     QVariantAnimation grow_;
+    QVariantAnimation fade_;   // the panel's "shown" share of its opacity while it fades in or out
     // The panel's smallest height and its height before it learns its
     // content's. It unfolds from the share of its height that leaves it
     // scene::Fade::unfoldShare of the way to travel.
@@ -2149,9 +2152,7 @@ inline bool presentWait(QLabel* label, const ShownWait& wait)
     const QString words = wait.words();
     showLook(label, {.text = words});
     const double strength = wait.wait().value();
-    auto* fade = qobject_cast<QGraphicsOpacityEffect*>(label->graphicsEffect());
-    if (!fade && strength < 1) { fade = new QGraphicsOpacityEffect(label); label->setGraphicsEffect(fade); }
-    if (fade) { fade->setOpacity(strength); fade->setEnabled(strength < 1); }
+    showOpacity(label, QStringLiteral("wait"), strength);
     return strength > 0 && !words.isEmpty();
 }
 
@@ -2898,7 +2899,7 @@ private:
     void setNotice(const QString& words)
     {
         noticeWaitWords_.clear(); noticeWait_ = {};
-        if (auto* fade = qobject_cast<QGraphicsOpacityEffect*>(notice_->graphicsEffect())) fade->setEnabled(false);
+        showOpacity(notice_, QStringLiteral("wait"), 1);
         showLook(notice_, {.text = words, .tip = words});
         notice_->setVisible(!words.isEmpty());
         if (words.isEmpty()) { noticeDismiss_.stop(); return; }
@@ -4471,8 +4472,6 @@ public:
         showLook(playbackStatus_, {.sheet = QStringLiteral("color:%1; background:transparent;").arg(StageInk::playbackStatus().name(QColor::HexArgb))});
         sourceLyricsText_ = overSet(new QTextBrowser(cube_)); sourceLyricsText_->setObjectName(QStringLiteral("partySourceLyricsText"));
         sourceLyricsText_->setReadOnly(true); sourceLyricsText_->setFocusPolicy(Qt::NoFocus);
-        sourceLyricsFade_ = new QGraphicsOpacityEffect(sourceLyricsText_); sourceLyricsFade_->setEnabled(false);
-        sourceLyricsText_->setGraphicsEffect(sourceLyricsFade_);
         sourceLyricsText_->setTextInteractionFlags(Qt::NoTextInteraction);
         sourceLyricsText_->setOpenLinks(false); sourceLyricsText_->setOpenExternalLinks(false);
         sourceLyricsText_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -4748,6 +4747,13 @@ public:
         result.insert(QStringLiteral("actCovers"), covers);
         result.insert(QStringLiteral("songCardPlace"), rectJson(songCard_));
         result.insert(QStringLiteral("faintControls"), QJsonArray::fromStringList(faintControls_));
+        // How strongly each control over the set is drawn: the product of its
+        // opacity's shares (showOpacity), the cover's among them.
+        QJsonObject controlOpacity;
+        QList<QWidget*> controls{playbackButton_, playbackStatus_};
+        for (const auto& button : shortcutButtons_) controls.append(button.data());
+        for (auto* control : controls) if (control) controlOpacity.insert(control->objectName(), booth::drawnOpacity(control));
+        result.insert(QStringLiteral("controlOpacity"), controlOpacity);
         result.insert(QStringLiteral("covered"), covered_.value());
         result.insert(QStringLiteral("trackProgressMs"), trackProgress());
         result.insert(QStringLiteral("trackClockValid"), trackClockValid());
@@ -5148,11 +5154,8 @@ protected:
         const auto dim = [&](QWidget* widget, bool hovered) {
             if (!widget) return;
             const double faint = hovered ? 0 : coverOver(QRectF(widget->geometry()));
-            auto* effect = qobject_cast<QGraphicsOpacityEffect*>(widget->graphicsEffect());
-            if (faint <= 0) { if (effect) widget->setGraphicsEffect(nullptr); return; }
-            if (!effect) { effect = new QGraphicsOpacityEffect(widget); widget->setGraphicsEffect(effect); }
-            effect->setOpacity(1 - (1 - faintControlOpacity) * faint);
-            faintControls_.append(widget->objectName());
+            showOpacity(widget, QStringLiteral("cover"), 1 - (1 - faintControlOpacity) * faint);
+            if (faint > 0) faintControls_.append(widget->objectName());
         };
         const bool playbackHovered = playbackButton_ && playbackButton_->underMouse();
         dim(playbackButton_, playbackHovered);
@@ -6545,7 +6548,7 @@ private:
                 sourceLyricsText_->setFont(stageFont(L::untimedPixels * u));
                 showLook(sourceLyricsText_, {.tip = frame.provider + (frame.sourceUrl.isEmpty() ? QString() : QChar('\n') + frame.sourceUrl)});
                 const double shown = staticTextShown();
-                sourceLyricsFade_->setEnabled(shown < 1); sourceLyricsFade_->setOpacity(shown);
+                showOpacity(sourceLyricsText_, QStringLiteral("fade"), shown);
                 if (shown <= 0) sourceLyricsText_->hide();
                 else if (!sourceLyricsText_->isVisible() && isVisible()) { sourceLyricsText_->show(); raiseInOrder({sourceLyricsText_}); }
                 karaokeGeometry_.insert(QStringLiteral("lineBounds"), rectJson(sourceLyricsText_->geometry()));
@@ -9036,7 +9039,6 @@ private:
     QImage lyricsLeavingImage_;        // that content, without the card's panel
     QRectF lyricsLeavingAt_;
     bool lyricsImaging_ = false;       // drawing the card into lyricsLeavingImage_, not onto the screen
-    QPointer<QGraphicsOpacityEffect> sourceLyricsFade_; // the untimed text's strength
     QString lyricsContentKey_;         // whose content that is: the card and the occurrence
     QRectF songCard_;                  // where the act keeps a place for the song card (Formation::songCard)
     QStringList faintControls_;        // the control buttons drawn faint over the act

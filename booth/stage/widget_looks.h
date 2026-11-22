@@ -1,19 +1,21 @@
 #pragma once
 
 // How the stage, its desk and the dance change what a widget shows besides
-// what it paints, how they stack their widgets, and when a text field's caret
-// blinks. Each change is made only when it changes something, and a caret
-// blinks only in its owner's frame step: a widget that Qt restyles, refills,
+// what it paints, how strongly they draw it, how they stack their widgets,
+// and when a text field's caret blinks. Each helper skips redundant writes,
+// and carets blink in their owner's frame step: a widget that Qt restyles, refills,
 // restacks or blinks repaints, and a repaint made outside the scene's frame
 // step makes the window composite apart from the cube's frames
 // (sceneDepth.window.offFrame names the events before such a pass).
 // booth/tests/test_widget_looks.py checks that the modules write these
-// nowhere else and that every editable text field blinks through FrameCarets.
+// nowhere else, that a widget's opacity has one writer, and that every
+// editable text field blinks through FrameCarets.
 
 #include <QAbstractEventDispatcher>
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QEvent>
+#include <QGraphicsOpacityEffect>
 #include <QGuiApplication>
 #include <QHash>
 #include <QJsonArray>
@@ -25,8 +27,10 @@
 #include <QStyleHints>
 #include <QTimerEvent>
 #include <QVariant>
+#include <QVariantMap>
 #include <QWidget>
 
+#include <algorithm>
 #include <chrono>
 #include <optional>
 #include <utility>
@@ -67,6 +71,61 @@ bool showLook(const Shown& shown, const Look& look)
         }
     if (look.tip && shown->toolTip() != *look.tip) { shown->setToolTip(*look.tip); wrote = true; }
     return wrote;
+}
+
+// A widget's opacity is the product of its shares, each kept under the name
+// of the rule that sets it: a wait whose words are coming in (presentWait),
+// an act's cover over a control (the stage's applyControlCover), a panel's or
+// a text's own fade. Qt draws a widget through at most one graphics effect,
+// so a rule that wrote the widget's opacity effect itself would overwrite the
+// other rules' shares: a wait that had come in fully switched the effect off,
+// and the playback status line was drawn in full over the matrix act's board
+// instead of at the cover's share. showOpacity is the one writer of that
+// effect. It sets one share, keeps the shares beside the widget
+// (opacitySharesProperty), and writes the effect only when the product
+// changes; at a product of 1 the effect is off and Qt draws the widget
+// directly. It returns the product.
+inline constexpr const char* opacitySharesProperty = "boothOpacityShares";
+inline double opacityShare(const QWidget* widget, const QString& share, double absent = 1)
+{
+    return widget ? widget->property(opacitySharesProperty).toMap().value(share, absent).toDouble() : absent;
+}
+inline double opacityOf(const QWidget* widget)
+{
+    double product = 1;
+    if (widget)
+        for (const auto& value : widget->property(opacitySharesProperty).toMap()) product *= value.toDouble();
+    return product;
+}
+inline double drawnOpacity(const QWidget* widget)
+{
+    const auto* effect = qobject_cast<QGraphicsOpacityEffect*>(widget->graphicsEffect());
+    return effect && effect->isEnabled() ? effect->opacity() : 1;
+}
+inline double showOpacity(QWidget* widget, const QString& share, double value)
+{
+    if (!widget) return 1;
+    value = std::clamp(value, 0.0, 1.0);
+    QVariantMap shares = widget->property(opacitySharesProperty).toMap();
+    if (!shares.contains(share) || shares.value(share).toDouble() != value) {
+        shares.insert(share, value);
+        widget->setProperty(opacitySharesProperty, shares);
+    }
+    const double product = opacityOf(widget);
+    auto* effect = qobject_cast<QGraphicsOpacityEffect*>(widget->graphicsEffect());
+    if (product >= 1) {
+        if (effect && effect->isEnabled()) effect->setEnabled(false);
+        return product;
+    }
+    if (!effect) {
+        effect = new QGraphicsOpacityEffect(widget);
+        effect->setOpacity(product);
+        widget->setGraphicsEffect(effect);
+        return product;
+    }
+    if (effect->opacity() != product) effect->setOpacity(product);
+    if (!effect->isEnabled()) effect->setEnabled(true);
+    return product;
 }
 
 // Puts widgets on top of their parent's other widgets, the last given

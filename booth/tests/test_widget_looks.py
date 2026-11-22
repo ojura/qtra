@@ -84,6 +84,13 @@ class WidgetLooksTest(unittest.TestCase):
                 self.assertNotIn("showLook(const Shown&", source, f"{module.name} keeps a second showLook")
                 self.assertNotIn("void raiseInOrder(", source, f"{module.name} keeps a second raiseInOrder")
 
+    def test_every_module_writes_widget_opacity_through_show_opacity(self):
+        for source in SOURCES:
+            with self.subTest(source=source.name):
+                writes = list(statement_lines(source.read_text(encoding="utf-8"),
+                                              r"\b(?:QGraphicsOpacityEffect|setGraphicsEffect)\b"))
+                self.assertEqual(writes, [], "widget opacity must go through showOpacity")
+
     def test_every_editable_field_blinks_its_caret_through_frame_carets(self):
         sources = {path: path.read_text(encoding="utf-8") for path in SOURCES}
         # A class of the modules' own that derives from a field is a field too.
