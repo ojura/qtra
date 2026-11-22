@@ -273,10 +273,16 @@ showing its error; the client never retries that GET automatically.
   photo-label and queue bands remain separate and fixed; guest controls do not
   move. Pending requests are labelled as waiting for the DJ.
 - The visible playback button reports the observed state and accepts one explicit
-  pause/resume click or **Ctrl+P**. Its observed play/pause label stays visible while
-  a smaller separate line reports verification. It is disabled for a disconnected, stale, buffering or invalid
-  clock, missing occurrence/device, unavailable private local control, or an
-  in-flight request. The client does not retry or toggle an uncertain command.
+  pause/resume click or **Ctrl+P**. Its observed play/pause label stays until the
+  confirmed state replaces it. The controller refuses a command for a
+  disconnected, stale, buffering or invalid clock, a missing occurrence or device,
+  unavailable private local control, or a request in flight. Such a wait is shown
+  only once it has lasted (`scene::Fade::Wait`, one second): before that the
+  button and the shortcut buttons keep their look and the line under the button
+  stays empty; after it the buttons look disabled and the line fades in with
+  **Provjeravam…** or **Čekam potvrđeno stanje**. Status reports the wait as
+  `playbackControl.wait` and the buttons' look as `looksEnabled`. The client does
+  not retry or toggle an uncertain command.
   The current-track progress bar also holds its last accepted position on an
   invalid/future clock and caps interpolation at the ten-second observation
   deadline; an invalid compatibility value cannot reset it to zero.
@@ -295,6 +301,12 @@ showing its error; the client never retries that GET automatically.
   lyrics/karaoke surface. The highlighted button indicates the open mode. It
   preserves the editor, selection, focus and playback; its visibility choice
   survives song changes and a stage hot reload. The mode starts closed.
+  The provider's lines for the song playing are read in the background whenever
+  the service has not prepared karaoke for it, open or closed, so opening the
+  surface shows them at once. Its waits (lines not read yet, a held clock) show
+  only once they have lasted, as above; status reports them as
+  `karaoke.waiting` and `karaoke.wait`, and `sourceLyrics.needed` says whether
+  the lines are being kept.
 - The QR opens the separate guest page on phones. The native panel uses the
   loopback service URL, independently of the phone-facing address.
 
@@ -444,9 +456,12 @@ to the service (`/api/admin/karaoke`, `command:"stage"`) at once and every 10
 seconds, and reports `active:false` when it stops; status `karaokeReport` shows the
 last report and the service's answer.
 
-Artwork uses `nowPlaying.artUrl` (or a supplied `image` URL), one asynchronous
-request, an eight-image cache, a 2MiB response cap, a 4096-pixel source-side limit,
-and a 320-pixel decoded image. Late replies from an older URL are discarded.
+Artwork uses `nowPlaying.artUrl` (or a supplied `image` URL), an eight-image cache,
+a 2MiB response cap, a 4096-pixel source-side limit, and a 320-pixel decoded image.
+Covers are read into the cache, one read per address at a time: the current song's
+when the cache lacks it, and the first queued song's before it starts, so the card
+shows a song's cover together with its title. A reply for an earlier song only
+fills the cache. Status lists the reads in flight as `artwork.reading`.
 Painting performs no network or file work; a failed cover keeps a musical placeholder.
 
 ## Text in boxes
@@ -785,22 +800,31 @@ a change of mind halfway never jumps. Interface elements that answer the
 user's own typing, such as the Magic box's panel, use the rule's shorter
 `responseSeconds` (0.17 s).
 
-An element that goes to another place fades on its way instead of sliding
-the whole way, since a full slide across the party screen is a large motion
-for someone watching it (`Fade::pass`): it fades out at its old place while
-travelling `travelShare` (40%) of the way towards the new one, and fades in at
-the new place from 40% of the way back. When the queue changes, as when the
-next song starts, each queue card passes to its new place this way, numbered
-as it was while it leaves and numbered anew as it arrives. A card new on the
-strip comes from the place to its right, a card that left the queue goes
+An element that goes to another place goes there in one continuous move
+that the eye can follow from where it leaves to where it lands, eased at
+both ends (`Fade::pass`). A move along the party screen is a large motion for
+someone watching it, so on its way the element dims to `passStrength` (35%)
+at the middle and comes back. An element that comes onto the screen as it
+moves fades in on its way, and one that leaves it fades out. When the queue
+changes, as when the next song starts, each queue card passes to its new
+place this way, its old number crossfading into its new one. A card new on
+the strip comes from the place to its right, a card that left the queue goes
 towards the place to its left, and a card pushed past the strip's end goes
 towards the place past it. Stage status `queuePassage` gives the passage's
-`progress` (1 once the cards stand), its `seconds` and `travelShare`, and each
-card that changes its place with its places `from` and `to` (counted from 1,
-0 where it is not on the strip) and whether it `left` the queue;
+`progress` (1 once the cards stand), its `seconds` and `passStrength`, and
+each card that changes its place with its places `from` and `to` (counted
+from 1, 0 where it is not on the strip), whether it `left` the queue, its
+`way` (`moves`, `arrives`, `leaves`), where it is `at`, its `strength`, and how
+much of it its old number (`leaving`) and its new one (`arriving`) take;
 `queuePreview` and the stage's text and panels give each card at the place it
-goes to. The Magic box's panel unfolds from the same 60% of its height that
-leaves it 40% to travel.
+goes to. The Magic box's panel unfolds from 60% of its height
+(`Fade::unfoldShare`).
+
+An element in motion (the queue's cards passing, the photograph fading, a
+cover that arrived after its song coming in) is drawn in the stage's
+time-driven pass, from an image of it rendered once for the move, over its own
+region only. The cached layer, which holds everything at rest, is drawn again
+when an element starts or ends a move, not on every frame of it.
 
 ### Easing
 
@@ -815,7 +839,7 @@ flash and ends with it (the confetti, the delivered record on the deck, the
 board's rings and flashes and the ripples on its floor) and the stadium
 card's fade change at a steady rate (`steady`). The board's docks approach their places
 exponentially (`approach`); a performer or a prop moving out of the way
-follows `party_motion` (`booth/stage/motion.h`). The Magic box's panel grows
+follows the motion rule (`scene::motion` in `include/demo/scene.h`). The Magic box's panel grows
 and its list scrolls to the chosen row as answers to the user's input,
 starting at full speed and settling (`settle`); its highlight springs past its
 row by about 4% of the move and back (`spring`); the panel fades with
@@ -1445,7 +1469,8 @@ comic acts, readable payoff lines, changing motion, and smooth handovers.
 **Ctrl+L** opens the fixed lyric region for the actual current song. With no
 matching authored sheet, the native stage reads
 `GET /api/admin/lyrics?requestId=...&expectedCurrentUid=...&expectedUri=...&expectedDeviceId=...`
-on demand. These are the only four query fields. The actual URI, occurrence UID
+in the background as soon as a song is confirmed, whether the region is open or
+not, so opening it shows the lines at once. These are the only four query fields. The actual URI, occurrence UID
 and active device must all match; a repeat of the same recording is a new target.
 The request uses the local private token and `X-DJ-Operator:qtra-native`, without
 changing playback, the queue, speech or the authored karaoke state.
@@ -1456,13 +1481,17 @@ highlights the complete current line and shows the next source line. It preserve
 the supplied line starts without inventing word, syllable or end timestamps.
 Untimed material stays as literal, scrollable text in the same panel. Provider
 attribution remains visible; an instrumental label requires the source's explicit
-result. Loading, unavailable and error states use the same fixed area.
+result. Unavailable and error states use the same fixed area; a wait (lines not
+read yet, or a held clock) shows there only once it has lasted
+(`scene::Fade::Wait`). Lines read for the current target stay while Spotify's
+connection or the state file is briefly away, with their clock held.
 
-A request generation is invalidated by closing the mode, changing its service,
-state file or current UID/URI/device, or releasing the stage. Late replies must
-match both that generation and the exact echoed target. Clock-only observations
-do not refetch. An unsuccessful lookup stays quiet until a new target or an
-explicit close/reopen; it does not retry playback or another control. Reads are
+A request generation is invalidated by changing its service, state file or
+current UID/URI/device, by an authored sheet taking over, or by releasing the
+stage. Late replies must match both that generation and the exact echoed
+target. Clock-only observations do not refetch. An unsuccessful lookup stays
+quiet until a new target or the next opening of the region; it does not retry
+playback or another control. Reads are
 bounded to 2MiB of JSON and the service's 1,000 lines / 100,000 text characters.
 `sourceLyrics` runtime status exposes availability, target, timing, provider,
 clock and static-scroll state without exposing credentials.
@@ -1473,7 +1502,7 @@ clock and static-scroll state without exposing credentials.
 `clockValidUntil`, and `lines`. Each line supplies `text`, `startMs`, `endMs`, and
 ordered `syllables` with the same timing fields and text fragments. Spaces in
 those fragments are preserved. A valid authored sheet takes precedence over the
-on-demand reader.
+background reader.
 
 For an authored Spotify sheet, a nonempty `trackUid` must exactly match the
 current occurrence. The UID remains authoritative across URI relinks. A sheet

@@ -49,7 +49,8 @@ commands. **Ctrl+N** requests the next song;
 previous song, while later it restarts the current song when seeking is allowed.
 **Ctrl+L** opens or closes **Stihovi** for the current recording. It keeps the
 editor and playback state intact. Matching authored cues take precedence;
-otherwise it reads the current recording's source lyrics on demand. Timed text
+otherwise it shows the current recording's source lyrics, which the stage reads
+in the background for every song, so they are there when the screen opens. Timed text
 highlights the whole current line and previews the next one. Untimed text is
 scrollable, with the provider credited in the same panel.
 The labels and key bindings share one native shortcut definition. Playback,
@@ -57,9 +58,10 @@ next and previous share a pending-command guard and wait for a fresh confirmed
 observation before reporting success.
 
 Source lyrics stay bound to the actual current recording, occurrence and device.
-Closing the mode or changing that target discards the old reply. The display
-distinguishes loading, unavailable content and a missing player connection;
-close and reopen after a failed lookup to request it again. Pause, buffering and
+Changing that target discards the old reply. The display distinguishes
+unavailable content and a failed read; a wait for the lines or their clock shows
+only once it has lasted a second. Opening the screen after a failed read
+requests it again. Pause, buffering and
 the observation deadline hold timed highlighting at the last trusted position.
 See [the native lyrics reference](docs/stage.md#karaoke) for source,
 clock and rehearsal behavior, and [DECISIONS.md](DECISIONS.md) for the live outcome.

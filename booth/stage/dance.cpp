@@ -7,7 +7,6 @@
 #include "des_commands.h"
 #include "des_view.h"
 #include "formation.h"
-#include "motion.h"
 #include "scene_defaults.h"
 #include "themes.h"
 #include "demo/scene.h"
@@ -449,7 +448,7 @@ public:
                     {QStringLiteral("bounds"), lensButton_ ? rectJson(lensButton_->geometry()) : QJsonArray()},
                     {QStringLiteral("wanted"), rectJson(lensPlace_.wanted)},
                     {QStringLiteral("keptClearOf"), lensPlace_.covered}}},
-                {QStringLiteral("keepClear"), regionReport_}, {QStringLiteral("motion"), party_motion::report(width())},
+                {QStringLiteral("keepClear"), regionReport_}, {QStringLiteral("motion"), scene::motion::report(width())},
                 {QStringLiteral("matrix"), view_.status()}};
     }
 protected:
@@ -491,8 +490,8 @@ private:
     static constexpr double propMargin = 6;
     // A held prop's drawn grip, in its carrier's units, and its drawn scale.
     // When the prop changes hand, height or size they follow its new place by
-    // party_motion's rule from where it was drawn.
-    struct PropMotion { QString theme; party_motion::Follower grip; party_motion::Scale scale; };
+    // the motion rule (scene::motion) from where it was drawn.
+    struct PropMotion { QString theme; scene::motion::Follower grip; scene::motion::Scale scale; };
     // A held prop is drawn at the largest of these scales that finds free space.
     static constexpr std::array<double, 7> heldScales{1.35, 1.2, 1.05, .9, .75, .6, .45};
     // The dance's pace: how often it polls the state file and the act
@@ -909,7 +908,7 @@ private:
     // Places every carried prop of the frame, in cast order: each prop keeps
     // clear of the regions except its own carrier's, and of the props placed
     // before it. When moving scenery takes a held prop's place it changes hand,
-    // height or size, and the drawn prop follows by party_motion's rule.
+    // height or size, and the drawn prop follows by the motion rule (scene::motion).
     void placeProps(double t)
     {
         const QHash<QString, PropPlacement> previous = placements_;
@@ -936,10 +935,10 @@ private:
                 if (motion.theme != place.theme) motion = {place.theme, {}, {}};
                 const QPointF target = place.grip;
                 const double targetScale = place.scale;
-                place.scale = party_motion::follow(motion.scale, targetScale, t);
-                place.grip = party_motion::follow(motion.grip, target, t, width(), performer.scale);
+                place.scale = scene::motion::follow(motion.scale, targetScale, t);
+                place.grip = scene::motion::follow(motion.grip, target, t, width(), performer.scale);
                 place.moving = place.grip != target || place.scale != targetScale;
-                place.speed = party_motion::pixelsPerSecond(motion.grip, performer.scale);
+                place.speed = scene::motion::pixelsPerSecond(motion.grip, performer.scale);
                 place.resizing = motion.scale.rate();
                 if (place.moving) {
                     // On its way the prop reports what it crosses where it is drawn.

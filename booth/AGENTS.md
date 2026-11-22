@@ -43,11 +43,23 @@ act:
   `scene::Fade` (`include/demo/scene.h`): a scene actor through a
   fade group (`Frame::group`), anything the stage paints or shows over the
   scene through `Fade::Level`; nothing states a fade's own duration. An
-  element that goes to another place fades on its way (`Fade::pass`)
-  instead of sliding the whole way;
+  element that goes to another place goes there in one continuous move that
+  dims on its way (`Fade::pass`), so the eye can follow it. While an element
+  moves, the stage draws it from an image rendered once for the move, over
+  its own region; the cached layer is drawn again only when a move starts or
+  ends;
 - every change over time takes its curve from `scene::Ease`
   (`include/demo/scene.h`), painted or animated by Qt; a new kind of
-  change gets its entry there.
+  change gets its entry there. A performer or a prop moving out of the way
+  follows `scene::motion` in the same header, the third part of that policy
+  beside `Ease` and `Fade`.
+- a wait the screen passes through (a command being confirmed, content
+  being read, a fresh state awaited) goes through `scene::Fade::Wait`: it
+  shows nothing until it has lasted, so a short one never flashes text or
+  greys a control. Content a screen will show is read before anyone asks
+  for it wherever it can be, as the stage does with the next song's cover and
+  the current song's lyrics; a read that starts only when its screen opens
+  is a defect.
 
 ## Module code
 

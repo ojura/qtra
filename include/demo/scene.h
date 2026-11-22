@@ -45,6 +45,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <numbers>
 #include <numeric>
 #include <utility>
 #include <vector>
@@ -61,6 +62,11 @@ inline constexpr double nsPerMs = 1e6;
 // Seconds since the clock's last lap, starting it on the first; restarts it.
 inline double lapSeconds(QElapsedTimer& clock) { return clock.isValid() ? clock.restart() / double(msPerSecond) : (clock.start(), 0.0); }
 
+// How things change over time, in three parts that every module drawing on
+// this screen reads: Ease, the curve each kind of change takes; Fade, how
+// things come onto the screen, leave it, pass to another place and wait;
+// and motion, how a performer or a prop moves out of the way.
+//
 // How a change eases over time: one policy for the booth stage's, the
 // dance's and the board's painting and for the Qt animations of the stage's
 // panels. Each kind of change reads its curve here; how long it takes stays
@@ -78,8 +84,8 @@ inline double lapSeconds(QElapsedTimer& clock) { return clock.isValid() ? clock.
 //  - approach: a place that chases a target which may change at any time,
 //    covering the same share of the remaining way in the same time
 //    (exponential), as the board's docks do. A performer or a prop moving out
-//    of the way goes through party_motion (booth/stage/motion.h) instead,
-//    which limits its speed and eases it at both ends.
+//    of the way goes through motion (below) instead, which limits its speed
+//    and eases it at both ends.
 // Qt animations:
 //  - settle: a change that answers the user's own input, such as the Magic
 //    box panel growing to its content or its list scrolling to the chosen
@@ -119,23 +125,33 @@ struct Fade {
     // The pace of an element that answers the user's own input, such as a
     // panel opening as they type: shorter, so the answer is not held back.
     static constexpr double responseSeconds = .17;
-    // An element that moves to another place, or comes from one, travels
-    // only travelShare of the way, fading as it goes: it fades out at its old
-    // place while moving travelShare of the way towards the new one, and fades
-    // in at the new place from travelShare of the way back. A full slide
-    // across the screen is a large motion for someone watching it; this
-    // keeps the cue of where an element went without that motion. The Magic
-    // box panel unfolds the same share of its height.
-    static constexpr double travelShare = .4;
-    // The two copies of an element that moves from `from` to `to`, at
-    // `progress` (0 to 1) of a fade: the leaving one and the arriving one,
-    // where each is and how strongly it shows.
-    struct Passage { QPointF leavingAt, arrivingAt; double leaving, arriving; };
-    static Passage pass(QPointF from, QPointF to, double progress)
+    // An element that moves to another place goes there in one continuous
+    // move that the eye can follow from where it leaves to where it lands,
+    // eased at both ends. A move along the screen is a large motion for
+    // someone watching it, so on its way the element dims to passStrength at
+    // the middle and comes back: where it went stays plain without the full
+    // weight of the motion. An element that comes onto the screen as it moves
+    // fades in on its way (Way::Arrives), and one that leaves it fades out
+    // (Way::Leaves). An element that changes as it moves, such as a numbered
+    // card, crossfades its two looks on the way (Passage::before, after).
+    static constexpr double passStrength = .35;
+    // A panel that unfolds as it comes in, such as the Magic box's, grows
+    // from 1 - unfoldShare of its size.
+    static constexpr double unfoldShare = .4;
+    enum class Way { Moves, Arrives, Leaves };
+    // Where an element moving from `from` to `to` is at `progress` (0 to 1)
+    // of a fade, how strongly it shows, and how much of that strength its
+    // look before the move and its look after it take.
+    struct Passage {
+        QPointF at; double strength;
+        double before, after;
+    };
+    static Passage pass(QPointF from, QPointF to, double progress, Way way = Way::Moves)
     {
         const double e = Ease::inOut(progress);
-        const QPointF way = (to - from) * travelShare;
-        return {from + way * e, to - way * (1 - e), 1 - e, e};
+        const double strength = way == Way::Arrives ? e : way == Way::Leaves ? 1 - e
+            : 1 - (1 - passStrength) * std::sin(std::numbers::pi * e);
+        return {from + (to - from) * e, strength, strength * (1 - e), strength * e};
     }
     // A level that moves towards shown or hidden at the fade's pace, from
     // where it stands, so a change of mind halfway never jumps.
@@ -156,7 +172,148 @@ struct Fade {
     private:
         double level_;
     };
+    // A wait the screen passes through: a command being confirmed, content
+    // being read, a fresh state being awaited. A wait that ends within
+    // waitSeconds is not shown at all: what the screen showed stays until the
+    // outcome replaces it, and a control keeps its look. A wait that lasts
+    // longer comes onto the screen and leaves it like anything else, as a
+    // Level at the fade's pace, so the outcome that ends it crossfades with
+    // it. Content that a screen will show is read before anyone asks for it
+    // wherever it can be, so that a wait is the exception.
+    static constexpr double waitSeconds = 1;
+    class Wait {
+    public:
+        // Moves the wait by `elapsed` seconds, `waiting` saying whether it is
+        // under way now; true while what it shows moves.
+        bool advance(bool waiting, double elapsed)
+        {
+            lasted_ = waiting ? lasted_ + std::max(0.0, elapsed) : 0;
+            return level_.advance(shown(), elapsed);
+        }
+        double value() const { return level_.value(); } // eased, 0 hidden to 1 shown
+        bool shown() const { return lasted_ > waitSeconds; } // under way, and for longer than waitSeconds
+        bool hidden() const { return level_.hidden(); }
+        double lasted() const { return lasted_; } // seconds it has been under way, 0 when none is
+    private:
+        double lasted_ = 0;
+        Level level_;
+    };
 };
+
+// How a performer or a prop moves out of the way, or changes its size: the
+// third part of the policy, beside Ease and Fade. Every such move goes
+// through these functions, so its speed is set here once, and each module
+// that moves something reports it in its status (report).
+//
+// A move follows its target, which may change every frame, at no more than
+// `speed` pixels per second on a pane `referenceWidth` pixels wide, and
+// proportionally faster or slower on a wider or narrower pane. It speeds up
+// over `rampSeconds` and slows down so that it stops at the target, so it
+// eases at both ends; a 100-pixel step takes about 0.8 s. A size follows the
+// same law on a logarithmic scale, changing by no more than `scaleRate` of
+// itself per second. A long pause between frames moves a step of at most
+// `longestStep` seconds, so a pane that was hidden does not jump either.
+//
+// The one instant move left is the caller's guard for text: a performer that
+// would cover text that is shown already, as when an act changes and its
+// text appears shown, is placed clear of it at once (`place`).
+namespace motion {
+
+inline constexpr double speed = 180;            // pixels per second on a pane of referenceWidth
+inline constexpr double referenceWidth = 1440;  // pixels
+inline constexpr double rampSeconds = .25;      // time to reach full speed, and to stop from it
+inline constexpr double scaleRate = .6;         // fraction of the scale per second
+inline constexpr double longestStep = .1;       // seconds a single frame may move
+
+// A position that follows a target. `velocity` is per second.
+struct Follower {
+    QPointF at, velocity;
+    double time = -1;
+    bool placed() const { return time >= 0; }
+};
+
+// The fastest a position may move on a pane `paneWidth` pixels wide, in the
+// caller's coordinates, which have `unitPixels` pane pixels per unit.
+inline double topSpeed(double paneWidth, double unitPixels = 1)
+{
+    return speed * paneWidth / referenceWidth / std::max(1e-6, unitPixels);
+}
+
+// Places `follower` at `target` at once: its first step, and the guard for
+// shown text.
+inline QPointF place(Follower& follower, QPointF target, double now)
+{
+    follower.at = target; follower.velocity = {}; follower.time = now;
+    return target;
+}
+
+// Moves `follower` toward `target` for the time since its last step, at no
+// more than `top` units per second, and returns where it is.
+inline QPointF step(Follower& follower, QPointF target, double now, double top)
+{
+    if (!follower.placed()) return place(follower, target, now);
+    const double dt = std::clamp(now - follower.time, 0.0, longestStep);
+    follower.time = now;
+    const QPointF offset = target - follower.at;
+    const double distance = std::hypot(offset.x(), offset.y()), accel = top / rampSeconds;
+    if (distance < 1e-3 * top) return place(follower, target, now);
+    // The speed it may have here and still stop at the target, at most top.
+    const QPointF wanted = offset / distance * std::min(top, std::sqrt(2 * accel * distance));
+    QPointF change = wanted - follower.velocity;
+    const double length = std::hypot(change.x(), change.y());
+    if (length > accel * dt) change *= accel * dt / length;
+    follower.velocity += change;
+    const QPointF moved = follower.velocity * dt;
+    if (std::hypot(moved.x(), moved.y()) >= distance) return place(follower, target, now);
+    follower.at += moved;
+    return follower.at;
+}
+
+// A position on a pane `paneWidth` pixels wide, in coordinates with
+// `unitPixels` pane pixels per unit.
+inline QPointF follow(Follower& follower, QPointF target, double now, double paneWidth, double unitPixels = 1)
+{
+    return step(follower, target, now, topSpeed(paneWidth, unitPixels));
+}
+
+// The current speed of a follower, in pane pixels per second.
+inline double pixelsPerSecond(const Follower& follower, double unitPixels = 1)
+{
+    return std::hypot(follower.velocity.x(), follower.velocity.y()) * unitPixels;
+}
+
+// A scale that follows a target scale, through its logarithm.
+struct Scale {
+    Follower log;
+    double value = 1;
+    bool placed() const { return log.placed(); }
+    // The current rate of change, as a fraction of the scale per second.
+    double rate() const { return std::abs(log.velocity.x()); }
+};
+
+inline double place(Scale& scale, double target, double now)
+{
+    place(scale.log, QPointF(std::log(std::max(1e-6, target)), 0), now);
+    return scale.value = target;
+}
+
+inline double follow(Scale& scale, double target, double now)
+{
+    if (!scale.placed() || !std::isfinite(scale.value)) return place(scale, target, now);
+    step(scale.log, QPointF(std::log(std::max(1e-6, target)), 0), now, scaleRate);
+    return scale.value = std::exp(scale.log.at.x());
+}
+
+// The rule as each module reports it in its status, with the top speed on a
+// pane `paneWidth` pixels wide.
+inline QJsonObject report(double paneWidth)
+{
+    return {{QStringLiteral("speed"), speed}, {QStringLiteral("referenceWidth"), referenceWidth},
+            {QStringLiteral("topSpeed"), topSpeed(paneWidth)}, {QStringLiteral("rampSeconds"), rampSeconds},
+            {QStringLiteral("scaleRate"), scaleRate}};
+}
+
+} // namespace motion
 
 // One tilted ground plane under the host's perspective camera. Its reciprocal
 // view depth is affine in screen y (a fraction of the height): at cubeRow it

@@ -7,6 +7,7 @@ Spotify account, desktop window, or party state file is changed by this test.
 from __future__ import annotations
 
 import json
+import math
 import copy
 import ctypes
 import os
@@ -2201,6 +2202,36 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
                         and self.cursor_image()["height"] == baseline["height"],
                         "release did not restore the original native cursor")
 
+    def test_a_command_confirmed_within_the_wait_shows_nothing(self):
+        """A wait shorter than scene::Fade::waitSeconds, such as a pause the
+        service confirms at once, shows no text and greys no control: the
+        button and the shortcut buttons keep their look, and the line under
+        the button stays empty, from the press to the confirmed state."""
+        admin_token_file(self.folder).write_text("private-fixture-token")
+        stamp = int(time.time() * 1000)
+        self.state["spotify"] = {"connected": True, "observedAt": stamp}
+        self.state["playbackState"] = {"paused": False, "buffering": False, "device": {"id": "fixture-device"}}
+        self.state["nowPlaying"].update(uid="short-wait", paused=False, playing=True, clockValid=True)
+        self.write_state(); self.run_stage(stateFile=str(self.state_file), fullscreen=False)
+        control = lambda: self.run_stage()["playbackControl"]
+        self.eventually(lambda: control()["enabled"], "private playback control never became ready")
+        self.client.request("widget.click", {"objectName": "partyPlaybackButton"})
+        samples, deadline = [], time.time() + 3
+        while time.time() < deadline:
+            stage = self.run_stage()
+            samples.append((stage["playbackControl"], {item["action"]: item["looksEnabled"] for item in stage["shortcutControls"]}))
+            if stage["playbackControl"]["enabled"] and stage["playbackControl"]["paused"]:
+                break
+        self.assertTrue(samples[-1][0]["paused"], "the pause was not confirmed")
+        self.assertTrue(any(sample["busy"] for sample, unused in samples), "no sample saw the command in flight")
+        for sample, shortcuts in samples:
+            if sample["wait"]["lastedSeconds"] >= sample["wait"]["thresholdSeconds"]:
+                continue  # the fixture took longer than a short wait; such a reading proves nothing here
+            self.assertEqual(sample["verification"], "", sample)
+            self.assertTrue(sample["looksEnabled"], sample)
+            self.assertTrue(all(shortcuts.values()), shortcuts)
+        self.assertEqual(self.server.playback_commands, [True])
+
     def test_playback_feedback_cursor_and_shortcuts_preserve_editor_intent(self):
         admin_token_file(self.folder).write_text("private-fixture-token")
         stamp = int(time.time() * 1000)
@@ -2237,7 +2268,14 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         try:
             self.eventually(lambda: control()["busy"] and len(self.server.playback_requests) == 1, "pointer click did not start one command")
             self.assertEqual(control()["label"], label, "verification replaced the observed play/pause label")
-            self.assertIn("Provjeravam", control()["verification"])
+            # A wait shows nothing until it has lasted (scene::Fade::Wait);
+            # this one lasts, since the service holds its reply.
+            early = control()
+            if early["wait"]["lastedSeconds"] < early["wait"]["thresholdSeconds"]:
+                self.assertEqual(early["verification"], "", "a short wait showed its text")
+                self.assertTrue(early["looksEnabled"], "a short wait greyed the button")
+            self.eventually(lambda: "Provjeravam" in control()["verification"] and not control()["looksEnabled"],
+                            "a lasting wait was not shown", seconds=3)
             self.eventually(lambda: self.cursor_image()["width"] == 48 and self.cursor_image()["opaque"] > 100,
                             "the stationary cursor was not restored after the disabled transition", seconds=2)
             handled_ctrl_p()
@@ -2245,7 +2283,9 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         finally:
             self.server.playback_reply_gate.set()
         self.eventually(lambda: control()["enabled"] and control()["paused"], "the confirmed pause did not arrive")
-        self.assertEqual(control()["verification"], "")
+        self.eventually(lambda: control()["verification"] == "" and control()["wait"]["strength"] == 0,
+                        "the wait's text did not leave after the confirmation")
+        self.assertTrue(control()["looksEnabled"])
         self.assertGreater(self.cursor_image()["opaque"], 100, "the stationary cursor stayed hidden after confirmation")
         self.assertEqual(self.editor_draft(), draft)
         self.client.request("object.invoke", {"objectName": "partyName", "method": "setFocus"})
@@ -3208,6 +3248,30 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual(self.run_stage()["chatCount"], 2, "work updates duplicated an old message")
         self.assertEqual(self.magic_bounds(), bounds)
 
+    def test_the_next_songs_cover_is_read_before_it_starts(self):
+        """The song card shows a song's cover with its title: the first queued
+        song's cover is read while the song before it plays, so when it
+        starts the card has it at once and nothing comes in late."""
+        base = f"http://127.0.0.1:{self.server.server_port}"
+        self.server.covers.update({"/cover/red.png": cover_png((185, 65, 80)), "/cover/blue.png": cover_png((50, 115, 180))})
+        self.state["nowPlaying"].update(uid="cover-now", artUrl=base + "/cover/red.png")
+        self.state["queue"] = [{"uid": "cover-next", "title": "Original next song", "artist": "Private fixture band",
+                                "status": "queued", "artUrl": base + "/cover/blue.png"}]
+        self.write_state(); self.run_stage(stateFile=str(self.state_file), fullscreen=False)
+        self.eventually(lambda: any(path == "/cover/blue.png" for path, unused in self.server.cover_requests),
+                        "the next song's cover was not read before it started")
+        self.eventually(lambda: not self.run_stage()["artwork"]["reading"], "the cover reads did not finish")
+        requests = len(self.server.cover_requests)
+        self.state["revision"] += 1
+        self.state["nowPlaying"].update(uid="cover-next", title="Original next song", artUrl=base + "/cover/blue.png")
+        self.state["queue"] = []
+        self.write_state()
+        self.eventually(lambda: self.run_stage()["artwork"]["url"] == base + "/cover/blue.png", "the next song did not start")
+        artwork = self.run_stage()["artwork"]
+        self.assertTrue(artwork["loaded"], "the card waited for a cover it had read")
+        self.assertEqual(artwork["shown"], 1, "a cover read before its song came in late")
+        self.assertEqual(len(self.server.cover_requests), requests, "the started song's cover was read again")
+
     def test_artwork_cache_stale_reply_and_four_upcoming_cards(self):
         base = f"http://127.0.0.1:{self.server.server_port}"
         stamp = int(time.time() * 1000)
@@ -3265,12 +3329,12 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
 
     def test_queue_cards_pass_to_their_next_places(self):
         # When the next song starts, each queue card goes to its next place by
-        # the scene's passage (scene::Fade::pass): its leaving copy fades
-        # out while it travels travelShare of the way, and its arriving copy
-        # fades in from travelShare of the way back. The song that started
-        # goes towards the place to its left, and a card new on the strip
-        # comes from the place to its right. The first queue the stage reads
-        # only places its cards.
+        # the scene's passage (scene::Fade::pass): one continuous move, eased
+        # at both ends, that dims to passStrength at its middle, its old
+        # number crossfading into its new one. The song that started goes
+        # towards the place to its left fading out, and a card new on the
+        # strip comes from the place to its right fading in. The first queue
+        # the stage reads only places its cards.
         self.state["queue"] = [{"uid": f"next-{i}", "title": f"Upcoming song {i}", "artist": "Fixture band", "status": "queued"}
                                for i in range(1, 7)]
         self.write_state(); self.run_stage(stateFile=str(self.state_file), fullscreen=False)
@@ -3287,19 +3351,22 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
             return x * x * (3 - 2 * x)
 
         def check(passage):
-            # Every reading, mid-way or after the end, places both copies by
-            # the passage's rule at the progress it reports.
-            share, eased = passage["travelShare"], smoothstep(passage["progress"])
+            # Every reading, mid-way or after the end, places each card on its
+            # one path by the passage's rule at the progress it reports.
+            floor, eased = passage["passStrength"], smoothstep(passage["progress"])
             for card in passage["cards"]:
                 origin, destination = card["origin"], card["destination"]
                 for axis in (0, 1):
-                    way = (destination[axis] - origin[axis]) * share
-                    self.assertAlmostEqual(card["leavesTo"][axis], origin[axis] + way, places=3, msg=card)
-                    self.assertAlmostEqual(card["arrivesFrom"][axis], destination[axis] - way, places=3, msg=card)
-                    self.assertAlmostEqual(card["leavingAt"][axis], origin[axis] + way * eased, places=3, msg=card)
-                    self.assertAlmostEqual(card["arrivingAt"][axis], destination[axis] - way * (1 - eased), places=3, msg=card)
-                self.assertAlmostEqual(card["leaving"], 0 if card["fromBounds"] is None else 1 - eased, places=6, msg=card)
-                self.assertAlmostEqual(card["arriving"], 0 if card["toBounds"] is None else eased, places=6, msg=card)
+                    self.assertAlmostEqual(card["at"][axis], origin[axis] + (destination[axis] - origin[axis]) * eased, places=3, msg=card)
+                way = card["way"]
+                self.assertEqual(way, "arrives" if card["fromBounds"] is None else "leaves" if card["toBounds"] is None else "moves", card)
+                strength = eased if way == "arrives" else 1 - eased if way == "leaves" else 1 - (1 - floor) * math.sin(math.pi * eased)
+                self.assertAlmostEqual(card["strength"], strength, places=6, msg=card)
+                self.assertGreaterEqual(card["strength"], 0 if way != "moves" else floor - 1e-9, card)
+                leaving = strength if way == "leaves" else 0 if way == "arrives" else strength * (1 - eased)
+                arriving = strength if way == "arrives" else 0 if way == "leaves" else strength * eased
+                self.assertAlmostEqual(card["leaving"], leaving, places=6, msg=card)
+                self.assertAlmostEqual(card["arriving"], arriving, places=6, msg=card)
 
         self.state["revision"] += 1
         self.state["nowPlaying"].update(uid="next-1", title="Upcoming song 1", artist="Fixture band")
@@ -3307,12 +3374,21 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.write_state()
         self.eventually(lambda: [track["uid"] for track in self.run_stage()["queuePreview"]] == [f"next-{i}" for i in range(2, shown + 2)],
                         "the queue's cards did not take their next places")
-        check(self.run_stage()["queuePassage"])
+        during = self.run_stage()
+        check(during["queuePassage"])
+        # The cards pass in the time-driven pass from images rendered once;
+        # the cached layer is drawn when the passage starts and when it ends,
+        # not on every frame of it.
         self.eventually(lambda: self.run_stage()["queuePassage"]["progress"] == 1, "the queue's passage did not end")
+        after = self.run_stage()
+        if during["queuePassage"]["progress"] < .5:
+            self.assertGreater(int(after["paintCount"]) - int(during["paintCount"]), 3, "the passage was not painted frame by frame")
+            self.assertLessEqual(after["overlayLayerPaints"] - during["overlayLayerPaints"], 2,
+                                 "the cached layer was drawn again on the passage's frames")
         rendered = self.run_stage()
         passage = rendered["queuePassage"]
         check(passage)
-        self.assertEqual((passage["travelShare"], passage["seconds"]), (.4, .8))
+        self.assertEqual((passage["passStrength"], passage["seconds"]), (.35, .8))
         cards = {card["uid"]: card for card in passage["cards"]}
         self.assertEqual(set(cards), {f"next-{i}" for i in range(1, shown + 2)})
         started = cards["next-1"]
@@ -3457,8 +3533,8 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         return self.run_stage()["sourceLyrics"]
 
     def test_source_lyrics_line_static_clock_and_editor(self):
-        self.configure_source_lyrics()
         self.server.lyrics_results["source-1"] = self.source_lyric_result()
+        self.configure_source_lyrics()
         windows = subprocess.check_output(["xdotool", "search", "--pid", str(self.process.pid), "--name", "LARICS"],
                                           env=self.environment, text=True).splitlines()
         subprocess.run(["xdotool", "windowsize", windows[-1], "2560", "1600"], env=self.environment, check=True)
@@ -3469,10 +3545,17 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.eventually(lambda: self.client.request("object.get", {"objectName": "partyMessage", "property": "focus"}),
                         "the private composer did not gain focus before opening lyrics")
         draft, bounds = self.editor_draft(), self.magic_bounds()
-        self.assertFalse(self.server.lyrics_requests, "closed mode performed a provider read")
+        # The lines are read in the background, with the screen closed, so
+        # opening it shows them at once and reads nothing again.
+        self.eventually(lambda: self.run_stage()["sourceLyrics"]["state"] == "ready", "the lines were not read in the background")
+        closed = self.run_stage()["sourceLyrics"]
+        self.assertFalse(closed["open"]); self.assertTrue(closed["needed"])
+        self.assertEqual(len(self.server.lyrics_requests), 1)
         self.run_stage(lyricsMode=True)
-        self.eventually(lambda: self.run_stage()["sourceLyrics"]["state"] == "ready", "source lines did not arrive")
         frame = self.run_stage()["sourceLyrics"]
+        self.assertEqual(frame["state"], "ready", "opening the screen did not show the lines read before")
+        self.assertFalse(self.run_stage()["karaoke"]["waiting"], "opening on ready lines went through a wait")
+        self.assertEqual(len(self.server.lyrics_requests), 1, "opening the screen read the lines again")
         self.assertEqual((frame["text"], frame["nextText"], frame["lineIndex"]),
                          ("Roboti čuvaju ritam.", "Sad je red na prijatelje.", 0))
         self.assertEqual((frame["timing"], frame["clockState"], frame["positionMs"]), ("line", "paused", 1500))
@@ -3533,10 +3616,10 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertFalse(self.server.playback_requests or self.server.skip_requests or self.server.requests or self.server.message_attempts)
 
     def test_source_lyrics_old_target_close_base_and_release(self):
-        self.configure_source_lyrics()
         old_gate = threading.Event(); self.addCleanup(old_gate.set)
         self.server.lyrics_gates["source-1"] = old_gate
         self.server.lyrics_results["source-1"] = self.source_lyric_result(words=["Stari redak."])
+        self.configure_source_lyrics()
         self.run_stage(stateFile=str(self.state_file), lyricsMode=True)
         self.eventually(lambda: len(self.server.lyrics_requests) == 1, "initial read was not admitted")
         self.server.lyrics_results["source-repeat"] = self.source_lyric_result(words=["Nova pojava iste pjesme."])
@@ -3549,18 +3632,22 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.server.lyrics_results["source-close"] = self.source_lyric_result(words=["Kasni zatvoreni odgovor."])
         self.publish_source_lyrics(uid="source-close")
         self.eventually(lambda: len(self.server.lyrics_requests) == 3, "close-race read was not admitted")
-        self.run_stage(lyricsMode=False); close_gate.set(); time.sleep(.15)
+        # Closing the screen keeps the read: the lines are read for the song
+        # playing whether the screen is open or not.
+        self.run_stage(lyricsMode=False); close_gate.set()
+        self.eventually(lambda: self.run_stage()["sourceLyrics"]["state"] == "ready", "a read finishing while closed was dropped")
         self.assertFalse(self.run_stage()["sourceLyrics"]["open"] or self.run_stage()["karaoke"]["available"])
         self.run_stage(lyricsMode=True)
-        self.eventually(lambda: self.run_stage()["sourceLyrics"]["state"] == "ready", "explicit reopening did not make a fresh read")
+        self.assertEqual(self.run_stage()["sourceLyrics"]["text"], "Kasni zatvoreni odgovor.", "reopening did not show the kept lines")
+        self.assertEqual(len(self.server.lyrics_requests), 3, "reopening read the kept lines again")
         ids = [request["query"]["requestId"][0] for request in self.server.lyrics_requests]
-        self.assertEqual(len(ids), len(set(ids)), "a reopened read reused its old generation ID")
+        self.assertEqual(len(ids), len(set(ids)), "a read reused an old generation ID")
 
         base_gate = threading.Event(); self.addCleanup(base_gate.set)
         self.server.lyrics_gates["source-base"] = base_gate
         self.server.lyrics_results["source-base"] = self.source_lyric_result(words=["Stari servis."])
         self.publish_source_lyrics(uid="source-base")
-        self.eventually(lambda: len(self.server.lyrics_requests) == 5, "old-base read was not admitted")
+        self.eventually(lambda: len(self.server.lyrics_requests) == 4, "old-base read was not admitted")
         other = ThreadingHTTPServer(("127.0.0.1", 0), Service)
         self.assertNotEqual(other.server_port, 8787)
         for name in ("state_reads", "state_snapshot", "state_reply_gate", "chat_requests", "chat_finished", "chat_reply_gate",
@@ -3651,6 +3738,9 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.publish_source_lyrics(progressMs=1600)
         time.sleep(.15)
         self.assertEqual(len(self.server.lyrics_requests), count, "failed source read retried automatically")
+        # Opening the screen after a failed read tries it once more.
+        self.run_stage(lyricsMode=False); self.run_stage(lyricsMode=True)
+        self.eventually(lambda: len(self.server.lyrics_requests) == count + 1, "opening after a failure did not read again")
         self.assertFalse(self.server.playback_requests or self.server.skip_requests or self.server.requests or self.server.message_attempts)
 
     def test_lyrics_toggle_matches_occurrence_and_preserves_editor(self):

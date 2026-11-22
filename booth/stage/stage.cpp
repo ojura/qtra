@@ -7,7 +7,6 @@
 #include "commands.h"
 #include "des_commands.h"
 #include "formation.h"
-#include "motion.h"
 #include "scene_defaults.h"
 #include "themes.h"
 #include "demo/scene.h"
@@ -204,12 +203,11 @@ struct Header {
 // (moodShare, the rest of the width).
 //
 // When the queue changes, as when the next song starts, each card goes to
-// its new place by the scene's passage (scene::Fade::pass): it fades
-// out at its old place, numbered as it was, while it travels part of the way
-// towards the new one, and fades in at the new place, numbered anew, from
-// part of the way back. A card new on the strip comes from the place to its
-// right; a card that left the queue goes towards the place to its left, and
-// one pushed past the strip towards the place past its end.
+// its new place by the scene's passage (scene::Fade::pass): in one
+// continuous move that dims on its way, its old number crossfading into its
+// new one. A card new on the strip comes from the place to its right, fading
+// in; a card that left the queue goes towards the place to its left, and one
+// pushed past the strip towards the place past its end, fading out.
 struct QueueStrip {
     static constexpr int mostCards = 4, shadeMiddleAlpha = 190;
     static constexpr double shade = 110, shadeMiddle = .35, cardWidth = 250, gap = 8, bottom = 70, height = 62, opacity = .92;
@@ -1967,8 +1965,8 @@ private:
     QVariantAnimation grow_;
     // The panel's smallest height and its height before it learns its
     // content's. It unfolds from the share of its height that leaves it
-    // scene::Fade::travelShare of the way to travel.
-    static constexpr double smallest = 56, firstHeight = 120, unfoldsFrom = 1 - scene::Fade::travelShare;
+    // scene::Fade::unfoldShare of the way to travel.
+    static constexpr double smallest = 56, firstHeight = 120, unfoldsFrom = 1 - scene::Fade::unfoldShare;
     double surface_ = 0, target_ = firstHeight;
     bool hiding_ = false;   // fading out after setShown(false); hidden when the fade ends
 };
@@ -4325,10 +4323,8 @@ public:
         if (scene_) scene_->removeOwner(this);
         delete cursorScope_;
         delete toolTip_; toolTip_ = nullptr;
-        clearSourceLyrics();
+        stopReads();
         delete sourceLyricsText_.data();
-        for (auto* manager : {&artworkNetwork_, &controlNetwork_})
-            for (auto* reply : manager->findChildren<QNetworkReply*>()) { disconnect(reply, nullptr, this, nullptr); reply->abort(); }
         delete playbackButton_;
         delete playbackStatus_;
         for (const auto& button : shortcutButtons_) delete button.data();
@@ -4383,7 +4379,7 @@ public:
             for (const auto& track : queue) result.append(queueKey(track.toObject()));
             return result;
         };
-        if (queueKnown_ && keys(queueThen) != keys(queueNow)) { queueBefore_ = queueThen; queueChanged_ = seconds(); }
+        if (queueKnown_ && keys(queueThen) != keys(queueNow)) { queueBefore_ = queueThen; queueChanged_ = seconds(); queueSprites_.clear(); }
         queueKnown_ = true;
         state_ = state;
         if (desk_) desk_->setGuestInput(guestInputOf(state_));
@@ -4417,6 +4413,7 @@ public:
         const QJsonObject now = state.value(QStringLiteral("nowPlaying")).toObject();
         updateTrackClock(now);
         loadArtwork(now);
+        readCover(coverUrl(state.value(QStringLiteral("queue")).toArray().at(0).toObject()));
         const QString track = text(now, "uri", text(now, "id", text(now, "title") + text(now, "artist")));
         if (!text(now, "title").isEmpty() && track != lastTrack_) {
             lastTrack_ = track;
@@ -4471,13 +4468,15 @@ public:
                 {QStringLiteral("bookLoaded"), !book_.isNull()}, {QStringLiteral("qrLoaded"), !qr_.isNull()}};
         result.insert(QStringLiteral("artwork"), QJsonObject{{QStringLiteral("loaded"), !artwork_.isNull()},
             {QStringLiteral("url"), artworkUrl_}, {QStringLiteral("error"), artworkError_},
-            {QStringLiteral("cacheSize"), artworkCache_.size()}, {QStringLiteral("busy"), !artworkReply_.isNull()}});
+            {QStringLiteral("cacheSize"), artworkCache_.size()}, {QStringLiteral("busy"), coverReads_.contains(artworkUrl_)},
+            {QStringLiteral("reading"), QJsonArray::fromStringList(coverReads_.keys())}, {QStringLiteral("shown"), coverShown_.value()}});
         const auto control = playbackView();
         const QRect r = playbackButton_->geometry();
         result.insert(QStringLiteral("playbackControl"), QJsonObject{{QStringLiteral("enabled"), control.enabled},
             {QStringLiteral("paused"), control.paused}, {QStringLiteral("known"), control.known},
             {QStringLiteral("busy"), transportBusy()}, {QStringLiteral("reason"), control.reason},
             {QStringLiteral("label"), playbackButton_->text()}, {QStringLiteral("verification"), playbackStatus_->text()},
+            {QStringLiteral("looksEnabled"), playbackButton_->isEnabled()}, {QStringLiteral("wait"), waitStatus(playbackWait_)},
             {QStringLiteral("cursorPixels"), playbackButton_->cursor().pixmap().width()},
             {QStringLiteral("bounds"), rectJson(r)}});
         QJsonArray shortcutStatus;
@@ -4487,6 +4486,7 @@ public:
             shortcutStatus.append(QJsonObject{{QStringLiteral("action"), action->objectName()},
                 {QStringLiteral("key"), action->shortcut().toString(QKeySequence::NativeText)},
                 {QStringLiteral("label"), button ? button->text() : QString()}, {QStringLiteral("enabled"), action->isEnabled()},
+                {QStringLiteral("looksEnabled"), button && button->isEnabled()},
                 {QStringLiteral("checked"), action->isChecked()},
                 {QStringLiteral("autoRepeat"), action->autoRepeat()},
                 {QStringLiteral("bounds"), rectJson(bounds)}});
@@ -4541,6 +4541,8 @@ public:
             singing.insert(QStringLiteral("text"), text(source.line, "text"));
             singing.insert(QStringLiteral("nextText"), text(source.next, "text"));
         }
+        singing.insert(QStringLiteral("waiting"), lyricsWaiting());
+        singing.insert(QStringLiteral("wait"), waitStatus(lyricsWait_));
         result.insert(QStringLiteral("karaoke"), singing);
         result.insert(QStringLiteral("karaokeReport"), karaokeReportStatus_);
         result.insert(QStringLiteral("sourceLyrics"), sourceLyricsStatus());
@@ -4624,11 +4626,11 @@ public:
             // The motion rule and what moves by it now: each move out of the
             // way in pixels per second, each delivery's size in its fraction
             // per second.
-            QJsonObject motion = party_motion::report(width()), moving, resizing;
+            QJsonObject motion = scene::motion::report(width()), moving, resizing;
             const double now = seconds();
             for (const auto& [key, clearing] : clearings_)
-                if (now - clearing.motion.time < .5 && party_motion::pixelsPerSecond(clearing.motion) > 0)
-                    moving.insert(key, party_motion::pixelsPerSecond(clearing.motion));
+                if (now - clearing.motion.time < .5 && scene::motion::pixelsPerSecond(clearing.motion) > 0)
+                    moving.insert(key, scene::motion::pixelsPerSecond(clearing.motion));
             for (const auto& delivery : deliveries_)
                 if (delivery.fit.size.rate() > 0)
                     resizing.insert(QStringLiteral("fleet-delivery-") + robotName(delivery.kind), delivery.fit.size.rate());
@@ -4689,7 +4691,14 @@ public:
     }
     void setLyricsMode(bool enabled)
     {
+        // The lines are read in the background (updateSourceLyrics); opening
+        // the screen tries a read that failed once more.
+        if (enabled && !lyricsMode_ && sourceLyricsState_ == QStringLiteral("error")) sourceLyricsAttempted_ = false;
         lyricsMode_ = enabled;
+        // The card opens on what is there already, at once; content that
+        // arrives later comes in at the fade's pace.
+        lyricsContentKey_ = lyricsContentKey(); lyricsContent_ = scene::Fade::Level(lyricsContentPresent());
+        lyricsWait_ = {};
         lyricsAction_->setChecked(enabled);
         karaokeGeometry_ = {};
         reportKaraoke();
@@ -4782,6 +4791,9 @@ protected:
             p.setPen(Qt::NoPen); p.setBrush(orange);
             p.drawRoundedRect(QRectF(bar.topLeft(), QSizeF(bar.width() * progressFraction(), bar.height())), SongCard::barRadius, SongCard::barRadius);
         }
+        drawMovingBook(p);
+        drawMovingCover(p);
+        drawQueuePassage(p, w, h, u);
         for (const auto& delivery : deliveries_) if (telling(delivery, t)) drawDeliveryBubble(p, w, h, u, orange, delivery, t);
         drawKaraoke(p, w, h, u, orange);
         drawCaption(p, w, h, u, StageInk::words(), orange);
@@ -5107,22 +5119,87 @@ protected:
     }
     // The queue's cards at their places, or passing to them while the queue
     // changes (QueueStrip).
+    bool queuePassing() const { return queueProgress() < 1; }
     void drawQueue(QPainter& p, double w, double h, double u, QColor orange, QColor white)
     {
+        if (queuePassing()) {
+            // The cards pass in the time-driven pass (drawQueuePassage); the
+            // layer records the cards standing at their new places, for
+            // status and for the panels an act keeps clear of, and draws none.
+            QImage scratch(1, 1, QImage::Format_ARGB32_Premultiplied); QPainter record(&scratch);
+            const auto passage = queuePassage(queueBefore_, w, u);
+            for (const auto& move : passage.moves)
+                if (const auto card = queueCardMove(move, passage, w, h, u); !card.to.isEmpty())
+                    drawQueueCard(record, move.to, move.track, card.to, {}, 1, u, orange, white, true);
+            return;
+        }
+        const auto passage = queuePassage(state_.value(QStringLiteral("queue")).toArray(), w, u);
+        for (const auto& move : passage.moves)
+            if (const auto card = queueCardMove(move, passage, w, h, u); !card.to.isEmpty())
+                drawQueueCard(p, move.to, move.track, card.to, {}, 1, u, orange, white, true);
+    }
+    static scene::Fade::Way queueWay(const QueueCardMove& card)
+    {
+        using W = scene::Fade::Way;
+        return card.from.isEmpty() ? W::Arrives : card.to.isEmpty() ? W::Leaves : W::Moves;
+    }
+    // The queue's passage, drawn in the time-driven pass over the strip only
+    // (animatedRegion), each card from a sprite rendered once for the passage
+    // (queueSprite): a frame copies images, it lays out no text.
+    static constexpr double spriteMargin = 2; // pixels around a card for its edge
+    void drawQueuePassage(QPainter& p, double w, double h, double u)
+    {
+        if (!queuePassing()) return;
         const double progress = queueProgress();
-        const auto passage = queuePassage(progress < 1 ? queueBefore_ : state_.value(QStringLiteral("queue")).toArray(), w, u);
+        const auto passage = queuePassage(queueBefore_, w, u);
         for (const auto& move : passage.moves) {
             const auto card = queueCardMove(move, passage, w, h, u);
-            if (card.still || progress >= 1) {
-                if (!card.to.isEmpty()) drawQueueCard(p, move.to, move.track, card.to, {}, 1, u, orange, white, true);
-                continue;
-            }
-            const auto pass = scene::Fade::pass(card.origin, card.destination, progress);
+            if (card.still) { drawQueueSprite(p, move.to, move.track, card.to, {}, 1, u); continue; }
+            // One card on one path; its old number crossfades into its new one.
+            const auto way = queueWay(card);
+            const auto pass = scene::Fade::pass(card.origin, card.destination, progress, way);
+            using W = scene::Fade::Way;
             if (!card.from.isEmpty())
-                drawQueueCard(p, move.from, move.track, card.from, pass.leavingAt - card.from.topLeft(), pass.leaving, u, orange, white, false);
+                drawQueueSprite(p, move.from, move.track, card.from, pass.at - card.from.topLeft(), way == W::Leaves ? pass.strength : pass.before, u);
             if (!card.to.isEmpty())
-                drawQueueCard(p, move.to, move.track, card.to, pass.arrivingAt - card.to.topLeft(), pass.arriving, u, orange, white, true);
+                drawQueueSprite(p, move.to, move.track, card.to, pass.at - card.to.topLeft(), way == W::Arrives ? pass.strength : pass.after, u);
         }
+    }
+    // Where the passage draws: every place a card leaves, stands in or moves
+    // through.
+    QRectF queuePassageBounds(double w, double h, double u) const
+    {
+        QRectF bounds;
+        const auto passage = queuePassage(queueBefore_, w, u);
+        for (const auto& move : passage.moves) {
+            const auto card = queueCardMove(move, passage, w, h, u);
+            const QSizeF size = (card.to.isEmpty() ? card.from : card.to).size();
+            for (const auto& r : {card.from, card.to, QRectF(card.origin, size), QRectF(card.destination, size)}) if (!r.isEmpty()) bounds |= r;
+        }
+        return bounds.adjusted(-spriteMargin, -spriteMargin, spriteMargin, spriteMargin);
+    }
+    const QImage& queueSprite(int place, const QJsonObject& track, const QRectF& box, double u)
+    {
+        const QString key = QStringLiteral("%1|%2|%3x%4|%5|%6|%7").arg(place).arg(queueKey(track)).arg(box.width()).arg(box.height())
+            .arg(text(track, "title"), text(track, "artist"), text(track, "status"));
+        if (const auto it = queueSprites_.constFind(key); it != queueSprites_.constEnd()) return *it;
+        const qreal ratio = devicePixelRatioF();
+        const QRectF bounds = box.adjusted(-spriteMargin, -spriteMargin, spriteMargin, spriteMargin);
+        QImage image(QSize(int(std::ceil(bounds.width() * ratio)), int(std::ceil(bounds.height() * ratio))), QImage::Format_ARGB32_Premultiplied);
+        image.setDevicePixelRatio(ratio); image.fill(Qt::transparent);
+        {
+            QPainter sprite(&image); sprite.setRenderHint(QPainter::Antialiasing); sprite.setRenderHint(QPainter::TextAntialiasing);
+            sprite.translate(-bounds.topLeft());
+            drawQueueCard(sprite, place, track, box, {}, 1, u, warm(), StageInk::words(), false);
+        }
+        return *queueSprites_.insert(key, image);
+    }
+    void drawQueueSprite(QPainter& p, int place, const QJsonObject& track, const QRectF& box, QPointF offset, double shown, double u)
+    {
+        if (shown <= 0 || box.isEmpty()) return;
+        const QImage& sprite = queueSprite(place, track, box, u);
+        p.save(); p.setOpacity(p.opacity() * shown);
+        p.drawImage(box.topLeft() + offset - QPointF(spriteMargin, spriteMargin), sprite); p.restore();
     }
     // One queue card at `place` (0 for the first), laid out in `box` and
     // drawn moved by `offset` at `shown` of its opacity. The card that
@@ -5163,9 +5240,10 @@ protected:
     }
     // The queue's last passage for status: how far it has come, and each
     // card that changed its place, with its places counted from 1 (0 where it
-    // is not on the strip), whether it left the queue, its boxes, where its
-    // leaving copy ends and its arriving copy starts, and the two copies'
-    // places and strengths now. A card that stays where it was is left out.
+    // is not on the strip), whether it left the queue, its boxes, the way it
+    // goes, where it is now and how strongly it shows, and how much of that
+    // its old and its new number take. A card that stays where it was is
+    // left out.
     QJsonObject queuePassageStatus() const
     {
         const double w = width(), h = height(), u = layoutUnit(w, h);
@@ -5179,21 +5257,23 @@ protected:
                 const auto card = queueCardMove(move, passage, w, h, u);
                 if (card.still) continue;
                 using scene::Fade;
-                const auto now = Fade::pass(card.origin, card.destination, passage.progress);
+                const auto way = queueWay(card);
+                const auto now = Fade::pass(card.origin, card.destination, passage.progress, way);
                 cards.append(QJsonObject{{QStringLiteral("uid"), text(move.track, "uid")}, {QStringLiteral("title"), text(move.track, "title")},
                     {QStringLiteral("from"), move.from + 1}, {QStringLiteral("to"), card.to.isEmpty() ? 0 : move.to + 1},
                     {QStringLiteral("left"), move.to < 0},
                     {QStringLiteral("fromBounds"), card.from.isEmpty() ? QJsonValue() : QJsonValue(rectJson(card.from))},
                     {QStringLiteral("toBounds"), card.to.isEmpty() ? QJsonValue() : QJsonValue(rectJson(card.to))},
                     {QStringLiteral("origin"), point(card.origin)}, {QStringLiteral("destination"), point(card.destination)},
-                    {QStringLiteral("leavesTo"), point(Fade::pass(card.origin, card.destination, 1).leavingAt)},
-                    {QStringLiteral("arrivesFrom"), point(Fade::pass(card.origin, card.destination, 0).arrivingAt)},
-                    {QStringLiteral("leavingAt"), point(now.leavingAt)}, {QStringLiteral("arrivingAt"), point(now.arrivingAt)},
-                    {QStringLiteral("leaving"), card.from.isEmpty() ? 0.0 : now.leaving}, {QStringLiteral("arriving"), card.to.isEmpty() ? 0.0 : now.arriving}});
+                    {QStringLiteral("way"), way == Fade::Way::Arrives ? QStringLiteral("arrives") : way == Fade::Way::Leaves ? QStringLiteral("leaves")
+                                                                                                    : QStringLiteral("moves")},
+                    {QStringLiteral("at"), point(now.at)}, {QStringLiteral("strength"), now.strength},
+                    {QStringLiteral("leaving"), way == Fade::Way::Leaves ? now.strength : way == Fade::Way::Arrives ? 0.0 : now.before},
+                    {QStringLiteral("arriving"), way == Fade::Way::Arrives ? now.strength : way == Fade::Way::Leaves ? 0.0 : now.after}});
             }
         }
         return {{QStringLiteral("progress"), progress}, {QStringLiteral("seconds"), scene::Fade::seconds},
-                {QStringLiteral("travelShare"), scene::Fade::travelShare}, {QStringLiteral("cards"), cards}};
+                {QStringLiteral("passStrength"), scene::Fade::passStrength}, {QStringLiteral("cards"), cards}};
     }
     // A card of the song playing at `playing`, in its own layout unit `cu`,
     // at opacity `shown`.
@@ -5208,13 +5288,12 @@ protected:
         const QRectF cover(playing.x() + C::coverInset * cu, playing.y() + C::coverTop * cu, C::coverSide * cu, C::coverSide * cu);
         p.setPen(QPen(alpha(orange, C::coverEdgeAlpha), 1)); p.setBrush(StageInk::coverBacking());
         p.drawRoundedRect(cover, C::coverRadius * cu, C::coverRadius * cu);
-        if (!artwork_.isNull()) {
-            const QSizeF fitted = QSizeF(artwork_.size()).scaled(cover.size(), Qt::KeepAspectRatio);
-            const QRectF image(cover.center() - QPointF(fitted.width() / 2, fitted.height() / 2), fitted);
-            p.setRenderHint(QPainter::SmoothPixmapTransform); p.drawImage(image, artwork_);
-        } else {
-            p.setPen(alpha(orange, C::noteAlpha)); p.setFont(stageFont(C::noteSize * cu)); p.drawText(cover, Qt::AlignCenter, QStringLiteral("♪"));
-        }
+        // A cover that arrives after its song comes in over the note at the
+        // fade's pace (scene::Fade), drawn meanwhile in the time-driven pass
+        // (drawMovingCover); one read before its song is there with it.
+        coverRect_ = cover; coverCardOpacity_ = p.opacity();
+        if (!artwork_.isNull() && coverShown_.shown()) drawCover(p, cover);
+        else { p.setPen(alpha(orange, C::noteAlpha)); p.setFont(stageFont(C::noteSize * cu)); p.drawText(cover, Qt::AlignCenter, QStringLiteral("♪")); }
         const double inset = C::textInset * cu, right = C::textRight * cu;
         p.setPen(orange);
         drawFitted(p, QStringLiteral("playing.state"),
@@ -5417,7 +5496,6 @@ private:
         playbackStatus_->setGeometry(qRound(cardRight - C::statusWidth * u), qRound(C::statusTop * u), qRound(C::statusWidth * u), qRound(C::statusHeight * u));
         reportSpotify();
         const auto control = playbackView();
-        playbackButton_->setEnabled(control.enabled);
         playbackAction_->setEnabled(control.enabled);
         playbackAction_->setText(control.known && control.paused ? QStringLiteral("Nastavi") : QString::fromUtf8(shortcutSpec(GuestShortcut::Playback).label));
         previousAction_->setEnabled(control.enabled); nextAction_->setEnabled(control.enabled);
@@ -5427,8 +5505,6 @@ private:
             : QStringLiteral("Pauziraj ovu pjesmu na istom uređaju.")) + QStringLiteral("  ") + shortcutKey(GuestShortcut::Playback) : control.reason);
         playbackButton_->setStyleSheet(controlStyle(u));
         playbackStatus_->setFont(uiFont(u, UiMetrics::small));
-        playbackStatus_->setStyleSheet(QStringLiteral("color:%1; background:transparent;").arg(StageInk::playbackStatus().name()));
-        playbackStatus_->setText(transportBusy() ? QStringLiteral("Provjeravam…") : control.enabled ? QString() : QStringLiteral("Čekam potvrđeno stanje"));
         playbackStatus_->setToolTip(control.reason);
         playbackStatus_->setVisible(isVisible()); playbackStatus_->raise();
         playbackButton_->setVisible(isVisible()); playbackButton_->raise();
@@ -5452,7 +5528,7 @@ private:
             auto* button = shortcutButtons_[i].data(); if (!button) continue;
             const auto kind = static_cast<GuestShortcut>(i); auto* action = shortcutAction(kind);
             const QString label = action->text();
-            button->setText(shortcutKey(kind) + QChar('\n') + label); button->setEnabled(action->isEnabled());
+            button->setText(shortcutKey(kind) + QChar('\n') + label);
             button->setCheckable(action->isCheckable()); button->setChecked(action->isChecked());
             button->setToolTip(kind == GuestShortcut::Lyrics
                 ? QStringLiteral("%1 (%2)").arg(lyricsMode_ ? QStringLiteral("Zatvori stihove") : QStringLiteral("Prikaži stihove trenutne pjesme"),
@@ -5461,8 +5537,40 @@ private:
             button->setGeometry(qRound(rowX + i * (cell + gap)), qRound(C::top * u), qRound(cell), qRound(C::height * u));
             button->setStyleSheet(controlStyle(u, UiMetrics::small)); button->setVisible(isVisible()); button->raise();
         }
+        presentPlaybackWait(control);
         applyControlCover();
         updateSourceLyrics();
+    }
+    // How the playback controls look. Through a wait shorter than the
+    // threshold (scene::Fade::Wait), such as a pause being confirmed, a
+    // control keeps its look and the status line stays empty; what a control
+    // may do follows playbackView and the controller at once, and a press
+    // the controller cannot take now is refused there.
+    static bool waitsOnPlayback(GuestShortcut kind)
+    {
+        return kind == GuestShortcut::Playback || kind == GuestShortcut::Previous || kind == GuestShortcut::Next;
+    }
+    void presentPlaybackWait(const PlaybackView& control)
+    {
+        if (!playbackButton_ || !playbackStatus_) return;
+        const bool waitShown = playbackWait_.shown();
+        playbackButton_->setEnabled(control.enabled || !waitShown);
+        for (std::size_t i = 0; i < guestShortcuts.size(); ++i) {
+            auto* button = shortcutButtons_[i].data(); if (!button) continue;
+            const auto kind = static_cast<GuestShortcut>(i);
+            button->setEnabled(shortcutAction(kind)->isEnabled() || (waitsOnPlayback(kind) && !waitShown));
+        }
+        if (waitShown) playbackWaitWords_ = transportBusy() ? QStringLiteral("Provjeravam…") : QStringLiteral("Čekam potvrđeno stanje");
+        else if (playbackWait_.hidden()) playbackWaitWords_.clear();
+        if (playbackStatus_->text() != playbackWaitWords_) playbackStatus_->setText(playbackWaitWords_);
+        const QColor ink = StageInk::playbackStatus();
+        playbackStatus_->setStyleSheet(QStringLiteral("color:rgba(%1,%2,%3,%4); background:transparent;").arg(ink.red()).arg(ink.green()).arg(ink.blue())
+            .arg(qRound(ink.alpha() * playbackWait_.value())));
+    }
+    static QJsonObject waitStatus(const scene::Fade::Wait& wait)
+    {
+        return {{QStringLiteral("lastedSeconds"), wait.lasted()}, {QStringLiteral("thresholdSeconds"), scene::Fade::waitSeconds},
+                {QStringLiteral("shown"), wait.shown()}, {QStringLiteral("strength"), wait.value()}};
     }
     void refreshPlaybackState()
     {
@@ -5594,32 +5702,68 @@ private:
             reply->deleteLater(); refreshPlaybackState(); updatePlaybackControl();
         });
     }
+    // The song card shows the cover of the song playing. Covers are read
+    // into artworkCache_, one read per address at a time: the song playing's
+    // when the cache lacks it, and the next song's in the queue before it
+    // starts, so that the card shows a cover with its song and does not
+    // wait for it (scene::Fade::Wait).
     void loadArtwork(const QJsonObject& track)
     {
         const QString wanted = coverUrl(track);
-        if (wanted == artworkUrl_ && (!artwork_.isNull() || !artworkReply_.isNull() || QDateTime::currentMSecsSinceEpoch() < artworkRetryAt_)) return;
-        const quint64 version = ++artworkVersion_;
-        if (artworkReply_) artworkReply_->abort();
-        artworkReply_ = nullptr; artworkUrl_ = wanted; artwork_ = {}; artworkBytes_.clear(); artworkError_.clear();
+        if (wanted != artworkUrl_) {
+            artworkUrl_ = wanted; artwork_ = {}; artworkError_.clear();
+            coverShown_ = scene::Fade::Level(artworkCache_.contains(wanted));
+        }
         if (wanted.isEmpty()) return;
         if (const auto* cached = artworkCache_.object(wanted)) { artwork_ = *cached; return; }
+        readCover(wanted);
+    }
+    // Ends every read the stage has in flight together with its
+    // bookkeeping, so that nothing is left naming a reply that will not
+    // finish: the covers, the lyrics, and the control requests, whose
+    // transport job the controller ends with this owner (removeOwner).
+    void stopReads()
+    {
+        const auto stop = [this](QNetworkReply* reply) { disconnect(reply, nullptr, this, nullptr); reply->abort(); reply->deleteLater(); };
+        for (const auto& reply : std::as_const(coverReads_)) if (reply) stop(reply);
+        coverReads_.clear();
+        for (auto* reply : controlNetwork_.findChildren<QNetworkReply*>()) stop(reply);
+        transportToken_ = 0; transportJob_.clear();
+        clearSourceLyrics();
+    }
+    void drawCover(QPainter& p, const QRectF& cover) const
+    {
+        const QSizeF fitted = QSizeF(artwork_.size()).scaled(cover.size(), Qt::KeepAspectRatio);
+        const QRectF image(cover.center() - QPointF(fitted.width() / 2, fitted.height() / 2), fitted);
+        p.save(); p.setRenderHint(QPainter::SmoothPixmapTransform); p.drawImage(image, artwork_); p.restore();
+    }
+    bool coverMoving() const { return !artwork_.isNull() && !coverShown_.hidden() && !coverShown_.shown(); }
+    void drawMovingCover(QPainter& p)
+    {
+        if (!coverMoving() || coverRect_.isEmpty()) return;
+        p.save(); p.setOpacity(coverCardOpacity_ * coverShown_.value()); drawCover(p, coverRect_); p.restore();
+    }
+    void readCover(const QString& wanted)
+    {
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        if (wanted.isEmpty() || artworkCache_.contains(wanted) || coverReads_.contains(wanted) || now < coverRetryAt_.value(wanted)) return;
         QNetworkRequest request{QUrl(wanted)}; request.setTransferTimeout(Cover::downloadMs);
         request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-        auto* reply = artworkNetwork_.get(request); artworkReply_ = reply;
-        const auto consume = [this, reply, version] {
-            if (version != artworkVersion_) return;
-            if (readBounded(reply, artworkBytes_, Cover::largestBytes)) { artworkError_ = Cover::tooLarge(); reply->abort(); }
+        auto* reply = artworkNetwork_.get(request); coverReads_.insert(wanted, reply);
+        const auto bytes = std::make_shared<QByteArray>(); const auto error = std::make_shared<QString>();
+        const auto consume = [reply, bytes, error] {
+            if (error->isEmpty() && readBounded(reply, *bytes, Cover::largestBytes)) { *error = Cover::tooLarge(); reply->abort(); }
         };
         connect(reply, &QNetworkReply::readyRead, this, consume);
-        connect(reply, &QNetworkReply::finished, this, [this, reply, version, wanted, consume] {
-            if (version != artworkVersion_) { reply->deleteLater(); return; }
-            consume(); artworkReply_ = nullptr;
-            if (reply->error() == QNetworkReply::NoError && artworkError_.isEmpty()) {
-                artwork_ = decodeCover(artworkBytes_, Cover::cardSide, artworkError_);
-                if (!artwork_.isNull()) artworkCache_.insert(wanted, new QImage(artwork_));
-            } else if (artworkError_.isEmpty()) artworkError_ = reply->errorString();
-            artworkBytes_.clear(); artworkRetryAt_ = QDateTime::currentMSecsSinceEpoch() + Cover::retryMs;
-            reply->deleteLater(); invalidateLayer();
+        connect(reply, &QNetworkReply::finished, this, [this, reply, wanted, bytes, error, consume] {
+            consume(); coverReads_.remove(wanted);
+            QImage cover;
+            if (reply->error() == QNetworkReply::NoError && error->isEmpty()) cover = decodeCover(*bytes, Cover::cardSide, *error);
+            else if (error->isEmpty()) *error = reply->errorString();
+            if (!cover.isNull()) { artworkCache_.insert(wanted, new QImage(cover)); coverRetryAt_.remove(wanted); }
+            else coverRetryAt_.insert(wanted, QDateTime::currentMSecsSinceEpoch() + Cover::retryMs);
+            if (wanted == artworkUrl_) { artwork_ = cover; artworkError_ = *error; invalidateLayer(); }
+            reply->deleteLater();
         });
     }
 
@@ -5631,7 +5775,13 @@ private:
         return {{QStringLiteral("uid"), text(now, "uid")}, {QStringLiteral("uri"), text(now, "uri")},
                 {QStringLiteral("deviceId"), text(playback.value(QStringLiteral("device")).toObject(), "id")}};
     }
-    bool sourceLyricsWanted() const { return lyricsMode_ && !karaokeFrame().available; }
+    // The provider's lines of the song playing are read whenever the
+    // service has not prepared karaoke for it, whether the lyrics screen is
+    // open or not, so that opening it shows them at once
+    // (scene::Fade::Wait). The read goes through the service to Spotify's own
+    // client and changes nothing on its screen (booth/service/lyrics.py).
+    bool sourceLyricsNeeded() const { return !karaokeFrame().available; }
+    bool sourceLyricsShown() const { return lyricsMode_ && sourceLyricsNeeded(); }
     void clearSourceLyrics()
     {
         ++sourceLyricsGeneration_;
@@ -5651,14 +5801,14 @@ private:
     {
         const QJsonObject target = sourceLyricsTarget();
         const QString base = requestUrl();
-        const bool wanted = sourceLyricsWanted();
-        if (wanted != sourceLyricsOpen_ || target != sourceLyricsTarget_ || base != sourceLyricsBase_
+        const bool needed = sourceLyricsNeeded();
+        if (needed != sourceLyricsNeeded_ || target != sourceLyricsTarget_ || base != sourceLyricsBase_
             || stateFile_ != sourceLyricsFile_) {
             clearSourceLyrics();
-            sourceLyricsOpen_ = wanted; sourceLyricsTarget_ = target;
+            sourceLyricsNeeded_ = needed; sourceLyricsTarget_ = target;
             sourceLyricsBase_ = base; sourceLyricsFile_ = stateFile_;
         }
-        if (!wanted) return;
+        if (!needed) return;
         // Reads use the same fresh, private occurrence/device observation as
         // transport. A clock-only poll never reissues an admitted lyric read.
         const auto guard = playbackView();
@@ -5695,7 +5845,7 @@ private:
             const auto document = QJsonDocument::fromJson(sourceLyricsBytes_);
             const auto payload = document.object();
             const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-            const bool current = sourceLyricsWanted() && sourceLyricsTarget() == target
+            const bool current = sourceLyricsNeeded() && sourceLyricsTarget() == target
                 && requestUrl() == base && stateFile_ == file;
             if (!current) { reply->deleteLater(); return; }
             sourceLyricsState_ = QStringLiteral("error"); sourceLyricsPayload_ = {};
@@ -5732,21 +5882,24 @@ private:
     };
     SourceLyricsFrame sourceLyricsFrame() const
     {
-        SourceLyricsFrame frame; frame.visible = sourceLyricsWanted();
+        SourceLyricsFrame frame; frame.visible = sourceLyricsShown();
         const auto now = state_.value(QStringLiteral("nowPlaying")).toObject();
         const auto spotify = state_.value(QStringLiteral("spotify")).toObject();
         const auto playback = state_.value(QStringLiteral("playbackState")).toObject();
         frame.title = text(now, "title", QStringLiteral("Nema potvrđene pjesme"));
         frame.state = sourceLyricsState_;
         if (!frame.visible) return frame;
+        // The lines belong to the occurrence they were read for. While
+        // Spotify's connection or the state file is away they stay, with
+        // their clock held, so a short drop never blanks them.
         const auto target = sourceLyricsTarget();
-        const bool current = !text(target, "uid").isEmpty() && !text(target, "uri").isEmpty()
+        const bool matches = !text(target, "uid").isEmpty() && !text(target, "uri").isEmpty()
             && !text(target, "deviceId").isEmpty() && target == sourceLyricsTarget_
-            && sourceLyricsBase_ == requestUrl() && sourceLyricsFile_ == stateFile_
-            && spotify.value(QStringLiteral("connected")).toBool() && fileError_.isEmpty() && !transportBusy();
-        if (!current) {
+            && sourceLyricsBase_ == requestUrl() && sourceLyricsFile_ == stateFile_;
+        if (!matches) {
             frame.state = QStringLiteral("waiting"); frame.reason = QStringLiteral("Čekam potvrđenu pjesmu i Spotify vezu."); return frame;
         }
+        const bool live = spotify.value(QStringLiteral("connected")).toBool() && fileError_.isEmpty();
         const auto provider = sourceLyricsPayload_.value(QStringLiteral("provider")).toObject();
         frame.provider = text(provider, "attribution", text(provider, "name"));
         if (frame.provider.isEmpty()) frame.provider = text(provider, "name");
@@ -5766,7 +5919,7 @@ private:
         const bool validClock = trackClockValid();
         const bool paused = playback.value(QStringLiteral("paused")).toBool() || now.value(QStringLiteral("paused")).toBool();
         const bool buffering = playback.value(QStringLiteral("buffering")).toBool() || now.value(QStringLiteral("buffering")).toBool();
-        frame.clockState = !validClock || buffering ? QStringLiteral("held") : paused ? QStringLiteral("paused") : QStringLiteral("running");
+        frame.clockState = !live || !validClock || buffering ? QStringLiteral("held") : paused ? QStringLiteral("paused") : QStringLiteral("running");
         for (qsizetype i = 0; i < frame.lines.size(); ++i) {
             if (number(frame.lines[i].toObject(), "startMs", 0) > frame.position) break;
             frame.lineIndex = static_cast<int>(i);
@@ -5781,7 +5934,8 @@ private:
     QJsonObject sourceLyricsStatus() const
     {
         const auto frame = sourceLyricsFrame();
-        QJsonObject result{{QStringLiteral("open"), sourceLyricsOpen_}, {QStringLiteral("panelVisible"), frame.visible},
+        QJsonObject result{{QStringLiteral("open"), frame.visible}, {QStringLiteral("needed"), sourceLyricsNeeded_},
+            {QStringLiteral("panelVisible"), frame.visible},
             {QStringLiteral("available"), frame.available}, {QStringLiteral("state"), frame.state},
             {QStringLiteral("target"), sourceLyricsTarget_}, {QStringLiteral("requestId"), sourceLyricsRequestId_},
             {QStringLiteral("generation"), QString::number(sourceLyricsGeneration_)},
@@ -5901,6 +6055,28 @@ private:
         if (frame.status == QStringLiteral("waiting") || frame.status == QStringLiteral("finished")) frame.phase = frame.status;
         return frame;
     }
+    // Whether the lyrics card is in a wait (scene::Fade::Wait): its lines
+    // are not there yet, or their clock is held. An outcome, such as no
+    // lines for the song or a failed read, is not a wait.
+    bool lyricsWaiting() const
+    {
+        const auto source = sourceLyricsFrame();
+        if (source.visible) {
+            if (source.available) return source.clockState == QStringLiteral("held");
+            static const QStringList outcomes{QStringLiteral("instrumental"), QStringLiteral("unavailable"), QStringLiteral("error")};
+            return !outcomes.contains(source.state);
+        }
+        const auto karaoke = karaokeFrame();
+        if (!karaoke.visible) return false;
+        return karaoke.status == QStringLiteral("waiting") || (karaoke.available && karaoke.status == QStringLiteral("held"));
+    }
+    // Draws what a wait shows, at the strength the wait has reached; nothing
+    // while it is shorter than the wait's threshold.
+    template <class Draw> static void drawWait(QPainter& p, const scene::Fade::Wait& wait, Draw draw)
+    {
+        if (wait.value() <= 0) return;
+        p.save(); p.setOpacity(p.opacity() * wait.value()); draw(); p.restore();
+    }
     // Where the lyrics card's parts go: across in the layout unit, down in
     // the card's own unit `v`. The card is empty when it is too small to show.
     struct LyricsPlaces { QRectF card, line, next, title, state, nextLabel; QPointF ruleFrom, ruleTo; double v = 1; };
@@ -5953,6 +6129,48 @@ private:
         p.setPen(StageInk::lyricsNextLabel());
         drawFitted(p, QStringLiteral("lyrics.nextLabel"), QStringLiteral("SLJEDEĆE"), uiFont(u, UiMetrics::small, true), at.nextLabel, Qt::AlignCenter);
     }
+    // The lyrics card has two layers, each coming and going by scene::Fade:
+    // its content (lines, or an outcome such as no lines for the song),
+    // which comes in at the fade's pace when it arrives and is there at once
+    // when the card opens on it; and its wait, which shows only once it has
+    // lasted and fades out as the content comes in. A wait in the state slot
+    // crossfades with the slot's own label.
+    bool lyricsContentPresent() const
+    {
+        const auto source = sourceLyricsFrame();
+        if (source.visible) return source.available || !lyricsWaiting();
+        const auto karaoke = karaokeFrame();
+        return karaoke.visible && (karaoke.available || !lyricsWaiting());
+    }
+    QString lyricsContentKey() const
+    {
+        const QString uid = text(state_.value(QStringLiteral("nowPlaying")).toObject(), "uid");
+        return (sourceLyricsShown() ? QStringLiteral("source:") : QStringLiteral("sheet:")) + uid;
+    }
+    void noteLyricsWait(const QString& label, const QString& reason, const QString& hint, int hintLines)
+    {
+        lyricsWaitLabel_ = label; lyricsWaitReason_ = reason; lyricsWaitHint_ = hint; lyricsWaitHintLines_ = hintLines;
+    }
+    void drawLyricsWait(QPainter& p, const LyricsPlaces& at, double u)
+    {
+        drawWait(p, lyricsWait_, [&] {
+            if (!lyricsWaitLabel_.isEmpty()) drawLyricsState(p, at, u, lyricsWaitLabel_);
+            if (!lyricsWaitReason_.isEmpty()) drawLyricsReason(p, at, u, lyricsWaitReason_, lyricsWaitHint_, lyricsWaitHintLines_);
+        });
+    }
+    // The state slot's own label, giving way to a wait shown there.
+    void drawLyricsSlot(QPainter& p, const LyricsPlaces& at, double u, const QString& label)
+    {
+        if (label.isEmpty()) return;
+        p.save();
+        if (!lyricsWaitLabel_.isEmpty()) p.setOpacity(p.opacity() * (1 - lyricsWait_.value()));
+        drawLyricsState(p, at, u, label); p.restore();
+    }
+    template <class Draw> void drawLyricsContent(QPainter& p, Draw draw)
+    {
+        if (lyricsContent_.value() <= 0) return;
+        p.save(); p.setOpacity(p.opacity() * lyricsContent_.value()); draw(); p.restore();
+    }
     bool drawSourceLyrics(QPainter& p, double w, double h, double u, const QColor& accent)
     {
         using L = LyricsCard;
@@ -5967,15 +6185,20 @@ private:
         if (frame.available) {
             label = frame.untimed ? QStringLiteral("Bez vremenskih oznaka")
                 : frame.clockState == QStringLiteral("paused") ? QStringLiteral("Pauza")
-                : frame.clockState == QStringLiteral("held") ? QStringLiteral("Čekam položaj pjesme")
+                : frame.clockState == QStringLiteral("held") ? QString()
                 : frame.countIn > 0 ? QStringLiteral("Za %1 s").arg(static_cast<int>(std::ceil(frame.countIn / 1000)))
                 : QStringLiteral("Redak po redak");
         }
-        drawLyricsState(p, at, u, label);
+        const QString hint = QStringLiteral("%1 zatvara prikaz.").arg(shortcutKey(GuestShortcut::Lyrics));
+        if (lyricsWaiting()) {
+            if (frame.available) noteLyricsWait(QStringLiteral("Čekam položaj pjesme"), {}, {}, 1);
+            else noteLyricsWait({}, frame.reason, hint, 1);
+        }
+        drawLyricsSlot(p, at, u, label);
         karaokeGeometry_ = {{QStringLiteral("bounds"), rectJson(at.card)}, {QStringLiteral("lineBounds"), rectJson(at.line)},
             {QStringLiteral("nextBounds"), rectJson(at.next)}, {QStringLiteral("note"), QJsonArray()}};
         if (!frame.available) {
-            drawLyricsReason(p, at, u, frame.reason, QStringLiteral("%1 zatvara prikaz.").arg(shortcutKey(GuestShortcut::Lyrics)), 1);
+            if (!lyricsWaiting()) drawLyricsContent(p, [&] { drawLyricsReason(p, at, u, frame.reason, hint, 1); });
         } else if (frame.untimed) {
             sourceLyricsText_->setGeometry(at.card.adjusted(inset, L::untimedTop * v, -inset, -L::untimedBottom * v).toAlignedRect());
             sourceLyricsText_->setFont(stageFont(L::untimedPixels * u));
@@ -5989,19 +6212,22 @@ private:
                 p.setPen(color);
                 drawFitted(p, name, words, stageFont(size * u, bold), bounds, Qt::AlignCenter, lines, smallest, L::gap * v);
             };
-            drawLine(QStringLiteral("lyrics.line"), text(frame.line, "text"), at.line, L::linePixels, accent, true, L::lineLines, L::lineFloor(u));
-            drawLyricsRule(p, at, u);
-            if (!frame.next.isEmpty()) {
-                drawNextLabel(p, at, u);
-                drawLine(QStringLiteral("lyrics.next"), text(frame.next, "text"), at.next, L::nextPixels, StageInk::lyricsNext(), false, L::nextLines, L::nextFloor(u));
-            }
+            drawLyricsContent(p, [&] {
+                drawLine(QStringLiteral("lyrics.line"), text(frame.line, "text"), at.line, L::linePixels, accent, true, L::lineLines, L::lineFloor(u));
+                drawLyricsRule(p, at, u);
+                if (!frame.next.isEmpty()) {
+                    drawNextLabel(p, at, u);
+                    drawLine(QStringLiteral("lyrics.next"), text(frame.next, "text"), at.next, L::nextPixels, StageInk::lyricsNext(), false, L::nextLines, L::nextFloor(u));
+                }
+            });
         }
-        if (!frame.provider.isEmpty()) {
+        if (!frame.provider.isEmpty()) drawLyricsContent(p, [&] {
             const QRectF attribution(at.card.x() + inset, at.card.bottom() - L::attributionBottom * v, at.card.width() - 2 * inset, L::attributionHeight * v);
             p.setPen(StageInk::lyricsState());
             drawFitted(p, QStringLiteral("lyrics.attribution"), QStringLiteral("Izvor: ") + frame.provider, uiFont(u, UiMetrics::small),
                        attribution, Qt::AlignCenter);
-        }
+        });
+        drawLyricsWait(p, at, u);
         p.restore(); return true;
     }
 
@@ -6017,21 +6243,27 @@ private:
         const double v = at.v;
         drawLyricsFrame(p, at, u, frame.title);
         if (!frame.available) {
-            drawLyricsReason(p, at, u, frame.reason,
-                             QStringLiteral("Kad stihovi budu spremni, pojavit će se ovdje. %1 zatvara prikaz.").arg(shortcutKey(GuestShortcut::Lyrics)), 2);
+            const QString hint = QStringLiteral("Kad stihovi budu spremni, pojavit će se ovdje. %1 zatvara prikaz.").arg(shortcutKey(GuestShortcut::Lyrics));
+            if (lyricsWaiting()) noteLyricsWait({}, frame.reason, hint, 2);
+            else drawLyricsContent(p, [&] { drawLyricsReason(p, at, u, frame.reason, hint, 2); });
+            drawLyricsWait(p, at, u);
             p.restore();
             karaokeGeometry_ = {{QStringLiteral("bounds"), rectJson(at.card)}, {QStringLiteral("lineBounds"), rectJson(at.line)}};
             return;
         }
-        QString stateLabel;
-        if (frame.status == QStringLiteral("waiting")) stateLabel = QStringLiteral("Čekamo pjesmu");
+        QString stateLabel, waitLabel;
+        if (frame.status == QStringLiteral("waiting")) waitLabel = QStringLiteral("Čekamo pjesmu");
         else if (frame.status == QStringLiteral("paused")) stateLabel = QStringLiteral("Pauza");
-        else if (frame.status == QStringLiteral("held")) stateLabel = QStringLiteral("Čekamo položaj pjesme");
+        else if (frame.status == QStringLiteral("held")) waitLabel = QStringLiteral("Čekamo položaj pjesme");
         else if (frame.phase == QStringLiteral("finished")) stateLabel = QStringLiteral("Bravo, ekipa!");
         else if (frame.countIn > 0) stateLabel = QStringLiteral("Za %1 s").arg(static_cast<int>(std::ceil(frame.countIn / 1000)));
         else if (frame.phase == QStringLiteral("outro")) stateLabel = QStringLiteral("Završni taktovi");
         else if (frame.manual) stateLabel = QStringLiteral("Proba stihova");
-        drawLyricsState(p, at, u, stateLabel);
+        if (!waitLabel.isEmpty()) noteLyricsWait(waitLabel, {}, {}, 1);
+        drawLyricsSlot(p, at, u, stateLabel);
+        // The lines come in with the card's content (lyricsContent_).
+        const double cardOpacity = p.opacity();
+        p.setOpacity(cardOpacity * lyricsContent_.value());
 
         // The sung line keeps its syllable colours, so it is laid out from its
         // fit with formats instead of drawn by drawFitted.
@@ -6077,6 +6309,8 @@ private:
             drawFitted(p, QStringLiteral("lyrics.next"), text(frame.next, "text"), stageFont(L::nextPixels * u), at.next, Qt::AlignCenter, L::nextLines,
                        L::nextFloor(u), L::gap * v);
         }
+        p.setOpacity(cardOpacity);
+        drawLyricsWait(p, at, u);
         p.restore();
         karaokeGeometry_ = {{QStringLiteral("bounds"), rectJson(at.card)}, {QStringLiteral("lineBounds"), rectJson(at.line)},
                             {QStringLiteral("note"), QJsonArray{note.x(), note.y()}}};
@@ -6147,6 +6381,14 @@ private:
     }
     void tick()
     {
+        // The waits move with the frame; what they show changes only once
+        // they have lasted (scene::Fade::Wait).
+        const double waited = lapSeconds(waitClock_);
+        if (const auto control = playbackView(); playbackWait_.advance(!control.enabled, waited)) presentPlaybackWait(control);
+        lyricsWait_.advance(lyricsWaiting(), waited);
+        if (const QString key = lyricsContentKey(); key != lyricsContentKey_) { lyricsContentKey_ = key; lyricsContent_ = scene::Fade::Level(); }
+        lyricsContent_.advance(lyricsContentPresent(), waited);
+        coverShown_.advance(!artwork_.isNull(), waited);
         const double t = seconds();
         if (t >= nextEffectCheck_) { applyEffect(); nextEffectCheck_ = t + 1; }
         // A caption's time is up: the job is complete, and its rule frees the
@@ -6159,17 +6401,26 @@ private:
             des_->post(QStringLiteral("aside"), {{QStringLiteral("aside"), true}});
         advanceDeliveries(t);
         if ((photoToken_ || photoWaiting_) && photoExpires_ > 0 && QDateTime::currentMSecsSinceEpoch() >= photoExpires_) endPhoto();
+        // The photograph fades in and out, a cover that arrived late comes in,
+        // and the queue's cards pass to new places, at the scene's pace
+        // (scene::Fade). An element at rest is part of the cached layer; one
+        // in motion is drawn in the time-driven pass from a sprite, over its
+        // own region only (paintAnimated). So the layer is drawn again when an
+        // element starts or ends a move, not on every frame of it.
+        bookShown_.advance(bookVisible(), lapSeconds(bookClock_));
+        const auto restOf = [](const scene::Fade::Level& level) { return level.shown() ? QLatin1Char('s') : level.hidden() ? QLatin1Char('h') : QLatin1Char('m'); };
+        const QString rest = QString(restOf(bookShown_)) + restOf(coverShown_) + (queuePassing() ? QLatin1Char('p') : QLatin1Char('r'));
+        if (rest != restKey_) {
+            restKey_ = rest;
+            if (!bookMoving()) bookSprite_ = {};
+            if (!queuePassing()) queueSprites_.clear();
+            invalidateLayer();
+        }
         // The overlay is screen UI above the GL scene. Between state updates only
         // its time-driven parts change, so only their regions are repainted; the
         // previous regions are included so that finished elements are erased.
         const QRegion animated = animatedRegion(t);
-        // The photograph fades in and out, and the queue's cards pass to new
-        // places, at the scene's pace (scene::Fade); the layer is drawn
-        // again while either moves, and once more as the queue's cards stand.
-        const double bookElapsed = lapSeconds(bookClock_);
-        const bool bookMoves = bookShown_.advance(bookVisible(), bookElapsed);
-        if (bookMoves || t - queueChanged_ < scene::Fade::seconds + fadeRepaintSlack) invalidateLayer();
-        else if (!(animated + animated_).isEmpty()) update(animated + animated_);
+        if (!(animated + animated_).isEmpty()) update(animated + animated_);
         animated_ = animated;
     }
     QRegion animatedRegion(double t)
@@ -6198,6 +6449,10 @@ private:
         }
         // Lyrics advance with the playback clock.
         if (sourceLyricsFrame().visible || karaokeFrame().visible) add(lyricsCard(w, h, u));
+        // Elements in motion, drawn from sprites in the time-driven pass.
+        if (queuePassing()) add(queuePassageBounds(w, h, u));
+        if (coverMoving()) add(coverRect_);
+        if (bookMoving()) { prepareBookSprite(w, h, u); add(bookSpriteBounds_); }
         if (countdownActive()) add(countdownRect(w, h, u));
         return region;
     }
@@ -6535,10 +6790,10 @@ private:
     // the lane is a number: 0 is off stage on the left, 1 the centre and 2 off
     // stage on the right.
     // A delivery robot's largest scale on the act's lane (fitDelivery).
-    // `size` follows the target scale by party_motion's rule; `texts` are the
+    // `size` follows the target scale by the motion rule (scene::motion); `texts` are the
     // act's text regions of the last frame, so text that appears shown already
     // is noticed.
-    struct DeliveryFit { double scale = std::numeric_limits<double>::infinity(); party_motion::Scale size; QStringList texts; };
+    struct DeliveryFit { double scale = std::numeric_limits<double>::infinity(); scene::motion::Scale size; QStringList texts; };
     // A delivery arrives, waits for the centre, tells its message, leaves,
     // and is told; deliveryPhases names each phase in the status.
     enum DeliveryPhase { Arriving, Waiting, Telling, Leaving, Told };
@@ -6772,7 +7027,7 @@ private:
     // lane: its bubble, its body and its carried record fit in the stretch of
     // the frame's height, below the header, that the text leaves free where the
     // robot is. A robot that fits keeps its size. The size follows its target
-    // by party_motion's rule, and changes at once when text appears shown
+    // by the motion rule (scene::motion), and changes at once when text appears shown
     // already.
     void fitDelivery(scene::Frame& frame, double w, double h, double u, Delivery& delivery,
                      const party::Formation& formation, double now)
@@ -6827,7 +7082,7 @@ private:
         bool appeared = false;
         for (const auto& region : keepClear_)
             if (neverCovered(region) && region.shown && !fit.texts.contains(region.name)) appeared = true;
-        fit.scale = appeared ? party_motion::place(fit.size, target, now) : party_motion::follow(fit.size, target, now);
+        fit.scale = appeared ? scene::motion::place(fit.size, target, now) : scene::motion::follow(fit.size, target, now);
         fit.texts.clear();
         for (const auto& region : keepClear_) if (neverCovered(region)) fit.texts << region.name;
     }
@@ -6888,7 +7143,7 @@ private:
     }
     // The regions shown now that are never covered, the act's text. A
     // performer that would cover one is moved off it at once: the one instant
-    // move party_motion's rule leaves.
+    // move the motion rule (scene::motion) leaves.
     std::vector<QRectF> shownTextBoxes() const { return keepClearBoxes(false, Covering::Never, true); }
     // How far a performer moves out of the act's keep-clear regions this frame.
     // `cover(shift)` is what it covers when moved by `shift`: its measured
@@ -6904,7 +7159,7 @@ private:
     // it through a potential field (party::clearPush) and a weak spring
     // (keepClearSpring) draws it back toward its mark, so it drifts around a
     // region that moves, such as a dancer's raised prop, instead of flipping
-    // between exits; the drift follows party_motion's rule. The drift never
+    // between exits; the drift follows the motion rule (scene::motion). The drift never
     // takes a performer off the stage, and it does not hold one on it either:
     // a performer whose own path leaves the stage, as EagleRed's does in the
     // conga and a delivery robot's does as it arrives and leaves, follows that
@@ -6935,9 +7190,9 @@ private:
         const QRectF drawn = cover(target), allowed = limit.united(cover(QPointF()));
         target += QPointF(std::max(allowed.left() - drawn.left(), std::min(0.0, allowed.right() - drawn.right())),
                           std::max(allowed.top() - drawn.top(), std::min(0.0, allowed.bottom() - drawn.bottom())));
-        state.offset = party_motion::follow(state.motion, target, now, width());
+        state.offset = scene::motion::follow(state.motion, target, now, width());
         if (!party::keepsClear(cover(state.offset), text, kept))
-            state.offset = party_motion::place(
+            state.offset = scene::motion::place(
                 state.motion, state.offset + party::clearOffset(cover(state.offset), text, gap, limit, state.offset), now);
         return state.offset;
     }
@@ -8198,10 +8453,40 @@ private:
         return {{QStringLiteral("file"), commandsFile_}, {QStringLiteral("error"), commandsError_},
                 {QStringLiteral("declared"), commandsDeclared_}, {QStringLiteral("commands"), list}};
     }
+    // The photograph while it fades in or out: drawn in the time-driven pass
+    // from a sprite of it at rest, rendered once for the fade.
+    bool bookMoving() const { return !book_.isNull() && !bookShown_.hidden() && !bookShown_.shown(); }
+    void prepareBookSprite(double w, double h, double u)
+    {
+        if (!bookMoving() || !bookSprite_.isNull()) return;
+        const qreal ratio = devicePixelRatioF();
+        QImage whole(QSize(int(std::ceil(w * ratio)), int(std::ceil(h * ratio))), QImage::Format_ARGB32_Premultiplied);
+        whole.setDevicePixelRatio(ratio); whole.fill(Qt::transparent);
+        QMap<QString, QJsonObject> texts; std::vector<party::KeepClear> panels;
+        auto* textsBefore = textPass_; auto* panelsBefore = panelPass_;
+        textPass_ = &texts; panelPass_ = &panels;
+        const QRectF imageBefore = bookImage_, captionBefore = bookCaption_;
+        {
+            QPainter sprite(&whole); sprite.setRenderHint(QPainter::Antialiasing); sprite.setRenderHint(QPainter::TextAntialiasing);
+            scene::Fade::Level rest(true); std::swap(rest, bookShown_);
+            drawBook(sprite, w, h, u, warm());
+            std::swap(rest, bookShown_);
+        }
+        bookSpriteBounds_ = (bookImage_ | bookCaption_).adjusted(-spriteMargin, -spriteMargin, spriteMargin, spriteMargin);
+        bookImage_ = imageBefore; bookCaption_ = captionBefore;
+        textPass_ = textsBefore; panelPass_ = panelsBefore;
+        bookSprite_ = whole.copy(QRectF(bookSpriteBounds_.topLeft() * ratio, bookSpriteBounds_.size() * ratio).toAlignedRect());
+        bookSprite_.setDevicePixelRatio(ratio);
+    }
+    void drawMovingBook(QPainter& p)
+    {
+        if (!bookMoving() || bookSprite_.isNull()) return;
+        p.save(); p.setOpacity(bookShown_.value()); p.drawImage(bookSpriteBounds_.topLeft(), bookSprite_); p.restore();
+    }
     QRectF drawBook(QPainter& p, double w, double h, double u, QColor orange)
     {
         bookImage_ = bookCaption_ = QRectF();
-        if (book_.isNull() || bookShown_.hidden()) return {};
+        if (book_.isNull() || !bookShown_.shown()) return {};
         const auto book = state_.value(QStringLiteral("bookMoment")).toObject();
         const QRectF card(0, 0, w, h);
         // The caption has its own dark band between the photograph and the queue
@@ -8215,7 +8500,7 @@ private:
         const double bandBottom = h - B::bottom * u, imageBottom = bandBottom - bandHeight - B::imageGap * u;
         const QSizeF imageSize = QSizeF(book_.size()).scaled(QSizeF(w * B::widthShare, std::max(1.0, imageBottom)), Qt::KeepAspectRatio);
         const QRectF destination((w - imageSize.width()) / 2, imageBottom - imageSize.height(), imageSize.width(), imageSize.height());
-        p.save(); p.setOpacity(bookShown_.value());
+        p.save();
         p.setRenderHint(QPainter::SmoothPixmapTransform); p.drawImage(destination, book_);
         const double padX = B::padX * u;
         const double textWidth = std::max(titleMetrics.horizontalAdvance(title), sourceMetrics.horizontalAdvance(source)) + 2 * padX;
@@ -8252,7 +8537,7 @@ private:
     static constexpr double smallestDelivery = .65;
     party::Formation marks_;
     bool marksActive_ = false;
-    struct Clearing { QPointF offset; party_motion::Follower motion; bool flies = false; };
+    struct Clearing { QPointF offset; scene::motion::Follower motion; bool flies = false; };
     mutable std::map<QString, Clearing> clearings_;
     // Every flying actor's depth goes through it: a flyer changes sides of an
     // actor it overlaps only beside it (scene::FlyerSides).
@@ -8297,14 +8582,20 @@ private:
     QString sourceLyricsBase_, sourceLyricsFile_, sourceLyricsRequestId_, sourceLyricsState_, sourceLyricsError_;
     QByteArray sourceLyricsBytes_;
     quint64 sourceLyricsGeneration_ = 0;
-    bool sourceLyricsOpen_ = false, sourceLyricsAttempted_ = false, sourceLyricsOverflow_ = false;
-    QPointer<QNetworkReply> artworkReply_;
+    bool sourceLyricsNeeded_ = false, sourceLyricsAttempted_ = false, sourceLyricsOverflow_ = false;
+    QHash<QString, QPointer<QNetworkReply>> coverReads_; // covers being read, by address
+    scene::Fade::Level coverShown_;                        // how far the song card's cover has come in
+    QRectF coverRect_;                                     // where the song card draws its cover, from the layer
+    double coverCardOpacity_ = 1;                          // the song card's own strength there
+    QHash<QString, QImage> queueSprites_;                  // the queue's cards rendered for their passage
+    QImage bookSprite_;                                    // the photograph rendered for its fade
+    QRectF bookSpriteBounds_;
+    QString restKey_;                                      // which moving elements were at rest when the layer was drawn
+    QHash<QString, qint64> coverRetryAt_;                  // when a cover whose read failed may be read again
     QCache<QString, QImage> artworkCache_{Cover::cachedCovers};
     QImage artwork_;
-    QByteArray artworkBytes_;
     QString artworkUrl_, artworkError_;
-    quint64 artworkVersion_ = 0;
-    qint64 artworkRetryAt_ = 0, playbackRefreshAfter_ = 0;
+    qint64 playbackRefreshAfter_ = 0;
     bool lyricsMode_ = false;
     QJsonArray queuePreview_;
     // The queue's cards before its last change, when it came, and whether
@@ -8337,6 +8628,16 @@ private:
     std::vector<QRectF> covers_;       // where the act covers the stage's panels (Formation::covers), kept while they fade back
     scene::Fade::Level covered_; // how far the act's cover has faded in
     QElapsedTimer coverClock_;
+    // The waits the stage passes through (scene::Fade::Wait): the playback
+    // controls' while Spotify's state is being confirmed, and the lyrics
+    // card's while its lines or their clock are not there yet.
+    scene::Fade::Wait playbackWait_, lyricsWait_;
+    QElapsedTimer waitClock_;
+    QString playbackWaitWords_;                                  // what the controls' wait says, kept while it fades out
+    QString lyricsWaitLabel_, lyricsWaitReason_, lyricsWaitHint_; // what the lyrics card's wait says, kept while it fades out
+    int lyricsWaitHintLines_ = 1;
+    scene::Fade::Level lyricsContent_; // how far the lyrics card's content has come in since it arrived
+    QString lyricsContentKey_;         // whose content that is: the card and the occurrence
     QRectF songCard_;                  // where the act keeps a place for the song card (Formation::songCard)
     QStringList faintControls_;        // the control buttons drawn faint over the act
     static constexpr double faintControlOpacity = .08;

@@ -305,7 +305,8 @@ current line to finish.
 ## Current-track lyrics
 
 Press **Ctrl+L** for the native LYRICS view of the current Spotify occurrence.
-The read uses the actual current track URI, queue UID and playback device from
+The stage reads the lines in the background as each song is confirmed, so the
+view shows them at once. The read uses the actual current track URI, queue UID and playback device from
 the observed player state. A requested catalogue URI may differ after relinking;
 use the actual URI for this read.
 

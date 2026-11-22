@@ -1278,7 +1278,7 @@ class PartyDance(unittest.TestCase):
     def test_a_held_prop_eases_to_its_other_hand(self):
         # When moving scenery takes a held prop's place, the prop changes
         # hand, height or size. It moves there from where it was drawn by the
-        # booth's motion rule (booth/stage/motion.h), which the dance reports:
+        # motion rule (scene::motion in include/demo/scene.h), which the dance reports:
         # a change seen between two samples less than 0.3 s apart must find
         # the prop still on its way, and no prop moves faster than the rule's
         # top speed or resizes faster than its scale rate.
