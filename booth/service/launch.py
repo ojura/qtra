@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import fcntl
 import json
 import os
 from pathlib import Path
@@ -20,6 +19,8 @@ from stage_host import MANIFEST
 
 ROOT = Path(__file__).resolve().parent
 REPO = ROOT.parents[1]
+sys.path.insert(0, str(REPO / 'tools'))
+import file_lock
 
 
 def health(port):
@@ -177,8 +178,7 @@ def main():
     args = parser.parse_args()
     data = args.data.expanduser().resolve()
     data.mkdir(parents=True, exist_ok=True)
-    with (data / 'launch.lock').open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with file_lock.exclusive(data / 'launch.lock'):
         pid = owned_server(data, None if args.restart or args.action == 'stop' else args.port)
         if args.action == 'status':
             print(json.dumps({'pid': pid, 'service': health(args.port), 'stateFile': str(data / 'state.json')}, indent=2))

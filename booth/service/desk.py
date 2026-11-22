@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import fcntl
 import http.client
 import json
 import math
@@ -28,6 +27,7 @@ REORDER_FIELDS = ('orderedQueuedUids', 'expectedQueuedUids', 'expectedCurrentUid
 COMPOSER_FIELDS = ('guestId', 'composerId', 'draftRevision', 'text', 'editorMode')
 sys.path.insert(0, str(REPO / 'tools'))
 from agentctl import AgentClient, ProtocolError, current_generation, recorded_executor, run_snippet
+import file_lock
 from stage_host import host_name
 
 
@@ -336,28 +336,18 @@ def listen(client, data, wait=25, once=False, raw=False, skip_backlog=False):
     first and reports how far it moved; the DJ then reads the inbox for the
     guest messages that went unanswered meanwhile."""
     cursor = Path(data) / GUEST_LISTENER_CURSOR
-    lock = open(cursor.with_name(cursor.stem + '.lock'), 'a+')
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        lock.seek(0)
-        holder = lock.read().strip()
-        lock.close()
-        raise DeskError(f'Another guest listener is running{" (PID " + holder + ")" if holder else ""}; '
-                        'it owns the guest events. Stop it before starting another.') from None
-    try:
-        lock.seek(0)
-        lock.truncate()
-        lock.write(str(os.getpid()))
-        lock.flush()
+    with file_lock.attempt(cursor.with_name(cursor.stem + '.lock')) as lock:
+        if not lock.acquired:
+            holder = lock.note()
+            raise DeskError(f'Another guest listener is running{" (PID " + holder + ")" if holder else ""}; '
+                            'it owns the guest events. Stop it before starting another.')
+        lock.leave_note(str(os.getpid()))
         if skip_backlog:
             previous = json.loads(cursor.read_text())['lastId'] if cursor.exists() else None
             seed = _read_events(client, -1, 0)
             write_json({'lastId': seed['lastId']}, cursor)
             write_json({'skippedFrom': previous, 'lastId': seed['lastId'], 'state': concise_state(seed['state'])})
         watch(client, cursor=cursor, wait=wait, once=once, raw=raw)
-    finally:
-        lock.close()
 
 
 def song_identity(track):

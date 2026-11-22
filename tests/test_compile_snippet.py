@@ -292,9 +292,12 @@ def configure_only(directory: Path) -> Path:
     oracle's rule (qt_location)."""
     import subprocess
     import compile_snippet
+    import file_lock
     options, _qt = compile_snippet.qt_location(ROOT)
-    subprocess.run(["cmake", "-S", str(ROOT), "-B", str(directory), "-G", "Ninja",
-                    "-DCMAKE_BUILD_TYPE=Release", *options], check=True, capture_output=True, timeout=240)
+    directory.mkdir(parents=True, exist_ok=True)
+    with file_lock.exclusive(compile_snippet.build_tree_lock(directory)):
+        subprocess.run(["cmake", "-S", str(ROOT), "-B", str(directory), "-G", "Ninja",
+                        "-DCMAKE_BUILD_TYPE=Release", *options], check=True, capture_output=True, timeout=240)
     return directory
 
 
@@ -326,6 +329,55 @@ class FileLock(unittest.TestCase):
             self.assertGreater(float(stdout), 0, stdout)
             with file_lock.exclusive(path) as waited:
                 self.assertEqual(waited, 0.0)
+
+    def test_an_attempt_says_whether_it_got_the_lock_and_reads_the_holders_note(self) -> None:
+        import subprocess
+        import file_lock
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "listener.lock"
+            other = [sys.executable, "-c",
+                     "import sys; sys.path.insert(0, sys.argv[1]); import file_lock; from pathlib import Path\n"
+                     "with file_lock.attempt(Path(sys.argv[2])) as lock: print(lock.acquired, lock.note())",
+                     str(TOOLS_DIR), str(path)]
+            with file_lock.attempt(path) as lock:
+                self.assertTrue(lock.acquired)
+                lock.leave_note("4242")
+                self.assertEqual(lock.note(), "4242")
+                # Another process finds it taken at once and reads the note.
+                self.assertEqual(subprocess.run(other, capture_output=True, text=True, timeout=10).stdout.split(),
+                                 ["False", "4242"])
+                # So does this process through another open of the file,
+                # without waiting for itself.
+                with file_lock.attempt(path) as again:
+                    self.assertFalse(again.acquired)
+                    self.assertEqual(again.note(), "4242")
+                    with self.assertRaisesRegex(RuntimeError, "only the holder"):
+                        again.leave_note("1")
+                with self.assertRaisesRegex(RuntimeError, "already holds the lock"):
+                    with file_lock.exclusive(path):
+                        pass
+            self.assertEqual(subprocess.run(other, capture_output=True, text=True, timeout=10).stdout.split(),
+                             ["True", "4242"])
+
+    def test_an_inherited_descriptor_is_adopted_held_and_released_when_the_block_ends(self) -> None:
+        import os
+        import subprocess
+        import file_lock
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "toggle.lock"
+            other = [sys.executable, "-c",
+                     "import sys; sys.path.insert(0, sys.argv[1]); import file_lock; from pathlib import Path\n"
+                     "with file_lock.attempt(Path(sys.argv[2])) as lock: print(lock.acquired)",
+                     str(TOOLS_DIR), str(path)]
+            with file_lock.attempt(path) as first:
+                self.assertTrue(first.acquired)
+                # A previous generation passes its descriptor on: the same open
+                # file, so the lock stays held through it.
+                passed = os.dup(first.descriptor)
+            with file_lock.attempt(path, inherited=passed) as adopted:
+                self.assertTrue(adopted.acquired)
+                self.assertEqual(subprocess.run(other, capture_output=True, text=True, timeout=10).stdout.split(), ["False"])
+            self.assertEqual(subprocess.run(other, capture_output=True, text=True, timeout=10).stdout.split(), ["True"])
 
 
 class ConfiguredTree(unittest.TestCase):

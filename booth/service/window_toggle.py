@@ -11,7 +11,6 @@ the Spotify windows again on its first refresh.
 from __future__ import annotations
 
 import argparse
-import fcntl
 import json
 import os
 from pathlib import Path
@@ -30,6 +29,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / 'tools'))
 deps.use()
 from agentctl import AgentClient
+import file_lock
 import pyhandover
 
 # The name of the helper's handover files in its data folder, which it shares
@@ -303,14 +303,10 @@ def serve(data, agent_socket, state=None, listen_fd=None, lock_fd=None):
     """Serve the control socket. A generation that takes over gets the previous
     one's state, its listening socket and its lock, still held."""
     data.mkdir(parents=True, exist_ok=True)
-    lock = os.fdopen(lock_fd, 'a') if lock_fd is not None else (data / 'window-toggle.lock').open('a')
-    with lock:
-        if lock_fd is None:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                return
-        os.set_inheritable(lock.fileno(), False)
+    with file_lock.attempt(data / 'window-toggle.lock', inherited=lock_fd) as lock:
+        if not lock.acquired:
+            return
+        os.set_inheritable(lock.descriptor, False)
         desktop = Desktop(agent_socket)
         generation = state['generation'] + 1 if state else 1
         desktop.last_error = state.get('lastError', '') if state else ''
@@ -345,8 +341,8 @@ def serve(data, agent_socket, state=None, listen_fd=None, lock_fd=None):
                         script, reloading = reloading, None
                         try:
                             pyhandover.execute(script, handover_state(), name=HANDOVER, folder=data, release=desktop.close,
-                                               keep=[control.fileno(), lock.fileno()],
-                                               argv=lambda path: serve_argv(data, agent_socket, path, control.fileno(), lock.fileno()))
+                                               keep=[control.fileno(), lock.descriptor],
+                                               argv=lambda path: serve_argv(data, agent_socket, path, control.fileno(), lock.descriptor))
                         except ValueError as error:
                             reload_error = {'attempt': reload_attempt, 'error': str(error)}
                         except pyhandover.Undone as undone:

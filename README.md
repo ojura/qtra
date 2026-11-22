@@ -2082,8 +2082,10 @@ tests/                          hotpatch_selftest.cpp, kangaroo_physics_selftest
                                 and compile-oracle tests
 tools/agentctl.py               protocol client, including snippet reload
 tools/compile_snippet.py        the build oracle that agentctl.py compile runs
-tools/file_lock.py              one exclusive file lock: a build tree's cmake and ninja
-                                steps, and agentctl's start of a host on a socket
+tools/file_lock.py              one exclusive file lock, waited for or tried once: a build
+                                tree's cmake and ninja steps, agentctl's start of a host on a
+                                socket, and an application's launcher and single-instance
+                                processes, such as the booth's
 tools/read_build_id.py          reads an executable's GNU build id
 tools/pyattach.py               runs a Python file inside a live Python process with no agent
 tools/pyhandover.py             reloads a Python HTTP service in place, state carried over

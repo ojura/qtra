@@ -661,11 +661,12 @@ class DeskTests(unittest.TestCase):
         self.assertEqual(json.loads(cursor.read_text()), {'lastId': 1263})
 
     def test_a_second_guest_listener_refuses_while_one_runs(self):
-        lock = (self.data / 'guest-listener-cursor.lock').open('a+')
-        self.addCleanup(lock.close)
-        desk.fcntl.flock(lock, desk.fcntl.LOCK_EX | desk.fcntl.LOCK_NB)
-        lock.write('4242')
-        lock.flush()
+        # Another listener holds the lock beside the cursor and left its PID there.
+        held = contextlib.ExitStack()
+        self.addCleanup(held.close)
+        lock = held.enter_context(desk.file_lock.attempt(self.data / 'guest-listener-cursor.lock'))
+        self.assertTrue(lock.acquired)
+        lock.leave_note('4242')
         client = ScriptedClient()
         with self.assertRaisesRegex(desk.DeskError, r'Another guest listener is running \(PID 4242\)'):
             desk.listen(client, self.data, wait=0, once=True)

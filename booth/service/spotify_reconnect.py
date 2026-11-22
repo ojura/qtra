@@ -7,7 +7,6 @@ process, transport, devices, queue and volume are never changed by this helper.
 from __future__ import annotations
 
 import argparse
-import fcntl
 import json
 import math
 import os
@@ -23,6 +22,9 @@ from urllib.parse import urlsplit
 
 import deps
 from state_dir import DEFAULT_DATA
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
+import file_lock
 
 deps.use()
 
@@ -362,9 +364,8 @@ def main():
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
         args.data.mkdir(parents=True, exist_ok=True)
-        with (args.data / 'spotify-reconnect.lock').open('a') as lock:
-            try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
+        with file_lock.attempt(args.data / 'spotify-reconnect.lock') as lock:
+            if not lock.acquired:
                 raise ReconnectError('reconnect_in_progress', 'Another reconnect helper is already running; wait for its result.')
             result = ensure(system, args.timeout, progress)
         print(json.dumps(result, ensure_ascii=False, indent=2))

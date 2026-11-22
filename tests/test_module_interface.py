@@ -46,7 +46,9 @@ from test_patch_any_function import BUILD, ROOT, Host  # noqa: E402
 
 sys.path.insert(0, str(ROOT / "tools"))
 import module_interface  # noqa: E402
+import file_lock  # noqa: E402
 from agentctl import ProtocolError  # noqa: E402
+from compile_snippet import build_tree_lock  # noqa: E402
 
 CONTEXT = "agent_snippet_inspect.dir/snippets/inspect_cube.cpp.o"
 PROBE = r"""
@@ -543,9 +545,12 @@ class ModuleCheck(unittest.TestCase):
                          recomputed["revision"]["differsFromCommit"])
 
     def test_building_a_module_does_not_build_the_host(self) -> None:
-        inputs = subprocess.run(["ninja", "-C", str(BUILD), "-t", "inputs",
-                                 "agent_snippet_protocol_probe.so"],
-                                capture_output=True, text=True, check=True).stdout.split()
+        # ninja reads the tree's build file, which an oracle in the same tree
+        # may be writing; the tree's lock keeps the two apart.
+        with file_lock.exclusive(build_tree_lock(BUILD)):
+            inputs = subprocess.run(["ninja", "-C", str(BUILD), "-t", "inputs",
+                                     "agent_snippet_protocol_probe.so"],
+                                    capture_output=True, text=True, check=True).stdout.split()
         self.assertNotIn("qt_runtime_cube", inputs)
 
 
