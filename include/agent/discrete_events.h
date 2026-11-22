@@ -621,14 +621,14 @@ public:
     // reference anywhere gets one process-wide symbol, which the loader shares
     // between modules even though each is opened on its own, and a module that
     // carries a newer engine would then read the installed engine's number.
-    enum : int { version = 6 };
+    enum : int { version = 7 };
     // A digest of this header's engine code: everything from the top of this
     // file to the end of DesMachine, without this line. tests/test_engine_identity.py
     // computes it again and fails when the code changed and this digest, and
     // with it version, did not, so a changed engine cannot keep an old number.
     // The port reports an installed engine whose digest differs from a module's
     // engine of the same version (Des::engineMismatches).
-    static const char* codeDigest() { return "fe0f603be5b03d639fc6e245a9812b12c435a788ff19ca9b03861f26d6256a23"; }
+    static const char* codeDigest() { return "1cdad97bc3148a83334ea56af039f023117a1ade00c79b11e66e508dfa0dd7b3"; }
     enum : qint64 { never = std::numeric_limits<qint64>::min() / 4 };
 
     // Installs this engine on the port. An engine already there hands over its
@@ -692,7 +692,11 @@ public:
                 m.useRuleFile(a.value(QStringLiteral("path")).toString()); return QJsonObject{{QStringLiteral("problems"), DesProblem::json(m.fileProblems_)}}; }},
             {"policy", [](DesMachine& m, A a, H hooks) {
                 if (!hooks.owner || !hooks.choose) return fail(QStringLiteral("A dispatching rule needs an owner and a callback."));
-                m.policies_.insert(a.value(QStringLiteral("place")).toString(), hooks); m.watch(hooks.owner);
+                const QString key = a.value(QStringLiteral("place")).toString();
+                const DesProblem problem = ownerConflict(key, hooks.owner, m.policies_.value(key).owner);
+                m.note(hooks.owner, QStringLiteral("policy:") + key, problem);
+                if (!problem.isEmpty()) return QJsonObject{{QStringLiteral("problem"), problem.json()}};
+                m.policies_.insert(key, hooks); m.watch(hooks.owner);
                 return QJsonObject(); }},
             {"listen", [](DesMachine& m, A a, H hooks) {
                 if (!hooks.owner || !hooks.notify) return fail(QStringLiteral("A listener needs an owner and a callback."));
@@ -739,7 +743,7 @@ public:
         else if (kind == QLatin1String("output")) problem = addOutput(owner, key, label, group, hooks);
         // A declaration that was not made stays in the problems until its
         // owner leaves or makes it again.
-        note(owner, QStringLiteral("element:") + key, problem.isEmpty() ? std::vector<DesProblem>() : std::vector<DesProblem>{problem});
+        note(owner, QStringLiteral("element:") + key, problem);
         if (!problem.isEmpty()) return {{QStringLiteral("error"), problem.text}, {QStringLiteral("problem"), problem.json()}};
         if (QJsonObject* attrs = attrsOf(key)) *attrs = a.value(QStringLiteral("attrs")).toObject();
         return {};
@@ -766,7 +770,10 @@ public:
         QObject* owner = nullptr;
         QJsonObject* current = attrsOf(key, &owner);
         if (!current) return fail(QStringLiteral("\"%1\" is not a registered element").arg(key));
-        if (!hooks.owner || hooks.owner != owner) return fail(QStringLiteral("Only the owner of \"%1\" says what its attributes are").arg(key));
+        if (!hooks.owner) return fail(QStringLiteral("An attribute update needs an owner."));
+        const DesProblem problem = ownerConflict(key, hooks.owner, owner);
+        note(hooks.owner, QStringLiteral("attrs:") + key, problem);
+        if (!problem.isEmpty()) return {{QStringLiteral("error"), problem.text}, {QStringLiteral("problem"), problem.json()}};
         const QJsonObject attrs = a.value(QStringLiteral("attrs")).toObject();
         if (attrs == *current) return {};
         *current = attrs;
@@ -781,10 +788,11 @@ public:
         if (!owner) return fail(QStringLiteral("A registration needs the object it leaves with."));
         const QString key = keyOf(a);
         const DesRule rule = DesRule::from(a);
-        const DesProblem problem = desCheck(rule);
-        note(owner, QStringLiteral("rule:") + key, problem.isEmpty() ? std::vector<DesProblem>() : std::vector<DesProblem>{problem});
+        DesProblem problem = desCheck(rule);
+        if (problem.isEmpty()) problem = declare(owner, rule);
+        note(owner, QStringLiteral("rule:") + key, problem);
         if (!problem.isEmpty()) return {{QStringLiteral("problem"), problem.json()}};
-        declare(owner, rule); rebuild();
+        rebuild();
         const int index = find(rules_, key);
         // A rule that can fire now fires now, as one registered as text does.
         request();
@@ -799,7 +807,10 @@ public:
         QStringList keys;
         const QString group = a.value(QStringLiteral("group")).toString();
         for (auto& rule : desRules(a.value(QStringLiteral("text")).toString(), group, problems)) {
-            keys << rule.key; declare(owner, std::move(rule));
+            const QString key = rule.key;
+            const DesProblem problem = declare(owner, std::move(rule));
+            if (problem.isEmpty()) keys << key;
+            else problems.push_back(problem);
         }
         // What is wrong with the text stays in the problems until its owner
         // leaves or registers the same group's text again.
@@ -953,15 +964,31 @@ private:
         settle();
     }
 
-    // Registration. A key registered again replaces the older element, so a
-    // reloaded module takes over its places. A key names one element: a job, a
-    // resource, an input or an output, never two of them.
-    DesProblem taken(const QString& key, int kind)
+    // The owner object identifies the client; its name is only for diagnostics.
+    static DesProblem ownerConflict(const QString& key, QObject* incoming, QObject* current)
     {
-        const bool clash = (kind != 0 && find(jobs_, key) >= 0) || (kind != 1 && find(resources_, key) >= 0)
-            || (kind != 2 && find(inputs_, key) >= 0) || (kind != 3 && find(outputs_, key) >= 0);
-        if (!clash) return {};
-        return {QStringLiteral("kindTaken"), {key}, QStringLiteral("\"%1\" already names an element of another kind; the second registration was not made").arg(key)};
+        if (!current || current == incoming) return {};
+        const QString name = current->objectName().isEmpty() ? QString::fromLatin1(current->metaObject()->className()) : current->objectName();
+        return {QStringLiteral("ownerTaken"), {key, name}, QStringLiteral("\"%1\" belongs to %2").arg(key, name)};
+    }
+    DesProblem taken(QObject* owner, const QString& key, int kind)
+    {
+        const auto check = [&](auto& elements, int existingKind) -> DesProblem {
+            const int i = find(elements, key);
+            if (i < 0) return {};
+            const DesProblem conflict = ownerConflict(key, owner, elements[std::size_t(i)].owner);
+            if (kind == existingKind) return conflict;
+            QString text = QStringLiteral("\"%1\" already names an element of another kind; the second registration was not made").arg(key);
+            if (!conflict.isEmpty()) text += QStringLiteral(". ") + conflict.text;
+            return {QStringLiteral("kindTaken"), conflict.isEmpty() ? QStringList{key} : conflict.names, text};
+        };
+        for (const auto& problem : {check(jobs_, 0), check(resources_, 1), check(inputs_, 2), check(outputs_, 3)})
+            if (!problem.isEmpty()) return problem;
+        return {};
+    }
+    void note(QObject* owner, const QString& about, const DesProblem& problem)
+    {
+        note(owner, about, problem.isEmpty() ? std::vector<DesProblem>() : std::vector<DesProblem>{problem});
     }
     // Records what was wrong with one of an owner's registrations, replacing
     // what was recorded for the same registration before; no problems clears
@@ -988,7 +1015,7 @@ private:
     }
     DesProblem addJob(QObject* owner, const QString& key, const QString& label, const QString& group, bool givesWay, const DesHooks& hooks)
     {
-        if (const DesProblem problem = taken(key, 0); !problem.isEmpty()) return problem;
+        if (const DesProblem problem = taken(owner, key, 0); !problem.isEmpty()) return problem;
         // A replaced job's parts leave with it, since the new module did not
         // start them; what they held returns to idle.
         if (const int existing = find(jobs_, key); existing >= 0)
@@ -1000,7 +1027,7 @@ private:
     }
     DesProblem addResource(QObject* owner, const QString& key, const QString& label, const QString& group, int capacity)
     {
-        if (const DesProblem problem = taken(key, 1); !problem.isEmpty()) return problem;
+        if (const DesProblem problem = taken(owner, key, 1); !problem.isEmpty()) return problem;
         // A resource's marking is the controller's, not its module's: one that
         // is registered again keeps the units other modules' parts hold.
         Resource resource; resource.key = key; resource.label = label; resource.group = group; resource.owner = owner;
@@ -1016,14 +1043,14 @@ private:
     }
     DesProblem addInput(QObject* owner, const QString& key, const QString& label, const QString& group, int kind)
     {
-        if (const DesProblem problem = taken(key, 2); !problem.isEmpty()) return problem;
+        if (const DesProblem problem = taken(owner, key, 2); !problem.isEmpty()) return problem;
         Input input; input.key = key; input.label = label; input.group = group; input.owner = owner; input.kind = DesInput::Kind(kind);
         put(inputs_, std::move(input));
         return {};
     }
     DesProblem addOutput(QObject* owner, const QString& key, const QString& label, const QString& group, const DesHooks& hooks)
     {
-        if (const DesProblem problem = taken(key, 3); !problem.isEmpty()) return problem;
+        if (const DesProblem problem = taken(owner, key, 3); !problem.isEmpty()) return problem;
         Output output; output.key = key; output.label = label; output.group = group; output.owner = owner; output.hooks = hooks;
         if (const int existing = find(outputs_, key); existing >= 0) { output.count = outputs_[std::size_t(existing)].count; output.lastEmitted = outputs_[std::size_t(existing)].lastEmitted; }
         put(outputs_, std::move(output));
@@ -1040,14 +1067,17 @@ private:
         stamps_.insert(rule.key, {text, ++changes_});
         return changes_;
     }
-    void declare(QObject* owner, DesRule rule)
+    DesProblem declare(QObject* owner, DesRule rule)
     {
-        rule.changed = stamp(rule);
         const auto existing = std::find_if(declared_.begin(), declared_.end(), [&](const Declared& d) { return d.rule.key == rule.key; });
+        if (existing != declared_.end())
+            if (const DesProblem problem = ownerConflict(rule.key, owner, existing->owner); !problem.isEmpty()) return problem;
+        rule.changed = stamp(rule);
         watch(owner);
         if (existing != declared_.end()) { existing->owner = owner; existing->rule = std::move(rule); }
         else declared_.push_back({owner, std::move(rule)});
         dirty_ = true; ++structure_;
+        return {};
     }
     int holdersOf(const QString& resource) const
     {

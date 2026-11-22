@@ -1006,9 +1006,15 @@ class PartyDance(unittest.TestCase):
                   ("laser", "laser"), ("strobe", "stroboskop"), ("mirrorball", "disko kugla")]
         for key, label in lights:
             des("declare", kind="input", key=key, label=label, group="rasvjeta", admit="condition")
-        # The client's keys are its own: a declaration of a key the stage
-        # registered, such as the captions' "cue", would take the stage's
-        # element over.
+        cue = next(i for i in self.stage.des_model()["inputs"] if i["key"] == "cue")
+        refusal = endpoint(verb="declare", client="rasvjeta", arguments={"kind": "input", "key": "cue",
+                                                                          "label": "/svjetla", "group": "rasvjeta"})["problem"]
+        self.assertEqual(refusal["code"], "ownerTaken")
+        self.assertEqual(refusal["names"], ["cue", "partyStage"])
+        status = des("status")
+        self.assertIn(refusal, status["problems"])
+        preserved = next(i for i in status["inputs"] if i["key"] == "cue")
+        self.assertEqual((preserved["label"], preserved["group"]), (cue["label"], cue["group"]))
         des("declare", kind="input", key="lights.cue", label="/svjetla", group="rasvjeta")
         des("declare", kind="job", key="show", label="svjetlosni show", group="rasvjeta")
         conditions = " ⊗ ".join(key for key, _ in lights)

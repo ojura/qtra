@@ -171,7 +171,7 @@ public:
                                        "send the calls together as {\"calls\": [...]}."));
         if (verb == QLatin1String("forget")) { forget(as); return {}; }
         if (verb == QLatin1String("declare")) return declare(as, arguments);
-        if (verb == QLatin1String("rule") || verb == QLatin1String("rules")) {
+        if (verb == QLatin1String("rule") || verb == QLatin1String("rules") || verb == QLatin1String("attrs")) {
             DesHooks hooks; hooks.owner = owner(as);
             return des_->call(verb, arguments, &hooks);
         }

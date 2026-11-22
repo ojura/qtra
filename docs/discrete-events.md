@@ -43,8 +43,9 @@ what follows.
 | rule | key, what it needs, what it marks, priority | a row of `F` and a column of `S` |
 
 A key names one element. A registration that would give a key to a second
-element of another kind is refused, and the refusal is listed in the model's
-`problems`. A key registered again for the same kind replaces the older element,
+element of another kind or to a different owner is refused. An owner conflict
+identifies the current owner, and `problems` in the model and status lists
+the refusal. The same owner object can register a key of the same kind again,
 so a reloaded module takes its places over: a job's parts leave and what they
 held returns to idle, because the new module did not start them; an input's
 waiting events leave; a resource keeps its counters and the units that other
@@ -715,7 +716,10 @@ serves plain vectors and the matrices from memory.
 
 `Des::call(verb, arguments, hooks)` carries out one verb; through the
 endpoint the request is `{"verb", "arguments", "as"}`. A registration belongs
-to its owner and leaves with it.
+to its owner object and leaves with it. The endpoint reuses each client's
+`desClient:<name>` object across requests and endpoint reloads. Module rule
+registrations also keep their owner; overlays are explicit edits to the active
+rule set.
 
 | Verb | Arguments | What it does |
 |---|---|---|

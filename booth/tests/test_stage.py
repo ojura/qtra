@@ -1426,6 +1426,8 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         shutil.copyfile(ENDPOINT, copy)
         endpoint = self.load_endpoint(copy)
         self.assertEqual(endpoint()["clients"], ["guest"])
+        self.assertNotIn("error", endpoint(verb="declare", client="guest", arguments={"kind": "input", "key": "go", "label": "nastavi", "group": "gost"}))
+        self.assertEqual(next(i for i in self.des_model()["inputs"] if i["key"] == "go")["label"], "nastavi")
         posted = endpoint(verb="post", arguments={"key": "go"})
         self.assertEqual(heard("des.start")["part"]["id"], posted["token"])
         self.assertEqual(endpoint(verb="complete", arguments={"key": "wave", "token": posted["token"]}), {"done": True})

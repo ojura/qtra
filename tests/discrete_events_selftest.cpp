@@ -983,6 +983,36 @@ void documentedVerbs()
                                                   + q("; documented but not verbs: ") + extra.join(q(", ")) + q(")")).toStdString());
 }
 
+void ownerConflicts()
+{
+    Rig s;
+    QObject stage, client;
+    stage.setObjectName(q("stage"));
+    client.setObjectName(q("stage")); // Names do not grant ownership.
+    qtra::DesHooks own, other;
+    own.owner = &stage; other.owner = &client;
+    const auto input = [&](const qtra::DesHooks& hooks, const char* label) {
+        return s.des->call(q("declare"), {{q("kind"), q("input")}, {q("key"), q("cue")}, {q("label"), q(label)}}, &hooks);
+    };
+    const auto refused = [](const QJsonObject& result) {
+        return qtra::DesProblem::from(result.value(q("problem"))).code == q("ownerTaken");
+    };
+    check(input(own, "caption").isEmpty() && refused(input(other, "lights")), "a second owner cannot replace an input");
+    check(input(own, "next generation").isEmpty(), "a new registration by the same owner replaces the input");
+    const auto rules = [&](const qtra::DesHooks& hooks) {
+        return s.des->call(q("rules"), {{q("text"), q("cue.show: cue → shown")}}, &hooks).value(q("problems")).toArray();
+    };
+    s.des->addOutput(&stage, {q("shown"), q("shown"), {}, {}});
+    check(rules(own).isEmpty(), "the owner can register its rule as text");
+    const auto problems = rules(other);
+    check(problems.size() == 1 && qtra::DesProblem::from(problems.at(0)).code == q("ownerTaken"), "rule text does not replace another owner's rule");
+    const auto rule = s.des->addRule(&client, qtra::DesRule::from({{q("key"), q("cue.show")}, {q("needs"), QJsonArray{q("cue")}}, {q("marks"), QJsonArray{q("shown")}}}));
+    check(rule.contains(q("stage")), "a single-rule refusal identifies the owner");
+    const auto status = s.des->status();
+    check(status.value(q("inputs")).toArray().at(0).toObject().value(q("label")) == q("next generation")
+          && status.value(q("problems")).toArray().size() == 2, "status shows the replacement and both conflicts, listing the rule conflict once");
+}
+
 // Every kind of problem the engine reports, with its code and the names
 // involved, as a program that words them in its own language reads them.
 void problemCodes()
@@ -1264,6 +1294,7 @@ int main(int argc, char** argv)
     newestChangeIsLeftOut();
     smallerHooks();
     documentedVerbs();
+    ownerConflicts();
     problemCodes();
     guards();
     attributes();
