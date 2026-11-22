@@ -214,6 +214,27 @@ class Readings(unittest.TestCase):
                                     False, None))
         self.assertEqual(found["shared.index"]["outcome"], "passed", found["shared.index"])
 
+    def test_a_module_that_supersedes_several_has_one_successor_check_and_takes_each_ones_bindings(self) -> None:
+        # A delivery that replaces two earlier ones (39 and 55) by releasing
+        # them: one check of the new module, and every binding of both moves.
+        before = reading([module("39", "d1"), module("55", "d2")], [entry("0x10", "39"), entry("0x20", "55")])
+        after = copy.deepcopy(before)
+        after["modules"].append(module("60", "d3"))
+        after["installed"]["d3"] = "60"
+        after["entries"] = [entry("0x10", "60"), entry("0x20", "60")]
+        superseding = [{**replaced("39", "60", "d3"), "handedOver": None},
+                       {**replaced("55", "60", "d3"), "handedOver": None}]
+        checks = list(Comparison(before, after, superseding, False, None).all())
+        successors = [outcome for name, outcome in checks if name.startswith("successor:")]
+        self.assertEqual(len(successors), 1)
+        self.assertEqual((successors[0]["outcome"], successors[0]["replaces"]), ("passed", ["39", "55"]))
+        self.assertEqual(dict(checks)["patch.entries"]["outcome"], "passed", dict(checks)["patch.entries"])
+        # 55's binding left where it was is a superseding that did not happen.
+        after["entries"][1] = entry("0x20", "55")
+        found = outcomes(Comparison(before, after, superseding, False, None))
+        self.assertEqual(found["patch.entries"]["outcome"], "failed")
+        self.assertEqual(found["patch.entries"]["differences"][0]["binding"], "55")
+
     def test_another_host_process_fails(self) -> None:
         after = self.after_reload_of_a()
         after["hello"]["pid"] = 8
@@ -274,6 +295,22 @@ class ApplicationFields(unittest.TestCase):
         found = outcomes(Comparison(before, after, [], False, None))
         self.assertEqual(found["a#lens"]["outcome"], "not compared")
         self.assertIn("did not declare", found["a#lens"]["note"])
+
+    def test_a_generation_that_was_not_asked_is_not_compared(self) -> None:
+        # A coordinated successor has not run; asking it would give it its
+        # first run record, so the reading did not.
+        before, after = self.readings({"lens": 1}, {"lens": 1})
+        key = ("a", request_key({"status": True}))
+        after["answers"][key] = {"module": "1", "notSent": "this generation has not run successfully"}
+        found = outcomes(Comparison(before, after, [], False, None))
+        self.assertEqual(found["a#lens"]["outcome"], "not compared")
+        self.assertIn("was not asked", found["a#lens"]["note"])
+
+    def test_only_a_generation_whose_run_record_a_request_keeps_is_asked(self) -> None:
+        from host_state import unrun_reason
+        self.assertIsNone(unrun_reason(module("1", "a")))
+        self.assertIn("first run record", unrun_reason(module("1", "a", hadSuccessfulRun=False)))
+        self.assertIn("under render", unrun_reason(module("1", "a", lastExecutor="render")))
 
     def test_a_module_not_installed_after_the_change_fails(self) -> None:
         before, after = self.readings({"lens": 1}, {"lens": 1})

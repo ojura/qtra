@@ -85,9 +85,11 @@ the conventions define, or {"status": true}, which answers a module's status
 the same way; a generation built before its module declared anything is sent
 nothing. The host records every run of a module (module.list's
 lastExecutor, lastAttemptedExecutor, hadSuccessfulRun, hadAttemptedRun and the
-target fields) and publishes its operation's events; a request sent to the
-installed generation under its declared executor leaves those fields as they
-were. Before the change the requests are sent first and the host read after
+target fields) and publishes its operation's events. A request leaves that
+record as it was only on a generation whose last run succeeded under the
+executor it declares, so a reading sends the requests to such a generation
+alone; a generation that has not run, as a coordinated replacement's successor
+has not, is not asked, and its fields are not compared. Before the change the requests are sent first and the host read after
 them; after the change the host is read first and the requests sent after, so
 the requests of the checks themselves never fall between the two readings.
 
@@ -264,6 +266,23 @@ def changes_from(results: Iterable[Mapping[str, Any]]) -> list[dict]:
                       "installed": bool(result.get("installed")), "handedOver": result.get("handedOver"),
                       "note": result.get("note")})
     return found
+
+
+def unrun_reason(module: Mapping[str, Any]) -> str | None:
+    """Why a reading does not send a generation its declared requests, or
+    None. The host records every run (module.list's hadSuccessfulRun,
+    lastExecutor and the rest), so a request leaves that record as it was
+    only on a generation whose last run succeeded under the executor it
+    declares, which the request runs under too. A generation that has not run
+    successfully, such as one snippet.replace selected without running it,
+    would get its first run record from the request."""
+    if not module.get("hadSuccessfulRun"):
+        return ("this generation has not run successfully (a coordinated replacement selects it without running "
+                "it), so a request would give it its first run record")
+    declared = module.get("declaredExecutor")
+    if declared and module.get("lastExecutor") != declared:
+        return f"its last run was under {module.get('lastExecutor')}, so a request under {declared} would change its record"
+    return None
 
 
 def request_key(request: Mapping[str, Any]) -> str:
@@ -478,10 +497,17 @@ class Watch:
         reading["answers"], reading["sent"] = {}, []
         if reading["declared"]:
             self.client.subscribe(["operation."])
+        records = {str(m.get("id")): m for m in reading.get("modules") or [] if isinstance(m, dict)}
         for name, keep in sorted(reading["declared"].items()):
             module = reading["installed"][name]
+            unrun = unrun_reason(records.get(module) or {})
             for spec in keep["requests"]:
                 key = (name, request_key(spec["request"]))
+                if unrun:
+                    reading["answers"][key] = {"module": module, "notSent": unrun}
+                    reading["sent"].append({"module": name, "moduleId": module, "request": spec["request"],
+                                            "notSent": unrun})
+                    continue
                 reading["sent"].append({"module": name, "moduleId": module, "request": spec["request"]})
                 try:
                     ran = run_snippet(self.client, module, None, spec["request"], None, self.timeout)
@@ -528,9 +554,15 @@ class Comparison:
     def all(self) -> Iterable[tuple[str, dict]]:
         yield "host", self.host()
         yield "stayed", self.stayed()
+        # One check per module the change replaced something with or loaded,
+        # however many generations it replaced, as a delivery that supersedes
+        # several earlier ones does; patch.entries checks each one's bindings.
+        groups: dict[str, list[dict]] = {}
         for change in self.changes:
             if change["replaced"] or (change["old"] is None and change["installed"]):
-                yield successor_check(change["name"] or change["new"]), self.successor(change)
+                groups.setdefault(change["new"], []).append(change)
+        for new, group in groups.items():
+            yield successor_check(group[0]["name"] or new), self.successor(group)
         yield "patch.entries", self.entries()
         yield "shared.index", self.shared()
         for name in sorted(set(self.before["objects"]) | set(self.after["objects"])):
@@ -600,39 +632,47 @@ class Comparison:
                                                + (f" ({self.unreported})" if self.unreported else "")})
         return self.outcome(differences, compared=len([m for m in before if m not in replaced]))
 
-    def successor(self, change: dict) -> dict:
+    def successor(self, group: list[dict]) -> dict:
+        """The module `group` names as new: installed, admitted, and run under
+        its executor. `group` holds one change per generation it replaced,
+        or the one change that loaded it."""
         unread = self.unread("modules")
         if unread:
             return unread
         after = self.modules(self.after)
         before = self.modules(self.before)
-        new = after.get(change["new"])
-        old = before.get(change["old"]) if change["old"] else None
+        new_id = group[0]["new"]
+        new = after.get(new_id)
+        olds = [before.get(c["old"]) or {} for c in group if c["old"] and c["replaced"]]
+        replaces = [c["old"] for c in group if c["old"] and c["replaced"]]
+        modes = sorted({str(c["mode"]) for c in group})
         if new is None:
-            return self.outcome([{"problem": f"module {change['new']} is not in module.list"}])
+            return self.outcome([{"problem": f"module {new_id} is not in module.list"}], replaces=replaces)
         name = new.get("name")
         problems = []
         installed = (self.after.get("installed") or {}).get(name)
-        if installed != change["new"]:
-            problems.append({"field": "installed generation", "expected": change["new"], "after": installed,
-                             **({"note": change["note"]} if change.get("note") else {})})
+        if installed != new_id:
+            notes = [c["note"] for c in group if c.get("note")]
+            problems.append({"field": "installed generation", "expected": new_id, "after": installed,
+                             **({"note": "; ".join(notes)} if notes else {})})
         admitted = new.get("admittedBy")
-        if admitted not in ("interface", "accepted") and admitted != (old or {}).get("admittedBy"):
-            problems.append({"field": "admittedBy", "before": (old or {}).get("admittedBy"), "after": admitted})
+        if admitted not in ("interface", "accepted") and admitted not in {o.get("admittedBy") for o in olds}:
+            problems.append({"field": "admittedBy", "before": [o.get("admittedBy") for o in olds], "after": admitted})
         declared = new.get("declaredExecutor")
-        if change["mode"] == "coordinated":
-            if declared != (old or {}).get("declaredExecutor"):
-                problems.append({"field": "declaredExecutor", "before": (old or {}).get("declaredExecutor"),
-                                 "after": declared})
+        if modes == ["coordinated"]:
+            for old in olds:
+                if declared != old.get("declaredExecutor"):
+                    problems.append({"field": "declaredExecutor", "module": str(old.get("id")),
+                                     "before": old.get("declaredExecutor"), "after": declared})
             executor = declared
         else:
             from agentctl import recorded_executor  # noqa: PLC0415
             executor = new.get("lastExecutor") if new.get("hadSuccessfulRun") else None
-            wanted = declared or recorded_executor(old)
+            wanted = declared or next((recorded_executor(o) for o in olds if recorded_executor(o)), None)
             if executor is None or (wanted and executor != wanted):
                 problems.append({"field": "executor", "expected": wanted, "after": executor,
                                  "hadSuccessfulRun": new.get("hadSuccessfulRun")})
-        return self.outcome(problems, module=change["new"], replaces=change["old"], mode=change["mode"],
+        return self.outcome(problems, module=new_id, replaces=replaces, mode=modes[0] if len(modes) == 1 else modes,
                             admittedBy=admitted, executor=executor)
 
     def entries(self) -> dict:
@@ -791,6 +831,10 @@ class Comparison:
         if low is None:
             return {"outcome": "not compared", "rule": rule,
                     "note": "the generation installed before the change did not declare this request"}
+        for answer, when in ((low, "before"), (high, "after")):
+            if "notSent" in answer:
+                return {"outcome": "not compared", "rule": rule,
+                        "note": f"the generation installed {when} the change was not asked: {answer['notSent']}"}
         if "answer" not in low:
             return {"outcome": "not compared", "rule": rule, "note": f"no answer before the change: {low.get('error')}"}
         if "answer" not in high:

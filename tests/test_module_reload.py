@@ -675,7 +675,7 @@ class ModuleReload(unittest.TestCase):
         # Every module that was not replaced was compared: b, c and nothing else.
         self.assertEqual(found["stayed"]["compared"], 2)
         self.assertEqual((found["successor:keeper a"]["module"], found["successor:keeper a"]["replaces"]),
-                         (str(report["loaded"]["moduleId"]), ids["a.so"]))
+                         (str(report["loaded"]["moduleId"]), [ids["a.so"]]))
         self.assertEqual((found["keeper a#value"]["outcome"], found["keeper a#value"]["value"]), ("passed", "one"))
         self.assertEqual((found["keeper b#value"]["outcome"], found["keeper b#value"]["value"]),
                          ("passed", "from the manifest"))

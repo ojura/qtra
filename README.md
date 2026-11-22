@@ -1515,8 +1515,12 @@ a number that is the same or larger after; or `changes`, reported but allowed
 to change (`<descriptor name>#<field>`, where a `*` in the field's path
 compares every key both answers have). The request must change nothing:
 `{"handover": true}`, or `{"status": true}` for a module that answers it
-([protocol](docs/protocol.md#module-handover)). A generation built before its
-module declared anything is sent nothing, and its fields are not compared. A
+([protocol](docs/protocol.md#module-handover)). The host records every run of
+a module in `module.list`, so a reading asks only a generation whose last run
+succeeded under the executor it declares, whose record a request leaves as it
+was; a generation that has not run, such as the successor a coordinated
+replacement selected, is not asked, and neither is a generation built before
+its module declared anything. Their fields are not compared. A
 change planned to alter what a check covers, such as an engine takeover that
 replaces an object, says so with `--expect-change <check>`: the check then
 passes when the value changed and fails when it did not, and an
