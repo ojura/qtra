@@ -378,7 +378,10 @@ def deliver_command(client: AgentClient, args: argparse.Namespace) -> tuple[int,
             adapters=adapters, adapter_sources=[Path(s).expanduser().resolve() for s in args.adapter_source],
             precondition=args.precondition, at_bind=args.at_bind, dry_run=args.dry_run and not args.build_only)
     except inline_patch.PatchRefused as refused:
-        return 1, {"refused": refused.reasons}
+        result = {"refused": refused.reasons}
+        if history := getattr(refused, "earlier_deliveries", []):
+            result["earlierDeliveries"] = history
+        return 1, result
     if args.dry_run or args.build_only or delivery.module is None:
         return 0, delivery.to_json()
     # The same readings and checks as a reload's (tools/host_state.py): the

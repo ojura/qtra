@@ -895,5 +895,163 @@ extern "C" int value() { return helper(42); }
             self.plan()
 
 
+class HistoricalDeliveryReplay(unittest.TestCase):
+    UNIT = "model.cpp"
+    BASE = "0x22000000"
+
+    def setUp(self):
+        from compile_snippet import configure_tree, derive_shared_object_command, derive_unit_command, load_database
+
+        temporary = tempfile.TemporaryDirectory(prefix="qtra-historical-delivery-")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+        self.build = self.repo / "build/release"
+        self.work = self.root / "retained"
+        (self.work / "tree").mkdir(parents=True)
+        self.module = self.work / "delivery.so"
+        self.header = self.repo / "model.h"
+        self.header.write_text("struct Held { int value; };\ninline int old_helper() { return 11; }\n")
+        (self.repo / self.UNIT).write_text('''#include "model.h"
+extern "C" {
+Held owned_state = {3};
+__attribute__((noipa, visibility("hidden"))) int first_helper() { return old_helper(); }
+__attribute__((noipa, visibility("hidden"))) int other_helper() { return 17; }
+int replacement() { return first_helper() + owned_state.value; }
+}
+''')
+        (self.repo / "CMakeLists.txt").write_text('''cmake_minimum_required(VERSION 3.20)
+project(history LANGUAGES CXX)
+add_library(model STATIC model.cpp)
+set_property(TARGET model PROPERTY POSITION_INDEPENDENT_CODE ON)
+''')
+        (self.repo / "CMakePresets.json").write_text(json.dumps({
+            "version": 3, "configurePresets": [{"name": "release", "generator": "Ninja",
+                "binaryDir": "${sourceDir}/build/release", "cacheVariables": {
+                    "CMAKE_BUILD_TYPE": "Release", "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"}}]}))
+        shell = self.repo / "src/agent/inline_patch_module.cpp"
+        shell.parent.mkdir(parents=True)
+        shell.write_text('extern "C" const char fixture_identity[] = QTRA_DELIVERY_IDENTITY;\n')
+        module_map = self.repo / "include/agent/agent_module.map"
+        module_map.parent.mkdir(parents=True)
+        module_map.write_text("QTRA { global: *; };\n")
+        for args in (("init", "-q"), ("add", "."), ("-c", "user.name=Fixture", "-c",
+                      "user.email=fixture@example.invalid", "commit", "-qm", "Historical fixture")):
+            deliver_units.git(self.repo, *args)
+        revision = deliver_units.git(self.repo, "rev-parse", "HEAD").strip()
+        blobs = {"source:" + p: deliver_units.git(self.repo, "rev-parse", f"HEAD:{p}").strip()
+                 for p in (self.UNIT, "src/agent/inline_patch_module.cpp")}
+        self.identity = {"tree": revision, "units": [{"unit": self.UNIT, "treeBlob": blobs["source:" + self.UNIT]}],
+                         "members": {"replacement": "entry"}}
+        configure_tree(self.build, self.repo, (["-DQt6_DIR=/fixture"], {
+            "variable": "Qt6_DIR", "from": "test", "value": "/fixture"}))
+        self.entry, = load_database(self.build / "compile_commands.json")
+        self.whole = self.work / "tree/model.s"
+        self.selected = self.work / "tree/model.members.s"
+        self.obj = self.selected.with_suffix(".o")
+        deliver_units.run_command(derive_unit_command(self.entry, "assemble", self.whole,
+                                                        extra=deliver_units.REBUILD_OPTIONS), self.entry.directory)
+        self.selected.write_bytes(self.whole.read_bytes())
+        self.assemble_selected()
+        self.table = self.work / "delivery_table.h"
+        self.table.write_text(
+            f'#define QTRA_INLINE_MODULE_BASE {self.BASE}ULL\n'
+            '#define QTRA_INLINE_MEMBERS(X) \\\n'
+            '    X("replacement", 0x44000000ULL, true, replacement) \\\n\n'
+            '#define QTRA_DELIVERY_OWN(X) \\\n'
+            '    X("owned_state", owned_state, 4) \\\n\n'
+            f'#define QTRA_DELIVERY_IDENTITY {json.dumps(json.dumps(self.identity))}\n')
+        flags = ["-include", str(self.table), "-fvisibility=hidden", f"-Wl,-Ttext-segment={self.BASE}",
+                 "-Wl,-z,max-page-size=4096", f"-Wl,{self.obj}"]
+        deliver_units.run_command(derive_shared_object_command(self.entry, shell, self.module,
+                                    disable_access_control=False, extra=flags, module_map=module_map), self.entry.directory)
+        deliver_units.module_interface.embed(self.module, {
+            "buildDir": str(self.build), "sourceDir": str(self.repo), "revision": {"commit": revision},
+            "sourceBlobs": blobs, "sources": list(blobs), "headers": {"source:model.h": {
+                "digest": deliver_units.module_interface.declarations_digest(self.header.read_text())}},
+            "layout": deliver_units.module_interface.layout_digest(self.entry.arguments)})
+
+    def assemble_selected(self):
+        deliver_units.run_command([self.entry.arguments[0], "-c", str(self.selected), "-o", str(self.obj)], self.work)
+
+    def verify(self, module=None):
+        with tempfile.TemporaryDirectory(dir=self.root) as replay:
+            return deliver_units.delivery_history.verify(module or self.module, self.identity, {}, (), self.repo,
+                                                         self.build, Path(replay), {self.UNIT: self.entry.output})
+
+    def test_historical_link_does_not_make_the_old_helper_or_layout_current(self):
+        from compile_snippet import derive_unit_command
+        from inline_set import HostImage
+
+        # Keep the translation unit blob fixed and change the helper and the
+        # owned state's type through a header.
+        self.header.write_text("struct Held { long value; };\ninline int old_helper() { return 23; }\n")
+        proof = self.verify()
+        self.assertTrue(proof.verified, (proof.missing, proof.differences, proof.sections))
+        self.assertEqual(proof.ownedObjects["owned_state"]["size"], 4)
+        self.assertEqual(proof.proposedHeaders["source:model.h"], "declaration digest differs")
+        self.assertFalse(proof.identical)
+        out = self.root / "proposed.s"
+        deliver_units.run_command(derive_unit_command(self.entry, "assemble", out,
+                                  extra=deliver_units.REBUILD_OPTIONS), self.entry.directory)
+        old = deliver_units.EarlierDelivery("old", str(self.module), {self.UNIT: None}, {},
+                                            deliver_units.file_definitions(str(self.module)), history=proof)
+        deliver_units.compare_proposed_delivery(old, HostImage(self.module), {self.UNIT: out}, self.root)
+        changed = proof.proposed[self.UNIT]["changedLinkedDefinitions"]
+        self.assertIn("first_helper", changed)
+        self.assertIn("owned_state", changed)
+        self.assertEqual(deliver_units.current_deliveries([old], {self.UNIT: "proposed"}), set())
+
+    def test_modified_selected_body_reassembles_but_does_not_relink(self):
+        text = self.selected.read_text()
+        self.assertIn("$11", text)
+        self.selected.write_text(text.replace("$11", "$12"))
+        self.assemble_selected()
+        proof = self.verify()
+        self.assertTrue(proof.units[self.UNIT]["objectMatches"])
+        self.assertFalse(proof.verified)
+        self.assertIn(".text", deliver_units.delivery_history._allocated_differences(proof.sections))
+
+    def test_substituted_relocation_target_differs_from_recorded_object(self):
+        text = self.selected.read_text()
+        self.assertIn("call\tfirst_helper", text)
+        self.selected.write_text(text.replace("call\tfirst_helper", "call\tother_helper"))
+        proof = self.verify()
+        self.assertFalse(proof.verified)
+        self.assertTrue(any(s["relocatesAllocated"] and "bytes" in s["differences"]
+                            for s in proof.units[self.UNIT]["objectSections"]))
+
+    def test_missing_recorded_dependency_does_not_produce_a_verified_baseline(self):
+        proof = self.verify()
+        self.assertTrue(proof.verified)
+        proof.mapped = True
+        old = deliver_units.EarlierDelivery("old", str(self.module), {self.UNIT: None}, {}, {},
+                                            identity={"usesDeliveries": ["prior"]}, history=proof)
+        deliver_units.historical_dependencies([old])
+        self.assertFalse(proof.verified)
+        self.assertIn("verified mapped image for earlier dependency prior", proof.missing)
+
+    def test_changed_linked_dependency_invalidates_the_dependent_baseline(self):
+        prior = self.work / "prior.so"
+        data = bytearray(self.module.read_bytes())
+        code = next(s for s in deliver_units.elf_file.sections(data) if s.name == ".text")
+        data[code.offset] ^= 1
+        prior.write_bytes(data)
+        dependency = self.verify(prior)
+        self.assertFalse(dependency.verified)
+        self.assertIn(".text", deliver_units.delivery_history._allocated_differences(dependency.sections))
+        proof = self.verify()
+        self.assertTrue(proof.verified)
+        for report in (proof, dependency):
+            report.mapped = True
+        dependent = deliver_units.EarlierDelivery("new", str(self.module), {self.UNIT: None}, {}, {},
+                                                  identity={"usesDeliveries": ["prior"]}, history=proof)
+        earlier = deliver_units.EarlierDelivery("prior", str(prior), {self.UNIT: None}, {}, {}, history=dependency)
+        deliver_units.historical_dependencies([dependent, earlier])
+        self.assertFalse(proof.verified)
+        self.assertIn("verified mapped image for earlier dependency prior", proof.missing)
+
+
 if __name__ == "__main__":
     unittest.main()

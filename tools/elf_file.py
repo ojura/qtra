@@ -41,6 +41,8 @@ class Section:
     size: int
     link: int
     entry_size: int
+    info: int = 0
+    alignment: int = 0
 
 
 @dataclass(frozen=True)
@@ -61,10 +63,10 @@ def sections(data: bytes) -> list[Section]:
     raw = [struct.unpack_from("<IIQQQQIIQQ", data, header_offset + i * entry_size) for i in range(count)]
     names_at = raw[names_index][4] if names_index < count else 0
     found = []
-    for index, (name, kind, flags, address, offset, size, link, _info, _align, entry) in enumerate(raw):
+    for index, (name, kind, flags, address, offset, size, link, info, alignment, entry) in enumerate(raw):
         end = data.index(b"\0", names_at + name) if names_at else names_at
         found.append(Section(index, data[names_at + name:end].decode("ascii", "replace") if names_at else "",
-                             kind, flags, address, offset, size, link, entry))
+                             kind, flags, address, offset, size, link, entry, info, alignment))
     return found
 
 
@@ -93,6 +95,60 @@ def file_offset(data: bytes, symbol: Symbol) -> int:
         raise ElfError(f"{symbol.name} is in {section.name or 'a section'} that has no bytes in the file: "
                        "its value is made at load time")
     return section.offset + symbol.value - section.address
+
+
+def section_contents(data: bytes, section: Section) -> bytes:
+    if section.type == SHT_NOBITS:
+        return b""
+    if section.offset + section.size > len(data):
+        raise ElfError(f"{section.name} extends past the end of the file")
+    return data[section.offset:section.offset + section.size]
+
+
+def compare_sections(original: bytes, replay: bytes) -> list[dict]:
+    """Compare names, layout, and file bytes without confusing a new section
+    index or file offset with a change to what a section contains."""
+    def indexed(data: bytes) -> tuple[list[Section], dict[tuple[str, int], Section]]:
+        entries = sections(data)
+        counts: dict[str, int] = {}
+        by_name = {}
+        for entry in entries:
+            if entry.index:
+                occurrence = counts.get(entry.name, 0)
+                counts[entry.name] = occurrence + 1
+                by_name[entry.name, occurrence] = entry
+        return entries, by_name
+
+    a, a_by_name = indexed(original)
+    b, b_by_name = indexed(replay)
+    report = []
+    # SHT_RELA and SHT_REL store the relocated section's index in sh_info.
+    def info(entry: Section, entries: list[Section]) -> str | int:
+        return entries[entry.info].name if entry.type in (4, 9) else entry.info
+
+    for key in sorted(a_by_name.keys() | b_by_name.keys()):
+        first, second = a_by_name.get(key), b_by_name.get(key)
+        differences = []
+        if first is None:
+            differences.append("added in replay")
+        elif second is None:
+            differences.append("missing from replay")
+        else:
+            for field in ("type", "flags", "address", "size", "alignment", "entry_size"):
+                if getattr(first, field) != getattr(second, field):
+                    differences.append(field)
+            if a[first.link].name != b[second.link].name:
+                differences.append("linked section")
+            if info(first, a) != info(second, b):
+                differences.append("section info")
+            if section_contents(original, first) != section_contents(replay, second):
+                differences.append("bytes")
+        report.append({"section": key[0], "occurrence": key[1],
+                       "allocated": any(s and s.flags & SHF_ALLOC for s in (first, second)),
+                       "relocatesAllocated": any(s and s.type in (4, 9) and table[s.info].flags & SHF_ALLOC
+                                                 for s, table in ((first, a), (second, b))),
+                       "differences": differences})
+    return report
 
 
 def read(path: Path) -> bytes:

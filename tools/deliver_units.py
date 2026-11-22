@@ -40,6 +40,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
 from typing import Any, Iterable
 
 # Run as a script, this file is also the module deliver_units, so a module
@@ -51,6 +52,7 @@ TOOLS = pathlib.Path(__file__).resolve().parent
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
+import delivery_history  # noqa: E402
 import elf_file  # noqa: E402
 import module_interface  # noqa: E402
 from compile_snippet import (  # noqa: E402
@@ -776,15 +778,25 @@ class EarlierDelivery:
     definitions: dict[str, tuple[int, str, bool, str | None]]  # name -> (address, kind, local, source file)
     dependencies: tuple[str, ...] = ()          # earlier modules it reached directly
     changed_objects: tuple[str, ...] = ()      # module-owned state that differs from its initial bytes
+    identity: dict[str, Any] = dataclasses.field(default_factory=dict)
+    mapped: tuple[int, int] | None = None
+    history: delivery_history.History | None = None
 
 
 def mapped_range(pid: int, path: str) -> tuple[int, int] | None:
-    """The lowest and highest address at which a process maps a file."""
+    """The mapped range of the file's inode, not a file a build put at the
+    pathname after the process mapped the original."""
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return None
+    device = (os.major(stat.st_dev), os.minor(stat.st_dev))
     low = high = None
     with open(f"/proc/{pid}/maps") as maps:
         for line in maps:
-            parts = line.split()
-            if len(parts) >= 6 and parts[5] == path:
+            parts = line.split(maxsplit=5)
+            if (len(parts) == 6 and parts[5].rstrip("\n") == path and int(parts[4]) == stat.st_ino
+                    and tuple(int(n, 16) for n in parts[3].split(":")) == device):
                 start, end = (int(x, 16) for x in parts[0].split("-"))
                 low = start if low is None else min(low, start)
                 high = end if high is None else max(high, end)
@@ -839,10 +851,11 @@ def earlier_deliveries(client: Any, pid: int) -> list[EarlierDelivery]:
             module_id=str(module["id"]), path=path,
             units={u["unit"]: u.get("compiledIdentity") for u in identity.get("units", [])},
             members={m["name"]: {"role": (identity.get("members") or {}).get(m["name"], m["role"]),
-                                 "replacement": int(m["replacement"], 16)}
+                                 "replacement": int(m["replacement"], 16),
+                                 "host": int(m["host"], 16) if m.get("host") else None}
                      for m in status.get("members", [])},
             definitions=file_definitions(path), dependencies=tuple(identity.get("usesDeliveries", [])),
-            changed_objects=tuple(status.get("ownChanged", []))))
+            changed_objects=tuple(status.get("ownChanged", [])), identity=identity, mapped=mapped))
     return found
 
 
@@ -856,12 +869,186 @@ def current_deliveries(earlier: list[EarlierDelivery], identities: dict[str, str
         current = verified
 
 
-def earlier_refusal(delivery: EarlierDelivery, name: str) -> PatchRefused:
+class EarlierDeliveryRefused(PatchRefused):
+    def __init__(self, reasons: list[dict[str, str]], earlier: Iterable[EarlierDelivery]) -> None:
+        super().__init__(reasons)
+        self.earlier_deliveries = earlier_history(earlier)
+
+
+def earlier_refusal(delivery: EarlierDelivery, name: str,
+                    earlier: Iterable[EarlierDelivery] | None = None) -> EarlierDeliveryRefused:
     state = (f"; it holds changed state in {', '.join(delivery.changed_objects)}"
              if delivery.changed_objects else "")
-    return refuse(name, f"earlier delivery {delivery.module_id} is still bound and its compiled code and inputs "
+    return EarlierDeliveryRefused([{
+        "name": name,
+        "reason": f"earlier delivery {delivery.module_id} is still bound and its compiled code and inputs "
                   f"have not been verified against the tree{state}",
-                  "verify its inputs or arrange to replace the earlier delivery while preserving its state")
+        "remedy": "verify its inputs or arrange to replace the earlier delivery while preserving its state",
+    }], [delivery] if earlier is None else earlier)
+
+
+def earlier_history(earlier: Iterable[EarlierDelivery]) -> list[dict[str, Any]]:
+    return [{"moduleId": d.module_id, "sameTree": False, "historical": d.history.to_json()}
+            for d in earlier if d.history is not None]
+
+
+def historical_dependencies(earlier: list[EarlierDelivery]) -> None:
+    """Cross-check linked references against the earlier modules' verified
+    sections and the host entries they report binding. A reference to a host
+    entry is an observation about today's bindings, not a direct link."""
+    ranges = {d.module_id: delivery_history.allocated_ranges(pathlib.Path(d.path)) for d in earlier}
+    local_proof = {d.module_id: bool(d.history and d.history.verified and d.history.mapped) for d in earlier}
+    # Check all local replays before propagating a dependency's issue, so
+    # results do not depend on the order in which the host lists the modules.
+    outgoing: dict[str, set[str]] = {}
+    for delivery in earlier:
+        history = delivery.history
+        if history is None:
+            continue
+        recorded = delivery.identity.get("usesDeliveries")
+        history.recordedDependencies = list(recorded) if recorded is not None else None
+        path = pathlib.Path(delivery.path)
+        calls = delivery_history.references(path)
+        own_calls_to_changed_definitions(delivery, calls)
+        linked: set[str] = set()
+        for other in earlier:
+            if other is delivery:
+                continue
+            entries = {m["host"]: n for n, m in other.members.items() if m.get("host") and m["role"] == "entry"}
+            direct, host_entries = [], []
+            for at, target, kind in sorted(calls):
+                if any(lo <= target < hi for lo, hi in ranges[other.module_id]):
+                    direct.append({"at": hex(at), "target": hex(target), "kind": kind})
+                if target in entries and kind == "branch":
+                    host_entries.append({"at": hex(at), "target": hex(target), "member": entries[target]})
+            if direct or host_entries:
+                history.dependencies.append({"moduleId": other.module_id, "linkedReferences": direct,
+                                             "currentHostEntryCalls": host_entries})
+            if direct:
+                linked.add(other.module_id)
+        outgoing[delivery.module_id] = linked | set(recorded or ())
+    verified = {key for key, proven in local_proof.items() if proven}
+    while True:
+        remaining = {key for key in verified if outgoing.get(key, set()) <= verified}
+        if verified == remaining:
+            break
+        verified = remaining
+    for delivery in earlier:
+        if delivery.history is not None:
+            for dependency in sorted(outgoing[delivery.module_id] - verified):
+                delivery.history.missing.append(f"verified mapped image for earlier dependency {dependency}")
+
+
+def own_calls_to_changed_definitions(delivery: EarlierDelivery, calls: set[tuple[int, int, str]]) -> None:
+    """Find the callers in the earlier image, including of its local helpers.
+    A new binding at a host entry would not redirect these calls."""
+    rows = delivery.history.proposed.values()
+    changed = {delivery.definitions[name][0]: (name, row)
+               for row in rows for name in row.get("changedLinkedDefinitions", {})}
+    assembly = elf_file.read(pathlib.Path(delivery.path))
+    defined = [(s.value, s.value + s.size, s.name) for s in elf_file.symbols(assembly)
+               if s.table == ".symtab" and s.size and s.name in delivery.definitions
+               and delivery.definitions[s.name][1] == "FUNC"]
+    for at, target, kind in sorted(calls):
+        if target not in changed:
+            continue
+        name, row = changed[target]
+        owner = next((symbol for start, end, symbol in defined if start <= at < end), None)
+        row.setdefault("referencesToChangedDefinitions", []).append({"at": hex(at), "caller": owner,
+                                                                      "target": name, "kind": kind})
+
+
+def verify_earlier_history(earlier: list[EarlierDelivery], image: HostImage,
+                           build_dir: pathlib.Path, workdir: pathlib.Path, repository: pathlib.Path,
+                           graph: dict[str, Any], assembly_paths: dict[str, pathlib.Path],
+                           entries: list[CompileEntry] | None = None) -> None:
+    """Supply an independently checked historical baseline. Its result is
+    never given to current_deliveries as a compiled identity."""
+    legacy = [d for d in earlier if not d.units or not all(d.units.values())]
+    if not legacy:
+        return
+    outputs = {o["output"].split(".dir/", 1)[-1].removesuffix(".o"): o["output"]
+               for o in graph["objects"] if o.get("output")}
+    with tempfile.TemporaryDirectory(prefix="history-", dir=workdir) as temp:
+        for index, delivery in enumerate(legacy):
+            scratch = pathlib.Path(temp) / str(index)
+            scratch.mkdir()
+            path = pathlib.Path(delivery.path)
+            delivery.history = delivery_history.verify(path, delivery.identity, delivery.members,
+                                                        delivery.changed_objects, repository, build_dir,
+                                                        scratch, outputs, mapped=delivery.mapped is not None)
+            try:
+                compare_proposed_delivery(delivery, image, assembly_paths, scratch)
+            except (OSError, ValueError, BuildOracleError, subprocess.SubprocessError) as exc:
+                delivery.history.proposed["comparisonError"] = {"reason": str(exc)}
+            if entries is not None:
+                compare_proposed_layouts(delivery, entries, graph, repository, scratch)
+        historical_dependencies(earlier)
+
+
+def compare_proposed_delivery(delivery: EarlierDelivery, image: HostImage,
+                              assembly_paths: dict[str, pathlib.Path], scratch: pathlib.Path) -> None:
+    history = delivery.history
+    for unit, checks in history.units.items():
+        current = assembly_paths.get(unit)
+        if current is None:
+            history.proposed[unit] = {"missing": "the proposed build did not supply this unit's assembly"}
+            continue
+        older, selected = delivery_history.retained_assembly(pathlib.Path(delivery.path), unit)
+        if not older.is_file() or not selected.is_file():
+            history.proposed[unit] = {"missing": "the historical full or selected assembly is absent"}
+            continue
+        previous, proposed = older.read_bytes(), current.read_bytes()
+        report: dict[str, Any] = {"assemblyMatches": previous == proposed}
+        history.proposed[unit] = report
+        if previous == proposed:
+            continue
+        objects = [scratch / (pathlib.Path(unit).stem + suffix) for suffix in (".old.o", ".proposed.o")]
+        for source, output in zip((older, current), objects):
+            run_command([checks["compiler"], "-c", str(source), "-o", str(output)], scratch)
+        left, right = map(defined_in, objects)
+        extraction = AssemblyUnit(selected.read_text())
+        changed = {}
+        for name in sorted(extraction.types.keys() & delivery.definitions.keys()):
+            a, b = left.get(name), right.get(name)
+            if not a:
+                continue
+            if not b or a.kind != b.kind:
+                changed[name] = "not emitted as the same kind of symbol"
+            elif a.kind == "FUNC" and not same_code(image, a, b, *objects):
+                changed[name] = "instructions or their references differ"
+            elif a.kind == "OBJECT" and (a.size != b.size or object_content(objects[0], a) != object_content(objects[1], b)):
+                changed[name] = "object size, initial data or relocations differ"
+        report["changedLinkedDefinitions"] = changed
+
+
+def compare_proposed_layouts(delivery: EarlierDelivery, entries: list[CompileEntry],
+                             graph: dict[str, Any], repository: pathlib.Path, scratch: pathlib.Path) -> None:
+    """Compare the retained layout analysis with DWARF from the proposed
+    build. Unlike the linked object sizes, the retained debug analysis is not
+    a measurement of a live object."""
+    history = delivery.history
+    for unit in history.units:
+        report = history.proposed.setdefault(unit, {})
+        layout_name = pathlib.Path(unit).stem + ".tree.o"
+        path = pathlib.Path(delivery.path).parent / "layout" / layout_name
+        if not path.is_file():
+            report["layoutEvidenceMissing"] = str(path)
+            continue
+        try:
+            entry, _ = unit_entry(entries, graph, repository, unit)
+            out = scratch / layout_name
+            compile_unit(entry, repository / unit, out, LAYOUT_OPTIONS, None, repository)
+            old, new = layouts_in(path), layouts_in(out)
+        except (OSError, ValueError, BuildOracleError, PatchRefused) as exc:
+            report["layoutEvidenceMissing"] = str(exc)
+            continue
+        if not old or not new:
+            report["layoutEvidenceMissing"] = f"complete type layouts in {path if not old else out}"
+            continue
+        report["layoutDifferences"] = {
+            name: str(difference) for name in sorted(old.keys() & new.keys())
+            if (difference := layout_difference(name, {name: old[name]}, {name: new[name]})) is not None}
 
 
 class ImageWithDeliveries:
@@ -1286,7 +1473,8 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
                 or demangle(name).split("(")[0] in named)
 
     # Verify a bound delivery as a whole before reusing its code or state.
-    extra_units = {u for d in earlier if d.units and all(d.units.values()) for u in d.units} - identities.keys()
+    extra_units = {u for d in earlier for u in d.units
+                   if dry_run or all(d.units.values())} - identities.keys()
     for unit in sorted(extra_units):
         try:
             entry, _ = unit_entry(entries, graph, repository, unit)
@@ -1295,10 +1483,12 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
             # If the plan needs this delivery, it refuses below or at lookup.
             continue
     same_tree = current_deliveries(earlier, identities)
+    if dry_run:
+        verify_earlier_history(earlier, image, build_dir, workdir, repository, graph, assembly_paths, entries)
     for delivery in earlier:
         overlap = sorted(delivery.units.keys() & compiled.keys())
         if delivery.module_id not in same_tree and (overlap or not delivery.units):
-            raise earlier_refusal(delivery, ", ".join(overlap) or delivery.path)
+            raise earlier_refusal(delivery, ", ".join(overlap) or delivery.path, earlier)
         if duplicate_adapters := sorted(delivery.members.keys() & adapters.keys()):
             raise refuse(", ".join(duplicate_adapters), f"earlier delivery {delivery.module_id} already binds them",
                          "keep those bindings or arrange to replace that delivery while preserving its state")
@@ -1817,7 +2007,8 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
                                             "sameTree": d.module_id in same_tree,
                                             "alreadyDelivered": sorted(already.get(d.module_id, set())),
                                             "namesResolvedIntoIt": sorted(n for n, m in resolving.taken.items()
-                                                                          if m == d.module_id)}
+                                                                          if m == d.module_id),
+                                            **({"historical": d.history.to_json()} if d.history else {})}
                                            for d in earlier])
     if dry_run or (not members and not adapter_list and not at_bind and not precondition):
         return delivery
