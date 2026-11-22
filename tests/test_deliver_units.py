@@ -385,6 +385,58 @@ class BuildOnly(unittest.TestCase):
         load_and_bind.assert_not_called()
         client.request.assert_not_called()
 
+    def test_a_delivery_reports_the_checks_of_the_host_before_and_after_it(self) -> None:
+        # The same readings as a reload's (tools/host_state.py): the delivery's
+        # module is new and its bindings are new entries; an entry of another
+        # module that changes during the delivery fails the checks.
+        import agentctl
+        from unittest import mock
+
+        def host(entries: list, modules: list) -> dict:
+            return {"hello": {"pid": 1, "name": "h"}, "module.list": modules, "patch.entries": entries}
+
+        old = {"id": "4", "kind": "snippet", "name": "keeper", "path": "/k.so", "lastExecutor": "gui",
+               "hadSuccessfulRun": True, "declaredExecutor": "gui", "admittedBy": "interface"}
+        delivery = {"id": "9", "kind": "snippet", "name": "inline patch: delivery: unit.cpp", "path": "/w/d.so",
+                    "lastExecutor": "gui", "hadSuccessfulRun": True, "declaredExecutor": "gui",
+                    "admittedBy": "accepted"}
+        kept = {"entry": "0x1", "symbol": "kept", "bindings": [{"id": "1", "owner": "4"}], "liveBindings": 1}
+        bound = {"entry": "0x2", "symbol": "delivered", "bindings": [{"id": "2", "owner": "9"}], "liveBindings": 1}
+
+        for other_changed in (False, True):
+            state = {"now": host([kept], [old])}
+
+            class Client:
+                def subscribe(self, prefixes: list) -> None:
+                    pass
+
+                def request(self, command: str, params: dict | None = None, **_: object) -> object:
+                    if command in state["now"]:
+                        return state["now"][command]
+                    if command == "stash.get":
+                        raise agentctl.ProtocolError("stash_key_not_found: none", "stash_key_not_found")
+                    if command == "object.tree":
+                        raise agentctl.ProtocolError("object_not_found: none", "object_not_found")
+                    raise AssertionError(command)
+
+            def load_and_bind(client: object, planned: object) -> tuple[str, dict]:
+                after_kept = {**kept, "bindings": []} if other_changed else kept
+                state["now"] = host([after_kept, bound], [old, delivery])
+                return "9", {"bound": True}
+
+            args = agentctl.build_parser().parse_args(["patch", "--deliver", "unit.cpp", "--workdir", "/w"])
+            planned = mock.Mock(module="/w/d.so", to_json=lambda: {"module": "/w/d.so"})
+            with self.subTest(other_changed=other_changed), \
+                    mock.patch.object(deliver_units, "plan_delivery", return_value=planned), \
+                    mock.patch.object(deliver_units, "load_and_bind", load_and_bind):
+                code, answer = agentctl.deliver_command(Client(), args)
+                results = {r["check"]: r for r in answer["checks"]["results"]}
+                self.assertEqual(results["successor:inline patch: delivery: unit.cpp"]["outcome"], "passed")
+                self.assertEqual(results["stayed"]["outcome"], "passed")
+                self.assertEqual(results["patch.entries"]["outcome"], "failed" if other_changed else "passed",
+                                 results["patch.entries"])
+                self.assertEqual(code, 1 if other_changed else 0)
+
 
 ALIASED = r"""
 #include <string>

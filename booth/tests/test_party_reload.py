@@ -207,6 +207,45 @@ class PartyReload(unittest.TestCase):
         self.assertEqual(self.run_module(dance, "gui")["act"], "kolo")
         self.assertEqual(sum(1 for o in self.client.request("object.list", {}) if o.get("objectName") == "partyDance"), 1)
 
+    def test_a_reload_with_the_manifest_checks_everything_its_keep_lists(self) -> None:
+        # The manifest's "keep" (tools/host_state.py) lists what a change to
+        # the party's host keeps; reload --manifest reads the host before and
+        # after and compares. Each of its checks is compared here and passes,
+        # and an engine object that stays is reported as such.
+        ids = {path: module["id"] for path, module in self.up().items()}
+        stage = ids["agent_snippet_party_stage.so"]
+        self.run_module(stage, "gui", composerDraft={"text": "Provjera prije i poslije.", "cursor": 2, "anchor": 2},
+                        panel=True)
+        self.run_module(ids["agent_snippet_party_dance.so"], "gui", lensZoom=False)
+        # The stage retains its drawing runtime and the dance does not, so the
+        # two are replaced together by releasing first.
+        status, report = self.agentctl("reload", str(BUILD / "agent_snippet_party_stage.so"),
+                                       str(BUILD / "agent_snippet_party_dance.so"), "--release-first",
+                                       "--manifest", str(MANIFEST))
+        self.assertEqual(status, 0, report)
+        self.assertIsNone(self.stage.process.poll(), "the host ended during the reload")
+        results = {result["check"]: result for result in report["checks"]["results"]}
+        keep = json.loads(MANIFEST.read_text())["keep"]
+        listed = [f"object:{name}" for name in keep["objects"]]
+        listed += [f"{spec['module']}#{field}" for spec in keep["requests"] for field in spec["fields"]]
+        for name in ["host", "stayed", "patch.entries", "shared.index", "successor:LARICS / LYRICS party stage",
+                     "successor:LARICS procedural party dance", *listed]:
+            with self.subTest(check=name):
+                # A performer is listed in keepClear.avoids only once it has
+                # moved out of a region, which a stage that has just come up
+                # has not, so that one check may find no performer in both.
+                allowed = {"passed", "not compared"} if name.endswith("keepClear.avoids.*") else {"passed"}
+                self.assertIn(results[name]["outcome"], allowed, results[name])
+        self.assertEqual(results["LARICS procedural party dance#lensZoom"]["value"], False)
+        self.assertTrue(results["LARICS / LYRICS party stage#composerDraft.composerId"]["value"])
+        self.assertEqual(results["LARICS / LYRICS party stage#des.problems"]["value"], [])
+        # The status the checks read changes nothing: the installed marks are
+        # the new generations' and stay theirs.
+        for result in report["reloads"]:
+            name = result["loaded"]["name"]
+            self.assertEqual(self.client.request("stash.get", {"key": f"{name}/installed"})["moduleId"],
+                             str(result["loaded"]["moduleId"]))
+
     def test_a_stage_that_fails_to_come_up_leaves_its_state_for_the_previous_generation(self) -> None:
         stage = self.up()["agent_snippet_party_stage.so"]["id"]
         self.run_module(stage, "gui", composerDraft={"text": "Ovo se vraća.", "cursor": 2, "anchor": 2})

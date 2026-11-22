@@ -245,7 +245,10 @@ class ModuleReload(unittest.TestCase):
         status, refused = agentctl(self.environment, self.socket, "up", str(self.folder / "manifest.json"),
                                    "--build-dir", str(self.build))
         self.assertNotEqual(status, 0, refused)
-        self.assertIn("contains no interface record", refused.get("stderr", ""), refused)
+        # The refusal came after up read the host, so its answer holds the
+        # error with the checks of the host after it: nothing changed.
+        self.assertIn("contains no interface record", refused["error"], refused)
+        self.assertTrue(refused["checks"]["passed"], refused["checks"])
 
     def test_up_loads_reuses_replaces_and_recovers_after_a_crash(self) -> None:
         manifest = self.keepers()
@@ -576,7 +579,16 @@ class ModuleReload(unittest.TestCase):
         counter.write_text(COUNTER.replace("int joins = 0;", "int joins = 0;\n    int extra = 0;"))
         self.build_keeper("a.so", "keeper a", "gui", "-DKEEPER_SHARED")
         code, report = agentctl(self.environment, self.socket, "reload", str(self.build / "a.so"))
-        self.assertEqual(code, 0, report)
+        # The reload's checks (tools/host_state.py) find the counter of the
+        # old code still in the host after its last joiner left: Counter's
+        # create does not take the old object over, and nothing else removes
+        # it. Everything else they check passed.
+        self.assertEqual(code, 1, report)
+        self.assertTrue(report["installed"], report)
+        failed = [c for c in report["checks"]["results"] if c["outcome"] == "failed"]
+        self.assertEqual([c["check"] for c in failed], ["shared.index"], failed)
+        self.assertEqual([(d["object"], d["identity"]) for d in failed[0]["differences"]],
+                         [("keeperCounter", identity)], failed)
         reloads = report["reloads"]
         self.assertEqual([r["supersedes"] for r in reloads], [ids["a.so"], ids["b.so"]])
         self.assertEqual([bool(r.get("sharedObject")) for r in reloads], [False, True])

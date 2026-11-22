@@ -149,6 +149,14 @@ class Readings(unittest.TestCase):
         self.assertEqual(found["shared.index"]["outcome"], "failed")
         found = outcomes(Comparison(self.before, after, [replaced("1", "3", "a")], NO_KEEP, True, None))
         self.assertEqual(found["shared.index"]["outcome"], "passed", found["shared.index"])
+        # The old identity's last joiner left and its object stayed.
+        after["index"] = [{"object": "counter", "identity": "i1", "joiners": [], "unrecorded": False},
+                          {"object": "counter", "identity": "i2", "joiners": ["/m/a-3.so", "/m/b-2.so"],
+                           "unrecorded": False}]
+        found = outcomes(Comparison(self.before, after, [replaced("1", "3", "a")], NO_KEEP, True, None))
+        self.assertEqual(found["shared.index"]["outcome"], "failed")
+        self.assertEqual(found["shared.index"]["differences"][0]["identity"], "i1")
+        self.assertIn("no module joins it", found["shared.index"]["differences"][0]["problem"])
         after["index"] = [{"object": "counter", "identity": "i1", "joiners": ["/m/a-1.so", "/m/b-2.so", "/m/a-3.so"],
                            "unrecorded": False}]
         found = outcomes(Comparison(self.before, after, [replaced("1", "3", "a")], NO_KEEP, False, None))
@@ -195,6 +203,12 @@ class ApplicationFields(unittest.TestCase):
         self.assertEqual(found["a#steps"]["outcome"], "failed")
         self.assertEqual(found["a#lens"]["outcome"], "passed")
         self.assertEqual(found["a#avoids.*"]["outcome"], "not compared")
+
+    def test_a_field_an_older_generation_did_not_report_is_not_compared(self) -> None:
+        before, after = self.readings({"steps": 4}, {"steps": 4, "lens": True})
+        found = outcomes(Comparison(before, after, [], self.KEEP, False, None))
+        self.assertEqual(found["a#lens"]["outcome"], "not compared")
+        self.assertEqual(found["a#lens"]["after"], True)
 
     def test_a_module_absent_before_is_not_compared_and_absent_after_fails(self) -> None:
         before, after = self.readings({"lens": 1}, {"lens": 1})

@@ -30,12 +30,14 @@ under one set of rules. The rules of the core hold for every application:
                  and a binding added belongs to a module the change loaded.
                  An entry that appears belongs only to such modules.
   shared.index   the index of shared objects (include/agent/shared_object.h)
-                 holds one identity per object name, and module.list marks no
-                 share as split, unless the change allowed a split
-                 (--allow-layout-split); every join belongs to a loaded module
-                 that is the installed generation of its name, or did already
-                 before the change; and an object that had joiners before has
-                 joiners after.
+                 holds one identity per object name: modules do not join an
+                 object at two identities, and module.list marks no share as
+                 split, unless the change allowed a split
+                 (--allow-layout-split); and an identity no module joins is
+                 gone once another identity of its name has joiners. Every
+                 join belongs to a loaded module that is the installed
+                 generation of its name, or did already before the change; and
+                 an object that had joiners before has joiners after.
 
 An application adds, in its manifest's "keep" field, what its own state must
 keep:
@@ -56,10 +58,12 @@ keep:
             stands for every key of an object or index of a list, compared
             where both answers have it), with a rule:
               equal    the value after equals the value before;
-              rising   a number that is the same or larger after, as a count
-                       that only ever grows is when it is carried over;
+              rising   a number that is the same or larger after, which a
+                       count that is carried over and only grows is;
               changes  the value may change; both values are reported.
-            Check <descriptor name>#<field>.
+            A field the answer before the change does not have is not
+            compared: the generation that answered is older than the code
+            that reports it. Check <descriptor name>#<field>.
 
 The requests must only read. A module's run marks its generation installed
 and writes its handover (include/agent/module_handover.h), so each module the
@@ -99,8 +103,8 @@ GENERIC = {
     "patch.entries": "every entry is unchanged field for field, except trapsTaken, which does not fall; a replaced "
                      "module's bindings belong to its successor, and a binding added belongs to a module the change "
                      "loaded",
-    "shared.index": "one identity per shared object, no split share, every join held by an installed generation, "
-                    "and every object that had joiners still has them",
+    "shared.index": "one identity per shared object (no split, and no old identity left without joiners), every "
+                    "join held by an installed generation, and every object that had joiners still has them",
 }
 
 # hello's fields that identify the host process, and those that count.
@@ -670,10 +674,18 @@ class Comparison:
         differences = []
         notes = []
         for name, identities in sorted(after.items()):
-            if len(identities) > 1:
+            if len(identities) < 2:
+                continue
+            joined = [identity for identity, joiners in identities.items() if joiners]
+            if len(joined) > 1:
                 split = {"object": name, "identities": identities,
-                         "problem": "the index holds the object at more than one identity"}
+                         "problem": "modules join the object at more than one identity"}
                 (notes if self.allow_split else differences).append(split)
+            for identity in sorted(set(identities) - set(joined)):
+                differences.append({"object": name, "identity": identity, "joinedAt": joined,
+                                    "problem": "this identity is still in the index and no module joins it: nothing "
+                                               "removed its object when its last joiner left, and the class's create "
+                                               "did not take it over"})
         for module in self.after.get("modules") or []:
             for share in module.get("shares") or [] if isinstance(module, dict) else []:
                 if share.get("split") and not self.allow_split:
@@ -728,6 +740,11 @@ class Comparison:
                         "before": sorted(lows), "after": sorted(highs)}
         else:
             common = [field]
+            if lows[field] is _ABSENT and highs[field] is not _ABSENT and rule != "changes":
+                # A generation older than the field: the code that reports it
+                # came with the change.
+                return {"outcome": "not compared", "rule": rule, "after": shown(highs[field]),
+                        "note": f"the answer before the change does not have {field}"}
         differences = []
         for where in common:
             kept, why = compare_value(rule, lows[where], highs[where])

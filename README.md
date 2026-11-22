@@ -1397,7 +1397,8 @@ whatever was built last, so a generation loaded from it counts as changed, once.
 
 Before it loads anything, `up` asks `tools/module_interface.py` whether the host
 would admit each module file it is about to load or replace, from the module's
-interface record and the host's (see the next section but one). When one would
+interface record and the host's (see "Refusing a module built against a different host
+interface"). When one would
 be refused, `up` loads nothing, leaves every installed generation as it is, and
 reports each module's verdict. A host whose record the records cannot settle
 against, because it has none or the module has none, decides for itself at
@@ -1437,6 +1438,53 @@ frame finds the state it left. Work queued for `render` that runs in such a
 frame still runs inside `paintGL()`, where `qtra::drawingWidget()`
 (`include/agent/painting.h`) names the widget by Qt's own mark of its
 painting.
+
+### Checking the host before and after a change
+
+`reload`, `up` and `patch --deliver` read the host just before their first
+write and again after their last, and their answer's `checks` section compares
+the two readings (`tools/host_state.py` states every rule). The readings take
+`hello`, `module.list`, `patch.entries`, the index of shared objects, and what
+the manifest's `keep` field lists. The core's checks hold for every
+application: `host` (the same process), `stayed` (every module that was not
+replaced is identical in every `module.list` field, and every module that
+appeared is one the change loaded), `successor:<descriptor name>` (each
+replaced or loaded module is the installed generation of its name, admitted,
+and ran under the executor its descriptor declares), `patch.entries` (only the
+replaced modules' bindings moved, to their successors, and every other entry
+is unchanged field for field) and `shared.index` (one identity per shared
+object, and every join held by an installed generation).
+
+An application lists what its own state keeps in its manifest:
+
+```json
+"keep": {
+  "objects": ["registry", "port/engine"],
+  "requests": [{"module": "<descriptor name>", "request": {"status": true},
+                "fields": {"steps": "rising", "problems": "equal", "clock": "changes"}}]}
+```
+
+An object, named by its object name or by a path of names, keeps its id and
+address (`object:<name>`). A request goes to the installed generation of the
+module with that descriptor name, and each field of its answer follows its
+rule: `equal`; `rising`, a number that is the same or larger after; or
+`changes`, reported but allowed to change (`<descriptor name>#<field>`, where a
+`*` in the field's path compares every key both answers have). The request must
+change nothing: `{"handover": true}`, or `{"status": true}` for a module that
+answers it ([protocol](docs/protocol.md#module-handover)). `up` reads its
+manifest's `keep`; `reload --manifest FILE` reads another's, such as the one
+`up` brought the modules up with. A change planned to alter what a check
+covers, such as an engine takeover that replaces an object, says so with
+`--expect-change <check>`: the check then passes when the value changed and
+fails when it did not. `up --plan` lists the checks and the requests the
+readings would send.
+
+A failed check is reported with both values and makes the exit code 1; it
+takes nothing back by itself. The section's `rollback` lists, for each
+replacement, the generation it replaced and the file that one was loaded from,
+and the handover the new generation came up from, which the stash still holds.
+A change that stops with an error after the first reading prints the error
+together with the checks of what the host holds then.
 
 ### Refusing a module built against a different host interface
 
