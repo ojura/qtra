@@ -225,6 +225,7 @@ QJsonObject ModuleRegistry::describe(const LoadedModule& module)
         {QStringLiteral("hadSuccessfulRun"), module.hadSuccessfulRun},
         {QStringLiteral("hadAttemptedRun"), module.hadAttemptedRun},
     };
+    if (const auto* r = module.replacement()) json.insert(QStringLiteral("retainedRuntime"), QString::fromLatin1(r->runtime_identity));
     module_admission::insert(json, ModuleAdmission{module.admittedBy, module.interfaceCompared,
                                                    module.acceptedHeaders});
     if (module.hadSuccessfulRun) {

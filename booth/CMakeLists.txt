@@ -30,7 +30,7 @@ booth_embed_json(song-themes.json song_themes_json.h songThemesJson)
 # (stage/scene_defaults.h).
 booth_embed_json(scene-defaults.json scene_defaults_json.h sceneDefaultsJson)
 
-add_library(agent_snippet_party_stage MODULE stage/stage.cpp)
+add_library(agent_snippet_party_stage MODULE stage/stage.cpp stage/stage_draw.cpp)
 target_include_directories(agent_snippet_party_stage PRIVATE ${BOOTH_STAGE_INCLUDES})
 target_link_libraries(agent_snippet_party_stage PRIVATE
     Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::OpenGL Qt6::OpenGLWidgets)

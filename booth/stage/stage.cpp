@@ -1,3 +1,5 @@
+#include "agent/drawing_generation.h"
+#include "stage_draw.h"
 // A party display that follows booth/service's JSON file while qtra keeps
 // rendering and analysing the system audio. The fleet's colours and silhouettes
 // follow the LARICS Spomenar robots; their cargo tonight is a record.
@@ -98,6 +100,7 @@
 #include <optional>
 
 namespace {
+extern qtra::drawing::Runtime drawing;
 using text_fit::rectJson;
 constexpr double pi = 3.14159265358979323846;
 using scene::arcUnits;
@@ -4997,20 +5000,12 @@ protected:
     {
         ++paints_;
         QElapsedTimer paintClock; paintClock.start();
-        // State-driven UI is drawn into a cached layer once per change. A paint
-        // copies the dirty part of that layer and draws the time-driven parts.
-        const qreal ratio = devicePixelRatioF();
-        const QSize pixels(int(std::ceil(width() * ratio)), int(std::ceil(height() * ratio)));
-        if (layerDirty_ || layer_.size() != pixels) {
-            layer_ = QImage(pixels, QImage::Format_ARGB32_Premultiplied);
-            layer_.setDevicePixelRatio(ratio); layer_.fill(Qt::transparent);
-            QPainter layer(&layer_); paintLayer(layer);
-            layerDirty_ = false; ++layerPaints_;
-        }
-        QPainter p(this);
-        const QRect dirty = event->rect();
-        p.drawImage(QRectF(dirty), layer_, QRectF(QPointF(dirty.topLeft()) * ratio, QSizeF(dirty.size()) * ratio));
-        paintAnimated(p, dirty);
+        StageDrawFrame frame{this, event->rect(), layer_, layerDirty_, layerPaints_,
+            [](QWidget* widget, QPainter& painter) { static_cast<PartyStage*>(widget)->paintLayer(painter); },
+            [](QWidget* widget, QPainter& painter, const QRect& rect) {
+                static_cast<PartyStage*>(widget)->paintAnimated(painter, rect);
+            }};
+        drawing.draw(&frame);
         paintMs_ = paintMs_ * (1 - paintTimingWeight) + paintClock.nsecsElapsed() / nsPerMs * paintTimingWeight;
     }
     // Time-driven parts of the overlay, drawn over the cached layer.
@@ -9201,7 +9196,20 @@ void run(const RuntimeAgentHost* host)
     if (request.value(QStringLiteral("getComposerDraft")).toBool()) result.insert(QStringLiteral("composerDraft"), stage->composerDraft());
     host->complete_json(host->invocation_context, QJsonDocument(result).toJson(QJsonDocument::Compact).constData());
 }
-const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnippet), descriptorName, &run, &release,
-                                     "gui"};
+void selected(const RuntimeAgentHost* host) noexcept
+{
+    keeper.attach(host, descriptorName);
+    module_handover::markInstalled(host, descriptorName);
+    if (stage) {
+        stage->layerDirty_ = true;
+        stage->update();
+        stage->cube_->update();
+        stage->cube_->window()->update();
+    }
+}
+qtra::drawing::Runtime drawing{nullptr, drawStageFrame, run, release, selected};
+using Generation = qtra::drawing::Generation<drawing, drawStageFrame>;
+const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnippet), descriptorName,
+                                     Generation::run, Generation::release, "gui", &Generation::replacement};
 } // namespace
 extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet_init() { return &descriptor; }

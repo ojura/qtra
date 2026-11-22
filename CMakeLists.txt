@@ -497,7 +497,7 @@ if(PkgConfig_FOUND)
     pkg_check_modules(PULSE_SIMPLE QUIET libpulse-simple)
 endif()
 if(PULSE_SIMPLE_FOUND)
-    add_library(agent_snippet_audio_pulse MODULE snippets/audio_pulse.cpp)
+    add_library(agent_snippet_audio_pulse MODULE snippets/audio_pulse.cpp snippets/audio_draw.cpp)
     target_include_directories(agent_snippet_audio_pulse PRIVATE
         include src ${PULSE_SIMPLE_INCLUDE_DIRS})
     target_link_libraries(agent_snippet_audio_pulse PRIVATE

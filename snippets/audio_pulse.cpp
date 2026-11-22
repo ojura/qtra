@@ -19,7 +19,8 @@
 // {"toggle": true} flips it, {"restore": true} takes it off, and the Cube menu
 // gets a "Beat visualizer" entry like the other scene snippets.
 
-#include "agent/agent_abi.h"
+#include "agent/drawing_generation.h"
+#include "audio_draw.h"
 #include "audio_analysis.h"
 #include "audio_acts.h"
 #include "cube_widget.h"
@@ -53,6 +54,7 @@
 #include <vector>
 
 namespace {
+extern qtra::drawing::Runtime drawing;
 
 constexpr float pi = 3.14159265358979323846F;
 
@@ -1070,49 +1072,10 @@ void drawPreparedFrame(const scene::DepthSlice* slice)
     VizState& state = *viz;
     QOpenGLFunctions* gl = context->functions();
 
-    // Scene saves/restores each callback's GL state, including program, VAO,
-    // buffers, blend factors/equations, depth state and PROGRAM_POINT_SIZE.
-    // Ring glows test against opaque cube/actor texels without writing depth;
-    // the linear acts remain a single background composition.
-    if (slice != nullptr) {
-        gl->glEnable(GL_DEPTH_TEST);
-        gl->glDepthFunc(GL_LESS);
-    } else {
-        gl->glDisable(GL_DEPTH_TEST);
-    }
-    gl->glEnable(GL_BLEND);
-    gl->glBlendEquation(GL_FUNC_ADD);
-    gl->glBlendFunc(GL_SRC_ALPHA, GL_ONE);
-    gl->glDepthMask(GL_FALSE);
-    gl->glDisable(GL_CULL_FACE);
-
-    const auto bindSlice = [slice](QOpenGLShaderProgram& program) {
-        if (slice != nullptr) {
-            slice->apply(program);
-        } else {
-            scene::DepthSlice::disable(program);
-        }
-    };
-    if (!state.triangles.empty()) {
-        state.glowProgram.bind();
-        state.glowProgram.setUniformValue("projection", state.preparedProjection);
-        bindSlice(state.glowProgram);
-        state.glowArray.bind();
-        gl->glDrawArrays(GL_TRIANGLES, 0, static_cast<int>(state.triangles.size()));
-        state.glowArray.release();
-        state.glowProgram.release();
-    }
-
-    if (!state.points.empty()) {
-        gl->glEnable(GL_PROGRAM_POINT_SIZE);
-        state.pointProgram.bind();
-        state.pointProgram.setUniformValue("projection", state.preparedProjection);
-        bindSlice(state.pointProgram);
-        state.pointArray.bind();
-        gl->glDrawArrays(GL_POINTS, 0, static_cast<int>(state.points.size()));
-        state.pointArray.release();
-        state.pointProgram.release();
-    }
+    AudioDrawFrame frame{gl, slice, state.preparedProjection, state.glowProgram, state.glowArray,
+                         static_cast<int>(state.triangles.size()), state.pointProgram, state.pointArray,
+                         static_cast<int>(state.points.size())};
+    drawing.draw(&frame);
     if (slice != nullptr) {
         ++state.sliceDraws;
     } else {
@@ -1641,14 +1604,18 @@ void run(const RuntimeAgentHost* host)
     });
 }
 
-const RuntimeAgentSnippet descriptor{
-    RUNTIME_AGENT_ABI,
-    sizeof(RuntimeAgentSnippet),
-    descriptorName,
-    &run,
-    &release,
-    "render",
-};
+void selected(const RuntimeAgentHost* host) noexcept
+{
+    keeper.attach(host, descriptorName);
+    module_handover::markInstalled(host, descriptorName);
+    if (viz && viz->renderOwner) {
+        if (auto* cube = qobject_cast<QWidget*>(viz->renderOwner->parent())) cube->window()->update();
+    }
+}
+qtra::drawing::Runtime drawing{nullptr, drawAudioFrame, run, release, selected};
+using Generation = qtra::drawing::Generation<drawing, drawAudioFrame>;
+const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnippet), descriptorName,
+                                     Generation::run, Generation::release, "render", &Generation::replacement};
 
 } // namespace
 

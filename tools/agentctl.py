@@ -712,7 +712,7 @@ def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[
                    executor: str | None = None, target: JsonObject | None = None, request: Any = None,
                    fallback_requests: list[Any] | None = None, defaults: list[Any] | None = None,
                    handover_request: str | None = None,
-                   force: bool = False, timeout: float = 10.0, accept: list[str] | None = None,
+                   force: bool = False, release_first: bool = False, timeout: float = 10.0, accept: list[str] | None = None,
                    allow_split: bool = False, shared: JsonObject | None = None, rebuild: Rebuild | None = None,
                    on_event: EventHandler | None = None) -> tuple[int, list[JsonObject], JsonObject]:
     """Replaces the installed generation of each module with a fresh copy of
@@ -832,6 +832,36 @@ def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[
         entry["result"]["supersedes"] = entry["outgoing"]["id"] if entry.get("outgoing") else None
         entry["result"]["admission"] = admission_of(client, str(entry["loaded"]["moduleId"]))
 
+    # Admission and the shared-object planner have fixed the exact IDs. A
+    # drawing generation can keep its predecessor's runtime and change the
+    # callbacks together; it must not discard explicit installation requests.
+    adopting = any("retainedRuntime" in e["loaded"] or "retainedRuntime" in (e.get("outgoing") or {}) for e in entries)
+    if adopting and any(e.get("outgoing") for e in entries) and not release_first:
+        def refused(reason: str):
+            return stop(entries, f"{reason}; the running set was kept. Use --release-first for a full reinstall")
+
+        if executor is not None or target is not None or handover_request is not None or request:
+            return refused("coordinated replacement retains the current configuration and target")
+        pairs = []
+        for e in entries:
+            old, new = e.get("outgoing") or {}, e["loaded"]
+            if not old.get("retainedRuntime") or old["retainedRuntime"] != new.get("retainedRuntime"):
+                return refused(f"{new.get('name')}: the pair does not retain the same compiled runtime")
+            handed = handed_over(client, old["name"])
+            record = (handed or {}).get("record", {})
+            if any(k not in record for k in (e.get("defaults") or {})) or (not handed and e.get("fallback")):
+                return refused(f"{old['name']}: the requested configuration includes new defaults")
+            e["result"]["handedOver"] = handed
+            pairs.append({"outgoing": str(old["id"]), "incoming": str(new["moduleId"])})
+        answer = client.request("snippet.replace", {"pairs": pairs, "apply": True}, on_event=on_event)
+        if not answer.get("applied"):
+            return refused(answer.get("reason", "the host refused publication"))
+        for e in entries:
+            e["result"].update(installed=True, mode="coordinated", handover={"outcome": "retained"})
+        return 0, [e["result"] for e in entries], shared
+
+    for e in entries:
+        e["result"]["mode"] = "release-first" if e.get("outgoing") else "install"
     for entry in reversed(entries):
         if entry["outgoing"] is None:
             continue
@@ -1204,7 +1234,7 @@ def substitute(value: Any, variables: Mapping[str, Any]) -> Any:
 
 
 def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables: Mapping[str, Any], *,
-             reload: bool = True, force: bool = False, timeout: float = 30.0, plan_only: bool = False,
+             reload: bool = True, force: bool = False, release_first: bool = False, timeout: float = 30.0, plan_only: bool = False,
              allow_split: bool = False, rebuild: Rebuild | None = None,
              on_event: EventHandler | None = None) -> tuple[int, JsonObject]:
     """Brings a manifest's modules up in the host.
@@ -1347,7 +1377,7 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
                                                 replace=[str(plan["current"]["id"]) for plan in replacing],
                                                 fallback_requests=[plan["request"] for plan in replacing],
                                                 defaults=[plan["defaults"] for plan in replacing],
-                                                force=force, timeout=timeout, shared=shared, on_event=on_event)
+                                                force=force, release_first=release_first, timeout=timeout, shared=shared, on_event=on_event)
         for plan in replacing:
             plan["result"] = next(r for r in results if r["source"] == str(Path(plan["source"]).resolve()))
         report["addedForSharedObjects"] = [r for r in results if r.get("sharedObject")]
@@ -1385,7 +1415,7 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
         if plan["action"] != "reuse":
             entry["id"] = str((result.get("loaded") or {}).get("moduleId", ""))
             entry["installed"] = result.get("installed", False)
-            for key in ("executor", "handover", "handedOver", "defaultsAdded", "request", "note", "admission"):
+            for key in ("mode", "executor", "handover", "handedOver", "defaultsAdded", "request", "note", "admission"):
                 if key in result:
                     entry[key] = result[key]
             data = (result.get("finished") or {}).get("data") or {}
@@ -1512,7 +1542,7 @@ def host_up(args: argparse.Namespace) -> int:
             if args.stash_file and not args.plan:
                 stash = persist_stash(client, Path(args.stash_file).expanduser().resolve(), restore=process is not None)
             code, report = bring_up(client, manifest, build, variables, reload=not args.no_reload,
-                                    force=args.force, timeout=args.timeout, plan_only=args.plan,
+                                    force=args.force, release_first=args.release_first, timeout=args.timeout, plan_only=args.plan,
                                     allow_split=args.allow_layout_split)
             if stash is not None:
                 report["stash"] = stash
@@ -1829,6 +1859,8 @@ def build_parser() -> argparse.ArgumentParser:
                          "host up starts takes them back from it, so its modules come up as they were before a crash")
 
     for command in (reload_cmd, up):
+        command.add_argument("--release-first", action="store_true",
+                             help="tear down the outgoing modules and reinstall, even when replacing drawing code")
         command.add_argument(
             "--allow-layout-split", action="store_true",
             help="load the modules even when, after every joiner that stays was rebuilt, a shared object would "
@@ -2035,7 +2067,7 @@ def main(argv: list[str] | None = None) -> int:
                 code, results, shared = reload_modules(
                     client, [module_from(args, path)[0] for path in args.paths], replace=args.replace or None,
                     executor=args.executor, target=target, request=parse_json(args.request, args.request_file),
-                    handover_request=args.handover_request, force=args.force, timeout=args.timeout,
+                    handover_request=args.handover_request, force=args.force, release_first=args.release_first, timeout=args.timeout,
                     accept=args.accept_header, allow_split=args.allow_layout_split, on_event=show_event)
                 report: JsonObject = (results[0] if len(results) == 1 else
                                       {"reloads": results, "installed": all(r.get("installed") for r in results)})

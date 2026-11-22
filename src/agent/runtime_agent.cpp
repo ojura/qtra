@@ -775,6 +775,14 @@ void RuntimeAgent::dispatchRequest(QLocalSocket* socket,
                                    const QString& command,
                                    const QJsonObject& parameters)
 {
+    // A delivery can add this operation to a host whose command table already
+    // exists and whose candidates were loaded earlier. Install its handler
+    // before either discovery or invocation, without loading a module again.
+    const auto replace = QStringLiteral("snippet.replace");
+    if (command == replace || command == QStringLiteral("help")) {
+        (void)registerCommand(replace, {QStringLiteral("pairs"), QStringLiteral("apply")},
+            [this](Client client, const QJsonValue& id, const QJsonObject& args) { replaceSnippets(client, id, args); });
+    }
     // Modules' layers on this command (command_install), asked before the
     // host's own handler. What a command reads is its host entry's list, or,
     // for a command a module added, the list of the layer that added it.
@@ -1332,9 +1340,70 @@ void RuntimeAgent::handleSnippetLoad(QLocalSocket* socket,
     runtime_agent::module_admission::insert(
         result, runtime_agent::ModuleAdmission{module->admittedBy, module->interfaceCompared,
                                                module->acceptedHeaders});
+    if (const auto* replacement = module->replacement()) {
+        result.insert(QStringLiteral("retainedRuntime"), QString::fromLatin1(replacement->runtime_identity));
+
+    }
     publishEvent(QStringLiteral("snippet.loaded"), result);
     sendSuccess(socket, requestId, result);
     return;
+}
+
+void RuntimeAgent::replaceSnippets(Client client, const QJsonValue& requestId, const QJsonObject& parameters)
+{
+    const bool apply = parameters.value(QStringLiteral("apply")).toBool();
+    const auto pairs = parameters.value(QStringLiteral("pairs")).toArray();
+    auto refuse = [&](const QString& reason) {
+        sendSuccess(client, requestId, QJsonObject{{QStringLiteral("ready"), false}, {QStringLiteral("reason"), reason}});
+    };
+    if (pairs.isEmpty() || (parameters.contains(QStringLiteral("apply")) && !parameters.value(QStringLiteral("apply")).isBool())) {
+        refuse(QStringLiteral("supply nonempty outgoing/incoming ID pairs and a boolean apply")); return;
+    }
+    if (QThread::currentThread() != QCoreApplication::instance()->thread() || !m_operationsInProgress.empty()) {
+        refuse(QStringLiteral("publication needs the GUI thread between module operations")); return;
+    }
+    struct Selection { LoadedModule* incoming; void* runtime; RuntimeAgentHost host; };
+    std::vector<Selection> selections;
+    QSet<QString> names;
+    for (const auto& value : pairs) {
+        const auto pair = value.toObject();
+        quint64 oldId, newId;
+        if (!parseUnsignedInteger(pair.value(QStringLiteral("outgoing")), oldId) ||
+            !parseUnsignedInteger(pair.value(QStringLiteral("incoming")), newId) || oldId == newId) {
+            refuse(QStringLiteral("each pair needs two distinct module IDs")); return;
+        }
+        auto* old = m_modules.module(oldId);
+        auto* next = m_modules.module(newId);
+        if (!old || !next || old->name != next->name || names.contains(old->name)) {
+            refuse(QStringLiteral("each pair must identify one distinct installed module and its successor")); return;
+        }
+        names.insert(old->name);
+        const auto* a = old->replacement();
+        const auto* b = next->replacement();
+        if (!a || !b || !a->runtime_identity || !b->runtime_identity || !*a->runtime_identity ||
+            std::strcmp(a->runtime_identity, b->runtime_identity) || !a->active_runtime || !b->select) {
+            refuse(QStringLiteral("%1: the modules do not retain the same compiled runtime").arg(old->name)); return;
+        }
+        {
+            QMutexLocker lock(&m_stashMutex);
+            const auto installed = m_stash.constFind(old->name + QStringLiteral("/installed"));
+            if (installed == m_stash.cend() || installed->moduleId != oldId) {
+                lock.unlock(); refuse(QStringLiteral("%1: outgoing ID is no longer installed").arg(old->name)); return;
+            }
+        }
+        void* runtime = a->active_runtime();
+        if (!runtime) { refuse(QStringLiteral("%1: outgoing runtime is not ready for transfer").arg(old->name)); return; }
+        selections.push_back({next, runtime, hostFor(next, nullptr)});
+    }
+    if (apply) {
+        // No event processing between validation and the last selection.
+        for (auto& selection : selections) {
+            auto* module = selection.incoming;
+            module->replacement()->select(selection.runtime, &selection.host);
+        }
+    }
+    sendSuccess(client, requestId, QJsonObject{{QStringLiteral("ready"), true}, {QStringLiteral("applied"), apply},
+                                              {QStringLiteral("pairs"), pairs}});
 }
 
 void RuntimeAgent::handleSnippetRun(QLocalSocket* socket,
@@ -2077,29 +2146,16 @@ RuntimeAgent::CallbackLease RuntimeAgent::agentOf(void* agentContext)
     return context != nullptr ? CallbackLease(context->lifetime) : CallbackLease();
 }
 
-void RuntimeAgent::runSnippet(RuntimeAgent::LoadedModule* module,
-                              const quint64 operationId,
-                              const QString& executor,
-                              QObject* target,
-                              const QJsonValue& request,
-                              const SnippetEntry entry)
+RuntimeAgentHost RuntimeAgent::hostFor(LoadedModule* module, SnippetInvocation* invocation)
 {
-    auto invocation = std::make_shared<SnippetInvocation>();
-    invocation->operationId = operationId;
-    invocation->entry = entry;
-    invocation->executor = executor;
-    invocation->executorUtf8 = executor.toUtf8();
-    invocation->target = target;
-    invocation->requestJson = compactJsonValue(request);
-
-    invocation->host = RuntimeAgentHost{
+    return RuntimeAgentHost{
         RUNTIME_AGENT_ABI,
         sizeof(RuntimeAgentHost),
         // Not the agent itself: the module's own context, so that a callback
         // made later from a draw hook or a menu handler still identifies the
         // module it came from.
         contextForModule(module),
-        invocation.get(),
+        invocation,
         &RuntimeAgent::hostLog,
         &RuntimeAgent::hostEmitEvent,
         &RuntimeAgent::hostFindQObject,
@@ -2125,6 +2181,24 @@ void RuntimeAgent::runSnippet(RuntimeAgent::LoadedModule* module,
         &RuntimeAgent::hostPatchBindSlot,
         &RuntimeAgent::hostPatchBindTrap,
     };
+}
+
+void RuntimeAgent::runSnippet(RuntimeAgent::LoadedModule* module,
+                              const quint64 operationId,
+                              const QString& executor,
+                              QObject* target,
+                              const QJsonValue& request,
+                              const SnippetEntry entry)
+{
+    auto invocation = std::make_shared<SnippetInvocation>();
+    invocation->operationId = operationId;
+    invocation->entry = entry;
+    invocation->executor = executor;
+    invocation->executorUtf8 = executor.toUtf8();
+    invocation->target = target;
+    invocation->requestJson = compactJsonValue(request);
+
+    invocation->host = hostFor(module, invocation.get());
 
     m_operationsInProgress[operationId] = OperationInProgress{
         module->id, module->name, entry, executor, target, m_monotonicClock.nsecsElapsed()};

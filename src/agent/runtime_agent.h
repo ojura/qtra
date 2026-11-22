@@ -451,6 +451,8 @@ private:
     static std::int64_t hostStashList(void* agentContext, char* buffer, std::int64_t capacity);
     static std::int32_t hostStashPersist(void* agentContext, const char* key, std::int32_t persist);
 
+    RuntimeAgentHost hostFor(LoadedModule* module, SnippetInvocation* invocation);
+    void replaceSnippets(Client client, const QJsonValue& requestId, const QJsonObject& parameters);
     [[nodiscard]] ModuleContext* contextForModule(const LoadedModule* module);
     [[nodiscard]] static CallbackLease agentOf(void* agentContext);
     [[nodiscard]] QJsonArray stashEntries() const;

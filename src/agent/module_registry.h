@@ -111,6 +111,12 @@ public:
         // declares none. snippet.run and snippet.release keep to it.
         QString declaredExecutor;
 
+        [[nodiscard]] const RuntimeAgentReplacement* replacement() const
+        {
+            return snippet && snippet->struct_size >= offsetof(RuntimeAgentSnippet, replacement) + sizeof(snippet->replacement)
+                ? snippet->replacement : nullptr;
+        }
+
         // Whether the module carries a release entry point. The loader refuses
         // any descriptor whose layout does not match this host exactly, so the
         // field is always present and only its value is in question.

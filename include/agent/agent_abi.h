@@ -402,6 +402,16 @@ inline constexpr int RUNTIME_AGENT_STASH_WRITE_INTERVAL_MS = 250;
 
 using RuntimeAgentSnippetRun = void (*)(const RuntimeAgentHost* host);
 
+// Optional cooperative replacement. Both callbacks run on the host GUI thread,
+// between paints. They transfer a retained runtime; they must not block, emit
+// signals synchronously into user code, or run a nested event loop. The host
+// checks the compiled runtime identity and every outgoing owner before select.
+struct RuntimeAgentReplacement {
+    const char* runtime_identity;
+    void* (*active_runtime)() noexcept;
+    void (*select)(void* runtime, const RuntimeAgentHost* incoming) noexcept;
+};
+
 struct RuntimeAgentSnippet {
     std::uint32_t abi_version;
     std::uint32_t struct_size;
@@ -439,6 +449,10 @@ struct RuntimeAgentSnippet {
     // descriptor's struct_size covers this field, as it covers every field
     // the host reads; a shorter descriptor is refused at load.
     const char* executor_utf8;
+
+    // Read only when struct_size covers it. Ordinary snippets keep run and
+    // release independent of coordinated replacement.
+    const RuntimeAgentReplacement* replacement = nullptr;
 };
 
 using RuntimeAgentSnippetInit = const RuntimeAgentSnippet* (*)();

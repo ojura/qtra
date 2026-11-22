@@ -438,6 +438,43 @@ def header_differences(first: dict | None, second: dict | None, names: Iterable[
     return [name for name in wanted if a.get(name, {}).get("digest") != b.get(name, {}).get("digest")]
 
 
+def retained_runtime(data: bytearray, compilations, shares: list[dict]) -> str | None:
+    """Write the compiled identity used by a renderer adopting an existing runtime.
+
+    The drawing translation unit supplies the new callback. Compare the actual
+    relocatable objects for everything that stays in use, including their code,
+    constants, initializers, relocations and symbols. Debug info does not execute.
+    Link-time optimization can put drawing code into a retained caller after
+    compilation; leave that build without a transferable identity.
+    """
+    section = next((s for s in elf_file.sections(data) if s.name == ".qtra_retained"), None)
+    if section is None:
+        return None
+    if section.size != 65:
+        raise RuntimeError("expected one replacement runtime identity in the linked module")
+    parts = []
+    drawings = 0
+    for args, directory, source in compilations:
+        if "-c" not in args or "-o" not in args:
+            return None
+        obj = directory / args[args.index("-o") + 1]
+        sections = {s.name for s in elf_file.sections(obj.read_bytes())}
+        if any(name.startswith(".gnu.lto_") for name in sections):
+            return None
+        if ".qtra_drawing" in sections:
+            drawings += 1
+            continue
+        with tempfile.TemporaryDirectory() as tmp:
+            stripped = Path(tmp) / "runtime.o"
+            subprocess.run(["objcopy", "--strip-debug", str(obj), str(stripped)], check=True)
+            parts.append(hashlib.sha256(stripped.read_bytes()).digest())
+    if drawings != 1 or not parts:
+        return None
+    digest = hashlib.sha256(b"".join(sorted(parts)) + json.dumps(shares, sort_keys=True).encode()).hexdigest()
+    data[section.offset:section.offset + section.size] = digest.encode("ascii") + b"\0"
+    return digest
+
+
 def write_record(binary: Path, compilations: Sequence[tuple[Sequence[str], Path, Path]], places: Places,
                  build_dir: Path | None = None, extra: Mapping[str, Any] | None = None) -> dict:
     """The one step that writes a linked module's interface record, for a CMake
@@ -471,6 +508,10 @@ def write_record(binary: Path, compilations: Sequence[tuple[Sequence[str], Path,
             identity = next(iter(identities))
             data[join["identityAt"]:join["identityAt"] + IDENTITY_LENGTH] = identity.encode("ascii")
             shares.append({"object": join["object"], "header": place_name(header, places), "identity": identity})
+    identity = retained_runtime(data, compilations, shares)
+    if identity:
+        record["retainedRuntime"] = identity
+    if joins or identity:
         scratch = binary.with_name(binary.name + ".shares")
         scratch.write_bytes(bytes(data))
         os.chmod(scratch, binary.stat().st_mode)

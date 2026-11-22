@@ -941,8 +941,6 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
                                    + (f" compiling {units[index][1]}" if compiles else ""))
     if compiles:
         completed = subprocess.run(command, cwd=entry.directory, check=False)
-        for unit_object in objects:
-            unit_object.unlink(missing_ok=True)
         if completed.returncode != 0:
             raise BuildOracleError(f"linking the {len(objects)} objects exited with status {completed.returncode}")
     if not staging.is_file():
@@ -963,6 +961,8 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
                 staging.unlink()
                 raise BuildOracleError(f"built {source} against the host's interface, and the host would "
                                        f"refuse it: {verdict['reason']}")
+    for unit_object in objects:
+        unit_object.unlink(missing_ok=True)
     # A file the compiler read that changed after the compile started may be
     # in the module in either version, and the record may describe the other.
     changed = [path for listing, directory in listings for path in dependencies(listing, directory)
