@@ -9,7 +9,7 @@ in the same form, by this file and nothing else:
 
     {"headers": {path: {"digest": d, "blob": b, "as": [spelled, ...],
                         "compared": false}},
-     "layout": digest, "digest": method, "sources": [path, ...], "sourceDir": dir, "buildDir": dir,
+     "layout": digest, "toolchain": {...}, "digest": method, "sources": [path, ...], "sourceDir": dir, "buildDir": dir,
      "context": path, "oracleOptions": {"extra": [...], "optimization": o, "respectAccessControl": b},
      "sourceBlobs": {path: b}, "revision": {"commit": c, "differsFromCommit": [path, ...]},
      "shares": [{"object": name, "header": path, "identity": i}, ...]}
@@ -31,7 +31,10 @@ in the same form, by this file and nothing else:
     compared false for a header the check leaves out:
              include/agent/agent_abi.h, whose structures are versioned by
              their struct_size fields, which the host and the module check.
-  layout   the compiler and the options that decide type layout.
+  layout   the historical digest of the driver's basename and layout options.
+           Old readers compare it and shared object identities still use it.
+  toolchain  the actual producer compiler family and version, effective C++
+             ABI version, and the options that decide type layout.
   sources  the translation units, named like headers. sourceDir and buildDir
            give the actual directories even when the compiler remaps paths in
            debug information and __FILE__. A module the build oracle built also records
@@ -111,9 +114,21 @@ DIGEST_METHOD = "declarations without comments, whitespace collapsed"
 NOT_COMPARED = frozenset({"source:include/agent/agent_abi.h"})
 
 
-LAYOUT_FLAG_PREFIXES = (
+# Kept unchanged for native readers built before toolchain evidence and for
+# existing shared class identities.
+LEGACY_LAYOUT_FLAG_PREFIXES = (
     "-std=", "-m", "-fabi-version", "-fpack-struct", "-fshort-enums", "-fshort-wchar",
     "-D_GLIBCXX", "-U_GLIBCXX", "-D_FILE_OFFSET_BITS", "-D_TIME_BITS", "-frtti", "-fno-rtti",
+)
+
+LAYOUT_FLAG_PREFIXES = (
+    "-std=", "-stdlib=", "-m", "--target=", "-target=", "-fabi-compat-version",
+    "-fclang-abi-compat=", "-fpack-struct",
+    "-fno-pack-struct", "-fshort-enums", "-fno-short-enums", "-fshort-wchar", "-fno-short-wchar",
+    "-D_GLIBCXX", "-U_GLIBCXX", "-D_FILE_OFFSET_BITS", "-U_FILE_OFFSET_BITS",
+    "-D_TIME_BITS", "-U_TIME_BITS", "-frtti", "-fno-rtti", "-fsigned-char", "-funsigned-char",
+    "-fno-signed-char", "-fno-unsigned-char",
+    "-freg-struct-return", "-fpcc-struct-return",
 )
 _TOKENS = re.compile(
     r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|\s+|[^\s"\'/]+|/',
@@ -198,8 +213,81 @@ def spelled_name(path: Path | str, searched: Sequence[Path]) -> str | None:
     return None
 
 
+def effective_layout_flags(flags: Sequence[str]) -> list[str]:
+    """Drop options superseded by later options in the same family.
+
+    Keep the order of architecture options: a flag such as -march can change
+    several defaults, and treating it as independent of other -m options
+    could make different layouts agree.
+    """
+    families: dict[str, str] = {}
+    for index, token in enumerate(flags):
+        option = token.partition("=")[0]
+        if option.startswith(("-D", "-U")):
+            key = f"macro:{option[2:]}"
+        elif option in ("-fsigned-char", "-funsigned-char", "-fno-signed-char", "-fno-unsigned-char"):
+            key = "char-signedness"
+            token = "-fsigned-char" if option in ("-fsigned-char", "-fno-unsigned-char") else "-funsigned-char"
+        elif option in ("-freg-struct-return", "-fpcc-struct-return"):
+            key = "struct-return"
+        elif option.startswith("-m"):
+            # An architecture option may reset a preceding option in a
+            # different family. Retain these in their original order.
+            key = f"architecture-option:{index}"
+        else:
+            key = option.removeprefix("-fno-") if option.startswith("-fno-") else option.removeprefix("-f")
+        families.pop(key, None)
+        families[key] = token
+    return list(families.values())
+
+
+def toolchain_record(arguments: Sequence[str], directory: Path, source: Path) -> dict[str, Any]:
+    """Ask this unit's compiler for its version and the ABI its options select.
+
+    Run the unit's driver or launcher from its own directory with the same
+    compiler options. Use an empty unit and leave out forced headers and
+    overrides of the compiler macros this probe reads.
+    Keep layout-affecting options in order: the last of conflicting options
+    wins. The compiler's ABI macro already accounts for -fabi-version, including
+    its default and repeated values.
+    """
+    command = preprocessor_command(arguments, directory, source)
+    probe, flags = command[:1], []
+    i = 1
+    while i < len(command):
+        token = command[i]
+        i += 1
+        if token in ("-D", "-U", "-include", "-imacros", "-include-pch", "-x", "-target", "--target"):
+            value = command[i]
+            i += 1
+            if token in ("-target", "--target"):
+                probe.extend((token, value))
+                flags.append(f"--target={value}")
+                continue
+            if token not in ("-D", "-U"):
+                continue
+            token += value
+        builtin = token.startswith(("-D", "-U")) and token[2:].partition("=")[0] in {
+            "__clang__", "__GNUC__", "__VERSION__", "__GXX_ABI_VERSION",
+        }
+        if not builtin and not token.startswith(("-imacros", "-include")):
+            probe.append(token)
+        if token.startswith(LAYOUT_FLAG_PREFIXES):
+            flags.append(token)
+    done = subprocess.run([*probe, "-E", "-dM", "-x", "c++", "-"], cwd=directory, input=b"", capture_output=True)
+    if done.returncode != 0:
+        raise RuntimeError(f"probing the compiler of {source} failed: " + done.stderr.decode(errors="replace").strip()[-1500:])
+    macros = dict(re.findall(r"^#define ([A-Za-z_][A-Za-z0-9_]*) (.*)$", done.stdout.decode(errors="replace"), re.M))
+    family = "Clang" if "__clang__" in macros else "GCC" if "__GNUC__" in macros else ""
+    version = macros.get("__VERSION__", "").strip('"')
+    abi = macros.get("__GXX_ABI_VERSION", "")
+    if not family or not version or not abi.isdecimal():
+        raise RuntimeError(f"the compiler of {source} did not report its family, version and C++ ABI version")
+    return {"compiler": family, "version": version, "cxxAbi": abi, "layoutFlags": effective_layout_flags(flags)}
+
+
 def layout_digest(arguments: Sequence[str]) -> str:
-    flags = sorted({t for t in arguments[1:] if t.startswith(LAYOUT_FLAG_PREFIXES)})
+    flags = sorted({t for t in arguments[1:] if t.startswith(LEGACY_LAYOUT_FLAG_PREFIXES)})
     return hashlib.sha256(json.dumps([Path(arguments[0]).name, flags]).encode()).hexdigest()[:16]
 
 
@@ -600,11 +688,13 @@ def record_and_keys(compilations: Sequence[tuple[Sequence[str], Path, Path]], pl
     headers: dict[str, dict[str, Any]] = {}
     files: dict[str, Path] = {}
     keys: dict[Path, str] = {}
-    layouts: set[str] = set()
+    toolchains: dict[str, tuple[dict, Path]] = {}
+    legacy_layouts = set()
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-        found = list(pool.map(lambda c: headers_read(*c), compilations))
-    for (arguments, _directory, _source), paths in zip(compilations, found):
-        layouts.add(layout_digest(arguments))
+        found = list(pool.map(lambda c: (headers_read(*c), toolchain_record(*c)), compilations))
+    for (arguments, _directory, source), (paths, toolchain) in zip(compilations, found):
+        toolchains[json.dumps(toolchain, sort_keys=True)] = (toolchain, source)
+        legacy_layouts.add(layout_digest(arguments))
         searched = search_directories(arguments)
         for path in paths:
             name = place_name(path, places)
@@ -619,9 +709,14 @@ def record_and_keys(compilations: Sequence[tuple[Sequence[str], Path, Path]], pl
             spelled = spelled_name(path, searched)
             if spelled is not None and spelled not in entry.setdefault("as", []):
                 entry["as"].append(spelled)
-    if len(layouts) != 1:
-        raise RuntimeError("the compilations of one binary disagree on the options that "
-                           "decide type layout")
+    if len(toolchains) != 1:
+        raise RuntimeError("the compilations of one binary disagree on the compiler, C++ ABI or layout options: "
+                           + "; ".join(f"{source}: {record}" for record, source in toolchains.values()))
+    toolchain, _ = next(iter(toolchains.values()))
+    # A binary built through multiple aliases may have one real toolchain but
+    # no single digest a legacy reader would have accepted. Record the actual
+    # digests so an old host refuses rather than trusting one of them.
+    legacy_layout = "+".join(sorted(legacy_layouts))
     repository = next((tree for label, tree in reversed(places) if label == "source"), None)
     project = sorted(name for name in headers if name.startswith("source:"))
     units = {place_name(source, places): Path(source).resolve() for _a, _d, source in compilations}
@@ -640,7 +735,7 @@ def record_and_keys(compilations: Sequence[tuple[Sequence[str], Path, Path]], pl
         if name in NOT_COMPARED:
             entry["compared"] = False
     record: dict[str, Any] = {
-        "headers": headers, "layout": layouts.pop(), "digest": DIGEST_METHOD,
+        "headers": headers, "layout": legacy_layout, "toolchain": toolchain, "digest": DIGEST_METHOD,
         "sources": sorted(units),
     }
     if build_dir is not None:
@@ -762,12 +857,21 @@ def _spellings(record: dict) -> dict[str, list[str]]:
     return index
 
 
+def has_toolchain(record: Mapping[str, Any]) -> bool:
+    t = record.get("toolchain")
+    return (isinstance(t, dict) and isinstance(t.get("layoutFlags"), list)
+            and all(isinstance(f, str) for f in t["layoutFlags"])
+            and all(isinstance(t.get(k), str) and t[k] for k in ("compiler", "version", "cxxAbi")))
+
+
 def admits(module: dict | None, host: dict | None, accept: Iterable[str] = ()) -> dict:
     """Whether a host whose record is `host` admits a module whose record is
     `module`, given the headers whose difference the load accepts.
 
     Returns {"admitted": bool or None, "by": "interface" | "accepted" | None,
     "compared": n, "differing": [...], "accepted": [...], "reason": text};
+    toolchainCompared reports whether producer evidence was checked, and
+    toolchainNote explains what a legacy reader does not check.
     admitted is None when the records do not settle it: a host without a record
     decides by its own check, and a module without one is refused unless the
     load accepts it unchecked."""
@@ -780,14 +884,27 @@ def admits(module: dict | None, host: dict | None, accept: Iterable[str] = ()) -
         verdict["reason"] = "the module has no interface record"
         return verdict
     verdict["admitted"] = False
+    verdict["toolchainCompared"] = False
+    if "toolchain" not in host:
+        verdict["toolchainNote"] = ("the host's native reader does not compare the producer compiler family, "
+                                    "version or effective C++ ABI")
     if module.get("digest") != host.get("digest"):
         verdict["reason"] = (f"the two records were made by different versions of tools/module_interface.py "
                              f"(\"{module.get('digest')}\" and \"{host.get('digest')}\"), so their digests "
                              "do not compare")
         return verdict
-    if module.get("layout") != host.get("layout"):
-        verdict["reason"] = (f"the compiler or the options that decide type layout differ (module "
-                             f"{module.get('layout')}, host {host.get('layout')})")
+    if "toolchain" in host:
+        for role, record in (("module", module), ("host", host)):
+            if not has_toolchain(record):
+                verdict["reason"] = f"the {role} interface record lacks the compiler version, C++ ABI version or layout options"
+                return verdict
+        verdict["toolchainCompared"] = True
+        if module["toolchain"] != host["toolchain"]:
+            verdict["reason"] = (f"the compiler, C++ ABI or options that decide type layout differ (module "
+                                 f"{module['toolchain']}, host {host['toolchain']})")
+            return verdict
+    elif module.get("layout") != host.get("layout"):
+        verdict["reason"] = "the legacy layout digests differ"
         return verdict
     accepted = set(accept)
     own = host.get("headers", {})

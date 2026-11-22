@@ -6,7 +6,7 @@
 // describes the record: every header the compiler read, keyed by its place in
 // the source tree (or its absolute path outside it), with a digest of its
 // declarations, its git blob id, and how the source spelled it when a search
-// directory found it; and a digest of the options that decide type layout. A
+// directory found it; and the compiler version, C++ ABI and type-layout options. A
 // module agrees with the host when every header both read has the same digest
 // and the layouts are equal. Both read a header when they name the same file by
 // its place or by a spelling in common. Headers only one side read decide
@@ -30,6 +30,8 @@ struct InterfaceRecord {
     // Place of each header -> {digest, blob?, as?, compared?}.
     QJsonObject headers;
     QString layout;
+    QJsonObject toolchain;
+    bool toolchainSpecified = false;
     // How the header digests were made; records made differently do not compare.
     QString digestMethod;
     // The translation units, named like headers, and the build directory they

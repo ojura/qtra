@@ -1504,17 +1504,25 @@ outside it; how the source spelled it when a `-I` or `-iquote` directory found
 it (`include:agent/patch_manager.h`); a digest of its declarations, in which
 comments and whitespace do not count; and, for a header in the source tree, its
 git blob id, so the text can be fetched again from the repository. It also holds
-a digest of the options that decide type layout, and the translation units and
-build directory, for the refusal's advice. The record is a section the loader
+the compiler family and version, the effective C++ ABI version, and the options
+that affect type layout. The recorder asks each translation unit's compiler
+with its own options. A host recorded with this evidence compares it, so a
+compiler alias does not affect admission on that host. Older hosts keep
+their existing layout digest and header checks; their native readers do not
+compare the producer compiler version or C++ ABI. `compile --host` reports
+which comparison it used.
+The record also holds the translation units and the build directory, for the
+refusal's advice. The record is a section the loader
 never maps. Before loading a module the host reads the module's record from its
 file and compares it with its own, read from `/proc/self/exe`:
 
 | the module's record | what happens |
 |---|---|
-| every header both read has the same declarations, and the layout options agree | it loads, `admittedBy: interface` |
-| a header both read differs | it is refused before `dlopen`, so none of its code runs; the error names the headers and the two ways in below |
+| every header both read has the same declarations, and the compiler, C++ ABI and layout options agree | it loads, `admittedBy: interface` |
+| a header both read differs | it is refused before `dlopen`, so its code does not run; the error names the headers and the two ways in below |
 | the same, with `snippet.load` naming every differing header in `acceptHeaders` | it loads, `admittedBy: accepted`, and `acceptedHeaders` lists them |
-| the layout options or the digest method differ | it is refused, whatever `acceptHeaders` says |
+| the digest method differs, or a host with toolchain evidence sees missing or different producer evidence | it is refused, whatever `acceptHeaders` says |
+| an older host sees a different legacy layout digest | it is refused, whatever `acceptHeaders` says |
 | absent | it is refused, unless `snippet.load` says `acceptUnchecked`; then it loads, `admittedBy: unchecked` |
 
 Both sides read a header when they name the same file by its place or by a

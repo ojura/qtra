@@ -144,7 +144,13 @@ Errors worth handling separately:
 
 A module is let in when the record of the host interface it was compiled
 against agrees with the host's own record: every header both were compiled with
-has the same declarations, and the options that decide type layout are equal.
+has the same declarations. A host with toolchain evidence also requires
+matching compiler family and version, effective C++ ABI, and layout options.
+An older host keeps its legacy layout digest check, but its native reader
+does not compare the producer compiler version or C++ ABI. `compile --host`
+reports the comparison it used in `interfaceAdmission`. `acceptHeaders` and
+`acceptUnchecked` do not override a failed layout or toolchain comparison
+when both binaries have interface records.
 Both were compiled with a header when they name the same file by its place in
 the source tree or by how a source spelled it. The records are written into
 both binaries by `tools/module_interface.py`, whose docstring describes them and

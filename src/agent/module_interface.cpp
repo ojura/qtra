@@ -36,6 +36,8 @@ InterfaceRecord parseInterfaceRecord(const QByteArray& json)
     const QJsonObject object = QJsonDocument::fromJson(json).object();
     record.headers = object.value(QStringLiteral("headers")).toObject();
     record.layout = object.value(QStringLiteral("layout")).toString();
+    record.toolchain = object.value(QStringLiteral("toolchain")).toObject();
+    record.toolchainSpecified = object.contains(QStringLiteral("toolchain"));
     record.digestMethod = object.value(QStringLiteral("digest")).toString();
     for (const QJsonValue& value : object.value(QStringLiteral("sources")).toArray()) {
         record.sources.append(value.toString());
@@ -124,7 +126,36 @@ InterfaceVerdict compareInterfaces(const InterfaceRecord& module,
                              .arg(module.digestMethod, host.digestMethod);
         return verdict;
     }
-    if (module.layout != host.layout) {
+    if (host.toolchainSpecified) {
+        const auto identifiesToolchain = [](const QJsonObject& t) {
+            for (const char* key : {"compiler", "version", "cxxAbi"}) {
+                if (t.value(QLatin1String(key)).toString().isEmpty()) {
+                    return false;
+                }
+            }
+            const auto flags = t.value(QStringLiteral("layoutFlags"));
+            if (!flags.isArray()) return false;
+            for (const auto& flag : flags.toArray()) {
+                if (!flag.isString()) return false;
+            }
+            return true;
+        };
+        const bool moduleIdentified = identifiesToolchain(module.toolchain);
+        if (!moduleIdentified || !identifiesToolchain(host.toolchain)) {
+            verdict.layoutDiffers = true;
+            verdict.reason = QStringLiteral("the %1 interface record lacks the compiler version, C++ ABI version or layout options")
+                                 .arg(moduleIdentified ? QStringLiteral("host") : QStringLiteral("module"));
+            return verdict;
+        }
+        if (module.toolchain != host.toolchain) {
+            verdict.layoutDiffers = true;
+            verdict.reason = QStringLiteral("the compiler, C++ ABI or options that decide type layout "
+                                            "differ (module %1, host %2)")
+                                 .arg(QString::fromUtf8(QJsonDocument(module.toolchain).toJson(QJsonDocument::Compact)),
+                                      QString::fromUtf8(QJsonDocument(host.toolchain).toJson(QJsonDocument::Compact)));
+            return verdict;
+        }
+    } else if (module.layout != host.layout) {
         verdict.layoutDiffers = true;
         verdict.reason = QStringLiteral("the compiler or the options that decide type layout "
                                         "differ (module %1, this process %2)")

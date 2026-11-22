@@ -1185,12 +1185,14 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
                 if host_record is not None:
                     import module_interface
                     verdict = module_interface.admits(written, host_record)
+                    result["interfaceAdmission"] = verdict
                     if not verdict["admitted"]:
                         # A header read from the working tree instead of the overlay,
                         # by a relative path from a file outside it, still differs.
                         staging.unlink()
                         raise BuildOracleError(f"built {source} against the host's interface, and the host would "
-                                               f"refuse it: {verdict['reason']}")
+                                               f"refuse it: {verdict['reason']}"
+                                               + (f"; {verdict['toolchainNote']}" if "toolchainNote" in verdict else ""))
         finally:
             for unit_object in objects:
                 unit_object.unlink(missing_ok=True)

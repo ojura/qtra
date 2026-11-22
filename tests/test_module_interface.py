@@ -31,6 +31,7 @@ host was built from (LaterTree):
 from __future__ import annotations
 
 import json
+import os
 import shlex
 import shutil
 import subprocess
@@ -125,7 +126,8 @@ def tearDownModule() -> None:
 
 
 def record(headers: dict, layout: str = "L") -> dict:
-    return {"headers": headers, "layout": layout, "digest": module_interface.DIGEST_METHOD}
+    return {"headers": headers, "layout": layout, "digest": module_interface.DIGEST_METHOD,
+            "toolchain": {"compiler": "GCC", "version": "test", "cxxAbi": "1018", "layoutFlags": []}}
 
 
 class RetainedRuntime(unittest.TestCase):
@@ -187,10 +189,99 @@ class Comparison(unittest.TestCase):
         both = module_interface.admits(module, self.HOST, ["source:src/w.h", "/usr/include/q.h"])
         self.assertEqual((both["admitted"], both["by"]), (True, "accepted"))
         self.assertEqual(sorted(both["accepted"]), ["/usr/include/q.h", "source:src/w.h"])
-        other_layout = dict(record(module["headers"], layout="M"))
+        other_layout = record(module["headers"])
+        other_layout["toolchain"]["layoutFlags"] = ["-fshort-enums"]
         verdict = module_interface.admits(other_layout, self.HOST, ["source:src/w.h", "/usr/include/q.h"])
         self.assertFalse(verdict["admitted"])
         self.assertIn("layout", verdict["reason"])
+
+
+class Toolchain(unittest.TestCase):
+    def setUp(self) -> None:
+        scratch = tempfile.TemporaryDirectory(prefix="qtra-toolchain-")
+        self.addCleanup(scratch.cleanup)
+        self.tree = Path(scratch.name)
+        self.source = self.tree / "unit.cpp"
+        self.source.write_text('#include "part.h"\nint n;\n')
+        (self.tree / "part.h").write_text("struct Part { int n; };\n")
+        self.driver = shutil.which("g++")
+        if self.driver is None:
+            self.skipTest("these tests exercise GCC's ABI options")
+
+    def unit(self, driver, *flags):
+        return [str(driver), "-std=gnu++20", *flags, "-c", str(self.source)], self.tree, self.source
+
+    def recorded(self, driver, *flags):
+        return module_interface.record_for([self.unit(driver, *flags)], [("source", self.tree)])
+
+    def test_an_alias_of_the_same_compiler_agrees(self) -> None:
+        alias = self.tree / "other-driver-name"
+        alias.symlink_to(self.driver)
+        first = self.recorded(self.driver)
+        other = self.recorded(alias)
+        self.assertEqual(first["toolchain"], other["toolchain"])
+        self.assertNotEqual(first["layout"], other["layout"])
+        self.assertTrue(module_interface.admits(other, first)["admitted"])
+        together = module_interface.record_for([self.unit(self.driver), self.unit(alias)], [("source", self.tree)])
+        self.assertEqual(together["toolchain"], first["toolchain"])
+        self.assertEqual(set(together["layout"].split("+")), {first["layout"], other["layout"]})
+
+    def test_switching_the_compiler_behind_one_path_is_detected(self) -> None:
+        primary = self.recorded(self.driver)
+        other = next((driver for v in range(10, 20) if (driver := shutil.which(f"g++-{v}"))
+                      and self.recorded(driver)["toolchain"]["version"] != primary["toolchain"]["version"]), None)
+        if other is None:
+            self.skipTest("a second GCC release is required")
+        alias = self.tree / "same-driver-name"
+        alias.symlink_to(self.driver)
+        first = self.recorded(alias, "-fabi-version=2")
+        alias.unlink()
+        alias.symlink_to(other)
+        second = self.recorded(alias, "-fabi-version=2")
+        self.assertEqual(first["toolchain"]["cxxAbi"], second["toolchain"]["cxxAbi"])
+        self.assertNotEqual(first["toolchain"]["version"], second["toolchain"]["version"])
+        self.assertEqual(first["layout"], second["layout"])
+        self.assertFalse(module_interface.admits(second, first)["admitted"])
+        with self.assertRaisesRegex(RuntimeError, "one binary disagree on the compiler"):
+            module_interface.record_for([self.unit(self.driver), self.unit(alias)], [("source", self.tree)])
+
+    def test_the_effective_abi_wins_over_the_option_spelling_and_order(self) -> None:
+        baseline = self.recorded(self.driver)
+        repeated = self.recorded(self.driver, "-fabi-version=2", "-fabi-version=0")
+        self.assertEqual(repeated["toolchain"], baseline["toolchain"])
+        self.assertTrue(module_interface.admits(repeated, baseline)["admitted"])
+        old_abi = self.recorded(self.driver, "-fabi-version=0", "-fabi-version=2",
+                                "-D", "__GXX_ABI_VERSION=9999")
+        self.assertEqual(old_abi["toolchain"]["cxxAbi"], "1002")
+        self.assertFalse(module_interface.admits(old_abi, baseline)["admitted"])
+        with self.assertRaisesRegex(RuntimeError, "one binary disagree on the compiler"):
+            module_interface.record_for([self.unit(self.driver), self.unit(self.driver, "-fabi-version=2")],
+                                        [("source", self.tree)])
+
+    def test_layout_options_report_the_effective_choices(self) -> None:
+        previous = self.recorded(self.driver, "-fpack-struct=1", "-fpack-struct=2",
+                                 "-fshort-enums", "-fno-short-enums",
+                                 "-D_GLIBCXX_USE_CXX11_ABI=0", "-D_GLIBCXX_USE_CXX11_ABI=1")
+        effective = self.recorded(self.driver, "-fpack-struct=2", "-fno-short-enums",
+                                  "-D_GLIBCXX_USE_CXX11_ABI=1")
+        self.assertEqual(previous["toolchain"], effective["toolchain"])
+        self.assertNotEqual(previous["layout"], effective["layout"])
+
+    def test_legacy_readers_keep_their_original_check(self) -> None:
+        full = self.recorded(self.driver)
+        old = {k: v for k, v in full.items() if k != "toolchain"}
+        answer = module_interface.admits(full, old)
+        self.assertTrue(answer["admitted"])
+        self.assertFalse(answer["toolchainCompared"])
+        self.assertIn("native reader does not compare", answer["toolchainNote"])
+        different = self.recorded(self.driver, "-fshort-enums")
+        answer = module_interface.admits(different, old, full["headers"])
+        self.assertFalse(answer["admitted"])
+        self.assertIn("legacy layout digests differ", answer["reason"])
+
+        answer = module_interface.admits(old, full, full["headers"])
+        self.assertFalse(answer["admitted"])
+        self.assertIn("module interface record lacks the compiler version", answer["reason"])
 
 
 class BuiltFrom(unittest.TestCase):
@@ -494,11 +585,12 @@ class ModuleCheck(unittest.TestCase):
         self.host = Host(self.folder)
         self.addCleanup(self.host.close)
 
-    def build(self, name: str, header_text: str | None = None, *extra: str) -> tuple[Path, Path]:
+    def build(self, name: str, header_text: str | None = None, *extra: str,
+              uses_host_type: bool = True) -> tuple[Path, Path]:
         """A probe compiled by the build oracle, optionally against a copy of
         cube_widget.h placed first on the quoted search path."""
         source = self.folder / f"{name}.cpp"
-        source.write_text(PROBE)
+        source.write_text(PROBE if uses_host_type else PROBE.replace('#include "cube_widget.h"\n', ""))
         marker = self.folder / f"{name}.constructed"
         options = [f'--extra=-DMARKER="{marker}"', *extra]
         if header_text is not None:
@@ -544,6 +636,18 @@ class ModuleCheck(unittest.TestCase):
         self.assertEqual([s["object"] for s in shares[0]], ["identityProbe"])
         self.assertEqual(shares[1], shares[0])
 
+    def test_cmake_and_host_oracle_keep_shared_and_retained_identities(self) -> None:
+        cmake = BUILD / "agent_snippet_party_stage.so"
+        if not cmake.is_file():
+            self.skipTest("build agent_snippet_party_stage to compare its recorded identities")
+        output = self.folder / "stage-oracle.so"
+        oracle(BUILD / "compile_commands.json", "agent_snippet_party_stage.dir/stage/stage.cpp.o",
+               ROOT / "booth" / "stage" / "stage.cpp", output, "--host", str(self.host.socket))
+        original, rebuilt = module_interface.read(cmake), module_interface.read(output)
+        for field in ("layout", "toolchain", "shares", "retainedRuntime"):
+            self.assertTrue(original[field], field)
+            self.assertEqual(original[field], rebuilt[field], field)
+
     def mapped(self, path: Path) -> bool:
         return str(path) in Path(f"/proc/{self.host.process.pid}/maps").read_text()
 
@@ -562,6 +666,88 @@ class ModuleCheck(unittest.TestCase):
         loaded = self.host.ok("snippet.load", path=str(BUILD / "agent_snippet_protocol_probe.so"))
         self.assertEqual(loaded["admittedBy"], "interface", loaded)
         self.assertGreater(loaded["interfaceHeadersCompared"], 100)
+
+    def test_the_host_accepts_an_alias_of_its_compiler(self) -> None:
+        arguments = qt_compile_arguments()
+        compiler = shutil.which(arguments[0])
+        self.assertIsNotNone(compiler)
+        alias = self.folder / "compiler-alias"
+        alias.symlink_to(compiler)
+        marker = self.folder / "alias.constructed"
+        source = self.folder / "alias.cpp"
+        source.write_text(PROBE)
+        output = self.folder / "alias.so"
+        arguments[0] = str(alias)
+        arguments.append(f'-DMARKER="{marker}"')
+        subprocess.run([*arguments, "-shared", str(source), "-o", str(output)], cwd=self.folder, check=True)
+        recorded = module_interface.write_record(output, [(arguments, self.folder, source)], module_interface.trees(BUILD))
+        host = module_interface.read(Path(f"/proc/{self.host.process.pid}/exe"))
+        self.assertEqual(recorded["toolchain"], host["toolchain"])
+        self.assertTrue(module_interface.admits(recorded, host)["admitted"])
+        self.assertEqual(self.host.ok("snippet.load", path=str(output))["admittedBy"], "interface")
+        self.assertTrue(marker.exists())
+
+    @unittest.skipUnless(os.environ.get("QTRA_LEGACY_TEST_HOST"), "provide a legacy host executable")
+    def test_the_legacy_host_loads_a_module_built_against_its_target_file(self) -> None:
+        old = Path(os.environ["QTRA_LEGACY_TEST_HOST"]).resolve()
+        old_record = module_interface.read(old)
+        self.assertNotIn("toolchain", old_record)
+        legacy_dir = self.folder / "legacy"
+        legacy_dir.mkdir()
+        legacy = Host(legacy_dir, old)
+        self.addCleanup(legacy.close)
+        marker = self.folder / "legacy-host.constructed"
+        source = self.folder / "legacy-host.cpp"
+        source.write_text(PROBE.replace('#include "cube_widget.h"\n', ""))
+        output = self.folder / "legacy-host.so"
+        result = oracle(BUILD / "compile_commands.json", CONTEXT, source, output,
+                        f'--extra=-DMARKER="{marker}"', "--host", str(old))
+        verdict = json.loads(result.stdout)["interfaceAdmission"]
+        self.assertTrue(verdict["admitted"])
+        self.assertFalse(verdict["toolchainCompared"])
+        self.assertIn("native reader does not compare", verdict["toolchainNote"])
+        produced = module_interface.read(output)
+        self.assertTrue(module_interface.has_toolchain(produced))
+        self.assertEqual(produced["layout"], old_record["layout"])
+        self.assertEqual(legacy.ok("snippet.load", path=str(output))["admittedBy"], "interface")
+        self.assertTrue(marker.exists())
+
+        changed, unexpected = self.build("legacy-layout-change", None, "--extra=-fshort-enums",
+                                         uses_host_type=False)
+        changed_record = module_interface.read(changed)
+        self.assertNotEqual(changed_record["layout"], old_record["layout"])
+        self.assertIn("-fshort-enums", changed_record["toolchain"]["layoutFlags"])
+        self.assertFalse(module_interface.admits(changed_record, old_record)["admitted"])
+        with self.assertRaisesRegex(ProtocolError, "type layout"):
+            legacy.ok("snippet.load", path=str(changed))
+        self.assertFalse(unexpected.exists())
+
+    def test_the_host_refuses_a_different_effective_abi_before_mapping(self) -> None:
+        host = module_interface.read(Path(f"/proc/{self.host.process.pid}/exe"))
+        if host["toolchain"]["compiler"] != "GCC":
+            self.skipTest("this case exercises GCC's ABI override")
+        # The C ABI-only probe compiles even in the old ABI mode. The Qt
+        # headers use template features that mode does not handle.
+        changed, marker = self.build("other_abi", None, "--extra=-fabi-version=0", "--extra=-fabi-version=2",
+                                     uses_host_type=False)
+        record = module_interface.read(changed)
+        self.assertEqual(record["toolchain"]["cxxAbi"], "1002")
+        verdict = module_interface.admits(record, host, record["headers"])
+        self.assertFalse(verdict["admitted"])
+        with self.assertRaisesRegex(ProtocolError, r"compiler, C\+\+ ABI or options that decide type layout"):
+            self.host.ok("snippet.load", path=str(changed), acceptHeaders=list(record["headers"]), acceptUnchecked=True)
+        self.assertFalse(marker.exists())
+        self.assertFalse(self.mapped(changed))
+
+    def test_the_host_refuses_a_legacy_record_even_with_an_equal_layout_field(self) -> None:
+        module, marker = self.build("legacy")
+        recorded = module_interface.read(module)
+        del recorded["toolchain"]
+        module_interface.embed(module, recorded)
+        with self.assertRaisesRegex(ProtocolError, "module interface record lacks the compiler version"):
+            self.host.ok("snippet.load", path=str(module), acceptUnchecked=True)
+        self.assertFalse(marker.exists())
+        self.assertFalse(self.mapped(module))
 
     def test_a_changed_host_header_is_refused_before_anything_in_the_module_runs(self) -> None:
         original = (ROOT / "src" / "cube_widget.h").read_text()
