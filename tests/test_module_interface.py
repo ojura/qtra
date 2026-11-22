@@ -537,7 +537,7 @@ class ModuleCheck(unittest.TestCase):
         the one in its binary in everything admission compares, so a relink
         that changes no header or option leaves it, and every module's, as it
         was. sourceBlobs and revision say where the binary came from and are not
-        compared (the record's description in module_interface.py): the
+        compared (module_interface.PROVENANCE): the
         working tree's files and HEAD move after a build without a relink, so
         a recomputation reads them as they are now. What the binary shares
         comes from the join records in the linked binary (write_record), so it
@@ -545,7 +545,7 @@ class ModuleCheck(unittest.TestCase):
         embedded = module_interface.read(BUILD / "qt_runtime_cube")
         recomputed = module_interface.record_target(BUILD, "qt_runtime_cube", None)
         self.assertEqual(embedded["shares"], [])
-        where_from = ("revision", "sourceBlobs", "shares")
+        where_from = (*module_interface.PROVENANCE, "shares")
         self.assertEqual({k: v for k, v in embedded.items() if k not in where_from},
                          {k: v for k, v in recomputed.items() if k not in where_from})
 

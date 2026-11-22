@@ -57,7 +57,7 @@ in the same form, by this file and nothing else:
 
 Two records agree when every header both read has the same digest, and the
 layouts agree. sourceBlobs and revision describe where a binary came from and
-are not compared. Both read a header when they name the same file by either name:
+are not compared (PROVENANCE). Both read a header when they name the same file by either name:
 the same path, or a spelling in common, so a file one side reached through a
 search directory and the other by a relative path is still compared. A header
 only one side read decides nothing about the other's types.
@@ -534,6 +534,61 @@ def embed(binary: Path, record: dict) -> None:
         subprocess.run(["objcopy", "--remove-section", SECTION, "--add-section",
                         f"{SECTION}={data.name}", "--set-section-flags",
                         f"{SECTION}=readonly,contents", str(binary)], check=True)
+
+
+# The record's fields that say where a binary came from. Admission does not
+# compare them, and neither does same_code.
+PROVENANCE = ("revision", "sourceBlobs")
+# The note that names a build by a hash of the whole linked file, debug
+# information included, so a unit compiled again after a header edit that
+# moved only line numbers gets another one with the same code.
+BUILD_ID_NOTE = ".note.gnu.build-id"
+
+
+def same_code(installed: Path, built: Path) -> dict:
+    """Whether a module built again runs the same code as the one installed,
+    so bringing it up may keep the installed generation. Two files run the
+    same code when every section the loader maps has the same name, type,
+    flags, address and bytes, except the build ID note; their symbol tables
+    (.symtab and its strings, which name the functions the patch service
+    reaches) are equal; and their interface records are equal outside
+    PROVENANCE. A build from a later commit of unchanged code, or of a unit
+    compiled again after a header edit that changed no code, differs only in
+    the record's provenance, the build ID and the debug information.
+
+    Answers "same", "identical" (the files are byte for byte equal),
+    "differs": what differs between the files, each part named once
+    ("revision" and "sourceBlobs" for the record's provenance, "record:<field>"
+    for its other fields, "build ID", "mapped section <name>", "symbol table"
+    and "unmapped sections", the debug information and the like), and
+    "deciding": the parts of "differs" that make the code differ."""
+    a, b = elf_file.read(installed), elf_file.read(built)
+    if a == b:
+        return {"same": True, "identical": True, "differs": [], "deciding": []}
+    differs: list[str] = []
+    mapped = lambda data: {s.name: s for s in elf_file.sections(data) if s.flags & elf_file.SHF_ALLOC}
+    def contents(data: bytes, section: elf_file.Section) -> bytes:
+        return b"" if section.type == elf_file.SHT_NOBITS else data[section.offset:section.offset + section.size]
+    def shape(section: elf_file.Section) -> tuple:
+        return section.type, section.flags, section.address, section.size
+    ma, mb = mapped(a), mapped(b)
+    for name in sorted(set(ma) | set(mb)):
+        sa, sb = ma.get(name), mb.get(name)
+        if sa is None or sb is None or shape(sa) != shape(sb) or contents(a, sa) != contents(b, sb):
+            differs.append("build ID" if name == BUILD_ID_NOTE else f"mapped section {name}")
+    tables = lambda data: [(s.name, contents(data, s)) for s in elf_file.sections(data) if s.name in (".symtab", ".strtab")]
+    if tables(a) != tables(b):
+        differs.append("symbol table")
+    ra, rb = read(installed) or {}, read(built) or {}
+    for field in sorted(set(ra) | set(rb)):
+        if ra.get(field) != rb.get(field):
+            differs.append(field if field in PROVENANCE else f"record:{field}")
+    unmapped = lambda data: [(s.name, contents(data, s)) for s in elf_file.sections(data)
+                             if not s.flags & elf_file.SHF_ALLOC and s.name not in (".symtab", ".strtab", SECTION, ".shstrtab")]
+    if unmapped(a) != unmapped(b):
+        differs.append("unmapped sections")
+    deciding = [d for d in differs if d.startswith(("mapped section", "record:")) or d == "symbol table"]
+    return {"same": not deciding, "identical": False, "differs": differs, "deciding": deciding}
 
 
 def read(binary: Path) -> dict | None:

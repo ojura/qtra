@@ -40,7 +40,7 @@ predecessor handed over, and the request a module with no predecessor starts
 from. `agentctl up` attaches to the host
 on the party's socket, or starts one, and brings the modules up: it loads a
 module that is not loaded, replaces through `agentctl reload` a module whose
-loaded generation holds other bytes than its build output, and leaves the rest
+loaded generation runs other code than its build output, and leaves the rest
 (see the README's
 [Bringing a set of modules up in a host](../../README.md#bringing-a-set-of-modules-up-in-a-host)).
 The values `launch.py` decides when it runs (the state file, the base URL, the
@@ -1188,7 +1188,7 @@ python3 tools/agentctl.py --socket "$XDG_RUNTIME_DIR/larics-dj-qtra.sock" reload
   build/release/agent_snippet_party_dance.so
 ```
 
-The launcher replaces every module whose loaded generation holds other bytes
+The launcher replaces every module whose loaded generation runs other code
 than its build output, all of them in one `reload`. `reload` hands each
 outgoing generation over and releases it, in reverse order, and then runs each
 new generation in order under the executor it declares. Each of the five

@@ -5,7 +5,8 @@ The modules here are small "keepers" built in the test from one source: each
 holds one value, hands it over through the host's stash
 (include/agent/module_handover.h) and declares its executor. Built with
 KEEPER_NO_CONVENTIONS, a keeper does none of that, as most sample snippets do
-not; KEEPER_NO_EXECUTOR leaves only the executor out. Built with KEEPER_SHARED, a keeper joins an object
+not; KEEPER_NO_EXECUTOR leaves only the executor out. KEEPER_BUILD numbers a
+build in the keeper's answer, so a test can build changed code. Built with KEEPER_SHARED, a keeper joins an object
 it shares with the other keepers (include/agent/shared_object.h), whose class is
 in the test's counter.h. `agentctl up` starts a host of
 the test's own on a private display, with freed memory poisoned so that a
@@ -63,6 +64,9 @@ constexpr const char* declared = nullptr;
 #else
 constexpr const char* declared = KEEPER_EXECUTOR;
 #endif
+#ifndef KEEPER_BUILD
+#define KEEPER_BUILD 1
+#endif
 void release(const RuntimeAgentHost* host)
 {
     if (!installed) { host->complete_json(host->invocation_context, "{\"removed\":false}"); return; }
@@ -93,7 +97,7 @@ void run(const RuntimeAgentHost* host)
     if (conventions) module_handover::markInstalled(host, KEEPER_NAME);
     cameUp = true;
     if (conventions) keeper.write(handover());
-    module_handover::complete(host, {{"value", value}});
+    module_handover::complete(host, {{"value", value}, {"build", KEEPER_BUILD}});
 }
 const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnippet), KEEPER_NAME, &run, &release,
                                      declared};
@@ -151,8 +155,12 @@ class ModuleReload(unittest.TestCase):
         self.socket = self.folder / "agent.sock"
         self.pids: set[int] = set()
         self.addCleanup(self.stop_hosts)
+        # How each keeper file was built, and the number of the last build.
+        self.builds: dict[str, tuple[str, str, tuple[str, ...]]] = {}
+        self.build_number = 1
 
     def build_keeper(self, file: str, name: str, executor: str = "gui", *extra: str) -> Path:
+        self.builds[file] = (name, executor, extra)
         output = self.build / file
         compiled = subprocess.run(
             [sys.executable, str(ROOT / "tools/agentctl.py"), "--compact", "compile", "--compile-db", str(BUILD / "compile_commands.json"),
@@ -193,9 +201,13 @@ class ModuleReload(unittest.TestCase):
         return result["result"]
 
     def change(self, *files: str) -> None:
+        """Builds each keeper file again with changed code: its answer names
+        another build (KEEPER_BUILD)."""
+        self.build_number += 1
         for file in files:
-            with (self.build / file).open("ab") as module:
-                module.write(b"\0")
+            name, executor, extra = self.builds[file]
+            extra = tuple(token for token in extra if not token.startswith("-DKEEPER_BUILD="))
+            self.build_keeper(file, name, executor, *extra, f"-DKEEPER_BUILD={self.build_number}")
 
     def keepers(self) -> dict:
         for file, name, executor in (("a.so", "keeper a", "gui"), ("b.so", "keeper b", "render"), ("c.so", "keeper c", "gui")):
@@ -279,6 +291,45 @@ class ModuleReload(unittest.TestCase):
         self.assertNotEqual(recovered["pid"], fourth["pid"])
         self.assertEqual([m["action"] for m in recovered["modules"]], ["loaded"] * 3)
         self.assertEqual([m["result"]["value"] for m in recovered["modules"]], ["after the crash", "from the manifest", ""])
+
+    def test_up_keeps_a_rebuild_of_the_same_code_and_replaces_changed_code(self) -> None:
+        # A module built again from unchanged code after a commit differs from
+        # the installed generation's file in its record's revision, and after
+        # an edit that moved only line numbers in its build ID and debug
+        # information too. up keeps the installed generation and says in what
+        # the files differ; a build of changed code replaces it.
+        manifest = {"host": "qt_runtime_cube", "modules": [{"path": "a.so", "request": {"value": "kept"}}]}
+        self.build_keeper("a.so", "keeper a")
+        first = self.up(manifest)
+        installed = first["modules"][0]["id"]
+        source = self.folder / "keeper.cpp"
+        source.write_text("\n" + KEEPER)
+        self.build_keeper("a.so", "keeper a")
+        record = module_interface.read(self.build / "a.so")
+        module_interface.embed(self.build / "a.so", {**record, "revision": {"commit": "1" * 40, "differsFromCommit": []}})
+
+        status, plan = agentctl(self.environment, self.socket, "up", "--plan", str(self.folder / "manifest.json"),
+                                "--build-dir", str(self.build))
+        self.assertEqual(status, 0, plan)
+        (entry,) = plan["modules"]
+        self.assertEqual(entry["action"], "would reuse", entry)
+        self.assertIn("revision", entry["sameCodeDespite"])
+        self.assertIn("build ID", entry["sameCodeDespite"])
+        self.assertNotIn("codeDiffers", entry)
+        kept = self.up(manifest)
+        self.assertEqual([(m["action"], m["id"]) for m in kept["modules"]], [("reused", installed)])
+        self.assertIn("revision", kept["modules"][0]["sameCodeDespite"])
+
+        self.change("a.so")
+        status, plan = agentctl(self.environment, self.socket, "up", "--plan", str(self.folder / "manifest.json"),
+                                "--build-dir", str(self.build))
+        (entry,) = plan["modules"]
+        self.assertEqual(entry["action"], "would replace", entry)
+        self.assertIn("mapped section .text", entry["codeDiffers"])
+        replaced = self.up(manifest)
+        (module,) = replaced["modules"]
+        self.assertEqual((module["action"], module["current"]), ("replaced", installed))
+        self.assertEqual(module["result"], {"value": "kept", "build": self.build_number})
 
     def test_a_reload_of_several_modules_hands_all_over_before_any_new_one_runs(self) -> None:
         manifest = self.keepers()

@@ -883,8 +883,20 @@ def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[
     return code, [entry["result"] for entry in entries], shared
 
 
-def file_digest(path: Path) -> str:
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+def code_comparison(plan: JsonObject) -> JsonObject:
+    """What up's report says about the comparison of an installed generation's
+    file with the build output: a module kept although its file differs says
+    in what (sameCodeDespite), and one replaced for its code says what made the
+    code differ (codeDiffers)."""
+    compared = plan.get("compared")
+    if not compared or compared.get("identical"):
+        return {}
+    if plan["action"] == "reuse":
+        return {"sameCodeDespite": compared["differs"]}
+    found: JsonObject = {"codeDiffers": compared["deciding"]}
+    if compared.get("note"):
+        found["comparison"] = compared["note"]
+    return found
 
 
 def generations_of(source: Path, modules: list[JsonObject]) -> list[JsonObject]:
@@ -1166,13 +1178,17 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
 
     A module with no installed generation is loaded from a fresh copy and run
     with the manifest's defaults and request, the request's fields over the
-    defaults'. A module whose installed generation was loaded from bytes other
-    than the build output's is replaced through reload_modules, all such
-    modules in one call, and comes up with what its predecessor handed over,
-    plus each default field the handover lacks. The rest are left as they are. The file a generation was loaded from
-    is the record of what it holds: a fresh copy keeps those bytes, while the
-    build output's own path holds whatever was built last, so a generation
-    loaded from it counts as changed.
+    defaults'. A module whose installed generation runs other code than the
+    build output (module_interface.same_code) is replaced through
+    reload_modules, all such modules in one call, and comes up with what its
+    predecessor handed over, plus each default field the handover lacks. The
+    rest are left as they are, also when their files differ only in where they
+    came from (the record's provenance, the build ID, debug information),
+    which the report says under sameCodeDespite; a replaced module's entry says
+    what made its code differ under codeDiffers. The file a generation was
+    loaded from is the record of what it holds: a fresh copy keeps those bytes,
+    while the build output's own path holds whatever was built last, so a
+    generation loaded from it counts as changed.
 
     The modules it loads or replaces bring the shared objects they join at
     their identities, and shared_closure adds every module that stays and joins
@@ -1198,6 +1214,11 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
         if generations:
             name = max(generations, key=lambda m: int(m["id"])).get("name", "")
             current, found = current_generation(client, name, modules)
+        # An installed generation is kept when the build output runs the same
+        # code (module_interface.same_code): a relink after a commit, or a
+        # unit compiled again after an edit that changed no code, differs
+        # only in the record's provenance, the build ID and debug information.
+        compared = None
         if current is None:
             action = "load"
         elif not reload:
@@ -1206,11 +1227,14 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
             action = "replace"
         else:
             try:
-                action = "reuse" if file_digest(Path(current["path"])) == file_digest(source) else "replace"
-            except OSError:
+                compared = module_interface.same_code(Path(current["path"]), source)
+                action = "reuse" if compared["same"] else "replace"
+            except (OSError, ValueError) as error:
+                compared = {"same": False, "identical": False, "differs": [], "deciding": [],
+                            "note": f"the installed generation's file could not be compared: {error}"}
                 action = "replace"
         plan = {"spec": spec, "source": source, "request": request, "defaults": defaults, "current": current,
-                "found": found, "action": action}
+                "found": found, "action": action, "compared": compared}
         if action != "reuse":
             plan["predicted"] = module_interface.admits(module_interface.read(source), host_record)
         plans.append(plan)
@@ -1258,6 +1282,7 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
             if plan["current"] is not None:
                 entry["current"] = str(plan["current"]["id"])
                 entry["currentFrom"] = plan["found"]
+            entry.update(code_comparison(plan))
             if plan.get("predicted"):
                 entry["predictedAdmission"] = plan["predicted"]
             if plan.get("sharedObject"):
@@ -1322,6 +1347,7 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
         if plan["current"] is not None:
             entry["current"] = str(plan["current"]["id"])
             entry["currentFrom"] = plan["found"]
+        entry.update(code_comparison(plan))
         result = plan.get("result") or {}
         if plan["action"] != "reuse":
             entry["id"] = str((result.get("loaded") or {}).get("moduleId", ""))
@@ -1745,8 +1771,9 @@ def build_parser() -> argparse.ArgumentParser:
         "up",
         help="attach to the host on --socket, or start one, and bring a manifest's modules up in it",
         description="Loads each module of the manifest that has no installed generation, replaces "
-                    "through reload each whose installed generation was loaded from other bytes than "
-                    "its build output, and leaves the rest. After a crash it starts a new host and "
+                    "through reload each whose installed generation runs other code than its build "
+                    "output, and leaves the rest, also a module whose file differs only in where it "
+                    "came from (sameCodeDespite in the report). After a crash it starts a new host and "
                     "brings the same modules up again.",
     )
     up.add_argument("manifest", help='JSON: {"host": <binary>, "name": <hello name>, "modules": [{"path", "request"}]}')

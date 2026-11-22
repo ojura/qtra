@@ -23,6 +23,7 @@ if __name__ == "__main__":
 SHT_SYMTAB = 2
 SHT_NOBITS = 8
 SHT_DYNSYM = 11
+SHF_ALLOC = 0x2  # the loader maps the section
 
 
 class ElfError(RuntimeError):
@@ -34,6 +35,7 @@ class Section:
     index: int
     name: str
     type: int
+    flags: int
     address: int
     offset: int
     size: int
@@ -59,10 +61,10 @@ def sections(data: bytes) -> list[Section]:
     raw = [struct.unpack_from("<IIQQQQIIQQ", data, header_offset + i * entry_size) for i in range(count)]
     names_at = raw[names_index][4] if names_index < count else 0
     found = []
-    for index, (name, kind, _flags, address, offset, size, link, _info, _align, entry) in enumerate(raw):
+    for index, (name, kind, flags, address, offset, size, link, _info, _align, entry) in enumerate(raw):
         end = data.index(b"\0", names_at + name) if names_at else names_at
         found.append(Section(index, data[names_at + name:end].decode("ascii", "replace") if names_at else "",
-                             kind, address, offset, size, link, entry))
+                             kind, flags, address, offset, size, link, entry))
     return found
 
 

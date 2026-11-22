@@ -1344,14 +1344,26 @@ A module's `defaults` are its configuration, which it gets at every bring-up,
 and its `request` is the state a generation with no predecessor starts from. A
 module with no installed generation is loaded from a fresh copy and run with
 both, the request's fields over the defaults'. A module whose installed
-generation was loaded from bytes other than its build output's is replaced
-through `reload`, all such modules in one call, and comes up with what its
+generation runs other code than its build output is replaced through `reload`,
+all such modules in one call, and comes up with what its
 predecessor handed over; each default field the handover lacks is added
 (`defaultsAdded` in the report), so a field the manifest gained since the
 predecessor came up reaches the new generation, while what the handover holds
 stays as it was. When the predecessor handed nothing over, the defaults and the
-request apply as for a module loaded fresh. The rest are left as they are. The file a generation was loaded from is the record
-of its bytes: a fresh copy keeps them, while the build output's own path holds
+request apply as for a module loaded fresh. The rest are left as they are.
+
+Two files run the same code when every section the loader maps has the same
+name, type, flags, address and bytes, apart from the build ID note, their
+symbol tables are equal, and their interface records are equal apart from the
+fields that say where a binary came from (`revision` and `sourceBlobs`,
+`module_interface.PROVENANCE`); `module_interface.same_code` states the rule. A
+module linked again after a commit, or compiled again after a header edit that
+changed only line numbers or comments, differs from the installed generation's
+file only in those fields, its build ID and its debug information, so it is
+kept, and its entry in the report and in `--plan` lists what differs under
+`sameCodeDespite`. A replaced module's entry lists what made its code differ
+under `codeDiffers`. The file a generation was loaded from is the record of its
+bytes: a fresh copy keeps them, while the build output's own path holds
 whatever was built last, so a generation loaded from it counts as changed, once.
 
 Before it loads anything, `up` asks `tools/module_interface.py` whether the host
