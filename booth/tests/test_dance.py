@@ -2052,6 +2052,7 @@ REGISTRY_PROBE = r"""#include "agent/agent_abi.h"
 namespace {
 void run(const RuntimeAgentHost* host) {
     using namespace scene;
+    using namespace party;
     auto* cube=static_cast<CubeWidget*>(host->find_qobject(host->agent_context,"cubeView"));
     const auto request=QJsonDocument::fromJson(QByteArray(host->request_json(host->invocation_context))).object();
     if(request.contains("front")) {
