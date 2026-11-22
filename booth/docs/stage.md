@@ -837,7 +837,14 @@ An element in motion (the queue's cards passing, the photograph fading, a
 cover that arrived after its song coming in) is drawn in the stage's
 time-driven pass, from an image of it rendered once for the move, over its own
 region only. The cached layer, which holds everything at rest, is drawn again
-when an element starts or ends a move, not on every frame of it.
+when an element starts or ends a move, not on every frame of it. The frame draws
+a moving element exactly while the layer was drawn without it, whatever the clock
+says at that paint, so an element is never missing from a frame between the end
+of its move and the layer taking it over (`queuePassage.layerLeftOut`,
+`spritesLastFrame`). The overlay ticks with each frame the cube renders, through a
+queued connection to `CubeWidget::frameRendered`, so what moves on it is drawn with
+the scene's frames at the display's rate; a timer ticks only while no frame comes
+(`tickCount`).
 
 ### Easing
 

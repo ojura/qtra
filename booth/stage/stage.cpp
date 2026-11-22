@@ -4217,8 +4217,15 @@ public:
         cube->installEventFilter(this);
         clock_.start();
         frame_.setTimerType(Qt::PreciseTimer);
+        // The overlay moves with the cube's frames: each frame the cube
+        // renders, at the display's rate, runs one tick right after it, so
+        // what moves on the overlay is drawn with the same frame as the scene
+        // under it and not on a clock of its own. The connection is queued, so
+        // the tick runs after the cube's paint and never inside it. The timer
+        // ticks only while no frame comes, as when the window is not drawn.
         frame_.setInterval(Pace::frameMs);
-        connect(&frame_, &QTimer::timeout, this, [this] { tick(); });
+        connect(&frame_, &QTimer::timeout, this, [this] { if (!ticked_.isValid() || ticked_.elapsed() >= Pace::frameMs) tick(); });
+        connect(cube_, &CubeWidget::frameRendered, this, [this] { tick(); }, Qt::QueuedConnection);
         poll_.setInterval(Pace::pollMs);
         connect(&poll_, &QTimer::timeout, this, [this] { readState(); updatePlaybackControl(); });
         poll_.start();
@@ -4461,7 +4468,7 @@ public:
                 {QStringLiteral("caption"), cue_.text}, {QStringLiteral("captionSeconds"), cue_.seconds},
                 {QStringLiteral("pendingCaptions"), des_ ? des_->waiting(QStringLiteral("cue")) : 0},
                 {QStringLiteral("effect"), effectIndex_}, {QStringLiteral("effectError"), effectError_},
-                {QStringLiteral("fileError"), fileError_}, {QStringLiteral("paintCount"), QString::number(paints_)}, {QStringLiteral("overlayPaintMs"), paintMs_}, {QStringLiteral("overlayLayerPaints"), qint64(layerPaints_)},
+                {QStringLiteral("fileError"), fileError_}, {QStringLiteral("paintCount"), QString::number(paints_)}, {QStringLiteral("tickCount"), QString::number(ticks_)}, {QStringLiteral("overlayPaintMs"), paintMs_}, {QStringLiteral("overlayLayerPaints"), qint64(layerPaints_)},
                 {QStringLiteral("requestUrl"), requestUrl()},
                 {QStringLiteral("djCursorPixels"), cube_->window()->cursor().pixmap().width()},
                 {QStringLiteral("tooltip"), toolTip_ ? toolTip_->status() : QJsonObject{}},
@@ -5130,7 +5137,8 @@ protected:
     bool queuePassing() const { return queueProgress() < 1; }
     void drawQueue(QPainter& p, double w, double h, double u, QColor orange, QColor white)
     {
-        if (queuePassing()) {
+        layerLeftQueue_ = queuePassing();
+        if (layerLeftQueue_) {
             // The cards pass in the time-driven pass (drawQueuePassage); the
             // layer records the cards standing at their new places, for
             // status and for the panels an act keeps clear of, and draws none.
@@ -5155,10 +5163,17 @@ protected:
     // (animatedRegion), each card from a sprite rendered once for the passage
     // (queueSprite): a frame copies images, it lays out no text.
     static constexpr double spriteMargin = 2; // pixels around a card for its edge
+    // A moving element is drawn by the frame exactly while the cached layer
+    // was drawn without it (layerLeftQueue_, layerLeftCover_,
+    // layerLeftBook_), whatever the clock says at this paint: the layer is
+    // drawn again only at the next tick, so an element whose move ended
+    // between two ticks stays drawn here at its end until the layer takes
+    // it over, and is never missing from a frame.
     void drawQueuePassage(QPainter& p, double w, double h, double u)
     {
-        if (!queuePassing()) return;
-        const double progress = queueProgress();
+        passageSprites_ = 0;
+        if (!layerLeftQueue_) return;
+        const double progress = std::min(1.0, queueProgress());
         const auto passage = queuePassage(queueBefore_, w, u);
         for (const auto& move : passage.moves) {
             const auto card = queueCardMove(move, passage, w, h, u);
@@ -5205,6 +5220,7 @@ protected:
     void drawQueueSprite(QPainter& p, int place, const QJsonObject& track, const QRectF& box, QPointF offset, double shown, double u)
     {
         if (shown <= 0 || box.isEmpty()) return;
+        ++passageSprites_;
         const QImage& sprite = queueSprite(place, track, box, u);
         p.save(); p.setOpacity(p.opacity() * shown);
         p.drawImage(box.topLeft() + offset - QPointF(spriteMargin, spriteMargin), sprite); p.restore();
@@ -5281,7 +5297,8 @@ protected:
             }
         }
         return {{QStringLiteral("progress"), progress}, {QStringLiteral("seconds"), scene::Fade::seconds},
-                {QStringLiteral("passStrength"), scene::Fade::passStrength}, {QStringLiteral("cards"), cards}};
+                {QStringLiteral("passStrength"), scene::Fade::passStrength}, {QStringLiteral("cards"), cards},
+                {QStringLiteral("layerLeftOut"), layerLeftQueue_}, {QStringLiteral("spritesLastFrame"), passageSprites_}};
     }
     // A card of the song playing at `playing`, in its own layout unit `cu`,
     // at opacity `shown`.
@@ -5300,6 +5317,7 @@ protected:
         // fade's pace (scene::Fade), drawn meanwhile in the time-driven pass
         // (drawMovingCover); one read before its song is there with it.
         coverRect_ = cover; coverCardOpacity_ = p.opacity();
+        layerLeftCover_ = !artwork_.isNull() && !coverShown_.shown();
         if (!artwork_.isNull() && coverShown_.shown()) drawCover(p, cover);
         else { p.setPen(alpha(orange, C::noteAlpha)); p.setFont(stageFont(C::noteSize * cu)); p.drawText(cover, Qt::AlignCenter, QStringLiteral("♪")); }
         const double inset = C::textInset * cu, right = C::textRight * cu;
@@ -5748,7 +5766,7 @@ private:
     bool coverMoving() const { return !artwork_.isNull() && !coverShown_.hidden() && !coverShown_.shown(); }
     void drawMovingCover(QPainter& p)
     {
-        if (!coverMoving() || coverRect_.isEmpty()) return;
+        if (!layerLeftCover_ || artwork_.isNull() || coverRect_.isEmpty()) return;
         p.save(); p.setOpacity(coverCardOpacity_ * coverShown_.value()); drawCover(p, coverRect_); p.restore();
     }
     // The songs that can start next are the ones on the queue strip: the
@@ -6457,6 +6475,7 @@ private:
     }
     void tick()
     {
+        ticked_.restart(); ++ticks_;
         // The waits move with the frame; what they show changes only once
         // they have lasted (scene::Fade::Wait).
         const double waited = lapSeconds(waitClock_);
@@ -6492,7 +6511,7 @@ private:
         const QString rest = QString(restOf(bookShown_)) + restOf(coverShown_) + (queuePassing() ? QLatin1Char('p') : QLatin1Char('r'));
         if (rest != restKey_) {
             restKey_ = rest;
-            if (!bookMoving()) bookSprite_ = {};
+            if (!bookMoving() && !layerLeftBook_) bookSprite_ = {};
             if (!queuePassing()) queueSprites_.clear();
             invalidateLayer();
         }
@@ -6530,9 +6549,10 @@ private:
         // Lyrics advance with the playback clock.
         if (!lyricsCard_.hidden() || !lyricsLeavingImage_.isNull()) add(lyricsCard(w, h, u));
         // Elements in motion, drawn from sprites in the time-driven pass.
-        if (queuePassing()) add(queuePassageBounds(w, h, u));
-        if (coverMoving()) add(coverRect_);
-        if (bookMoving()) { prepareBookSprite(w, h, u); add(bookSpriteBounds_); }
+        if (queuePassing() || layerLeftQueue_) add(queuePassageBounds(w, h, u));
+        if (coverMoving() || layerLeftCover_) add(coverRect_);
+        if (bookMoving()) prepareBookSprite(w, h, u);
+        if ((bookMoving() || layerLeftBook_) && !bookSprite_.isNull()) add(bookSpriteBounds_);
         if (countdownActive()) add(countdownRect(w, h, u));
         return region;
     }
@@ -8549,7 +8569,9 @@ private:
         {
             QPainter sprite(&whole); sprite.setRenderHint(QPainter::Antialiasing); sprite.setRenderHint(QPainter::TextAntialiasing);
             scene::Fade::Level rest(true); std::swap(rest, bookShown_);
+            bookSpritePainter_ = &sprite;
             drawBook(sprite, w, h, u, warm());
+            bookSpritePainter_ = nullptr;
             std::swap(rest, bookShown_);
         }
         bookSpriteBounds_ = (bookImage_ | bookCaption_).adjusted(-spriteMargin, -spriteMargin, spriteMargin, spriteMargin);
@@ -8560,12 +8582,13 @@ private:
     }
     void drawMovingBook(QPainter& p)
     {
-        if (!bookMoving() || bookSprite_.isNull()) return;
+        if (!layerLeftBook_ || bookSprite_.isNull()) return;
         p.save(); p.setOpacity(bookShown_.value()); p.drawImage(bookSpriteBounds_.topLeft(), bookSprite_); p.restore();
     }
     QRectF drawBook(QPainter& p, double w, double h, double u, QColor orange)
     {
         bookImage_ = bookCaption_ = QRectF();
+        if (!lyricsImaging_ && &p != bookSpritePainter_) layerLeftBook_ = bookMoving();
         if (book_.isNull() || !bookShown_.shown()) return {};
         const auto book = state_.value(QStringLiteral("bookMoment")).toObject();
         const QRectF card(0, 0, w, h);
@@ -8670,6 +8693,11 @@ private:
     QHash<QString, QImage> queueSprites_;                  // the queue's cards rendered for their passage
     QImage bookSprite_;                                    // the photograph rendered for its fade
     QRectF bookSpriteBounds_;
+    // What the cached layer was last drawn without, for the frame to draw
+    // (drawQueuePassage); and how many queue sprites the last frame drew.
+    bool layerLeftQueue_ = false, layerLeftCover_ = false, layerLeftBook_ = false;
+    int passageSprites_ = 0;
+    QPainter* bookSpritePainter_ = nullptr;
     QString restKey_;                                      // which moving elements were at rest when the layer was drawn
     QHash<QString, qint64> coverRetryAt_;                  // when a cover whose read failed may be read again
     QCache<QString, QImage> artworkCache_{Cover::cachedCovers};
@@ -8713,6 +8741,8 @@ private:
     // card's while its lines or their clock are not there yet.
     scene::Fade::Wait playbackWait_, lyricsWait_;
     QElapsedTimer waitClock_;
+    QElapsedTimer ticked_;   // since the last tick, from a cube frame or the timer
+    quint64 ticks_ = 0;
     QString playbackWaitWords_;                                  // what the controls' wait says, kept while it fades out
     QString lyricsWaitLabel_, lyricsWaitReason_, lyricsWaitHint_; // what the lyrics card's wait says, kept while it fades out
     int lyricsWaitHintLines_ = 1;

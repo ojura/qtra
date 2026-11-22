@@ -3386,6 +3386,16 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
                         "the queue's cards did not take their next places")
         during = self.run_stage()
         check(during["queuePassage"])
+        # While the cached layer is drawn without the queue's cards, every
+        # frame draws them, also after the passage's clock ends and before the
+        # layer takes them over again: a frame never shows the strip empty.
+        deadline = time.time() + 3
+        while time.time() < deadline:
+            passage = self.run_stage()["queuePassage"]
+            if passage["layerLeftOut"]:
+                self.assertGreater(passage["spritesLastFrame"], 0, "a frame drew the strip without its cards")
+            elif passage["progress"] == 1:
+                break
         # The cards pass in the time-driven pass from images rendered once;
         # the cached layer is drawn when the passage starts and when it ends,
         # not on every frame of it.
