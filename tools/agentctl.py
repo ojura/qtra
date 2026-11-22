@@ -994,10 +994,8 @@ def shared_closure(client: "AgentClient", files: list[Path], replaced: list[str 
     for a module with no installed generation. The objects
     the files join, at the identities their records list, are the target. A
     module that stays in the host joins in the same step when the host's index
-    shows it joined to a target object at another identity, or when its record
-    was made before shares were recorded and it read a target object's
-    defining header: such a module reaches the object without a join, so it
-    holds an object of its own. Each is rebuilt (`rebuild`, by default
+    shows it joined to a target object at another identity. Each is rebuilt
+    (`rebuild`, by default
     rebuild_joiner) in the checkout the files' build tree was configured for,
     and the objects it joins in turn join the target, until the set is closed.
 
@@ -1091,10 +1089,6 @@ def shared_closure(client: "AgentClient", files: list[Path], replaced: list[str 
                        for e in joins.get(module_id, [])
                        if e["object"] in target and e["identity"] != target[e["object"]]["identity"]]
             record = current_records.get(module_id)
-            if record is not None and "shares" not in record:
-                read = set(record.get("headers", {}))
-                reasons += [f"built before shares were recorded, and it reads {share['header']}, which defines "
-                            f"{name}" for name, share in sorted(target.items()) if share.get("header") in read]
             if reasons:
                 needed.append((module_id, module, record, reasons))
         if not needed:

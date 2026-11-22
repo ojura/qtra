@@ -1171,13 +1171,7 @@ reload come up one after another, when a reload is told to keep a split
 (`--allow-layout-split`), and in the test build below. The first module of the
 new identity creates its objects beside the old ones, and the old objects stay
 until the last module of the old identity is released. The cube keeps its
-children in creation order. A
-module built before identities were recorded finds a registry by a layout
-number in a property (`partySceneAbi`, `partyCommandsAbi`,
-`partyFormationAbi`), which the objects `qtra::join` makes do not hold, so it
-keeps using the objects that modules like it made, and agentctl reloads it
-together with every module that joins a registry whose header it read. For as
-long as both identities exist:
+children in creation order. For as long as both identities exist:
 
 - Two scenes draw in every frame the cube renders, in the order they were
   created, each with its own frame hook, timer, front layer, atlas, fence and

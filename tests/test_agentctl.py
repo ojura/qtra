@@ -800,8 +800,7 @@ SCENE_HEADER = "source:include/demo/scene.h"
 class SharedClosureTests(unittest.TestCase):
     """shared_closure, which reload and up run before anything is loaded: a
     module that stays in the host and joins an object of the reload at another
-    identity, or reaches it without a join because it was built before shares
-    were recorded, is rebuilt and reloaded with the rest; a join that a
+    identity is rebuilt and reloaded with the rest; a join that a
     released generation still holds is a fault and is left alone; and files or
     rebuilt modules that disagree on an identity are refused unless a split is
     allowed. The host is a fake that answers module.list, stash.get and
@@ -830,13 +829,10 @@ class SharedClosureTests(unittest.TestCase):
         self.module_interface.embed(path, record)
         return path
 
-    def record(self, unit: str, shares: list[dict] | None, headers: tuple[str, ...] = ()) -> dict:
-        made = {"headers": {name: {"digest": "d"} for name in headers}, "layout": "L",
+    def record(self, unit: str, shares: list[dict], headers: tuple[str, ...] = ()) -> dict:
+        return {"headers": {name: {"digest": "d"} for name in headers}, "layout": "L",
                 "digest": self.module_interface.DIGEST_METHOD, "sources": [f"source:{unit}"],
-                "buildDir": str(self.build)}
-        if shares is not None:
-            made["shares"] = shares
-        return made
+                "buildDir": str(self.build), "shares": shares}
 
     @staticmethod
     def scene(identity: str) -> list[dict]:
@@ -869,7 +865,7 @@ class SharedClosureTests(unittest.TestCase):
                     for name, identity, joiners in self.index]}
             raise AssertionError(command)
 
-    def module(self, module_id: str, name: str, unit: str, shares: list[dict] | None,
+    def module(self, module_id: str, name: str, unit: str, shares: list[dict],
                headers: tuple[str, ...] = ()) -> dict:
         path = self.elf(f"{name}-{module_id}.so", self.record(unit, shares, headers))
         return {"id": module_id, "kind": "snippet", "name": name, "path": str(path), "hadSuccessfulRun": True}
@@ -912,17 +908,6 @@ class SharedClosureTests(unittest.TestCase):
         shared = shared_closure(host, [new_stage], ["4"], plan_only=True, rebuild=self.rebuild_to("b" * 16))
         self.assertEqual(self.rebuilt, [])
         self.assertEqual([(a["replace"], a["action"]) for a in shared["added"]], [("5", "would rebuild")])
-
-    def test_a_module_built_before_shares_joins_when_it_read_the_header(self) -> None:
-        legacy = self.module("2", "orbit", "snippets/orbit_sphere.cpp", None, (SCENE_HEADER,))
-        unrelated = self.module("3", "clock", "snippets/clock.cpp", None, ("source:include/other.h",))
-        stage = self.module("4", "stage", "booth/stage/stage.cpp", None, (SCENE_HEADER,))
-        host = self.Host([legacy, unrelated, stage], {"orbit": "2", "clock": "3", "stage": "4"}, [], self.names)
-        new_stage = self.elf("stage.so", self.record("booth/stage/stage.cpp", self.scene("b" * 16), (SCENE_HEADER,)))
-        shared = shared_closure(host, [new_stage], ["4"], rebuild=self.rebuild_to("b" * 16))
-        self.assertNotIn("refused", shared)
-        self.assertEqual(self.rebuilt, ["2"])
-        self.assertIn("built before shares were recorded", shared["added"][0]["reasons"][0])
 
     def test_a_join_a_released_generation_still_holds_is_a_fault(self) -> None:
         old = self.module("2", "stage", "booth/stage/stage.cpp", self.scene("a" * 16), (SCENE_HEADER,))

@@ -52,10 +52,7 @@ in the same form, by this file and nothing else:
            (include/agent/shared_object.h), one per class it joins: the
            object's name, the header that defines the class, and the identity
            of that code as this module compiled it, which write_record also
-           writes into the module's join record. Empty when it joins none,
-           and absent from a record made before shares were recorded, whose
-           module reaches a shared object without a join (agentctl counts such
-           a module as a joiner of every shared object whose header it read).
+           writes into the module's join record. Empty when it joins none.
            shared_splits compares identities; admission does not.
 
 Two records agree when every header both read has the same digest, and the
