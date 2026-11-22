@@ -784,6 +784,42 @@ a change of mind halfway never jumps. Interface elements that answer the
 user's own typing, such as the Magic box's panel, use the rule's shorter
 `responseSeconds` (0.17 s).
 
+An element that goes to another place fades on its way instead of sliding
+the whole way, since a full slide across the party screen is a large motion
+for someone watching it (`Fade::pass`): it fades out at its old place while
+travelling `travelShare` (40%) of the way towards the new one, and fades in at
+the new place from 40% of the way back. When the queue changes, as when the
+next song starts, each queue card passes to its new place this way, numbered
+as it was while it leaves and numbered anew as it arrives. A card new on the
+strip comes from the place to its right, a card that left the queue goes
+towards the place to its left, and a card pushed past the strip's end goes
+towards the place past it. Stage status `queuePassage` gives the passage's
+`progress` (1 once the cards stand), its `seconds` and `travelShare`, and each
+card that changes its place with its places `from` and `to` (counted from 1,
+0 where it is not on the strip) and whether it `left` the queue;
+`queuePreview` and the stage's text and panels give each card at the place it
+goes to. The Magic box's panel unfolds from the same 60% of its height that
+leaves it 40% to travel.
+
+### Easing
+
+How every change eases over time is one policy, `party_scene::Ease` in
+`include/demo/party_scene.h`, read by the stage, the dance, the board and the
+Qt animations of the stage's panels; how long a change takes stays with the
+change, and a fade takes `Fade`'s pace. A change that starts and ends at rest
+(every fade and crossfade, a queue card's passage, the lens's zoom and the
+board's rings growing and its lights and tours coming and going) eases in
+and out (`inOut`, smoothstep). A fade that runs along with a motion or a
+flash and ends with it (the confetti, the delivered record on the deck, the
+board's rings and flashes and the ripples on its floor) and the stadium
+card's fade change at a steady rate (`steady`). The board's docks approach their places
+exponentially (`approach`); a performer or a prop moving out of the way
+follows `party_motion` (`booth/stage/motion.h`). The Magic box's panel grows
+and its list scrolls to the chosen row as answers to the user's input,
+starting at full speed and settling (`settle`); its highlight springs past its
+row by about 4% of the move and back (`spring`); the panel fades with
+`responseFade` and the chat scrolls to new content with `scrollToNew`.
+
 The scene composites with it. A sprite has an opacity, and an owner opens a
 fade group (`Frame::group`) around the actors that come and go together. The
 scene fades a group in when it starts to appear, and when it stops appearing

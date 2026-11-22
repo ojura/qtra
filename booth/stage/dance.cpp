@@ -994,7 +994,7 @@ private:
         using B = Burst;
         const double age = t - burstStart_;
         if (age < 0 || age > B::life) return;
-        const double fade = std::clamp((B::life - age) / B::fade, 0.0, 1.0);
+        const double fade = party_scene::Ease::steady((B::life - age) / B::fade);
         for (int i = 0; i < B::pieces; ++i) {
             const double r1 = fraction(i * B::firstSpread), r2 = fraction(i * B::secondSpread + B::secondFrom), r3 = fraction(i * B::thirdSpread + B::thirdFrom);
             const double flight = age - r3 * B::delay;
@@ -1548,7 +1548,8 @@ private:
                                                font.pixelSize() * S::smallestShare);
             frame.text.insert(QStringLiteral("dance.stadium.card"), party_text::record(words));
             frame.add(QStringLiteral("dance.stadium.card"), party_scene::groundDepth(S::firstRow), [&](QPainter& p) {
-                p.save(); p.setOpacity(std::clamp(std::min((phase - S::cardFrom) / S::cardFade, (S::cardUntil - phase) / S::cardFade), 0.0, 1.0));
+                using party_scene::Ease;
+                p.save(); p.setOpacity(std::min(Ease::steady((phase - S::cardFrom) / S::cardFade), Ease::steady((S::cardUntil - phase) / S::cardFade)));
                 p.setPen(QPen(color(2), stadiumCardOutline(u))); p.setBrush(DanceInk::dark()); p.drawRoundedRect(card, S::corner * u, S::corner * u);
                 p.setPen(S::wordsInk()); party_text::draw(p, words);
                 p.restore();

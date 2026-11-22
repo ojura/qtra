@@ -26,7 +26,6 @@
 #include <QDir>
 #include <QDockWidget>
 #include <QElapsedTimer>
-#include <QEasingCurve>
 #include <QFile>
 #include <QFileInfo>
 #include <QFileSystemWatcher>
@@ -100,6 +99,7 @@ namespace {
 using party_text::rectJson;
 constexpr double pi = 3.14159265358979323846;
 using party_scene::arcUnits;
+using party_scene::Ease;
 using party_scene::lapSeconds;
 using party_scene::msPerSecond;
 using party_scene::nsPerMs;
@@ -116,7 +116,6 @@ double layoutUnit(double w, double h)
     using L = StageLayout;
     return std::clamp(std::min(w / L::referenceWidth, h / L::referenceHeight), L::smallestUnit, L::largestUnit);
 }
-double smooth(double x) { x = unit(x); return x * x * (3.0 - 2.0 * x); }
 double number(const QJsonObject& o, const char* key, double fallback)
 {
     const double value = o.value(QLatin1String(key)).toDouble(fallback);
@@ -203,12 +202,30 @@ struct Header {
 // empty, the mood line takes its place: the call for requests at the left,
 // nextShare of the pane wide, and the mood from moodFrom to the right margin
 // (moodShare, the rest of the width).
+//
+// When the queue changes, as when the next song starts, each card goes to
+// its new place by the scene's passage (party_scene::Fade::pass): it fades
+// out at its old place, numbered as it was, while it travels part of the way
+// towards the new one, and fades in at the new place, numbered anew, from
+// part of the way back. A card new on the strip comes from the place to its
+// right; a card that left the queue goes towards the place to its left, and
+// one pushed past the strip towards the place past its end.
 struct QueueStrip {
     static constexpr int mostCards = 4, shadeMiddleAlpha = 190;
     static constexpr double shade = 110, shadeMiddle = .35, cardWidth = 250, gap = 8, bottom = 70, height = 62, opacity = .92;
     static constexpr double numberLeft = 8, numberWidth = 25, textLeft = 38, textRight = 8;
     static constexpr double titleTop = 5, titleHeight = 28, detailTop = 34, detailHeight = 23;
     static constexpr double moodBottom = 34, moodHeight = 24, nextShare = .68, moodFrom = .71, moodShare = 1 - moodFrom;
+    // How many cards fit on a pane `w` wide.
+    static int fitting(double w, double u) { return std::clamp(int(w / (cardWidth * u)), 1, mostCards); }
+    // The box of the card at `place` (0 for the first) while `shown` cards
+    // share the strip; a place before the first or past the last is where a
+    // card there would stand.
+    static QRectF box(int place, int shown, double w, double h, double u)
+    {
+        const double margin = StageLayout::margin * u, space = gap * u, cell = (w - 2 * margin - space * (shown - 1)) / shown;
+        return QRectF(margin + place * (cell + space), h - bottom * u, cell, height * u);
+    }
 };
 // The playback button and its status line above the song card's right end,
 // and the row of shortcut buttons from beside them to the right margin, no
@@ -1354,26 +1371,25 @@ inline QList<QTextLayout::FormatRange> keyFormats(int keyLength, const QColor& k
 // first row is the default target even before an arrow key picks one.
 class MagicList final : public QListWidget {
 public:
-    // The highlight springs to its row in slideMs, overshooting by
-    // `overshoot`, and pops in over popMs; the list scrolls to a row in
+    // The highlight springs to its row in slideMs (party_scene::Ease::spring)
+    // and pops in over popMs; the list scrolls to a row in
     // scrollMs and keeps scrollMargin pixels around it; rows open and close
     // one step every paceMs. The highlight is warm on the left and cool on
     // the right, quieter (defaultStrength) on the default target.
     struct Motion {
         static constexpr int slideMs = 260, popMs = 420, scrollMs = 200, paceMs = 16, scrollMargin = 6;
-        static constexpr double overshoot = 1.05, defaultStrength = .55, warm = .20, cool = .07, edge = .34;
+        static constexpr double defaultStrength = .55, warm = .20, cool = .07, edge = .34;
     };
     explicit MagicList(QWidget* parent) : QListWidget(parent)
     {
-        QEasingCurve spring(QEasingCurve::OutBack); spring.setOvershoot(Motion::overshoot);
-        slide_.setDuration(Motion::slideMs); slide_.setEasingCurve(spring);
+        slide_.setDuration(Motion::slideMs); slide_.setEasingCurve(Ease::spring());
         connect(&slide_, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) {
             highlight_ = value.toRectF(); viewport()->update();
         });
         pop_.setDuration(Motion::popMs); pop_.setStartValue(0.0); pop_.setEndValue(1.0);
         connect(&pop_, &QVariantAnimation::valueChanged, this, [this] { viewport()->update(); });
         scroll_ = new QPropertyAnimation(verticalScrollBar(), QByteArrayLiteral("value"), this);
-        scroll_->setDuration(Motion::scrollMs); scroll_->setEasingCurve(QEasingCurve::OutCubic);
+        scroll_->setDuration(Motion::scrollMs); scroll_->setEasingCurve(Ease::settle());
         const auto later = [this] { QTimer::singleShot(0, this, [this] { retarget(false); }); };
         connect(model(), &QAbstractItemModel::rowsInserted, this, later);
         connect(model(), &QAbstractItemModel::rowsRemoved, this, later);
@@ -1874,7 +1890,7 @@ public:
     explicit MagicPanel(QWidget* parent) : QWidget(parent)
     {
         setAttribute(Qt::WA_NoSystemBackground); setAutoFillBackground(false);
-        grow_.setDuration(growMs); grow_.setEasingCurve(QEasingCurve::OutCubic);
+        grow_.setDuration(growMs); grow_.setEasingCurve(Ease::settle());
         connect(&grow_, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) { apply(value.toDouble()); });
     }
     // The content area's natural height; the panel follows it up to the room
@@ -1904,7 +1920,7 @@ public:
         hiding_ = !shown;
         auto* opacity = new QPropertyAnimation(fade, QByteArrayLiteral("opacity"), fade);
         opacity->setDuration(int(party_scene::Fade::responseSeconds * msPerSecond * std::abs((shown ? 1.0 : 0.0) - from)));
-        opacity->setStartValue(from); opacity->setEndValue(shown ? 1.0 : 0.0); opacity->setEasingCurve(QEasingCurve::InOutQuad);
+        opacity->setStartValue(from); opacity->setEndValue(shown ? 1.0 : 0.0); opacity->setEasingCurve(Ease::responseFade());
         connect(opacity, &QPropertyAnimation::finished, this, [this, fade, shown] {
             if (graphicsEffect() != fade) return;
             if (!shown && hiding_) { grow_.stop(); setVisible(false); hiding_ = false; }
@@ -1949,9 +1965,10 @@ private:
         update();
     }
     QVariantAnimation grow_;
-    // The panel's smallest height, its height before it learns its content's,
-    // and the share of its height it unfolds from.
-    static constexpr double smallest = 56, firstHeight = 120, unfoldsFrom = .6;
+    // The panel's smallest height and its height before it learns its
+    // content's. It unfolds from the share of its height that leaves it
+    // party_scene::Fade::travelShare of the way to travel.
+    static constexpr double smallest = 56, firstHeight = 120, unfoldsFrom = 1 - party_scene::Fade::travelShare;
     double surface_ = 0, target_ = firstHeight;
     bool hiding_ = false;   // fading out after setShown(false); hidden when the fade ends
 };
@@ -2122,7 +2139,7 @@ public:
         chat_->verticalScrollBar()->setObjectName(QStringLiteral("partyChatScroll"));
         chatScroll_ = new QPropertyAnimation(chat_->verticalScrollBar(), QByteArrayLiteral("value"), this);
         chatScroll_->setObjectName(QStringLiteral("partyChatScrollAnimation"));
-        chatScroll_->setEasingCurve(QEasingCurve::InOutCubic);
+        chatScroll_->setEasingCurve(Ease::scrollToNew());
         connect(chatScroll_, &QAbstractAnimation::stateChanged, this, [this](QAbstractAnimation::State state, QAbstractAnimation::State) {
             if (state != QAbstractAnimation::Stopped || chatScrollRuns_.empty() || chatScrollRuns_.back().ended >= 0) return;
             auto& run = chatScrollRuns_.back();
@@ -4362,6 +4379,17 @@ public:
     }
     void applyState(const QJsonObject& state)
     {
+        // A change of the queue starts its cards' passage to their new
+        // places (QueueStrip); the first state this stage reads only places
+        // them.
+        const auto queueThen = state_.value(QStringLiteral("queue")).toArray(), queueNow = state.value(QStringLiteral("queue")).toArray();
+        const auto keys = [](const QJsonArray& queue) {
+            QStringList result;
+            for (const auto& track : queue) result.append(queueKey(track.toObject()));
+            return result;
+        };
+        if (queueKnown_ && keys(queueThen) != keys(queueNow)) { queueBefore_ = queueThen; queueChanged_ = seconds(); }
+        queueKnown_ = true;
         state_ = state;
         if (desk_) desk_->setGuestInput(guestInputOf(state_));
         // The scene's state is a condition the rules read: while the scene is
@@ -4470,6 +4498,7 @@ public:
         }
         result.insert(QStringLiteral("shortcutControls"), shortcutStatus);
         result.insert(QStringLiteral("queuePreview"), queuePreview_);
+        result.insert(QStringLiteral("queuePassage"), queuePassageStatus());
         result.insert(QStringLiteral("requestCardBounds"), rectJson(requestRect_));
         result.insert(QStringLiteral("qrBounds"), rectJson(qrBounds_));
         result.insert(QStringLiteral("bookImageBounds"), rectJson(bookImage_));
@@ -4793,7 +4822,7 @@ protected:
         // finale pops in, then fades out at that pace.
         using party_scene::Fade;
         if (left > 0) {
-            p.setOpacity(Fade::ease(age / Fade::seconds));
+            p.setOpacity(Ease::inOut(age / Fade::seconds));
             const double second = left - std::floor(left);                     // 1 → 0 within each second
             const double beat = std::pow(second, C::beatSharpness);           // a short swell at each tick
             const QString digits = QString::number(int(std::ceil(left)));
@@ -4807,7 +4836,7 @@ protected:
                        Qt::AlignCenter, 1, radius * C::smallestDigits);
         } else {
             const double finale = -left;                                      // 0 → finaleSeconds
-            const double grow = smooth(std::min(1.0, finale / finalePopSeconds)), fade = Fade::ease((finaleSeconds - finale) / Fade::seconds);
+            const double grow = Ease::inOut(std::min(1.0, finale / finalePopSeconds)), fade = Ease::inOut((finaleSeconds - finale) / Fade::seconds);
             const auto card = finaleCard(w, h, u);
             p.setOpacity(fade);
             // The entrance scales the finished card, so the words keep the
@@ -5010,34 +5039,8 @@ protected:
         queuePreview_ = {};
         using Q = QueueStrip;
         const auto queue = state_.value(QStringLiteral("queue")).toArray();
-        if (!queue.isEmpty()) {
-            const int count = std::min(int(queue.size()), std::clamp(int(w / (Q::cardWidth * u)), 1, Q::mostCards));
-            const double gap = Q::gap * u, cell = (w - 2 * margin - gap * (count - 1)) / count;
-            const double textWidth = cell - (Q::textLeft + Q::textRight) * u;
-            for (int i = 0; i < count; ++i) {
-                const auto track = queue[i].toObject();
-                const QRectF box(margin + i * (cell + gap), h - Q::bottom * u, cell, Q::height * u);
-                drawPanel(p, QStringLiteral("stage.queue.%1").arg(i + 1), box, orange, Q::opacity);
-                const QString card = QStringLiteral("queue.%1.").arg(i + 1);
-                p.setPen(orange);
-                drawFitted(p, card + QStringLiteral("number"), QString::number(i + 1), uiFont(u, UiMetrics::icon, true),
-                           QRectF(box.x() + Q::numberLeft * u, box.y(), Q::numberWidth * u, box.height()), Qt::AlignLeft | Qt::AlignVCenter);
-                p.setPen(white);
-                const auto title = drawFitted(p, card + QStringLiteral("title"), text(track, "title"), uiFont(u, UiMetrics::body, true),
-                                              QRectF(box.x() + Q::textLeft * u, box.y() + Q::titleTop * u, textWidth, Q::titleHeight * u),
-                                              Qt::AlignLeft | Qt::AlignVCenter);
-                const QString detail = text(track, "status") == QStringLiteral("pending") ? QStringLiteral("Zahtjev čeka DJ-a") : text(track, "artist");
-                p.setPen(StageInk::queueDetail());
-                const auto detailFit = drawFitted(p, card + QStringLiteral("detail"), detail, uiFont(u, UiMetrics::secondary),
-                                                  QRectF(box.x() + Q::textLeft * u, box.y() + Q::detailTop * u, textWidth, Q::detailHeight * u),
-                                                  Qt::AlignLeft | Qt::AlignVCenter);
-                queuePreview_.append(QJsonObject{{QStringLiteral("title"), text(track, "title")},
-                    {QStringLiteral("titleFontPixels"), title.font.pixelSize()},
-                    {QStringLiteral("detailFontPixels"), detailFit.font.pixelSize()},
-                    {QStringLiteral("uid"), text(track, "uid")}, {QStringLiteral("bounds"), rectJson(box)}});
-            }
-            return;
-        }
+        drawQueue(p, w, h, u, orange, white);
+        if (!queue.isEmpty()) return;
         p.setPen(StageInk::mood());
         const auto mood = state_.value(QStringLiteral("mood")).toObject();
         QString moodLabel = text(mood, "label", QStringLiteral("Dobra frekvencija"));
@@ -5054,6 +5057,148 @@ protected:
         fullScreenKey.format.setFontWeight(QFont::Bold); fullScreenKey.format.setForeground(cyan);
         drawFitted(p, QStringLiteral("mood.label"), moodLine, uiFont(u, UiMetrics::secondary),
                    QRectF(w * Q::moodFrom, moodTop, w * Q::moodShare - margin, Q::moodHeight * u), Qt::AlignRight | Qt::AlignVCenter, 1, -1, 0, {fullScreenKey});
+    }
+    // A queue card's places before the queue's last change and now, counted
+    // from 0, with the cards on the strip then (`shownBefore`) and now
+    // (`shown`). `from` is -1 for a card that was not on the strip; `to` is
+    // -1 for a card that left the queue and `shown` for one now past the
+    // strip's end.
+    struct QueueMove { QJsonObject track; int from = -1, to = -1; };
+    struct QueuePassage { std::vector<QueueMove> moves; int shownBefore = 0, shown = 0; double progress = 1; };
+    static QString queueKey(const QJsonObject& track) { return text(track, "uid", text(track, "uri") + QLatin1Char('\n') + text(track, "title")); }
+    // How far the queue's passage has come, from 0 when the queue changed to
+    // 1 once its cards stand at their new places.
+    double queueProgress() const { return std::clamp((seconds() - queueChanged_) / party_scene::Fade::seconds, 0.0, 1.0); }
+    // Each card's move from the queue `before` to the queue now.
+    QueuePassage queuePassage(const QJsonArray& before, double w, double u) const
+    {
+        using Q = QueueStrip;
+        const auto queue = state_.value(QStringLiteral("queue")).toArray();
+        QueuePassage result;
+        result.progress = queueProgress();
+        result.shown = std::min(int(queue.size()), Q::fitting(w, u));
+        result.shownBefore = std::min(int(before.size()), Q::fitting(w, u));
+        QHash<QString, int> now;
+        for (int i = 0; i < queue.size(); ++i) now.insert(queueKey(queue[i].toObject()), i);
+        QSet<QString> was;
+        for (int i = 0; i < result.shownBefore; ++i) {
+            const auto track = before[i].toObject();
+            const int to = now.value(queueKey(track), -1);
+            was.insert(queueKey(track));
+            result.moves.push_back({track, i, to < 0 ? -1 : std::min(to, result.shown)});
+        }
+        for (int i = 0; i < result.shown; ++i)
+            if (const auto track = queue[i].toObject(); !was.contains(queueKey(track))) result.moves.push_back({track, -1, i});
+        return result;
+    }
+    // Where a queue card is drawn on its move: the box it leaves and the box
+    // it stands in now (empty where it is not on the strip), whether it stays
+    // where it was, and where its move starts and ends: its old place, or the
+    // place to the right of its new one, and its new place, the place past
+    // the strip's end, or the place to the left of its old one.
+    struct QueueCardMove { QRectF from, to; QPointF origin, destination; bool still = false; };
+    static QueueCardMove queueCardMove(const QueueMove& move, const QueuePassage& passage, double w, double h, double u)
+    {
+        using Q = QueueStrip;
+        QueueCardMove result;
+        const bool stands = move.to >= 0 && move.to < passage.shown;
+        if (stands) result.to = Q::box(move.to, passage.shown, w, h, u);
+        if (move.from >= 0) result.from = Q::box(move.from, passage.shownBefore, w, h, u);
+        result.still = stands && move.from == move.to && result.from == result.to;
+        result.origin = move.from >= 0 ? result.from.topLeft() : Q::box(move.to + 1, passage.shown, w, h, u).topLeft();
+        result.destination = move.to >= 0 ? Q::box(move.to, passage.shown, w, h, u).topLeft()
+                                           : Q::box(move.from - 1, passage.shownBefore, w, h, u).topLeft();
+        return result;
+    }
+    // The queue's cards at their places, or passing to them while the queue
+    // changes (QueueStrip).
+    void drawQueue(QPainter& p, double w, double h, double u, QColor orange, QColor white)
+    {
+        const double progress = queueProgress();
+        const auto passage = queuePassage(progress < 1 ? queueBefore_ : state_.value(QStringLiteral("queue")).toArray(), w, u);
+        for (const auto& move : passage.moves) {
+            const auto card = queueCardMove(move, passage, w, h, u);
+            if (card.still || progress >= 1) {
+                if (!card.to.isEmpty()) drawQueueCard(p, move.to, move.track, card.to, {}, 1, u, orange, white, true);
+                continue;
+            }
+            const auto pass = party_scene::Fade::pass(card.origin, card.destination, progress);
+            if (!card.from.isEmpty())
+                drawQueueCard(p, move.from, move.track, card.from, pass.leavingAt - card.from.topLeft(), pass.leaving, u, orange, white, false);
+            if (!card.to.isEmpty())
+                drawQueueCard(p, move.to, move.track, card.to, pass.arrivingAt - card.to.topLeft(), pass.arriving, u, orange, white, true);
+        }
+    }
+    // One queue card at `place` (0 for the first), laid out in `box` and
+    // drawn moved by `offset` at `shown` of its opacity. The card that
+    // stands at its place now is recorded for status at that place and
+    // published there as a panel; a copy leaving its old place is drawn only.
+    void drawQueueCard(QPainter& p, int place, const QJsonObject& track, const QRectF& box, QPointF offset, double shown,
+                       double u, QColor orange, QColor white, bool stands)
+    {
+        using Q = QueueStrip;
+        if (shown <= 0 && !stands) return;
+        QMap<QString, QJsonObject> unrecorded;
+        QMap<QString, QJsonObject>* const recorded = textPass_;
+        if (!stands) textPass_ = &unrecorded;
+        p.save(); p.translate(offset); p.setOpacity(p.opacity() * shown);
+        panelShape(p, box, orange, Q::opacity);
+        const QString card = QStringLiteral("queue.%1.").arg(place + 1);
+        const double textWidth = box.width() - (Q::textLeft + Q::textRight) * u;
+        p.setPen(orange);
+        drawFitted(p, card + QStringLiteral("number"), QString::number(place + 1), uiFont(u, UiMetrics::icon, true),
+                   QRectF(box.x() + Q::numberLeft * u, box.y(), Q::numberWidth * u, box.height()), Qt::AlignLeft | Qt::AlignVCenter);
+        p.setPen(white);
+        const auto title = drawFitted(p, card + QStringLiteral("title"), text(track, "title"), uiFont(u, UiMetrics::body, true),
+                                      QRectF(box.x() + Q::textLeft * u, box.y() + Q::titleTop * u, textWidth, Q::titleHeight * u),
+                                      Qt::AlignLeft | Qt::AlignVCenter);
+        const QString detail = text(track, "status") == QStringLiteral("pending") ? QStringLiteral("Zahtjev čeka DJ-a") : text(track, "artist");
+        p.setPen(StageInk::queueDetail());
+        const auto detailFit = drawFitted(p, card + QStringLiteral("detail"), detail, uiFont(u, UiMetrics::secondary),
+                                          QRectF(box.x() + Q::textLeft * u, box.y() + Q::detailTop * u, textWidth, Q::detailHeight * u),
+                                          Qt::AlignLeft | Qt::AlignVCenter);
+        p.restore();
+        textPass_ = recorded;
+        if (!stands) return;
+        recordPanel(QStringLiteral("stage.queue.%1").arg(place + 1), box);
+        queuePreview_.append(QJsonObject{{QStringLiteral("title"), text(track, "title")},
+            {QStringLiteral("titleFontPixels"), title.font.pixelSize()},
+            {QStringLiteral("detailFontPixels"), detailFit.font.pixelSize()},
+            {QStringLiteral("uid"), text(track, "uid")}, {QStringLiteral("bounds"), rectJson(box)}});
+    }
+    // The queue's last passage for status: how far it has come, and each
+    // card that changed its place, with its places counted from 1 (0 where it
+    // is not on the strip), whether it left the queue, its boxes, where its
+    // leaving copy ends and its arriving copy starts, and the two copies'
+    // places and strengths now. A card that stays where it was is left out.
+    QJsonObject queuePassageStatus() const
+    {
+        const double w = width(), h = height(), u = layoutUnit(w, h);
+        const auto point = [](QPointF at) { return QJsonArray{at.x(), at.y()}; };
+        QJsonArray cards;
+        double progress = 1;
+        if (queueChanged_ > longAgo) {
+            const auto passage = queuePassage(queueBefore_, w, u);
+            progress = passage.progress;
+            for (const auto& move : passage.moves) {
+                const auto card = queueCardMove(move, passage, w, h, u);
+                if (card.still) continue;
+                using party_scene::Fade;
+                const auto now = Fade::pass(card.origin, card.destination, passage.progress);
+                cards.append(QJsonObject{{QStringLiteral("uid"), text(move.track, "uid")}, {QStringLiteral("title"), text(move.track, "title")},
+                    {QStringLiteral("from"), move.from + 1}, {QStringLiteral("to"), card.to.isEmpty() ? 0 : move.to + 1},
+                    {QStringLiteral("left"), move.to < 0},
+                    {QStringLiteral("fromBounds"), card.from.isEmpty() ? QJsonValue() : QJsonValue(rectJson(card.from))},
+                    {QStringLiteral("toBounds"), card.to.isEmpty() ? QJsonValue() : QJsonValue(rectJson(card.to))},
+                    {QStringLiteral("origin"), point(card.origin)}, {QStringLiteral("destination"), point(card.destination)},
+                    {QStringLiteral("leavesTo"), point(Fade::pass(card.origin, card.destination, 1).leavingAt)},
+                    {QStringLiteral("arrivesFrom"), point(Fade::pass(card.origin, card.destination, 0).arrivingAt)},
+                    {QStringLiteral("leavingAt"), point(now.leavingAt)}, {QStringLiteral("arrivingAt"), point(now.arrivingAt)},
+                    {QStringLiteral("leaving"), card.from.isEmpty() ? 0.0 : now.leaving}, {QStringLiteral("arriving"), card.to.isEmpty() ? 0.0 : now.arriving}});
+            }
+        }
+        return {{QStringLiteral("progress"), progress}, {QStringLiteral("seconds"), party_scene::Fade::seconds},
+                {QStringLiteral("travelShare"), party_scene::Fade::travelShare}, {QStringLiteral("cards"), cards}};
     }
     // A card of the song playing at `playing`, in its own layout unit `cu`,
     // at opacity `shown`.
@@ -6023,10 +6168,12 @@ private:
         // its time-driven parts change, so only their regions are repainted; the
         // previous regions are included so that finished elements are erased.
         const QRegion animated = animatedRegion(t);
-        // The photograph fades in and out at the scene's pace
-        // (party_scene::Fade); the layer is drawn again while it moves.
+        // The photograph fades in and out, and the queue's cards pass to new
+        // places, at the scene's pace (party_scene::Fade); the layer is drawn
+        // again while either moves, and once more as the queue's cards stand.
         const double bookElapsed = lapSeconds(bookClock_);
-        if (bookShown_.advance(bookVisible(), bookElapsed)) invalidateLayer();
+        const bool bookMoves = bookShown_.advance(bookVisible(), bookElapsed);
+        if (bookMoves || t - queueChanged_ < party_scene::Fade::seconds + fadeRepaintSlack) invalidateLayer();
         else if (!(animated + animated_).isEmpty()) update(animated + animated_);
         animated_ = animated;
     }
@@ -6108,7 +6255,7 @@ private:
         using C = Caption;
         const double age = seconds() - cueStart_;
         using party_scene::Fade;
-        const double opacity = std::min(Fade::ease(age / Fade::seconds), Fade::ease((cue_.seconds - age) / Fade::seconds));
+        const double opacity = std::min(Ease::inOut(age / Fade::seconds), Ease::inOut((cue_.seconds - age) / Fade::seconds));
         p.save(); p.setOpacity(opacity);
         const QRectF card = captionRect(w, h, u);
         drawPanel(p, QStringLiteral("stage.caption"), card, orange, C::opacity);
@@ -6258,7 +6405,7 @@ private:
                 // on the side it comes from, so its flight does not cross it.
                 // On the way it steps out of the act's text like a performer
                 // that flies (clearShift).
-                const double fade = std::min(1.0, (S::recordFlight - handed) / S::recordFade), delivered = smooth(handed / S::recordLands);
+                const double fade = Ease::steady((S::recordFlight - handed) / S::recordFade), delivered = Ease::inOut(handed / S::recordLands);
                 const double radius = S::record * u * graphicsScale(), turn = t * S::recordSpin;
                 const QPointF pickup = pose.at + RobotDrawing::cargo(delivery.kind) * pose.scale;
                 const QPointF deck(w * centreX, h * S::deckRow);
@@ -6447,7 +6594,7 @@ private:
     static constexpr double centreX = .5;
     double lanePlace(const Delivery& delivery, double t) const
     {
-        return delivery.from + (delivery.to - delivery.from) * smooth((t - delivery.moveStart) / std::max(DeliveryLane::smallestMove, delivery.moveSeconds));
+        return delivery.from + (delivery.to - delivery.from) * Ease::inOut((t - delivery.moveStart) / std::max(DeliveryLane::smallestMove, delivery.moveSeconds));
     }
     void moveDelivery(Delivery& delivery, double to, double t, double secondsPerLength)
     {
@@ -6580,7 +6727,7 @@ private:
     {
         const double away = awaySince_[std::size_t(kind)];
         using party_scene::Fade;
-        return away >= 0 ? 1 - Fade::ease((t - away) / Fade::seconds) : Fade::ease((t - backSince_[std::size_t(kind)]) / Fade::seconds);
+        return away >= 0 ? 1 - Ease::inOut((t - away) / Fade::seconds) : Ease::inOut((t - backSince_[std::size_t(kind)]) / Fade::seconds);
     }
     // A record or a message delivered automatically, by whichever robot the
     // dispatcher picks. A newer one replaces one that is still waiting.
@@ -6856,7 +7003,7 @@ private:
         using party_scene::Fade;
         const double told = t - delivery.phaseStart;
         const auto bubble = deliveryBubble(w, h, u, delivery, t);
-        p.save(); p.setOpacity(std::min(Fade::ease(told / Fade::seconds), Fade::ease((tellSeconds - told) / Fade::seconds)));
+        p.save(); p.setOpacity(std::min(Ease::inOut(told / Fade::seconds), Ease::inOut((tellSeconds - told) / Fade::seconds)));
         using B = DeliveryBubble;
         drawPanel(p, QStringLiteral("stage.bubble"), bubble.box, orange, B::opacity);
         line(p, bubble.anchor, bubble.tip, alpha(orange, B::pointer), B::pointerWidth);
@@ -8165,6 +8312,11 @@ private:
     qint64 artworkRetryAt_ = 0, playbackRefreshAfter_ = 0;
     bool lyricsMode_ = false;
     QJsonArray queuePreview_;
+    // The queue's cards before its last change, when it came, and whether
+    // the stage has read a queue yet (QueueStrip's passage).
+    QJsonArray queueBefore_;
+    double queueChanged_ = longAgo;
+    bool queueKnown_ = false;
     QString trackClockKey_;
     double trackClockPosition_ = 0, trackClockStamp_ = 0, trackClockDuration_ = 0;
     bool trackClockKnown_ = false, trackClockPlaying_ = false, trackClockTrusted_ = false;

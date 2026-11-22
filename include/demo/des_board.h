@@ -783,7 +783,6 @@ public:
         return QPen(withAlpha(colour, alpha), width, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
     }
 
-    static double smooth(double x) { x = std::clamp(x, 0.0, 1.0); return x * x * (3 - 2 * x); }
     // A sine wave between 0 and 1.
     static double wave(double phase) { return .5 + .5 * std::sin(phase); }
     static double seconds(qint64 ms) { return double(ms) / msPerSecond; }
@@ -793,7 +792,7 @@ public:
     static constexpr double flashGathering = .5;
     static double flash(double since)
     {
-        return std::clamp(since < gathers ? since / gathers * flashGathering : 1 - (since - gathers) / flashDecaySeconds, 0.0, 1.0);
+        return since < gathers ? Ease::steady(since / gathers) * flashGathering : 1 - Ease::steady((since - gathers) / flashDecaySeconds);
     }
     static constexpr int smallestFont = 6;
     static QFont font(double pixels, bool bold = true)
@@ -992,7 +991,7 @@ private:
         else lensLevel_ = std::max(target, lensLevel_ - dt * msPerSecond / double(lensSinkMs));
         if (lensLevel_ >= 1 && before < 1) lensOpenedAt_ = now;
         if (lensLevel_ <= 0) lensFlow_ = -1;
-        focus_.lens = smooth(lensLevel_);
+        focus_.lens = Ease::inOut(lensLevel_);
     }
     // When the controller last did anything: its newest logged event.
     static qint64 quietFrom(const DesMirror& des) { return des.events().empty() ? std::numeric_limits<qint64>::min() / 2 : des.events().back().at; }
@@ -1080,7 +1079,7 @@ private:
         // A new layout fades in over the one before it.
         const double adopted = std::chrono::duration<double>(std::chrono::steady_clock::now() - adoptedAt_).count();
         if (!fadeFrom_.isNull() && adopted < fadeSeconds) {
-            p.setOpacity(1 - smooth(adopted / fadeSeconds));
+            p.setOpacity(1 - Ease::inOut(adopted / fadeSeconds));
             p.drawImage(QRectF(fadeArea_.topLeft() - area_.board.topLeft(), fadeArea_.size()), fadeFrom_);
             p.setOpacity(1);
         } else if (!fadeFrom_.isNull()) fadeFrom_ = QImage();
@@ -1094,7 +1093,7 @@ private:
                 const double since = seconds(now - rules[r].lastFired);
                 const int flow = nodes_[std::size_t(nodeOf_[RuleNode][r])].flow;
                 if (since < 0 || since > focusSeconds || flow < 0) continue;
-                active[std::size_t(flow)] = std::max(active[std::size_t(flow)], smooth(since / veilRise) * smooth((focusSeconds - since) / veilFall));
+                active[std::size_t(flow)] = std::max(active[std::size_t(flow)], Ease::inOut(since / veilRise) * Ease::inOut((focusSeconds - since) / veilFall));
             }
             const double strongest = active.empty() ? 0 : *std::max_element(active.begin(), active.end());
             p.setPen(Qt::NoPen);
@@ -1114,7 +1113,7 @@ private:
         p.setOpacity(1);
         // What the new layout added glows for a moment.
         if (adopted < addedSeconds) {
-            const double glow = 1 - smooth(adopted / addedSeconds);
+            const double glow = 1 - Ease::inOut(adopted / addedSeconds);
             for (const int i : added_) {
                 const Node& node = nodes_[std::size_t(i)];
                 using A = Look::Added;
@@ -1130,7 +1129,7 @@ private:
             using L = Look::TourTerm;
             const Term& term = terms_[std::size_t(focus_.term)];
             const double local = focusLocal(now), length = focusLength();
-            const double strength = smooth(local / tourTermEase) * smooth((length - local) / tourTermEase);
+            const double strength = Ease::inOut(local / tourTermEase) * Ease::inOut((length - local) / tourTermEase);
             if (term.block >= 0) {
                 const Block& block = blocks_[std::size_t(term.block)];
                 const QRectF rows(grid_.left, block.top, grid_.cell * double(rules.size()), std::max(1, block.rows) * grid_.cell);
@@ -1145,7 +1144,7 @@ private:
                 if (node.condition || node.kind != term.kind) continue;
                 if (term.kind == RuleNode && rules[std::size_t(node.index)].dispatch < 0) continue;
                 const double across = node.at.x() / std::max(1.0, area_.board.width()) * sweepAcross;
-                const double light = strength * smooth((local - sweepDelay - across) / sweepRise);
+                const double light = strength * Ease::inOut((local - sweepDelay - across) / sweepRise);
                 if (light <= invisible) continue;
                 p.setPen(stroke(Ink::board(), L::placeAlpha * light, L::placePen * u)); p.setBrush(Qt::NoBrush);
                 if (node.kind == RuleNode) p.drawRoundedRect(padded(node.glyph, L::barPad * u), L::barCorner * u, L::barCorner * u);
@@ -1161,7 +1160,7 @@ private:
             if (since < 0 || since > columnSeconds) continue;
             const QRectF column = grid_.columns[r];
             const double fade = since < columnHoldSeconds ? 1.0 : 1 - (since - columnHoldSeconds) / (columnSeconds - columnHoldSeconds);
-            const double upper = smooth(since / gathers), lower = smooth((since - gathers) / (arrives - gathers));
+            const double upper = Ease::inOut(since / gathers), lower = Ease::inOut((since - gathers) / (arrives - gathers));
             const double xTop = blocks_[std::size_t(grid_.x)].top, xBottom = xTop + grid_.cell;
             patch(QRectF(column.left(), column.top(), column.width(), (xTop - column.top()) * upper), fade);
             if (since >= gathers * Look::Column::xRowAt) patch(QRectF(column.left(), xTop - halfPixel, column.width(), grid_.cell + 2 * halfPixel), fade);
@@ -1202,7 +1201,7 @@ private:
             using B = Look::BlockName;
             using K = Look::BlockLabel;
             const double local = focusLocal(now), length = focusLength();
-            const double strength = smooth(local / tourMapEase) * smooth((length - local) / tourMapEase);
+            const double strength = Ease::inOut(local / tourMapEase) * Ease::inOut((length - local) / tourMapEase);
             const double big = B::pixels * u, shrunk = K::pixels / B::pixels;
             const double grown = shrunk + (1 - shrunk) * strength;
             p.setOpacity(strength);
@@ -1306,7 +1305,7 @@ private:
             using R = Look::TourRule;
             const int bar = nodeOf_[RuleNode][std::size_t(focus_.rule)];
             const double local = focusLocal(now), length = focusLength();
-            const double strength = fade * smooth(local / tourRuleEase) * smooth((length - local) / tourRuleEase);
+            const double strength = fade * Ease::inOut(local / tourRuleEase) * Ease::inOut((length - local) / tourRuleEase);
             p.setPen(stroke(nodes_[std::size_t(bar)].colour.lighter(Ink::lighterArc), R::arcAlpha * strength, R::arcPen * unit_)); p.setBrush(Qt::NoBrush);
             for (const int index : arcsOf_[std::size_t(bar)]) if (arcs_[std::size_t(index)].path.size() >= 2) p.drawPolyline(arcs_[std::size_t(index)].path);
             p.setPen(Qt::NoPen); p.setBrush(withAlpha(Ink::light(), R::barAlpha * strength));
@@ -1463,8 +1462,8 @@ private:
             // and round each place it is going to mark. It fades as the dots
             // arrive.
             using N = Look::Hint;
-            const double hint = since < 0 ? smooth((since + braceSeconds) / hintRise) * (N::low + (1 - N::low) * std::sin(t * Pulse::hint))
-                                          : 1 - smooth((since - gathers) / (arrives + hintFall - gathers));
+            const double hint = since < 0 ? Ease::inOut((since + braceSeconds) / hintRise) * (N::low + (1 - N::low) * std::sin(t * Pulse::hint))
+                                          : 1 - Ease::inOut((since - gathers) / (arrives + hintFall - gathers));
             if (hint > invisible) {
                 p.setOpacity(1); p.setBrush(Qt::NoBrush);
                 for (const int index : arcsOf_[std::size_t(ruleNode)]) {
@@ -1486,13 +1485,13 @@ private:
                 const double along = arc.into ? since / gathers : (since - gathers) / (arrives - gathers);
                 if (along <= 0) continue;
                 using T = Look::Trail;
-                const QPolygonF lit = partial(arc, 0, smooth(along));
+                const QPolygonF lit = partial(arc, 0, Ease::inOut(along));
                 p.setOpacity(1); p.setBrush(Qt::NoBrush);
                 p.setPen(stroke(rule.colour, T::glowAlpha * fade, T::glowPen * u)); p.drawPolyline(lit);
                 p.setPen(stroke(bright, T::coreAlpha * fade, T::corePen * u)); p.drawPolyline(lit);
                 if (along < 1) {
                     if (only < 0) ++flying_;
-                    const double head = smooth(along);
+                    const double head = Ease::inOut(along);
                     p.setPen(stroke(Ink::light(), T::headAlpha, T::headPen * u)); p.drawPolyline(partial(arc, std::max(0.0, head - T::headLength), head));
                     const QPointF dot = pointAt(arc, head);
                     p.setPen(Qt::NoPen);
@@ -1502,22 +1501,22 @@ private:
                     using D = Look::Landing;
                     const double q = (since - arrives) / landingSeconds;
                     const Node& target = nodes_[std::size_t(arc.place)];
-                    p.setPen(stroke(bright, D::alpha * (1 - q), D::pen * u)); p.setBrush(Qt::NoBrush);
-                    ring(target.at, target.size + (D::from + D::grow * smooth(q)) * u);
+                    p.setPen(stroke(bright, D::alpha * (1 - Ease::steady(q)), D::pen * u)); p.setBrush(Qt::NoBrush);
+                    ring(target.at, target.size + (D::from + D::grow * Ease::inOut(q)) * u);
                 }
             }
             const double burst = (since - gathers) / burstSeconds;
             if (burst >= 0 && burst < 1) {
                 using B = Look::Burst;
                 p.setOpacity(1); p.setPen(Qt::NoPen);
-                p.setBrush(withAlpha(Ink::light(), 1 - burst));
+                p.setBrush(withAlpha(Ink::light(), 1 - Ease::steady(burst)));
                 p.drawRoundedRect(padded(rule.glyph, u), B::corner * u, B::corner * u);
                 p.setBrush(Qt::NoBrush);
-                p.setPen(stroke(bright, B::ringAlpha * (1 - burst), B::ringPen * u));
-                ring(rule.at, (B::ringFrom + B::ringGrow * smooth(burst)) * u);
+                p.setPen(stroke(bright, B::ringAlpha * (1 - Ease::steady(burst)), B::ringPen * u));
+                ring(rule.at, (B::ringFrom + B::ringGrow * Ease::inOut(burst)) * u);
                 if (burst > B::innerAfter) {
-                    p.setPen(stroke(Ink::light(), B::innerAlpha * (1 - burst), B::innerPen * u));
-                    ring(rule.at, (B::innerFrom + B::innerGrow * smooth((burst - B::innerAfter) / (1 - B::innerAfter))) * u);
+                    p.setPen(stroke(Ink::light(), B::innerAlpha * (1 - Ease::steady(burst)), B::innerPen * u));
+                    ring(rule.at, (B::innerFrom + B::innerGrow * Ease::inOut((burst - B::innerAfter) / (1 - B::innerAfter))) * u);
                 }
             }
         }
@@ -1528,10 +1527,10 @@ private:
             using F = Look::Refused;
             const double q = since / refusedSeconds;
             const Node& input = nodes_[std::size_t(node)];
-            p.setPen(stroke(Ink::refused(), F::alpha * (1 - q), F::pen * u)); p.setBrush(Qt::NoBrush);
-            ring(input.at, input.size + (F::from + F::grow * smooth(std::min(1.0, q * F::growRate))) * u);
+            p.setPen(stroke(Ink::refused(), F::alpha * (1 - Ease::steady(q)), F::pen * u)); p.setBrush(Qt::NoBrush);
+            ring(input.at, input.size + (F::from + F::grow * Ease::inOut(std::min(1.0, q * F::growRate))) * u);
             const QPointF c = input.at; const double reach = input.size + F::crossReach * u;
-            p.setPen(stroke(Ink::refused(), 1 - q, F::crossPen * u));
+            p.setPen(stroke(Ink::refused(), 1 - Ease::steady(q), F::crossPen * u));
             p.drawLine(c + QPointF(-reach, -reach), c + QPointF(reach, reach)); p.drawLine(c + QPointF(-reach, reach), c + QPointF(reach, -reach));
         }
 
@@ -1593,11 +1592,11 @@ private:
         using R = Look::Reading;
         const bool reads = focus_.kind == FiredFocus || focus_.kind == RefusedFocus || focus_.kind == TourRule;
         const double age = focusLocal(now);
-        const double shown = !reads ? 0 : smooth(age / readingRise) * smooth(double(focus_.end - now) / readingFallMs);
+        const double shown = !reads ? 0 : Ease::inOut(age / readingRise) * Ease::inOut(double(focus_.end - now) / readingFallMs);
         patch(p, equation_, 1 - shown, ratio);
         if (focus_.kind == TourTerm && focus_.term >= 0 && std::size_t(focus_.term) < terms_.size()) {
             const Term& term = terms_[std::size_t(focus_.term)];
-            const double strength = smooth(age / tourTermEase) * smooth(seconds(focus_.end - now) / tourTermEase);
+            const double strength = Ease::inOut(age / tourTermEase) * Ease::inOut(seconds(focus_.end - now) / tourTermEase);
             p.setOpacity(1); p.setPen(Qt::NoPen); p.setBrush(withAlpha(Ink::board(), R::termBarAlpha * strength));
             p.drawRoundedRect(QRectF(QPointF(term.from, equationUnder_ + R::termBarDrop * area_.unit), QSizeF(term.to - term.from, R::termBarHeight * area_.unit)),
                               R::termBarCorner, R::termBarCorner);
@@ -1606,8 +1605,8 @@ private:
             const Reading reading = readingOf(des, focus_);
             const Patch& line = sentence(reading, ratio);
             double reveal = 1;
-            if (focus_.kind == FiredFocus) reveal = age < gathers ? line.split * smooth(age / gathers)
-                                                                  : line.split + (1 - line.split) * smooth((age - gathers) / (arrives - gathers));
+            if (focus_.kind == FiredFocus) reveal = age < gathers ? line.split * Ease::inOut(age / gathers)
+                                                                  : line.split + (1 - line.split) * Ease::inOut((age - gathers) / (arrives - gathers));
             reveal = std::clamp(reveal, 0.0, 1.0);
             const QPointF corner = readingBox().topLeft();
             p.setOpacity(shown * (focus_.kind == TourRule ? R::tourAlpha : 1.0));
@@ -3324,25 +3323,25 @@ private:
                 // A job in progress glows once its dot has arrived; a finished
                 // job whose next rule has not taken it blinks.
                 if (!job.active.empty())
-                    level = smooth((shown(i, job.lastStarted) - arrives) / lightRise) * (V::jobLow + (1 - V::jobLow) * std::sin(t * Pulse::jobLit + double(i)));
+                    level = Ease::inOut((shown(i, job.lastStarted) - arrives) / lightRise) * (V::jobLow + (1 - V::jobLow) * std::sin(t * Pulse::jobLit + double(i)));
                 else if (!job.done.empty()) level = V::doneLow + V::doneSwing * wave(t * Pulse::done);
                 break;
             }
             case ResourceNode: {
                 const auto& resource = des.resources()[std::size_t(node.index)];
-                if (resource.up && resource.idle > 0) level = V::lit * smooth((shown(i, resource.lastReleased) - arrives) / lightRise);
+                if (resource.up && resource.idle > 0) level = V::lit * Ease::inOut((shown(i, resource.lastReleased) - arrives) / lightRise);
                 break;
             }
             case InputNode: {
                 const auto& input = des.inputs()[std::size_t(node.index)];
                 if (input.condition()) level = input.on ? V::lit : 0;
                 else if (!input.waiting.empty()) level = V::waitingLow + V::waitingSwing * wave(t * Pulse::inputWaiting);
-                else level = 1 - seconds(now - input.lastPosted) / postedSeconds;
+                else level = 1 - Ease::steady(seconds(now - input.lastPosted) / postedSeconds);
                 break;
             }
             case OutputNode: {
                 const double since = shown(i, des.outputs()[std::size_t(node.index)].lastEmitted) - arrives;
-                level = since < 0 ? 0 : 1 - since / emittedSeconds;
+                level = since < 0 ? 0 : 1 - Ease::steady(since / emittedSeconds);
                 break;
             }
             case RuleNode: level = flash(age(des.rules()[std::size_t(node.index)].lastFired)); break;

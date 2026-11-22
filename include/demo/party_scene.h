@@ -9,6 +9,7 @@
 #include "demo/party_text.h"
 
 #include <QByteArray>
+#include <QEasingCurve>
 #include <QElapsedTimer>
 #include <QEvent>
 #include <QFontMetricsF>
@@ -28,6 +29,7 @@
 #include <QPainterPath>
 #include <QPicture>
 #include <QPixmap>
+#include <QPointF>
 #include <QRegion>
 #include <QPointer>
 #include <QTimer>
@@ -56,16 +58,82 @@ inline constexpr double nsPerMs = 1e6;
 // Seconds since the clock's last lap, starting it on the first; restarts it.
 inline double lapSeconds(QElapsedTimer& clock) { return clock.isValid() ? clock.restart() / double(msPerSecond) : (clock.start(), 0.0); }
 
+// How the party eases a change over time: one policy for the stage's, the
+// dance's and the board's painting and for the Qt animations of the stage's
+// panels. Each kind of change reads its curve here; how long it takes stays
+// with the change, and a fade takes Fade's pace.
+//
+// Painted changes:
+//  - inOut: a change that starts and ends at rest, such as every fade and
+//    crossfade, a queue card travelling to its next place, the lens's zoom,
+//    and the board's rings growing and its lights and tours coming and
+//    going. It speeds up gently and slows down to a stop (smoothstep).
+//  - steady: a change at a constant rate, for a fade that runs along with a
+//    motion or a flash and ends with it: the confetti pieces, the delivered
+//    record on the deck, the board's rings and flashes and the ripples on
+//    its floor; and the stadium card's fade.
+//  - approach: a place that chases a target which may change at any time,
+//    covering the same share of the remaining way in the same time
+//    (exponential), as the board's docks do. A performer or a prop moving out
+//    of the way goes through party_motion (booth/stage/motion.h) instead,
+//    which limits its speed and eases it at both ends.
+// Qt animations:
+//  - settle: a change that answers the user's own input, such as the Magic
+//    box panel growing to its content or its list scrolling to the chosen
+//    row. It starts at full speed, so the answer is not held back, and slows
+//    down to a stop (cubic, out).
+//  - spring: the Magic box's highlight moving to its row. It passes the row
+//    and comes back; springOvershoot is the curve's overshoot parameter, and
+//    1.05 passes the row by about 4% of the move (back, out).
+//  - responseFade: the Magic box panel fading in or out as the user opens or
+//    leaves it, at Fade::responseSeconds (quadratic, in and out).
+//  - scrollToNew: the chat scrolling to content that arrived (cubic, in and
+//    out).
+struct Ease {
+    static double inOut(double x) { x = std::clamp(x, 0.0, 1.0); return x * x * (3 - 2 * x); }
+    static double steady(double x) { return std::clamp(x, 0.0, 1.0); }
+    // The share of the remaining way an approach covers in `elapsed` seconds,
+    // when it covers most of it (1 - 1/e) in `seconds`.
+    static double approach(double elapsed, double seconds) { return 1 - std::exp(-std::max(0.0, elapsed) / seconds); }
+    static constexpr double springOvershoot = 1.05;
+    static QEasingCurve settle() { return QEasingCurve::OutCubic; }
+    static QEasingCurve spring()
+    {
+        QEasingCurve result(QEasingCurve::OutBack);
+        result.setOvershoot(springOvershoot);
+        return result;
+    }
+    static QEasingCurve responseFade() { return QEasingCurve::InOutQuad; }
+    static QEasingCurve scrollToNew() { return QEasingCurve::InOutCubic; }
+};
+
 // How things come onto the party screen and leave it: one rule for every fade
 // there, whether the scene composites it (a fade group, Frame::group) or the
 // stage paints it over the scene (Fade::Level). A fade takes `seconds` from
-// hidden to shown and back, eased at both ends.
+// hidden to shown and back, eased at both ends (Ease::inOut).
 struct Fade {
     static constexpr double seconds = .8;
     // The pace of an element that answers the user's own input, such as a
     // panel opening as they type: shorter, so the answer is not held back.
     static constexpr double responseSeconds = .17;
-    static double ease(double x) { x = std::clamp(x, 0.0, 1.0); return x * x * (3 - 2 * x); }
+    // An element that moves to another place, or comes from one, travels
+    // only travelShare of the way, fading as it goes: it fades out at its old
+    // place while moving travelShare of the way towards the new one, and fades
+    // in at the new place from travelShare of the way back. A full slide
+    // across the party screen is a large motion for someone watching it; this
+    // keeps the cue of where an element went without that motion. The Magic
+    // box panel unfolds the same share of its height.
+    static constexpr double travelShare = .4;
+    // The two copies of an element that moves from `from` to `to`, at
+    // `progress` (0 to 1) of a fade: the leaving one and the arriving one,
+    // where each is and how strongly it shows.
+    struct Passage { QPointF leavingAt, arrivingAt; double leaving, arriving; };
+    static Passage pass(QPointF from, QPointF to, double progress)
+    {
+        const double e = Ease::inOut(progress);
+        const QPointF way = (to - from) * travelShare;
+        return {from + way * e, to - way * (1 - e), 1 - e, e};
+    }
     // A level that moves towards shown or hidden at the fade's pace, from
     // where it stands, so a change of mind halfway never jumps.
     class Level {
@@ -79,7 +147,7 @@ struct Fade {
             level_ = std::clamp(level_ + (shown ? step : -step), 0.0, 1.0);
             return level_ != before || (level_ > 0 && level_ < 1);
         }
-        double value() const { return ease(level_); }   // eased, 0 hidden to 1 shown
+        double value() const { return Ease::inOut(level_); }   // eased, 0 hidden to 1 shown
         bool hidden() const { return level_ <= 0; }
         bool shown() const { return level_ >= 1; }
     private:

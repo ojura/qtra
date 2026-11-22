@@ -42,7 +42,12 @@ act:
 - whatever comes onto the party screen or leaves it does so by
   `party_scene::Fade` (`include/demo/party_scene.h`): a scene actor through a
   fade group (`Frame::group`), anything the stage paints or shows over the
-  scene through `Fade::Level`; nothing states a fade's own duration.
+  scene through `Fade::Level`; nothing states a fade's own duration. An
+  element that goes to another place fades on its way (`Fade::pass`)
+  instead of sliding the whole way;
+- every change over time takes its curve from `party_scene::Ease`
+  (`include/demo/party_scene.h`), painted or animated by Qt; a new kind of
+  change gets its entry there.
 
 ## Module code
 

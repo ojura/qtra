@@ -3261,6 +3261,72 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         if capture:
             self.capture_window(str(Path(capture).with_name("native-artwork-queue.png")))
 
+    def test_queue_cards_pass_to_their_next_places(self):
+        # When the next song starts, each queue card goes to its next place by
+        # the scene's passage (party_scene::Fade::pass): its leaving copy fades
+        # out while it travels travelShare of the way, and its arriving copy
+        # fades in from travelShare of the way back. The song that started
+        # goes towards the place to its left, and a card new on the strip
+        # comes from the place to its right. The first queue the stage reads
+        # only places its cards.
+        self.state["queue"] = [{"uid": f"next-{i}", "title": f"Upcoming song {i}", "artist": "Fixture band", "status": "queued"}
+                               for i in range(1, 7)]
+        self.write_state(); self.run_stage(stateFile=str(self.state_file), fullscreen=False)
+        self.eventually(lambda: self.run_stage()["queuePreview"], "the queue was not painted")
+        first = self.run_stage()
+        shown = len(first["queuePreview"])
+        self.assertGreaterEqual(shown, 2, first["queuePreview"])
+        self.assertEqual(first["queuePassage"]["cards"], [], "the first queue the stage read moved its cards")
+        self.assertEqual(first["queuePassage"]["progress"], 1)
+        stride = first["queuePreview"][1]["bounds"][0] - first["queuePreview"][0]["bounds"][0]
+
+        def smoothstep(x):
+            x = min(1.0, max(0.0, x))
+            return x * x * (3 - 2 * x)
+
+        def check(passage):
+            # Every reading, mid-way or after the end, places both copies by
+            # the passage's rule at the progress it reports.
+            share, eased = passage["travelShare"], smoothstep(passage["progress"])
+            for card in passage["cards"]:
+                origin, destination = card["origin"], card["destination"]
+                for axis in (0, 1):
+                    way = (destination[axis] - origin[axis]) * share
+                    self.assertAlmostEqual(card["leavesTo"][axis], origin[axis] + way, places=3, msg=card)
+                    self.assertAlmostEqual(card["arrivesFrom"][axis], destination[axis] - way, places=3, msg=card)
+                    self.assertAlmostEqual(card["leavingAt"][axis], origin[axis] + way * eased, places=3, msg=card)
+                    self.assertAlmostEqual(card["arrivingAt"][axis], destination[axis] - way * (1 - eased), places=3, msg=card)
+                self.assertAlmostEqual(card["leaving"], 0 if card["fromBounds"] is None else 1 - eased, places=6, msg=card)
+                self.assertAlmostEqual(card["arriving"], 0 if card["toBounds"] is None else eased, places=6, msg=card)
+
+        self.state["revision"] += 1
+        self.state["nowPlaying"].update(uid="next-1", title="Upcoming song 1", artist="Fixture band")
+        self.state["queue"] = self.state["queue"][1:]
+        self.write_state()
+        self.eventually(lambda: [track["uid"] for track in self.run_stage()["queuePreview"]] == [f"next-{i}" for i in range(2, shown + 2)],
+                        "the queue's cards did not take their next places")
+        check(self.run_stage()["queuePassage"])
+        self.eventually(lambda: self.run_stage()["queuePassage"]["progress"] == 1, "the queue's passage did not end")
+        rendered = self.run_stage()
+        passage = rendered["queuePassage"]
+        check(passage)
+        self.assertEqual((passage["travelShare"], passage["seconds"]), (.4, .8))
+        cards = {card["uid"]: card for card in passage["cards"]}
+        self.assertEqual(set(cards), {f"next-{i}" for i in range(1, shown + 2)})
+        started = cards["next-1"]
+        self.assertEqual((started["from"], started["to"], started["left"]), (1, 0, True))
+        self.assertAlmostEqual(started["destination"][0], started["origin"][0] - stride, delta=1)
+        bounds = {track["uid"]: track["bounds"] for track in rendered["queuePreview"]}
+        for i in range(2, shown + 1):
+            card = cards[f"next-{i}"]
+            self.assertEqual((card["from"], card["to"], card["left"]), (i, i - 1, False))
+            self.assertAlmostEqual(card["origin"][0] - card["destination"][0], stride, delta=1)
+            self.assertEqual(card["toBounds"], bounds[f"next-{i}"])
+        new = cards[f"next-{shown + 1}"]
+        self.assertEqual((new["from"], new["to"], new["left"]), (0, shown, False))
+        self.assertAlmostEqual(new["origin"][0] - new["destination"][0], stride, delta=1)
+        self.assertEqual(new["toBounds"], bounds[f"next-{shown + 1}"])
+
     def test_playback_is_explicit_attributed_and_uses_monotonic_canonical_state(self):
         admin_token_file(self.folder).write_text("private-fixture-token")
         stamp = int(time.time() * 1000)

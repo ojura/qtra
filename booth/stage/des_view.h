@@ -204,8 +204,8 @@ public:
             const auto ripples = [&](QPointF c, double rx, double ry, QColor colour, const DesMirror::Resource& resource) {
                 for (const double since : {age(resource.lastTaken), age(resource.lastReleased) - F::returnDelay}) {
                     if (since < 0 || since > F::rippleSeconds) continue;
-                    const double q = since / F::rippleSeconds, grow = 1 + F::rippleGrow * DesBoard::smooth(q);
-                    ellipse(c, rx * grow, ry * grow, colour, F::rippleAlpha * (1 - q), 0, F::ripplePen);
+                    const double q = since / F::rippleSeconds, grow = 1 + F::rippleGrow * Ease::inOut(q);
+                    ellipse(c, rx * grow, ry * grow, colour, F::rippleAlpha * (1 - Ease::steady(q)), 0, F::ripplePen);
                 }
             };
             bool out = false;
@@ -324,12 +324,12 @@ private:
         }
     }
     // Moves each dock towards its place, the same share of the way in the
-    // same time whatever the frame rate.
+    // same time whatever the frame rate (party_scene::Ease::approach).
     void ease(double t)
     {
         const double step = lastEase_ < 0 || t < lastEase_ ? std::numeric_limits<double>::infinity() : t - lastEase_;
         lastEase_ = t;
-        const double share = 1 - std::exp(-step / dockSeconds);
+        const double share = Ease::approach(step, dockSeconds);
         for (auto& dock : docks_) dock.at += (dock.target - dock.at) * share;
     }
 
