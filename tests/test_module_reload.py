@@ -93,7 +93,7 @@ void run(const RuntimeAgentHost* host)
 #ifdef KEEPER_SHARED
     if (!joinKeeper) {
         joinKeeper = new QObject;
-        ++Counter::acquire(QCoreApplication::instance(), joinKeeper)->joins;
+        Counter::acquire(QCoreApplication::instance(), joinKeeper);
     }
 #endif
     if (conventions) module_handover::markInstalled(host, KEEPER_NAME);
@@ -120,9 +120,15 @@ class Counter final : public QObject {
     QTRA_SHARED_OBJECT("keeperCounter");
 public:
     explicit Counter(QObject* host) : QObject(host) {}
+    // Counts the joins and, as the scene and the booth's registries do
+    // (include/demo/registries.h), deletes itself when the last one ends, so a
+    // counter of an older identity goes with the last keeper of that identity.
     static Counter* acquire(QObject* host, QObject* keeper)
     {
-        return qtra::join<Counter>(host, keeper, [host](const QList<QObject*>&) { return new Counter(host); });
+        Counter* counter = qtra::join<Counter>(host, keeper, [host](const QList<QObject*>&) { return new Counter(host); });
+        ++counter->joins;
+        QObject::connect(keeper, &QObject::destroyed, counter, [counter] { if (--counter->joins == 0) delete counter; });
+        return counter;
     }
     int joins = 0;
 };
@@ -585,16 +591,12 @@ class ModuleReload(unittest.TestCase):
         counter.write_text(COUNTER.replace("int joins = 0;", "int joins = 0;\n    int extra = 0;"))
         self.build_keeper("a.so", "keeper a", "gui", "-DKEEPER_SHARED")
         code, report = agentctl(self.environment, self.socket, "reload", str(self.build / "a.so"))
-        # The reload's checks (tools/host_state.py) find the counter of the
-        # old code still in the host after its last joiner left: Counter's
-        # create does not take the old object over, and nothing else removes
-        # it. Everything else they check passed.
-        self.assertEqual(code, 1, report)
-        self.assertTrue(report["installed"], report)
-        failed = [c for c in report["checks"]["results"] if c["outcome"] == "failed"]
-        self.assertEqual([c["check"] for c in failed], ["shared.index"], failed)
-        self.assertEqual([(d["object"], d["identity"]) for d in failed[0]["differences"]],
-                         [("keeperCounter", identity)], failed)
+        self.assertEqual(code, 0, report)
+        # The counter of the old code went with its last joiner, so the
+        # reload's checks find one identity in the index (tools/host_state.py).
+        self.assertTrue(report["checks"]["passed"], report["checks"])
+        shared = next(c for c in report["checks"]["results"] if c["check"] == "shared.index")
+        self.assertEqual(list(shared["objects"]["keeperCounter"]), [report["sharedObjects"]["objects"]["keeperCounter"]])
         reloads = report["reloads"]
         self.assertEqual([r["supersedes"] for r in reloads], [ids["a.so"], ids["b.so"]])
         self.assertEqual([bool(r.get("sharedObject")) for r in reloads], [False, True])

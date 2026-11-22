@@ -343,6 +343,37 @@ class ApplicationFields(unittest.TestCase):
                 self.assertIn("unchanged", judged["note"])
 
 
+class TimedOut(unittest.TestCase):
+    """A request that timed out leaves its answer on the connection, and the
+    next request would take it: the readings stop there, the reading before
+    a change stops the change before it writes, and the one after reports it."""
+
+    class Client:
+        def __init__(self) -> None:
+            self.asked: list[str] = []
+
+        def request(self, command: str, params: dict | None = None, **_: object) -> object:
+            self.asked.append(command)
+            if command == "patch.entries":
+                raise TimeoutError("timed out waiting for runtime-agent data")
+            if command == "module.list":
+                return []
+            if command == "hello":
+                return {"pid": 1}
+            raise AssertionError(f"{command} was sent after a request timed out")
+
+        def subscribe(self, prefixes: list) -> None:
+            pass
+
+    def test_a_timeout_stops_the_readings_and_the_change(self) -> None:
+        client = self.Client()
+        watch = Watch(client)
+        with self.assertRaises(TimeoutError) as stopped:
+            watch.before()
+        self.assertIn("nothing was written", str(stopped.exception))
+        self.assertEqual(client.asked, ["module.list", "hello", "module.list", "patch.entries"])
+
+
 class Declarations(unittest.TestCase):
     def test_a_declaration_that_does_not_follow_the_form_is_refused(self) -> None:
         for keep in ({"objects": "port"}, {"requests": [{"request": {}}]},

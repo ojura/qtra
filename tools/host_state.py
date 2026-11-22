@@ -304,6 +304,9 @@ class Watch:
         self.first: dict | None = None
         self.incoming: list[dict] = []
         self.records: dict[str, dict | None] = {}
+        # Why the connection is not read further: a request that timed out
+        # leaves its answer outstanding, and the next request would take it.
+        self.broken: str | None = None
 
     @property
     def taken(self) -> bool:
@@ -377,8 +380,12 @@ class Watch:
         return {"checks": checks, "requests": requests}
 
     def before(self) -> None:
+        """The reading before the first write. A request that timed out
+        stops the change before it writes anything."""
         if self.first is None:
             self.first = self.reading(requests_first=True)
+            if self.broken:
+                raise TimeoutError(f"the host was read before the change and {self.broken}; nothing was written")
 
     def after(self, changes: list[dict], *, unreported: str | None = None) -> dict:
         """The checks section: each check's outcome, the requests each reading
@@ -400,8 +407,10 @@ class Watch:
         passed = all(r["outcome"] != "failed" for r in results)
         section: dict = {"passed": passed, "results": results,
                          "requests": {"before": self.first["sent"], "after": second["sent"]}}
-        if unreported:
-            section["note"] = unreported
+        notes = [note for note in (unreported, self.broken and f"the reading after the change stopped: {self.broken}")
+                 if note]
+        if notes:
+            section["note"] = "; ".join(notes)
         if not passed:
             section["rollback"] = compare.rollback()
         return section
@@ -434,9 +443,15 @@ class Watch:
 
     def read(self, reading: dict, name: str, fetch: Callable[[], Any]) -> Any:
         from agentctl import ProtocolError  # noqa: PLC0415
+        if self.broken:
+            reading["errors"][name] = f"not read: {self.broken}"
+            return None
         try:
             reading[name] = fetch()
-        except (ProtocolError, TimeoutError, OSError, ValueError) as exc:
+        except TimeoutError as exc:
+            self.broken = f"a request timed out ({exc}), so the connection holds an answer still to come"
+            reading["errors"][name] = str(exc)
+        except (ProtocolError, OSError, ValueError) as exc:
             reading["errors"][name] = str(exc)
         return reading.get(name)
 
@@ -470,7 +485,10 @@ class Watch:
         self.read(reading, "index", lambda: shared_index(self.client))
         objects = {o for keep in reading["declared"].values() for o in keep["objects"]}
         objects |= {o for m in self.incoming for o in (self.declared(m["file"]) or {}).get("objects", [])}
-        reading["objects"] = {name: self.find_object(name) for name in sorted(objects)}
+        reading["objects"] = {}
+        for name in sorted(objects):
+            found = self.read(reading, f"object {name}", lambda name=name: self.find_object(name))
+            reading["objects"][name] = found if found is not None else {"absent": reading["errors"][f"object {name}"]}
         return reading
 
     def find_object(self, name: str) -> dict:
@@ -495,7 +513,7 @@ class Watch:
         answer or why there is none, by descriptor name and request."""
         from agentctl import ProtocolError, run_snippet  # noqa: PLC0415
         reading["answers"], reading["sent"] = {}, []
-        if reading["declared"]:
+        if reading["declared"] and not self.broken:
             self.client.subscribe(["operation."])
         records = {str(m.get("id")): m for m in reading.get("modules") or [] if isinstance(m, dict)}
         for name, keep in sorted(reading["declared"].items()):
@@ -503,6 +521,9 @@ class Watch:
             unrun = unrun_reason(records.get(module) or {})
             for spec in keep["requests"]:
                 key = (name, request_key(spec["request"]))
+                if self.broken:
+                    reading["answers"][key] = {"module": module, "error": f"not sent: {self.broken}"}
+                    continue
                 if unrun:
                     reading["answers"][key] = {"module": module, "notSent": unrun}
                     reading["sent"].append({"module": name, "moduleId": module, "request": spec["request"],
@@ -511,7 +532,11 @@ class Watch:
                 reading["sent"].append({"module": name, "moduleId": module, "request": spec["request"]})
                 try:
                     ran = run_snippet(self.client, module, None, spec["request"], None, self.timeout)
-                except (ProtocolError, TimeoutError) as exc:
+                except TimeoutError as exc:
+                    self.broken = f"a request timed out ({exc}), so the connection holds an answer still to come"
+                    reading["answers"][key] = {"module": module, "error": str(exc)}
+                    continue
+                except ProtocolError as exc:
                     reading["answers"][key] = {"module": module, "error": str(exc)}
                     continue
                 data = (ran.get("finished") or {}).get("data") or {}
