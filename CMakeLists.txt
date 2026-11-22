@@ -714,6 +714,8 @@ if(BUILD_TESTING)
     add_dependencies(agent_lifetime_selftest lifetime_module)
     add_test(NAME agent-lifetime
              COMMAND agent_lifetime_selftest $<TARGET_FILE:lifetime_module>)
+    add_test(NAME agent-registry-drain
+             COMMAND agent_lifetime_selftest $<TARGET_FILE:lifetime_module> --migration)
 
     # Compile the delivered and current registry types side by side for the
     # migration fixture. The historical declarations come from the source pin

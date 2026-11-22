@@ -29,8 +29,7 @@ public:
     CubePatches(const CubePatches&) = delete;
     CubePatches& operator=(const CubePatches&) = delete;
 
-    [[nodiscard]] LoadedModule* loadEntryPatch(const QString& path, QString& error);
-    [[nodiscard]] LoadedModule* module(const quint64 id) const { return m_registry.module(id); }
+    [[nodiscard]] QJsonObject loadEntryPatch(const QString& path, QString& error);
 
     // acceptIncompleteCoverage proceeds when the build could not establish that
     // replacing the target reaches every call.
@@ -40,6 +39,7 @@ public:
     [[nodiscard]] bool rollback(QString& error);
     [[nodiscard]] QJsonObject coverage();
     [[nodiscard]] QJsonObject patchStatus();
+    [[nodiscard]] QJsonObject moduleStatus(quint64 id, bool* draining = nullptr) const;
 
 private:
     // Puts the label back in step with what the entry reaches.

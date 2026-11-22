@@ -12,6 +12,9 @@
 
 #include <atomic>
 #include <cstddef>
+#include <exception>
+#include <utility>
+#include <vector>
 
 #include <dlfcn.h>
 
@@ -26,7 +29,164 @@ QString dynamicLoaderError(const QString& prefix)
         : prefix;
 }
 
+thread_local const ModuleRegistry::Borrow* nativeBorrow = nullptr;
+thread_local const ModuleRegistry::Slot* nativeSlot = nullptr;
+
+bool onApplicationThread()
+{
+    const auto* app = QCoreApplication::instance();
+    return app != nullptr && QThread::currentThread() == app->thread();
+}
+
 } // namespace
+
+ModuleRegistry::Borrow::Borrow(Borrow&& other) noexcept
+    : owner(std::exchange(other.owner, nullptr))
+{
+}
+
+ModuleRegistry::Borrow::~Borrow()
+{
+    if (owner != nullptr) {
+        owner->releaseBorrow();
+    }
+}
+
+ModuleRegistry::Borrow::NativeCall::NativeCall(const Borrow& borrow, const Slot* slot)
+    : previous(std::exchange(nativeBorrow, &borrow))
+    , previousSlot(std::exchange(nativeSlot, slot))
+{
+    Q_ASSERT(borrow);
+}
+
+ModuleRegistry::Borrow::NativeCall::~NativeCall()
+{
+    nativeBorrow = previous;
+    nativeSlot = previousSlot;
+}
+
+ModuleRegistry::Borrow ModuleRegistry::borrow()
+{
+    return acquire(false);
+}
+
+ModuleRegistry::Borrow ModuleRegistry::borrowForCallback(const Slot* slot)
+{
+    return acquire(slot != nullptr && nativeSlot == slot
+                   && nativeBorrow != nullptr && nativeBorrow->owner == this);
+}
+
+ModuleRegistry::Borrow ModuleRegistry::acquire(const bool inherited)
+{
+    std::lock_guard lock(m_access);
+    if (m_draining && !inherited) {
+        return {};
+    }
+    ++m_borrows;
+    return Borrow(this);
+}
+
+void ModuleRegistry::releaseBorrow()
+{
+    std::lock_guard lock(m_access);
+    Q_ASSERT(m_borrows > 0);
+    --m_borrows;
+}
+
+ModuleRegistry::Migration::Migration(Migration&& other) noexcept
+    : owner(std::exchange(other.owner, nullptr))
+{
+}
+
+ModuleRegistry::Migration::~Migration()
+{
+    if (owner != nullptr) {
+        owner->endMigration();
+    }
+}
+
+ModuleRegistry::Migration ModuleRegistry::beginMigration()
+{
+    if (!onApplicationThread()) {
+        return {};
+    }
+    std::lock_guard lock(m_access);
+    if (m_draining) {
+        return {};
+    }
+    m_draining = true;
+    return Migration(this);
+}
+
+void ModuleRegistry::endMigration()
+{
+    std::lock_guard lock(m_access);
+    m_publishing = false;
+    m_draining = false;
+}
+
+ModuleRegistry::Publish ModuleRegistry::Migration::tryPublish(const Converter& convert, QString& error)
+{
+    if (owner == nullptr) {
+        error = QStringLiteral("the module registry migration is not active");
+        return Publish::Refused;
+    }
+    if (!onApplicationThread()) {
+        error = QStringLiteral("publish the module registry on the application thread");
+        return Publish::Refused;
+    }
+    const Publish result = owner->publish(convert, error);
+    if (result != Publish::Waiting) {
+        std::exchange(owner, nullptr)->endMigration();
+    }
+    return result;
+}
+
+ModuleRegistry::Publish ModuleRegistry::publish(const Converter& convert, QString& error)
+{
+    {
+        std::lock_guard lock(m_access);
+        if (m_borrows != 0 || m_publishing) {
+            return Publish::Waiting;
+        }
+        m_publishing = true;
+    }
+    error.clear();
+    try {
+        std::vector<std::pair<Slot*, Slot>> staged;
+        staged.reserve(m_modules.size());
+        if (m_modules.size() != m_modulesByHandle.size()) {
+            error = QStringLiteral("the module ID and handle indexes differ in size");
+            return Publish::Refused;
+        }
+        for (auto& [id, slot] : m_modules) {
+            const auto indexed = m_modulesByHandle.find(slot->handle);
+            if (slot->id != id || indexed == m_modulesByHandle.end() || indexed->second != &slot) {
+                error = QStringLiteral("module %1 has inconsistent registry indexes").arg(id);
+                return Publish::Refused;
+            }
+            auto next = convert(*slot);
+            if (!next || next->id != slot->id || next->name != slot->name || next->path != slot->path
+                || next->kind != slot->kind || next->handle != slot->handle
+                || next->snippet != slot->snippet || next->descriptor != slot->descriptor) {
+                error = QStringLiteral("conversion failed or changed the identity of module %1").arg(id);
+                return Publish::Refused;
+            }
+            staged.emplace_back(&slot, std::move(next));
+        }
+        for (auto& [slot, next] : staged) {
+            slot->swap(next);
+        }
+        // The staged vector now owns the old records. Their typed destructors
+        // run before tryPublish reopens the registry.
+        return Publish::Published;
+    } catch (const std::exception& exception) {
+        error = QString::fromUtf8(exception.what());
+    } catch (...) {
+        error = QStringLiteral("module registry conversion threw an unknown exception");
+    }
+    return Publish::Refused;
+}
 
 ModuleRegistry& ModuleRegistry::instance()
 {
@@ -127,16 +287,22 @@ ModuleRegistry::LoadedModule* ModuleRegistry::adopt(std::unique_ptr<LoadedModule
 {
     Q_ASSERT(module != nullptr);
     Q_ASSERT(module->handle != nullptr);
-    if (LoadedModule* existing = moduleForHandle(module->handle); existing != nullptr) {
-        closeUnadopted(module->handle);
-        return existing;
+    LoadedModule* existing;
+    {
+        std::lock_guard lock(m_access);
+        const auto found = m_modulesByHandle.find(module->handle);
+        if (found == m_modulesByHandle.end()) {
+            const quint64 id = module->id;
+            const auto [entry, inserted] = m_modules.emplace(id, std::move(module));
+            Q_ASSERT(inserted);
+            const Slot& slot = entry->second;
+            m_modulesByHandle.emplace(slot->handle, &slot);
+            return slot.get();
+        }
+        existing = found->second->get();
     }
-
-    const quint64 id = module->id;
-    LoadedModule* const stored = module.get();
-    m_modules.emplace(id, std::move(module));
-    m_modulesByHandle.emplace(stored->handle, stored);
-    return stored;
+    closeUnadopted(module->handle);
+    return existing;
 }
 
 ModuleRegistry::LoadedModule* ModuleRegistry::loadSnippet(const QString& path,
@@ -199,16 +365,24 @@ ModuleRegistry::LoadedModule* ModuleRegistry::loadSnippet(const QString& path,
     return adopt(std::move(module));
 }
 
+const ModuleRegistry::Slot* ModuleRegistry::slot(const quint64 id) const
+{
+    std::lock_guard lock(m_access);
+    const auto it = m_modules.find(id);
+    return it != m_modules.end() ? &it->second : nullptr;
+}
+
 ModuleRegistry::LoadedModule* ModuleRegistry::module(const quint64 id) const
 {
-    const auto it = m_modules.find(id);
-    return it != m_modules.end() ? it->second.get() : nullptr;
+    const Slot* const found = slot(id);
+    return found != nullptr ? found->get() : nullptr;
 }
 
 ModuleRegistry::LoadedModule* ModuleRegistry::moduleForHandle(void* const handle) const
 {
+    std::lock_guard lock(m_access);
     const auto it = m_modulesByHandle.find(handle);
-    return it != m_modulesByHandle.end() ? it->second : nullptr;
+    return it != m_modulesByHandle.end() ? it->second->get() : nullptr;
 }
 
 QJsonObject ModuleRegistry::describe(const LoadedModule& module)
@@ -254,9 +428,17 @@ QJsonObject ModuleRegistry::describe(const LoadedModule& module)
 
 QJsonArray ModuleRegistry::list() const
 {
+    std::vector<const LoadedModule*> records;
+    {
+        std::lock_guard lock(m_access);
+        records.reserve(m_modules.size());
+        for (const auto& [id, module] : m_modules) {
+            records.push_back(module.get());
+        }
+    }
     QJsonArray array;
-    for (const auto& [id, module] : m_modules) {
-        array.append(describe(*module));
+    for (const auto* record : records) {
+        array.append(describe(*record));
     }
     return array;
 }

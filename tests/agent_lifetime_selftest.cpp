@@ -13,6 +13,7 @@
 #include "agent/runtime_agent.h"
 
 #include <QCoreApplication>
+#include <QEvent>
 #include <QFile>
 #include <QLocalSocket>
 #include <QJsonDocument>
@@ -24,8 +25,11 @@
 #include <dlfcn.h>
 #include <sys/stat.h>
 #include <memory>
+#include <semaphore>
 #include <string>
+#include <string_view>
 #include <thread>
+#include <utility>
 
 namespace {
 
@@ -50,6 +54,12 @@ using VoidEntry = void (*)();
 std::atomic<int> logLinesAfterTeardown{0};
 std::atomic<bool> countingLog{false};
 QtMessageHandler previousHandler = nullptr;
+std::atomic<int> attributedRetainedLogs{0};
+std::atomic<int> unattributedRetainedLogs{0};
+std::atomic<int> attributedFinishLogs{0};
+std::atomic<bool> holdRetainedLog{false};
+std::atomic<bool> retainedLogEntered{false};
+std::binary_semaphore releaseRetainedLog{0};
 
 void captureMessages(QtMsgType type, const QMessageLogContext& context, const QString& text)
 {
@@ -57,9 +67,209 @@ void captureMessages(QtMsgType type, const QMessageLogContext& context, const QS
         && text.contains(QLatin1String("calling after teardown"))) {
         logLinesAfterTeardown.fetch_add(1, std::memory_order_release);
     }
+    const bool attributed = text.startsWith(QLatin1String("[snippet:a module that runs until it is told to stop]"));
+    if (text.contains(QLatin1String("calling after teardown"))) {
+        (attributed ? attributedRetainedLogs : unattributedRetainedLogs).fetch_add(1);
+        if (holdRetainedLog.exchange(false)) {
+            retainedLogEntered.store(true);
+            releaseRetainedLog.acquire();
+        }
+    }
+    if (attributed && text.contains(QLatin1String("lifetime module finishing"))) {
+        attributedFinishLogs.fetch_add(1);
+    }
     if (previousHandler != nullptr) {
         previousHandler(type, context, text);
     }
+}
+
+bool until(const std::function<bool()>& ready, const bool processEvents = true)
+{
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (ready()) {
+            return true;
+        }
+        if (processEvents) {
+            QCoreApplication::processEvents();
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return false;
+}
+
+int registryMigration(const quint64 id, void* handle, const BoolEntry isInside,
+                      const VoidEntry release, const BoolEntry finished, const BoolEntry callAfter)
+{
+    using Registry = runtime_agent::ModuleRegistry;
+    auto& registry = Registry::instance();
+    auto hold = reinterpret_cast<VoidEntry>(::dlsym(handle, "lifetimeModuleHoldNext"));
+    if (hold == nullptr) {
+        return 1;
+    }
+    QObject root;
+    RuntimeAgent agent(&root, QStringLiteral("/tmp/registry-lifetime-%1.sock").arg(::getpid()));
+    std::function<void()> queued;
+    check(agent.registerExecutor(QStringLiteral("held"), [&queued](std::function<void()> call) {
+        if (queued) {
+            return false;
+        }
+        queued = std::move(call);
+        return true;
+    }), "registered an executor whose queue the test controls");
+    QString error;
+    if (!agent.start(error)) {
+        check(false, qPrintable(error));
+        return 1;
+    }
+    QLocalSocket client;
+    client.connectToServer(agent.socketName());
+    if (!client.waitForConnected(5000)) {
+        check(false, "connected to the registry fixture agent");
+        return 1;
+    }
+    int requestId = 0;
+    const QJsonObject runParams{{QStringLiteral("moduleId"), QString::number(id)},
+                                {QStringLiteral("executor"), QStringLiteral("held")}};
+    const auto send = [&](const QString& command, const QJsonObject& params = {}) {
+        client.write(QJsonDocument(QJsonObject{{QStringLiteral("id"), ++requestId},
+            {QStringLiteral("command"), command}, {QStringLiteral("params"), params}})
+            .toJson(QJsonDocument::Compact) + '\n');
+        client.flush();
+        QJsonObject reply;
+        if (!until([&] {
+            while (client.canReadLine()) {
+                auto message = QJsonDocument::fromJson(client.readLine()).object();
+                if (message.value(QStringLiteral("id")) == requestId) {
+                    reply = std::move(message);
+                    return true;
+                }
+            }
+            return false;
+        })) {
+            check(false, "received the fixture agent reply");
+        }
+        return reply;
+    };
+    const auto takeQueued = [&] { return std::exchange(queued, {}); };
+    (void)send(QStringLiteral("snippet.run"), runParams);
+    if (!queued) {
+        check(false, "queued the seed invocation");
+        return 1;
+    }
+    release();
+    takeQueued()();
+    check(finished(), "seed invocation installed a retained context");
+    const int named = attributedRetainedLogs.load();
+    check(callAfter() && attributedRetainedLogs.load() == named + 1,
+          "an independent callback can read its record before drain");
+
+    {
+        holdRetainedLog.store(true);
+        std::thread retained([&] { (void)callAfter(); });
+        const bool heldLog = until([] { return retainedLogEntered.load(); }, false);
+        holdRetainedLog.store(false);
+        auto logDrain = registry.beginMigration();
+        const auto result = logDrain.tryPublish([](const Registry::LoadedModule&) {
+            return std::unique_ptr<Registry::LoadedModule>{};
+        }, error);
+        check(heldLog && result == Registry::Publish::Waiting,
+              "an independent log pins its record before taking the agent lifetime lease");
+        releaseRetainedLog.release();
+        retained.join();
+    }
+
+    // A second real registry slot makes conversion fail after it has staged
+    // one replacement. A shared QString lets the test observe retirement.
+    const quint64 secondId = Registry::nextId();
+    auto second = std::make_unique<Registry::LoadedModule>();
+    second->id = secondId;
+    second->name = QStringLiteral("retirement probe ") + QString::number(secondId);
+    second->handle = ::dlopen(nullptr, RTLD_NOW);
+    if (!second->handle) {
+        return 1;
+    }
+    const QString probe = second->name;
+    const Registry::Slot* slot = nullptr;
+    std::uintptr_t oldAddress = 0;
+    {
+        const auto borrow = registry.borrow();
+        (void)registry.adopt(std::move(second));
+        slot = registry.slot(id);
+        oldAddress = reinterpret_cast<std::uintptr_t>(slot->get());
+    }
+    check(!probe.isDetached(), "the original second record shares the test's string");
+
+    hold();
+    (void)send(QStringLiteral("snippet.run"), runParams);
+    if (!queued) {
+        check(false, "queued the invocation under test");
+        return 1;
+    }
+    auto migration = registry.beginMigration();
+    check(static_cast<bool>(migration), "began a nonblocking registry drain");
+    int converted = 0;
+    const Registry::Converter refuseSecond = [&](const Registry::LoadedModule& record) {
+        if (++converted == 2) {
+            return std::unique_ptr<Registry::LoadedModule>{};
+        }
+        return std::make_unique<Registry::LoadedModule>(record);
+    };
+    const auto waiting = [&] {
+        return migration.tryPublish(refuseSecond, error) == Registry::Publish::Waiting && converted == 0;
+    };
+    check(waiting(), "queued invocation holds the registry before native entry");
+    const auto refused = send(QStringLiteral("snippet.run"), runParams);
+    check(refused.value(QStringLiteral("error")).toObject().value(QStringLiteral("code"))
+              == QStringLiteral("registry_draining"), "a new invocation is refused before scheduling");
+    const int unnamed = unattributedRetainedLogs.load();
+    check(callAfter() && unattributedRetainedLogs.load() == unnamed + 1,
+          "a callback using the same retained context does not inherit a queued borrow");
+
+    const int nested = attributedFinishLogs.load();
+    std::thread worker(takeQueued());
+    const bool active = until([&] { return isInside(); }, false);
+    check(active && waiting(), "active invocation still holds the registry");
+    check(callAfter() && unattributedRetainedLogs.load() == unnamed + 2,
+          "an independent callback on the owner thread does not inherit the worker's borrow");
+    release();
+    worker.join();
+    check(finished() && attributedFinishLogs.load() == nested + 1,
+          "a nested logging callback on the executor retains its record during drain");
+    check(waiting(), "completion queued back to the owner still holds the registry");
+    QCoreApplication::sendPostedEvents(&agent, QEvent::MetaCall);
+    check(migration.tryPublish(refuseSecond, error) == Registry::Publish::Refused && converted == 2,
+          "conversion failed after staging one record and reopened the registry");
+    {
+        const auto borrow = registry.borrow();
+        const auto* old = registry.module(id);
+        check(borrow && reinterpret_cast<std::uintptr_t>(old) == oldAddress && old->hadSuccessfulRun
+                  && old->lastExecutor == QStringLiteral("held") && registry.moduleForHandle(handle) == old,
+              "the original record, history and handle index survived the failed conversion");
+    }
+    check(!probe.isDetached(), "the refusal did not retire the original records");
+    check(callAfter() && attributedRetainedLogs.load() == named + 3,
+          "the retained context reads the old record again after refusal");
+
+    auto commit = registry.beginMigration();
+    check(commit.tryPublish([](const Registry::LoadedModule& before) {
+        auto replacement = std::make_unique<Registry::LoadedModule>(before);
+        replacement->name.detach();
+        return replacement;
+    }, error) == Registry::Publish::Published, "published typed replacements in the registry owner");
+    {
+        const auto borrow = registry.borrow();
+        const auto* after = registry.module(id);
+        check(borrow && registry.slot(id) == slot && after == slot->get()
+                  && reinterpret_cast<std::uintptr_t>(after) != oldAddress
+                  && registry.moduleForHandle(handle) == after && after->hadSuccessfulRun
+                  && after->lastExecutor == QStringLiteral("held"),
+              "the stable slot and handle index reach the replacement with its run history");
+    }
+    check(probe.isDetached(), "the old record was destroyed before the registry reopened");
+    check(callAfter() && attributedRetainedLogs.load() == named + 4,
+          "the same retained host callback now reads the replacement");
+    return failures == 0 ? 0 : 1;
 }
 
 } // namespace
@@ -91,6 +301,22 @@ int main(int argc, char** argv)
 
     previousHandler = qInstallMessageHandler(&captureMessages);
 
+    QString error;
+    auto& registry = runtime_agent::ModuleRegistry::instance();
+    quint64 moduleId = 0;
+    {
+        const auto borrow = registry.borrow();
+        const auto* module = registry.loadSnippet(modulePath, error, {true, {}});
+        check(module != nullptr, module != nullptr ? "the lifetime module loads" : qPrintable(error));
+        if (module == nullptr) {
+            return 1;
+        }
+        moduleId = module->id;
+    }
+    if (argc > 2 && std::string_view(argv[2]) == "--migration") {
+        return registryMigration(moduleId, handle, isInside, release, finished, callAfter);
+    }
+
     std::printf("destroying the agent while module code is running\n");
 
     QObject root;
@@ -111,16 +337,7 @@ int main(int argc, char** argv)
         });
     check(registered, "an executor backed by its own thread is registered");
 
-    QString error;
     check(agent->start(error), error.isEmpty() ? "the agent is listening" : qPrintable(error));
-
-    runtime_agent::ModuleRegistry::LoadedModule* module =
-        runtime_agent::ModuleRegistry::instance().loadSnippet(modulePath, error, {true, {}});
-    check(module != nullptr,
-          module != nullptr ? "the lifetime module loads" : qPrintable(error));
-    if (module == nullptr) {
-        return 1;
-    }
 
     // Driven over the socket, because that is the path an application's snippet
     // actually takes.
@@ -132,7 +349,7 @@ int main(int argc, char** argv)
         {QStringLiteral("id"), 1},
         {QStringLiteral("command"), QStringLiteral("snippet.run")},
         {QStringLiteral("params"),
-         QJsonObject{{QStringLiteral("moduleId"), QString::number(module->id)},
+         QJsonObject{{QStringLiteral("moduleId"), QString::number(moduleId)},
                      {QStringLiteral("executor"), QStringLiteral("worker")},
                      {QStringLiteral("request"), QJsonObject{}}}},
     };

@@ -23,7 +23,9 @@
 #include <QString>
 #include <QStringList>
 
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <unordered_map>
 
 namespace runtime_agent {
@@ -180,6 +182,66 @@ public:
     // identity of one whose binding is still selected.
     [[nodiscard]] static quint64 nextId();
 
+    // A slot stays at the same address for the life of the registry. A caller
+    // may retain the slot, but may read its record only while holding a Borrow.
+    using Slot = std::unique_ptr<LoadedModule>;
+
+    class Borrow final {
+    public:
+        Borrow() = default;
+        Borrow(Borrow&& other) noexcept;
+        Borrow(const Borrow&) = delete;
+        Borrow& operator=(const Borrow&) = delete;
+        ~Borrow();
+        explicit operator bool() const noexcept { return owner != nullptr; }
+
+        // The callbacks of already admitted native code may borrow while it
+        // runs, even when migration is waiting for that invocation to finish.
+        class NativeCall final {
+        public:
+            NativeCall(const Borrow& borrow, const Slot* slot);
+            ~NativeCall();
+            NativeCall(const NativeCall&) = delete;
+            NativeCall& operator=(const NativeCall&) = delete;
+        private:
+            const Borrow* previous;
+            const Slot* previousSlot;
+        };
+
+    private:
+        friend class ModuleRegistry;
+        explicit Borrow(ModuleRegistry* registry) : owner(registry) {}
+        ModuleRegistry* owner = nullptr;
+    };
+
+    [[nodiscard]] Borrow borrow();
+    [[nodiscard]] Borrow borrowForCallback(const Slot* slot);
+    [[nodiscard]] const Slot* slot(quint64 id) const;
+
+    using Converter = std::function<std::unique_ptr<LoadedModule>(const LoadedModule&)>;
+    enum class Publish { Waiting, Published, Refused };
+    class Migration final {
+    public:
+        Migration() = default;
+        Migration(Migration&& other) noexcept;
+        Migration(const Migration&) = delete;
+        Migration& operator=(const Migration&) = delete;
+        ~Migration();
+        explicit operator bool() const noexcept { return owner != nullptr; }
+        [[nodiscard]] Publish tryPublish(const Converter& convert, QString& error);
+
+    private:
+        friend class ModuleRegistry;
+        explicit Migration(ModuleRegistry* registry) : owner(registry) {}
+        ModuleRegistry* owner = nullptr;
+    };
+
+    // Begin and publish on the application thread. Waiting does not call the
+    // converter or wait on that thread; retry after pending operations finish.
+    // Destroying the migration token without publishing reopens the registry.
+    [[nodiscard]] Migration beginMigration();
+
+    // Callers keep a borrow while accessing records returned by these lookups.
     [[nodiscard]] LoadedModule* module(quint64 id) const;
     [[nodiscard]] LoadedModule* moduleForHandle(void* handle) const;
     [[nodiscard]] QJsonArray list() const;
@@ -187,8 +249,17 @@ public:
     [[nodiscard]] static QJsonObject describe(const LoadedModule& module);
 
 private:
-    std::unordered_map<quint64, std::unique_ptr<LoadedModule>> m_modules;
-    std::unordered_map<void*, LoadedModule*> m_modulesByHandle;
+    [[nodiscard]] Borrow acquire(bool inherited);
+    void releaseBorrow();
+    void endMigration();
+    [[nodiscard]] Publish publish(const Converter& convert, QString& error);
+
+    std::unordered_map<quint64, Slot> m_modules;
+    std::unordered_map<void*, const Slot*> m_modulesByHandle;
+    mutable std::mutex m_access;
+    std::size_t m_borrows = 0;
+    bool m_draining = false;
+    bool m_publishing = false;
 };
 
 } // namespace runtime_agent

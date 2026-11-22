@@ -1248,10 +1248,25 @@ void RuntimeAgent::handlePatchCheck(QLocalSocket* socket,
     sendSuccess(socket, requestId, result);
 }
 
+RuntimeAgent::ModuleRegistry::Borrow RuntimeAgent::borrowRecords(QLocalSocket* socket,
+                                                                 const QJsonValue& requestId)
+{
+    auto borrow = m_modules.borrow();
+    if (!borrow) {
+        sendError(socket, requestId, QStringLiteral("registry_draining"),
+                  QStringLiteral("the module registry is waiting to migrate its records"));
+    }
+    return borrow;
+}
+
 void RuntimeAgent::handleModuleList(QLocalSocket* socket,
                                  const QJsonValue& requestId,
                                  const QJsonObject&)
 {
+    auto borrow = borrowRecords(socket, requestId);
+    if (!borrow) {
+        return;
+    }
     sendSuccess(socket, requestId, withShares(m_modules.list()));
     return;
 }
@@ -1328,6 +1343,10 @@ void RuntimeAgent::handleSnippetLoad(QLocalSocket* socket,
                                  const QJsonValue& requestId,
                                  const QJsonObject& parameters)
 {
+    auto borrow = borrowRecords(socket, requestId);
+    if (!borrow) {
+        return;
+    }
     QString error;
     runtime_agent::ModuleRegistry::Acceptance accept;
     accept.unchecked = parameters.value(QStringLiteral("acceptUnchecked")).toBool(false);
@@ -1369,6 +1388,11 @@ void RuntimeAgent::replaceSnippets(Client client, const QJsonValue& requestId, c
     }
     if (QThread::currentThread() != QCoreApplication::instance()->thread() || !m_operationsInProgress.empty()) {
         refuse(QStringLiteral("publication needs the GUI thread between module operations"));
+        return;
+    }
+    const auto borrow = m_modules.borrow();
+    if (!borrow) {
+        refuse(QStringLiteral("the module registry is waiting to migrate its records"));
         return;
     }
     const auto installedWriter = [this](const LoadedModule* module) {
@@ -1430,6 +1454,7 @@ void RuntimeAgent::replaceSnippets(Client client, const QJsonValue& requestId, c
         // No event processing between validation and the last selection.
         for (auto& selection : selections) {
             auto* module = selection.incoming;
+            const ModuleRegistry::Borrow::NativeCall native(borrow, m_modules.slot(module->id));
             module->replacement()->select(selection.runtime, &selection.host);
         }
     }
@@ -1448,6 +1473,10 @@ void RuntimeAgent::handleSnippetRun(QLocalSocket* socket,
                                  const QJsonValue& requestId,
                                  const QJsonObject& parameters)
 {
+    auto borrow = borrowRecords(socket, requestId);
+    if (!borrow) {
+        return;
+    }
     quint64 moduleId = 0;
     const bool ok = parseUnsignedInteger(
         parameters.value(QStringLiteral("moduleId")), moduleId);
@@ -1496,7 +1525,7 @@ void RuntimeAgent::handleSnippetRun(QLocalSocket* socket,
         {QStringLiteral("executor"), executor},
     });
 
-    runSnippet(module, operationId, executor, target,
+    runSnippet(std::move(borrow), module, operationId, executor, target,
                parameters.value(QStringLiteral("request")));
     return;
 }
@@ -1505,6 +1534,10 @@ void RuntimeAgent::handleSnippetRelease(QLocalSocket* socket,
                                  const QJsonValue& requestId,
                                  const QJsonObject& parameters)
 {
+    auto borrow = borrowRecords(socket, requestId);
+    if (!borrow) {
+        return;
+    }
     quint64 moduleId = 0;
     const bool ok = parseUnsignedInteger(
         parameters.value(QStringLiteral("moduleId")), moduleId);
@@ -1607,7 +1640,7 @@ void RuntimeAgent::handleSnippetRelease(QLocalSocket* socket,
         {QStringLiteral("executorSource"), executorSource},
     });
 
-    runSnippet(module, operationId, executor, target,
+    runSnippet(std::move(borrow), module, operationId, executor, target,
                parameters.value(QStringLiteral("request")), SnippetEntry::Release);
     return;
 }
@@ -2168,7 +2201,8 @@ RuntimeAgent::ModuleContext* RuntimeAgent::contextForModule(const LoadedModule* 
 
     auto context = std::make_unique<ModuleContext>();
     context->lifetime = m_callbackLifetime;
-    context->module = module;
+    context->slot = m_modules.slot(module->id);
+    Q_ASSERT(context->slot && context->slot->get() == module);
     ModuleContext* const result = context.get();
     {
         std::lock_guard lock(*contextsMutex);
@@ -2182,6 +2216,17 @@ RuntimeAgent::CallbackLease RuntimeAgent::agentOf(void* agentContext)
 {
     auto* context = static_cast<ModuleContext*>(agentContext);
     return context != nullptr ? CallbackLease(context->lifetime) : CallbackLease();
+}
+
+std::pair<RuntimeAgent::ModuleRegistry::Borrow, const RuntimeAgent::LoadedModule*>
+RuntimeAgent::recordOf(void* agentContext)
+{
+    const auto* context = static_cast<const ModuleContext*>(agentContext);
+    const auto* slot = context != nullptr ? context->slot : nullptr;
+    auto borrow = slot != nullptr ? ModuleRegistry::instance().borrowForCallback(slot)
+                                  : ModuleRegistry::Borrow{};
+    const auto* record = borrow ? slot->get() : nullptr;
+    return {std::move(borrow), record};
 }
 
 RuntimeAgentHost RuntimeAgent::hostFor(LoadedModule* module, SnippetInvocation* invocation)
@@ -2222,14 +2267,14 @@ RuntimeAgentHost RuntimeAgent::hostFor(LoadedModule* module, SnippetInvocation* 
     };
 }
 
-void RuntimeAgent::runSnippet(RuntimeAgent::LoadedModule* module,
+void RuntimeAgent::runSnippet(ModuleRegistry::Borrow borrow, LoadedModule* module,
                               const quint64 operationId,
                               const QString& executor,
                               QObject* target,
                               const QJsonValue& request,
                               const SnippetEntry entry)
 {
-    auto invocation = std::make_shared<SnippetInvocation>();
+    auto invocation = std::make_shared<SnippetInvocation>(std::move(borrow));
     invocation->operationId = operationId;
     invocation->entry = entry;
     invocation->executor = executor;
@@ -2254,6 +2299,9 @@ void RuntimeAgent::runSnippet(RuntimeAgent::LoadedModule* module,
         CallbackLease lease(lifetime);
         if (lease) {
             lease->executeSnippet(module, invocation);
+        } else {
+            // The executor may retain the callable after canceling its run.
+            const auto borrow = std::move(invocation->recordBorrow);
         }
     };
 
@@ -2281,6 +2329,8 @@ void RuntimeAgent::executeSnippet(RuntimeAgent::LoadedModule* module,
 {
     invocation->enteredModule = true;
     try {
+        const auto* context = static_cast<const ModuleContext*>(invocation->host.agent_context);
+        const ModuleRegistry::Borrow::NativeCall native(invocation->recordBorrow, context->slot);
         if (invocation->entry == SnippetEntry::Release) {
             module->snippet->release(&invocation->host);
         } else {
@@ -2317,6 +2367,7 @@ void RuntimeAgent::finishSnippet(
     const std::shared_ptr<SnippetInvocation>& invocation)
 {
     Q_ASSERT(QThread::currentThread() == thread());
+    const auto borrow = std::move(invocation->recordBorrow);
     m_operationsInProgress.erase(invocation->operationId);
 
     // All process-lifetime module bookkeeping belongs to the agent thread. The
@@ -2423,9 +2474,9 @@ void RuntimeAgent::hostLog(void* agentContext,
                            const std::int32_t level,
                            const char* message)
 {
-    auto* context = static_cast<ModuleContext*>(agentContext);
-    const QString moduleName = context != nullptr && context->module != nullptr
-        ? context->module->name : QStringLiteral("unknown");
+    const auto [borrow, module] = recordOf(agentContext);
+    const QString moduleName = module != nullptr
+        ? module->name : QStringLiteral("unknown");
     const QString prefix = QStringLiteral("[snippet:%1]").arg(moduleName);
     const QString text = QString::fromUtf8(message != nullptr ? message : "");
     switch (level) {
@@ -2444,8 +2495,8 @@ void RuntimeAgent::hostLog(void* agentContext,
         {QStringLiteral("message"), text},
         {QStringLiteral("moduleName"), moduleName},
     };
-    if (context->module != nullptr) {
-        event.insert(QStringLiteral("moduleId"), QString::number(context->module->id));
+    if (module != nullptr) {
+        event.insert(QStringLiteral("moduleId"), QString::number(module->id));
     }
     lease->publishEvent(QStringLiteral("snippet.log"), event);
 }
@@ -2508,9 +2559,9 @@ std::int32_t RuntimeAgent::hostCommandInstall(void* agentContext,
                                               void* user,
                                               std::uint64_t* layerId)
 {
-    auto* context = static_cast<ModuleContext*>(agentContext);
+    const auto [borrow, module] = recordOf(agentContext);
     CallbackLease lease = agentOf(agentContext);
-    if (!lease || context == nullptr || context->module == nullptr) {
+    if (!lease || module == nullptr) {
         return -2;
     }
     RuntimeAgent* const agent = lease.get();
@@ -2548,8 +2599,8 @@ std::int32_t RuntimeAgent::hostCommandInstall(void* agentContext,
     }
     layer.id = agent->m_nextCommandLayer++;
     layer.name = command;
-    layer.moduleId = context->module->id;
-    layer.moduleName = context->module->name;
+    layer.moduleId = module->id;
+    layer.moduleName = module->name;
     layer.handler = handler;
     layer.user = user;
     agent->m_commandLayers.push_back(std::move(layer));
@@ -2559,9 +2610,9 @@ std::int32_t RuntimeAgent::hostCommandInstall(void* agentContext,
 
 std::int32_t RuntimeAgent::hostCommandRemove(void* agentContext, const std::uint64_t layerId)
 {
-    auto* context = static_cast<ModuleContext*>(agentContext);
+    const auto [borrow, module] = recordOf(agentContext);
     CallbackLease lease = agentOf(agentContext);
-    if (!lease || context == nullptr || context->module == nullptr) {
+    if (!lease || module == nullptr) {
         return -1;
     }
     RuntimeAgent* const agent = lease.get();
@@ -2573,7 +2624,7 @@ std::int32_t RuntimeAgent::hostCommandRemove(void* agentContext, const std::uint
     const auto found = std::find_if(agent->m_commandLayers.begin(), agent->m_commandLayers.end(),
                                     [&](const CommandLayer& layer) {
                                         return layer.id == layerId
-                                            && layer.moduleId == context->module->id;
+                                            && layer.moduleId == module->id;
                                     });
     if (found == agent->m_commandLayers.end()) {
         return -1;
@@ -2706,21 +2757,21 @@ std::int32_t RuntimeAgent::hostPatchBindTrap(void* agentContext,
                                              const std::uint32_t flags,
                                              RuntimeAgentPatchBinding* out)
 {
-    auto* context = static_cast<ModuleContext*>(agentContext);
+    const auto [borrow, module] = recordOf(agentContext);
     CallbackLease lease = agentOf(agentContext);
-    if (!lease || context == nullptr || context->module == nullptr || out == nullptr) {
+    if (!lease || module == nullptr || out == nullptr) {
         return RUNTIME_AGENT_PATCH_BIND_REFUSED;
     }
     runtime_agent::PatchBinding binding;
     QString error;
     const std::int32_t result = runtime_agent::PatchService::instance().bindTrap(
-        target, replacement, context->module->id, flags, binding, error,
+        target, replacement, module->id, flags, binding, error,
         [out](const runtime_agent::PatchBinding& prepared) {
             *out = RuntimeAgentPatchBinding{prepared.id, prepared.original, prepared.previous};
         });
     if (result != RUNTIME_AGENT_PATCH_OK) {
         lease->publishEvent(QStringLiteral("patch.bindRefused"),
-                            QJsonObject{{QStringLiteral("moduleId"), QString::number(context->module->id)},
+                            QJsonObject{{QStringLiteral("moduleId"), QString::number(module->id)},
                                         {QStringLiteral("target"), runtime_agent::addressText(target)},
                                         {QStringLiteral("gateway"), QStringLiteral("trap")},
                                         {QStringLiteral("reason"), error}});
@@ -2734,22 +2785,22 @@ std::int32_t RuntimeAgent::hostPatchBindSlot(void* agentContext,
                                              void* replacement,
                                              RuntimeAgentPatchBinding* out)
 {
-    auto* context = static_cast<ModuleContext*>(agentContext);
+    const auto [borrow, module] = recordOf(agentContext);
     CallbackLease lease = agentOf(agentContext);
-    if (!lease || context == nullptr || context->module == nullptr || out == nullptr
+    if (!lease || module == nullptr || out == nullptr
         || caller == nullptr || symbol == nullptr || replacement == nullptr) {
         return RUNTIME_AGENT_PATCH_BIND_REFUSED;
     }
     runtime_agent::PatchBinding binding;
     QString error;
     const std::int32_t result = runtime_agent::PatchService::instance().bindSlot(
-        QString::fromUtf8(caller), QString::fromUtf8(symbol), replacement, context->module->id,
+        QString::fromUtf8(caller), QString::fromUtf8(symbol), replacement, module->id,
         binding, error, [out](const runtime_agent::PatchBinding& prepared) {
             *out = RuntimeAgentPatchBinding{prepared.id, prepared.original, prepared.previous};
         });
     if (result != RUNTIME_AGENT_PATCH_OK) {
         lease->publishEvent(QStringLiteral("patch.bindRefused"),
-                            QJsonObject{{QStringLiteral("moduleId"), QString::number(context->module->id)},
+                            QJsonObject{{QStringLiteral("moduleId"), QString::number(module->id)},
                                         {QStringLiteral("slot"), QStringLiteral("%1 in %2").arg(
                                              QString::fromUtf8(symbol), QString::fromUtf8(caller))},
                                         {QStringLiteral("reason"), error}});
@@ -2764,9 +2815,9 @@ std::int32_t RuntimeAgent::hostPatchBindSet(void* agentContext,
                                             RuntimeAgentPatchBinding* out,
                                             std::uint32_t* failedIndex)
 {
-    auto* context = static_cast<ModuleContext*>(agentContext);
+    const auto [borrow, module] = recordOf(agentContext);
     CallbackLease lease = agentOf(agentContext);
-    if (!lease || context == nullptr || context->module == nullptr || out == nullptr
+    if (!lease || module == nullptr || out == nullptr
         || requests == nullptr || count == 0) {
         return RUNTIME_AGENT_PATCH_BIND_REFUSED;
     }
@@ -2783,7 +2834,7 @@ std::int32_t RuntimeAgent::hostPatchBindSet(void* agentContext,
     std::size_t failed = 0;
     QString error;
     const std::int32_t result = runtime_agent::PatchService::instance().bind(
-        set, context->module->id, (flags & RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE) != 0,
+        set, module->id, (flags & RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE) != 0,
         bindings, failed, error,
         [out, count](const std::vector<runtime_agent::PatchBinding>& prepared) {
             for (std::uint32_t index = 0; index < count; ++index) {
@@ -2797,7 +2848,7 @@ std::int32_t RuntimeAgent::hostPatchBindSet(void* agentContext,
     }
     if (result != RUNTIME_AGENT_PATCH_OK) {
         lease->publishEvent(QStringLiteral("patch.bindRefused"), QJsonObject{
-            {QStringLiteral("moduleId"), QString::number(context->module->id)},
+            {QStringLiteral("moduleId"), QString::number(module->id)},
             {QStringLiteral("code"), result},
             {QStringLiteral("failedIndex"), static_cast<qint64>(failed)},
             {QStringLiteral("error"), error},
@@ -2824,9 +2875,9 @@ std::int32_t RuntimeAgent::hostPatchUnbindSetReport(void* agentContext,
                                                   RuntimeAgentPatchReleaseReport report,
                                                   void* reportContext)
 {
-    auto* context = static_cast<ModuleContext*>(agentContext);
+    const auto [borrow, module] = recordOf(agentContext);
     CallbackLease lease = agentOf(agentContext);
-    if (!lease || context == nullptr || context->module == nullptr || bindingIds == nullptr
+    if (!lease || module == nullptr || bindingIds == nullptr
         || count == 0) {
         if (report != nullptr) {
             report(reportContext, "invalid release request or module context", nullptr, 0);
@@ -2836,10 +2887,10 @@ std::int32_t RuntimeAgent::hostPatchUnbindSetReport(void* agentContext,
     QString error;
     std::vector<std::uint64_t> released;
     const std::int32_t result = runtime_agent::PatchService::instance().unbind(
-        std::vector<std::uint64_t>(bindingIds, bindingIds + count), context->module->id, released, error);
+        std::vector<std::uint64_t>(bindingIds, bindingIds + count), module->id, released, error);
     if (result != RUNTIME_AGENT_PATCH_OK) {
         lease->publishEvent(QStringLiteral("patch.unbindRefused"), QJsonObject{
-            {QStringLiteral("moduleId"), QString::number(context->module->id)},
+            {QStringLiteral("moduleId"), QString::number(module->id)},
             {QStringLiteral("code"), result},
             {QStringLiteral("error"), error},
         });
@@ -2857,9 +2908,9 @@ std::int32_t RuntimeAgent::hostStashPut(void* agentContext,
                                         const std::int64_t size,
                                         const std::int32_t overwrite)
 {
-    auto* context = static_cast<ModuleContext*>(agentContext);
+    const auto [borrow, module] = recordOf(agentContext);
     CallbackLease lease = agentOf(agentContext);
-    if (!lease || context == nullptr || context->module == nullptr
+    if (!lease || module == nullptr
         || key == nullptr || *key == '\0' || size < 0
         || (bytes == nullptr && size > 0)) {
         return -2;
@@ -2880,7 +2931,7 @@ std::int32_t RuntimeAgent::hostStashPut(void* agentContext,
     // reason the namespace is flat.
     if (existed) {
         const QString owner = agent->m_stash.value(name).moduleName;
-        if (!owner.isEmpty() && owner != context->module->name) {
+        if (!owner.isEmpty() && owner != module->name) {
             return -2;
         }
     }
@@ -2888,8 +2939,8 @@ std::int32_t RuntimeAgent::hostStashPut(void* agentContext,
     StashEntry entry;
     entry.bytes = QByteArray(static_cast<const char*>(bytes), static_cast<qsizetype>(size));
     entry.monotonicNs = static_cast<quint64>(agent->m_monotonicClock.nsecsElapsed());
-    entry.moduleId = context->module->id;
-    entry.moduleName = context->module->name;
+    entry.moduleId = module->id;
+    entry.moduleName = module->name;
     // A persisted entry stays persisted when its owner writes it again.
     entry.persisted = existed && agent->m_stash.value(name).persisted;
     agent->m_stash.insert(name, entry);
@@ -2926,9 +2977,9 @@ std::int64_t RuntimeAgent::hostStashGet(void* agentContext,
 
 std::int32_t RuntimeAgent::hostStashDrop(void* agentContext, const char* key)
 {
-    auto* context = static_cast<ModuleContext*>(agentContext);
+    const auto [borrow, module] = recordOf(agentContext);
     CallbackLease lease = agentOf(agentContext);
-    if (!lease || context == nullptr || context->module == nullptr) {
+    if (!lease || module == nullptr) {
         return -2;
     }
     if (key == nullptr) {
@@ -2951,7 +3002,7 @@ std::int32_t RuntimeAgent::hostStashDrop(void* agentContext, const char* key)
     if (found == agent->m_stash.end()) {
         return 0;
     }
-    if (!found->moduleName.isEmpty() && found->moduleName != context->module->name) {
+    if (!found->moduleName.isEmpty() && found->moduleName != module->name) {
         return -2;
     }
     if (found->persisted) agent->m_stashDirty = true;
@@ -2961,9 +3012,9 @@ std::int32_t RuntimeAgent::hostStashDrop(void* agentContext, const char* key)
 
 std::int32_t RuntimeAgent::hostStashPersist(void* agentContext, const char* key, const std::int32_t persist)
 {
-    auto* context = static_cast<ModuleContext*>(agentContext);
+    const auto [borrow, module] = recordOf(agentContext);
     CallbackLease lease = agentOf(agentContext);
-    if (!lease || context == nullptr || context->module == nullptr || key == nullptr) {
+    if (!lease || module == nullptr || key == nullptr) {
         return -2;
     }
     RuntimeAgent* const agent = lease.get();
@@ -2972,7 +3023,7 @@ std::int32_t RuntimeAgent::hostStashPersist(void* agentContext, const char* key,
     if (found == agent->m_stash.end()) {
         return -1;
     }
-    if (!found->moduleName.isEmpty() && found->moduleName != context->module->name) {
+    if (!found->moduleName.isEmpty() && found->moduleName != module->name) {
         return -2;
     }
     if (found->persisted != (persist != 0)) {

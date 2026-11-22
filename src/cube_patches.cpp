@@ -41,22 +41,32 @@ CubePatches::~CubePatches()
     // machine code and static storage live in them.
 }
 
-CubePatches::LoadedModule* CubePatches::loadEntryPatch(const QString& path, QString& error)
+QJsonObject CubePatches::loadEntryPatch(const QString& path, QString& error)
 {
+    const auto borrow = m_registry.borrow();
+    if (!borrow) {
+        error = QStringLiteral("the module registry is waiting to migrate its records");
+        return {};
+    }
+    const auto describe = [](const LoadedModule& record) {
+        return QJsonObject{{QStringLiteral("moduleId"), QString::number(record.id)},
+                           {QStringLiteral("name"), record.name},
+                           {QStringLiteral("path"), record.path}};
+    };
     runtime_agent::ModuleRegistry::Admission admission;
     void* handle = m_registry.open(path, error, {}, &admission);
     if (handle == nullptr) {
-        return nullptr;
+        return {};
     }
     if (LoadedModule* existing = m_registry.moduleForHandle(handle); existing != nullptr) {
         runtime_agent::ModuleRegistry::closeUnadopted(handle);
         if (existing->kind == QLatin1String("cubePatch")) {
-            return existing;
+            return describe(*existing);
         }
         error = QStringLiteral(
                     "this loaded object is already registered as module %1 of kind %2")
                     .arg(QString::number(existing->id), existing->kind);
-        return nullptr;
+        return {};
     }
 
     ::dlerror();
@@ -64,7 +74,7 @@ CubePatches::LoadedModule* CubePatches::loadEntryPatch(const QString& path, QStr
     if (init == nullptr) {
         error = QStringLiteral("cube patch init symbol not found");
         runtime_agent::ModuleRegistry::closeUnadopted(handle);
-        return nullptr;
+        return {};
     }
 
     const CubeStepPatch* descriptor = init();
@@ -74,7 +84,7 @@ CubePatches::LoadedModule* CubePatches::loadEntryPatch(const QString& path, QStr
         || descriptor->step == nullptr) {
         error = QStringLiteral("invalid CubeStepPatch descriptor");
         runtime_agent::ModuleRegistry::closeUnadopted(handle);
-        return nullptr;
+        return {};
     }
 
     auto module = std::make_unique<LoadedModule>();
@@ -89,7 +99,7 @@ CubePatches::LoadedModule* CubePatches::loadEntryPatch(const QString& path, QStr
     module->admittedBy = admission.by;
     module->interfaceCompared = admission.compared;
     module->acceptedHeaders = admission.accepted;
-    return m_registry.adopt(std::move(module));
+    return describe(*m_registry.adopt(std::move(module)));
 }
 
 void CubePatches::refreshLabel()
@@ -101,7 +111,8 @@ void CubePatches::refreshLabel()
     const runtime_agent::PatchStatus patch = m_patches.status();
     QString label = QStringLiteral("builtin");
     if (patch.state == runtime_agent::PatchState::GatewayReplacement) {
-        const LoadedModule* owner = module(patch.selectedOwner);
+        const auto borrow = m_registry.borrow();
+        const LoadedModule* owner = borrow ? m_registry.module(patch.selectedOwner) : nullptr;
         label = owner != nullptr
             ? QStringLiteral("entry: %1").arg(owner->name)
             : QStringLiteral("entry: binding %1").arg(patch.selectedBinding);
@@ -128,7 +139,12 @@ bool CubePatches::activateEntryPatch(const quint64 id,
                                      const bool acceptIncompleteCoverage,
                                      QString& error)
 {
-    LoadedModule* loaded = module(id);
+    const auto borrow = m_registry.borrow();
+    if (!borrow) {
+        error = QStringLiteral("the module registry is waiting to migrate its records");
+        return false;
+    }
+    LoadedModule* loaded = m_registry.module(id);
     if (loaded == nullptr || loaded->kind != QLatin1String("cubePatch")
         || loaded->descriptor == nullptr) {
         error = QStringLiteral("module %1 is not a cube patch").arg(id);
@@ -216,11 +232,25 @@ QJsonObject CubePatches::patchStatus()
                           {QStringLiteral("detail"), QString::fromStdString(admitted.detail())},
                       });
     }
-    if (LoadedModule* loaded = module(moduleId); loaded != nullptr) {
-        result.insert(QStringLiteral("module"),
-                      runtime_agent::ModuleRegistry::describe(*loaded));
+    bool draining = false;
+    const QJsonObject module = moduleStatus(moduleId, &draining);
+    if (draining && moduleId != 0) {
+        result.insert(QStringLiteral("moduleRegistryDraining"), true);
+    }
+    if (!module.isEmpty()) {
+        result.insert(QStringLiteral("module"), module);
     }
     return result;
+}
+
+QJsonObject CubePatches::moduleStatus(const quint64 id, bool* draining) const
+{
+    const auto borrow = m_registry.borrow();
+    if (draining != nullptr) {
+        *draining = !borrow;
+    }
+    const LoadedModule* loaded = borrow ? m_registry.module(id) : nullptr;
+    return loaded != nullptr ? runtime_agent::ModuleRegistry::describe(*loaded) : QJsonObject{};
 }
 
 bool CubePatches::resetActivePatch(QString& error)

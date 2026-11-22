@@ -69,18 +69,18 @@ int main(int argc, char** argv)
         loadedId = module->id;
         loadedName = module->name;
 
-        check(first->module(loadedId) != nullptr,
+        check(!first->moduleStatus(loadedId).isEmpty(),
               "the first adapter can find the registry's module");
         first.reset();
 
         // The adapter is gone. The registry is process-lifetime, and a successor
         // must see the same module record rather than a private copy.
         auto second = std::make_unique<CubePatches>(nullptr);
-        runtime_agent::ModuleRegistry::LoadedModule* survivor = second->module(loadedId);
-        check(survivor != nullptr, "a later adapter finds the same registry module");
-        if (survivor != nullptr) {
-            check(survivor->name == loadedName, "and it is the same module, by name");
-            check(survivor->id == loadedId, "under the same id");
+        const QJsonObject survivor = second->moduleStatus(loadedId);
+        check(!survivor.isEmpty(), "a later adapter finds the same registry module");
+        if (!survivor.isEmpty()) {
+            check(survivor.value(QStringLiteral("name")).toString() == loadedName, "and it is the same module, by name");
+            check(survivor.value(QStringLiteral("id")).toString() == QString::number(loadedId), "under the same id");
         }
         check(!registry.list().isEmpty(), "and the process registry lists it");
     }
@@ -210,7 +210,7 @@ int main(int argc, char** argv)
             check(found.value(QStringLiteral("moduleId")).toString()
                       == QString::number(binderId),
                   "and names the same module, which is the record that used to die");
-            check(successor->module(binderId) != nullptr,
+            check(!successor->moduleStatus(binderId).isEmpty(),
                   "and can still look that module up");
 
             // And can let it go, which needs the owner id to match.

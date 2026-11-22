@@ -146,17 +146,12 @@ bool registerCubeProtocol(RuntimeAgent& agent, MainWindow& window, CubePatches& 
                                                    const QJsonValue& requestId,
                                                    const QJsonObject& parameters) {
         QString error;
-        CubePatches::LoadedModule* module = modules.loadEntryPatch(
+        const QJsonObject result = modules.loadEntryPatch(
             parameters.value(QStringLiteral("path")).toString(), error);
-        if (module == nullptr) {
+        if (result.isEmpty()) {
             agent.sendError(client, requestId, QStringLiteral("load_failed"), error);
             return;
         }
-        const QJsonObject result{
-            {QStringLiteral("moduleId"), QString::number(module->id)},
-            {QStringLiteral("name"), module->name},
-            {QStringLiteral("path"), module->path},
-        };
         agent.publishEvent(QStringLiteral("patch.loaded"), result);
         agent.sendSuccess(client, requestId, result);
     });

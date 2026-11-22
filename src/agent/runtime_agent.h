@@ -23,6 +23,7 @@
 #include <memory>
 #include <optional>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 class QLocalSocket;
@@ -137,7 +138,8 @@ private:
         QStringList eventPrefixes;
     };
 
-    using LoadedModule = runtime_agent::ModuleRegistry::LoadedModule;
+    using ModuleRegistry = runtime_agent::ModuleRegistry;
+    using LoadedModule = ModuleRegistry::LoadedModule;
 
     // Which of a module's two entry points an invocation calls. Both take the
     // same host and report the same way, so they share all the machinery below;
@@ -145,6 +147,7 @@ private:
     enum class SnippetEntry { Run, Release };
 
     struct SnippetInvocation {
+        explicit SnippetInvocation(ModuleRegistry::Borrow borrow) : recordBorrow(std::move(borrow)) {}
         quint64 operationId = 0;
         QByteArray requestJson;
         QByteArray resultJson;
@@ -157,6 +160,7 @@ private:
         QByteArray executorUtf8;
         QPointer<QObject> target;
         RuntimeAgentHost host{};
+        ModuleRegistry::Borrow recordBorrow;
     };
 
     // A snippet operation started and not finished: scheduled by runSnippet,
@@ -170,16 +174,12 @@ private:
         qint64 startedNs = 0;
     };
 
-    // What a module's host callbacks carry as agent_context, instead of the
-    // agent itself. A callback made from outside an invocation, such as a draw
-    // hook or a menu handler, has no other way to say which module it came from,
-    // so stash entries and log lines from those places would otherwise be
-    // unattributable. The registry and its modules live for the process and
-    // modules are never unloaded, so retaining the registry entry avoids a
-    // second copy of its identity and keeps this pointer valid.
+    // A module can retain agent_context for the life of the process. The slot
+    // stays in the registry when its record changes. Callbacks borrow before
+    // reading the record, even when the agent itself has already stopped.
     struct ModuleContext {
         std::shared_ptr<CallbackLifetime> lifetime;
-        const LoadedModule* module = nullptr;
+        const ModuleRegistry::Slot* slot = nullptr;
     };
 
     struct StashEntry {
@@ -343,7 +343,8 @@ private:
     [[nodiscard]] QJsonObject hello();
     [[nodiscard]] QJsonArray commandList() const;
 
-    void runSnippet(LoadedModule* module,
+    [[nodiscard]] ModuleRegistry::Borrow borrowRecords(QLocalSocket* socket, const QJsonValue& requestId);
+    void runSnippet(ModuleRegistry::Borrow borrow, LoadedModule* module,
                     quint64 operationId,
                     const QString& executor,
                     QObject* target,
@@ -460,6 +461,7 @@ private:
     void replaceSnippets(Client client, const QJsonValue& requestId, const QJsonObject& parameters);
     [[nodiscard]] ModuleContext* contextForModule(const LoadedModule* module);
     [[nodiscard]] static CallbackLease agentOf(void* agentContext);
+    [[nodiscard]] static std::pair<ModuleRegistry::Borrow, const LoadedModule*> recordOf(void* agentContext);
     [[nodiscard]] QJsonArray stashEntries() const;
     [[nodiscard]] bool stashDrop(const QString& key);
     // The stash file (stash.persist): the persisted entries, written by
