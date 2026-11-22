@@ -4906,8 +4906,13 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
             shutil.copyfile(BUILD / f"agent_snippet_{name}.so", copied)
             replacements[name] = client.request("snippet.load", {"path": str(copied)})["moduleId"]
         orbit, mobius = replacements["orbit_sphere"], replacements["mobius_ring"]
-        invoke(orbit)
-        invoke(mobius, **parameters, alpha=.6)
+        # The generations taken off above handed over "installed": false, and a
+        # new generation's first run takes that as its default, as a reload of
+        # a visual that is off keeps it off (module_handover in
+        # snippets/orbit_sphere.cpp and mobius_ring.cpp), so each new one is
+        # asked to install with "restore": false.
+        invoke(orbit, restore=False)
+        invoke(mobius, **parameters, alpha=.6, restore=False)
         repeated = probe(sample="repeat")
         self.assertEqual(repeated["orderChangedPixels"], 0, repeated)
 
