@@ -55,7 +55,7 @@ For each useful event:
 
 A periodic state update complements the event stream. It detects a low queue, a stale connection and playback changes that do not create a new track event. Reuse the listener and the service's observations instead of creating another competing watcher.
 
-Keep seen, active work, waiting for review or deployment, blocked work and completion distinct. Report the actual outstanding step and record the observed outcome before marking a request complete. The legacy fifteen-minute processing lease mixed these states during this party; renewing or clearing a dot alone cannot represent task progress. The current replacement and deployment status are maintained in [DECISIONS](DECISIONS.md#post-party-interface-work).
+Keep seen, active work, waiting for review or deployment, blocked work and completion distinct. Report the actual outstanding step and record the observed outcome before marking a request complete. Record each of these states as the message's work record (`dj.py work`, [DJ](DJ.md#distinguish-receipt-work-and-outcome)): an active record's lease expires to unconfirmed, and only a completed record with an outcome and evidence finishes a request.
 
 ## Interpret signals carefully
 
