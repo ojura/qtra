@@ -196,7 +196,7 @@ public:
             // Text on the floor has a dark outline, so it reads over the
             // floor and the robots without a box behind it.
             const auto words = [&](const QString& text, QPointF centreAt, const QColor& colour, double size) {
-                const auto& label = board_.words(text, size * k, colour, ratio, true);
+                const auto label = board_.words(text, size * k, colour, ratio, true);
                 p.drawImage(QRectF(centreAt - QPointF(label.size.width() / 2, label.size.height() / 2), label.size), label.image);
             };
             // A ring ripples when the controller takes its token and again
@@ -238,7 +238,7 @@ public:
                               int(-t * F::arcDegreesPerSecond * scene::arcUnits) % (360 * scene::arcUnits), int(F::arcSweep * scene::arcUnits));
                 }
                 ripples(middle, F::centreRx * k, F::centreRy * k, colour, resource);
-                const auto& name = board_.words(resource.label, F::namePixels * k, white, ratio, true);
+                const auto name = board_.words(resource.label, F::namePixels * k, white, ratio, true);
                 p.drawImage(QRectF(QPointF(cx + F::nameRight * k, g.laneY + F::nameDrop * k), name.size), name.image);
                 // The parts that wait for the centre, in their own colours.
                 const std::vector<QColor> waiting = fresh ? board_.waitingFor(centre) : std::vector<QColor>();

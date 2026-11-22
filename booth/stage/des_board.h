@@ -419,9 +419,11 @@ public:
         return colours;
     }
     // An image of `text` in `colour`, cached by the board, for the
-    // application's own words beside the board.
+    // application's own words beside the board. The cache hands out copies
+    // (a QImage is shared, not copied): a full cache is emptied, so a
+    // reference into it would dangle after the next text's image.
     struct Patch { QImage image; QSizeF size; double split = 1, ascent = 0; };
-    const Patch& words(const QString& text, double pixels, const QColor& colour, double ratio, bool outlined = false)
+    Patch words(const QString& text, double pixels, const QColor& colour, double ratio, bool outlined = false)
     {
         return outlined ? shadowed(text, pixels, colour, ratio) : patchOf(text, pixels, colour, ratio);
     }
@@ -1221,8 +1223,8 @@ private:
                 const QPointF small = blockNameAt(block);
                 p.setPen(Qt::NoPen); p.setBrush(Ink::mapGround());
                 p.drawRect(QRectF(small.x() - u, small.y() - K::pixels * u, grid_.labels - 2 * u, (K::pixels + K::subPixels * B::coverSub) * u));
-                const Patch& name = shadowed(block.name, big, Ink::words(), ratio);
-                const Patch& sub = shadowed(block.sub, big * B::subShare, Ink::words(), ratio);
+                const Patch name = shadowed(block.name, big, Ink::words(), ratio);
+                const Patch sub = shadowed(block.sub, big * B::subShare, Ink::words(), ratio);
                 const double width = name.size.width() + (block.sub.isEmpty() ? 0 : sub.size.width());
                 // From the small name's place, its top at the letter's
                 // ascent above the baseline, to the large place.
@@ -1614,7 +1616,7 @@ private:
         }
         if (shown > invisible) {
             const Reading reading = readingOf(des, focus_);
-            const Patch& line = sentence(reading, ratio);
+            const Patch line = sentence(reading, ratio);
             double reveal = 1;
             if (focus_.kind == FiredFocus) reveal = age < gathers ? line.split * scene::Ease::inOut(age / gathers)
                                                                   : line.split + (1 - line.split) * scene::Ease::inOut((age - gathers) / (arrives - gathers));
@@ -3615,7 +3617,7 @@ private:
     // The reading's sentence as an image of the top line's box, fitted by the
     // shared text rule at device pixels; split is where its arrow stands, as
     // a fraction of the image's width.
-    const Patch& sentence(const Reading& reading, double ratio)
+    Patch sentence(const Reading& reading, double ratio)
     {
         const QString id = QStringLiteral("s\x1f") + reading.key + QLatin1Char('\x1f') + reading.text + QLatin1Char('\x1f') + QString::number(ratio);
         if (const Patch* found = cachedPatch(id)) return *found;
@@ -3646,7 +3648,7 @@ private:
     {
         return kind + QLatin1Char('\x1f') + text + QLatin1Char('\x1f') + QString::number(colour.rgba(), 16) + QLatin1Char('\x1f') + QString::number(size);
     }
-    const Patch& patchOf(const QString& text, double pixels, const QColor& colour, double ratio)
+    Patch patchOf(const QString& text, double pixels, const QColor& colour, double ratio)
     {
         using X = Look::Text;
         const int size = std::max(smallestFont, qRound(pixels * ratio));
@@ -3662,7 +3664,7 @@ private:
     }
     // Text readable over whatever lies behind it: drawn in a dark colour at
     // eight offsets around its place, then in its colour on top.
-    const Patch& shadowed(const QString& text, double pixels, const QColor& colour, double ratio)
+    Patch shadowed(const QString& text, double pixels, const QColor& colour, double ratio)
     {
         using X = Look::Text;
         const int size = std::max(smallestFont, qRound(pixels * ratio));
@@ -3698,7 +3700,7 @@ private:
         for (const QChar digit : digits) total += patchOf(QString(digit), pixels, ink, ratio).size.width() - overlap;
         double x = centred ? at.x() - total / 2 : at.x();
         for (const QChar digit : digits) {
-            const Patch& glyph = patchOf(QString(digit), pixels, ink, ratio);
+            const Patch glyph = patchOf(QString(digit), pixels, ink, ratio);
             p.drawImage(QRectF(QPointF(x - Look::Text::margin / ratio, at.y() - glyph.size.height() / 2), glyph.size), glyph.image);
             x += glyph.size.width() - overlap;
         }
