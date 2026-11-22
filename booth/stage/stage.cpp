@@ -331,10 +331,29 @@ struct Cover {
 };
 // Reads what `reply` has, keeping `bytes` at most `limit` long; true once
 // the reply has more than that.
+// Every read of a network reply and every reply let go goes through these
+// three. A reply that was aborted, by its transfer timeout, by an overflow or
+// by its owner, is closed, and reading it is a fault that Qt reports on the
+// host's output ("QIODevice::read: device not open"): such a reply reads as
+// empty here, and its handler goes by its error. An owner that lets a reply
+// go cuts its handlers first (dropReply), so none runs for a reply it no
+// longer owns. booth/tests/test_reply_reads.py checks that this file reads
+// and drops a reply nowhere else.
+QByteArray replyBody(QNetworkReply* reply, qsizetype limit = -1)
+{
+    if (!reply || !reply->isOpen()) return {};
+    return limit < 0 ? reply->readAll() : reply->read(std::max<qsizetype>(0, limit));
+}
 bool readBounded(QNetworkReply* reply, QByteArray& bytes, qsizetype limit)
 {
-    bytes += reply->read(std::max<qsizetype>(0, limit + 1 - bytes.size()));
+    bytes += replyBody(reply, limit + 1 - bytes.size());
     return bytes.size() > limit;
+}
+void dropReply(QNetworkReply* reply, QObject* owner)
+{
+    if (!reply) return;
+    QObject::disconnect(reply, nullptr, owner, nullptr);
+    reply->abort(); reply->deleteLater();
 }
 QString coverUrl(const QJsonObject& track)
 {
@@ -3661,7 +3680,7 @@ private:
         request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
         auto* reply = data ? network_.post(request, QJsonDocument(*data).toJson(QJsonDocument::Compact)) : network_.get(request);
         connect(reply, &QNetworkReply::finished, this, [reply, done = std::move(done)] {
-            const QJsonDocument document = QJsonDocument::fromJson(reply->readAll());
+            const QJsonDocument document = QJsonDocument::fromJson(replyBody(reply));
             const QJsonObject object = document.object();
             QString error = text(object, "error");
             if (error.isEmpty() && reply->error() != QNetworkReply::NoError) error = reply->errorString();
@@ -3676,7 +3695,7 @@ private:
         const QString id = activeSearchId_; const QUrl base = activeSearchBase_;
         activeSearchId_.clear();
         const auto reply = activeSearchReply_; activeSearchReply_.clear();
-        if (reply && reply->isRunning()) reply->abort();
+        dropReply(reply, this);
         // The cancellation outlives this desk during a stage-only hot reload.
         // It carries only the already-dispatched opaque request ID, never a draft.
         auto* cancellation = new QNetworkAccessManager(QCoreApplication::instance());
@@ -3815,7 +3834,7 @@ private:
     {
         ++resultArtVersion_; resultArtQueue_.clear();
         const auto pending = resultArtReplies_; resultArtReplies_.clear();
-        for (const auto& reply : pending) if (reply) reply->abort();
+        for (const auto& reply : pending) dropReply(reply, this);
     }
     void fetchResultArtwork()
     {
@@ -5759,7 +5778,7 @@ private:
         request.setTransferTimeout(AdminService::reportMs); request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
         auto* reply = controlNetwork_.get(request);
         connect(reply, &QNetworkReply::finished, this, [this, reply] {
-            const auto document = QJsonDocument::fromJson(reply->readAll());
+            const auto document = QJsonDocument::fromJson(replyBody(reply));
             const auto incoming = document.object(), spotify = incoming.value(QStringLiteral("spotify")).toObject();
             const double previousStamp = number(state_.value(QStringLiteral("spotify")).toObject(), "observedAt", 0);
             const bool revisionCurrent = number(incoming, "revision", -1) >= number(state_, "revision", 0);
@@ -5826,7 +5845,7 @@ private:
         const qint64 started = QDateTime::currentMSecsSinceEpoch(); updatePlaybackControl();
         auto* reply = controlNetwork_.post(request, QJsonDocument(data).toJson(QJsonDocument::Compact));
         connect(reply, &QNetworkReply::finished, this, [this, reply, started, direction, done, desired = transport.pauses, uid = control.uid, device = control.device] {
-            const auto document = QJsonDocument::fromJson(reply->readAll()); const auto result = document.object();
+            const auto document = QJsonDocument::fromJson(replyBody(reply)); const auto result = document.object();
             const auto observed = result.value(QStringLiteral("status")).toObject();
             const auto actual = observed.value(QStringLiteral("playbackState")).toObject();
             const auto current = observed.value(QStringLiteral("nowPlaying")).toObject();
@@ -5905,10 +5924,9 @@ private:
     // transport job the controller ends with this owner (removeOwner).
     void stopReads()
     {
-        const auto stop = [this](QNetworkReply* reply) { disconnect(reply, nullptr, this, nullptr); reply->abort(); reply->deleteLater(); };
-        for (const auto& reply : std::as_const(coverReads_)) if (reply) stop(reply);
+        for (const auto& reply : std::as_const(coverReads_)) dropReply(reply, this);
         coverReads_.clear();
-        for (auto* reply : controlNetwork_.findChildren<QNetworkReply*>()) stop(reply);
+        for (auto* reply : controlNetwork_.findChildren<QNetworkReply*>()) dropReply(reply, this);
         transportToken_ = 0; transportJob_.clear();
         clearSourceLyrics();
     }
@@ -5984,7 +6002,7 @@ private:
     {
         ++sourceLyricsGeneration_;
         auto old = sourceLyricsReply_; sourceLyricsReply_.clear();
-        if (old) { disconnect(old, nullptr, this, nullptr); old->abort(); old->deleteLater(); }
+        dropReply(old, this);
         sourceLyricsBytes_.clear(); sourceLyricsPayload_ = {};
         sourceLyricsRequestId_.clear(); sourceLyricsState_ = QStringLiteral("idle"); sourceLyricsError_.clear();
         sourceLyricsAttempted_ = false; sourceLyricsOverflow_ = false;
@@ -6031,7 +6049,7 @@ private:
         reply->setReadBufferSize(sourceLyricsByteLimit + 1);
         connect(reply, &QNetworkReply::readyRead, this, [this, reply, generation] {
             if (generation != sourceLyricsGeneration_ || sourceLyricsReply_ != reply) return;
-            sourceLyricsBytes_ += reply->read(sourceLyricsByteLimit + 1 - sourceLyricsBytes_.size());
+            sourceLyricsBytes_ += replyBody(reply, sourceLyricsByteLimit + 1 - sourceLyricsBytes_.size());
             if (sourceLyricsBytes_.size() > sourceLyricsByteLimit) {
                 sourceLyricsOverflow_ = true; reply->abort();
             }
@@ -6039,7 +6057,7 @@ private:
         connect(reply, &QNetworkReply::finished, this, [this, reply, generation, target, base, requestId, file = stateFile_] {
             if (generation != sourceLyricsGeneration_ || sourceLyricsReply_ != reply) { reply->deleteLater(); return; }
             sourceLyricsReply_.clear();
-            sourceLyricsBytes_ += reply->read(std::max<qint64>(0, sourceLyricsByteLimit + 1 - sourceLyricsBytes_.size()));
+            sourceLyricsBytes_ += replyBody(reply, sourceLyricsByteLimit + 1 - sourceLyricsBytes_.size());
             const auto document = QJsonDocument::fromJson(sourceLyricsBytes_);
             const auto payload = document.object();
             const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
@@ -7568,7 +7586,7 @@ private:
         const QNetworkRequest request = adminRequest(QUrl(requestUrl()).resolved(QUrl(QStringLiteral("/api/admin/") + action)), token, AdminService::controlMs);
         auto* reply = controlNetwork_.post(request, QJsonDocument(body).toJson(QJsonDocument::Compact));
         connect(reply, &QNetworkReply::finished, this, [reply, done = std::move(done)] {
-            const QJsonObject object = QJsonDocument::fromJson(reply->readAll()).object();
+            const QJsonObject object = QJsonDocument::fromJson(replyBody(reply)).object();
             const QString error = reply->error() == QNetworkReply::NoError ? QString() : text(object, "error", reply->errorString());
             done(object, error); reply->deleteLater();
         });

@@ -80,6 +80,10 @@ act:
   (`include/demo/registries.h`, `include/agent/shared_object.h`). Change
   them as freely as any other code: agentctl's reload and up bring every module
   that joins a changed registry in together.
+- **Network replies:** the stage and the desk read a reply only through
+  `replyBody` or `readBounded`, which read nothing from a closed (aborted)
+  reply, and let a reply go only through `dropReply`, which cuts its
+  handlers before aborting it (`booth/tests/test_reply_reads.py`).
 - **Shared headers:** each header in `booth/stage` and `include/demo` includes
   the Qt headers for the types it uses, so it compiles as the first include of
   any module. `booth/tests/test_headers.py` compiles each one alone.

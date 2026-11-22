@@ -2648,6 +2648,27 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
             for gate in self.server.search_gates.values(): gate.set()
             cancel_gate.set()
 
+    def test_a_superseded_search_is_let_go_without_reading_its_closed_reply(self):
+        """A search superseded by the next one is let go through dropReply,
+        which cuts its handler before aborting it, so nothing reads the closed
+        reply: the host's output has no "device not open", and the newer
+        search's results show."""
+        self.run_stage(stateFile=str(self.state_file), fullscreen=False, panel=True)
+        self.eventually(lambda: self.run_stage()["panelVisible"], "the desk did not show")
+        gate = threading.Event(); self.server.search_gates["first held search"] = gate
+        try:
+            self.set_text("partyMessage", "first held search")
+            self.eventually(lambda: self.server.search_attempts and self.server.search_attempts[-1][0] == "first held search",
+                            "the first search was not sent")
+            self.set_text("partyMessage", "robot")
+            self.eventually(lambda: self.server.search_attempts[-1][0] == "robot", "the second search was not sent")
+            self.eventually(lambda: self.run_stage()["searchCount"] > 0, "the second search's results did not show")
+        finally:
+            gate.set()
+        time.sleep(.5)
+        self.assertNotIn("device not open", Path(self.log.name).read_text(errors="replace"),
+                         "a handler read a reply its owner had let go")
+
     def test_released_generation_composer_rpcs_fail_without_recreating_the_stage(self):
         self.run_stage(stateFile=str(self.state_file), fullscreen=False)
         self.set_text("partyMessage", "Original private draft")
