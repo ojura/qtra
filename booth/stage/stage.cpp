@@ -1400,10 +1400,11 @@ public:
     // The highlight springs to its row in slideMs (scene::Ease::spring)
     // and pops in over popMs; the list scrolls to a row in
     // scrollMs and keeps scrollMargin pixels around it; rows open and close
-    // one step every paceMs. The highlight is warm on the left and cool on
+    // one step per frame of the scene's frame clock, through the desk's
+    // frame step (stepFrame). The highlight is warm on the left and cool on
     // the right, quieter (defaultStrength) on the default target.
     struct Motion {
-        static constexpr int slideMs = 260, popMs = 420, scrollMs = 200, paceMs = 16, scrollMargin = 6;
+        static constexpr int slideMs = 260, popMs = 420, scrollMs = 200, scrollMargin = 6;
         static constexpr double defaultStrength = .55, warm = .20, cool = .07, edge = .34;
     };
     explicit MagicList(QWidget* parent) : QListWidget(parent)
@@ -1429,8 +1430,6 @@ public:
         connect(verticalScrollBar(), &QScrollBar::valueChanged, viewport(), qOverload<>(&QWidget::update));
         rest_.setSingleShot(true); rest_.setInterval(restMs);
         connect(&rest_, &QTimer::timeout, this, [this] { open(restRow_, restBy_); });
-        pace_.setInterval(Motion::paceMs);
-        connect(&pace_, &QTimer::timeout, this, [this] { step(); });
     }
     // ~QListWidget clears the model, whose signals reach the handlers above.
     ~MagicList() override { cutConnectionsInto(this); }
@@ -1468,7 +1467,10 @@ public:
         return count() == 1 ? QStringLiteral("single") : expandedBy_;
     }
     // True while rows are opening or closing.
-    bool opening() const { return pace_.isActive(); }
+    bool opening() const { return pacing_; }
+    // One frame of the rows opening and closing, from the desk's frame step,
+    // so their repaint joins the cube's frame.
+    void stepFrame() { if (pacing_) step(); }
     // Between 0 and 1 while the highlight arrives at its row; 1 otherwise.
     double arrival(int row) const { return row == targetRow() && pop_.state() == QAbstractAnimation::Running ? pop_.currentValue().toDouble() : 1; }
     // How the painted rows' texts fit, as "popup.<row>.<part>" in the list's
@@ -1568,7 +1570,7 @@ private:
         const QString wanted = wantedKey();
         bool needed = !wanted.isEmpty() && (!levels_.count(wanted) || !levels_.at(wanted).shown());
         for (const auto& entry : levels_) needed = needed || entry.first != wanted;
-        if (needed && !pace_.isActive()) { clock_.start(); pace_.start(); }
+        if (needed && !pacing_) { clock_.start(); pacing_ = true; }
     }
     void placeHighlight(int row, bool animate)
     {
@@ -1629,14 +1631,16 @@ private:
         viewport()->update();
         if (layoutChanged) layoutChanged();
         if (moving) return;
-        pace_.stop();
+        pacing_ = false;
         // A row the selection opened is kept in view; one the pointer opened
         // is where the pointer is.
         if (const int shown = expandedRow(); shown >= 0 && expandedBy_ != QStringLiteral("pointer")) scrollTo(indexFromItem(item(shown)));
     }
     QVariantAnimation slide_, pop_;
     QPropertyAnimation* scroll_ = nullptr;
-    QTimer rest_, pace_;
+    QTimer rest_;
+    // Rows are opening or closing; the desk's frame step moves them on.
+    bool pacing_ = false;
     QElapsedTimer clock_;
     mutable QMap<QString, QJsonObject> text_;
     std::map<QString, scene::Fade::Level> levels_;
@@ -2806,6 +2810,7 @@ private:
     void stepFrame(double elapsed)
     {
         advanceWaits(elapsed);
+        results_->stepFrame();
         const bool tick = deskTick_.elapsed() >= DeskPace::tickMs;
         // The DJ's presence and the line above the transcript, as the chat's
         // reply or the desk's own state left them (observeDjPresence,
