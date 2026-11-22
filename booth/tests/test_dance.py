@@ -1217,7 +1217,14 @@ class PartyDance(unittest.TestCase):
                 self.stage.eventually(lambda: {prop["carrier"] for prop in self.run_dance()["props"]} == expected
                                       and all(prop["theme"] in (theme, "cocktail") for prop in self.run_dance()["props"]),
                                       f"{act} {theme}: the carriers did not report {sorted(expected)}")
-                for _ in range(3):
+                # A held prop on its way out of something's path, or to its
+                # other hand, moves by the booth's motion rule and may cross
+                # what it leaves (scene::motion), so a prop is judged where it
+                # stands still, and each carrier's prop is seen standing still.
+                still = set()
+                for sample in range(40):
+                    if sample >= 3 and still >= expected:
+                        break
                     status = self.run_dance()
                     for prop in status["props"]:
                         label = f"{act} {theme}: {prop['carrier']} {prop['carry']} {prop['theme']} {prop['pose']} {prop['side']}"
@@ -1231,7 +1238,11 @@ class PartyDance(unittest.TestCase):
                             self.assertGreater(box[0] + box[2], head[0] + head[2], f"{label}: no cup over the head's right side")
                             self.assertLess(box[1], head[1], f"{label}: the band is not above the head")
                             self.assertLess(box[2], 2 * head[2], f"{label}: wider than the head it is worn on")
+                            still.add(prop["carrier"])
                             continue
+                        if prop["moving"] or prop["resizing"]:
+                            continue
+                        still.add(prop["carrier"])
                         self.assertTrue(prop["clear"], label)
                         self.assertEqual(prop["collisions"], [], label)
                         self.assertFalse(overlap(box, head), f"{label}: {box} covers the head {head}")
@@ -1244,6 +1255,7 @@ class PartyDance(unittest.TestCase):
                             if other["carrier"] != prop["carrier"] and other["carry"] == "held":
                                 self.assertFalse(overlap(box, other["box"]), f"{label}: {box} covers the prop of {other['carrier']}")
                     time.sleep(.15)
+                self.assertEqual(still, expected, f"{act} {theme}: a carrier's prop was never seen standing still")
         self.stage.state["scene"].pop("songVisual")
         self.stage.write_state()
         self.run_dance(restore=True)
