@@ -127,6 +127,13 @@ class CompileSnippetTests(unittest.TestCase):
             # The host binary is the one a configure must leave unchanged.
             self.assertEqual(host_binaries(root, None), [(root / "host").resolve()])
 
+            # Both targets compile this source. Select by the compilation's
+            # output, even when the other target's record sorts first.
+            folder = root / "module-links"
+            (folder / "another.json").write_text(json.dumps({**record, "target": "another"}))
+            selected = load_link_record(database, root / "src/widget.cpp", "CMakeFiles/app_module.dir/src/widget.cpp.o")
+            self.assertEqual(selected["target"], "app_module")
+
     def test_a_module_targets_source_builds_to_its_output_with_its_libraries_after_the_source(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -176,6 +183,14 @@ class CompileSnippetTests(unittest.TestCase):
                 self.assertIn(unit["output"], arguments)
             self.assertLess(arguments.index(units[1]["output"]), arguments.index("-lpulse-simple"))
             self.assertEqual(arguments[-1], str((root / "app_module.so.new").resolve()))
+
+            # Selecting the second unit must not move it ahead of the first:
+            # both the linker and the recorded retained runtime use this order.
+            from_helper = compile_module(helper, database, dry_run=True)
+            self.assertEqual([u["contextFile"] for u in from_helper["units"]],
+                             [u["contextFile"] for u in units])
+            first, second = (u["output"] for u in from_helper["units"])
+            self.assertLess(from_helper["arguments"].index(first), from_helper["arguments"].index(second))
 
     def test_agentctl_compile_adds_no_build_id(self) -> None:
         # A host admits a module by its interface record, so nothing writes a

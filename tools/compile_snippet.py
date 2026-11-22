@@ -264,22 +264,22 @@ def derive_shared_object_command(
 UNIT_SUFFIXES = {".c", ".cc", ".cpp", ".cxx", ".c++", ".C"}
 
 
-def companion_entries(database: Sequence[CompileEntry], entry: CompileEntry,
-                      record: dict[str, Any] | None) -> list[CompileEntry]:
-    """The other translation units of the module target the context belongs
-    to, as the database compiles them. A module of several units is built from
-    all of them, with the source being built in the context's place."""
+def module_entries(database: Sequence[CompileEntry], entry: CompileEntry,
+                   record: dict[str, Any] | None) -> list[CompileEntry]:
+    """The target's units in compile-database order, as record_for sees them
+    for a CMake build. Keep that order when linking and recording the objects,
+    even if a generated unit precedes the one that supplied the context."""
     if record is None or not record.get("target"):
-        return []
+        return [entry]
     marker = f"CMakeFiles/{record['target']}.dir/"
     if not entry.output or marker not in entry.output:
-        return []
+        return [entry]
     base = Path(record.get("sourceDir", ""))
     units = {(base / item).resolve() for item in record.get("sources", [])
              if item and Path(item).suffix in UNIT_SUFFIXES}
     return [candidate for candidate in database
-            if candidate.output and marker in candidate.output and candidate.file != entry.file
-            and candidate.file.resolve() in units]
+            if candidate == entry or (candidate.output and marker in candidate.output
+                                      and candidate.file != entry.file and candidate.file.resolve() in units)]
 
 
 def derive_unit_command(
@@ -339,21 +339,24 @@ def entry_for_output(entries: Sequence[CompileEntry], output: str) -> CompileEnt
     return matches[0]
 
 
-def load_link_record(compile_db: Path, source: Path) -> dict[str, Any] | None:
+def load_link_record(compile_db: Path, source: Path, output: str | None = None) -> dict[str, Any] | None:
     """The link record of the module target that builds `source`, written by
     the build beside the compile database, or None when no module target
     builds it."""
-    folder = compile_db.parent / "module-links"
-    for path in sorted(folder.glob("*.json")) if folder.is_dir() else ():
+    matches = []
+    for path in sorted((compile_db.parent / "module-links").glob("*.json")):
         try:
             record = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
             raise BuildOracleError(f"cannot read link record {path}: {exc}") from exc
         base = Path(record.get("sourceDir", ""))
-        for item in record.get("sources", []):
-            if item and (base / item).resolve() == source.resolve():
+        if any(item and (base / item).resolve() == source for item in record.get("sources", [])):
+            if output and f"CMakeFiles/{record['target']}.dir/" in output:
                 return record
-    return None
+            matches.append(record)
+    if len(matches) > 1:
+        raise BuildOracleError(f"{source} belongs to several module targets; {output} does not identify one")
+    return matches[0] if matches else None
 
 
 def link_arguments(record: dict[str, Any] | None) -> list[str]:
@@ -1009,7 +1012,7 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
     the module is linked with that checkout's version script.
 
     A module target of several units is built from all of them
-    (companion_entries). When one of them is the mocs_compilation.cpp CMake's
+    (module_entries). When one of them is the mocs_compilation.cpp CMake's
     AUTOMOC writes, the target's autogen step is built first (refresh_autogen,
     which refuses when that would build anything else), so a tree that is
     configured and never built works. Under `host`, moc uses the same overlay
@@ -1086,7 +1089,7 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
             raise BuildOracleError(f"{source} is in no git checkout and is not a source this tree compiles, so no "
                                    "build tree is its own; name --context, the compilation whose tree and flags it takes")
         entry = select_entry(database, context or str(source))
-        record = load_link_record(compile_db, entry.file)
+        record = load_link_record(compile_db, entry.file, entry.output)
         if output is None:
             # Only the target's own source goes to the target's output; another
             # source compiled in its context would overwrite the module.
@@ -1107,9 +1110,9 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
         # A module of several translation units: each is compiled to an object of
         # its own, with its own flags and its own dependency listing, and the
         # objects are linked. A module of one is compiled and linked in one step.
-        units = [(entry, source), *((companion, companion.file) for companion in companion_entries(database, entry, record))]
+        units = [(unit, source if unit == entry else unit.file) for unit in module_entries(database, entry, record)]
         # The compile database is written into the build directory it describes.
-        steps = [step for step in (autogen_step(compile_db.parent, unit_source) for _unit, unit_source in units[1:]) if step]
+        steps = [step for step in (autogen_step(compile_db.parent, unit_source) for _unit, unit_source in units) if step]
         private = None
         if overlay is not None and steps:
             private = Path(lifetime.enter_context(tempfile.TemporaryDirectory(prefix="qtra-autogen-", dir=tree)))
