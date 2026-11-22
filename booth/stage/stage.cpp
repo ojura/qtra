@@ -2396,7 +2396,7 @@ public:
         observeDjPresence({});
         withdrawnIds_.clear(); lastSentId_ = 0; recallBusy_ = false; alternateDraft_ = {}; cancelDescription(); ++searchVersion_;
         clearSearchResults();
-        stopChatScroll(QStringLiteral("reset")); followingBottom_ = false; chat_->clear();
+        stopChatScroll(QStringLiteral("reset")); followingBottom_ = false; chat_->clear(); transcriptHtml_.clear();
         if (isVisible()) fetchChat();
     }
     // What the service takes from a guest, as its state publishes it
@@ -2452,6 +2452,8 @@ public:
                 {QStringLiteral("chatQuietMs"), idleClock_.elapsed()}, {QStringLiteral("chatIdleReturnMs"), DeskPace::idleReturnMs},
                 {QStringLiteral("chatQuietCause"), quietCause_}, {QStringLiteral("chatQuietRestarts"), qint64(quietRestarts_)},
                 {QStringLiteral("chatScrolls"), chatScrollStatus()},
+                {QStringLiteral("transcript"), QJsonObject{{QStringLiteral("renders"), qint64(transcriptRenders_)},
+                    {QStringLiteral("sameHtml"), qint64(transcriptSameHtml_)}, {QStringLiteral("writes"), qint64(transcriptWrites_)}}},
                 {QStringLiteral("composerCursorPixels"), message_->viewport()->cursor().pixmap().width()},
                 {QStringLiteral("searchCount"), results_->count()}, {QStringLiteral("panelNotice"), notice_->shown()},
                 {QStringLiteral("panelNoticeVisible"), notice_->isVisible()},
@@ -4031,7 +4033,10 @@ private:
         });
         QString html;
         for (const auto& entry : entries) html += entry.html;
-        chat_->setHtml(html); scroll->setValue(oldScroll); workPresentation_ = workStates();
+        ++transcriptRenders_;
+        if (html == transcriptHtml_) ++transcriptSameHtml_;
+        transcriptHtml_ = html;
+        chat_->setHtml(html); ++transcriptWrites_; scroll->setValue(oldScroll); workPresentation_ = workStates();
         renderedAt_ = consoleClock_.elapsed();
         if (atBottom) animateChatToBottom();
     }
@@ -4289,6 +4294,10 @@ private:
     bool renderQueued_ = false;
     QElapsedTimer consoleClock_;
     qint64 renderedAt_ = 0;
+    // How often the transcript was rendered, how many renders gave the HTML
+    // it already showed, and how many wrote it (status "transcript").
+    quint64 transcriptRenders_ = 0, transcriptSameHtml_ = 0, transcriptWrites_ = 0;
+    QString transcriptHtml_;
     static constexpr int commandRole = Qt::UserRole + 7;
     int commandPick_ = -1;
     QString pressedCommand_;   // the whole command of the row the last press in the popup was on, or empty
