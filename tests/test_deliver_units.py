@@ -1260,6 +1260,22 @@ class HistoricalSupersession(HistoricalDeliveryFixture):
         self.assertGreaterEqual(int(conflict["at"], 16), caller)
         self.assertEqual(proposal["modules"][0]["selections"][0]["proposed"], "retain")
 
+    def test_a_dependency_on_a_delivery_of_this_tree_needs_no_historical_baseline(self):
+        # An earlier delivery whose code calls a host entry a delivery of the
+        # tree being planned now selects depends on it; that one's code is the
+        # tree's, so it has no history to verify and is not a conflict.
+        old = self.baseline()
+        old.history.recordedDependencies = ["current"]
+        current = deliver_units.EarlierDelivery("current", str(self.module), {self.UNIT: None}, {},
+                                                deliver_units.file_definitions(str(self.module)))
+        plan = deliver_units.delivery_supersession.propose([old, current], {("replacement", self.target)},
+                                                           [self.entry], current={"current"})
+        self.assertFalse(any(row["subject"] == "current" for row in plan["conflicts"]), plan["conflicts"])
+        self.assertTrue(next(m for m in plan["modules"] if m["moduleId"] == "current")["builtFromThisTree"])
+        plan = deliver_units.delivery_supersession.propose([old, current], {("replacement", self.target)},
+                                                           [self.entry])
+        self.assertTrue(any(row["subject"] == "current" for row in plan["conflicts"]))
+
     def test_unverified_dependency_refuses_retirement(self):
         old = self.baseline()
         old.history.recordedDependencies = ["missing"]

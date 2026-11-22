@@ -1556,7 +1556,7 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
                               for name in affected if chosen(name) and name in tree_source_names
                               for symbol in image.lookup(name) if symbol.kind == "FUNC"}
                 error.supersession = delivery_supersession.propose(earlier, candidates,
-                                                                  client.request("patch.entries"))
+                                                                  client.request("patch.entries"), same_tree)
             raise error
         if duplicate_adapters := sorted(delivery.members.keys() & adapters.keys()):
             raise refuse(", ".join(duplicate_adapters), f"earlier delivery {delivery.module_id} already binds them",

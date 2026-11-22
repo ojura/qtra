@@ -9,10 +9,14 @@ def address(value: str | int | None) -> int | None:
 
 
 def propose(earlier: Iterable[Any], candidates: set[tuple[str, int]],
-            entries: list[dict[str, Any]]) -> dict[str, Any]:
+            entries: list[dict[str, Any]], current: Iterable[str] = ()) -> dict[str, Any]:
     """Candidates identify an entry by symbol and exact host address. They
     have not been admitted by the ordinary delivery planner. Readers of old
-    mapped code and objects are separate from entry selections."""
+    mapped code and objects are separate from entry selections. `current`
+    names the earlier deliveries built from the tree being planned
+    (deliver_units.current_deliveries): a dependency on one of them needs no
+    historical baseline, since its code is the tree's."""
+    current = set(current)
     modules = {d.module_id: d for d in earlier}
     selected = {address(row.get("entry")): row for row in entries if row.get("entry")}
     conflicts: list[dict[str, Any]] = []
@@ -27,6 +31,7 @@ def propose(earlier: Iterable[Any], candidates: set[tuple[str, int]],
         history = delivery.history
         verified = bool(history and history.verified and history.mapped)
         item = proposed[module] = {"moduleId": module, "verifiedHistoricalBaseline": verified,
+                                   "builtFromThisTree": module in current,
                                    "image": "retain mapped image", "selections": [], "ownedObjects": [],
                                    "dependencies": [], "callers": [],
                                    "wordSelections": [{**word, "proposed": "retain"} for word in delivery.words]}
@@ -97,7 +102,7 @@ def propose(earlier: Iterable[Any], candidates: set[tuple[str, int]],
         for owner in sorted(observed.keys() | set(history.recordedDependencies or ())):
             dep = observed.get(owner, {"moduleId": owner})
             item["dependencies"].append({**dep, "proposed": "retain referenced image"})
-            if not proposed.get(owner, {}).get("verifiedHistoricalBaseline"):
+            if not (proposed.get(owner, {}).get("verifiedHistoricalBaseline") or owner in current):
                 issue(conflicts, module, owner, "verified historical dependency is missing")
             if dep.get("linkedReferences") and any(candidate_owner == owner for candidate_owner, _ in selected_candidates):
                 issue(proofs, module, owner, "direct references survive host entry changes; prove their readers before draining the earlier image",
