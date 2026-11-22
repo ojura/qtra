@@ -100,11 +100,6 @@ public:
         QPointer<QObject> lastAttemptedTarget;
         bool hadAttemptedRun = false;
 
-        // The host build this module reports having been compiled against,
-        // which is information only, and whether its interface record agreed
-        // with this process's, with or without accepted headers.
-        QString targetBuildId;
-        bool stamped = false;
         // How the module was let in: "interface" when its record agreed with
         // this process's, "accepted" when it agreed except for headers the load
         // accepted (acceptedHeaders), "unchecked" when the load took it without
@@ -154,16 +149,13 @@ public:
 
     // Opens a module after checking, from its file, that it was compiled
     // against the interface this process was built from (module_interface.h),
-    // leaving what its descriptor means to the caller. buildId is what the
-    // module reported; stamped is true when its interface was admitted.
+    // leaving what its descriptor means to the caller.
     //
     // On success the handle belongs to the caller until it either adopts a
     // module holding it or gives it back through closeUnadopted. A caller that
     // resolves no usable descriptor must do the latter, because a handle
     // nothing refers to is the one case where closing is right.
     [[nodiscard]] void* open(const QString& path,
-                             QString& buildId,
-                             bool& stamped,
                              QString& error,
                              const Acceptance& accept = {},
                              Admission* admission = nullptr);

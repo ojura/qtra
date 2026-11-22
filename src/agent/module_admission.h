@@ -13,9 +13,9 @@
 namespace runtime_agent {
 
 // "interface" when the module's interface record agreed with the host's,
-// "accepted" when it agreed except for headers the load accepted, and for a
-// module without a record: "unchecked" when the host loaded it without a
-// comparison, "stamp" when the host compared its build id with its own.
+// "accepted" when it agreed except for headers the load accepted, and
+// "unchecked" when the host loaded a module without a comparison, as the load
+// asked.
 struct ModuleAdmission {
     QString by;
     int compared = 0;

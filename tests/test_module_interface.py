@@ -528,7 +528,7 @@ class ModuleCheck(unittest.TestCase):
         self.assertFalse(marker.exists())
         loaded = self.host.ok("snippet.load", path=str(module), acceptUnchecked=True)
         self.assertEqual(loaded["admittedBy"], "unchecked")
-        self.assertFalse(loaded["stamped"])
+        self.assertNotIn("stamped", loaded)
 
     def test_the_record_does_not_depend_on_the_linked_host(self) -> None:
         """The host's record recomputed from the compile database alone equals

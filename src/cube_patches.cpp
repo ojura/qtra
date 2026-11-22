@@ -43,10 +43,8 @@ CubePatches::~CubePatches()
 
 CubePatches::LoadedModule* CubePatches::loadEntryPatch(const QString& path, QString& error)
 {
-    QString buildId;
-    bool stamped = false;
     runtime_agent::ModuleRegistry::Admission admission;
-    void* handle = m_registry.open(path, buildId, stamped, error, {}, &admission);
+    void* handle = m_registry.open(path, error, {}, &admission);
     if (handle == nullptr) {
         return nullptr;
     }
@@ -88,8 +86,6 @@ CubePatches::LoadedModule* CubePatches::loadEntryPatch(const QString& path, QStr
     module->kind = QStringLiteral("cubePatch");
     module->handle = handle;
     module->descriptor = descriptor;
-    module->targetBuildId = buildId;
-    module->stamped = stamped;
     module->admittedBy = admission.by;
     module->interfaceCompared = admission.compared;
     module->acceptedHeaders = admission.accepted;

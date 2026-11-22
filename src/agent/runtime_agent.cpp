@@ -1313,14 +1313,10 @@ void RuntimeAgent::handleSnippetLoad(QLocalSocket* socket,
         {QStringLiteral("moduleId"), QString::number(module->id)},
         {QStringLiteral("name"), module->name},
         {QStringLiteral("path"), module->path},
-        {QStringLiteral("stamped"), module->stamped},
     };
     runtime_agent::module_admission::insert(
         result, runtime_agent::ModuleAdmission{module->admittedBy, module->interfaceCompared,
                                                module->acceptedHeaders});
-    if (!module->targetBuildId.isEmpty()) {
-        result.insert(QStringLiteral("targetBuildId"), module->targetBuildId);
-    }
     publishEvent(QStringLiteral("snippet.loaded"), result);
     sendSuccess(socket, requestId, result);
     return;

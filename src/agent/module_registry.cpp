@@ -48,14 +48,10 @@ void ModuleRegistry::closeUnadopted(void* const handle)
 }
 
 void* ModuleRegistry::open(const QString& path,
-                           QString& buildId,
-                           bool& stamped,
                            QString& error,
                            const Acceptance& accept,
                            Admission* admission)
 {
-    buildId.clear();
-    stamped = false;
     const QString absolutePath = QFileInfo(path).absoluteFilePath();
     if (path.isEmpty() || !QFileInfo(absolutePath).isFile()) {
         error = QStringLiteral("module is not a regular file: %1").arg(absolutePath);
@@ -67,8 +63,6 @@ void* ModuleRegistry::open(const QString& path,
     // reference this takes is the caller's to close.
     if (void* loaded = ::dlopen(encodedPath.constData(), RTLD_NOW | RTLD_LOCAL | RTLD_NOLOAD)) {
         if (LoadedModule* existing = moduleForHandle(loaded); existing != nullptr) {
-            buildId = existing->targetBuildId;
-            stamped = existing->stamped;
             if (admission != nullptr) {
                 *admission = Admission{existing->admittedBy, existing->interfaceCompared,
                                        existing->acceptedHeaders};
@@ -117,15 +111,7 @@ void* ModuleRegistry::open(const QString& path,
         error = dynamicLoaderError(QStringLiteral("dlopen(%1) failed").arg(absolutePath));
         return nullptr;
     }
-    // Reported, never decisive: the build a module was compiled in says
-    // nothing the interface does not.
-    if (auto report = reinterpret_cast<const char* (*)()>(
-            ::dlsym(handle, "runtime_agent_target_build_id"));
-        report != nullptr && report() != nullptr) {
-        buildId = QString::fromLatin1(report());
-    }
-    stamped = decided.by != QLatin1String("unchecked");
-    if (!stamped) {
+    if (decided.by == QLatin1String("unchecked")) {
         qWarning().noquote() << "runtime-agent: loaded" << absolutePath
                              << "without comparing its interface with this process, as asked";
     }
@@ -155,10 +141,8 @@ ModuleRegistry::LoadedModule* ModuleRegistry::loadSnippet(const QString& path,
                                                            QString& error,
                                                            const Acceptance& accept)
 {
-    QString buildId;
-    bool stamped = false;
     Admission admission;
-    void* handle = open(path, buildId, stamped, error, accept, &admission);
+    void* handle = open(path, error, accept, &admission);
     if (handle == nullptr) {
         return nullptr;
     }
@@ -182,13 +166,12 @@ ModuleRegistry::LoadedModule* ModuleRegistry::loadSnippet(const QString& path,
         return nullptr;
     }
 
-    // A descriptor is versioned by struct_size: every field up to release is
-    // required, and a field appended after it is read only when struct_size
-    // covers it, so a module built before that field still loads.
+    // A descriptor is versioned by struct_size, which has to cover every field
+    // this host reads, executor_utf8 the last of them.
     const RuntimeAgentSnippet* descriptor = init();
     if (descriptor == nullptr
         || descriptor->abi_version != RUNTIME_AGENT_ABI
-        || descriptor->struct_size < offsetof(RuntimeAgentSnippet, executor_utf8)
+        || descriptor->struct_size < offsetof(RuntimeAgentSnippet, executor_utf8) + sizeof(const char*)
         || descriptor->run == nullptr) {
         error = QStringLiteral("invalid RuntimeAgentSnippet descriptor");
         closeUnadopted(handle);
@@ -205,13 +188,10 @@ ModuleRegistry::LoadedModule* ModuleRegistry::loadSnippet(const QString& path,
     module->handle = handle;
     module->snippet = descriptor;
     module->descriptor = descriptor;
-    module->targetBuildId = buildId;
-    module->stamped = stamped;
     module->admittedBy = admission.by;
     module->interfaceCompared = admission.compared;
     module->acceptedHeaders = admission.accepted;
-    if (descriptor->struct_size >= offsetof(RuntimeAgentSnippet, executor_utf8) + sizeof(const char*)
-        && descriptor->executor_utf8 != nullptr) {
+    if (descriptor->executor_utf8 != nullptr) {
         module->declaredExecutor = QString::fromUtf8(descriptor->executor_utf8);
     }
     return adopt(std::move(module));
@@ -237,9 +217,6 @@ QJsonObject ModuleRegistry::describe(const LoadedModule& module)
         {QStringLiteral("path"), module.path},
         {QStringLiteral("kind"), module.kind},
         {QStringLiteral("handle"), addressText(module.handle)},
-        // A stamped module's interface agrees with the running executable's,
-        // except for any acceptedHeaders; admittedBy says how it was let in.
-        {QStringLiteral("stamped"), module.stamped},
         {QStringLiteral("declaresRelease"), module.declaresRelease()},
         // The executor the module's descriptor declares, which run and release
         // keep to; null when it declares none.
@@ -250,9 +227,6 @@ QJsonObject ModuleRegistry::describe(const LoadedModule& module)
     };
     module_admission::insert(json, ModuleAdmission{module.admittedBy, module.interfaceCompared,
                                                    module.acceptedHeaders});
-    if (!module.targetBuildId.isEmpty()) {
-        json.insert(QStringLiteral("targetBuildId"), module.targetBuildId);
-    }
     if (module.hadSuccessfulRun) {
         json.insert(QStringLiteral("lastExecutor"), module.lastExecutor);
         json.insert(QStringLiteral("lastTargetAlive"), !module.lastTarget.isNull());

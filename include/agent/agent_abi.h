@@ -435,7 +435,9 @@ struct RuntimeAgentSnippet {
     // "object". The host runs and releases the module there when a request
     // names no executor, refuses a request that names another, and reports it
     // in module.list as declaredExecutor. A module that builds widgets
-    // declares "gui". Null declares none, and the request decides.
+    // declares "gui". Null declares none, and the request decides. The
+    // descriptor's struct_size covers this field, as it covers every field
+    // the host reads; a shorter descriptor is refused at load.
     const char* executor_utf8;
 };
 

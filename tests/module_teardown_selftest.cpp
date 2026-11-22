@@ -92,8 +92,7 @@ int main(int argc, char** argv)
         runtime_agent::ModuleRegistry::LoadedModule* record = registry.module(loadedId);
         check(record != nullptr, "the module is still registered");
         if (record != nullptr) {
-            check(record->admittedBy == QStringLiteral("unchecked") && !record->stamped,
-                  "it was admitted unchecked, and is not called stamped");
+            check(record->admittedBy == QStringLiteral("unchecked"), "it was admitted unchecked");
             const QJsonObject described = registry.describe(*record);
             check(described.value(QStringLiteral("admittedBy")).toString()
                       == QStringLiteral("unchecked"),

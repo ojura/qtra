@@ -157,10 +157,7 @@ difference is on the list, and never when the layout options differ. A module
 without a record is refused unless `snippet.load` is given
 `acceptUnchecked: true`. `module.list` and `snippet.load` report `admittedBy`
 (`interface`, `accepted` or `unchecked`), `interfaceHeadersCompared` and
-`acceptedHeaders` for every module; `stamped` is true for one admitted by its
-interface, with or without accepted headers, and `targetBuildId`, where a
-module reports one, is information only. `hello` reports the running
-`buildId`. The three fields have one definition, `src/agent/module_admission.h`.
+`acceptedHeaders` for every module. `hello` reports the running `buildId`. The three fields have one definition, `src/agent/module_admission.h`.
 `hello` also reports `builtFrom`, read from the host's own record: `commit`, the
 source tree's HEAD when the host was recorded, and `differsFromCommit`, the
 recorded files in the source tree whose content was not that commit's (empty
