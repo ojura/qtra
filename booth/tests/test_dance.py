@@ -638,17 +638,24 @@ class PartyDance(unittest.TestCase):
         self.stage.eventually(lambda: board()["focus"]["kind"] != "fired" and board()["focus"]["queued"] == 0,
                               "the board did not finish showing the volley's firings", seconds=20)
         self.stage.magic("/odbrojavanje 1")
-        readings = lambda: {entry["rule"]: entry["text"] for entry in board()["readings"]}
         # The countdown's end and the volley it feeds fire in one step, a
         # second after the countdown began; each gets the top line and the
         # lens in turn, the volley two entries (10.4 s) after the countdown.
-        shown = set()
-        self.stage.eventually(lambda: shown.add(board()["focus"]["rule"]) or {"count.zero", "fire"} <= shown,
-                              "the rules that fired in one step were not shown in turn", seconds=20)
-        self.stage.eventually(lambda: "count.zero" in readings(), "the countdown's end was not read out", seconds=6)
+        # The top line reads each while it is shown (reading, readingRule).
+        shown, read = set(), {}
+
+        def step():
+            now = board()
+            shown.add(now["focus"]["rule"])
+            if now["readingRule"]:
+                read[now["readingRule"]] = now["reading"]
+            return {"count.zero", "fire"} <= shown
+
+        self.stage.eventually(step, "the rules that fired in one step were not shown in turn", seconds=20)
         # count.zero competes with count.cut for the counting job, so the
         # dispatcher's grant is one of its conditions.
-        self.assertEqual(readings()["count.zero"], "x%s = odbrojavanje ⊗ nula ⊗ uD   →   finale, /konfeti" % number("count.zero"))
+        self.assertEqual(read.get("count.zero"), "x%s = odbrojavanje ⊗ nula ⊗ uD   →   finale, /konfeti" % number("count.zero"),
+                         "the countdown's end was not read out")
         # A robot the controller sends out leaves its dock for the lane, and a
         # second one waits for the stage centre the first one holds.
         self.stage.magic("/robot VIV Na matrici sam.")
