@@ -565,6 +565,15 @@ def same_code(installed: Path, built: Path) -> dict:
     a, b = elf_file.read(installed), elf_file.read(built)
     if a == b:
         return {"same": True, "identical": True, "differs": [], "deciding": []}
+    # A file that is not an ELF object, such as a build output a failed link
+    # left, runs no code that could be the same; loading it is the host's to
+    # refuse.
+    for data, which in ((a, "the installed file"), (b, "the built file")):
+        try:
+            elf_file.sections(data)
+        except (elf_file.ElfError, struct.error, ValueError, IndexError) as error:
+            return {"same": False, "identical": False, "differs": [f"{which} is not an ELF object: {error}"],
+                    "deciding": [f"{which} is not an ELF object: {error}"]}
     differs: list[str] = []
     mapped = lambda data: {s.name: s for s in elf_file.sections(data) if s.flags & elf_file.SHF_ALLOC}
     def contents(data: bytes, section: elf_file.Section) -> bytes:
