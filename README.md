@@ -1159,7 +1159,8 @@ whose record comes from the host, so a worktree's configured tree makes a
 module that fits the live host. That build shows that a change compiles
 against the host. A running host should not be bound to a development
 worktree, so what it loads comes from a place that stays when the worktree is
-removed (AGENTS.md, "Deploy into the running host; never restart"). `--host <executable>` does the same for a host
+removed (AGENTS.md, "Deploy into the running host"). `--host <executable>`
+does the same for a host
 binary that is not running, with the record embedded in it. The reported
 revision is the commit of the source's checkout.
 
@@ -1815,8 +1816,9 @@ and the refusals are in `tools/inline_set.py` and `tools/inline_patch.py`.
 
 ### Bringing the host's own code to the tree's version
 
-A host is never restarted, so a change to its own code (src/agent, the
-application's units) reaches it as a delivery: the changed functions compiled
+A host keeps running while its code changes, so a change to its own code
+(src/agent, the application's units) reaches it as a delivery: the changed
+functions compiled
 from the tree, against the unit as the host was built, and bound over the
 host's functions as one set by a module.
 

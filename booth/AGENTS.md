@@ -12,7 +12,7 @@ and to those shared headers, on top of the repository's `AGENTS.md`.
 ## Deploying
 
 - The stage runs in a qtra host, so the repository's rule holds: deploy into
-  the running host and never restart it. `booth/service/launch.py start`
+  the running host, not by restarting it. `booth/service/launch.py start`
   hands the booth's manifest to `tools/agentctl.py up`, which replaces changed
   modules in the running host and starts a host only when none runs, to
   recover a crashed one. A single module goes in with `agentctl reload`; each

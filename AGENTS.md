@@ -1,17 +1,18 @@
 # Working on qtra
 
-These rules apply to every agent working in this repository: the lead
-session, forks, subagents and teammates. Put them in every brief you write.
+These rules apply to every agent working in this repository: the lead session,
+forks, subagents and teammates. Put them in every brief you write.
 
 An application keeps its own rules beside its code, and they apply on top of
 these to its files. The DJ booth's are in `booth/AGENTS.md`; read them before
 working on any file in `booth/` or on the scene headers the booth shares with
 the cube demo (`include/demo/scene.h`, `text_fit.h` and `registries.h`).
 
-## Deploy into the running host; never restart
+## Deploy into the running host
 
-qtra exists to change a running application. Never deploy by killing or
-relaunching its host.
+qtra exists to change a running application, so deploy a change into the
+running host. Killing or relaunching the host to deploy is the exception, and
+it takes a reason good enough to state in the report.
 
 - A rebuilt module goes into the running host with `tools/agentctl.py reload`.
   Anything shared between modules must survive a reload of any one of them.
@@ -32,18 +33,18 @@ relaunching its host.
   worktree it was developed in is removed. This is a guideline, and a good
   reason overrides it: say the reason in the report, and that worktree then
   stays until the host ends.
-- qtra can replace any part of the running application, all of it if needed.
-  "A live reload can't be done" is never an outcome. When one module cannot be
+- qtra can replace any part of the running application, all of it if needed. "A
+  live reload can't be done" is never an outcome. When one module cannot be
   replaced alone, replace the set together with its state carried over, and
   build the tooling that was missing on the way.
 - The agent's two levers work together: modules compiled and loaded live bring
   new capabilities, and the agent's endpoint rewires what is loaded. Design so
   that the agent can read, rewire, extend and take part in everything while it
   runs.
-- Starting a new host process is only for recovering a crashed host. Host
-  start, attach and recovery are `tools/agentctl.py up`, with each application
-  supplying only a manifest of its modules (README, "Bringing a set of modules
-  up in a host").
+- A new host process is started to recover a crashed host, or when a restart is
+  decided for a stated reason. Host start, attach and recovery are
+  `tools/agentctl.py up`, with each application supplying only a manifest of
+  its modules (README, "Bringing a set of modules up in a host").
 
 ## Look inside the running host
 
@@ -56,15 +57,15 @@ host does before you guess, restart it, or rebuild it with debug prints.
 `patch_bind` takes any function of the host or of a loaded module that its
 dynamic symbol table or its `.symtab` names, local ones included
 (`src/agent/patch_service.h`, `src/agent/elf_object.h`), and `patch.entries`
-shows what is redirected.
-A function the host cannot redirect with a jump is refused with what is missing
-for it and what would supply it; `patch_bind_trap` redirects most of those by one
-INT3, at a kernel round trip per call, and only where the threads that enter the
-function do not block SIGTRAP, since such a thread ends the process on the trap
-(`include/agent/agent_abi.h`). The calls one loaded object makes to another through a
-slot of its global offset table are redirected by `patch_bind_slot`, one store
-with no code written, which reaches that object's calls and not every caller's.
-When you need a function that is refused, close the gap in the core.
+shows what is redirected. A function the host cannot redirect with a jump is
+refused with what is missing for it and what would supply it; `patch_bind_trap`
+redirects most of those by one INT3, at a kernel round trip per call, and only
+where the threads that enter the function do not block SIGTRAP, since such a
+thread ends the process on the trap (`include/agent/agent_abi.h`). The calls
+one loaded object makes to another through a slot of its global offset table
+are redirected by `patch_bind_slot`, one store with no code written, which
+reaches that object's calls and not every caller's. When you need a function
+that is refused, close the gap in the core.
 
 ## One source of truth for every fact
 
@@ -80,20 +81,19 @@ appears, fix it in the owner of the fact.
 qtra's core is the agent runtime (`src/agent`, `include/agent`) and the tools
 that work with any application, such as `tools/agentctl.py` (with the build
 oracle its `compile` command runs, `tools/compile_snippet.py`) and
-`tools/private_display.py`. Everything else is
-an application of it:
+`tools/private_display.py`. Everything else is an application of it:
 
 - the cube demo: `src/` outside `src/agent`, the `qt_runtime_cube` executable,
   its `cube_patch_*` modules, the modules in `snippets/` and the headers in
-  `include/demo/`, among them the scene compositor (`scene.h`) that the
-  cube's modules and the booth's stage share;
+  `include/demo/`, among them the scene compositor (`scene.h`) that the cube's
+  modules and the booth's stage share;
 - the DJ booth (the party), which runs inside the cube's host: everything in
   `booth/`.
 
 Core code and core tools name no application, the cube included.
-`tests/test_core_names.py` fails when one does; its list of the core files
-that still do says what moving each name out takes. Move it when you work
-there, and shorten the list.
+`tests/test_core_names.py` fails when one does; its list of the core files that
+still do says what moving each name out takes. Move it when you work there, and
+shorten the list.
 
 - When application work runs into a gap in the core, such as a missing verb, a
   step that only one application's script performs, or a check that blocks a
@@ -101,8 +101,8 @@ there, and shorten the list.
   in an application's script or launcher is a second mechanism, and the next
   application would copy it.
 - Keep application knowledge out of the core. The core provides mechanisms
-  (loading, reloading, handover through the stash, host start and recovery);
-  an application supplies data and policy (its modules and their requests, its
+  (loading, reloading, handover through the stash, host start and recovery); an
+  application supplies data and policy (its modules and their requests, its
   state file, its acts and commands). Before adding something to the core,
   check that a second application would use it unchanged. When only one
   application would, that application keeps the piece, and the core gets the
@@ -145,14 +145,14 @@ such claims before sending them, and challenge them in reports you relay.
 - **Teardown:** a QObject's children are deleted after its own members. An
   object whose children's signals reach its members must cut those connections
   first in its destructor, and only those whose receiver is the object
-  (`QObject::disconnect(self, nullptr, self, nullptr)`, `child->disconnect(self)`):
-  a wildcard `disconnect()` also cuts other objects' connections to its
-  `destroyed()` signal, by which registries and the index of shared objects
-  learn that it is gone.
-- **Module symbols:** every snippet module exports only the agent's entry points
-  (`include/agent/agent_module.map`), so function-local statics in the headers
-  it includes are private to each module generation. State that must outlive a
-  generation goes through the host's stash or QObject properties.
+  (`QObject::disconnect(self, nullptr, self, nullptr)`,
+  `child->disconnect(self)`): a wildcard `disconnect()` also cuts other
+  objects' connections to its `destroyed()` signal, by which registries and the
+  index of shared objects learn that it is gone.
+- **Module symbols:** every snippet module exports only the agent's entry
+  points (`include/agent/agent_module.map`), so function-local statics in the
+  headers it includes are private to each module generation. State that must
+  outlive a generation goes through the host's stash or QObject properties.
 - **Shared classes:** an object that several modules use, such as a registry
   one module creates and the others find by name, is reached through
   `qtra::join` (`include/agent/shared_object.h`), whose class states
@@ -177,9 +177,9 @@ such claims before sending them, and challenge them in reports you relay.
 - **Worktrees:** do multi-commit work in a worktree of your own, rebase onto
   `master`, and land by `git merge --ff-only` from the main checkout. Never
   commit through the shared index; never push unless the user asks. Remove a
-  worktree when its commits are on `master`. A running host should not be
-  bound to one ("Deploy into the running host; never restart"); when one is,
-  for a stated reason, that worktree stays until the host ends.
+  worktree when its commits are on `master`. A running host should not be bound
+  to one ("Deploy into the running host"); when one is, for a stated reason,
+  that worktree stays until the host ends.
 - **Landing commands stop on failure:** run them without pipes, each step
   checked before the next, so a refused fast-forward stops the chain instead of
   letting a later step remove the worktree that holds the only copy.
@@ -194,8 +194,9 @@ such claims before sending them, and challenge them in reports you relay.
   will perform the write, such as the patch service's `check` action, not by a
   weaker rule of the procedure's own. A comparison with an earlier reading says
   which fields may differ and why.
-- **Landing order is readiness:** each change lands when its own tests pass, and
-  later ones rebase onto it. Never make one agent wait for another's landing.
+- **Landing order is readiness:** each change lands when its own tests pass,
+  and later ones rebase onto it. Never make one agent wait for another's
+  landing.
 - **Waits:** never wait more than about 270 s in one go, whether in a
   foreground command, a background task or for another agent. The prompt cache
   expires after 5 minutes. Wait for a long suite in steps.

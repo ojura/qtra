@@ -629,7 +629,7 @@ listeners.
 The controller is shared by the modules that register with it and by the agent,
 so it has to keep running while any one module is reloaded, and a change to the
 controller's own code has to go into the running host as well (see `AGENTS.md`,
-"Deploy into the running host; never restart"). Both follow from one decision:
+"Deploy into the running host"). Both follow from one decision:
 only the engine depends on the engine's memory layout.
 
 - **The port.** `Des` is a QObject child of the application object named
