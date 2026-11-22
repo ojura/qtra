@@ -9112,10 +9112,11 @@ void release(const RuntimeAgentHost* host)
     // The descriptor declares the gui executor, and the host runs and
     // releases the module there only, so its widgets are built and deleted on
     // the GUI thread and never inside the cube's paint.
-    if (!stage) { host->complete_json(host->invocation_context, "{\"removed\":false}"); return; }
+    if (!stage) { drawing.owner = nullptr; host->complete_json(host->invocation_context, "{\"removed\":false}"); return; }
     keeper.writeLast(handover());
     delete stage.data();
     module_handover::markReleased(host, descriptorName);
+    drawing.owner = nullptr;
     host->complete_json(host->invocation_context, "{\"removed\":true}");
 }
 void run(const RuntimeAgentHost* host)

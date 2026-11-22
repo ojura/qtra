@@ -128,6 +128,34 @@ def record(headers: dict, layout: str = "L") -> dict:
     return {"headers": headers, "layout": layout, "digest": module_interface.DIGEST_METHOD}
 
 
+class RetainedRuntime(unittest.TestCase):
+    def test_only_changes_to_the_drawing_object_keep_the_runtime_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            state, drawing = directory / "state.c", directory / "drawing.c"
+            shared = directory / "drawing.so"
+
+            def build(state_value, draw_value, flags=()):
+                state.write_text('__attribute__((section(".qtra_retained"))) char identity[65];\n'
+                                 f'int state(void) {{ return {state_value}; }}\n')
+                drawing.write_text('__attribute__((used, section(".qtra_drawing"))) static const char marker=1;\n'
+                                   f'int draw(void) {{ return {draw_value}; }}\n')
+                units = []
+                for unit in (state, drawing):
+                    args = ["cc", "-fPIC", *flags, "-c", str(unit), "-o", str(unit.with_suffix(".o"))]
+                    subprocess.run(args, check=True)
+                    units.append((args, directory, unit))
+                subprocess.run(["cc", *flags, "-shared", str(state.with_suffix(".o")), str(drawing.with_suffix(".o")),
+                                "-o", str(shared)], check=True)
+                return module_interface.retained_runtime(bytearray(shared.read_bytes()), units, [])
+
+            original = build(1, 1)
+            self.assertTrue(original)
+            self.assertEqual(build(1, 2), original)
+            self.assertNotEqual(build(2, 1), original)
+            self.assertEqual(build(1, 1, ["-flto"]), "")
+
+
 class Comparison(unittest.TestCase):
     """admits() on records made by hand; the host's answers to the same rule
     are checked against it on a private host below."""

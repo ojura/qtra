@@ -1398,6 +1398,7 @@ void release(const RuntimeAgentHost* host)
         // The options still describe this generation, installed or not.
         if (cameUp) keeper.writeLast(handover());
         module_handover::markReleased(host, descriptorName);
+        drawing.owner = nullptr;
         cameUp = false;
         host->complete_json(host->invocation_context,
                             "{\"removed\":false,\"note\":\"nothing was installed\"}");
@@ -1418,6 +1419,7 @@ void release(const RuntimeAgentHost* host)
     remove(cube);
     syncToggleAction();
     module_handover::markReleased(host, descriptorName);
+    drawing.owner = nullptr;
     cameUp = false;
     host->complete_json(
         host->invocation_context,
@@ -1609,7 +1611,10 @@ void selected(const RuntimeAgentHost* host) noexcept
     keeper.attach(host, descriptorName);
     module_handover::markInstalled(host, descriptorName);
     if (viz && viz->renderOwner) {
-        if (auto* cube = qobject_cast<QWidget*>(viz->renderOwner->parent())) cube->window()->update();
+        if (auto* cube = qobject_cast<QWidget*>(viz->renderOwner->parent())) {
+            cube->update();
+            cube->window()->update();
+        }
     }
 }
 qtra::drawing::Runtime drawing{nullptr, drawAudioFrame, run, release, selected};

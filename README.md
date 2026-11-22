@@ -1279,17 +1279,26 @@ wrote it, its size and its record, or `null` when there was none. `up` reports
 the same for every module it replaces or loads, so the state a module came up
 from can be read after the fact.
 
-Several paths in one call replace several modules for a change no single
-reload can carry: every outgoing generation is handed over first, in reverse
-order of the paths, and the new generations then run in order. Every new object
-is loaded before anything is handed over, so an object the host refuses (built
-for another host, or missing a symbol) leaves every outgoing generation
-installed, and the output's `note` names the object.
+`reload` loads every candidate first and uses the shared-object planner's complete
+set. For a drawing-only change to the stage overlay or audio GL draw routine,
+`mode: coordinated` means the host kept the live runtime and selected all the
+new routines together. The editor, capture stream and animation keep running.
+Edit `booth/stage/stage_draw.cpp` or `snippets/audio_draw.cpp` to use this path.
+Changes to widget layout, the controller or the capture implementation require
+a full reinstall; the tool reports the incompatible pair before releasing it.
+`--release-first` requests that reinstall explicitly, for `reload` or `up`.
+
+For ordinary modules, `mode: release-first` means outgoing generations release
+in reverse dependency order, then incoming generations run in forward order.
+Admission failure leaves the outgoing set installed in both modes. Exact
+`snippet.load`, `snippet.run` and `snippet.release` still address individual files
+and IDs. See `docs/protocol.md`, “Module handover”, for explicit publication.
 
 `handover.outcome` is one of:
 
 | outcome | meaning |
 |---|---|
+| `retained` | the new drawing routine was selected on the existing runtime |
 | `released` | the module's release ran and completed |
 | `declared-none` | it declares no release; nothing was undone |
 | `never-ran` | it has never been run, so it installed nothing to undo |

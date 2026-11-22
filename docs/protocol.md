@@ -102,6 +102,7 @@ python3 tools/agentctl.py history --after 200 --limit 128 --prefix operation.
 - `snippet.run {moduleId, executor?, target?, request}`: `executor` defaults to the
   one the module's descriptor declares, else `gui`
 - `snippet.release {moduleId, executor?, target?, request?}`
+- `snippet.replace {pairs: [{outgoing, incoming}], apply?: bool}`
 
 Executors:
 
@@ -266,6 +267,27 @@ comes up as its predecessor was, without knowing the module.
 `tools/agentctl.py reload` and `up` rely on them and handle a module that does
 not follow them.
 
+- **Coordinated drawing replacement.** Load the exact candidate files, then
+  send `snippet.replace` with the pairs of module IDs. Omitting `apply` checks
+  readiness while the outgoing modules continue to draw. `apply: true` repeats
+  every check before selecting the set in one GUI-thread call between paints.
+  An outdated outgoing ID, a different compiled runtime, a missing participant
+  or an operation still in progress returns `ready: false` and a reason. On
+  success `applied` is true. `unconfirmed` lists any incoming IDs that did not
+  write their installed mark after selection; inspect those before proceeding.
+  The new generation handles exact runs and releases using the live runtime.
+  Releasing a superseded generation leaves that runtime alone. `module.list`
+  reports `retainedRuntime` and, for a selected generation, the `runtimePath`
+  of the implementation that still owns its objects and shared joins.
+
+  Modules use `include/agent/drawing_generation.h`. Put the stateless draw
+  routine in one `QTRA_DRAWING_UNIT` translation unit. The other units own
+  the runtime and the data passed to the draw routine. The build compares
+  their compiled objects, ignoring debug information, and the identities of
+  shared objects. LTO builds require release-first replacement because link-time
+  optimization can inline drawing code into the retained caller. Loading a
+  candidate does not install it. Cancelling before publication consists of
+  leaving its resident ID unselected; the outgoing runtime keeps serving input.
 - **Executor.** A module declares the executor it needs in its descriptor,
   `executor_utf8` (`include/agent/agent_abi.h`). The host runs and releases it
   there when a request names no executor, refuses a request that names another

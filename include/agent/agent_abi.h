@@ -410,6 +410,7 @@ struct RuntimeAgentReplacement {
     const char* runtime_identity;
     void* (*active_runtime)() noexcept;
     void (*select)(void* runtime, const RuntimeAgentHost* incoming) noexcept;
+    bool (*between_frames)() noexcept;
 };
 
 struct RuntimeAgentSnippet {

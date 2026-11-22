@@ -1,3 +1,5 @@
+#include <QCoreApplication>
+#include <QThread>
 #include "agent/module_registry.h"
 
 #include "agent/address_text.h"
@@ -166,8 +168,8 @@ ModuleRegistry::LoadedModule* ModuleRegistry::loadSnippet(const QString& path,
         return nullptr;
     }
 
-    // A descriptor is versioned by struct_size, which has to cover every field
-    // this host reads, executor_utf8 the last of them.
+    // executor_utf8 ends the required prefix. Read the optional replacement
+    // suffix only for a descriptor whose struct_size includes it.
     const RuntimeAgentSnippet* descriptor = init();
     if (descriptor == nullptr
         || descriptor->abi_version != RUNTIME_AGENT_ABI
@@ -225,7 +227,14 @@ QJsonObject ModuleRegistry::describe(const LoadedModule& module)
         {QStringLiteral("hadSuccessfulRun"), module.hadSuccessfulRun},
         {QStringLiteral("hadAttemptedRun"), module.hadAttemptedRun},
     };
-    if (const auto* r = module.replacement()) json.insert(QStringLiteral("retainedRuntime"), QString::fromLatin1(r->runtime_identity));
+    if (const auto* r = module.replacement()) {
+        json.insert(QStringLiteral("retainedRuntime"), QString::fromLatin1(r->runtime_identity));
+        if (r->active_runtime && QCoreApplication::instance() && QThread::currentThread() == QCoreApplication::instance()->thread()) {
+            Dl_info origin{};
+            if (void* runtime = r->active_runtime(); runtime && dladdr(runtime, &origin) && origin.dli_fname)
+                json.insert(QStringLiteral("runtimePath"), QString::fromLocal8Bit(origin.dli_fname));
+        }
+    }
     module_admission::insert(json, ModuleAdmission{module.admittedBy, module.interfaceCompared,
                                                    module.acceptedHeaders});
     if (module.hadSuccessfulRun) {

@@ -11,21 +11,22 @@ from agentctl import reload_modules, run_snippet
 
 @unittest.skipUnless(test_stage.can_draw(), "a private display is required")
 class VisualReload(unittest.TestCase):
+    audio_color, stage_color = "2359d5", "77db31"
+
     def test_replacing_waterfall_and_stage_keeps_the_cube_off_screen(self):
         booth = test_stage.PartyStage()
         self.addCleanup(booth.doCleanups)
         booth.setUp(audio_stub=True)
         client = booth.client
         pid = booth.process.pid
-        output = booth.folder / "present-window"
-        subprocess.run(["c++", "-std=c++17", "-O2", str(Path(__file__).with_name("present_cube_window.cpp")),
-                        "-o", str(output), "-lX11", "-lXcomposite", "-lXfixes", "-lXrender"], check=True)
+        output = test_stage.BUILD / "test_booth_presenter"
         windows = subprocess.check_output(["xdotool", "search", "--onlyvisible", "--pid", str(pid),
                                            "--name", "Hotpatch Cube"], text=True, env=booth.environment).splitlines()
         self.assertEqual(len(windows), 1, windows)
         readings = booth.folder / "presentations"
         with readings.open("w") as stream:
-            presenter = subprocess.Popen([str(output), windows[0]], env=booth.environment, stdout=stream)
+            presenter = subprocess.Popen([str(output), windows[0], self.audio_color, self.stage_color],
+                                         env=booth.environment, stdout=stream)
         self.addCleanup(self.stop_presenter, presenter)
 
         def frames():
@@ -34,7 +35,7 @@ class VisualReload(unittest.TestCase):
             return [tuple(map(int, line.split())) for line in data.split(b"\n")[:-1]]
 
         def cube(frame):
-            _, pixels, longest_run = frame
+            _, pixels, longest_run, *_ = frame
             return pixels > 800 and longest_run > 40
 
         def invoke_audio(module, request):
@@ -51,22 +52,49 @@ class VisualReload(unittest.TestCase):
                              "stateFile": str(booth.state_file), "styleKey": "scene.audioStyle"})
         booth.run_stage(stateFile=str(booth.state_file), panel=False, fullscreen=False,
                         composerDraft={"text": "Keep this draft", "cursor": 8, "anchor": 2})
-        draft = booth.editor_draft()
         booth.eventually(lambda: invoke_audio(audio, {})["captureHops"] > 4, "the waterfall did not start")
         start = time.monotonic_ns()
         booth.eventually(lambda: len([f for f in frames() if f[0] >= start]) >= 8, "missing waterfall presentations")
         self.assertFalse(any(cube(f) for f in frames() if f[0] >= start), "the initial waterfall showed the cube")
 
-        # agentctl copies each candidate to a fresh name beside its source.
-        # Keep both the sources and copies in this test host's directory.
-        files = []
-        for source in (audio_file, test_stage.BUILD / "agent_snippet_party_stage.so"):
-            files.append(Path(shutil.copy2(source, booth.folder / source.name)))
+        files = [Path(shutil.copy2(test_stage.BUILD / ("test_" + kind + "_draw.so"), booth.folder))
+                 for kind in ("audio", "stage")]
         old = [audio, booth.module]
+        exact = [client.request("snippet.load", {"path": str(f)})["moduleId"] for f in files]
+        pairs = [dict(outgoing=a, incoming=b) for a, b in zip(old, exact)]
+
+        def owners():
+            modules = {m["id"]: m for m in client.request("module.list")}
+            return [client.request("stash.get", {"key": modules[i]["name"] + "/installed"})["moduleId"] for i in old]
+
+        def publish(pairs, apply=False):
+            return client.request("snippet.replace", {"pairs": pairs, "apply": apply})
+
+        self.assertEqual(owners(), old)
+        ready = publish(pairs)
+        self.assertTrue(ready["ready"], ready)
+        prepared_at = time.monotonic_ns()
+        booth.eventually(lambda: len({f[5] for f in frames() if f[0] >= prepared_at}) >= 4,
+                         "the old booth did not keep animating while its candidates were waiting")
+        self.assertFalse(publish([pairs[0], dict(outgoing=exact[1], incoming=old[1])], True)["ready"])
+        self.assertEqual(owners(), old)
+        booth.run_stage(composerDraft={"text": "Edited while prepared", "cursor": 8, "anchor": 2})
+        draft = booth.editor_draft()
+        # Select already-loaded IDs, then select the originals again, without
+        # reloading either file. A stale set must leave both current owners alone.
+        self.assertTrue(publish(pairs, True)["applied"])
+        self.assertFalse(publish(pairs, True)["ready"])
+        self.assertEqual(owners(), exact)
+        booth.eventually(lambda: all(n > 64 for n in frames()[-1][3:5]), "new drawing routines did not reach the display")
+        self.assertTrue(publish([dict(outgoing=b, incoming=a) for a, b in zip(old, exact)], True)["applied"])
+        booth.eventually(lambda: all(n < 64 for n in frames()[-1][3:5]), "old drawing routines were not restored")
+        self.assertEqual(owners(), old)
         begin_reload = time.monotonic_ns()
         rc, replaced, shared = reload_modules(client, files, replace=old, timeout=20)
         self.assertEqual(rc, 0, (replaced, shared))
         incoming = [entry["loaded"]["moduleId"] for entry in replaced]
+        self.assertEqual([r.get("mode") for r in replaced], ["coordinated"] * 2)
+        self.assertEqual(owners(), incoming)
         self.assertEqual(len(incoming), 2)
         self.assertTrue(set(old).isdisjoint(incoming))
         self.assertEqual(client.request("hello", {})["pid"], pid)
@@ -79,9 +107,32 @@ class VisualReload(unittest.TestCase):
         booth.eventually(lambda: len([f for f in frames() if f[0] >= end_reload]) >= 8,
                          "missing presentations after replacement")
         observed = [f for f in frames() if f[0] >= begin_reload]
+        drawn = [tuple(n > 64 for n in f[3:5]) for f in observed]
+        changes = [v for j, v in enumerate(drawn) if j == 0 or v != drawn[j - 1]]
+        self.assertEqual(changes, [(False, False), (True, True)])
+        modules = {m["id"]: m for m in client.request("module.list")}
+        for before, after in zip(old, incoming):
+            self.assertEqual(modules[after]["runtimePath"], modules[before]["path"])
+            self.assertFalse(any("problem" in share for share in modules[after].get("shares", [])))
+            operation = client.request("snippet.release", {"moduleId": before})
+            result = client.wait_for_operation(operation["operationId"])["data"]
+            self.assertFalse(result["result"]["removed"], result)
+        self.assertEqual(owners(), incoming)
         visible = [f for f in observed if cube(f)]
         self.assertEqual(len(visible), 0, f"cube visible on {len(visible)} of {len(observed)} presentations; "
                          f"first (time ns, face pixels, longest face row): {visible[:1]}")
+
+        # A request changing installation state is not a drawing-only change.
+        rc, refused, _ = reload_modules(client, files, replace=incoming, request={"events": False})
+        self.assertEqual(rc, 1, refused)
+        self.assertIn("--release-first", refused[0]["note"])
+        self.assertEqual(owners(), incoming)
+        rc, reinstalled, _ = reload_modules(client, files, replace=incoming, release_first=True)
+        self.assertEqual(rc, 0, reinstalled)
+        self.assertEqual([r["mode"] for r in reinstalled], ["release-first"] * 2)
+        booth.module = reinstalled[1]["loaded"]["moduleId"]
+        self.assertEqual(booth.editor_draft(), draft)
+        self.assertFalse(booth.server.playback_requests or booth.server.skip_requests or booth.server.requests)
 
     @staticmethod
     def stop_presenter(presenter):

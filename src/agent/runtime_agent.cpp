@@ -1269,6 +1269,7 @@ QJsonArray RuntimeAgent::withShares(const QJsonArray& modules) const
     // counts towards a split.
     const QList<qtra::Join> joins = qtra::joins();
     if (joins.isEmpty()) return modules;
+    QMutexLocker lock(&m_stashMutex);
     const auto superseded = [this](const QJsonObject& module) {
         const QByteArray name = module.value(QStringLiteral("name")).toString().toUtf8();
         const auto mark = m_stash.constFind(QString::fromUtf8(module_handover::key(name.constData(), "installed")));
@@ -1283,6 +1284,14 @@ QJsonArray RuntimeAgent::withShares(const QJsonArray& modules) const
         const QJsonObject module = value.toObject();
         byPath.insert(module.value(QStringLiteral("path")).toString(), module);
     }
+    // A successor still calls the resident implementation for unchanged state.
+    // Its joins have the resident file's path. Attribute them to the installed
+    // owner, while keeping the physical file visible as runtimePath.
+    for (const QJsonValue& value : modules) {
+        const auto module = value.toObject();
+        const auto runtime = module.value(QStringLiteral("runtimePath")).toString();
+        if (!runtime.isEmpty() && !superseded(module)) byPath.insert(runtime, module);
+    }
     QHash<QString, QSet<QString>> identities;
     for (const qtra::Join& join : joins) {
         const auto module = byPath.constFind(join.path);
@@ -1292,11 +1301,10 @@ QJsonArray RuntimeAgent::withShares(const QJsonArray& modules) const
     QJsonArray result;
     for (const QJsonValue& value : modules) {
         QJsonObject module = value.toObject();
-        const QString path = module.value(QStringLiteral("path")).toString();
         const bool replaced = superseded(module);
         QJsonArray shares;
         for (const qtra::Join& join : joins) {
-            if (join.path != path) continue;
+            if (byPath.value(join.path).value(QStringLiteral("id")) != module.value(QStringLiteral("id"))) continue;
             QJsonObject share{{QStringLiteral("object"), join.object}, {QStringLiteral("identity"), join.identity},
                               {QStringLiteral("split"), !unrecorded(join) && !replaced
                                                             && identities.value(join.object).size() > 1}};
@@ -1340,10 +1348,9 @@ void RuntimeAgent::handleSnippetLoad(QLocalSocket* socket,
     runtime_agent::module_admission::insert(
         result, runtime_agent::ModuleAdmission{module->admittedBy, module->interfaceCompared,
                                                module->acceptedHeaders});
-    if (const auto* replacement = module->replacement()) {
-        result.insert(QStringLiteral("retainedRuntime"), QString::fromLatin1(replacement->runtime_identity));
-
-    }
+    const auto* replacement = module->replacement();
+    result.insert(QStringLiteral("retainedRuntime"), replacement ? QJsonValue(QString::fromLatin1(replacement->runtime_identity))
+                                                               : QJsonValue(QJsonValue::Null));
     publishEvent(QStringLiteral("snippet.loaded"), result);
     sendSuccess(socket, requestId, result);
     return;
@@ -1357,11 +1364,19 @@ void RuntimeAgent::replaceSnippets(Client client, const QJsonValue& requestId, c
         sendSuccess(client, requestId, QJsonObject{{QStringLiteral("ready"), false}, {QStringLiteral("reason"), reason}});
     };
     if (pairs.isEmpty() || (parameters.contains(QStringLiteral("apply")) && !parameters.value(QStringLiteral("apply")).isBool())) {
-        refuse(QStringLiteral("supply nonempty outgoing/incoming ID pairs and a boolean apply")); return;
+        refuse(QStringLiteral("supply nonempty outgoing/incoming ID pairs and a boolean apply"));
+        return;
     }
     if (QThread::currentThread() != QCoreApplication::instance()->thread() || !m_operationsInProgress.empty()) {
-        refuse(QStringLiteral("publication needs the GUI thread between module operations")); return;
+        refuse(QStringLiteral("publication needs the GUI thread between module operations"));
+        return;
     }
+    const auto installedWriter = [this](const LoadedModule* module) {
+        const auto key = module_handover::key(module->name.toUtf8().constData(), "installed");
+        QMutexLocker lock(&m_stashMutex);
+        const auto mark = m_stash.constFind(QString::fromUtf8(key));
+        return mark == m_stash.constEnd() ? quint64(0) : mark->moduleId;
+    };
     struct Selection { LoadedModule* incoming; void* runtime; RuntimeAgentHost host; };
     std::vector<Selection> selections;
     QSet<QString> names;
@@ -1370,29 +1385,36 @@ void RuntimeAgent::replaceSnippets(Client client, const QJsonValue& requestId, c
         quint64 oldId, newId;
         if (!parseUnsignedInteger(pair.value(QStringLiteral("outgoing")), oldId) ||
             !parseUnsignedInteger(pair.value(QStringLiteral("incoming")), newId) || oldId == newId) {
-            refuse(QStringLiteral("each pair needs two distinct module IDs")); return;
+            refuse(QStringLiteral("each pair needs two distinct module IDs"));
+            return;
         }
         auto* old = m_modules.module(oldId);
         auto* next = m_modules.module(newId);
         if (!old || !next || old->name != next->name || names.contains(old->name)) {
-            refuse(QStringLiteral("each pair must identify one distinct installed module and its successor")); return;
+            refuse(QStringLiteral("each pair must identify one distinct installed module and its successor"));
+            return;
         }
         names.insert(old->name);
         const auto* a = old->replacement();
         const auto* b = next->replacement();
         if (!a || !b || !a->runtime_identity || !b->runtime_identity || !*a->runtime_identity ||
             std::strcmp(a->runtime_identity, b->runtime_identity) || !a->active_runtime || !b->select) {
-            refuse(QStringLiteral("%1: the modules do not retain the same compiled runtime").arg(old->name)); return;
+            refuse(QStringLiteral("%1: the modules do not retain the same compiled runtime").arg(old->name));
+            return;
         }
-        {
-            QMutexLocker lock(&m_stashMutex);
-            const auto installed = m_stash.constFind(old->name + QStringLiteral("/installed"));
-            if (installed == m_stash.cend() || installed->moduleId != oldId) {
-                lock.unlock(); refuse(QStringLiteral("%1: outgoing ID is no longer installed").arg(old->name)); return;
-            }
+        if (installedWriter(old) != oldId) {
+            refuse(QStringLiteral("%1: outgoing ID is no longer installed").arg(old->name));
+            return;
         }
         void* runtime = a->active_runtime();
-        if (!runtime) { refuse(QStringLiteral("%1: outgoing runtime is not ready for transfer").arg(old->name)); return; }
+        if (!runtime || !a->between_frames || !a->between_frames()) {
+            refuse(QStringLiteral("%1: outgoing runtime is not ready for transfer").arg(old->name));
+            return;
+        }
+        if (void* other = b->active_runtime ? b->active_runtime() : nullptr; other && other != runtime) {
+            refuse(QStringLiteral("%1: incoming generation already has a different runtime").arg(next->name));
+            return;
+        }
         selections.push_back({next, runtime, hostFor(next, nullptr)});
     }
     if (apply) {
@@ -1402,8 +1424,15 @@ void RuntimeAgent::replaceSnippets(Client client, const QJsonValue& requestId, c
             module->replacement()->select(selection.runtime, &selection.host);
         }
     }
+    QJsonArray unconfirmed;
+    if (apply) {
+        for (const auto& selection : selections) {
+            const auto* module = selection.incoming;
+            if (installedWriter(module) != module->id) unconfirmed.append(QString::number(module->id));
+        }
+    }
     sendSuccess(client, requestId, QJsonObject{{QStringLiteral("ready"), true}, {QStringLiteral("applied"), apply},
-                                              {QStringLiteral("pairs"), pairs}});
+                                              {QStringLiteral("unconfirmed"), unconfirmed}, {QStringLiteral("pairs"), pairs}});
 }
 
 void RuntimeAgent::handleSnippetRun(QLocalSocket* socket,

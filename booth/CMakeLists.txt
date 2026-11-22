@@ -67,6 +67,30 @@ agent_module(test_party_dance_layout_shift)
 add_dependencies(test_party_dance_layout_shift agent_snippet_party_dance)
 
 if(BUILD_TESTING AND Python3_Interpreter_FOUND)
+    # These generations change only drawing. They use the installed module's
+    # runtime sources and flags; CMake recompiles them when those change.
+    function(drawing_test_generation target module runtime renderer)
+        add_library(${target} MODULE EXCLUDE_FROM_ALL ${runtime} ${renderer})
+        target_include_directories(${target} PRIVATE $<TARGET_PROPERTY:${module},INCLUDE_DIRECTORIES>)
+        target_link_libraries(${target} PRIVATE $<TARGET_PROPERTY:${module},LINK_LIBRARIES>)
+        target_compile_options(${target} PRIVATE -fno-access-control)
+        set_target_properties(${target} PROPERTIES PREFIX "" LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+        agent_module(${target})
+    endfunction()
+    find_package(X11 QUIET)
+    if(TARGET agent_snippet_audio_pulse AND TARGET X11::Xcomposite AND TARGET X11::Xfixes AND TARGET X11::Xrender)
+        add_executable(test_booth_presenter EXCLUDE_FROM_ALL tests/present_cube_window.cpp)
+        target_link_libraries(test_booth_presenter PRIVATE X11::X11 X11::Xcomposite X11::Xfixes X11::Xrender)
+        set_target_properties(test_booth_presenter PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+        drawing_test_generation(test_audio_draw agent_snippet_audio_pulse
+            ${PROJECT_SOURCE_DIR}/snippets/audio_pulse.cpp tests/marked_audio.cpp)
+        drawing_test_generation(test_stage_draw agent_snippet_party_stage stage/stage.cpp tests/marked_stage.cpp)
+        add_test(NAME booth-visual-test-builds COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR}
+            --target test_booth_presenter test_audio_draw test_stage_draw qt_runtime_cube
+                     agent_snippet_audio_pulse agent_snippet_party_stage agent_snippet_orbit_sphere agent_snippet_mobius_ring)
+        set_tests_properties(booth-visual-test-builds PROPERTIES FIXTURES_SETUP booth-visual-test-builds)
+    endif()
+
     # The booth's Python packages are where service/deps.py says, which is the
     # same folder from every worktree of the clone. Both suites run with it on
     # their import path.
@@ -98,11 +122,18 @@ if(BUILD_TESTING AND Python3_Interpreter_FOUND)
     foreach(test_file IN LISTS booth_stage_test_files)
         get_filename_component(test_module ${test_file} NAME_WE)
         string(REGEX REPLACE "^test_" "" test_name ${test_module})
+        set(test_fixture booth-test-builds)
+        if(test_name STREQUAL "visual_reload")
+            if(NOT TARGET test_booth_presenter OR NOT RUNTIME_AGENT_CAN_RECORD OR CMAKE_INTERPROCEDURAL_OPTIMIZATION)
+                continue()
+            endif()
+            set(test_fixture booth-visual-test-builds)
+        endif()
         add_test(NAME booth-stage-tests.${test_name}
                  COMMAND ${Python3_EXECUTABLE} -m unittest discover
                          -s ${CMAKE_CURRENT_SOURCE_DIR}/tests -p "${test_module}.py" -v)
         set_tests_properties(booth-stage-tests.${test_name} PROPERTIES
-            FIXTURES_REQUIRED booth-test-builds TIMEOUT ${BOOTH_STAGE_TEST_SECONDS} ENVIRONMENT
+            FIXTURES_REQUIRED ${test_fixture} TIMEOUT ${BOOTH_STAGE_TEST_SECONDS} ENVIRONMENT
             "PYTHONPATH=${BOOTH_PYTHON_DEPS}:${PROJECT_SOURCE_DIR}/tools;BOOTH_PYTHON_DEPS=${BOOTH_PYTHON_DEPS};RUNTIME_AGENT_TEST_BUILD_DIR=${CMAKE_BINARY_DIR}")
     endforeach()
 

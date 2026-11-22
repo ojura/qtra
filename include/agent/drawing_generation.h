@@ -1,6 +1,8 @@
 #pragma once
 
 #include "agent/module_handover.h"
+#include "agent/painting.h"
+#include <QThread>
 
 // Put QTRA_DRAWING_UNIT in the translation unit containing the incoming draw
 // routine. The build records the identity of the other objects in the module.
@@ -36,9 +38,15 @@ struct Generation {
         runtime->draw = Paint;
         runtime->selected(host);
     }
-    static inline const RuntimeAgentReplacement replacement{identity, active, select};
+    static bool ready() noexcept { return !qtra::drawingWidget(); }
+    static inline const RuntimeAgentReplacement replacement{identity, active, select, ready};
     static void run(const RuntimeAgentHost* host)
     {
+        if (QThread::currentThread() != QCoreApplication::instance()->thread()) {
+            host->fail(host->invocation_context, "this drawing runtime needs the GUI thread");
+            return;
+        }
+        if (!runtime->owner) runtime = &Local;
         if (runtime->owner && runtime->owner != &replacement) {
             if (Local.owner && Local.owner != &replacement) {
                 host->fail(host->invocation_context, "this generation's runtime was adopted; select this generation to take it back");

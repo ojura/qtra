@@ -939,30 +939,32 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
         if completed.returncode != 0:
             raise BuildOracleError(f"compiler exited with status {completed.returncode}"
                                    + (f" compiling {units[index][1]}" if compiles else ""))
-    if compiles:
-        completed = subprocess.run(command, cwd=entry.directory, check=False)
-        if completed.returncode != 0:
-            raise BuildOracleError(f"linking the {len(objects)} objects exited with status {completed.returncode}")
-    if not staging.is_file():
-        raise BuildOracleError(f"compiler succeeded but did not create {staging}")
-    if interface or host_record is not None:
-        written = record_interface(entry, command, source, staging, overlay,
-                                   units=[(unit_command, unit.directory, unit_source)
-                                          for unit_command, (unit, unit_source) in zip(compiles, units)],
-                                   options={"extra": requested, "optimization": optimization,
-                                            "respectAccessControl": respect_access_control})
-        result["interfaceHeaders"] = len(written["headers"])
-        if host_record is not None:
-            import module_interface
-            verdict = module_interface.admits(written, host_record)
-            if not verdict["admitted"]:
-                # A header read from the working tree instead of the overlay,
-                # by a relative path from a file outside it, still differs.
-                staging.unlink()
-                raise BuildOracleError(f"built {source} against the host's interface, and the host would "
-                                       f"refuse it: {verdict['reason']}")
-    for unit_object in objects:
-        unit_object.unlink(missing_ok=True)
+    try:
+        if compiles:
+            completed = subprocess.run(command, cwd=entry.directory, check=False)
+            if completed.returncode != 0:
+                raise BuildOracleError(f"linking the {len(objects)} objects exited with status {completed.returncode}")
+        if not staging.is_file():
+            raise BuildOracleError(f"compiler succeeded but did not create {staging}")
+        if interface or host_record is not None:
+            written = record_interface(entry, command, source, staging, overlay,
+                                       units=[(unit_command, unit.directory, unit_source)
+                                              for unit_command, (unit, unit_source) in zip(compiles, units)],
+                                       options={"extra": requested, "optimization": optimization,
+                                                "respectAccessControl": respect_access_control})
+            result["interfaceHeaders"] = len(written["headers"])
+            if host_record is not None:
+                import module_interface
+                verdict = module_interface.admits(written, host_record)
+                if not verdict["admitted"]:
+                    # A header read from the working tree instead of the overlay,
+                    # by a relative path from a file outside it, still differs.
+                    staging.unlink()
+                    raise BuildOracleError(f"built {source} against the host's interface, and the host would "
+                                           f"refuse it: {verdict['reason']}")
+    finally:
+        for unit_object in objects:
+            unit_object.unlink(missing_ok=True)
     # A file the compiler read that changed after the compile started may be
     # in the module in either version, and the record may describe the other.
     changed = [path for listing, directory in listings for path in dependencies(listing, directory)

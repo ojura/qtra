@@ -25,13 +25,16 @@ Picture picture(Display* display, Window window)
 // The six faces of the ordinary cube are the six saturated RGB colours other
 // than black and white. Look for solid faces near the middle of the window;
 // an isolated red pixel in a button or a subtitle is not a face.
-void measure(XImage* image, int& facePixels, int& longestRun)
+unsigned measure(XImage* image, int& facePixels, int& longestRun, const unsigned (&marker)[2], int (&counts)[2])
 {
+    unsigned hash = 2166136261u;
     for (int y = image->height / 5; y < image->height * 4 / 5; ++y) {
         unsigned previous = 0;
         int run = 0;
         for (int x = image->width / 5; x < image->width * 4 / 5; ++x) {
             const unsigned rgb = XGetPixel(image, x, y) & 0xffffff;
+            if (x % 8 == 0 && y % 8 == 0) hash = (hash ^ rgb) * 16777619u;
+            for (int i = 0; i < 2; ++i) counts[i] += (rgb == marker[i]);
             const unsigned red = rgb >> 16, green = (rgb >> 8) & 255, blue = rgb & 255;
             if (rgb != 0 && rgb != 0xffffff && (red == 0 || red == 255) &&
                 (green == 0 || green == 255) && (blue == 0 || blue == 255)) {
@@ -44,12 +47,15 @@ void measure(XImage* image, int& facePixels, int& longestRun)
             previous = rgb;
         }
     }
+    return hash;
 }
 }
 
 int main(int argc, char** argv)
 {
-    if (argc != 2) return 2;
+    if (argc != 4) return 2;
+    const unsigned marker[]{static_cast<unsigned>(std::strtoul(argv[2], nullptr, 16)),
+                            static_cast<unsigned>(std::strtoul(argv[3], nullptr, 16))};
     Display* display = XOpenDisplay(nullptr);
     if (!display) return 3;
     const Window root = DefaultRootWindow(display), window = std::strtoul(argv[1], nullptr, 0);
@@ -69,9 +75,10 @@ int main(int argc, char** argv)
         if (!image) return 4;
         const auto time = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
         int pixels = 0, run = 0;
-        measure(image, pixels, run);
+        int counts[2]{};
+        const unsigned hash = measure(image, pixels, run, marker, counts);
         XDestroyImage(image);
-        std::printf("%lld %d %d\n", static_cast<long long>(time), pixels, run);
+        std::printf("%lld %d %d %d %d %u\n", static_cast<long long>(time), pixels, run, counts[0], counts[1], hash);
         std::fflush(stdout);
         next = std::max(next + std::chrono::milliseconds(16), Clock::now());
         std::this_thread::sleep_until(next);

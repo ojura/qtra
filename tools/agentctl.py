@@ -835,7 +835,18 @@ def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[
     # Admission and the shared-object planner have fixed the exact IDs. A
     # drawing generation can keep its predecessor's runtime and change the
     # callbacks together; it must not discard explicit installation requests.
-    adopting = any("retainedRuntime" in e["loaded"] or "retainedRuntime" in (e.get("outgoing") or {}) for e in entries)
+    # Older hosts load the descriptor prefix but do not report its suffix.
+    # The file's interface record still identifies an opt-in module. Do not
+    # silently tear it down because this host lacks the publication command.
+    if not release_first:
+        for e in entries:
+            if e.get("outgoing") and "retainedRuntime" not in e["loaded"]:
+                import module_interface
+                if "retainedRuntime" in (module_interface.read(e["source"]) or {}):
+                    return stop(entries, "the host did not report the module's replacement capability; "
+                                         "deliver snippet.replace or pass --release-first")
+    adopting = any(e["loaded"].get("retainedRuntime") is not None or
+                   (e.get("outgoing") or {}).get("retainedRuntime") is not None for e in entries)
     if adopting and any(e.get("outgoing") for e in entries) and not release_first:
         def refused(reason: str):
             return stop(entries, f"{reason}; the running set was kept. Use --release-first for a full reinstall")
@@ -856,9 +867,13 @@ def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[
         answer = client.request("snippet.replace", {"pairs": pairs, "apply": True}, on_event=on_event)
         if not answer.get("applied"):
             return refused(answer.get("reason", "the host refused publication"))
+        unconfirmed = set(answer.get("unconfirmed", ()))
         for e in entries:
-            e["result"].update(installed=True, mode="coordinated", handover={"outcome": "retained"})
-        return 0, [e["result"] for e in entries], shared
+            confirmed = str(e["loaded"]["moduleId"]) not in unconfirmed
+            e["result"].update(installed=confirmed, mode="coordinated", handover={"outcome": "retained"})
+            if not confirmed:
+                e["result"]["note"] = "selection ran but its installed mark was not confirmed; inspect the active set"
+        return int(bool(unconfirmed)), [e["result"] for e in entries], shared
 
     for e in entries:
         e["result"]["mode"] = "release-first" if e.get("outgoing") else "install"
@@ -1105,6 +1120,9 @@ def shared_closure(client: "AgentClient", files: list[Path], replaced: list[str 
     leaving = {str(r) for r in replaced if r is not None}
     staying = {module_id: module for module_id, module in current.items() if module_id not in leaving}
     by_path = {str(Path(m.get("path") or "")): m for m in modules}
+    for module in current.values():
+        if module.get("runtimePath"):
+            by_path[str(Path(module["runtimePath"]))] = module
     joins: dict[str, list[JsonObject]] = {}
     for entry in shared_index(client):
         if entry["unrecorded"]:

@@ -452,15 +452,16 @@ def retained_runtime(data: bytearray, compilations, shares: list[dict]) -> str |
         return None
     if section.size != 65:
         raise RuntimeError("expected one replacement runtime identity in the linked module")
+    data[section.offset:section.offset + section.size] = bytes(section.size)
     parts = []
     drawings = 0
     for args, directory, source in compilations:
         if "-c" not in args or "-o" not in args:
-            return None
+            return ""
         obj = directory / args[args.index("-o") + 1]
         sections = {s.name for s in elf_file.sections(obj.read_bytes())}
         if any(name.startswith(".gnu.lto_") for name in sections):
-            return None
+            return ""
         if ".qtra_drawing" in sections:
             drawings += 1
             continue
@@ -469,8 +470,8 @@ def retained_runtime(data: bytearray, compilations, shares: list[dict]) -> str |
             subprocess.run(["objcopy", "--strip-debug", str(obj), str(stripped)], check=True)
             parts.append(hashlib.sha256(stripped.read_bytes()).digest())
     if drawings != 1 or not parts:
-        return None
-    digest = hashlib.sha256(b"".join(sorted(parts)) + json.dumps(shares, sort_keys=True).encode()).hexdigest()
+        return ""
+    digest = hashlib.sha256(b"".join(parts) + json.dumps(shares, sort_keys=True).encode()).hexdigest()
     data[section.offset:section.offset + section.size] = digest.encode("ascii") + b"\0"
     return digest
 
@@ -508,15 +509,16 @@ def write_record(binary: Path, compilations: Sequence[tuple[Sequence[str], Path,
             identity = next(iter(identities))
             data[join["identityAt"]:join["identityAt"] + IDENTITY_LENGTH] = identity.encode("ascii")
             shares.append({"object": join["object"], "header": place_name(header, places), "identity": identity})
+    shares.sort(key=lambda share: share["object"])
     identity = retained_runtime(data, compilations, shares)
-    if identity:
+    if identity is not None:
         record["retainedRuntime"] = identity
-    if joins or identity:
+    if joins or identity is not None:
         scratch = binary.with_name(binary.name + ".shares")
         scratch.write_bytes(bytes(data))
         os.chmod(scratch, binary.stat().st_mode)
         os.replace(scratch, binary)
-    record["shares"] = sorted(shares, key=lambda share: share["object"])
+    record["shares"] = shares
     embed(binary, record)
     return record
 
