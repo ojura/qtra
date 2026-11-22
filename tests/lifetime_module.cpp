@@ -60,7 +60,7 @@ const RuntimeAgentSnippet descriptor{
     sizeof(RuntimeAgentSnippet),
     "a module that runs until it is told to stop",
     &run,
-    nullptr,
+    &run,
 };
 
 } // namespace

@@ -459,6 +459,13 @@ set_target_properties(agent_snippet_des PROPERTIES
     PREFIX "" OUTPUT_NAME "agent_snippet_des")
 agent_module(agent_snippet_des)
 
+# Closes registry writer commands through the host's command layers.
+add_library(agent_snippet_registry_ingress MODULE src/agent/modules/registry_ingress.cpp)
+target_include_directories(agent_snippet_registry_ingress PRIVATE include)
+target_link_libraries(agent_snippet_registry_ingress PRIVATE Qt6::Core)
+set_target_properties(agent_snippet_registry_ingress PROPERTIES PREFIX "")
+agent_module(agent_snippet_registry_ingress)
+
 # Captures a top-level window of the application to a file or as PNG bytes.
 add_library(agent_snippet_window_capture MODULE src/agent/modules/window_capture.cpp)
 target_include_directories(agent_snippet_window_capture PRIVATE include)
@@ -711,11 +718,12 @@ if(BUILD_TESTING)
     target_link_libraries(agent_lifetime_selftest
         PRIVATE Qt6::Core Qt6::Network Qt6::Gui Qt6::Widgets ${CMAKE_DL_LIBS})
     target_compile_options(agent_lifetime_selftest PRIVATE -Wall -Wextra -Wpedantic)
-    add_dependencies(agent_lifetime_selftest lifetime_module)
+    add_dependencies(agent_lifetime_selftest lifetime_module agent_snippet_registry_ingress)
     add_test(NAME agent-lifetime
              COMMAND agent_lifetime_selftest $<TARGET_FILE:lifetime_module>)
     add_test(NAME agent-registry-drain
-             COMMAND agent_lifetime_selftest $<TARGET_FILE:lifetime_module> --migration)
+             COMMAND agent_lifetime_selftest $<TARGET_FILE:lifetime_module> --migration
+                     $<TARGET_FILE:agent_snippet_registry_ingress>)
 
     # Compile the real historical registry declarations and implementations
     # beside today's, rather than maintaining copies in the fixtures.

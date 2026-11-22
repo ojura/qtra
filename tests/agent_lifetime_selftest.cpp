@@ -98,7 +98,7 @@ bool until(const std::function<bool()>& ready, const bool processEvents = true)
     return false;
 }
 
-int registryMigration(const quint64 id, void* handle, const BoolEntry isInside,
+int registryMigration(const QString& ingressPath, const quint64 id, void* handle, const BoolEntry isInside,
                       const VoidEntry release, const BoolEntry finished, const BoolEntry callAfter)
 {
     using Registry = runtime_agent::ModuleRegistry;
@@ -110,8 +110,10 @@ int registryMigration(const quint64 id, void* handle, const BoolEntry isInside,
     QObject root;
     RuntimeAgent agent(&root, QStringLiteral("/tmp/registry-lifetime-%1.sock").arg(::getpid()));
     std::function<void()> queued;
-    check(agent.registerExecutor(QStringLiteral("held"), [&queued](std::function<void()> call) {
+    int schedulingRefusals = 0;
+    check(agent.registerExecutor(QStringLiteral("held"), [&](std::function<void()> call) {
         if (queued) {
+            ++schedulingRefusals;
             return false;
         }
         queued = std::move(call);
@@ -296,6 +298,92 @@ int registryMigration(const quint64 id, void* handle, const BoolEntry isInside,
     check(probe.isDetached(), "the old record was destroyed before the registry reopened");
     check(callAfter() && attributedRetainedLogs.load() == named + 5,
           "the same retained host callback now reads the replacement");
+    // Exercise the same command-layer module that can be loaded in a
+    // historical host. The cube path is registered as an app command here.
+    int appLoads = 0;
+    check(agent.registerCommand(QStringLiteral("fixture.patch.load"), {},
+        [&](RuntimeAgent::Client client, const QJsonValue& id, const QJsonObject&) {
+            ++appLoads;
+            agent.sendSuccess(client, id, QJsonObject{});
+        }), "registered the fixture app writer");
+    const auto loaded = send(QStringLiteral("snippet.load"), {
+        {QStringLiteral("path"), ingressPath}, {QStringLiteral("acceptUnchecked"), true}});
+    const auto ingressId = loaded.value(QStringLiteral("result")).toObject().value(QStringLiteral("moduleId"));
+    check(ingressId.isString(), "loaded the actual ingress module through the writer command");
+    const auto install = send(QStringLiteral("snippet.run"), {
+        {QStringLiteral("moduleId"), ingressId}, {QStringLiteral("request"), QJsonObject{
+            {QStringLiteral("applicationWriters"), QJsonArray{QStringLiteral("fixture.patch.load")}}}}});
+    check(install.value(QStringLiteral("result")).isObject(), "scheduled the cooperative ingress install");
+    QJsonValue closedEpoch;
+    const auto control = [&](const char* action) {
+        QJsonObject params{{QStringLiteral("action"), QString::fromLatin1(action)}};
+        if (std::string_view(action) == "open") params.insert(QStringLiteral("epoch"), closedEpoch);
+        const auto response = send(QStringLiteral("registry.ingress"), params).value(QStringLiteral("result")).toObject();
+        if (std::string_view(action) == "close") closedEpoch = response.value(QStringLiteral("epoch"));
+        return response;
+    };
+    check(until([&] { return control("status").value(QStringLiteral("writers")).toArray().size() == 4; }),
+          "all four writer layers are visible in status");
+    const auto inProgress = [&] {
+        return send(QStringLiteral("hello")).value(QStringLiteral("result")).toObject()
+            .value(QStringLiteral("operationsInProgress")).toArray();
+    };
+    (void)send(QStringLiteral("fixture.patch.load"));
+    check(appLoads == 1, "open ingress forwards the app writer");
+    hold();
+    (void)send(QStringLiteral("snippet.release"), runParams);
+    check(queued && inProgress().size() == 1, "the old Release occupies its own executor lifetime");
+    (void)send(QStringLiteral("snippet.run"), runParams); // the executor rejects a second request
+    check(schedulingRefusals == 1 && inProgress().size() == 1,
+          "scheduling failure finishes without leaving a second operation pending");
+    const auto closed = control("close");
+    check(closed.value(QStringLiteral("closed")).toBool() && closed.value(QStringLiteral("forwarding")).toInt(-1) == 0,
+          "the cooperative gate closes request forwarding");
+    for (const auto& [name, params] : std::vector<std::pair<QString, QJsonObject>>{
+             {QStringLiteral("snippet.load"), {{QStringLiteral("path"), ingressPath}}},
+             {QStringLiteral("fixture.patch.load"), {}}, {QStringLiteral("snippet.run"), runParams},
+             {QStringLiteral("snippet.release"), runParams}}) {
+        const auto denied = send(name, params);
+        check(denied.value(QStringLiteral("error")).toObject().value(QStringLiteral("code"))
+              == QStringLiteral("registry_ingress_closed"), "a new writer is refused before dispatch");
+    }
+    check(appLoads == 1, "the closed app writer did not reach its handler");
+    const auto oldLogs = attributedRetainedLogs.load();
+    std::thread attribution([&] { (void)callAfter(); });
+    attribution.join();
+    check(attributedRetainedLogs.load() == oldLogs + 1,
+          "read-only attribution still reaches its original record while ingress is closed");
+    if (!queued) return 1;
+    std::thread oldWorker(takeQueued());
+    check(until([&] { return isInside(); }, false), "the pre-close Release still enters its executor");
+    release();
+    oldWorker.join();
+    // Avoid servicing the socket here: its event pump would deliver finish.
+    {
+        auto pending = registry.beginMigration();
+        check(pending.tryPublish(copy, accept, error) == Registry::Publish::Waiting,
+              "the posted completion still pins its record before owner delivery");
+    }
+    QCoreApplication::sendPostedEvents(&agent, QEvent::MetaCall);
+    check(inProgress().isEmpty(), "the host's operation status drains after finish reaches the owner");
+    const auto reopened = control("open");
+    check(!reopened.value(QStringLiteral("closed")).toBool(true), "rollback reopens the original command path");
+    (void)send(QStringLiteral("fixture.patch.load"));
+    check(appLoads == 2, "the original app writer is compatible after reopening");
+    const auto closedAgain = control("close");
+    check(closedAgain.value(QStringLiteral("epoch")) != closed.value(QStringLiteral("epoch")) && inProgress().isEmpty(),
+          "a new drain epoch starts with the old work finished");
+    const auto stale = send(QStringLiteral("registry.ingress"), {{QStringLiteral("action"), QStringLiteral("open")},
+        {QStringLiteral("epoch"), closed.value(QStringLiteral("epoch"))}});
+    check(stale.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")) == QStringLiteral("registry_epoch_changed"),
+          "an old reopen request cannot clear a new closure");
+    auto ingressCommit = registry.beginMigration();
+    check(ingressCommit.tryPublish(copy, [&](const QJsonArray&, QString&) {
+        return control("status").value(QStringLiteral("closed")).toBool() && inProgress().isEmpty();
+    }, error) == Registry::Publish::Published, "the checked owner switch succeeds with ingress closed and old work drained");
+    (void)control("open");
+    (void)send(QStringLiteral("fixture.patch.load"));
+    check(appLoads == 3, "commit reopens the application writer");
     return failures == 0 ? 0 : 1;
 }
 
@@ -341,7 +429,8 @@ int main(int argc, char** argv)
         moduleId = module->id;
     }
     if (argc > 2 && std::string_view(argv[2]) == "--migration") {
-        return registryMigration(moduleId, handle, isInside, release, finished, callAfter);
+        return argc == 4 ? registryMigration(QString::fromLocal8Bit(argv[3]), moduleId, handle, isInside,
+                                             release, finished, callAfter) : 2;
     }
 
     std::printf("destroying the agent while module code is running\n");
