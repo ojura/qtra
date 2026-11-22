@@ -794,10 +794,14 @@ def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[
                     client, entry["loaded"].get("name", ""), others)
         return None
 
-    def stop(batch: list[JsonObject], note: str) -> tuple[int, list[JsonObject], JsonObject]:
+    def stop(batch: list[JsonObject], note: str, mode: str | None = None) -> tuple[int, list[JsonObject], JsonObject]:
         for each in batch:
             each["result"]["installed"] = False
-            each["result"]["note"] = note
+            candidate = each.get("loaded", {}).get("moduleId")
+            each["result"]["note"] = (f"candidate {candidate} remains loaded but was not installed; {note}"
+                                     if candidate is not None else note)
+            if mode:
+                each["result"]["mode"] = mode
         return 1, [each["result"] for each in batch], shared or {}
 
     outgoing_by_id(entries)
@@ -844,14 +848,15 @@ def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[
                 import module_interface
                 if "retainedRuntime" in (module_interface.read(e["source"]) or {}):
                     return stop(entries, "the host did not report the module's replacement capability; "
-                                         "deliver snippet.replace or pass --release-first")
+                                         "deliver snippet.replace or pass --release-first", "coordinated-refused")
     adopting = any(e["loaded"].get("retainedRuntime") is not None or
                    (e.get("outgoing") or {}).get("retainedRuntime") is not None for e in entries)
     if adopting and any(e.get("outgoing") for e in entries) and not release_first:
         def refused(reason: str):
-            return stop(entries, f"{reason}; the running set was kept. Use --release-first for a full reinstall")
+            return stop(entries, f"{reason}; the running set was kept. Use --release-first for a full reinstall",
+                        "coordinated-refused")
 
-        if executor is not None or target is not None or handover_request is not None or request:
+        if executor is not None or target is not None or handover_request is not None or request not in (None, {}):
             return refused("coordinated replacement retains the current configuration and target")
         pairs = []
         for e in entries:
@@ -859,7 +864,7 @@ def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[
             if not old.get("retainedRuntime") or old["retainedRuntime"] != new.get("retainedRuntime"):
                 return refused(f"{new.get('name')}: the pair does not retain the same compiled runtime")
             handed = handed_over(client, old["name"])
-            record = (handed or {}).get("record", {})
+            record = (handed or {}).get("record") or {}
             if any(k not in record for k in (e.get("defaults") or {})) or (not handed and e.get("fallback")):
                 return refused(f"{old['name']}: the requested configuration includes new defaults")
             e["result"]["handedOver"] = handed
@@ -1389,6 +1394,7 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
         return 1, report
 
     code = 0
+    hold_new_loads = False
     replacing = [plan for plan in plans if plan["action"] == "replace"]
     if replacing or shared["added"]:
         code, results, _shared = reload_modules(client, [plan["source"] for plan in replacing],
@@ -1396,11 +1402,15 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
                                                 fallback_requests=[plan["request"] for plan in replacing],
                                                 defaults=[plan["defaults"] for plan in replacing],
                                                 force=force, release_first=release_first, timeout=timeout, shared=shared, on_event=on_event)
+        hold_new_loads = bool(code and any(r.get("mode") in ("coordinated", "coordinated-refused") for r in results))
         for plan in replacing:
             plan["result"] = next(r for r in results if r["source"] == str(Path(plan["source"]).resolve()))
         report["addedForSharedObjects"] = [r for r in results if r.get("sharedObject")]
     for plan in plans:
         if plan["action"] != "load":
+            continue
+        if hold_new_loads:
+            plan["result"] = {"installed": False, "note": "not loaded because coordinated replacement did not complete"}
             continue
         fresh = fresh_object_path(plan["source"])
         shutil.copy2(plan["source"], fresh)
@@ -1430,7 +1440,9 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
             entry["currentFrom"] = plan["found"]
         entry.update(code_comparison(plan))
         result = plan.get("result") or {}
-        if plan["action"] != "reuse":
+        if plan["action"] == "load" and hold_new_loads:
+            entry.update(action="not loaded", installed=False, note=result["note"])
+        elif plan["action"] != "reuse":
             entry["id"] = str((result.get("loaded") or {}).get("moduleId", ""))
             entry["installed"] = result.get("installed", False)
             for key in ("mode", "executor", "handover", "handedOver", "defaultsAdded", "request", "note", "admission"):
