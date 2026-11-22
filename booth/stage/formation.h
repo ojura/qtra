@@ -14,17 +14,18 @@
 //
 // Coordinates are the host cube's logical pixels, shared by every full-size
 // layer above it. Like the scene compositor, the registry is a named child of
-// the cube, so separately loaded modules of one registry layout find the same
-// object (registries.h). A cast reads only the marks published in the
-// object of its own layout.
+// the cube, so separately loaded modules of one registry identity find the
+// same object (registries.h). A cast reads only the marks published in the
+// object of its own identity.
 //
-// The registry stays when its provider leaves, and the next act of its layout
-// publishes into the same object. A cast reads the marks through the pointer it
-// acquired once; the stage acquires it when it is built. An empty registry of
-// an older layout therefore stays under the cube after the last module of that
-// layout has left. Deleting it when its provider leaves needs every reader to
-// acquire again when its pointer is null; the takeover of an older layout, in
-// which the marks get an engine that is never deleted, would remove it too.
+// The registry has two kinds of owner: the act that provides the marks
+// (setProvider) and the stage that publishes its panels (setPanels), which is
+// also the cast that reads the marks. Like the scene and the command registry,
+// it deletes itself when its last owner has left. While the stage lives it
+// owns the registry through its panels, so the pointer it acquired when it was
+// built stays valid, and the next act of its identity publishes into the same
+// object; once the stage and the act have both left, the object goes, and an
+// object of an older identity does not stay under the cube.
 #include "demo/registries.h"
 
 #include <QObject>
@@ -224,12 +225,13 @@ public:
         destroyed_ = connect(owner, &QObject::destroyed, this, [this, owner] { clear(owner); });
     }
     // Removes `owner`'s marks unless a newer provider has replaced it; the
-    // registry stays for the next provider and its readers.
+    // registry stays while the stage owns its panels, for the next provider.
     // QPointer is already null while its object emits destroyed().
     void clear(QObject* owner)
     {
         if (owner_ && owner_ != owner) return;
         disconnect(destroyed_); owner_.clear(); provider_ = {};
+        deleteIfUnowned();
     }
     Formation current() const { return owner_ && provider_ ? provider_() : Formation{}; }
     bool active() const { return owner_ && provider_; }
@@ -247,10 +249,19 @@ public:
     {
         if (panelOwner_ && panelOwner_ != owner) return;
         disconnect(panelsDestroyed_); panelOwner_.clear(); panels_ = {};
+        deleteIfUnowned();
     }
     std::vector<KeepClear> panels() const { return panelOwner_ && panels_ ? panels_() : std::vector<KeepClear>{}; }
 private:
     explicit Formations(QObject* host) : QObject(host) {}
+    // The rule the scene and the command registry follow: the registry goes
+    // when its last owner has left. Only those removals delete it, so a module
+    // that has just acquired it keeps it until its first registration.
+    void deleteIfUnowned()
+    {
+        if (owner_ || panelOwner_) return;
+        delete this;
+    }
     QPointer<QObject> owner_;
     Provider provider_;
     QMetaObject::Connection destroyed_;

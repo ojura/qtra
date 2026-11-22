@@ -11,11 +11,11 @@
 // change to a registry's header therefore changes the identity of every module
 // that joins it, and agentctl's reload and up bring those modules in together.
 //
-// The scene and the command registry delete themselves when their last owner
-// leaves. The marks registry stays when its provider leaves, because the stage
-// reads it through a pointer it acquires once, so an empty marks object of an
-// older identity stays under the cube (booth/stage/formation.h says what would
-// remove it).
+// Each registry deletes itself when its last owner leaves: the scene's owners
+// draw in it, the commands' register commands, settings or the console, and
+// the marks' are the act that provides them and the stage that publishes its
+// panels (booth/stage/formation.h). So an object of an older identity goes
+// with the last module of that identity.
 //
 // Modules this project builds export only the agent's entry points
 // (limit_module_exports in CMakeLists.txt), which keeps every function-local

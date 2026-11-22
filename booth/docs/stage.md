@@ -854,16 +854,15 @@ and the delivery robot drives or flies along the lane. Each robot's depth comes
 from its floor point, and a flyer casts a floor shadow there. Without a
 provider the fleet keeps its original spread across the stage.
 
-The registry stays when its provider leaves, and the next act of its identity
-publishes into the same object. The stage acquires it once, when it is built,
-and its fleet follows a replaced dance's marks through that same object
+The registry has two kinds of owner, the act that provides the marks and the
+stage that publishes its panels, and it deletes itself when its last owner has
+left, as the scene and the command registry do. The stage acquires it once,
+when it is built, and owns it through its panels for as long as it lives, so
+the next act of its identity publishes into the same object and the fleet
+follows a replaced dance's marks through it
 (`test_stage_fleet_follows_the_marks_of_a_replaced_dance` in
-`booth/tests/test_dance.py`). An empty marks object of another identity
-therefore stays under the cube after the last module of that identity has left.
-Deleting it when its provider leaves needs every reader to acquire the registry
-again when its pointer is null; a takeover of the old object by the new
-identity's `create`, in which the marks get an engine that is never deleted,
-would remove it too.
+`booth/tests/test_dance.py`). Once the stage and the act have both left, the
+object goes, so an object of an older identity does not stay under the cube.
 
 | Act | Walkers | Flyer | Lane |
 | --- | --- | --- | --- |
@@ -1153,11 +1152,10 @@ and the module's own identity, and creates one when there is none, so a module
 always gets a registry. The registries' `create` leaves an object of another
 identity to the modules of that identity. The scene deletes itself when its
 last owner leaves, and the commands when the last owner of a command or a
-setting and the console owner have left. Only those removals delete an object,
-so a module that has just acquired one keeps it until its first registration.
-The marks object stays when its provider leaves, because the stage reads it
-through the pointer it acquired when it was built (see
-[Fleet marks](#fleet-marks)).
+setting and the console owner have left, and the marks when the act that
+provides them and the stage that publishes its panels have both left (see
+[Fleet marks](#fleet-marks)). Only those removals delete an object, so a module
+that has just acquired one keeps it until its first registration.
 
 A registry object runs two kinds of code. What the scene does by itself (its
 frame hook, which records the owners' actors, keeps the tags it drew,
@@ -1172,8 +1170,8 @@ Two identities of a registry exist side by side while the modules of one
 reload come up one after another, when a reload is told to keep a split
 (`--allow-layout-split`), and in the test build below. The first module of the
 new identity creates its objects beside the old ones, and the old objects stay
-until the last module of the old identity is released; the old marks object
-stays after that, empty. The cube keeps its children in creation order. A
+until the last module of the old identity is released. The cube keeps its
+children in creation order. A
 module built before identities were recorded finds a registry by a layout
 number in a property (`partySceneAbi`, `partyCommandsAbi`,
 `partyFormationAbi`), which the objects `qtra::join` makes do not hold, so it
@@ -1224,12 +1222,12 @@ check that each identity's scene draws its own actors with one owner and without
 error, that both scenes' front layers show and repaint their own scene's front
 actors from that scene's atlas at the same time, and that the commands and
 marks stay in their identity's objects. They then release the stage and the
-shifted dance in either order and run a normal dance, and check that the scene
-and command objects leave with their last owner, that one scene and one command
-registry remain, and that both marks objects stay, the shifted one empty. The
-third case checks that the command registry leaves when it has no owner and is
-created again by the next acquire, and that the marks object stays and the next
-dance publishes into it. A probe module built in the test reports
+shifted dance in either order and run a normal dance, and check that the scene,
+command and marks objects leave with their last owner and that one of each
+remains. The third case checks that the command and marks registries leave
+when they have no owner and are created again by the next acquire, and that
+the marks registry stays while the stage owns its panels and the next dance
+publishes into it. A probe module built in the test reports
 the cube's registries in child order with their identities.
 
 ## Magic box commands
