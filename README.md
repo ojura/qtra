@@ -1153,8 +1153,11 @@ configured for another checkout is refused, because its include paths, its
 generated files and its records describe that checkout's sources, so a source
 in a worktree is built with the worktree's tree and never with the main
 checkout's. Such a tree needs no build: the oracle builds a module target's
-autogen step itself when it compiles the target's generated unit, and nothing
-else. Every step that regenerates or builds the tree (its configure, the
+autogen step itself when it compiles the target's generated unit. For both
+Ninja and Unix Makefiles, it reads the configured build's own regeneration
+inputs and autogen rules, and refuses an autogen step that requires a separate
+build recipe. The `autogen` result identifies the generator that supplied the
+rules. Every step that regenerates or builds the tree (its configure, the
 autogen steps, and the reading of the compile database and link records they
 write) runs under one exclusive lock on the tree (`qtra-build.lock` in it,
 `tools/file_lock.py`), so compiles started together in one tree take turns

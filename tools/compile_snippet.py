@@ -116,11 +116,18 @@ def load_database(path: Path) -> list[CompileEntry]:
             raise BuildOracleError(f"entry {index} lacks command/arguments")
         if not arguments:
             raise BuildOracleError(f"entry {index} has an empty compiler command")
+        output = item.get("output")
+        if output is None and "-o" in arguments:
+            # CMake versions before the database's optional output field
+            # still specify the object in the compiler command.
+            index = arguments.index("-o") + 1
+            if index < len(arguments):
+                output = arguments[index]
         entries.append(
             CompileEntry(
                 directory=directory,
                 file=source.resolve(),
-                output=str(item["output"]) if item.get("output") is not None else None,
+                output=str(output) if output is not None else None,
                 arguments=arguments,
             )
         )
@@ -438,12 +445,17 @@ def command_record(entry: CompileEntry, command: Sequence[str], output: Path) ->
 
 
 def cmake_inputs(build_dir: Path) -> list[Path]:
-    """The files whose change makes CMake configure the build again, as the
-    Ninja build's own RERUN_CMAKE statement lists them; empty for a build
-    without build.ninja."""
+    """The files CMake lists as prerequisites for regenerating the build."""
     ninja = build_dir / "build.ninja"
     if not ninja.is_file():
-        return []
+        make = build_dir / "CMakeFiles/Makefile.cmake"
+        if not make.is_file():
+            return []
+        match = re.search(r"^set\(CMAKE_MAKEFILE_DEPENDS\s+(.*?)^\s*\)",
+                          make.read_text(), re.MULTILINE | re.DOTALL)
+        if match is None:
+            raise BuildOracleError(f"{make} does not list the CMake configure inputs")
+        return [build_dir / name for name in shlex.split(match[1])]
     lines: list[str] = []
     with ninja.open(encoding="utf-8", errors="replace") as stream:
         for line in stream:
@@ -494,11 +506,15 @@ def autogen_step(build_dir: Path, unit: Path) -> str | None:
     return None
 
 
-def autogen_command(build_dir: Path, step: str) -> tuple[list[str], Path]:
-    """Read the configured AUTOMOC invocation after checking its dependencies."""
-    if not (build_dir / "build.ninja").is_file():
-        raise BuildOracleError(f"{build_dir} is not a Ninja build, so its autogen step {step} cannot be "
-                               "checked before it runs; build that step by hand, or configure with -G Ninja")
+def autogen_recipe(line: str, build_dir: Path) -> tuple[list[str], Path]:
+    """CMake may prefix a recipe with cd to the target's binary directory."""
+    args = shlex.split(line)
+    if args[:1] == ["cd"] and args[2:3] == ["&&"]:
+        return args[3:], build_dir / args[1]
+    return args, build_dir
+
+
+def ninja_autogen_command(build_dir: Path, step: str) -> tuple[list[str], Path]:
     listed = subprocess.run(["ninja", "-C", str(build_dir), "-t", "commands", step],
                             capture_output=True, text=True, check=False)
     if listed.returncode != 0:
@@ -511,17 +527,72 @@ def autogen_command(build_dir: Path, step: str) -> tuple[list[str], Path]:
         raise BuildOracleError(f"building the autogen step {step} would also run {len(others)} other command(s), "
                                "so nothing was built: " + "; ".join(line[:240] for line in others[:5]))
     if len(autogen) == 1:
-        args = shlex.split(autogen[0])
-        # CMake runs the command from the target's binary directory. Ninja
-        # prefixes it with cd and may append timestamp and depfile commands.
-        cwd = build_dir
-        if args[:1] == ["cd"] and args[2:3] == ["&&"]:
-            cwd = build_dir / args[1]
-            args = args[3:]
+        args, cwd = autogen_recipe(autogen[0], build_dir)
+        # Ninja may append timestamp and depfile commands.
         args = args[:args.index("&&")] if "&&" in args else args
         if len(args) == 5 and args[1:3] == ["-E", "cmake_autogen"]:
             return args, cwd
     raise BuildOracleError(f"expected one CMake autogen invocation for {step} in {build_dir}")
+
+
+def make_autogen_command(build_dir: Path, step: str) -> tuple[list[str], Path]:
+    """Read the autogen invocation from CMake's Unix Makefiles output. Make
+    can execute recursive and '+' recipes even with -n. Read its generated
+    target graph and recipes instead, and run just cmake_autogen directly.
+    """
+    target = Path(step)
+    rules = target.parent / "CMakeFiles"
+    own = rules / f"{target.name}.dir"
+    stamps = rules / f"{target.name}_timestamp_deps.dir"
+    graph = (build_dir / "CMakeFiles/Makefile2").read_text().splitlines()
+
+    def prerequisites(folder: Path) -> set[str]:
+        paths = [line.partition(":")[2] for line in graph if line.startswith(f"{folder}/all:")]
+        if not paths:
+            raise BuildOracleError(f"CMake's Makefile2 does not describe {folder}/all for autogen step {step}")
+        return {name for path in paths for name in shlex.split(path)}
+
+    folders = [own]
+    other = prerequisites(own)
+    if str(stamps / "all") in other:
+        other.remove(str(stamps / "all"))
+        other.update(prerequisites(stamps))
+        folders.append(stamps)
+    if other:
+        raise BuildOracleError(f"building the autogen step {step} would also build " + ", ".join(sorted(other)))
+
+    commands = []
+    for folder in folders:
+        makefile = build_dir / folder / "build.make"
+        text = makefile.read_text(encoding="utf-8").replace("\\\n", " ")
+        cmake = next((line.partition("=")[2].strip() for line in text.splitlines()
+                      if line.startswith("CMAKE_COMMAND =")), None)
+        rule = ""
+        for line in text.splitlines():
+            if not line.startswith("\t"):
+                rule = line.partition(":")[0].strip()
+                continue
+            # These are separate Make targets. We execute neither.
+            if rule in (str(folder / "clean"), str(folder / "depend")):
+                continue
+            args, cwd = autogen_recipe(line.strip().lstrip("@"), build_dir)
+            if not args:
+                continue
+            if args[0] == "$(CMAKE_COMMAND)" and cmake is not None:
+                args[0] = cmake
+            if args[0] == cmake and args[1:3] == ["-E", "cmake_echo_color"]:
+                continue
+            if (args[0] == cmake and args[1:3] == ["-E", "touch"] and len(args) == 4
+                    and (cwd / args[3]).resolve() == build_dir / step / "timestamp"):
+                continue
+            if (folder == own and args[0] == cmake and args[1:3] == ["-E", "cmake_autogen"]
+                    and len(args) == 5 and (cwd / args[3]).resolve() == build_dir / own / "AutogenInfo.json"):
+                commands.append((args, cwd))
+                continue
+            raise BuildOracleError(f"building the autogen step {step} would also run {line.strip()} in {makefile}")
+    if len(commands) != 1:
+        raise BuildOracleError(f"expected one CMake autogen invocation for {step} in {build_dir}")
+    return commands[0]
 
 
 def refresh_autogen(build_dir: Path, step: str, guarded: Sequence[Path], *,
@@ -530,14 +601,21 @@ def refresh_autogen(build_dir: Path, step: str, guarded: Sequence[Path], *,
                     moc_inputs: set[Path] | None = None) -> dict[str, Any]:
     """Generate the target's Qt sources without building its dependencies.
 
-    The ordinary build uses the generator's incremental step. For a host
-    overlay, run the same CMake autogen program with the target's settings and
-    private inputs and outputs, without updating the ordinary autogen cache.
+    Ninja runs its checked autogen step for an ordinary build. Unix Makefiles
+    uses the checked CMake invocation directly. For a host overlay, both use
+    CMake with private inputs and outputs and leave the ordinary cache alone.
     """
-    invocation, cwd = autogen_command(build_dir, step)
-    if private is None:
+    if (build_dir / "build.ninja").is_file():
+        generator = "Ninja"
+        invocation, cwd = ninja_autogen_command(build_dir, step)
         command = ["ninja", "-C", str(build_dir), step]
+    elif (build_dir / "CMakeFiles/Makefile2").is_file():
+        generator = "Unix Makefiles"
+        invocation, cwd = make_autogen_command(build_dir, step)
+        command = invocation
     else:
+        raise BuildOracleError(f"{build_dir} does not have Ninja or Unix Makefiles autogen rules for {step}")
+    if private is not None:
         assert overlay is not None
         info = read_autogen_info(invocation, cwd)
         command = overlay_autogen(invocation, cwd, info, private, overlay, replacement)
@@ -554,7 +632,8 @@ def refresh_autogen(build_dir: Path, step: str, guarded: Sequence[Path], *,
         raise BuildOracleError(f"the autogen step {step} failed: {(done.stdout + done.stderr).strip()[-2000:]}")
     if not generated.is_file():
         raise BuildOracleError(f"the autogen step {step} did not produce {generated}")
-    result = {"step": step, "ran": True, "created": earlier is None, "changed": generated.read_bytes() != earlier,
+    result = {"step": step, "generator": generator, "ran": True,
+              "created": earlier is None, "changed": generated.read_bytes() != earlier,
               "hostBinaries": {name: {"before": before[name], "after": after[name]} for name in before}}
     if private is not None:
         assert overlay is not None and moc_inputs is not None

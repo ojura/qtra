@@ -253,6 +253,10 @@ class CompileSnippetTests(unittest.TestCase):
             entries = load_database(database)
             self.assertEqual(len(entries), 1)
             self.assertEqual(entries[0].file.name, "widget.cpp")
+            raw = json.loads(database.read_text())
+            del raw[0]["output"]
+            database.write_text(json.dumps(raw))
+            self.assertEqual(load_database(database)[0].output, "widget.o")
 
     def test_unknown_context_is_reported(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -497,7 +501,8 @@ def git_repository(root: Path) -> Path:
 
 
 class QtOracle(unittest.TestCase):
-    def configure_fixture(self, generator: str, *, discovered_header: bool = False) -> tuple[Path, Path]:
+    def configure_fixture(self, generator: str, *, discovered_header: bool = False,
+                          extra_cmake: str = "", config: str = "Release") -> tuple[Path, Path]:
         import subprocess
         import compile_snippet
         scratch = tempfile.TemporaryDirectory(prefix="qtra-qt-oracle-")
@@ -511,6 +516,7 @@ class QtOracle(unittest.TestCase):
 class Widget : public QObject {
     Q_OBJECT
     Q_CLASSINFO("revision", WIDGET_REVISION)
+    Q_CLASSINFO("config", ORACLE_BUILD_CONFIG)
 };
 ''')
         (root / "main.cpp").write_text('''#include <QMetaClassInfo>
@@ -540,6 +546,8 @@ class Local : public QObject {
 };
 extern "C" const char *runtime_agent_snippet_init() {
     const char *revision = Widget::staticMetaObject.classInfo(0).value();
+    if (std::strcmp(Widget::staticMetaObject.classInfo(1).value(), ORACLE_BUILD_CONFIG) != 0)
+        return "moc did not use the build configuration";
     return std::strcmp(revision, Local::staticMetaObject.classInfo(0).value()) == 0
         ? revision : "the two meta-objects disagree";
 }
@@ -550,6 +558,7 @@ project(QtOracle LANGUAGES CXX)
 find_package(Qt6 REQUIRED COMPONENTS Core)
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+add_compile_definitions(ORACLE_BUILD_CONFIG="$<CONFIG>")
 include_directories(include)
 add_executable(host main.cpp include/widget.h)
 add_library(probe MODULE module.cpp include/widget.h)
@@ -572,18 +581,27 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/module-links/probe.json" CONTENT
             source = root / "module.cpp"
             source.write_text(source.read_text().replace('#include "widget.h"', '#include <widget.h>')
                               + '#include "moc_widget.cpp"\n')
+        with (root / "CMakeLists.txt").open("a") as cmake:
+            cmake.write(extra_cmake)
         subprocess.run(["git", "-C", str(root), "add", "."], check=True)
         subprocess.run(["git", "-C", str(root), "-c", "user.name=test", "-c", "user.email=test@invalid",
                         "commit", "--quiet", "-m", "Qt fixture"], check=True)
         options, _qt = compile_snippet.qt_location(ROOT)
         subprocess.run(["cmake", "-S", str(root), "-B", str(build), "-G", generator,
-                        "-DCMAKE_BUILD_TYPE=Release", *options], check=True, capture_output=True, timeout=120)
+                        f"-DCMAKE_BUILD_TYPE={config}", *options], check=True, capture_output=True, timeout=120)
         return root, build
 
     def test_moc_uses_the_header_from_the_target_host(self) -> None:
+        self.check_targeted_moc("Ninja", "Release")
+
+    def test_makefiles_uses_its_own_context_for_ordinary_and_targeted_moc(self) -> None:
+        self.check_targeted_moc("Unix Makefiles", "Debug")
+
+    def check_targeted_moc(self, generator: str, config: str) -> None:
         import subprocess
         import module_interface
-        root, build = self.configure_fixture("Ninja")
+        root, build = self.configure_fixture(generator, config=config)
+        self.assertEqual((build / "build.ninja").is_file(), generator == "Ninja")
         subprocess.run(["cmake", "--build", str(build), "--target", "host"], check=True,
                        capture_output=True, timeout=120)
         host = build / "host"
@@ -599,6 +617,9 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/module-links/probe.json" CONTENT
                                    *(["--host", str(against)] if against is not None else [])],
                                   capture_output=True, text=True, timeout=120)
             self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
+            compiled = json.loads(done.stdout)
+            self.assertEqual(compiled["autogen"][0]["generator"], generator)
+            self.assertIn(f'-DORACLE_BUILD_CONFIG="{config}"', compiled["units"][0]["arguments"])
             return subprocess.check_output([host, output], text=True, timeout=10).strip()
 
         self.assertEqual(subprocess.check_output([host], text=True, timeout=10).strip(), "earlier")
@@ -609,6 +630,56 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/module-links/probe.json" CONTENT
         self.assertEqual({p: p.read_bytes() for p in autogen.rglob("*") if p.is_file()}, generated)
         self.assertEqual(compile_and_read("ordinary-again"), "later")
         self.assertEqual(host.read_bytes(), host_bytes)
+
+    def test_makefiles_detects_stale_configure_inputs_and_configures_without_relinking(self) -> None:
+        import os
+        import subprocess
+        from compile_snippet import binary_reading, stale_inputs
+        root, build = self.configure_fixture("Unix Makefiles")
+        subprocess.run(["cmake", "--build", str(build), "--target", "host"], check=True,
+                       capture_output=True, timeout=120)
+        host = build / "host"
+        before = binary_reading(host)
+        cmake = root / "CMakeLists.txt"
+        with cmake.open("a") as stream:
+            stream.write("\ntarget_compile_definitions(probe PRIVATE RECONFIGURED=1)\n")
+        os.utime(cmake)
+        db = build / "compile_commands.json"
+        out = build.parent / "updated.so"
+        self.assertIn(cmake, stale_inputs(db))
+        with self.assertRaisesRegex(BuildOracleError, r"older than .*CMakeLists.txt"):
+            compile_module(root / "module.cpp", db, output=out, configure=False)
+        self.assertFalse(out.exists())
+        self.assertFalse((build / "probe_autogen").exists())
+        compiled = compile_module(root / "module.cpp", db, output=out)
+        self.assertIn(str(cmake), compiled["configured"]["because"])
+        self.assertEqual(compiled["configured"]["hostBinaries"][str(host)], {"before": before, "after": before})
+        self.assertIn("-DRECONFIGURED=1", compiled["units"][0]["arguments"])
+        self.assertEqual(stale_inputs(db), [])
+        self.assertEqual(binary_reading(host), before)
+
+    def test_makefiles_refuses_autogen_dependencies_with_recipes(self) -> None:
+        cases = {
+            "target": (r'''
+add_custom_target(unrelated COMMAND "${CMAKE_COMMAND}" -E touch "${CMAKE_BINARY_DIR}/unrelated")
+set_property(TARGET probe APPEND PROPERTY AUTOGEN_TARGET_DEPENDS unrelated)
+''', r"would also build .*unrelated.dir/all", "unrelated"),
+            "file": (r'''
+add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/generated.h"
+                   COMMAND "${CMAKE_COMMAND}" -E touch "${CMAKE_BINARY_DIR}/generated.h")
+set_property(TARGET probe APPEND PROPERTY AUTOGEN_TARGET_DEPENDS "${CMAKE_BINARY_DIR}/generated.h")
+target_sources(probe PRIVATE "${CMAKE_BINARY_DIR}/generated.h")
+''', r"would also run .*touch .*generated.h", "generated.h"),
+        }
+        for case, (extra, error, generated) in cases.items():
+            with self.subTest(case=case):
+                root, build = self.configure_fixture("Unix Makefiles", extra_cmake=extra)
+                output = build.parent / "probe.so"
+                with self.assertRaisesRegex(BuildOracleError, error):
+                    compile_module(root / "module.cpp", build / "compile_commands.json", output=output)
+                self.assertFalse(output.exists())
+                self.assertFalse((build / generated).exists())
+                self.assertFalse((build / "probe_autogen").exists())
 
     def test_moc_must_not_fall_back_to_a_different_header_next_to_a_source(self) -> None:
         import subprocess
