@@ -54,16 +54,23 @@
   const desktop = options.desktopClient === true && !harmony && typeof player?.getState === 'function';
   if (typeof builder?.build !== 'function' || (!desktop && typeof harmony?.getCurrentState !== 'function')
       || typeof devices?.getActiveDevice !== 'function') return {ready: false};
-  if (window.__laricsLyrics?.version === 2 && window.__laricsLyrics.isFor(registry, builder, player, devices)) {
+  if (window.__laricsLyrics?.version === 3 && window.__laricsLyrics.isFor(registry, builder, player, devices)) {
     return {ready: true};
   }
   window.__laricsLyrics?.dispose?.();
   const jobs = new Map(), pending = new Set();
   const validId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{8,128}$/.test(value);
-  const validTarget = value => value && Object.keys(value).length === 3
+  // A target is an occurrence, {uid, uri, deviceId}, the song playing on
+  // that device, checked before and after the read; or a recording, {uri},
+  // a track read before it plays, whose answer names only the recording.
+  const validUri = value => typeof value === 'string' && /^spotify:track:[A-Za-z0-9]{22}$/.test(value);
+  const validOccurrence = value => value && Object.keys(value).length === 3
     && typeof value.uid === 'string' && !!value.uid.trim() && value.uid.length <= 512
     && typeof value.deviceId === 'string' && !!value.deviceId.trim() && value.deviceId.length <= 512
-    && typeof value.uri === 'string' && /^spotify:track:[A-Za-z0-9]{22}$/.test(value.uri);
+    && validUri(value.uri);
+  const validRecording = value => value && Object.keys(value).length === 1 && validUri(value.uri);
+  const validTarget = value => validOccurrence(value) || validRecording(value);
+  const occurrence = target => Object.keys(target).length === 3;
   const sameTarget = (a, b) => a?.uid === b.uid && a?.uri === b.uri && a?.deviceId === b.deviceId;
   const unavailable = (target, reason) => ({target, availability: 'unavailable', timing: 'none', provider: null, lines: [], reason});
   const alive = job => jobs.get(job.id) === job && window.__laricsLyrics === api
@@ -110,9 +117,11 @@
   }
   async function run(job, art) {
     try {
-      const before = await currentTarget();
-      if (!alive(job)) return;
-      if (!sameTarget(before, job.target)) fail('stale');
+      if (occurrence(job.target)) {
+        const before = await currentTarget();
+        if (!alive(job)) return;
+        if (!sameTarget(before, job.target)) fail('stale');
+      }
       let result;
       try {
         const response = await builder.build()
@@ -126,9 +135,11 @@
         if (error?.status === 404) result = unavailable(job.target, 'no_lyrics');
         else throw error;
       }
-      const after = await currentTarget();
-      if (!alive(job)) return;
-      if (!sameTarget(after, job.target)) fail('stale');
+      if (occurrence(job.target)) {
+        const after = await currentTarget();
+        if (!alive(job)) return;
+        if (!sameTarget(after, job.target)) fail('stale');
+      }
       job.result = result;
       job.state = 'done';
     } catch (error) {
@@ -138,7 +149,7 @@
     }
   }
   const api = {
-    version: 2,
+    version: 3,
     isFor: (r, b, p, d) => r === registry && b === builder && p === player && d === devices,
     begin(id, target, recording, expires) {
       const stamp = Date.now();

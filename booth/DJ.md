@@ -49,8 +49,9 @@ commands. **Ctrl+N** requests the next song;
 previous song, while later it restarts the current song when seeking is allowed.
 **Ctrl+L** opens or closes **Stihovi** for the current recording. It keeps the
 editor and playback state intact. Matching authored cues take precedence;
-otherwise it shows the current recording's source lyrics, which the stage reads
-in the background for every song, so they are there when the screen opens. Timed text
+otherwise it shows the current recording's source lyrics. The service reads them
+for the next queued songs before they start, and the stage for the song playing
+in the background, so they are there when a song starts or the screen opens. Timed text
 highlights the whole current line and previews the next one. Untimed text is
 scrollable, with the provider credited in the same panel.
 The labels and key bindings share one native shortcut definition. Playback,

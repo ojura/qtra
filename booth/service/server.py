@@ -28,7 +28,7 @@ import pyhandover
 from spotify_native import SpotifyClient, SpotifyError, SpotifySearchCancelled
 from speech import DedicationAudio
 from karaoke import Karaoke
-from lyrics import LyricsReader, LyricsReadError, validate_result
+from lyrics import LOCAL_REASONS, LyricsReader, LyricsReadError, TRACK as LYRICS_TRACK, attach as attach_lyrics, validate_result
 from state_dir import DEFAULT_DATA, admin_token_file
 from limits import GUEST_INPUT
 
@@ -43,6 +43,20 @@ AUDIO_ACT_MS = 10 * 60 * 1000
 # active work at once.
 WORK_LIMIT = 50
 OBSERVATION_TTL_MS = 10000
+# The lines of the songs that can start next are read before they start
+# (Party.read_lyrics_ahead) and kept by recording URI, so a song's lines are
+# there when it starts (read_lyrics attaches them). A song starts only from
+# the head of the queue, one place per skip, so the first LYRICS_AHEAD queued
+# songs are the next song and those three skips in a row reach; a read
+# through Spotify's client takes about a second, so a song further back is
+# read before a guest's skips reach it. The store holds at most
+# LYRICS_AHEAD + 1 answers (with the song playing), each bounded by
+# lyrics.MAX_TEXT characters.
+LYRICS_AHEAD = 4
+# How long a song whose read ahead failed waits before it is read again, and
+# how long the reader rests when every song it keeps has its lines.
+LYRICS_AHEAD_RETRY_MS = 60000
+LYRICS_AHEAD_IDLE_SECONDS = 1.0
 WATCHER_LEASE_MS = 90000
 AGENT_SESSION_LIMIT = 256
 AGENT_SESSION = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$')
@@ -269,6 +283,9 @@ class Party:
         self.search_requests = {}
         self.track_cache = {}
         self.playback = {'nowPlaying': None, 'queue': []}
+        # The lines read ahead, by recording URI, and when a read failed.
+        self.lyrics_ahead = {}
+        self.lyrics_ahead_failed = {}
         self._control_generation = 0
         self.spotify = {'connected': False, 'error': 'Connecting to Spotify.'}
         self.revision = 0
@@ -731,11 +748,19 @@ class Party:
         with self.lock:
             recording = self._lyrics_recording(target)
             generation = self._control_generation
+            ahead = copy.deepcopy(self.lyrics_ahead.get(target['uri']))
         result, failure = None, None
         try:
-            # The provider wait and bounded result validation do not block
-            # observations or another legitimate reader of the same occurrence.
-            result = validate_result(self.lyrics_reader.read(copy.deepcopy(target), recording), target)
+            # Lines read ahead for this recording are attached to the
+            # occurrence playing, which _lyrics_recording has checked; the
+            # attach requires the recording's URI to be the occurrence's.
+            # Otherwise the provider is read now. Its wait and the bounded
+            # result validation do not block observations or another
+            # legitimate reader of the same occurrence.
+            if ahead is not None:
+                result = attach_lyrics(ahead, target)
+            else:
+                result = validate_result(self.lyrics_reader.read(copy.deepcopy(target), recording), target)
         except LyricsReadError as error:
             failure = error
         except Exception:
@@ -745,6 +770,59 @@ class Party:
             if failure is not None:
                 raise failure
             return {**result, 'requestId': request['requestId']}
+
+    def _lyrics_ahead_wanted(self):
+        """The first LYRICS_AHEAD distinct queued recordings, with their cover
+        and duration, while the caller holds Party.lock."""
+        wanted, seen = [], set()
+        for item in self.playback.get('queue') or []:
+            if len(wanted) >= LYRICS_AHEAD:
+                break
+            uri = item.get('uri') if isinstance(item, dict) else None
+            if isinstance(uri, str) and LYRICS_TRACK.fullmatch(uri) and uri not in seen:
+                seen.add(uri)
+                wanted.append({key: item.get(key) for key in ('uri', 'artUrl', 'durationMs')})
+        return wanted
+
+    def _lyrics_ahead_next(self):
+        """Keeps only the lines of the queued songs read ahead and of the song
+        playing, and names the next queued song whose lines to read."""
+        with self.lock:
+            wanted = self._lyrics_ahead_wanted()
+            playing = (self.playback.get('nowPlaying') or {}).get('uri')
+            keep = {item['uri'] for item in wanted} | ({playing} if playing else set())
+            stamp = now_ms()
+            self.lyrics_ahead = {uri: value for uri, value in self.lyrics_ahead.items() if uri in keep}
+            self.lyrics_ahead_failed = {uri: at for uri, at in self.lyrics_ahead_failed.items()
+                                        if uri in keep and stamp - at < LYRICS_AHEAD_RETRY_MS}
+            if self.spotify.get('connected') is not True:
+                return None
+            return next((item for item in wanted
+                         if item['uri'] not in self.lyrics_ahead and item['uri'] not in self.lyrics_ahead_failed), None)
+
+    def read_lyrics_ahead(self):
+        """Reads the lines of one queued song that has none yet; true when it
+        read or failed, false when every song it keeps has its lines."""
+        item = self._lyrics_ahead_next()
+        if item is None:
+            return False
+        target = {'uri': item['uri']}
+        try:
+            result = validate_result(self.lyrics_reader.read_recording(item['uri'], copy.deepcopy(item)), target)
+            if result.get('reason') in LOCAL_REASONS:
+                raise LyricsReadError('The recording could not be read ahead.')
+        except Exception:
+            with self.lock:
+                self.lyrics_ahead_failed[item['uri']] = now_ms()
+            return True
+        with self.lock:
+            self.lyrics_ahead[item['uri']] = result
+        return True
+
+    def run_lyrics_ahead(self):
+        while not self.stop.is_set():
+            if not self.read_lyrics_ahead():
+                self.stop.wait(LYRICS_AHEAD_IDLE_SECONDS)
 
     def visit(self, guest):
         if guest:
@@ -1934,10 +2012,16 @@ def build(args, state):
     return party
 
 
-def start_worker(party):
-    worker = threading.Thread(target=party.run, name='spotify-state', daemon=True)
-    worker.start()
-    return worker
+def start_workers(party):
+    """A generation's threads: the Spotify state loop, and the reader of the
+    queued songs' lines (Party.run_lyrics_ahead). Both end when party.stop is
+    set, and a handover waits for both, so neither touches the party or
+    Spotify's client after it is handed over."""
+    workers = [threading.Thread(target=party.run, name='spotify-state', daemon=True),
+               threading.Thread(target=party.run_lyrics_ahead, name='lyrics-ahead', daemon=True)]
+    for worker in workers:
+        worker.start()
+    return workers
 
 
 def main():
@@ -1965,7 +2049,7 @@ def main():
             print(f'The previous generation\'s state could not be read: {type(error).__name__}: {error}', flush=True)
     server = Server((args.bind, args.port), Handler, listen_fd=args.listen_fd, state=state)
     server.party = build(args, state)
-    worker = [start_worker(server.party)]
+    workers = start_workers(server.party)
     if state is None:
         print(f'LARICS / LYRICS is listening at {server.party.request_url}', flush=True)
         print(f'State: {server.party.data / "state.json"}', flush=True)
@@ -1977,12 +2061,15 @@ def main():
         party.stop.set()
         with party.changed:
             party.changed.notify_all()
-        worker[0].join(30)
-        return 'The Spotify state loop did not stop within 30 s.' if worker[0].is_alive() else None
+        deadline = time.monotonic() + 30
+        for worker in workers:
+            worker.join(max(0, deadline - time.monotonic()))
+        running = [worker.name for worker in workers if worker.is_alive()]
+        return f'{", ".join(running)} did not stop within 30 s.' if running else None
 
     def resume():
         server.party.stop.clear()
-        worker[0] = start_worker(server.party)
+        workers[:] = start_workers(server.party)
 
     def release():
         party = server.party
@@ -1993,7 +2080,7 @@ def main():
 
     def rebuild(state):
         server.party = build(args, state)
-        worker[0] = start_worker(server.party)
+        workers[:] = start_workers(server.party)
 
     def argv(handover, listen_fd):
         return ['--data', str(args.data), '--port', str(args.port), '--bind', args.bind,
@@ -2013,7 +2100,8 @@ def main():
             party.changed.notify_all()
         if party.audio:
             party.audio.close()
-        worker[0].join()
+        for worker in workers:
+            worker.join()
         party.client.close()
         server.server_close()
 

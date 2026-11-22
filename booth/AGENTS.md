@@ -58,8 +58,8 @@ act:
   shows nothing until it has lasted, so a short one never flashes text or
   greys a control. Content a screen will show is read before anyone asks
   for it wherever it can be, as the stage does with the covers of the songs
-  on the queue strip and the current song's lyrics; a read that starts only
-  when its screen opens is a defect.
+  on the queue strip and the service with the lyrics of the songs that can
+  start next; a read that starts only when its content is due is a defect.
 
 ## Module code
 

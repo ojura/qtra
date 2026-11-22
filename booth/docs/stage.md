@@ -310,10 +310,10 @@ showing its error; the client never retries that GET automatically.
   once they have lasted, as above. Status reports `karaoke.cardShown`,
   `karaoke.contentShown`, `karaoke.leaving`, `karaoke.waiting`, `karaoke.wait`
   and `sourceLyrics.staticTextOpacity`, and `sourceLyrics.needed` says whether
-  the lines are being kept. The lines of a song are read only once it plays:
-  the service reads them through Spotify's player for the occurrence playing
-  (`/api/admin/lyrics` checks the target), so a new song's lines come in a moment
-  after it starts.
+  the lines are being kept. The service reads the lines of the first queued
+  songs before they start and attaches them when one plays (see the booth
+  README's current-track lyrics), so the stage's first read for a new song is
+  answered at once.
 - The QR opens the separate guest page on phones. The native panel uses the
   loopback service URL, independently of the phone-facing address.
 

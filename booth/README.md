@@ -320,6 +320,20 @@ and only these URL-encoded query fields, each supplied exactly once:
 | `expectedUri` | Actual current Spotify track URI |
 | `expectedDeviceId` | Exact current playback device ID |
 
+The service reads the lines of the songs that can start next before they start:
+the first `LYRICS_AHEAD` (four) distinct recordings in the queue, the next song
+and those three skips in a row reach, by their URI (`booth/service/server.py`,
+`Party.read_lyrics_ahead`, on a thread of its own). It keeps each answer by that
+URI, with the song playing's, and drops the rest as the queue moves, so it holds
+at most five answers. A read that fails waits a minute before it is tried
+again. Such a read names a recording, `{uri}`, and Spotify's client reads it by
+the track's URI without checking what plays (`booth/service/spotify_lyrics.js`);
+its answer names only the recording. When a client asks for the song playing,
+the service first checks the occurrence as below, then attaches the answer kept
+for its URI (`lyrics.attach`), which refuses an answer read for another
+recording. Only without a kept answer does it read the provider then. So a new
+song's lines are answered at once.
+
 A successful response echoes `requestId` and `target:{uid,uri,deviceId}`, then
 returns `availability:"ready"|"unavailable"|"instrumental"`, `timing:"line"|"none"`,
 `provider:{name,attribution,sourceUrl}|null`, `lines:[{text,startMs}]` and an

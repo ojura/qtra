@@ -69,6 +69,7 @@ function fixture(options={}) {
   const loaded=vm.runInContext(wrapped,context,{timeout:1000});
   const f={loaded,window,raw,state,device,harmony,calls,unexpected,waits,context,
     begin:(id='request-a',overrides={})=>window.__laricsLyrics.begin(id,{...target,...overrides},recording,clock+8000),
+    beginRecording:(id='ahead-read-a',value={uri:target.uri})=>window.__laricsLyrics.begin(id,value,recording,clock+8000),
     poll:(id='request-a')=>plain(window.__laricsLyrics.poll(id)),
     advance:ms=>{clock+=ms;for(const [id,timer] of [...timers])if(timer.at<=clock){timers.delete(id);timer.fn();}},
     resolve:(index=0,value=body())=>waits[index].resolve({body:value})};
@@ -144,6 +145,19 @@ async function check(name,run){await run();checks.push(name);}
   await check('desktop player needs the native connection flag',async()=>{
     const f=fixture({desktop:true,flag:false});assert.equal(f.loaded.ready,false);assert.equal(f.calls.length,0);
   });
+  await check('a recording is read by its URI while another song plays',async()=>{
+    const f=fixture();f.raw.track_window.current_track={uid:'other-occurrence',uri:'spotify:track:'+'b'.repeat(22)};
+    assert.equal(f.beginRecording().state,'pending');await flush();assert.equal(f.calls.length,1);
+    const result=f.poll('ahead-read-a');assert.equal(result.state,'done');
+    assert.deepEqual(result.result.target,{uri:target.uri},'a recording read names an occurrence');
+    assert.equal(result.result.availability,'ready');
+  });
+  await check('a target that is neither an occurrence nor a recording is refused',async()=>{
+    const f=fixture();
+    for(const value of [{uri:target.uri,uid:target.uid},{uri:'spotify:album:'+'a'.repeat(22)},{uri:target.uri,deviceId:target.deviceId}])
+      assert.equal(f.beginRecording('bad-'+Object.keys(value).join('-'),value).state,'error',JSON.stringify(value));
+    await flush();assert.equal(f.calls.length,0);
+  });
   await check('synthetic local state blocks read',async()=>{
     const f=fixture({fake:true});f.begin();await flush();assert.equal(f.poll().state,'stale');assert.equal(f.calls.length,0);
   });
@@ -178,7 +192,7 @@ class SpotifyLyricsHolderTests(unittest.TestCase):
                 env={'LANG': 'C.UTF-8', 'LC_ALL': 'C.UTF-8'}, check=False)
         self.assertEqual(completed.returncode, 0, completed.stderr)
         result = json.loads(completed.stdout)
-        self.assertEqual(result, {'cases': 21, 'unexpectedOperations': 0})
+        self.assertEqual(result, {'cases': 23, 'unexpectedOperations': 0})
 
 
 if __name__ == '__main__':

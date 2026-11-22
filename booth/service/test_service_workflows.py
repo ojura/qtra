@@ -722,6 +722,69 @@ class ServiceWorkflows(unittest.TestCase):
                     self.assertEqual((status, result['code']), (409, 'stale_target'))
             provider.assert_not_called()
 
+    def ahead_result(self, uri, words):
+        return {'target': {'uri': uri}, 'availability': 'ready', 'timing': 'line',
+                'provider': {'name': 'Fixture provider', 'attribution': 'Private synthetic fixture', 'sourceUrl': None},
+                'lines': [{'text': words, 'startMs': 0}, {'text': words + ' Again.', 'startMs': 1250}]}
+
+    def test_lines_read_ahead_are_there_when_their_song_starts(self):
+        """The service reads the lines of the songs that can start next by
+        their recording URI before they start (LYRICS_AHEAD of them), keeps
+        them by that URI, and attaches them to the occurrence when it plays,
+        so the stage's first read for a new song answers at once."""
+        uris = ['spotify:track:' + letter * 22 for letter in 'cdefgh']
+        self.client.queue = [{**track(uri), 'uid': f'queued-{i}', 'artUrl': f'https://fixture.invalid/art/{i}'}
+                             for i, uri in enumerate(uris)]
+        self.party._refresh()
+        read = []
+        def read_recording(uri, recording):
+            read.append(uri)
+            self.assertEqual(recording['uri'], uri)
+            self.assertTrue(recording['artUrl'].startswith('https://'))
+            return self.ahead_result(uri, f'Lines of {uri[-1]}.')
+        with patch.object(self.party.lyrics_reader, 'read_recording', side_effect=read_recording):
+            for _ in range(len(uris) + 2):
+                if not self.party.read_lyrics_ahead():
+                    break
+        self.assertEqual(read, uris[:server.LYRICS_AHEAD], 'the songs past the bound were read, or the first ones were not')
+        self.assertEqual(set(self.party.lyrics_ahead), set(uris[:server.LYRICS_AHEAD]))
+
+        # Two skips: the song that starts is the third queued one.
+        self.client.current = {**track(uris[2]), 'uid': 'started-occurrence', 'playing': True, 'paused': False,
+                               'buffering': False, 'progressMs': 0, 'artUrl': 'https://fixture.invalid/art/2'}
+        self.client.queue = self.client.queue[3:]
+        self.party._refresh()
+        with patch.object(self.party.lyrics_reader, 'read', side_effect=AssertionError('read again')):
+            status, result = self.http(self.lyrics_path(), authorized=True)
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result['target'], {'uid': 'started-occurrence', 'uri': uris[2], 'deviceId': 'fixture-device'})
+        self.assertEqual(result['lines'][0]['text'], 'Lines of e.')
+        # The store keeps the song playing and the next LYRICS_AHEAD queued.
+        with patch.object(self.party.lyrics_reader, 'read_recording', side_effect=read_recording):
+            self.party.read_lyrics_ahead()
+        self.assertEqual(set(self.party.lyrics_ahead), {uris[2], *uris[3:3 + server.LYRICS_AHEAD]})
+        self.assertNotIn(uris[0], self.party.lyrics_ahead)
+
+        # Lines kept under the playing URI but read for another recording are
+        # never attached: the attach requires the recording to be the one playing.
+        self.party.lyrics_ahead[uris[2]] = self.ahead_result(uris[0], 'Lines of another song.')
+        status, result = self.http(self.lyrics_path(), authorized=True)
+        self.assertEqual(status, 409, result)
+        self.assertNotIn('another song', json.dumps(result))
+        self.assertEqual(self.client.control_calls, [])
+
+    def test_a_failed_read_ahead_waits_before_it_is_tried_again(self):
+        uri = 'spotify:track:' + 'k' * 22
+        self.client.queue = [{**track(uri), 'uid': 'queued-k', 'artUrl': 'https://fixture.invalid/art/k'}]
+        self.party._refresh()
+        with patch.object(self.party.lyrics_reader, 'read_recording', side_effect=server.LyricsReadError('Fixture failure.')) as provider:
+            self.assertTrue(self.party.read_lyrics_ahead())
+            self.assertFalse(self.party.read_lyrics_ahead(), 'a failed read was tried again at once')
+            self.stamp += server.LYRICS_AHEAD_RETRY_MS
+            self.assertTrue(self.party.read_lyrics_ahead())
+        self.assertEqual(provider.call_count, 2)
+        self.assertEqual(self.party.lyrics_ahead, {})
+
     def test_lyrics_get_rechecks_identity_generation_and_freshness_after_provider_wait(self):
         self.party._refresh()
         baseline = copy.deepcopy(self.party.playback), self.party.spotify.copy(), self.stamp

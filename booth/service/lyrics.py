@@ -1,6 +1,16 @@
-"""Bounded current-recording lyrics through the already attached Spotify client."""
+"""Bounded lyrics through the already attached Spotify client.
+
+A read names its target in one of two forms. An occurrence,
+{uid, uri, deviceId}, is the song playing on that device: the read checks
+before and after that it still plays, and its answer is for that occurrence.
+A recording, {uri}, is a track by its URI, read before it plays (the songs
+that can start next); its answer says nothing about any occurrence.
+`attach` is the one way a recording's answer becomes an occurrence's: it
+requires the occurrence's URI to be the recording's, and the caller has
+checked that the occurrence is the one playing."""
 from __future__ import annotations
 
+import copy
 import json
 import math
 from pathlib import Path
@@ -35,6 +45,35 @@ def _target(value):
     return value.copy()
 
 
+def _recording(value):
+    if not isinstance(value, dict) or set(value) != {'uri'} or not isinstance(value.get('uri'), str) or not TRACK.fullmatch(value['uri']):
+        raise LyricsReadError('Lyrics read ahead require an exact recording URI.')
+    return value.copy()
+
+
+def _either(value):
+    """An occurrence or a recording target, checked."""
+    return _recording(value) if isinstance(value, dict) and set(value) == {'uri'} else _target(value)
+
+
+# The answers a read gives from the service's own checks, without the
+# provider: they say nothing about a recording's lines, so nothing keeps them.
+LOCAL_REASONS = frozenset({'missing_artwork', 'missing_metadata', 'provider_unavailable'})
+
+
+def attach(result, target):
+    """The lines read ahead for a recording, as the answer for an occurrence
+    of it. The occurrence's URI must be the recording's; that it is the
+    occurrence playing is the caller's check (Party._lyrics_recording)."""
+    occurrence = _target(target)
+    recording = _recording(result.get('target') if isinstance(result, dict) else None)
+    if recording['uri'] != occurrence['uri']:
+        raise LyricsReadError('The lines read ahead are for another recording.', status=409, code='stale_target')
+    bound = copy.deepcopy(result)
+    bound['target'] = occurrence
+    return validate_result(bound, occurrence)
+
+
 def _unavailable(target, reason):
     return {'target': target.copy(), 'availability': 'unavailable', 'timing': 'none',
             'provider': None, 'lines': [], 'reason': reason}
@@ -42,7 +81,7 @@ def _unavailable(target, reason):
 
 def validate_result(value, target):
     """Copy only the public cue schema; never publish raw provider data or errors."""
-    target = _target(target)
+    target = _either(target)
     invalid = LyricsReadError('The lyrics source returned an invalid response.')
     if not isinstance(value, dict) or value.get('target') != target:
         raise invalid
@@ -154,11 +193,22 @@ class LyricsReader:
         finally:
             client.lock.release()
 
+    def read_recording(self, uri, recording):
+        """The lines of the recording `uri`, before it plays; `recording` is its
+        queued item, with its cover and duration."""
+        target = _recording({'uri': uri})
+        if not isinstance(recording, dict) or recording.get('uri') != target['uri']:
+            raise LyricsReadError('The queued recording is not the one named.', status=409, code='stale_target')
+        return self._read(target, recording)
+
     def read(self, target, recording):
         target = _target(target)
         if not isinstance(recording, dict) or recording.get('uri') != target['uri'] or recording.get('uid') != target['uid']:
             raise LyricsReadError('The current recording changed before the lyrics read.',
                                   status=409, code='stale_target')
+        return self._read(target, recording)
+
+    def _read(self, target, recording):
         art = recording.get('artUrl')
         if (not isinstance(art, str) or not art.startswith('https://') or len(art) > 2048
                 or any(ord(c) < 32 for c in art)):

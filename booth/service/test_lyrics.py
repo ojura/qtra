@@ -75,6 +75,29 @@ class LyricsReaderTests(unittest.TestCase):
         self.assertEqual(self.client.result, ready())
         self.assertEqual(self.client.session, 'existing-fixture-session')
 
+    def test_a_recording_is_read_by_its_uri_and_attached_only_to_an_occurrence_of_it(self):
+        recording = {'uri': TARGET['uri']}
+        self.client.result = {**ready(), 'target': recording}
+        result = self.reader.read_recording(TARGET['uri'], {'uri': TARGET['uri'], 'artUrl': RECORDING['artUrl'],
+                                                            'durationMs': RECORDING['durationMs']})
+        self.assertEqual(result['target'], recording, 'a read ahead named an occurrence')
+        begun = json.loads(next(call for call in self.client.calls if call.startswith('window.__laricsLyrics.begin(...'))
+                           .removeprefix('window.__laricsLyrics.begin(...')[:-1])
+        self.assertEqual(begun[1], recording)
+        attached = lyrics.attach(result, TARGET)
+        self.assertEqual(attached['target'], TARGET)
+        self.assertEqual(attached['lines'], result['lines'])
+        self.assertEqual(result['target'], recording, 'attaching changed the kept answer')
+        other = {**TARGET, 'uri': 'spotify:track:' + 'b' * 22}
+        with self.assertRaises(lyrics.LyricsReadError) as refused:
+            lyrics.attach(result, other)
+        self.assertEqual((refused.exception.status, refused.exception.code), (409, 'stale_target'))
+        for target in ({**TARGET}, {'uri': TARGET['uri'], 'uid': 'x'}, {'uri': 'spotify:album:' + 'a' * 22}):
+            with self.subTest(target=target), self.assertRaises(lyrics.LyricsReadError):
+                lyrics.attach({**result, 'target': target}, TARGET)
+        with self.assertRaises(lyrics.LyricsReadError):
+            self.reader.read_recording(TARGET['uri'], {'uri': other['uri'], 'artUrl': RECORDING['artUrl'], 'durationMs': 1000})
+
     def test_desktop_player_reads_only_over_the_native_connection(self):
         self.reader.read(TARGET, RECORDING)
         self.assertEqual(self.client.options, {'desktopClient': False})
