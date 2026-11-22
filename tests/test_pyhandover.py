@@ -3,7 +3,10 @@ nothing but tools/pyhandover.py."""
 from __future__ import annotations
 
 import collections
+import errno
+from http.server import BaseHTTPRequestHandler
 import json
+import os
 from pathlib import Path
 import socket
 import subprocess
@@ -14,6 +17,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+from unittest import mock
 
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
@@ -192,6 +196,197 @@ class ReloadInPlace(unittest.TestCase):
         status, body = self.call("/count")
         self.assertEqual((body["version"], body["status"]["generation"]), ("one", 1))
         self.assertFalse((self.root / "service-handover.check").exists())
+
+
+class StatusHandler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        data = json.dumps(self.server.status()).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+class ExecReached(Exception):
+    """What the tests' os.execv raises, so a handover that gets that far does
+    not replace the test process."""
+
+
+class FailuresAfterThePreflight(unittest.TestCase):
+    """Every failure between the preflight and the exec leaves the old
+    generation serving and reports the failure: resumed when it came before
+    release(), with the snapshot's files removed, and rebuilt from its state
+    when it came in release() or after it. The service is a Server in this
+    process, its handover running in a thread as Server.run does in a
+    service; os.execv never runs."""
+
+    STATE = {"app": {"hits": 3}}
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(prefix="pyhandover-failure-")
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.script = self.folder / "next.py"
+        self.script.write_text("import json\nprint(json.dumps({'checked': True}))\n")
+        self.snapshot = self.folder / "service-handover.pickle"
+        self.calls = []
+        self.fail = {}
+        self.state_calls = 0
+        execv = mock.patch.object(pyhandover.os, "execv", side_effect=ExecReached("exec reached"))
+        execv.start()
+        self.addCleanup(execv.stop)
+        self.server = pyhandover.Server(("127.0.0.1", 0), StatusHandler)
+        self.addCleanup(self.server.server_close)
+        self.thread = threading.Thread(target=self.server.run, daemon=True, kwargs=dict(
+            quiesce=lambda: self.step("quiesce"), resume=lambda: self.step("resume"), busy=list,
+            state=self.state, release=lambda: self.step("release"), folder=self.folder,
+            argv=lambda handover, fd: ["--handover", str(handover), "--listen-fd", str(fd)],
+            rebuild=lambda state: self.calls.append(("rebuild", state["app"]))))
+        self.thread.start()
+        self.addCleanup(self.stop)
+
+    def step(self, name):
+        self.calls.append(name)
+        if name in self.fail:
+            raise self.fail[name]
+
+    def state(self):
+        # The preflight takes the state first, the handover second.
+        self.state_calls += 1
+        if self.state_calls > 1 and "state" in self.fail:
+            raise self.fail["state"]
+        return self.STATE
+
+    def stop(self):
+        if self.thread.is_alive():
+            self.server.reload = None
+            self.server.shutdown()
+            self.thread.join(10)
+
+    def hand_over(self):
+        self.state_calls = 0
+        body, status = self.server.request_reload(self.script, busy=list, state=self.state, folder=self.folder)
+        self.assertEqual(status, 202, body)
+        self.server.shutdown()
+        deadline = time.monotonic() + 20
+        while (self.server.reload_error or {}).get("attempt") != self.server.reload_attempt:
+            self.assertTrue(self.thread.is_alive(), "Server.run ended, so the service stopped")
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.02)
+        error = self.server.reload_error["error"]
+        with urllib.request.urlopen(f"http://127.0.0.1:{self.server.server_port}/", timeout=10) as response:
+            self.assertEqual(json.load(response)["reloadError"]["error"], error)
+        return error
+
+    def failing_write(self, step):
+        """Patches under which writing the final snapshot fails with ENOSPC at
+        `step`: creating the temporary file, writing it (to /dev/full, which
+        answers every write with ENOSPC), syncing it or renaming it over the
+        snapshot. The preflight's file is written as usual."""
+        temporary = str(self.snapshot) + ".tmp"
+        full = OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        real_open, real_fsync, real_replace = os.open, os.fsync, os.replace
+        ours = set()
+
+        def open_(path, flags, mode=0o777, *args, **kwargs):
+            if str(path) != temporary:
+                return real_open(path, flags, mode, *args, **kwargs)
+            if step == "open":
+                raise full
+            descriptor = real_open("/dev/full" if step == "write" else path, flags, mode, *args, **kwargs)
+            ours.add(descriptor)
+            return descriptor
+
+        def fsync(descriptor):
+            if step == "fsync" and descriptor in ours:
+                raise full
+            return real_fsync(descriptor)
+
+        def replace(source, target, *args, **kwargs):
+            if step == "replace" and str(target) == str(self.snapshot):
+                raise full
+            return real_replace(source, target, *args, **kwargs)
+
+        return [mock.patch.object(pyhandover.os, "open", open_), mock.patch.object(pyhandover.os, "fsync", fsync),
+                mock.patch.object(pyhandover.os, "replace", replace)]
+
+    def test_a_write_of_the_snapshot_that_fails_resumes_the_old_generation(self):
+        for step in ("open", "write", "fsync", "replace"):
+            with self.subTest(step=step):
+                self.calls.clear()
+                patches = self.failing_write(step)
+                for patch in patches:
+                    patch.start()
+                try:
+                    error = self.hand_over()
+                finally:
+                    for patch in patches:
+                        patch.stop()
+                self.assertEqual(self.calls, ["quiesce", "resume"])
+                self.assertIn(f"Writing the state to {self.snapshot} failed", error)
+                self.assertIn("No space left on device", error)
+                self.assertEqual(sorted(p.name for p in self.folder.iterdir()), ["next.py"])
+
+    def test_a_failure_before_the_write_resumes_the_old_generation(self):
+        for step, failure in (("quiesce", RuntimeError("the workers did not stop")),
+                              ("state", KeyError("lyrics"))):
+            with self.subTest(step=step):
+                self.calls.clear()
+                self.fail = {step: failure}
+                error = self.hand_over()
+                self.assertEqual(self.calls, ["quiesce", "resume"])
+                self.assertIn(type(failure).__name__, error)
+
+    def test_a_failure_from_release_on_rebuilds_from_the_state(self):
+        announce = print
+
+        def broken_stdout(*args, **kwargs):
+            if args and str(args[0]).startswith("Generation"):
+                raise BrokenPipeError(errno.EPIPE, os.strerror(errno.EPIPE))
+            announce(*args, **kwargs)
+
+        cases = (("release", {"release": OSError(errno.EIO, os.strerror(errno.EIO))}, None, "Input/output error"),
+                 ("announcement", {}, mock.patch.object(pyhandover, "print", broken_stdout, create=True),
+                  "Broken pipe"),
+                 ("exec", {}, mock.patch.object(pyhandover.os, "execv",
+                                                side_effect=OSError(errno.ENOENT, os.strerror(errno.ENOENT))),
+                  "No such file or directory"))
+        for name, fail, patch, reported in cases:
+            with self.subTest(step=name):
+                self.calls.clear()
+                self.fail = fail
+                if patch is not None:
+                    patch.start()
+                try:
+                    error = self.hand_over()
+                finally:
+                    if patch is not None:
+                        patch.stop()
+                self.assertEqual(self.calls, ["quiesce", "release", ("rebuild", self.STATE["app"])])
+                self.assertIn("rebuilt from its state", error)
+                self.assertIn(reported, error)
+                self.assertFalse(self.snapshot.exists())
+
+    def test_execute_keeps_the_generation_when_the_write_fails(self):
+        # A process that is not an HTTP server calls execute itself and
+        # catches ValueError, as the window switcher does.
+        patches = self.failing_write("write")
+        for patch in patches:
+            patch.start()
+        try:
+            with self.assertRaises(pyhandover.Kept) as kept:
+                pyhandover.execute(self.script, self.STATE, argv=lambda path: [], keep=[],
+                                   release=lambda: self.step("release"), folder=self.folder)
+        finally:
+            for patch in patches:
+                patch.stop()
+        self.assertIsInstance(kept.exception, ValueError)
+        self.assertIn("No space left on device", str(kept.exception))
+        self.assertNotIn("release", self.calls)
+        self.assertEqual(sorted(p.name for p in self.folder.iterdir()), ["next.py"])
 
 
 class HandoverEncoding(unittest.TestCase):

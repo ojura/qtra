@@ -71,14 +71,20 @@ def encode(state):
 
 
 def write_private(filename, data):
+    """Write `data` to `filename`, readable only by this user, through a
+    temporary file beside it that a failure removes."""
     filename = Path(filename)
     temporary = filename.with_name(filename.name + '.tmp')
-    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(descriptor, 'wb') as output:
-        output.write(data)
-        output.flush()
-        os.fsync(output.fileno())
-    os.replace(temporary, filename)
+    try:
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(descriptor, 'wb') as output:
+            output.write(data)
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, filename)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
 
 
 def read_once(filename):
@@ -118,9 +124,15 @@ def preflight(script, state, folder, name='service'):
         return {'ok': False, 'error': 'The check printed no report: ' + run.stdout[-500:]}
 
 
+class Kept(ValueError):
+    """The handover stopped before this generation released anything, so the
+    generation goes on as it was once it resumes its work. A ValueError, which
+    callers that only check the state's encoding already catch."""
+
+
 class Undone(Exception):
-    """The new code could not be executed after this generation had released
-    its resources; `state` lets the process rebuild from it."""
+    """The handover failed after this generation began to release its
+    resources, so the process rebuilds from `state`."""
     def __init__(self, error, state):
         super().__init__(str(error))
         self.state = state
@@ -130,26 +142,42 @@ def execute(script, state, *, argv, keep, release, folder, name='service'):
     """Make this process the next generation: write `state` to a private file
     in `folder`, call release() for what the next generation opens again, and
     execute `script` with the arguments argv(handover_file), keeping the file
-    descriptors in `keep` open for it. It returns only by raising: ValueError
-    before anything is released when the state cannot be carried, Undone when
-    the exec failed after release()."""
-    data = encode(state)
+    descriptors in `keep` open for it. It returns only by raising, and every
+    failure takes one of two ways: Kept when it came before release(), such as
+    a state that cannot be carried or a write of its file that failed, with
+    the file removed; Undone when it came in release() or after it, up to the
+    exec, with what the process rebuilds from."""
     path = Path(folder) / f'{name}-handover.pickle'
-    write_private(path, data)
-    command = [sys.executable, *interpreter_flags(), str(script), *argv(path)]
-    # Nothing below is undone: the process becomes the next generation.
-    release()
-    print(f'Generation {state.get("generation")} hands over to {script}', flush=True)
-    sys.stderr.flush()
-    for descriptor in keep:
-        os.set_inheritable(descriptor, True)
+    step = 'Encoding the state'
     try:
-        os.execv(sys.executable, command)
-    except OSError as error:
-        for descriptor in keep:
-            os.set_inheritable(descriptor, False)
+        data = encode(state)
+        step = f'Writing the state to {path}'
+        write_private(path, data)
+        step = "Making the next generation's command line"
+        command = [sys.executable, *interpreter_flags(), str(script), *argv(path)]
+    except Exception as error:
         path.unlink(missing_ok=True)
-        raise Undone(error, decode(data)) from error
+        if step == 'Encoding the state' and isinstance(error, ValueError):
+            raise Kept(str(error)) from error
+        raise Kept(f'{step} failed: {type(error).__name__}: {error}') from error
+    # From here the process becomes the next generation, or rebuilds from the
+    # state when a step fails, since release() may have closed part of what it
+    # runs on.
+    try:
+        release()
+        print(f'Generation {state.get("generation")} hands over to {script}', flush=True)
+        sys.stderr.flush()
+        for descriptor in keep:
+            os.set_inheritable(descriptor, True)
+        os.execv(sys.executable, command)
+    except Exception as error:
+        for descriptor in keep:
+            try:
+                os.set_inheritable(descriptor, False)
+            except OSError:
+                pass
+        path.unlink(missing_ok=True)
+        raise Undone(f'{type(error).__name__}: {error}', decode(data)) from error
 
 
 class Server(ThreadingHTTPServer):
@@ -230,8 +258,10 @@ class Server(ThreadingHTTPServer):
     def run(self, *, quiesce, resume, busy, state, release, argv, folder, rebuild):
         """Serve until interrupted or shut down without a reload, carrying out
         accepted reloads. On a reload that does not happen the service goes on
-        with its code: resume() after a refusal, rebuild(state) when the
-        resources were already released."""
+        with its code, whatever failed between the preflight and the exec:
+        resume() when nothing was released yet, rebuild(state) when release()
+        had begun. Either way the failure goes into status() as reloadError
+        and onto standard output."""
         while True:
             self.serve_forever(poll_interval=.5)
             if self.reload is None:
@@ -240,24 +270,33 @@ class Server(ThreadingHTTPServer):
             try:
                 error = self._hand_over(script, quiesce, busy, state, release, argv, folder)
             except Undone as undone:
-                error = f'The new code could not be executed: {undone}'
+                error = f'The handover failed after release() began, so the service was rebuilt from its state: {undone}'
                 rebuild(undone.state)
             else:
                 resume()
             self.reload_error = {'attempt': self.reload_attempt, 'error': error}
-            print(f'Reload {self.reload_attempt} did not happen: {error}', flush=True)
+            try:
+                print(f'Reload {self.reload_attempt} did not happen: {error}', flush=True)
+            except OSError:
+                pass
 
     def _hand_over(self, script, quiesce, busy, state, release, argv, folder):
-        error = quiesce()
-        if error:
-            return error
-        if not self.wait_idle(40):
-            return 'Requests were still running after 40 s.'
-        reasons = list(busy())
-        if reasons:
-            return 'The service has work in progress (' + '; '.join(reasons) + ').'
+        """The handover after the preflight: its failure as text, for which
+        the caller resumes this generation, or Undone, for which it rebuilds."""
         try:
-            execute(script, {'generation': self.generation, **state()}, argv=lambda path: argv(path, self.fileno()),
+            error = quiesce()
+            if error:
+                return error
+            if not self.wait_idle(40):
+                return 'Requests were still running after 40 s.'
+            reasons = list(busy())
+            if reasons:
+                return 'The service has work in progress (' + '; '.join(reasons) + ').'
+            snapshot = {'generation': self.generation, **state()}
+        except Exception as error:
+            return f'The handover stopped before the state was written: {type(error).__name__}: {error}'
+        try:
+            execute(script, snapshot, argv=lambda path: argv(path, self.fileno()),
                     keep=[self.fileno()], release=release, folder=folder)
-        except ValueError as error:
+        except Kept as error:
             return str(error)
