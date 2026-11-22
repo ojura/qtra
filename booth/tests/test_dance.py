@@ -1473,23 +1473,42 @@ class PartyDance(unittest.TestCase):
             dy = max(0, b[1] - (a[1] + a[3]), a[1] - (b[1] + b[3]))
             return max(dx, dy)
 
+        # A robot rests when its shift changed by less than REST_PIXELS on each
+        # axis over the last second. A free drift back to the mark draws an
+        # offset back by 95% of it each second (keepClearSpring, 3 per second,
+        # scene::motion::springBack), so a shift of more than SHIFTED_PIXELS
+        # that changes less than that is held there by a region, whatever the
+        # frame rate; a robot held beside a swaying prop may move as the prop
+        # does, and counts only while it stands.
+        REST_PIXELS, SHIFTED_PIXELS = 2, 3
         held = []
         for act in ("streamers", "stadium", "disco"):
             self.run_dance(act=act)
             start = time.monotonic()
+            history = {}
             while time.monotonic() - start < 12:
                 status = self.stage.run_stage()
+                now = time.monotonic()
                 keep = status["keepClear"]
+                for key, shift in keep["shifts"].items():
+                    history.setdefault(key, []).append((now, shift))
                 if any(r.get("kind", "text") == "text" for r in keep["regions"]):
+                    history.clear()
                     time.sleep(.1)
                     continue
                 props = [r["box"] for r in keep["regions"] if r.get("kind") == "prop"]
                 actors = {a["name"]: a["bounds"] for a in status["sceneDepth"]["actors"]}
-                moving = status["motion"]["moving"]
+
+                def resting(key):
+                    second = [shift for at, shift in history.get(key, []) if now - at <= 1.0]
+                    if not history.get(key) or now - history[key][0][0] < 1.0:
+                        return False
+                    return all(max(abs(a - b) for a, b in zip(shift, second[-1])) < REST_PIXELS for shift in second)
+
                 for key, (dx, dy) in keep["shifts"].items():
                     if "prop" not in keep["avoids"].get(key, []) or key.startswith("fleet-delivery-"):
                         continue
-                    if key in moving or abs(dx) + abs(dy) <= 2 or key not in actors or not props:
+                    if max(abs(dx), abs(dy)) <= SHIFTED_PIXELS or not resting(key) or key not in actors or not props:
                         continue
                     box = actors[key]
                     nearest = min(separation(box, prop) for prop in props)
