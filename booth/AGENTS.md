@@ -54,7 +54,12 @@ act:
   cube's frame; a timer or a signal of its own makes the window composite
   twice per frame. Qt's animations step on the same clock through the
   scene's animation driver, and `sceneDepth.window.passesWithoutCubeFrame`
-  counts every pass that still bypasses it;
+  counts every pass that still bypasses it. A scene provider (`addOwner`,
+  `addGeometryOwner`) runs inside the cube's paint and only draws and
+  records: a widget shown, hidden, moved, resized, restyled or raised there
+  is repainted in a pass of its own, so a module changes its widgets in its
+  frame step, and `sceneDepth.providerWidgetChanges` counts each change a
+  provider makes, by owner and by change;
 - every change over time takes its curve from `scene::Ease`
   (`include/demo/scene.h`), painted or animated by Qt; a new kind of
   change gets its entry there. A performer or a prop moving out of the way

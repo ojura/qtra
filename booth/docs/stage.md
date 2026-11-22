@@ -883,7 +883,12 @@ style and stacking changes, each as its kind and its receiver's name, up to
 `eventsPerRecord` of them, the rest counted in `moreEvents`).
 `window.offFrame.painters` and `window.offFrame.causes` count each widget's and
 each event's appearances in such passes. A timer without a name appears with its
-interval, such as `timer: QTimer 1500 ms`. The desk's own work every 250 ms
+interval, such as `timer: QTimer 1500 ms`. A scene provider (`addOwner`,
+`addGeometryOwner`) runs inside the cube's paint, and a widget it shows, hides,
+moves, resizes, restyles or raises there is repainted in a pass of its own:
+`sceneDepth.providerWidgetChanges` counts each such change by the provider's owner
+and by the change, with the last 16. Modules change their widgets in their frame
+step instead, and the scene shows and hides its own front layer there too. The desk's own work every 250 ms
 (its badges, the DJ's presence, the console's running rows, the return to the
 chat's end when idle) steps on the same clock through the stage's frame step, and
 so do the DJ's presence and the line above the transcript, including the

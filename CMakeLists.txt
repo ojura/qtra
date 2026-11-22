@@ -841,6 +841,17 @@ if(BUILD_TESTING)
     set_target_properties(test_drawing_probe PROPERTIES PREFIX "" OUTPUT_NAME "test_drawing_probe")
     agent_module(test_drawing_probe)
 
+    # A scene provider that moves a widget inside the cube's paint, for the
+    # scene's record of such changes (tests/test_scene_provider_changes.py).
+    add_library(test_scene_provider_probe MODULE tests/scene_provider_probe.cpp)
+    target_include_directories(test_scene_provider_probe PRIVATE include src)
+    target_link_libraries(test_scene_provider_probe PRIVATE
+        Qt6::Core Qt6::Gui Qt6::Widgets Qt6::OpenGL Qt6::OpenGLWidgets)
+    # The scene reads the cube's timer and projection (include/demo/scene.h).
+    target_compile_options(test_scene_provider_probe PRIVATE -fno-access-control)
+    set_target_properties(test_scene_provider_probe PROPERTIES PREFIX "" OUTPUT_NAME "test_scene_provider_probe")
+    agent_module(test_scene_provider_probe)
+
     # A host whose functions were certainly inlined, for patching an inlined
     # function as a set (tests/test_inline_patch.py). Its fixture is compiled
     # like every host translation unit, and after the link it is recorded and

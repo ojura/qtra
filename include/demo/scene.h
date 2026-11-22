@@ -884,13 +884,14 @@ public:
     void present(std::vector<FrontQuad> quads, GLuint atlas, QOpenGLContext* atlasContext, GLsync written)
     {
         quads_ = std::move(quads); atlas_ = atlas; atlasContext_ = atlasContext; written_ = written; ++frames_;
-        if (quads_.empty() == isHidden() || visibilityQueued_) return;
-        visibilityQueued_ = true;
-        QTimer::singleShot(0, this, [this] {
-            visibilityQueued_ = false;
-            if (!quads_.empty() && isHidden()) { show(); raise(); update(); }
-            else if (quads_.empty() && !isHidden()) hide();
-        });
+    }
+    // Shown while it has quads. present runs inside the cube's paint, where
+    // a widget shown or hidden is repainted in a pass of its own, so the
+    // scene's frame step applies it (Scene::stepFrame).
+    void applyVisibility()
+    {
+        if (!quads_.empty() && isHidden()) { show(); raise(); update(); }
+        else if (quads_.empty() && !isHidden()) hide();
     }
     quint64 frames() const { return frames_; }
     quint64 paints() const { return paints_; }
@@ -1003,7 +1004,7 @@ void main() {
     std::unique_ptr<QOpenGLShaderProgram> program_;
     QMetaObject::Connection contextGone_;
     quint64 frames_ = 0, paints_ = 0;
-    bool visibilityQueued_ = false, sharesAtlas_ = false;
+    bool sharesAtlas_ = false;
 };
 
 } // namespace detail
@@ -1263,7 +1264,7 @@ public:
                                            {QStringLiteral("retained"), group.present ? 0 : int(group.last.size())}});
         return {{QStringLiteral("owners"), int(owners_.size())}, {QStringLiteral("frames"), qint64(frames_)},
                 {QStringLiteral("frameSteps"), qint64(frameSteps_)}, {QStringLiteral("frameStepOwners"), int(steps_.size())},
-                {QStringLiteral("window"), windowStatus()},
+                {QStringLiteral("window"), windowStatus()}, {QStringLiteral("providerWidgetChanges"), providerChangeStatus()},
                 {QStringLiteral("animationDriver"), QJsonObject{{QStringLiteral("present"), !driver_.isNull()},
                     {QStringLiteral("running"), driver_ && driver_->isRunning()},
                     {QStringLiteral("scenes"), driver_ ? int(driver_->findChildren<QObject*>(QString::fromLatin1(driverUserName),
@@ -1309,6 +1310,8 @@ protected:
         // so a pass without a cube frame names what painted in it and what
         // made it (offFrame). The scene watches the application's events for
         // that; it looks at nothing but the event's type for any other.
+        if (providerOwner_ && object->isWidgetType())
+            if (const char* change = widgetChange(event->type())) noteProviderChange(change, object);
         if (event->type() == QEvent::Paint && object->isWidgetType()) {
             auto* widget = static_cast<QWidget*>(object);
             if (widget->window() == window_ && widget != cube_) passPainted_.insert(objectLabel(widget));
@@ -1661,21 +1664,21 @@ void main() {
         if (!initialize()) return;
         const QSize size = cube_->size();
         if (size.isEmpty()) return;
-        const auto isolated = [this](const std::function<void()>& callback) {
-            if (callback) { GlState state(gl_); callback(); }
+        const auto isolated = [this](const Owner& owner, const std::function<void()>& callback) {
+            if (callback) { GlState state(gl_); const ProviderScope running(this, owner.object); callback(); }
         };
         QElapsedTimer phase; phase.start();
         const auto lap = [&phase] { const double ms = double(phase.nsecsElapsed()) / nsPerMs; phase.restart(); return ms; };
         const auto average = [](double& value, double sample) { value = value * (1 - timingWeight) + sample * timingWeight; };
         // All providers participate in the same ordered passes, independently
         // of which retained module connected/was reloaded first.
-        for (const auto& owner : owners_) if (owner.object) isolated(owner.geometry.prepare);
+        for (const auto& owner : owners_) if (owner.object) isolated(owner, owner.geometry.prepare);
         // Actors are recorded and drawn for every rendered frame, so their motion
         // follows the cube's frame rate.
         if (forceRecord_ || size != size_ || recordClock_.nsecsElapsed() >= minimumRecordNs) {
             recordClock_.restart(); phase.restart();
             Frame frame(size);
-            for (const auto& owner : owners_) if (owner.object && owner.paint) owner.paint(frame);
+            for (const auto& owner : owners_) if (owner.object && owner.paint) { const ProviderScope running(this, owner.object); owner.paint(frame); }
             fadeGroups(frame.sprites);
             std::stable_sort(frame.sprites.begin(), frame.sprites.end(), [](const Sprite& a, const Sprite& b) {
                 return a.depth > b.depth;
@@ -1699,9 +1702,9 @@ void main() {
             presentFront();
         }
         phase.restart();
-        for (const auto& owner : owners_) if (owner.object) isolated(owner.geometry.background);
+        for (const auto& owner : owners_) if (owner.object) isolated(owner, owner.geometry.background);
         gl_->glEnable(GL_DEPTH_TEST); gl_->glDepthFunc(GL_LEQUAL); gl_->glDepthMask(GL_TRUE);
-        for (const auto& owner : owners_) if (owner.object) isolated(owner.geometry.opaque);
+        for (const auto& owner : owners_) if (owner.object) isolated(owner, owner.geometry.opaque);
 
         GLint viewport[4]; GLdouble range[2];
         gl_->glGetIntegerv(GL_VIEWPORT, viewport); gl_->glGetDoublev(GL_DEPTH_RANGE, range);
@@ -1769,17 +1772,21 @@ void main() {
         };
         // Finish opaque depth first. Transparent padding never writes it.
         for (std::size_t index = 0; index < sprites_.size(); ++index) drawSprite(index, false, nullptr);
-        std::vector<const GeometryPasses*> transparent;
-        for (const auto& owner : owners_) if (owner.object && owner.geometry.translucent
-            && (!owner.geometry.translucentActive || owner.geometry.translucentActive())) transparent.push_back(&owner.geometry);
+        std::vector<const Owner*> transparent;
+        for (const auto& owner : owners_) {
+            if (!owner.object || !owner.geometry.translucent) continue;
+            const ProviderScope running(this, owner.object);
+            if (!owner.geometry.translucentActive || owner.geometry.translucentActive()) transparent.push_back(&owner);
+        }
         transparentDraws_ = 0;
         const auto translucentPasses = [&](float far, float near, DepthSlice::Part part) {
             if (far <= near) return;
             slice.farDepth = far; slice.nearDepth = near; slice.part = part;
-            for (const auto* passes : transparent) {
+            for (const auto* owner : transparent) {
                 GlState isolatedState(gl_);
                 gl_->glEnable(GL_DEPTH_TEST); gl_->glDepthFunc(GL_LEQUAL); gl_->glDepthMask(GL_FALSE);
-                passes->translucent(slice); ++transparentDraws_;
+                const ProviderScope running(this, owner->object);
+                owner->geometry.translucent(slice); ++transparentDraws_;
             }
         };
         const auto interval = [&](float far, float near) {
@@ -1871,6 +1878,7 @@ void main() {
     {
         ++frameSteps_;
         if (driver_ && driver_->isRunning()) driver_->advance();
+        if (front_) front_->applyVisibility();
         repaintFront();
         std::vector<std::pair<QPointer<QObject>, std::function<void()>>> due;
         for (const auto& step : steps_) due.emplace_back(step.owner, step.step);
@@ -1973,11 +1981,21 @@ void main() {
         case QEvent::MetaCall: return "queued call";
         case QEvent::SockAct: return "socket";
         case QEvent::LayoutRequest: return "layout";
+        default: return widgetChange(type);
+        }
+    }
+    // The events Qt sends a widget as it is shown, hidden, moved, resized,
+    // restyled or restacked, each of which marks its region for repainting.
+    static const char* widgetChange(QEvent::Type type)
+    {
+        switch (type) {
         case QEvent::Move: return "move";
         case QEvent::Resize: return "resize";
         case QEvent::Show: return "show";
         case QEvent::Hide: return "hide";
         case QEvent::StyleChange: return "style";
+        case QEvent::FontChange: return "font";
+        case QEvent::PaletteChange: return "palette";
         case QEvent::ZOrderChange: return "raise";
         default: return nullptr;
         }
@@ -1988,6 +2006,49 @@ void main() {
         if (int(sinceRequestKeys_.size()) >= offFrameCauses) { ++sinceRequestMore_; return; }
         sinceRequestKeys_.push_back({type, object});
         sinceRequest_.append(QString::fromLatin1(kind) + QStringLiteral(": ") + objectLabel(object));
+    }
+    // A provider runs inside the cube's paint. A widget it shows, hides,
+    // moves, resizes, restyles or raises there is repainted in a pass of the
+    // window of its own, after the frame's: a module changes its widgets in
+    // its frame step (onFrame) instead. Each such change is counted by the
+    // provider's owner and by the change, with the last providerChangeRecords
+    // of them, so the fault shows in status (providerWidgetChanges) without
+    // reading the module's code. Providers in a correct party do not change
+    // widgets, and the record is bounded like offFrame's for one that does.
+    struct ProviderScope {
+        Scene* scene; const QObject* previous;
+        ProviderScope(Scene* running, const QObject* owner) : scene(running), previous(running->providerOwner_) { running->providerOwner_ = owner; }
+        ~ProviderScope() { scene->providerOwner_ = previous; }
+        ProviderScope(const ProviderScope&) = delete;
+        ProviderScope& operator=(const ProviderScope&) = delete;
+    };
+    static constexpr int providerChangeRecords = 16;
+    struct ProviderChange { qint64 atMs; QString owner, change; };
+    const QObject* providerOwner_ = nullptr;
+    quint64 providerChanges_ = 0;
+    QHash<QString, quint64> providerChangeOwners_, providerChangeNames_;
+    std::vector<ProviderChange> providerChangeLast_;
+    void noteProviderChange(const char* kind, const QObject* widget)
+    {
+        const QString owner = objectLabel(providerOwner_), change = QString::fromLatin1(kind) + QStringLiteral(": ") + objectLabel(widget);
+        ++providerChanges_;
+        countName(providerChangeOwners_, owner); countName(providerChangeNames_, change);
+        providerChangeLast_.push_back({passClock_.elapsed(), owner, change});
+        if (int(providerChangeLast_.size()) > providerChangeRecords) providerChangeLast_.erase(providerChangeLast_.begin());
+    }
+    QJsonObject providerChangeStatus() const
+    {
+        const auto counts = [](const QHash<QString, quint64>& names) {
+            QJsonObject result;
+            for (auto i = names.constBegin(); i != names.constEnd(); ++i) result.insert(i.key(), qint64(i.value()));
+            return result;
+        };
+        QJsonArray last;
+        for (const auto& change : providerChangeLast_)
+            last.append(QJsonObject{{QStringLiteral("atMs"), change.atMs}, {QStringLiteral("owner"), change.owner}, {QStringLiteral("change"), change.change}});
+        return {{QStringLiteral("count"), qint64(providerChanges_)}, {QStringLiteral("owners"), counts(providerChangeOwners_)},
+                {QStringLiteral("changes"), counts(providerChangeNames_)}, {QStringLiteral("last"), last},
+                {QStringLiteral("records"), providerChangeRecords}};
     }
     static void countName(QHash<QString, quint64>& counts, const QString& name)
     {

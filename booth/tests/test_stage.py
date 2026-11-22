@@ -2740,6 +2740,22 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
                          (after["writes"] - before["writes"]) + (after["sameHtml"] - before["sameHtml"]), after)
         self.assertEqual(after["writes"], before["writes"], "the transcript was written again with the HTML it already held")
 
+    def test_the_stage_changes_its_widgets_outside_its_scene_provider(self):
+        """The scene runs the stage's provider inside the cube's paint; the
+        stage shows, moves and restyles its widgets in its frame step, so the
+        scene's record of widget changes made by providers keeps its count
+        while the stage runs and lays out (sceneDepth.providerWidgetChanges)."""
+        self.run_stage(stateFile=str(self.state_file), fullscreen=False, panel=True)
+        self.eventually(lambda: self.run_stage()["panelVisible"], "the desk did not show")
+        record = self.run_stage()["sceneDepth"]["providerWidgetChanges"]
+        self.assertEqual(record["records"], 16)
+        for _ in range(4):
+            self.state["revision"] = int(self.state.get("revision", 0)) + 1
+            self.write_state()
+            time.sleep(.6)
+        after = self.run_stage()["sceneDepth"]["providerWidgetChanges"]
+        self.assertEqual(after["count"], record["count"], f"a scene provider changed a widget inside the cube's paint: {after['last']}")
+
     def test_a_pass_without_a_cube_frame_names_the_events_before_it(self):
         """A repaint asked for between two of the cube's frames, here the main
         window's update() invoked through the agent's endpoint, makes a pass
