@@ -633,14 +633,13 @@ controller's own code has to go into the running host as well (see `AGENTS.md`,
 only the engine depends on the engine's memory layout.
 
 - **The port.** `Des` is a QObject child of the application object named
-  `qtraDes`, whose only state is two properties. `Des::acquire()` finds it or
-  creates it, and installs its own engine when that is newer; `Des::find()`
-  only finds it, for a caller that reads and must not install an engine. Its property `qtraDesEngine` holds the installed engine and
-  `qtraDesEngineVersion` that engine's version. The engine's code has a
-  digest (`DesMachine::codeDigest`, which tests/test_engine_identity.py checks
-  against the header, so a changed engine cannot keep its number), and the
-  engine states it in its `version` verb; `Des::engineDigest()` asks the
-  installed engine there, so an engine of version 4 or older answers none. A
+  `qtraDes`. `Des::acquire()` finds or creates it and installs its own engine
+  when that engine is newer. `Des::find()` just looks up the port. The
+  `qtraDesEngine` property holds the installed engine, and
+  `qtraDesEngineVersion` holds its version. The engine's code has a
+  digest (`DesMachine::codeDigest`, which `tests/test_engine_identity.py`
+  checks against the header). `Des::engineDigest()` reads the installed
+  engine's `version` reply. The result is empty for engine 4 or older. A
   module whose engine has the installed version and another digest runs
   against the installed engine, and acquire() records that in
   `qtraDesEngineMismatches`, which the endpoint reports. Every module, whichever version
@@ -804,8 +803,9 @@ would hold back every evaluation if its client went away. What a client
 registers belongs to an object under the port named `desClient:<name>`, so it
 stays when the endpoint module is released or reloaded, and leaves on
 `{"verb": "forget", "as": "name"}`. A request with neither a verb
-nor `install` answers which engine is installed (`engine`), which clients have
-registered (`clients`) and which verbs pass (`verbs`).
+nor `install` reports the installed engine (`engine`, `engineDigest`),
+any same-version digest mismatches (`engineMismatches`), the registered
+clients (`clients`) and the verbs the endpoint accepts (`verbs`).
 
 The endpoint passes every verb unchanged, with three differences:
 

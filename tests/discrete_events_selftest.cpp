@@ -504,9 +504,8 @@ void engineDigestAfterAnOlderEngine()
     Rig s;
     check(s.des->engineDigest() == QLatin1String(qtra::DesMachine::codeDigest()) && !s.des->engineDigest().isEmpty(),
           "the installed engine states its digest");
-    // The way back to engine 4 through the endpoint's install request: engine
-    // 4's install replaces the engine and its version, and knows nothing of a
-    // digest the newer engine's install wrote on the port.
+    // Simulate the endpoint forcing an install of engine 4: the port now
+    // forwards requests to an engine whose version reply lacks a digest.
     static OlderEngine older;
     s.des->setProperty("qtraDesEngine", QVariant::fromValue<void*>(static_cast<qtra::DesEngine*>(&older)));
     s.des->setProperty("qtraDesEngineVersion", 4);

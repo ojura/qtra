@@ -621,14 +621,14 @@ public:
     // reference anywhere gets one process-wide symbol, which the loader shares
     // between modules even though each is opened on its own, and a module that
     // carries a newer engine would then read the installed engine's number.
-    enum : int { version = 5 };
+    enum : int { version = 6 };
     // A digest of this header's engine code: everything from the top of this
     // file to the end of DesMachine, without this line. tests/test_engine_identity.py
     // computes it again and fails when the code changed and this digest, and
     // with it version, did not, so a changed engine cannot keep an old number.
     // The port reports an installed engine whose digest differs from a module's
     // engine of the same version (Des::engineMismatches).
-    static const char* codeDigest() { return "903c1e847fef52213102be567f436ebb61da1aa08c55ee4de91ea9f89d9a9d0f"; }
+    static const char* codeDigest() { return "fe0f603be5b03d639fc6e245a9812b12c435a788ff19ca9b03861f26d6256a23"; }
     enum : qint64 { never = std::numeric_limits<qint64>::min() / 4 };
 
     // Installs this engine on the port. An engine already there hands over its
@@ -645,7 +645,6 @@ public:
         }
         port->setProperty("qtraDesEngine", QVariant::fromValue<void*>(static_cast<DesEngine*>(machine)));
         port->setProperty("qtraDesEngineVersion", version);
-        port->setProperty("qtraDesEngineDigest", QString::fromLatin1(codeDigest()));
         if (previous) machine->request();
     }
 
@@ -2364,15 +2363,10 @@ public:
         return engine ? engine->call(verb, arguments, hooks) : QJsonObject{{QStringLiteral("error"), QStringLiteral("The controller has no engine.")}};
     }
     int engineVersion() const { return property("qtraDesEngineVersion").toInt(); }
-    // The installed engine's code digest (DesMachine::codeDigest; empty for an
-    // engine of version 4 or older), and what acquire() found: modules whose
-    // engine has the installed version and another digest.
-    // Asked of the installed engine (its version verb), the one owner of what
-    // it is: an engine of version 4 or older answers no digest, so after a way
-    // back to one this is empty, whatever an engine installed before it wrote.
-    // The port property qtraDesEngineDigest that engine 5's install writes is
-    // read by nothing; its write goes with the next engine version.
+    // Ask the installed engine for its code digest. The result is empty for
+    // engine 4 or older, which does not report a digest in its version reply.
     QString engineDigest() { return call(QStringLiteral("version")).value(QStringLiteral("digest")).toString(); }
+    // Reports modules built with the installed version and a different digest.
     QStringList engineMismatches() const { return property("qtraDesEngineMismatches").toStringList(); }
 
     // Registration. What a module registers leaves with the owner object.
