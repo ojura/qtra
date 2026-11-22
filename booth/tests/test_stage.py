@@ -2570,11 +2570,14 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
     def test_search_intent_is_local_exact_and_invalidated_by_editor_transitions(self):
         self.run_stage(stateFile=str(self.state_file), fullscreen=False)
         phrase = "Molim povećaj font ovog gumba u panelu."
+        # The popup leaves by its fade (scene::Fade::responseSeconds) and is
+        # hidden at the fade's end, so its visibility is awaited.
+        suggestions_hidden = lambda: not self.client.request("object.get", {"objectName": "partySuggestions", "property": "visible"})
         self.set_text("partyMessage", phrase)
         time.sleep(.45)
         self.assertEqual(self.run_stage()["searchIntent"], "chat")
         self.assertFalse(self.server.searches, "ordinary UI prose reached the catalogue")
-        self.assertFalse(self.client.request("object.get", {"objectName": "partySuggestions", "property": "visible"}))
+        self.eventually(suggestions_hidden, "the popup stayed for ordinary prose")
         def cue(intent="music"):
             draft = self.run_stage(getComposerDraft=True)["composerDraft"]
             return {**{key: draft[key] for key in ("guestId", "composerId", "draftRevision", "text", "editorMode")}, "intent": intent}
@@ -2590,7 +2593,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertFalse(self.server.requests); self.assertEqual(self.run_stage()["composerMode"], "message")
         self.assertTrue(self.run_stage(setSearchIntent=cue("chat"))["searchIntentResult"]["applied"])
         self.assertEqual(self.run_stage()["searchCount"], 0)
-        self.assertFalse(self.client.request("object.get", {"objectName": "partySuggestions", "property": "visible"}))
+        self.eventually(suggestions_hidden, "the popup stayed after the chat intent cleared its results")
         self.set_text("partyMessage", "slow")
         self.eventually(lambda: "slow" in self.server.searches, "concise catalogue lookup was delayed by intent reasoning")
         self.set_text("partyMessage", phrase)
