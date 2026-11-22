@@ -289,7 +289,7 @@ class NamedNotDelivered(unittest.TestCase):
         self.assertIn("only the tree has it", why["fresh"])
         self.assertIn("left", why["kept"])
         self.assertIn("only the base has it", why["gone"])
-        self.assertIn("holds no copy", why["untouched"])
+        self.assertIn("does not contain an inlined copy", why["untouched"])
 
 
 class BuildOnly(unittest.TestCase):

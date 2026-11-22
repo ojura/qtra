@@ -968,7 +968,7 @@ int main(int argc, char** argv)
         runtime_agent::PatchBinding bound;
         QString error;
         const std::int32_t code = service.bindSlot(
-            QStringLiteral("libQt6Core.so"), QStringLiteral("malloc"),
+            QStringLiteral("libQt6Core.so.6"), QStringLiteral("malloc"),
             reinterpret_cast<void*>(&slotMalloc), 13, bound, error,
             [](const runtime_agent::PatchBinding& prepared) {
                 slotOriginal.store(reinterpret_cast<Allocator>(prepared.original));
@@ -1013,12 +1013,12 @@ int main(int argc, char** argv)
         runtime_agent::PatchBinding upper;
         QString error;
         const bool stacked =
-            service.bindSlot(QStringLiteral("libQt6Core.so"), QStringLiteral("malloc"),
+            service.bindSlot(QStringLiteral("libQt6Core.so.6"), QStringLiteral("malloc"),
                              reinterpret_cast<void*>(&slotMalloc), 13, lower, error,
                              [](const runtime_agent::PatchBinding& prepared) {
                                  slotOriginal.store(reinterpret_cast<Allocator>(prepared.original));
                              }) == RUNTIME_AGENT_PATCH_OK
-            && service.bindSlot(QStringLiteral("libQt6Core.so"), QStringLiteral("malloc"),
+            && service.bindSlot(QStringLiteral("libQt6Core.so.6"), QStringLiteral("malloc"),
                                 reinterpret_cast<void*>(&slotMallocUpper), 14, upper, error,
                                 [](const runtime_agent::PatchBinding& prepared) {
                                     upperOriginal.store(reinterpret_cast<Allocator>(prepared.original));

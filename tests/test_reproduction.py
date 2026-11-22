@@ -28,6 +28,7 @@ function that does not.
 
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 import tempfile
@@ -380,12 +381,15 @@ class BuildReproducesItsHost(unittest.TestCase):
                 subprocess.run(derive_unit_command(entry, "compile", obj,
                                                    extra=["-ffunction-sections", "-fdata-sections", "-g0"]),
                                cwd=entry.directory, check=True)
+                # Each section's index and name, so a symbol is compared in the
+                # section that holds it: a destructor's alias has no section of
+                # its own name.
                 sections = {}
                 for line in subprocess.run(["readelf", "-SW", str(obj)], capture_output=True, text=True,
                                            check=True).stdout.splitlines():
-                    parts = line.replace("[", " [ ").split()
-                    if len(parts) > 3 and parts[0] == "[" and parts[2] == "]":
-                        sections[parts[1]] = parts[3]
+                    found = re.match(r"\s*\[\s*(\d+)\]\s+(\S+)", line)
+                    if found:
+                        sections[found.group(1)] = found.group(2)
                 for line in subprocess.run(["readelf", "-sW", str(obj)], capture_output=True, text=True,
                                            check=True).stdout.splitlines():
                     parts = line.split()

@@ -1221,7 +1221,7 @@ and whether the orbit and the ring were on. A change made in the last 250 ms
 before the crash can be lost
 ([protocol](../../docs/protocol.md#the-stash-file)).
 
-`python3 -m unittest discover -s booth/tests -p test_reload.py -v` brings the
+`python3 -m unittest discover -s booth/tests -p test_party_reload.py -v` brings the
 five modules up from the manifest on a private host and reloads each with its
 state, and `tests/test_module_reload.py` tests `agentctl up` and `reload` with
 small modules of its own.

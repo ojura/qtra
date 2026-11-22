@@ -39,8 +39,11 @@ class PrivateService:
     def __init__(self, root):
         self.code = root / 'booth' / 'service'
         shutil.copytree(HERE, self.code, ignore=shutil.ignore_patterns('__pycache__', 'test_*.py'))
+        # The service and its launcher import qtra's tools (pyhandover, file_lock),
+        # so the copy takes every tool module rather than a list of them.
         (root / 'tools').mkdir()
-        shutil.copy(HERE.parents[1] / 'tools' / 'pyhandover.py', root / 'tools')
+        for tool in (HERE.parents[1] / 'tools').glob('*.py'):
+            shutil.copy(tool, root / 'tools')
         # The service reads the song props from the booth's plugins, beside its own folder.
         shutil.copytree(HERE.parent / 'plugins', root / 'booth' / 'plugins')
         self.data = root / 'data'

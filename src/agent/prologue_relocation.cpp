@@ -164,6 +164,7 @@ constexpr OpcodeTables buildTables()
     tables.one[0xCCU] = formKnown;                          // int3
     tables.one[0xCDU] = formKnown | formImm8;
     fill(tables.one, 0xD0U, 0xD3U, formKnown | formModRM);  // shift by one and by cl
+    fill(tables.one, 0xE0U, 0xE3U, formKnown | formRel8);   // loopne, loope, loop, jrcxz
     tables.one[0xE8U] = formKnown | formRelZ;               // call
     tables.one[0xE9U] = formKnown | formRelZ;               // jmp
     tables.one[0xEBU] = formKnown | formRel8;               // jmp, one byte

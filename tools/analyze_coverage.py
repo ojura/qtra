@@ -506,7 +506,9 @@ def analyze_all(binary: pathlib.Path,
     table = symbols(binary)
     function_symbols = [(address, kind, name) for address, kind, name in table
                         if kind in "TtWwi"]
-    functions = {name: address for address, _, name in function_symbols}
+    # A global name names one function; a local one ("t") may name several,
+    # one per translation unit, so only the global ones are kept by name.
+    functions = {name: address for address, kind, name in function_symbols if kind != "t"}
     by_address: dict[int, list[str]] = {}
     for address, _, name in function_symbols:
         by_address.setdefault(address, []).append(name)
@@ -540,11 +542,12 @@ def analyze_all(binary: pathlib.Path,
                    or functions[name] + 4 in prepared_addresses)
     entries: list[tuple[str, str, int, bool]] = [
         (name, name, functions[name], False) for name in named]
-    named_set = set(named)
+    # Every local function is reported under its name and value, a prepared one
+    # too: a prepared area does not make its name name one function.
     entries.extend(sorted(
         (local_key(name, address), name, address, True)
         for address, kind, name in function_symbols
-        if kind == "t" and name not in named_set and ".cold" not in name))
+        if kind == "t" and ".cold" not in name))
     targets: dict[str, object] = {}
     for key, name, address, local in entries:
         owners = defined_in.get(name, [])

@@ -762,9 +762,12 @@ class ServiceWorkflows(unittest.TestCase):
         self.assertEqual(status, 200, result)
         self.assertEqual(result['target'], {'uid': 'started-occurrence', 'uri': uris[2], 'deviceId': 'fixture-device'})
         self.assertEqual(result['lines'][0]['text'], 'Lines of e.')
-        # The store keeps the song playing and the next SONGS_AHEAD queued.
+        # The store keeps the song playing and the next SONGS_AHEAD queued; each
+        # call reads one song, so the two that came onto the set take two.
         with patch.object(self.party.lyrics_reader, 'read_recording', side_effect=read_recording):
-            self.party.read_lyrics_ahead()
+            for _ in range(server.SONGS_AHEAD + 1):
+                if not self.party.read_lyrics_ahead():
+                    break
         self.assertEqual(set(self.party.lyrics_ahead), {uris[2], *uris[3:3 + server.SONGS_AHEAD]})
         self.assertNotIn(uris[0], self.party.lyrics_ahead)
 
@@ -802,7 +805,7 @@ class ServiceWorkflows(unittest.TestCase):
         with patch.object(self.party.lyrics_reader, 'read_recording', side_effect=server.LyricsReadError('Fixture failure.')) as provider:
             self.assertTrue(self.party.read_lyrics_ahead())
             self.assertFalse(self.party.read_lyrics_ahead(), 'a failed read was tried again at once')
-            self.stamp += server.SONGS_AHEAD_RETRY_MS
+            self.stamp += server.LYRICS_AHEAD_RETRY_MS
             self.assertTrue(self.party.read_lyrics_ahead())
         self.assertEqual(provider.call_count, 2)
         self.assertEqual(self.party.lyrics_ahead, {})

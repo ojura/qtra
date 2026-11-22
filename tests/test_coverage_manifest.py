@@ -164,8 +164,10 @@ class CoverageAnalyzer(unittest.TestCase):
             directory = pathlib.Path(raw)
             twin = "__attribute__((noinline)) static int twin(int x){{return x+{n};}}\n"
             binary = build({"a.c": twin.format(n=1) + "int a(int x){return twin(x);}\n",
+                            # A constant argument would leave only a constprop
+                            # clone of b's twin, so main passes argc.
                             "b.c": twin.format(n=2) + "int a(int);\n"
-                                   "int main(void){return a(1)+twin(2);}\n"},
+                                   "int main(int argc, char** argv){(void)argv;return a(argc)+twin(argc);}\n"},
                            PREPARED, directory)
             output = directory / "coverage"
             subprocess.run(["python3", str(ANALYZER), "--binary", str(binary),

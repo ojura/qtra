@@ -50,6 +50,11 @@ import subprocess
 import sys
 from typing import Any, Iterable
 
+# Run as a script, this file is also the module deliver_units, so a module
+# that imports deliver_units gets this one, with the same classes.
+if __name__ == "__main__":
+    sys.modules.setdefault("deliver_units", sys.modules[__name__])
+
 TOOLS = pathlib.Path(__file__).resolve().parent
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))

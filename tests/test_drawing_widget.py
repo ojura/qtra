@@ -59,6 +59,10 @@ class DrawingWidget(unittest.TestCase):
         self.host = Host(Path(directory.name))
         self.addCleanup(self.host.close)
         self.module = self.host.ok("snippet.load", path=str(PROBE))["moduleId"]
+        # The tests read which context is current on the GUI thread across
+        # requests, and every paint of the host's window makes the window's
+        # own context current, so the window is hidden unless a test shows it.
+        self.ran({"action": "window", "shown": False})
 
     def finished(self, request: dict, executor: str = "gui") -> dict:
         started = self.host.ok("snippet.run", moduleId=self.module, executor=executor, request=request)

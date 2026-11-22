@@ -77,23 +77,31 @@ bool GotRegistry::bind(const GotSite& site,
     const std::lock_guard<std::mutex> held(m_mutex);
 
     std::unique_ptr<Slot>& slot = m_slots[site.slot];
-    if (slot == nullptr) {
-        // A word holding a function's address is resolved as what the loader
-        // wrote there; one that holds something else now was written after the
-        // loader by something this registry does not know, and capturing that
-        // as the original would hand it to every replacement.
-        if (site.kind == CallKind::AddressWord
-            && std::atomic_ref<void*>(*site.slot).load(std::memory_order_acquire) != site.resolved) {
-            m_slots.erase(site.slot);
+    const bool fresh = slot == nullptr;
+    // A word holding a function's address is resolved as what the loader wrote
+    // there. While no binding is live on it, it holds that, as the loader left
+    // it or as this registry put it back at the last release; one that holds
+    // something else was written by something this registry does not know, and
+    // selecting over it would hand that value to every replacement as the
+    // original. A slot's record outlives its last binding, so the check is
+    // made for every binding that finds none live, not only the first ever.
+    if (site.kind == CallKind::AddressWord && (fresh || slot->newestLive() == nullptr)) {
+        void* const expected = fresh ? site.resolved : slot->original;
+        void* const now = std::atomic_ref<void*>(*site.slot).load(std::memory_order_acquire);
+        if (now != expected) {
+            if (fresh) {
+                m_slots.erase(site.slot);
+            }
             char text[200];
             std::snprintf(text, sizeof text,
                           "the word at %p was relocated to hold %s's address %p and holds %p now, "
                           "so something other than the loader wrote it",
-                          static_cast<void*>(site.slot), site.symbol.c_str(), site.resolved,
-                          std::atomic_ref<void*>(*site.slot).load(std::memory_order_acquire));
+                          static_cast<void*>(site.slot), site.symbol.c_str(), expected, now);
             error = text;
             return false;
         }
+    }
+    if (fresh) {
         slot = std::make_unique<Slot>();
         slot->site = site;
         // Captured once, from the first site anybody brought. Reading it again

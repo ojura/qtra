@@ -248,7 +248,7 @@ class FixturePatch(unittest.TestCase):
         self.assertEqual(answers[ALPHA]["write"], "spin-and-drain")
         self.assertEqual(answers[ONE_BYTE]["code"], -3, answers[ONE_BYTE])
         self.assertIn("one byte long", answers[ONE_BYTE]["error"])
-        self.assertIn("no dynamic symbol", answers["_Z9nonesuchv"]["error"])
+        self.assertIn("have a function called _Z9nonesuchv", answers["_Z9nonesuchv"]["error"])
         self.assertEqual(self.host.client.request("patch.entries"), [],
                          "checking wrote an entry")
 
@@ -365,7 +365,9 @@ class FixturePatch(unittest.TestCase):
             self.build(Change("printf", "tripled"), target=TRIPLED)
         self.assertEqual([r["name"] for r in refused.exception.reasons], [ONE_BYTE])
         self.assertIn("one byte long", refused.exception.reasons[0]["reason"])
-        self.assertIn("-fpatchable-function-entry", refused.exception.reasons[0]["reason"])
+        # The refusal says what would supply the write: a request boundary for a
+        # target whose callers all run on the patching thread, or a stop.
+        self.assertIn("request boundary", refused.exception.reasons[0]["reason"])
         self.assertFalse((self.directory / "patch").exists(), "it built before refusing")
 
     def test_an_entry_the_core_refuses_binds_nothing(self) -> None:

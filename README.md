@@ -1255,7 +1255,7 @@ generation.
 A widget module run under `render` would build its widgets inside the cube's
 `paintGL()`, in the middle of Qt's repaint, which corrupts the heap. The host
 refuses such a run for a module that declares `gui`, and
-`booth/tests/test_reload.py` reloads each party module and checks it ran under
+`booth/tests/test_party_reload.py` reloads each party module and checks it ran under
 the executor it declares.
 
 The generation being replaced is the current one, which the host reports: an
