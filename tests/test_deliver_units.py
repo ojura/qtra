@@ -382,7 +382,7 @@ class EarlierDeliveries(unittest.TestCase):
     """A second delivery finds names in the first: a function the first
     rebuilt resolves to its replacement there, and a name only the first
     defines resolves to its definition, so both share that code and state.
-    A first delivery from another version of the unit is not used."""
+    A delivery refuses to use an earlier one whose compiled inputs differ."""
 
     HOST_BASE = 0x10000
 
@@ -395,7 +395,7 @@ class EarlierDeliveries(unittest.TestCase):
 
     def delivery(self, blob: str) -> "deliver_units.EarlierDelivery":
         return deliver_units.EarlierDelivery(
-            module_id="39", path="/m.so", base=0x800000, end=0x900000, units={"src/unit.cpp": blob},
+            module_id="39", path="/m.so", units={"src/unit.cpp": blob},
             members={"visit": {"role": "rebuilt", "replacement": 0x801000},
                      "entry": {"role": "entry", "replacement": 0x802000}},
             definitions={"tableCount": (0x8f0000, "OBJECT", True, "unit.cpp")})
@@ -406,21 +406,34 @@ class EarlierDeliveries(unittest.TestCase):
         self.host = self.Host([own, entry])
 
     def test_names_resolve_into_a_delivery_of_the_same_tree(self) -> None:
-        image = deliver_units.ImageWithDeliveries(self.host, self.HOST_BASE, [self.delivery("b1")],
-                                                  {"src/unit.cpp": "b1"})
+        earlier = [self.delivery("b1")]
+        current = deliver_units.current_deliveries(earlier, {"src/unit.cpp": "b1"})
+        image = deliver_units.ImageWithDeliveries(self.host, self.HOST_BASE, earlier, current)
         visit = image.lookup("visit")[0]
         self.assertEqual(self.HOST_BASE + visit.address, 0x801000, "the rebuilt copy, not the host's old code")
         self.assertEqual((visit.local, visit.file), (True, "unit.cpp"))
         self.assertEqual(image.lookup("entry")[0].address, 0x600, "an entry is redirected at the host's address")
         table = image.lookup("tableCount")[0]
         self.assertEqual(self.HOST_BASE + table.address, 0x8f0000)
-        self.assertEqual(image.taken, {"visit": "39", "tableCount": "39"})
+        self.assertEqual(image.taken, {"visit": "39", "entry": "39", "tableCount": "39"})
 
-    def test_a_delivery_of_another_version_is_not_used(self) -> None:
-        image = deliver_units.ImageWithDeliveries(self.host, self.HOST_BASE, [self.delivery("b0")],
-                                                  {"src/unit.cpp": "b1"})
-        self.assertEqual(image.lookup("visit")[0].address, 0x500)
-        self.assertEqual(image.lookup("tableCount"), [])
+    def test_another_version_refuses_code_and_state_lookups(self) -> None:
+        earlier = [self.delivery("b0")]
+        current = deliver_units.current_deliveries(earlier, {"src/unit.cpp": "b1"})
+        image = deliver_units.ImageWithDeliveries(self.host, self.HOST_BASE, earlier, current)
+        for name in ("visit", "entry", "tableCount"):
+            with self.subTest(name=name), self.assertRaisesRegex(deliver_units.PatchRefused, "still bound"):
+                image.lookup(name)
+
+    def test_an_earlier_delivery_depends_on_the_code_and_state_it_reused(self) -> None:
+        first = self.delivery("b1")
+        second = deliver_units.EarlierDelivery("40", "/n.so", {"second.cpp": "b2"}, {}, {}, ("39",))
+        third = deliver_units.EarlierDelivery("41", "/p.so", {"third.cpp": "b3"}, {}, {}, ("40",))
+        current = {"src/unit.cpp": "b1", "second.cpp": "b2", "third.cpp": "b3"}
+        self.assertEqual(deliver_units.current_deliveries([first, second, third], current), {"39", "40", "41"})
+        self.assertEqual(deliver_units.current_deliveries([second, third], current), set())
+        changed = {**current, "src/unit.cpp": "b0"}
+        self.assertEqual(deliver_units.current_deliveries([first, second, third], changed), set())
 
 
 class RefusedEntries(unittest.TestCase):
@@ -511,6 +524,7 @@ class DeliveryPlan(unittest.TestCase):
         (self.repo / self.UNIT).write_text('extern "C" int value() { return 3; }\n')
         self.git("init", "-q")
         self.commit()
+        self.modules = []
 
     def git(self, *args):
         return subprocess.check_output(["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@t",
@@ -575,7 +589,7 @@ class DeliveryPlan(unittest.TestCase):
         if method == "hello":
             return self.hello
         if method == "module.list":
-            return []
+            return self.modules
         if method == "patch.check":
             return [{"symbol": name, "code": 0} for name in params["symbols"]]
         self.fail(f"dry-run planning made an unexpected RPC: {method}")
@@ -583,6 +597,56 @@ class DeliveryPlan(unittest.TestCase):
     def plan(self, units=None, name="plan", functions=()):
         return deliver_units.plan_delivery(self, units=units or [self.UNIT], build_dir=self.build,
                                            workdir=self.build / name, dry_run=True, functions=functions)
+
+    def test_a_second_plan_does_not_reuse_a_delivery_after_its_inline_header_changes(self):
+        from unittest import mock
+
+        source = self.repo / self.UNIT
+        source.write_text('#include "helper.h"\nextern "C" int value() { return helper(); }\n')
+        header = self.repo / "helper.h"
+        text = 'static inline __attribute__((always_inline)) int helper() { return N; }\n'
+        header.write_text(text.replace("N", "3"))
+        binary, _, hello = self.build_host("host", {self.UNIT: "value"})
+        self.start(binary, hello)
+        header.write_text(text.replace("N", "7"))
+        first = self.plan(name="first")
+        self.assertEqual([m["name"] for m in first.members], ["value"])
+
+        self.modules = [{"id": "39", "name": deliver_units.DELIVERY_PREFIX, "path": str(binary)}]
+        status = {"bound": True, "placed": True, "identity": {"units": first.units},
+                  "members": [{"name": "value", "role": "entry", "replacement": "0x1"}],
+                  "ownChanged": ["count"]}
+        with mock.patch.object(deliver_units, "run_module", return_value=status) as rpc:
+            unchanged = self.plan(name="unchanged")
+            self.assertEqual(unchanged.members, [])
+            self.assertTrue(unchanged.earlierDeliveries[0]["sameTree"])
+            self.assertEqual(unchanged.earlierDeliveries[0]["alreadyDelivered"], ["value"])
+
+            header.write_text(text.replace("N", "11"))
+            self.assertEqual(self.git("hash-object", self.UNIT), first.units[0]["treeBlob"])
+            with self.assertRaisesRegex(deliver_units.PatchRefused,
+                                        "earlier delivery 39 is still bound.*changed state in count"):
+                self.plan(name="header-changed")
+            self.assertEqual(rpc.call_args_list, [mock.call(self, "39", {"action": "status"})] * 2)
+
+        self.modules = []
+        changed = self.plan(name="without-earlier")
+        self.assertEqual([m["name"] for m in changed.members], ["value"])
+        self.assertNotEqual(changed.units[0]["compiledIdentity"], first.units[0]["compiledIdentity"])
+
+    def test_plan_refuses_a_held_layout_with_shifted_bit_fields(self):
+        text = '''
+struct Flags { unsigned first: WIDTH; unsigned second: REST; };
+struct Holder { Flags flags; };
+int value(const Holder& h) { return h.flags.second; }
+'''
+        source = self.repo / self.UNIT
+        source.write_text(text.replace("WIDTH", "1").replace("REST", "7"))
+        binary, _, hello = self.build_host("host", {self.UNIT: "_Z5valueRK6Holder"})
+        self.start(binary, hello)
+        source.write_text(text.replace("WIDTH", "2").replace("REST", "6"))
+        with self.assertRaisesRegex(deliver_units.PatchRefused, "Flags: its layout differs.*bit-field"):
+            self.plan()
 
     def test_release_only_source_change_is_a_delivery_member(self):
         text = '''

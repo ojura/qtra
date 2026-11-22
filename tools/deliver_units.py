@@ -41,6 +41,7 @@ Limits of this version, each with what removes it:
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import os
 import pathlib
@@ -653,16 +654,15 @@ DELIVERY_PREFIX = "inline patch: delivery"
 
 @dataclasses.dataclass
 class EarlierDelivery:
-    """A delivery module that is bound in the host. Its members run the tree's
-    code of the units it delivered (units, by tree blob), and the names it
-    defines that the host lacks hold that code and its state."""
+    """A bound delivery, with the inputs and assembly of its units and the
+    addresses where its code and state live."""
     module_id: str
     path: str
-    base: int                                   # where it is mapped, which is where it was linked for
-    end: int
-    units: dict[str, str]                       # unit path -> tree blob
+    units: dict[str, str | None]                # unit path -> compiled identity, if recorded
     members: dict[str, dict[str, Any]]          # host name -> role and replacement address
     definitions: dict[str, tuple[int, str, bool, str | None]]  # name -> (address, kind, local, source file)
+    dependencies: tuple[str, ...] = ()          # earlier modules it reached directly
+    changed_objects: tuple[str, ...] = ()      # module-owned state that differs from its initial bytes
 
 
 def mapped_range(pid: int, path: str) -> tuple[int, int] | None:
@@ -723,48 +723,71 @@ def earlier_deliveries(client: Any, pid: int) -> list[EarlierDelivery]:
                          "it was linked for", "release it, or deliver without the names it defines")
         identity = status.get("identity") or {}
         found.append(EarlierDelivery(
-            module_id=str(module["id"]), path=path, base=mapped[0], end=mapped[1],
-            units={u["unit"]: u["treeBlob"] for u in identity.get("units", [])},
-            members={m["name"]: {"role": m["role"], "replacement": int(m["replacement"], 16)}
+            module_id=str(module["id"]), path=path,
+            units={u["unit"]: u.get("compiledIdentity") for u in identity.get("units", [])},
+            members={m["name"]: {"role": (identity.get("members") or {}).get(m["name"], m["role"]),
+                                 "replacement": int(m["replacement"], 16)}
                      for m in status.get("members", [])},
-            definitions=file_definitions(path)))
+            definitions=file_definitions(path), dependencies=tuple(identity.get("usesDeliveries", [])),
+            changed_objects=tuple(status.get("ownChanged", []))))
     return found
 
 
+def current_deliveries(earlier: list[EarlierDelivery], identities: dict[str, str]) -> set[str]:
+    current = {d.module_id for d in earlier if d.units and all(
+        identity is not None and identities.get(unit) == identity for unit, identity in d.units.items())}
+    while True:
+        verified = {d.module_id for d in earlier if d.module_id in current and set(d.dependencies) <= current}
+        if verified == current:
+            return current
+        current = verified
+
+
+def earlier_refusal(delivery: EarlierDelivery, name: str) -> PatchRefused:
+    state = (f"; it holds changed state in {', '.join(delivery.changed_objects)}"
+             if delivery.changed_objects else "")
+    return refuse(name, f"earlier delivery {delivery.module_id} is still bound and its compiled code and inputs "
+                  f"have not been verified against the tree{state}",
+                  "verify its inputs or arrange to replace the earlier delivery while preserving its state")
+
+
 class ImageWithDeliveries:
-    """The host image as the delivered code finds names in it while earlier
-    deliveries are bound: a function an earlier delivery rebuilt (reached
-    only through its module) resolves to its replacement there, and a name
-    only an earlier delivery defines resolves to that definition, so the new
-    code shares the earlier module's code and state. Only names of units
-    whose tree blob equals the current tree's are taken from an earlier
-    delivery."""
+    """Reuse code and state from verified earlier deliveries. Refuse a name
+    that would depend on a bound delivery that was not verified."""
 
     def __init__(self, image: HostImage, host_base: int, earlier: list[EarlierDelivery],
-                 current_blobs: dict[str, str]) -> None:
+                 current: set[str]) -> None:
         self.image = image
         self.host_base = host_base
-        self.earlier = [d for d in earlier
-                        if all(current_blobs.get(unit) == blob for unit, blob in d.units.items())]
+        self.earlier = earlier
+        self.current = current
         self.taken: dict[str, str] = {}      # name -> the module id it resolved to
 
     def __getattr__(self, attribute: str) -> Any:
         return getattr(self.image, attribute)
 
     def lookup(self, name: str, file: str | None = None) -> list[HostSymbol]:
+        found = self.image.lookup(name, file)
         for delivery in self.earlier:
             member = delivery.members.get(name)
-            if member is not None and member["role"] == "rebuilt":
-                own = next((s for s in self.image.lookup(name) if s.kind == "FUNC"), None)
-                self.taken[name] = delivery.module_id
+            if member is None:
+                continue
+            if delivery.module_id not in self.current:
+                raise earlier_refusal(delivery, name)
+            self.taken[name] = delivery.module_id
+            if member["role"] in ("rebuilt", "word"):
+                own = next((s for s in found if s.kind == "FUNC"), None)
                 return [HostSymbol(name, member["replacement"] - self.host_base, 0, "FUNC",
                                    own.local if own else False, False, False, False, own.file if own else None)]
-        found = self.image.lookup(name)
         if found:
             return found
         for delivery in self.earlier:
             if name in delivery.definitions:
                 address, kind, local, source = delivery.definitions[name]
+                if local and file is not None and source != file:
+                    continue
+                if delivery.module_id not in self.current:
+                    raise earlier_refusal(delivery, name)
                 self.taken[name] = delivery.module_id
                 return [HostSymbol(name, address - self.host_base, 0, kind, local, False, False, False, source)]
         return []
@@ -882,6 +905,9 @@ def compile_unit(entry: CompileEntry, source: pathlib.Path, output: pathlib.Path
     return command
 
 
+PREPROCESSED_CXX = ["-x", "c++-cpp-output"]
+
+
 def compile_for_source_comparison(entry: CompileEntry, source: pathlib.Path, output: pathlib.Path,
                                   overlay: pathlib.Path | None, repository: pathlib.Path, unit: str) -> None:
     """Expose out-of-line bodies without changing which source the build sees."""
@@ -889,7 +915,27 @@ def compile_for_source_comparison(entry: CompileEntry, source: pathlib.Path, out
     try:
         compile_unit(entry, source, preprocessed, ANALYSIS_OPTIONS, overlay, repository,
                      mode="preprocess", unit=unit)
-        compile_unit(entry, preprocessed, output, SOURCE_OPTIONS + ["-x", "c++-cpp-output"], None, repository)
+        compile_unit(entry, preprocessed, output, SOURCE_OPTIONS + PREPROCESSED_CXX, None, repository)
+    finally:
+        preprocessed.unlink(missing_ok=True)
+
+
+def delivery_assembly(entry: CompileEntry, source: pathlib.Path, output: pathlib.Path,
+                      repository: pathlib.Path) -> str:
+    """Identify the assembly used by extraction, its input, and layout options.
+
+    Type declarations and layout options can affect how another unit uses this
+    unit's objects, even if the instructions in this unit stay the same.
+    """
+    preprocessed = output.with_suffix(".ii")
+    try:
+        compile_unit(entry, source, preprocessed, REBUILD_OPTIONS, None, repository, mode="preprocess")
+        compile_unit(entry, preprocessed, output, REBUILD_OPTIONS + PREPROCESSED_CXX, None, repository,
+                     mode="assemble")
+        with preprocessed.open("rb") as text, output.open("rb") as asm:
+            return hashlib.sha256(hashlib.file_digest(text, "sha256").digest()
+                                  + hashlib.file_digest(asm, "sha256").digest()
+                                  + module_interface.layout_digest(entry.arguments).encode()).hexdigest()
     finally:
         preprocessed.unlink(missing_ok=True)
 
@@ -1021,6 +1067,15 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
     tree_source_names: set[str] = set()
     unit_reports = []
     unit_of: dict[str, str] = {}
+    assembly_paths: dict[str, pathlib.Path] = {}
+    identities: dict[str, str] = {}
+
+    def rebuild_assembly(unit: str, entry: CompileEntry) -> None:
+        assembly = workdir / "tree" / f"{unit}.s"
+        assembly.parent.mkdir(parents=True, exist_ok=True)
+        identities[unit] = delivery_assembly(entry, repository / unit, assembly, repository)
+        assembly_paths[unit] = assembly
+
     for unit in units:
         work = compiled[unit]
         stem = pathlib.Path(unit).stem
@@ -1085,8 +1140,10 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
             if object_content(work["base"], before[name]) != object_content(tree_obj, defined):
                 work["changedObjects"].append({"name": name, "readOnly": read_only(tree_obj, defined),
                                                "section": defined.section})
+        rebuild_assembly(unit, work["entry"])
         unit_reports.append({"unit": unit, "baseBlob": work["baseBlob"],
-                             "treeBlob": git(repository, "hash-object", unit).strip()})
+                             "treeBlob": git(repository, "hash-object", unit).strip(),
+                             "compiledIdentity": identities[unit]})
     unit_record = module_interface.record_for(
         [(compiled[u]["treeCommand"], compiled[u]["entry"].directory, repository / u) for u in units],
         module_interface.trees(build_dir), build_dir)
@@ -1114,12 +1171,24 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
         return (not named or name in named or f"@{unit_of.get(name, '')}" in named
                 or demangle(name).split("(")[0] in named)
 
-    # Earlier deliveries whose units are at the current tree's version: the
-    # functions they bind already run the tree's code.
-    current_blobs = {unit: git(repository, "hash-object", unit).strip()
-                     for delivery in earlier for unit in delivery.units}
-    same_tree = [d for d in earlier if all(current_blobs.get(u) == b for u, b in d.units.items())]
-    delivered_earlier = {name: d.module_id for d in same_tree for name in d.members}
+    # Verify a bound delivery as a whole before reusing its code or state.
+    extra_units = {u for d in earlier if d.units and all(d.units.values()) for u in d.units} - identities.keys()
+    for unit in sorted(extra_units):
+        try:
+            entry, _ = unit_entry(entries, graph, repository, unit)
+            rebuild_assembly(unit, entry)
+        except (PatchRefused, BuildOracleError):
+            # If the plan needs this delivery, it refuses below or at lookup.
+            continue
+    same_tree = current_deliveries(earlier, identities)
+    for delivery in earlier:
+        overlap = sorted(delivery.units.keys() & compiled.keys())
+        if delivery.module_id not in same_tree and (overlap or not delivery.units):
+            raise earlier_refusal(delivery, ", ".join(overlap) or delivery.path)
+        if duplicate_adapters := sorted(delivery.members.keys() & adapters.keys()):
+            raise refuse(", ".join(duplicate_adapters), f"earlier delivery {delivery.module_id} already binds them",
+                         "keep those bindings or arrange to replace that delivery while preserving its state")
+    delivered_earlier = {name: d.module_id for d in earlier if d.module_id in same_tree for name in d.members}
     already: dict[str, set[str]] = {}
     members: dict[str, dict[str, Any]] = {}
     refusals: list[dict[str, str]] = []
@@ -1160,7 +1229,9 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
             if member.name.endswith(".cold"):
                 # Taken with its function, which is the member.
                 whole = next((s for s in image.lookup(member.name[:-5]) if s.kind == "FUNC"), None)
-                if whole is not None:
+                if whole is not None and whole.name in delivered_earlier:
+                    already.setdefault(delivered_earlier[whole.name], set()).add(whole.name)
+                elif whole is not None:
                     members.setdefault(whole.name, {"name": whole.name,
                                                     "role": "entry" if whole.dynamic else "rebuilt",
                                                     "object": member.object, "address": whole.address,
@@ -1194,6 +1265,9 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
         address_takers.append({"function": name, "takesTheAddressOf": taken})
     if refusals:
         raise PatchRefused(refusals)
+    for delivery in earlier:
+        if stale_members := sorted(members.keys() & delivery.members.keys()):
+            raise earlier_refusal(delivery, ", ".join(stale_members))
     left = sorted(name for name in affected if host_function(name) and name not in members
                   and name not in delivered_earlier and not name.startswith("_GLOBAL__sub_I_"))
     optimized_only = sorted(name for name in optimized_differs
@@ -1308,7 +1382,7 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
     # 6 and 7: extraction from the tree's assembly.
     host_base, module_base = choose_module_base(pid)
     # The delivered code finds names in the host and in the earlier deliveries.
-    resolving = ImageWithDeliveries(image, host_base, earlier, current_blobs)
+    resolving = ImageWithDeliveries(image, host_base, earlier, same_tree)
     symbols = {name: f"__qtra_member_{i}" for i, name in enumerate(sorted(members))}
     adapter_imports: set[str] = set()
     adapter_objects = []
@@ -1320,6 +1394,8 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
         adapter_objects.append(obj)
         adapter_imports |= {line.split()[-1] for line in subprocess.run(
             ["nm", "-u", str(obj)], capture_output=True, text=True, check=True).stdout.splitlines() if line.strip()}
+    for name in sorted(adapter_imports):
+        resolving.lookup(name)
     extracted_sources = []
     changed_objects: list[dict[str, Any]] = []
     retired_elsewhere: list[dict[str, Any]] = []
@@ -1345,12 +1421,7 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
     # those, so the defining unit's extraction takes them and gives them a
     # hidden global name, until no rebuilt code needs a name that neither the
     # module nor the host's loader has.
-    assemblies: dict[str, AssemblyUnit] = {}
-    for unit in units:
-        assembly_path = workdir / "tree" / (pathlib.Path(unit).stem + ".s")
-        compile_unit(compiled[unit]["entry"], repository / unit, assembly_path, REBUILD_OPTIONS, None,
-                     repository, mode="assemble")
-        assemblies[unit] = AssemblyUnit(assembly_path.read_text())
+    assemblies = {unit: AssemblyUnit(assembly_paths[unit].read_text()) for unit in units}
     loadable = loader_names(image.binary)
     exports = {unit: {name: name for name in adapter_imports if assemblies[unit].defines(name)} for unit in units}
     while True:
@@ -1608,7 +1679,7 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
                         namedNotDelivered=named_not_delivered(named, members, adapters, optimized_only,
                                                               tree_only, base_only, left),
                         earlierDeliveries=[{"moduleId": d.module_id, "path": d.path,
-                                            "sameTree": d in same_tree,
+                                            "sameTree": d.module_id in same_tree,
                                             "alreadyDelivered": sorted(already.get(d.module_id, set())),
                                             "namesResolvedIntoIt": sorted(n for n, m in resolving.taken.items()
                                                                           if m == d.module_id)}
@@ -1664,6 +1735,7 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
         lines.append("#define QTRA_DELIVERY_FILE_IMAGES 1")
     identity = {"base": base, "baseFrom": base_from, "tree": git(repository, "rev-parse", "HEAD").strip(),
                 "units": unit_reports,
+                "usesDeliveries": sorted(set(resolving.taken.values())),
                 "members": {n: m["role"] for n, m in members.items()},
                 "adapters": {a["base"]: a["adapter"] for a in adapter_list}}
     lines.append(f"#define QTRA_DELIVERY_IDENTITY {json.dumps(json.dumps(identity))}")
@@ -1672,7 +1744,7 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
     extra = ["-include", str(table), "-fvisibility=hidden", f"-Wl,-Ttext-segment={module_base:#x}",
              "-Wl,-z,max-page-size=4096", *(f"-Wl,{built}" for built in objects)]
     compile_module(MODULE_SOURCE, build_dir / "compile_commands.json", context=str(context.output),
-                   output=module, extra=extra, host_binary=executable, respect_access_control=True)
+                   output=module, extra=extra, host_binary=image.binary, respect_access_control=True)
     check_module_layout(module, module_base, host_base)
     # Every name the module leaves to the loader is one the host or its
     # libraries define; a weak one may stay unresolved.

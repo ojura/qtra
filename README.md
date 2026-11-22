@@ -1904,10 +1904,12 @@ remove it (`tools/deliver_units.py`):
    the base's signature in the delivery's inputs (`--adapter BASE=FUNCTION
    --adapter-source FILE`) that calls the tree's code; otherwise refused.
 6. What the rebuilt code refers to: the host's objects and unchanged
-   functions at the host's addresses, the tree-only code as the module's own,
-   and names an earlier delivery bound in the host already holds resolved
-   into that module; a call into a changed function outside the set, or a
-   name nothing in the process defines, refuses.
+   functions at the host's addresses, and code only the tree has in the new
+   module. The planner reuses an earlier bound delivery's code and objects
+   when the units' preprocessed input, layout options and generated assembly
+   match, and the deliveries it depended on also match. If the planner does
+   not verify an earlier delivery, a plan that selects its units or needs its
+   code or objects refuses and leaves its bindings and state in place.
 7. Objects: one the tree no longer has may be read only by functions in the
    set or left unreachable, and bind checks that its bytes still equal its
    initial bytes in the executable file; one whose initial content the tree
