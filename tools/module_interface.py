@@ -9,7 +9,7 @@ in the same form, by this file and nothing else:
 
     {"headers": {path: {"digest": d, "blob": b, "as": [spelled, ...],
                         "compared": false}},
-     "layout": digest, "digest": method, "sources": [path, ...], "buildDir": dir,
+     "layout": digest, "digest": method, "sources": [path, ...], "sourceDir": dir, "buildDir": dir,
      "context": path, "oracleOptions": {"extra": [...], "optimization": o, "respectAccessControl": b},
      "sourceBlobs": {path: b}, "revision": {"commit": c, "differsFromCommit": [path, ...]},
      "shares": [{"object": name, "header": path, "identity": i}, ...]}
@@ -32,9 +32,9 @@ in the same form, by this file and nothing else:
              include/agent/agent_abi.h, whose structures are versioned by
              their struct_size fields, which the host and the module check.
   layout   the compiler and the options that decide type layout.
-  sources  the translation units, named like headers, and buildDir the build
-           directory they were compiled in: what a refusal needs to say how to
-           rebuild the module. A module the build oracle built also records
+  sources  the translation units, named like headers. sourceDir and buildDir
+           give the actual directories even when the compiler remaps paths in
+           debug information and __FILE__. A module the build oracle built also records
            the unit whose flags it took (context, named like a header) and the
            oracle's options (oracleOptions: extra, optimization,
            respectAccessControl), with which agentctl builds it again.
@@ -477,6 +477,28 @@ def retained_runtime(data: bytearray, compilations: Sequence[tuple[Sequence[str]
     return digest
 
 
+def joined_header(spelling: str, compilation: tuple[Sequence[str], Path, Path],
+                  read: set[Path]) -> Path | None:
+    """Resolve the join record's __FILE__ among the headers this unit read.
+
+    The compiler can write a different prefix into __FILE__ without changing
+    which file it opens. Use its compile command to recover the physical name;
+    two headers with the same recorded name would make the join ambiguous.
+    """
+    arguments, directory, source = compilation
+    candidates = {(directory / spelling).resolve()}
+    for flag in arguments:
+        if flag.startswith(("-ffile-prefix-map=", "-fmacro-prefix-map=")):
+            old, sep, new = flag.split("=", 1)[1].partition("=")
+            if sep and spelling.startswith(new):
+                candidates.add((directory / (old + spelling[len(new):])).resolve())
+    matches = candidates & read
+    if len(matches) > 1:
+        raise RuntimeError(f"several headers read by {source} map to the join header {spelling}: "
+                           + ", ".join(str(p) for p in sorted(matches)))
+    return next(iter(matches), None)
+
+
 def write_record(binary: Path, compilations: Sequence[tuple[Sequence[str], Path, Path]], places: Places,
                  build_dir: Path | None = None, extra: Mapping[str, Any] | None = None) -> dict:
     """The one step that writes a linked module's interface record, for a CMake
@@ -491,25 +513,26 @@ def write_record(binary: Path, compilations: Sequence[tuple[Sequence[str], Path,
     shares = []
     seen: dict[int, dict[Path, str]] = {}
     if joins:
+        unit_headers = [set(keys) if len(compilations) == 1 else
+                        {(c[1] / p).resolve() for p in headers_read(*c)} for c in compilations]
         for join in joins:
-            header = Path(join["header"])
-            if not header.is_absolute():
-                header = (Path(compilations[0][1]) / header)
-            header = header.resolve()
-            readers = compilations if len(compilations) == 1 else [
-                c for c in compilations if header in {Path(p).resolve() for p in headers_read(*c)}]
             identities = {}
-            for c in readers or compilations[:1]:
+            for c, read in zip(compilations, unit_headers):
+                header = joined_header(join["header"], c, read)
+                if header is None:
+                    continue
                 if id(c) not in seen:
                     seen[id(c)] = preprocessed_digests(*c)
-                identities[shared_identity(header, c, record, keys, seen[id(c)])] = c
+                identities[shared_identity(header, c, record, keys, seen[id(c)])] = (c, keys[header])
+            if not identities:
+                raise RuntimeError(f"join header {join['header']} does not match any header the compilations read")
             if len(identities) > 1:
-                raise RuntimeError(f"the units of one module read {place_name(header, places)} as different code, "
+                raise RuntimeError(f"the units of one module read {join['header']} as different code, "
                                    "so one shared class would have two definitions in it: "
-                                   + "; ".join(f"{place_name(c[2], places)} gives {i}" for i, c in identities.items()))
-            identity = next(iter(identities))
+                                   + "; ".join(f"{place_name(c[2], places)} gives {i}" for i, (c, _) in identities.items()))
+            identity, (_, header_key) = next(iter(identities.items()))
             data[join["identityAt"]:join["identityAt"] + IDENTITY_LENGTH] = identity.encode("ascii")
-            shares.append({"object": join["object"], "header": place_name(header, places), "identity": identity})
+            shares.append({"object": join["object"], "header": header_key, "identity": identity})
     shares.sort(key=lambda share: share["object"])
     identity = retained_runtime(data, compilations, shares)
     if identity is not None:
@@ -622,6 +645,8 @@ def record_and_keys(compilations: Sequence[tuple[Sequence[str], Path, Path]], pl
     }
     if build_dir is not None:
         record["buildDir"] = str(build_dir.resolve())
+        if repository is not None:
+            record["sourceDir"] = str(repository)
     if source_blobs:
         record["sourceBlobs"] = source_blobs
     if repository is not None:
@@ -653,7 +678,7 @@ def embed(binary: Path, record: dict) -> None:
 
 # The record's fields that say where a binary came from. Admission does not
 # compare them, and neither does same_code.
-PROVENANCE = ("revision", "sourceBlobs")
+PROVENANCE = ("revision", "sourceBlobs", "sourceDir")
 # The note that names a build by a hash of the whole linked file, debug
 # information included, so a unit compiled again after a header edit that
 # moved only line numbers gets another one with the same code.

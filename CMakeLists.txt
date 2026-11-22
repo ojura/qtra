@@ -8,6 +8,16 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+# Generate moc includes relative to the target's include directories, not
+# relative to whichever binary directory contains the generated .cpp file.
+set(CMAKE_AUTOMOC_PATH_PREFIX ON)
+
+# Keep checkout and build paths out of debug information and __FILE__. Put the
+# build mapping last so it takes precedence for a build inside the source tree.
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    add_compile_options("-ffile-prefix-map=${PROJECT_SOURCE_DIR}=/qtra/source"
+                        "-ffile-prefix-map=${PROJECT_BINARY_DIR}=/qtra/build")
+endif()
 
 option(BUILD_HOTPATCH_SELFTEST "Build the standalone raw hotpatch self-test" ON)
 option(ENABLE_CET "Build x86-64 code with Intel CET/IBT landing pads" OFF)
@@ -26,6 +36,9 @@ option(ENABLE_CET "Build x86-64 code with Intel CET/IBT landing pads" OFF)
 option(PATCH_READY "Keep the build evidence a coverage decision needs" OFF)
 if(PATCH_READY)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU")
+        # GCC 13.3 may hash a compiler pointer when a DW_OP_entry_value enters
+        # a split unit's ID. Its build ID can then differ even in the same
+        # directory. Keep variable tracking for debugging optimized code.
         add_compile_options(-g -gsplit-dwarf -fdump-ipa-clones)
     else()
         message(FATAL_ERROR "PATCH_READY currently requires GCC")
@@ -280,8 +293,6 @@ if(UNIX AND NOT APPLE)
 endif()
 
 target_compile_definitions(qt_runtime_cube PRIVATE
-    DEMO_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
-    DEMO_BUILD_DIR="${CMAKE_BINARY_DIR}"
     DEMO_BUILD_TYPE="$<CONFIG>"
 )
 
@@ -336,6 +347,9 @@ else()
     message(STATUS
         "Python3 interpreter not found; binaries will be built without an interface record, "
         "and the agent loads a module only when asked to take it unchecked")
+    # Without the post-link record, hello's build locations are compiled in.
+    target_compile_definitions(qt_runtime_cube PRIVATE
+        DEMO_SOURCE_DIR="${CMAKE_SOURCE_DIR}" DEMO_BUILD_DIR="${CMAKE_BINARY_DIR}")
     set(RUNTIME_AGENT_CAN_RECORD FALSE)
 endif()
 

@@ -86,19 +86,27 @@ const InterfaceRecord& hostInterface()
     return own;
 }
 
-QJsonObject builtFromRecord(const QString& path)
+const QJsonObject& hostBuildMetadata()
 {
-    QByteArray bytes;
-    QString absence;
-    if (!recordText(path, bytes, absence)) {
-        return {};
-    }
-    return QJsonDocument::fromJson(bytes).object().value(QStringLiteral("revision")).toObject();
+    static const QJsonObject own = [] {
+        QByteArray bytes;
+        QString absence;
+        if (!recordText(QStringLiteral("/proc/self/exe"), bytes, absence)) {
+            return QJsonObject{};
+        }
+        const auto record = QJsonDocument::fromJson(bytes).object();
+        QJsonObject fields;
+        for (const auto& key : {QStringLiteral("revision"), QStringLiteral("sourceDir"), QStringLiteral("buildDir")}) {
+            fields.insert(key, record.value(key));
+        }
+        return fields;
+    }();
+    return own;
 }
 
 const QJsonObject& hostBuiltFrom()
 {
-    static const QJsonObject own = builtFromRecord(QStringLiteral("/proc/self/exe"));
+    static const QJsonObject own = hostBuildMetadata().value(QStringLiteral("revision")).toObject();
     return own;
 }
 

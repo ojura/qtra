@@ -2,6 +2,7 @@
 
 #include "cube_patches.h"
 #include "agent/address_text.h"
+#include "agent/module_interface.h"
 #include "agent/runtime_agent.h"
 #include "cube_widget.h"
 #include "main_window.h"
@@ -227,14 +228,15 @@ bool registerCubeProtocol(RuntimeAgent& agent, MainWindow& window, CubePatches& 
                              CUBE_STEP_ABI, 8, 16, QLatin1Char('0')));
                      })
         && registered;
-    registered = agent.registerHelloField(
-                     QStringLiteral("sourceDir"),
-                     [] { return QJsonValue(QStringLiteral(DEMO_SOURCE_DIR)); })
-        && registered;
-    registered = agent.registerHelloField(
-                     QStringLiteral("buildDir"),
-                     [] { return QJsonValue(QStringLiteral(DEMO_BUILD_DIR)); })
-        && registered;
+#ifdef DEMO_SOURCE_DIR
+    const QJsonObject build{{QStringLiteral("sourceDir"), QStringLiteral(DEMO_SOURCE_DIR)},
+                            {QStringLiteral("buildDir"), QStringLiteral(DEMO_BUILD_DIR)}};
+#else
+    const auto& build = runtime_agent::hostBuildMetadata();
+#endif
+    for (const auto& key : {QStringLiteral("sourceDir"), QStringLiteral("buildDir")}) {
+        registered = agent.registerHelloField(key, [value = build.value(key)] { return value; }) && registered;
+    }
     registered = agent.registerHelloField(
                      QStringLiteral("buildType"),
                      [] { return QJsonValue(QStringLiteral(DEMO_BUILD_TYPE)); })

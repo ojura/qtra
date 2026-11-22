@@ -552,7 +552,10 @@ class ModuleCheck(unittest.TestCase):
         its file, and the record holds the blob of every unit it compiled from
         the source tree."""
         embedded = module_interface.read(host_for_tests(BUILD / "qt_runtime_cube"))
-        self.assertEqual(self.host.ok("hello")["builtFrom"], embedded["revision"])
+        hello = self.host.ok("hello")
+        self.assertEqual(hello["builtFrom"], embedded["revision"])
+        self.assertEqual(hello["sourceDir"], str(ROOT))
+        self.assertEqual(hello["buildDir"], str(BUILD))
         self.assertIn("source:src/agent/runtime_agent.cpp", embedded["sourceBlobs"])
 
     def test_a_cmake_module_is_admitted_by_its_interface(self) -> None:

@@ -333,7 +333,12 @@ has to leave alone:
 ```
 
 The build exports `compile_commands.json`, which is the build oracle's source of
-compiler, include, macro, language, target, and ABI context.
+compiler, include, macro, language, target, and ABI context. GCC and Clang
+record `/qtra/source` and `/qtra/build` in debug information and `__FILE__`
+in place of the checkout and build directory. `hello` reports their actual
+locations as `sourceDir` and `buildDir`. To display source in GDB, use
+`set substitute-path /qtra/source /path/to/checkout` and
+`set substitute-path /qtra/build /path/to/build`.
 
 ## Run options
 
