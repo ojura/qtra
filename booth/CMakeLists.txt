@@ -136,6 +136,11 @@ if(BUILD_TESTING AND Python3_Interpreter_FOUND)
             FIXTURES_REQUIRED ${test_fixture} TIMEOUT ${BOOTH_STAGE_TEST_SECONDS} ENVIRONMENT
             "PYTHONPATH=${BOOTH_PYTHON_DEPS}:${PROJECT_SOURCE_DIR}/tools;BOOTH_PYTHON_DEPS=${BOOTH_PYTHON_DEPS};RUNTIME_AGENT_TEST_BUILD_DIR=${CMAKE_BINARY_DIR}")
     endforeach()
+    # The window switcher's tests wait for a test host to answer requests,
+    # which it does between frames: in a run beside other test files, a test
+    # host at niceness 10 left every request unanswered for 2 s at a time over
+    # 15 s. ctest runs this file with no other test beside it.
+    set_tests_properties(booth-stage-tests.window_toggle PROPERTIES RUN_SERIAL TRUE)
 
     # The request service, its desk, launcher and helpers, without a display.
     add_test(NAME booth-service-tests
