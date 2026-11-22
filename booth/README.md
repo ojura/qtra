@@ -320,10 +320,12 @@ and only these URL-encoded query fields, each supplied exactly once:
 | `expectedUri` | Actual current Spotify track URI |
 | `expectedDeviceId` | Exact current playback device ID |
 
-The service reads the lines of the songs that can start next before they start:
-the first `LYRICS_AHEAD` (four) distinct recordings in the queue, the next song
-and those three skips in a row reach, by their URI (`booth/service/server.py`,
-`Party.read_lyrics_ahead`, on a thread of its own). It keeps each answer by that
+The service reads the lines of the songs ahead before they start: the first
+`SONGS_AHEAD` (four) distinct recordings in the queue, the next song and those
+three skips in a row reach, by their URI (`booth/service/server.py`,
+`Party.songs_ahead` and `Party.read_lyrics_ahead`, on a thread of its own). It
+publishes the same set in its state as `ahead` (each song's `uri`, `uid` and
+`artUrl`), and the stage reads exactly those songs' covers. It keeps each answer by that
 URI, with the song playing's, and drops the rest as the queue moves, so it holds
 at most five answers. A read that fails waits a minute before it is tried
 again. Such a read names a recording, `{uri}`, and Spotify's client reads it by

@@ -43,16 +43,20 @@ AUDIO_ACT_MS = 10 * 60 * 1000
 # active work at once.
 WORK_LIMIT = 50
 OBSERVATION_TTL_MS = 10000
-# The lines of the songs that can start next are read before they start
-# (Party.read_lyrics_ahead) and kept by recording URI, so a song's lines are
-# there when it starts (read_lyrics attaches them). A song starts only from
-# the head of the queue, one place per skip, so the first LYRICS_AHEAD queued
-# songs are the next song and those three skips in a row reach; a read
-# through Spotify's client takes about a second, so a song further back is
-# read before a guest's skips reach it. The store holds at most
-# LYRICS_AHEAD + 1 answers (with the song playing), each bounded by
-# lyrics.MAX_TEXT characters.
-LYRICS_AHEAD = 4
+# The songs ahead: the ones the party gets ready for before they start. A
+# song starts only from the head of the queue, one place per skip, so the
+# first SONGS_AHEAD distinct queued recordings are the next song and those
+# three skips in a row reach. The service owns this set (Party.songs_ahead)
+# and publishes it in its state ('ahead', each song's uri, uid and artUrl):
+# the stage reads exactly these songs' covers, its cover cache holds them
+# with the song playing and the one before, and the service reads their lines
+# (Party.read_lyrics_ahead) and keeps them by recording URI, so a song's lines
+# are there when it starts (read_lyrics attaches them). A read through
+# Spotify's client takes about a second, so a song further back is read
+# before a guest's skips reach it. The store holds at most SONGS_AHEAD + 1
+# answers (with the song playing), each bounded by lyrics.MAX_TEXT
+# characters.
+SONGS_AHEAD = 4
 # How long a song whose read ahead failed waits before it is read again, and
 # how long the reader rests when every song it keeps has its lines.
 LYRICS_AHEAD_RETRY_MS = 60000
@@ -646,8 +650,9 @@ class Party:
             spotify['ageMs'] = max(0, now_ms() - observed) if valid_stamp else None
             spotify['stale'] = (not spotify.get('connected') or not valid_stamp
                                 or observed > now_ms() + 1000 or spotify['ageMs'] > OBSERVATION_TTL_MS)
+            ahead = [{key: song.get(key) for key in ('uri', 'uid', 'artUrl')} for song in self.songs_ahead()]
             result = {'revision': self.revision, 'nowPlaying': now_playing,
-                'queue': queue, 'scene': self.scene.copy(), 'caption': self.caption,
+                'queue': queue, 'ahead': ahead, 'scene': self.scene.copy(), 'caption': self.caption,
                 'mood': self._mood(), 'guestCount': sum(now_ms() - t < 90000 for t in self.guests.values()),
                 'requestUrl': self.request_url, 'qrPath': str(self.data / 'request-qr.png'),
                 'adminTokenFile': str(admin_token_file(self.data)),
@@ -771,24 +776,26 @@ class Party:
                 raise failure
             return {**result, 'requestId': request['requestId']}
 
-    def _lyrics_ahead_wanted(self):
-        """The first LYRICS_AHEAD distinct queued recordings, with their cover
-        and duration, while the caller holds Party.lock."""
+    def songs_ahead(self):
+        """The songs ahead (SONGS_AHEAD): the first distinct queued
+        recordings, with their uid, cover and duration, while the caller holds
+        Party.lock. The state publishes them as 'ahead', and the read ahead of
+        lyrics takes them from here."""
         wanted, seen = [], set()
         for item in self.playback.get('queue') or []:
-            if len(wanted) >= LYRICS_AHEAD:
+            if len(wanted) >= SONGS_AHEAD:
                 break
             uri = item.get('uri') if isinstance(item, dict) else None
             if isinstance(uri, str) and LYRICS_TRACK.fullmatch(uri) and uri not in seen:
                 seen.add(uri)
-                wanted.append({key: item.get(key) for key in ('uri', 'artUrl', 'durationMs')})
+                wanted.append({key: item.get(key) for key in ('uri', 'uid', 'artUrl', 'durationMs')})
         return wanted
 
     def _lyrics_ahead_next(self):
         """Keeps only the lines of the queued songs read ahead and of the song
         playing, and names the next queued song whose lines to read."""
         with self.lock:
-            wanted = self._lyrics_ahead_wanted()
+            wanted = self.songs_ahead()
             playing = (self.playback.get('nowPlaying') or {}).get('uri')
             keep = {item['uri'] for item in wanted} | ({playing} if playing else set())
             stamp = now_ms()
@@ -824,7 +831,7 @@ class Party:
         recording with its answer's kind and length, and the recordings whose
         read failed, with when."""
         with self.lock:
-            return {'bound': LYRICS_AHEAD, 'retryMs': LYRICS_AHEAD_RETRY_MS,
+            return {'bound': SONGS_AHEAD, 'retryMs': LYRICS_AHEAD_RETRY_MS,
                     'kept': [{'uri': uri, 'availability': value.get('availability'), 'timing': value.get('timing'),
                               'lines': len(value.get('lines') or [])} for uri, value in self.lyrics_ahead.items()],
                     'failed': [{'uri': uri, 'at': at} for uri, at in self.lyrics_ahead_failed.items()]}

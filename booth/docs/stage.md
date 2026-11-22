@@ -471,17 +471,21 @@ to the service (`/api/admin/karaoke`, `command:"stage"`) at once and every 10
 seconds, and reports `active:false` when it stops; status `karaokeReport` shows the
 last report and the service's answer.
 
-Artwork uses `nowPlaying.artUrl` (or a supplied `image` URL), an eight-image cache,
-a 2MiB response cap, a 4096-pixel source-side limit, and a 320-pixel decoded image.
-Covers are read into the cache, one read per address at a time: the current song's
-when the cache lacks it, and those of the songs on the queue strip (the next song
-and those the next skips reach, `QueueStrip::mostCards`) as soon as they are on it,
-so the card shows a song's cover together with its title even after a skip or
-two. The previous song's cover stays in the cache from when it played. The cache
-holds all of these with the playing song's (a compile-time check states it); a song
-further back is read when the strip reaches it. A cover that still arrives after
+Artwork uses `nowPlaying.artUrl` (or a supplied `image` URL), a 2MiB response cap,
+a 4096-pixel source-side limit, and a 320-pixel decoded image. Covers are read into
+a cache, one read per address at a time: the current song's when the cache lacks
+it, and those of the songs ahead as soon as the service names them. The service
+owns that set (its state's `ahead`, `SONGS_AHEAD` in `booth/service/server.py`:
+the next song and those the next skips reach), and the stage reads exactly its
+covers, so the card shows a song's cover together with its title even after a
+skip or two, and the stage and the service cannot disagree on which songs are
+ahead. The cache holds the songs ahead with the playing song's cover and the one
+before's (`Cover::besidesAhead`, so its limit follows the set), and keeps a cover
+only for the song playing or a song ahead: one that arrives after its song left
+both takes no place. A cover that still arrives after
 its song fades in over the note. Status lists the reads in flight as
-`artwork.reading`, the strip's bound as `artwork.ahead` and the cover's strength
+`artwork.reading`, the number of songs ahead as `artwork.ahead`, the cache's limit
+as `artwork.cacheLimit` and the cover's strength
 as `artwork.shown`.
 Painting performs no network or file work; a failed cover keeps a musical placeholder.
 

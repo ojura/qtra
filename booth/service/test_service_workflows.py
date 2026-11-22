@@ -729,7 +729,7 @@ class ServiceWorkflows(unittest.TestCase):
 
     def test_lines_read_ahead_are_there_when_their_song_starts(self):
         """The service reads the lines of the songs that can start next by
-        their recording URI before they start (LYRICS_AHEAD of them), keeps
+        their recording URI before they start (SONGS_AHEAD of them), keeps
         them by that URI, and attaches them to the occurrence when it plays,
         so the stage's first read for a new song answers at once."""
         uris = ['spotify:track:' + letter * 22 for letter in 'cdefgh']
@@ -746,10 +746,10 @@ class ServiceWorkflows(unittest.TestCase):
             for _ in range(len(uris) + 2):
                 if not self.party.read_lyrics_ahead():
                     break
-        self.assertEqual(read, uris[:server.LYRICS_AHEAD], 'the songs past the bound were read, or the first ones were not')
-        self.assertEqual(set(self.party.lyrics_ahead), set(uris[:server.LYRICS_AHEAD]))
+        self.assertEqual(read, uris[:server.SONGS_AHEAD], 'the songs past the bound were read, or the first ones were not')
+        self.assertEqual(set(self.party.lyrics_ahead), set(uris[:server.SONGS_AHEAD]))
         health = self.http('/health')[1]['lyricsAhead']
-        self.assertEqual((health['bound'], [kept['uri'] for kept in health['kept']]), (server.LYRICS_AHEAD, uris[:server.LYRICS_AHEAD]))
+        self.assertEqual((health['bound'], [kept['uri'] for kept in health['kept']]), (server.SONGS_AHEAD, uris[:server.SONGS_AHEAD]))
         self.assertNotIn('Lines of', json.dumps(health), 'the health answer showed lyric text')
 
         # Two skips: the song that starts is the third queued one.
@@ -762,10 +762,10 @@ class ServiceWorkflows(unittest.TestCase):
         self.assertEqual(status, 200, result)
         self.assertEqual(result['target'], {'uid': 'started-occurrence', 'uri': uris[2], 'deviceId': 'fixture-device'})
         self.assertEqual(result['lines'][0]['text'], 'Lines of e.')
-        # The store keeps the song playing and the next LYRICS_AHEAD queued.
+        # The store keeps the song playing and the next SONGS_AHEAD queued.
         with patch.object(self.party.lyrics_reader, 'read_recording', side_effect=read_recording):
             self.party.read_lyrics_ahead()
-        self.assertEqual(set(self.party.lyrics_ahead), {uris[2], *uris[3:3 + server.LYRICS_AHEAD]})
+        self.assertEqual(set(self.party.lyrics_ahead), {uris[2], *uris[3:3 + server.SONGS_AHEAD]})
         self.assertNotIn(uris[0], self.party.lyrics_ahead)
 
         # Lines kept under the playing URI but read for another recording are
@@ -776,6 +776,25 @@ class ServiceWorkflows(unittest.TestCase):
         self.assertNotIn('another song', json.dumps(result))
         self.assertEqual(self.client.control_calls, [])
 
+    def test_the_state_publishes_the_songs_ahead_that_the_lyrics_are_read_for(self):
+        """The service owns the songs ahead (Party.songs_ahead): the state
+        publishes them as 'ahead', which the stage reads covers for, and the
+        read ahead of lyrics takes the same songs, so the two cannot
+        disagree."""
+        uris = ['spotify:track:' + letter * 22 for letter in 'mnopqr']
+        queue = [{**track(uri), 'uid': f'ahead-{i}', 'artUrl': f'https://fixture.invalid/art/{i}'} for i, uri in enumerate(uris)]
+        queue.insert(1, {**queue[0], 'uid': 'ahead-again'})  # the same recording twice counts once
+        self.client.queue = queue
+        self.party._refresh()
+        ahead = self.party.snapshot()['ahead']
+        expected = [item for i, item in enumerate(queue) if i != 1][:server.SONGS_AHEAD]
+        self.assertEqual([song['uri'] for song in ahead], [item['uri'] for item in expected])
+        self.assertEqual([song['artUrl'] for song in ahead], [item['artUrl'] for item in expected])
+        self.assertEqual([song['uid'] for song in ahead], [item.get('uid') for item in expected])
+        with self.party.lock:
+            read = [song['uri'] for song in self.party.songs_ahead()]
+        self.assertEqual(read, [song['uri'] for song in ahead], 'the lyrics are read for other songs than the state publishes')
+
     def test_a_failed_read_ahead_waits_before_it_is_tried_again(self):
         uri = 'spotify:track:' + 'k' * 22
         self.client.queue = [{**track(uri), 'uid': 'queued-k', 'artUrl': 'https://fixture.invalid/art/k'}]
@@ -783,7 +802,7 @@ class ServiceWorkflows(unittest.TestCase):
         with patch.object(self.party.lyrics_reader, 'read_recording', side_effect=server.LyricsReadError('Fixture failure.')) as provider:
             self.assertTrue(self.party.read_lyrics_ahead())
             self.assertFalse(self.party.read_lyrics_ahead(), 'a failed read was tried again at once')
-            self.stamp += server.LYRICS_AHEAD_RETRY_MS
+            self.stamp += server.SONGS_AHEAD_RETRY_MS
             self.assertTrue(self.party.read_lyrics_ahead())
         self.assertEqual(provider.call_count, 2)
         self.assertEqual(self.party.lyrics_ahead, {})

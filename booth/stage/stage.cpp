@@ -320,9 +320,12 @@ double requestCardWidth(double width, double u)
 // most largestBytes, its image at most largestSide pixels on a side. A
 // download gives up after downloadMs; a failed one is tried again after
 // retryMs. The stage's song card decodes it at cardSide pixels and keeps
-// cachedCovers of them; the desk's search results at resultSide.
+// the covers of the songs ahead with the one playing and the one before
+// (besidesAhead); the desk's search results at resultSide.
 struct Cover {
-    static constexpr int longestUrl = 2048, largestSide = 4096, downloadMs = 8000, retryMs = 30000, cardSide = 320, resultSide = 144, cachedCovers = 8;
+    static constexpr int longestUrl = 2048, largestSide = 4096, downloadMs = 8000, retryMs = 30000, cardSide = 320, resultSide = 144;
+    // The covers the cache holds besides the songs ahead: the song playing's and the one before's.
+    static constexpr int besidesAhead = 2;
     static constexpr qsizetype largestBytes = 2 * 1024 * 1024;
     static QString tooLarge() { return QStringLiteral("Cover exceeds %1 MiB").arg(largestBytes / (1024 * 1024)); }
 };
@@ -4523,7 +4526,7 @@ public:
         const QJsonObject now = state.value(QStringLiteral("nowPlaying")).toObject();
         updateTrackClock(now);
         loadArtwork(now);
-        readCoversAhead(state.value(QStringLiteral("queue")).toArray());
+        readCoversAhead(state.value(QStringLiteral("ahead")).toArray());
         const QString track = text(now, "uri", text(now, "id", text(now, "title") + text(now, "artist")));
         if (!text(now, "title").isEmpty() && track != lastTrack_) {
             lastTrack_ = track;
@@ -4580,7 +4583,7 @@ public:
             {QStringLiteral("url"), artworkUrl_}, {QStringLiteral("error"), artworkError_},
             {QStringLiteral("cacheSize"), artworkCache_.size()}, {QStringLiteral("busy"), coverReads_.contains(artworkUrl_)},
             {QStringLiteral("reading"), QJsonArray::fromStringList(coverReads_.keys())}, {QStringLiteral("shown"), coverShown_.value()},
-            {QStringLiteral("ahead"), coversAhead}});
+            {QStringLiteral("ahead"), state_.value(QStringLiteral("ahead")).toArray().size()}, {QStringLiteral("cacheLimit"), artworkCache_.maxCost()}});
         const auto control = playbackView();
         const QRect r = playbackButton_->geometry();
         result.insert(QStringLiteral("playbackControl"), QJsonObject{{QStringLiteral("enabled"), control.enabled},
@@ -5920,20 +5923,19 @@ private:
         if (artwork_.isNull() || coverRect_.isEmpty()) return;
         p.save(); p.setOpacity(coverCardOpacity_ * coverShown_.value()); drawCover(p, coverRect_); p.restore();
     }
-    // The songs that can start next are the ones on the queue strip: the
-    // next song, and those the next skips reach, which a guest sees there
-    // (QueueStrip::mostCards). Their covers are read as soon as they are on
-    // the strip, so a song that starts after a skip or two has its cover.
-    // The song before the one playing keeps its cover in the cache from when
-    // it played, since a change of the queue adds at most a few covers; the
-    // cache holds all of them (aheadFits). A song further back is read when
-    // the strip reaches it.
-    static constexpr int coversAhead = QueueStrip::mostCards;
-    static constexpr bool aheadFits = coversAhead + 2 <= Cover::cachedCovers; // ahead, playing and previous
-    static_assert(aheadFits, "the cover cache must hold the covers read ahead with the playing and the previous song's");
-    void readCoversAhead(const QJsonArray& queue)
+    // The songs ahead are the service's to name (its state's 'ahead',
+    // booth/service/server.py SONGS_AHEAD): the next song and those the next
+    // skips reach. The stage reads exactly their covers as soon as they are
+    // named, so a song that starts after a skip or two has its cover, and the
+    // cache holds them with the song playing's and the one before's
+    // (besidesAhead), which keeps its cover from when it played. A song
+    // further back is read when the service names it.
+    void readCoversAhead(const QJsonArray& ahead)
     {
-        for (qsizetype i = 0; i < std::min<qsizetype>(queue.size(), coversAhead); ++i) readCover(coverUrl(queue[i].toObject()));
+        coversAhead_.clear();
+        for (const auto& song : ahead) if (const QString url = coverUrl(song.toObject()); !url.isEmpty()) coversAhead_.insert(url);
+        artworkCache_.setMaxCost(int(ahead.size()) + Cover::besidesAhead);
+        for (const auto& url : std::as_const(coversAhead_)) readCover(url);
     }
     void readCover(const QString& wanted)
     {
@@ -5952,7 +5954,11 @@ private:
             QImage cover;
             if (reply->error() == QNetworkReply::NoError && error->isEmpty()) cover = decodeCover(*bytes, Cover::cardSide, *error);
             else if (error->isEmpty()) *error = reply->errorString();
-            if (!cover.isNull()) { artworkCache_.insert(wanted, new QImage(cover)); coverRetryAt_.remove(wanted); }
+            // A cover is kept for the song playing or a song ahead; one that
+            // arrives after its song left both is not, so it takes no place
+            // in the cache from the ones it holds.
+            if (!cover.isNull() && (wanted == artworkUrl_ || coversAhead_.contains(wanted))) { artworkCache_.insert(wanted, new QImage(cover)); coverRetryAt_.remove(wanted); }
+            else if (!cover.isNull()) coverRetryAt_.remove(wanted);
             else coverRetryAt_.insert(wanted, QDateTime::currentMSecsSinceEpoch() + Cover::retryMs);
             if (wanted == artworkUrl_) { artwork_ = cover; artworkError_ = *error; invalidateLayer(); }
             reply->deleteLater();
@@ -8855,7 +8861,8 @@ private:
     int passageSprites_ = 0;
     QString restKey_;                                      // which moving elements were at rest when the layer was drawn
     QHash<QString, qint64> coverRetryAt_;                  // when a cover whose read failed may be read again
-    QCache<QString, QImage> artworkCache_{Cover::cachedCovers};
+    QCache<QString, QImage> artworkCache_{Cover::besidesAhead};  // its limit follows the songs ahead (readCoversAhead)
+    QSet<QString> coversAhead_;                                   // the covers of the songs ahead, as the service names them
     QImage artwork_;
     QString artworkUrl_, artworkError_;
     qint64 playbackRefreshAfter_ = 0;

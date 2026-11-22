@@ -3290,27 +3290,34 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.state["nowPlaying"].update(uid="cover-0", artUrl=base + "/cover/0.png")
         self.state["queue"] = [{"uid": f"cover-{i}", "title": f"Original queued song {i}", "artist": "Private fixture band",
                                 "status": "queued", "artUrl": base + f"/cover/{i}.png"} for i in range(1, 6)]
+        # The service names the songs ahead (server.py SONGS_AHEAD); the stage
+        # reads exactly their covers, so the two cannot disagree.
+        def name_ahead():
+            self.state["ahead"] = [{"uid": track["uid"], "artUrl": track["artUrl"]} for track in self.state["queue"][:4]]
+        name_ahead()
         self.write_state(); self.run_stage(stateFile=str(self.state_file), fullscreen=False)
         ahead = self.run_stage()["artwork"]["ahead"]
+        self.assertEqual(ahead, len(self.state["ahead"]))
+        self.assertEqual(self.run_stage()["artwork"]["cacheLimit"], ahead + 2)
         read = lambda: {path for path, unused in self.server.cover_requests}
         self.eventually(lambda: {f"/cover/{i}.png" for i in range(0, ahead + 1)} <= read(),
-                        "the covers of the songs on the strip were not read ahead")
+                        "the covers of the songs ahead were not read")
         self.eventually(lambda: not self.run_stage()["artwork"]["reading"], "the cover reads did not finish")
-        self.assertNotIn(f"/cover/{ahead + 1}.png", read(), "a cover past the strip was read")
+        self.assertNotIn(f"/cover/{ahead + 1}.png", read(), "a cover of a song the service did not name was read")
         requests = len(self.server.cover_requests)
         # Two skips: the song that starts was not the next one.
         self.state["revision"] += 1
         self.state["nowPlaying"].update(uid="cover-2", title="Original queued song 2", artUrl=base + "/cover/2.png")
         self.state["queue"] = self.state["queue"][2:]
+        name_ahead()
         self.write_state()
         self.eventually(lambda: self.run_stage()["artwork"]["url"] == base + "/cover/2.png", "the song did not start")
         artwork = self.run_stage()["artwork"]
         self.assertTrue(artwork["loaded"], "the card waited for a cover it had read")
         self.assertEqual(artwork["shown"], 1, "a cover read before its song came in late")
         self.assertNotIn("/cover/2.png", [path for path, unused in self.server.cover_requests[requests:]], "the started song's cover was read again")
-        # The song the strip reaches now is read ahead in turn.
-        self.assertEqual(ahead, 4, "the fixture's five queued songs assume a strip of four")
-        self.eventually(lambda: "/cover/5.png" in read(), "the strip's new song was not read ahead")
+        # The song the service names now is read ahead in turn.
+        self.eventually(lambda: "/cover/5.png" in read(), "the newly named song's cover was not read ahead")
 
     def test_artwork_cache_stale_reply_and_four_upcoming_cards(self):
         base = f"http://127.0.0.1:{self.server.server_port}"
@@ -3354,7 +3361,11 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         for i in range(9):
             cover(f"/cover/cache-{i}.png")
             self.eventually(lambda: self.run_stage()["artwork"]["loaded"], "bounded-cache fixture cover did not load")
-        self.assertEqual(self.run_stage()["artwork"]["cacheSize"], 8)
+        artwork = self.run_stage()["artwork"]
+        # The cache holds the songs ahead (none named in this fixture) with the
+        # song playing's cover and the one before's.
+        self.assertEqual(artwork["cacheLimit"], artwork["ahead"] + 2)
+        self.assertEqual(artwork["cacheSize"], artwork["cacheLimit"])
         self.server.covers["/cover/large.png"] = b"x" * (2 * 1024 * 1024 + 1)
         cover("/cover/large.png")
         self.eventually(lambda: bool(self.run_stage()["artwork"]["error"]), "oversized cover was not rejected")
