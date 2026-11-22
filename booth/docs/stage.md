@@ -888,7 +888,8 @@ interval, such as `timer: QTimer 1500 ms`. A scene provider (`addOwner`,
 moves, resizes, restyles or raises there is repainted in a pass of its own:
 `sceneDepth.providerWidgetChanges` counts each such change by the provider's owner
 and by the change, with the last 16. Modules change their widgets in their frame
-step instead, and the scene shows and hides its own front layer there too. The desk's own work every 250 ms
+step instead, as the dance places its lens button, and the scene shows and hides
+its own front layer there too. The desk's own work every 250 ms
 (its badges, the DJ's presence, the console's running rows, the return to the
 chat's end when idle) steps on the same clock through the stage's frame step, and
 so do the DJ's presence and the line above the transcript, including the

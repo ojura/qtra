@@ -366,6 +366,10 @@ public:
             if (des_ && isVisible() && width() > 2 && height() > 2) { mirror_.refresh(des_); view_.prepare(mirror_, width(), height(), devicePixelRatioF()); }
         });
         scene_->addOwner(this, [this](scene::Frame& frame) { submit(frame); });
+        // The lens button is a widget: it is placed, shown and hidden in the
+        // scene's frame step, not in submit, which runs inside the cube's
+        // paint (scene providerWidgetChanges).
+        scene_->onFrame(this, [this] { placeLensButton(); });
         formations_ = party::Formations::acquire(cube, this);
         if (formations_) formations_->setProvider(this, [this] { return formation(); });
         commands_ = party::Commands::acquire(cube, this);
@@ -551,7 +555,6 @@ private:
                     frame.add(fan.name, scene::groundDepth(fan.at.y() / h), [&](QPainter& p) { drawFan(p, fan, placementOf(fan), t); });
         }
         submitConfetti(frame, w, h, u, t);
-        placeLensButton();
         submitBurst(frame, w, h, u, t);
         ++frames_; drawMs_ = work.nsecsElapsed() / nsPerMs;
     }
