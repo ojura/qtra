@@ -1,10 +1,15 @@
-// The module that puts a change into a function the compiler inlined.
+// The module that rebinds a set of a running host's functions to code rebuilt
+// for it: a change put into a function the compiler inlined
+// (tools/inline_patch.py), or a translation unit brought to the tree's version
+// in a host built before it (tools/deliver_units.py).
 //
-// tools/inline_patch.py builds one of these per change: every function of the
-// set that holds a copy of the target is compiled again from the host's own
-// translation unit with the change in the target's body, and linked here. This
-// file is the part every such module shares, and the table it is compiled with
-// (-include, generated) says what this one holds:
+// For a change, every function of the set that holds a copy of the target is
+// compiled again from the host's own translation unit with the change in the
+// target's body, and linked here. For a delivery, the functions that differ
+// between the unit as the host was built and the unit as the tree has it are
+// compiled from the tree and linked here, with adapters for base functions the
+// tree no longer has. This file is the part every such module shares, and the
+// table it is compiled with (-include, generated) says what this one holds:
 //
 //   QTRA_INLINE_TARGET          the function the change is in
 //   QTRA_INLINE_MODULE_BASE     where the module was linked to be loaded, which
@@ -15,8 +20,45 @@
 //                               member; entry members are redirected at their
 //                               entry, the others are reached only through them
 //   QTRA_INLINE_PROBES(X)       X(kind, message): what the change does
-//                               (printf, counter, timer)
+//                               (printf, counter, timer); none for a delivery
 //   QTRA_INLINE_RANGE_COUNT     how many code ranges the rebuilt functions have
+//
+// and for a delivery, each optional:
+//
+//   QTRA_DELIVERY_WORDS(X)      X(caller, spelled, replacement, host address of
+//                               the word, host address of the function): data words that
+//                               hold the address of a member whose entry cannot
+//                               be redirected, bound after the set through
+//                               patch_bind_slot ("&name@0x<offset>",
+//                               src/agent/got_site.h), all or none with it
+//   QTRA_DELIVERY_RETIRED(X)    X(name, host address, size, image): host objects
+//                               the tree no longer has; bind refuses unless the
+//                               bytes of each in memory equal its initial bytes
+//                               as stored in the executable file (image 0: zeros,
+//                               for .bss; 1: the file's bytes), which shows that
+//                               the host never wrote to it
+//   QTRA_DELIVERY_OWN(X)        X(name, symbol, size, blocksRelease): this
+//                               module's own objects; taken as they are when the
+//                               module is loaded. Release refuses while one that
+//                               blocks release differs, because the host's own
+//                               code cannot read the state it holds; one that
+//                               only functions the tree alone has use (a cache
+//                               of something read from the process) does not
+//                               block it (tools/deliver_units.py,
+//                               own_blocks_release)
+//   QTRA_DELIVERY_PRECONDITION  an extern "C" const char* (void) of the
+//                               delivery's inputs: null when the host is in the
+//                               state the delivery starts from, else why not
+//   QTRA_DELIVERY_AT_BIND       an extern "C" const char* (const RuntimeAgentHost*)
+//                               of the delivery's inputs, run once after the set
+//                               and its words are bound: it does again, for the
+//                               tree's version, what a function that ran only at
+//                               the host's start did (registers a command,
+//                               rebuilds a table); null when done, else why not,
+//                               and then the set and its words are unbound again
+//                               (undoing its own partial work is the input's)
+//   QTRA_DELIVERY_IDENTITY      a JSON text: what each member is in the base
+//                               and in the tree, for status
 //
 // Requests: {"action": "bind" | "unbind" | "status"}. bind refuses unless the
 // module sits at QTRA_INLINE_MODULE_BASE and the host's entries are where the
@@ -33,11 +75,18 @@
 
 #include "agent/address_text.h"
 #include "agent/agent_abi.h"
+#include "agent/elf_object.h"
+#include "agent/got_site.h"
 #include "agent/module_handover.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QStringList>
+
+#include <algorithm>
+#include <string>
+#include <vector>
 
 #include <atomic>
 #include <cstdarg>
@@ -47,6 +96,7 @@
 #include <cstring>
 #include <ctime>
 
+#include <sys/mman.h>
 #include <unistd.h>
 
 extern "C" {
@@ -90,17 +140,166 @@ struct Probe {
     const char* message;
 };
 
+#ifndef QTRA_INLINE_PROBES
+#define QTRA_INLINE_PROBES(X)
+#endif
 #define QTRA_PROBE(kind, message) Probe{kind, message},
-const Probe probes[] = {QTRA_INLINE_PROBES(QTRA_PROBE)};
+// The last element ends the table, so a delivery with no probe has one.
+const Probe probes[] = {QTRA_INLINE_PROBES(QTRA_PROBE) Probe{nullptr, nullptr}};
 #undef QTRA_PROBE
-constexpr std::size_t probeCount = sizeof probes / sizeof probes[0];
+constexpr std::size_t probeCount = sizeof probes / sizeof probes[0] - 1;
 
 // Counted per probe and per run of rebuilt code the probe was reached from,
 // the last slot for a call site outside every run.
 constexpr std::size_t slotCount = QTRA_INLINE_RANGE_COUNT + 1;
-std::atomic<unsigned long long> hits[probeCount][slotCount];
-std::atomic<unsigned long long> totalNs[probeCount];
-std::atomic<unsigned long long> maxNs[probeCount];
+std::atomic<unsigned long long> hits[probeCount + 1][slotCount];
+std::atomic<unsigned long long> totalNs[probeCount + 1];
+std::atomic<unsigned long long> maxNs[probeCount + 1];
+
+// The delivery's tables (above), each ended by an empty element.
+#ifndef QTRA_DELIVERY_WORDS
+#define QTRA_DELIVERY_WORDS(X)
+#endif
+#ifndef QTRA_DELIVERY_RETIRED
+#define QTRA_DELIVERY_RETIRED(X)
+#endif
+#ifndef QTRA_DELIVERY_OWN
+#define QTRA_DELIVERY_OWN(X)
+#endif
+#ifndef QTRA_DELIVERY_IDENTITY
+#define QTRA_DELIVERY_IDENTITY "{}"
+#endif
+
+#define QTRA_DECLARE_WORD(caller, spelled, symbol, word, function) \
+    extern "C" char symbol[] __attribute__((visibility("hidden")));
+QTRA_DELIVERY_WORDS(QTRA_DECLARE_WORD)
+#undef QTRA_DECLARE_WORD
+#define QTRA_DECLARE_OWN(name, symbol, size, blocks) \
+    extern "C" char symbol[] __attribute__((visibility("hidden")));
+QTRA_DELIVERY_OWN(QTRA_DECLARE_OWN)
+#undef QTRA_DECLARE_OWN
+#ifdef QTRA_DELIVERY_AT_BIND
+extern "C" const char* QTRA_DELIVERY_AT_BIND(const RuntimeAgentHost* host) __attribute__((visibility("hidden")));
+#endif
+bool atBindRan = false;
+#ifdef QTRA_DELIVERY_PRECONDITION
+extern "C" const char* QTRA_DELIVERY_PRECONDITION() __attribute__((visibility("hidden")));
+#endif
+
+struct Word {
+    const char* caller;
+    const char* spelled;
+    void* replacement;
+    std::uintptr_t at;
+    std::uintptr_t function;
+};
+#define QTRA_WORD(caller, spelled, symbol, word, function) Word{caller, spelled, symbol, word, function},
+const Word words[] = {QTRA_DELIVERY_WORDS(QTRA_WORD) Word{nullptr, nullptr, nullptr, 0, 0}};
+#undef QTRA_WORD
+constexpr std::size_t wordCount = sizeof words / sizeof words[0] - 1;
+RuntimeAgentPatchBinding wordBound[wordCount + 1]{};
+std::size_t wordsBound = 0;
+
+struct Retired {
+    const char* name;
+    std::uintptr_t host;
+    std::size_t size;
+    int image;
+};
+#define QTRA_RETIRED(name, host, size, image) Retired{name, host, size, image},
+const Retired retired[] = {QTRA_DELIVERY_RETIRED(QTRA_RETIRED) Retired{nullptr, 0, 0, 0}};
+#undef QTRA_RETIRED
+constexpr std::size_t retiredCount = sizeof retired / sizeof retired[0] - 1;
+
+struct Own {
+    const char* name;
+    const char* at;
+    std::size_t size;
+    bool blocksRelease;
+};
+#define QTRA_OWN(name, symbol, size, blocks) Own{name, symbol, size, blocks},
+const Own owned[] = {QTRA_DELIVERY_OWN(QTRA_OWN) Own{nullptr, nullptr, 0, false}};
+#undef QTRA_OWN
+constexpr std::size_t ownCount = sizeof owned / sizeof owned[0] - 1;
+
+// Each own object as it was when the loader finished with this module, before
+// anything in it ran: what it holds while nothing of the set has stored
+// state the host's code cannot read.
+struct OwnImage {
+    OwnImage()
+    {
+        for (std::size_t index = 0; index < ownCount; ++index) {
+            bytes[index] = QByteArray(owned[index].at, static_cast<qsizetype>(owned[index].size));
+        }
+    }
+    QByteArray bytes[ownCount + 1];
+};
+const OwnImage& ownImage()
+{
+    static const OwnImage taken;
+    return taken;
+}
+// Taken when the module is loaded.
+[[maybe_unused]] const OwnImage& ownImageAtLoad = ownImage();
+
+// The own objects that differ from their image now, by name: every one, or
+// only those that block release.
+QStringList ownChanged(const bool blockingOnly = false)
+{
+    QStringList changed;
+    for (std::size_t index = 0; index < ownCount; ++index) {
+        if (blockingOnly && !owned[index].blocksRelease) {
+            continue;
+        }
+        if (QByteArray(owned[index].at, static_cast<qsizetype>(owned[index].size)) != ownImage().bytes[index]) {
+            changed.append(QString::fromLatin1(owned[index].name));
+        }
+    }
+    return changed;
+}
+
+// The retired host objects whose bytes in memory differ from their initial
+// bytes as stored in the executable file.
+QStringList retiredWritten(const RuntimeAgentHost* host)
+{
+    QStringList written;
+    for (std::size_t index = 0; index < retiredCount; ++index) {
+        const Retired& object = retired[index];
+        const auto* bytes = reinterpret_cast<const unsigned char*>(object.host);
+        bool same = true;
+        if (object.image == 0) {
+            for (std::size_t at = 0; at < object.size && same; ++at) {
+                same = bytes[at] == 0;
+            }
+        } else {
+#ifdef QTRA_DELIVERY_FILE_IMAGES
+            // The words stored at that address in the executable file
+            // (src/agent/elf_object.cpp, compiled into this module for it).
+            std::vector<std::uintptr_t> addresses;
+            for (std::size_t at = 0; at < object.size; at += sizeof(std::uint64_t)) {
+                addresses.push_back(object.host + at);
+            }
+            std::vector<std::uint64_t> file;
+            std::string why;
+            same = runtime_agent::fileWordsAt(reinterpret_cast<const void*>(object.host), addresses, file, why);
+            for (std::size_t word = 0; same && word < file.size(); ++word) {
+                const std::size_t length = std::min<std::size_t>(sizeof(std::uint64_t),
+                                                                 object.size - word * sizeof(std::uint64_t));
+                same = std::memcmp(bytes + word * sizeof(std::uint64_t), &file[word], length) == 0;
+            }
+#else
+            // Without the file reader compiled in, the module does not read
+            // the file's bytes, so it counts the object as written.
+            same = false;
+#endif
+        }
+        if (!same) {
+            written.append(QString::fromLatin1(object.name));
+        }
+    }
+    (void)host;
+    return written;
+}
 
 RuntimeAgentPatchBinding bound[memberCount]{};
 std::uint64_t boundIds[memberCount]{};
@@ -143,7 +342,15 @@ void say(const char* text, std::size_t length) noexcept
     }
 }
 
-QJsonObject statusOf()
+bool placed(const RuntimeAgentHost* host, QString& error);
+
+// The status reports each check that bind makes before it writes, so that a
+// procedure can read them before it asks for the bind: whether the module is
+// loaded at the address it was linked for and the entry members are at the
+// host addresses in the table (placed), whether each retired object's bytes
+// equal its initial bytes (equalsInitialBytes), and the delivery's
+// precondition.
+QJsonObject statusOf(const RuntimeAgentHost* host)
 {
     QJsonArray probeStates;
     for (std::size_t probe = 0; probe < probeCount; ++probe) {
@@ -186,13 +393,67 @@ QJsonObject statusOf()
              runtime_agent::addressText(member.replacement)},
         });
     }
-    return QJsonObject{
+    QJsonArray wordStates;
+    for (std::size_t index = 0; index < wordCount; ++index) {
+        // What the word holds now and the protection of its page, read here
+        // in the process: what a procedure checks before the bind and after.
+        void* const holds = std::atomic_ref<void*>(*reinterpret_cast<void**>(words[index].at))
+                                .load(std::memory_order_acquire);
+        int protection = 0;
+        std::string why;
+        const bool read = runtime_agent::pageProtectionOf(reinterpret_cast<void*>(words[index].at), protection, why);
+        wordStates.append(QJsonObject{
+            {QStringLiteral("caller"), QString::fromLatin1(words[index].caller)},
+            {QStringLiteral("word"), QString::fromLatin1(words[index].spelled)},
+            {QStringLiteral("at"), runtime_agent::hexText(words[index].at)},
+            {QStringLiteral("holds"), runtime_agent::addressText(holds)},
+            {QStringLiteral("holdsTheFunction"), reinterpret_cast<std::uintptr_t>(holds) == words[index].function},
+            {QStringLiteral("holdsTheReplacement"), holds == words[index].replacement},
+            {QStringLiteral("pageProtection"),
+             read ? QJsonValue(QStringLiteral("%1%2%3")
+                                   .arg((protection & PROT_READ) != 0 ? QLatin1Char('r') : QLatin1Char('-'))
+                                   .arg((protection & PROT_WRITE) != 0 ? QLatin1Char('w') : QLatin1Char('-'))
+                                   .arg((protection & PROT_EXEC) != 0 ? QLatin1Char('x') : QLatin1Char('-')))
+                  : QJsonValue(QString::fromStdString(why))},
+            {QStringLiteral("replacement"), runtime_agent::addressText(words[index].replacement)},
+            {QStringLiteral("bindingId"), index < wordsBound ? QJsonValue(QString::number(wordBound[index].id))
+                                                             : QJsonValue()},
+        });
+    }
+    QJsonArray retiredStates;
+    const QStringList written = retiredWritten(host);
+    for (std::size_t index = 0; index < retiredCount; ++index) {
+        const QString name = QString::fromLatin1(retired[index].name);
+        retiredStates.append(QJsonObject{
+            {QStringLiteral("name"), name},
+            {QStringLiteral("host"), runtime_agent::hexText(retired[index].host)},
+            {QStringLiteral("size"), static_cast<qint64>(retired[index].size)},
+            {QStringLiteral("equalsInitialBytes"), !written.contains(name)},
+        });
+    }
+    QString placement;
+    const bool isPlaced = placed(host, placement);
+    QJsonObject status{
         {QStringLiteral("target"), QStringLiteral(QTRA_INLINE_TARGET)},
         {QStringLiteral("bound"), boundCount > 0},
         {QStringLiteral("bindingIds"), ids},
         {QStringLiteral("members"), memberStates},
         {QStringLiteral("probes"), probeStates},
+        {QStringLiteral("words"), wordStates},
+        {QStringLiteral("retired"), retiredStates},
+        {QStringLiteral("ownChanged"), QJsonArray::fromStringList(ownChanged())},
+        {QStringLiteral("ownChangedBlockingRelease"), QJsonArray::fromStringList(ownChanged(true))},
+        {QStringLiteral("identity"), QJsonDocument::fromJson(QByteArray(QTRA_DELIVERY_IDENTITY)).object()},
+        {QStringLiteral("placed"), isPlaced},
+        {QStringLiteral("atBindRan"), atBindRan},
+        {QStringLiteral("placement"), isPlaced ? QJsonValue() : QJsonValue(placement)},
     };
+#ifdef QTRA_DELIVERY_PRECONDITION
+    // Null when the host is in the state the delivery starts from.
+    const char* why = QTRA_DELIVERY_PRECONDITION();
+    status.insert(QStringLiteral("precondition"), why != nullptr ? QJsonValue(QString::fromUtf8(why)) : QJsonValue());
+#endif
+    return status;
 }
 
 void finish(const RuntimeAgentHost* host, const QJsonObject& result)
@@ -232,6 +493,8 @@ bool placed(const RuntimeAgentHost* host, QString& error)
     return true;
 }
 
+std::int32_t unbindSet(const RuntimeAgentHost* host);
+
 void bindSet(const RuntimeAgentHost* host)
 {
     if (boundCount > 0) {
@@ -241,6 +504,24 @@ void bindSet(const RuntimeAgentHost* host)
     QString error;
     if (!placed(host, error)) {
         host->fail(host->invocation_context, error.toUtf8().constData());
+        return;
+    }
+#ifdef QTRA_DELIVERY_PRECONDITION
+    // The state the delivery starts from, by its own inputs.
+    if (const char* why = QTRA_DELIVERY_PRECONDITION(); why != nullptr) {
+        host->fail(host->invocation_context,
+                   (std::string("the host is not in the state this delivery starts from: ") + why).c_str());
+        return;
+    }
+#endif
+    if (const QStringList written = retiredWritten(host); !written.isEmpty()) {
+        host->fail(host->invocation_context,
+                   ("the bytes of host objects that the tree no longer has differ from their initial "
+                    "bytes in the executable file, so host code wrote to them, and the delivered code "
+                    "would not read that state: "
+                    + written.join(QStringLiteral(", ")))
+                       .toUtf8()
+                       .constData());
         return;
     }
     RuntimeAgentPatchRequest requests[memberCount]{};
@@ -259,7 +540,7 @@ void bindSet(const RuntimeAgentHost* host)
     std::uint32_t failed = 0;
     const std::int32_t code = host->patch_bind_set(host->agent_context, requests, count,
                                                    RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE, bound, &failed);
-    QJsonObject result = statusOf();
+    QJsonObject result = statusOf(host);
     result.insert(QStringLiteral("code"), code);
     if (code != RUNTIME_AGENT_PATCH_OK) {
         result.insert(QStringLiteral("failedIndex"), static_cast<int>(failed));
@@ -272,11 +553,51 @@ void bindSet(const RuntimeAgentHost* host)
         boundIds[index] = bound[index].id;
     }
     boundCount = count;
-    finish(host, statusOf());
+    // Then each word, and on a refusal every word bound so far and the set,
+    // so the set and its words are bound together or not at all.
+    for (wordsBound = 0; wordsBound < wordCount; ++wordsBound) {
+        const Word& word = words[wordsBound];
+        const std::int32_t wordCode = host->patch_bind_slot(host->agent_context, word.caller, word.spelled,
+                                                            word.replacement, &wordBound[wordsBound]);
+        if (wordCode == RUNTIME_AGENT_PATCH_OK) {
+            continue;
+        }
+        const std::size_t failedWord = wordsBound;
+        while (wordsBound > 0) {
+            (void)host->patch_unbind(host->agent_context, wordBound[--wordsBound].id);
+        }
+        (void)unbindSet(host);
+        QJsonObject refused = statusOf(host);
+        refused.insert(QStringLiteral("code"), wordCode);
+        refused.insert(QStringLiteral("failedWord"), QString::fromLatin1(words[failedWord].spelled));
+        finish(host, refused);
+        return;
+    }
+#ifdef QTRA_DELIVERY_AT_BIND
+    if (!atBindRan) {
+        if (const char* why = QTRA_DELIVERY_AT_BIND(host); why != nullptr) {
+            (void)unbindSet(host);
+            QJsonObject refused = statusOf(host);
+            refused.insert(QStringLiteral("atBindFailed"), QString::fromUtf8(why));
+            finish(host, refused);
+            return;
+        }
+        atBindRan = true;
+    }
+#endif
+    finish(host, statusOf(host));
 }
 
 std::int32_t unbindSet(const RuntimeAgentHost* host)
 {
+    // The words first, which reach members of the set.
+    while (wordsBound > 0) {
+        const std::int32_t code = host->patch_unbind(host->agent_context, wordBound[wordsBound - 1].id);
+        if (code != RUNTIME_AGENT_PATCH_OK) {
+            return code;
+        }
+        --wordsBound;
+    }
     if (boundCount == 0) {
         return RUNTIME_AGENT_PATCH_OK;
     }
@@ -288,6 +609,17 @@ std::int32_t unbindSet(const RuntimeAgentHost* host)
 }
 
 extern const RuntimeAgentSnippet descriptor;
+
+// Why the set stays bound: the host's own code would run again against state
+// that only this module's code reads.
+QByteArray refusalToRelease(const QStringList& changed)
+{
+    return ("the set stays bound: this module's own objects " + changed.join(QStringLiteral(", "))
+            + " hold state its code made, which the host's own code does not read; unbinding would "
+              "leave the host's code running beside that state, so a later call of it would act "
+              "without it")
+        .toUtf8();
+}
 
 void run(const RuntimeAgentHost* host)
 {
@@ -303,27 +635,35 @@ void run(const RuntimeAgentHost* host)
         return;
     }
     if (action == QStringLiteral("unbind")) {
+        if (const QStringList changed = ownChanged(true); !changed.isEmpty() && boundCount > 0) {
+            host->fail(host->invocation_context, refusalToRelease(changed).constData());
+            return;
+        }
         const std::int32_t code = unbindSet(host);
         if (boundCount == 0) {
             module_handover::markReleased(host, descriptor.name_utf8);
         }
-        QJsonObject result = statusOf();
+        QJsonObject result = statusOf(host);
         result.insert(QStringLiteral("code"), code);
         finish(host, result);
         return;
     }
-    finish(host, statusOf());
+    finish(host, statusOf(host));
 }
 
 void release(const RuntimeAgentHost* host)
 {
+    if (const QStringList changed = ownChanged(true); !changed.isEmpty() && boundCount > 0) {
+        host->fail(host->invocation_context, refusalToRelease(changed).constData());
+        return;
+    }
     const std::int32_t code = unbindSet(host);
     if (code != RUNTIME_AGENT_PATCH_OK) {
         host->fail(host->invocation_context, "releasing the set's bindings was refused");
         return;
     }
     module_handover::markReleased(host, descriptor.name_utf8);
-    finish(host, statusOf());
+    finish(host, statusOf(host));
 }
 
 const RuntimeAgentSnippet descriptor{

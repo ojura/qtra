@@ -54,7 +54,7 @@ import re
 import shlex
 import subprocess
 import sys
-from typing import Any
+from typing import Any, Iterable
 
 # Run as a script, this file is also the module inline_patch, so a module that
 # imports inline_patch gets this one, with the same classes.
@@ -333,6 +333,12 @@ BINDING_DIRECTIVES = {".globl", ".global", ".weak", ".hidden", ".local", ".prote
 DATA_DIRECTIVES = {".quad", ".long", ".4byte", ".8byte", ".value", ".word", ".short",
                    ".2byte", ".byte", ".uleb128", ".sleb128", ".dc.a", ".int"}
 BRANCHES = re.compile(r"^(call|jmp|j[a-z]+)[a-z]?$")
+# Words the assembler reads as prefixes of the instruction that follows on the
+# same line ("lock xaddl", "rep stosq", "notrack jmp *%rax"). They belong to
+# the mnemonic; the extractor does not read them as operands that refer to a
+# symbol.
+INSTRUCTION_PREFIXES = {"lock", "rep", "repe", "repz", "repne", "repnz", "notrack", "bnd", "data16",
+                        "addr32", "rex64", "xacquire", "xrelease"}
 TLS_RELOCATIONS = {"@tlsgd", "@tlsld", "@dtpoff", "@gottpoff", "@tpoff", "@dtpmod",
                    "@tlsdesc", "@indntpoff", "@ntpoff"}
 # Names the compiler gives copies and constants it made itself. Another
@@ -461,11 +467,25 @@ class Extractor:
     the host does not have, and binds the rest to the host."""
 
     def __init__(self, unit: AssemblyUnit, image: HostImage, source: str,
-                 members: dict[str, str], module_base: int, host_base: int) -> None:
+                 members: dict[str, str], module_base: int, host_base: int,
+                 member_addresses: bool = False, exported: dict[str, str] | None = None,
+                 own_names: Iterable[str] = ()) -> None:
         self.unit = unit
         self.image = image
         self.source = source            # the basename the host's FILE symbol has
         self.members = members          # host name -> module symbol, for every member
+        # Whether a member's address, taken outside a branch, is the module's
+        # copy: for a delivery, whose members are other code than the host's.
+        # A change keeps the host's, so the function's address stays its own.
+        self.member_addresses = member_addresses
+        # Names the unit defines that other objects of the module reach, by the
+        # hidden alias each gets (an own object for the module's table, a
+        # tree-only function an adapter calls).
+        self.exported = exported if exported is not None else {}
+        # Objects the host has that the rebuilt code takes as the module's own
+        # nonetheless: for a delivery, a read-only object whose initial content
+        # the tree changed.
+        self.own_names = set(own_names)
         self.module_base = module_base
         self.host_base = host_base
         self.taken: set[int] = set()
@@ -505,10 +525,14 @@ class Extractor:
 
     def resolve(self, symbol: str, relocation: str, branch: bool) -> str | None:
         """The name to write for symbol, or None to leave it."""
-        if symbol in self.members and branch:
+        if symbol in self.members and (branch or self.member_addresses):
             self._record(symbol, "member", "module")
             return self.members[symbol]
         if symbol in ("__ehdr_start", "_GLOBAL_OFFSET_TABLE_") or symbol.startswith("__qtra_"):
+            return None
+        if symbol in self.own_names and self.unit.defines(symbol):
+            self._take(symbol)
+            self._record(symbol, kind_of(symbol, not self.unit.is_global(symbol), False), "module")
             return None
         host = self.host_symbol(symbol)
         is_function = self.unit.types.get(symbol) == "@function" or (
@@ -592,13 +616,17 @@ class Extractor:
             return line
         if not stripped or LABEL.match(line) or stripped.startswith("#"):
             return line
-        parts = stripped.split(None, 1)
-        mnemonic = parts[0]
-        branch = bool(BRANCHES.match(mnemonic)) and len(parts) > 1 and "*" not in parts[1]
+        words = stripped.split()
+        while len(words) > 1 and words[0] in INSTRUCTION_PREFIXES:
+            words.pop(0)
+        mnemonic, operands = words[0], " ".join(words[1:])
+        branch = bool(BRANCHES.match(mnemonic)) and bool(operands) and "*" not in operands
         return self._rewrite_operands(line, branch=branch)
 
     def _rewrite_operands(self, line: str, branch: bool) -> str:
-        match = re.match(r"^(\s*\S+)(\s*)(.*)$", line)
+        # The mnemonic with its prefixes, then the operands.
+        prefixes = "|".join(sorted(INSTRUCTION_PREFIXES))
+        match = re.match(rf"^(\s*(?:(?:{prefixes})\s+)*\S+)(\s*)(.*)$", line)
         if match is None:
             return line
         head, gap, text = match.group(1), match.group(2), match.group(3)
@@ -701,6 +729,23 @@ class Extractor:
             for owner, name in names.items():
                 output.append(f"{name}:")
                 output.append(f'\t.string\t"{owner}"')
+        # An alias the unit defines with .set (GCC's D1 and C1 for the D2 and
+        # C2 bodies, a .localalias) is defined again when its target's code is
+        # taken, because the taken code may refer to it by the alias.
+        for alias, target in sorted(self.unit.aliases.items()):
+            if alias in self.exported or self.unit.defined_in.get(target) not in self.taken:
+                continue
+            if self.unit.is_global(alias):
+                binding = ".weak" if ".weak" in self.unit.bindings.get(alias, set()) else ".globl"
+                output.append(f"\t{binding}\t{alias}")
+                output.append(f"\t.hidden\t{alias}")
+            output.append(f"\t.set\t{alias}, {target}")
+        for symbol, alias in sorted(self.exported.items()):
+            if self.unit.defined_in.get(symbol) in self.taken:
+                output.append(f"\t.globl\t{alias}")
+                output.append(f"\t.hidden\t{alias}")
+                if alias != symbol:
+                    output.append(f"\t.set\t{alias}, {symbol}")
         if self.host_aliases:
             output.append("\t.hidden\t__ehdr_start")
             for symbol, address in sorted(self.host_aliases.items()):

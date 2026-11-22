@@ -248,7 +248,8 @@ class Constants(unittest.TestCase):
             self.assertIsNone(self.between(obj, again, function), function)
 
     def test_a_changed_string_is_reported(self) -> None:
-        # Guards requirement 1: before it a merged constant was compared by nothing.
+        # A merged constant is compared by its bytes, so a function whose only
+        # change is a literal differs.
         obj = self.build("base", CONSTANTS)
         changed = self.build("tree", CONSTANTS.replace("hello there", "hello where"))
         self.assertIsNotNone(self.differs(self.host(obj), FUNCTIONS["greeting"], changed))

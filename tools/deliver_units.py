@@ -1,0 +1,1755 @@
+#!/usr/bin/env python3
+"""Bring translation units of a running host to the tree's version, as one set
+bound in that host, without restarting it.
+
+A host keeps running while the tree moves on, so a fix to the host's own code
+(src/agent, the application) reaches it as code rebuilt from the tree and bound
+over the host's functions. This is tools/inline_patch.py's operation with
+another change: where inline_patch.py compiles the host's own unit with a
+statement inserted, this compiles the unit as the tree has it, against the unit
+as the host was built (the base), and binds what differs. Everything it says
+about the host is read from the host the client is connected to and from its
+executable. agentctl patch --deliver is its command line.
+
+What it does, in order (each step refuses with what blocks it and what
+removes it):
+
+  1. The base. The host reports the commit it was built from in hello
+     (builtFrom, from its interface record), and the record holds each unit's
+     blob. A host built before c21714d, whose record has neither, is searched
+     for: commits not younger than its executable, narrowed to those whose
+     header blobs are the record's, newest first. Only such hosts need the
+     search (host 1298301 is one), and it is removed once all of them have
+     ended.
+  2. Proof of base and context. The base's unit, compiled with the build's own
+     context against the host's headers (module_interface.overlay), has to
+     reproduce the host's code for every function of the unit the host has
+     (inline_patch.reproduction_difference). The first candidate that does is
+     the base.
+  3. The set. A function is changed in source when its code compiled without
+     optimization differs between base and tree, or when only one side defines
+     it and it is not an inline function or a template instance. A host
+     function is affected when it is changed in source or contains an inlined
+     copy of one (inline_set.compute_set over the host's inline graph). The
+     set is the affected functions the operator chose (all of them when none
+     are named). The other affected ones are listed as left at the host's
+     version; a function whose optimized code differs but is not affected is
+     the same source compiled differently, and is listed as such.
+  4. What the rebuilt code refers to: the host's objects and unchanged
+     functions at the host's addresses, members and tree-only code as the
+     module's own (inline_patch.Extractor). A changed function that is not a
+     member, reached by the rebuilt code, refuses; so does a module-own object
+     the unit's initializer writes, since a delivery takes functions and not
+     the unit's initializer.
+  5. Old code that stays reachable. A function the base has and the tree lacks
+     (or gives another signature) is reachable when a caller outside the set,
+     a copy of a word's old value, or a loaded module's import reaches it. A
+     chosen one then needs an adapter of the delivery's inputs, a function of
+     the base's signature calling the tree's code, or the delivery is refused;
+     one the operator did not choose is left at the host's version with its
+     callers.
+  6. State. Every class whose objects pass between the delivered code and the
+     host's code is compared between base and tree, from -g compilations of
+     both. A class whose layout differs refuses the delivery, unless it is
+     declared in an unnamed namespace and its objects are created and used
+     only by the set's code (used_only_by_the_set). A host object that the
+     tree no longer has may only be read by host functions that are in the set
+     or that the set leaves unreachable, and at bind the module compares the
+     object's bytes in memory with its initial bytes as stored in the
+     executable file (zeros for .bss): equal bytes show that the host never
+     wrote to it.
+  7. Admission. The module's interface record covers the rebuilt units, and
+     the load accepts exactly the headers that differ between the host's
+     record and the module's.
+  8. Entries. The planner's answer for every entry member (patch.check). An
+     entry it refuses is reached through the words that hold its address when
+     those are its only uses (src/agent/got_site.h, "&name"), listing each word
+     and the functions that read it; otherwise the delivery is refused.
+  9. Bind and release. The set is bound all or none (patch_bind_set), then the
+     words; release unbinds the words and then the set, and refuses while one
+     of the module's own objects differs from what it held at load.
+ 10. The module, its table and the delivery's adapters are written to the work
+     directory, outside the repository.
+
+Limits of this version, each with what removes it:
+- A retired host object whose initial bytes are stored in the file (not
+  zero-filled) is checked only when the module links the file reader in
+  (QTRA_DELIVERY_FILE_IMAGES).
+- A class whose layout differs is refused unless only the set's code creates
+  and uses its objects; a conversion run at bind, which rewrites each live
+  object to the tree's layout, would remove that refusal.
+- used_only_by_the_set reads the parameters of functions, not their local
+  variables.
+  A function outside the set that creates an object in a local variable and
+  passes it to an entry member through a void* parameter is not detected.
+  Reading each function's local variables from the debug information would
+  detect it.
+- A function that ran at the host's start and is not called again (the
+  command table's registration, a unit's initializer) gains nothing from
+  being rebound; its change takes effect through a run-once function at bind,
+  which the delivery takes as an input (--at-bind, QTRA_DELIVERY_AT_BIND).
+  The tool lists such functions as startOnly and does not write that function
+  itself; the operator writes it, as with an adapter.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import os
+import pathlib
+import re
+import shlex
+import subprocess
+import sys
+from typing import Any, Iterable
+
+TOOLS = pathlib.Path(__file__).resolve().parent
+if str(TOOLS) not in sys.path:
+    sys.path.insert(0, str(TOOLS))
+
+import elf_file  # noqa: E402
+import module_interface  # noqa: E402
+from compile_snippet import (  # noqa: E402
+    BuildOracleError,
+    CompileEntry,
+    compile_module,
+    derive_unit_command,
+    entry_for_output,
+    load_database,
+)
+from inline_patch import (  # noqa: E402
+    MODULE_SOURCE,
+    REBUILD_OPTIONS,
+    AssemblyUnit,
+    Extractor,
+    PatchRefused,
+    check_module_layout,
+    compare_objects,
+    choose_module_base,
+    demangle,
+    reproduction_difference,
+    run_command,
+    run_module,
+    split_scope,
+    split_signature,
+    text_section,
+    object_constant,
+    object_file,
+)
+from inline_set import HostImage, HostSymbol, Use, compute_set, entry_refusals, host_evidence  # noqa: E402
+
+ANALYSIS_OPTIONS = ["-ffunction-sections", "-fdata-sections", "-g0"]
+# Without optimization, for deciding what changed in source (step 3).
+# -fmerge-constants, which -O0 leaves off, puts each literal into a section of
+# strings or of constants of one size, as an optimized build does; otherwise the
+# literals share one .rodata, and a reference to one is compared with everything
+# after it, so a function would differ whenever another literal of its unit did.
+SOURCE_OPTIONS = ["-O0", "-fmerge-constants", "-ffunction-sections", "-fdata-sections", "-g0"]
+# -femit-class-debug-always: a class with a vtable is otherwise described only in
+# the unit that emits the vtable (for a QObject, moc's), and declared elsewhere.
+LAYOUT_OPTIONS = ["-ffunction-sections", "-fdata-sections", "-g", "-gno-split-dwarf", "-femit-class-debug-always"]
+
+
+def git(repository: pathlib.Path, *args: str, check: bool = True) -> str:
+    done = subprocess.run(["git", "-C", str(repository), *args], capture_output=True, text=True)
+    if check and done.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args[:3])} failed: {done.stderr.strip()}")
+    return done.stdout
+
+
+def refuse(name: str, reason: str, remedy: str) -> PatchRefused:
+    return PatchRefused([{"name": name, "reason": reason, "remedy": remedy}])
+
+
+# ---------------------------------------------------------------------------
+# What an object file defines.
+
+@dataclasses.dataclass(frozen=True)
+class Defined:
+    name: str
+    kind: str      # FUNC, OBJECT, TLS
+    binding: str   # LOCAL, GLOBAL, WEAK
+    size: int
+    section: str   # where the object file has it; an alias is in its target's
+
+
+def defined_in(obj: pathlib.Path) -> dict[str, Defined]:
+    """The functions and objects an object file defines, by name."""
+    sections: dict[str, str] = {}
+    for line in subprocess.run(["readelf", "-SW", str(obj)], capture_output=True, text=True,
+                               check=True).stdout.splitlines():
+        match = re.match(r"\s*\[\s*(\d+)\]\s+(\S+)", line)
+        if match:
+            sections[match.group(1)] = match.group(2)
+    found: dict[str, Defined] = {}
+    for line in subprocess.run(["readelf", "-sW", str(obj)], capture_output=True, text=True,
+                               check=True).stdout.splitlines():
+        parts = line.split()
+        if len(parts) < 8 or not parts[0].endswith(":") or parts[0] == "Num:":
+            continue
+        kind, binding, ndx, name = parts[3], parts[4], parts[6], parts[7]
+        if ndx in ("UND", "ABS") or kind not in ("FUNC", "OBJECT", "TLS") or not name:
+            continue
+        found.setdefault(name, Defined(name, kind, binding, int(parts[2], 0), sections.get(ndx, "")))
+    return found
+
+
+def listing_of(obj: pathlib.Path, section: str) -> str:
+    return subprocess.run(["objdump", "-d", "-r", "-w", "--no-show-raw-insn", "-j", section,
+                           str(obj)], capture_output=True, text=True, check=False).stdout
+
+
+def same_code(image: HostImage, base: Defined, tree: Defined, base_obj: pathlib.Path,
+              tree_obj: pathlib.Path) -> bool:
+    """Whether a function compiles to the same instructions, referring to the
+    same places and the same constants, in the base and the tree
+    (inline_patch.compare_objects)."""
+    return compare_objects(image, listing_of(base_obj, base.section), listing_of(tree_obj, tree.section),
+                           base_obj, tree_obj, base.section, tree.section) is None
+
+
+# ---------------------------------------------------------------------------
+# Point 6: layouts, from DWARF.
+
+@dataclasses.dataclass
+class Layout:
+    name: str
+    size: int | None
+    members: list[tuple[str, int | None, str]]
+
+
+def layouts_in(obj: pathlib.Path, statics: list[tuple[str, str]] | None = None) -> dict[str, Layout]:
+    """Every complete class, struct, union and enum an object's debug
+    information defines, by its qualified name: its size, and each data
+    member's name, offset and type name, or each enumerator's name and value.
+    With statics, also appends each variable of static storage (one at a
+    fixed address: globals, file statics, function-local statics) as (its
+    name, its type's name)."""
+    text = subprocess.run(["readelf", "--debug-dump=info", "-W", str(obj)], capture_output=True,
+                          text=True, check=False).stdout
+    dies: dict[str, dict[str, Any]] = {}
+    order: list[str] = []
+    stack: list[tuple[int, str]] = []
+    head = re.compile(r"^\s*<(\d+)><([0-9a-f]+)>: Abbrev Number: \d+ \((DW_TAG_\w+)\)")
+    attribute = re.compile(r"^\s*<[0-9a-f]+>\s+(DW_AT_\w+)\s*:\s*(.*)$")
+    current: dict[str, Any] | None = None
+    for line in text.splitlines():
+        match = head.match(line)
+        if match:
+            depth, offset, tag = int(match.group(1)), match.group(2), match.group(3)
+            while stack and stack[-1][0] >= depth:
+                stack.pop()
+            parent = stack[-1][1] if stack else None
+            current = {"tag": tag, "parent": parent, "attrs": {}, "children": []}
+            dies[offset] = current
+            order.append(offset)
+            if parent is not None:
+                dies[parent]["children"].append(offset)
+            stack.append((depth, offset))
+            continue
+        match = attribute.match(line)
+        if match and current is not None:
+            value = match.group(2).strip()
+            # "(indirect string, offset: 0x..): name", "(data1) 8" and
+            # "<0x1234>" forms.
+            if "):" in value and value.startswith("("):
+                value = value.split("):", 1)[1].strip()
+            elif value.startswith("("):
+                value = re.sub(r"^\([^)]*\)\s*", "", value)
+            current["attrs"][match.group(1)] = value
+
+    def ref(value: str | None) -> str | None:
+        found = re.search(r"<0x([0-9a-f]+)>", value or "")
+        return found.group(1) if found else None
+
+    def qualified(offset: str) -> str:
+        die = dies[offset]
+        # An unnamed namespace is spelled as the demangler spells it.
+        own = die["attrs"].get("DW_AT_name", "(anonymous namespace)" if die["tag"] == "DW_TAG_namespace" else "")
+        parent = die["parent"]
+        while parent is not None and dies[parent]["tag"] not in (
+                "DW_TAG_namespace", "DW_TAG_class_type", "DW_TAG_structure_type", "DW_TAG_union_type"):
+            parent = dies[parent]["parent"]
+        if parent is None:
+            return own
+        return f"{qualified(parent)}::{own}"
+
+    def type_name(offset: str | None, depth: int = 0) -> str:
+        if offset is None or offset not in dies or depth > 8:
+            return "void"
+        die = dies[offset]
+        tag = die["tag"]
+        inner = ref(die["attrs"].get("DW_AT_type"))
+        if tag == "DW_TAG_pointer_type":
+            return type_name(inner, depth + 1) + "*"
+        if tag in ("DW_TAG_reference_type", "DW_TAG_rvalue_reference_type"):
+            return type_name(inner, depth + 1) + "&"
+        if tag == "DW_TAG_const_type":
+            return "const " + type_name(inner, depth + 1)
+        if tag == "DW_TAG_volatile_type":
+            return "volatile " + type_name(inner, depth + 1)
+        if tag == "DW_TAG_array_type":
+            bounds = [dies[c]["attrs"].get("DW_AT_upper_bound", dies[c]["attrs"].get("DW_AT_count", "?"))
+                      for c in die["children"] if dies[c]["tag"] == "DW_TAG_subrange_type"]
+            return type_name(inner, depth + 1) + "".join(f"[{b}]" for b in bounds)
+        if tag in ("DW_TAG_structure_type", "DW_TAG_class_type", "DW_TAG_union_type", "DW_TAG_enumeration_type",
+                   "DW_TAG_typedef"):
+            return qualified(offset)
+        return die["attrs"].get("DW_AT_name", tag)
+
+    if statics is not None:
+        for offset in order:
+            die = dies[offset]
+            if die["tag"] != "DW_TAG_variable" or "DW_OP_addr" not in die["attrs"].get("DW_AT_location", ""):
+                continue
+            declared = dies.get(ref(die["attrs"].get("DW_AT_specification")) or "", {"attrs": {}})["attrs"]
+            name = (die["attrs"].get("DW_AT_linkage_name") or declared.get("DW_AT_linkage_name")
+                    or die["attrs"].get("DW_AT_name") or declared.get("DW_AT_name") or "?")
+            kind = die["attrs"].get("DW_AT_type") or declared.get("DW_AT_type")
+            statics.append((name, type_name(ref(kind))))
+
+    def number(value: str | None) -> int | None:
+        return int(value, 0) if value and re.fullmatch(r"-?(0x)?[0-9a-f]+", value) else None
+
+    result: dict[str, Layout] = {}
+    for offset in order:
+        die = dies[offset]
+        if "DW_AT_declaration" in die["attrs"] or "DW_AT_name" not in die["attrs"]:
+            continue
+        if die["tag"] == "DW_TAG_enumeration_type":
+            # An enum's layout is its size and each enumerator's value.
+            values = [(dies[c]["attrs"].get("DW_AT_name", "?"), number(dies[c]["attrs"].get("DW_AT_const_value")),
+                       "enumerator") for c in die["children"] if dies[c]["tag"] == "DW_TAG_enumerator"]
+            result.setdefault(qualified(offset), Layout(qualified(offset), number(die["attrs"].get("DW_AT_byte_size")),
+                                                        values))
+            continue
+        if die["tag"] not in ("DW_TAG_class_type", "DW_TAG_structure_type", "DW_TAG_union_type"):
+            continue
+        members = []
+        for child in die["children"]:
+            member = dies[child]
+            if member["tag"] not in ("DW_TAG_member", "DW_TAG_inheritance"):
+                continue
+            if "DW_AT_external" in member["attrs"] or "DW_AT_declaration" in member["attrs"]:
+                continue   # a static data member is stored outside the object
+            location = member["attrs"].get("DW_AT_data_member_location")
+            members.append((member["attrs"].get("DW_AT_name", "(base)"),
+                            int(location, 0) if location and re.fullmatch(r"(0x)?[0-9a-f]+", location) else None,
+                            type_name(ref(member["attrs"].get("DW_AT_type")))))
+        size = die["attrs"].get("DW_AT_byte_size")
+        result.setdefault(qualified(offset), Layout(qualified(offset),
+                                                    int(size, 0) if size and re.fullmatch(r"(0x)?[0-9a-f]+", size)
+                                                    else None, members))
+    return result
+
+
+def is_enum(layout: Layout) -> bool:
+    return bool(layout.members) and all(kind == "enumerator" for _name, _value, kind in layout.members)
+
+
+def enumerators_added(name: str, base: dict[str, Layout], tree: dict[str, Layout]) -> list[str]:
+    """The enumerators an enum has in the tree and not in the base."""
+    if name not in base or name not in tree or not is_enum(tree[name]):
+        return []
+    known = {m[0] for m in base[name].members}
+    return [m[0] for m in tree[name].members if m[0] not in known]
+
+
+class Difference(str):
+    """The text layout_difference returns, with the class whose layout
+    differs in `of`."""
+    of: str = ""
+
+
+def _difference(of: str, text: str) -> Difference:
+    found = Difference(text)
+    found.of = of
+    return found
+
+
+def layout_difference(name: str, base: dict[str, Layout], tree: dict[str, Layout],
+                      seen: set[str] | None = None, admitted: Iterable[str] = ()) -> Difference | None:
+    """How a class's layout differs between the two builds, or None. The
+    comparison follows the classes it contains as members or as template
+    arguments of members' types. An enum differs when its size changes, an
+    enumerator's value changes or an enumerator is removed; an added
+    enumerator leaves the meaning of every stored value unchanged
+    (enumerators_added lists them). Classes in admitted are skipped: the
+    caller has established that only the set's code creates and uses their
+    objects."""
+    seen = seen if seen is not None else set()
+    if name in seen or name not in base or name not in tree or name in admitted:
+        return None
+    seen.add(name)
+    a, b = base[name], tree[name]
+    if a.size != b.size:
+        return _difference(name, f"{name} is {a.size} bytes in the base and {b.size} in the tree")
+    if is_enum(a) and is_enum(b):
+        before = {m[0]: m[1] for m in a.members}
+        after = {m[0]: m[1] for m in b.members}
+        changed = sorted(k for k in before if after.get(k, None) != before[k])
+        return _difference(name, f"{name}'s enumerators differ: {', '.join(changed)}") if changed else None
+    if a.members != b.members:
+        before = {m[0]: m for m in a.members}
+        after = {m[0]: m for m in b.members}
+        changed = sorted(set(before) ^ set(after)) or sorted(k for k in before if before[k] != after.get(k))
+        return _difference(name, f"{name}'s members differ: {', '.join(changed)}")
+    for _member, _offset, type_name in a.members:
+        # The member's own class, and every class that appears as a template
+        # argument in the member's type (a container's elements, which live in
+        # storage the container owns).
+        held = type_name.removeprefix("const ").removeprefix("volatile ")
+        candidates = set(TYPE_NAME.findall(held))
+        if not held.endswith(("*", "&")):
+            candidates.add(held.split("[", 1)[0])
+        for candidate in sorted(candidates):
+            nested = layout_difference(candidate, base, tree, seen, admitted)
+            if nested is not None:
+                return nested
+    return None
+
+
+def holders_of(name: str, layouts: dict[str, Layout]) -> set[str]:
+    """The class and every class that contains it: as a member, through a
+    pointer member, or as a template argument in a member's type, at any
+    depth."""
+    mentions = {other: {token for _m, _o, kind in layout.members for token in TYPE_NAME.findall(kind)}
+                for other, layout in layouts.items()}
+    found = {name}
+    grown = True
+    while grown:
+        grown = False
+        for other, tokens in mentions.items():
+            if other not in found and tokens & found:
+                found.add(other)
+                grown = True
+    return found
+
+
+def used_only_by_the_set(name: str, unit: str, statics: list[tuple[str, str]], functions: Iterable[str],
+                         layouts: dict[str, Layout], entered: Any, callers_of: Any) -> list[str] | None:
+    """The reasons why only the set's code creates and uses the objects of a
+    class whose layout differs, or None when they are not established. They
+    are established for a class declared in an unnamed namespace, which only
+    code in its unit can use, when:
+    - the unit's static variables (globals, file statics, function-local
+      statics) do not contain an object of it or of a class that contains it;
+    - each function of the unit that takes it, or a class that contains it,
+      as a parameter, and each caller of such a function, is either delivered
+      or called only from delivered code once the set is bound (entered is
+      false for it)."""
+    if "(anonymous namespace)" not in name:
+        return None
+    containing = holders_of(name, layouts)
+    for _variable, kind in statics:
+        if set(TYPE_NAME.findall(kind)) & containing or kind in containing:
+            return None
+    taking = sorted(f for f in functions if type_names(f) & containing)
+    for function in taking:
+        if entered(function) or any(entered(caller) for caller in callers_of(function)):
+            return None
+    return [f"it is declared in an unnamed namespace of {unit}, so only code in that unit can use it",
+            "the unit's static variables do not contain an object of it or of a class that contains it",
+            "each function that takes it, or a class that contains it, as a parameter is delivered or called "
+            "only from delivered code, and so is each caller of such a function: "
+            + ", ".join(demangle(f) for f in taking)]
+
+
+def object_content(path: pathlib.Path, defined: Defined) -> tuple[bytes, list[tuple]]:
+    """An object's initial content in an object file: its bytes with each
+    relocated field zeroed, and each relocation in it by its offset into the
+    object, its kind, and what it reaches (a constant the compiler made by its
+    value, anything else by name and addend)."""
+    obj = object_file(path)
+    index = next((s.index for s in obj.sections if s.name == defined.section), None)
+    if index is None:
+        return b"", []
+    section = obj.sections[index]
+    value = obj.labels.get(defined.name, (index, 0))[1]
+    raw = bytearray(defined.size if section.type == 8 else
+                    obj.data[section.offset + value:section.offset + value + defined.size])
+    fields = []
+    for at, (kind, target, addend) in sorted(obj.relocations.get(index, {}).items()):
+        if not value <= at < value + defined.size:
+            continue
+        width = 8 if kind in ("R_X86_64_64", "R_X86_64_PC64") else 4
+        raw[at - value:at - value + width] = bytes(width)
+        if target.startswith(".LC") or target.startswith(".rodata"):
+            reached = object_constant(obj, target, addend)
+            fields.append((at - value, kind, "constant", repr(reached)))
+        else:
+            fields.append((at - value, kind, target, addend))
+    return bytes(raw), fields
+
+
+def read_only(path: pathlib.Path, defined: Defined) -> bool:
+    """Whether the program reads an object and never writes it: a section that
+    is not writable, or relocated read-only data (.data.rel.ro), which is
+    written by the loader alone."""
+    obj = object_file(path)
+    index = next((s.index for s in obj.sections if s.name == defined.section), None)
+    flags = obj.flags.get(index, "") if index is not None else ""
+    return "W" not in flags or defined.section.startswith(".data.rel.ro")
+
+
+_LOADABLE: dict[str, set[str]] = {}
+
+
+def loader_names(binary: pathlib.Path) -> set[str]:
+    """The names the dynamic loader resolves for a module loaded into the
+    host: the executable's dynamic symbols and those of every library it
+    needs."""
+    key = str(binary)
+    if key not in _LOADABLE:
+        names: set[str] = set()
+        objects = [str(binary)] + [line.split("=>")[1].split("(")[0].strip()
+                                   for line in subprocess.run(["ldd", str(binary)], capture_output=True, text=True,
+                                                              check=False).stdout.splitlines()
+                                   if "=>" in line and "/" in line.split("=>")[1]]
+        for path in objects:
+            for line in subprocess.run(["nm", "-D", "--defined-only", path], capture_output=True, text=True,
+                                       check=False).stdout.splitlines():
+                parts = line.split()
+                if len(parts) >= 3:
+                    names.add(parts[2].split("@")[0])
+        _LOADABLE[key] = names
+    return _LOADABLE[key]
+
+
+TYPE_NAME = re.compile(r"(?:(?:[A-Za-z_]\w*|\(anonymous namespace\))::)*[A-Za-z_]\w*")
+NOT_TYPES = {"const", "volatile", "unsigned", "signed", "long", "short", "int", "char", "bool", "void",
+             "float", "double", "operator", "std", "decltype", "auto", "char16_t", "char32_t", "wchar_t",
+             "anonymous", "namespace"}
+
+
+def type_names(symbol: str) -> set[str]:
+    """The qualified names of the types in a function's demangled name: the
+    class it belongs to (or its namespace, which has no layout) with that
+    class's template arguments, the function's own template arguments, and
+    its parameter types. The function's own name is excluded, and so is the
+    return type that a demangled template function shows before its name."""
+    text = re.sub(r"\s*\[clone [^\]]*\]", "", demangle(symbol))
+    head, parameters = split_signature(text)
+    depth = 0
+    start = 0
+    for index, char in enumerate(head):
+        if char in "<({":
+            depth += 1
+        elif char in ">)}":
+            depth -= 1
+        elif char == " " and depth == 0 and not head.startswith("operator", max(0, index - 8)):
+            start = index + 1
+    scope, own = split_scope(head[start:])
+    texts = [parameters, scope or ""]
+    if "<" in own:
+        texts.append(own[own.index("<"):])
+    return {name for text in texts for name in TYPE_NAME.findall(text) if name not in NOT_TYPES}
+
+
+def held_types(name: str, layouts: dict[str, "Layout"]) -> set[str]:
+    """The classes a class contains, as members or as template arguments in
+    members' types, at any depth, as layout_difference follows them."""
+    found: set[str] = set()
+    work = [name]
+    while work:
+        current = work.pop()
+        for _member, _offset, type_name in layouts.get(current, Layout(current, None, [])).members:
+            for held in TYPE_NAME.findall(type_name):
+                if held in layouts and held not in found and held != name:
+                    found.add(held)
+                    work.append(held)
+    return found
+
+
+def declared_in_project(name: str, repository: pathlib.Path) -> bool:
+    """Whether a qualified name is a class, struct, union or enum declared in
+    the source tree (its last component, found in a header or a unit), so
+    that the tree can change its layout. Namespaces and library types are
+    excluded."""
+    scope, last = split_scope(name)
+    if not re.fullmatch(r"[A-Za-z_]\w*", last) or last in NOT_TYPES:
+        return False
+
+    def declares(pattern: str) -> bool:
+        found = subprocess.run(["git", "-C", str(repository), "grep", "-l", "-E", pattern, "--", "*.h", "*.cpp"],
+                               capture_output=True, text=True, check=False)
+        return bool(found.stdout.strip())
+
+    # A library type whose last component matches a project type
+    # (QHashPrivate::Node) is excluded by requiring the outermost scope to be
+    # declared in the project too.
+    outer = name.split("::", 1)[0] if scope else None
+    if outer is not None and outer != "(anonymous namespace)" \
+            and not declares(rf"\b(namespace|class|struct)\s+{re.escape(outer)}\b"):
+        return False
+    return declares(rf"\b(class|struct|union|enum)(\s+class)?\s+{re.escape(last)}\b")
+
+
+def named_not_delivered(named: Iterable[str], members: dict[str, Any], adapters: dict[str, str],
+                        compiled_differently: list[str], tree_only: list[str], base_only: list[str],
+                        left: list[str]) -> list[dict[str, str]]:
+    """Each function the operator named by its symbol that the delivery does
+    not bind, and why."""
+    found = []
+    for name in sorted(n for n in named if not n.startswith("@")):
+        if name in members or name in adapters:
+            continue
+        if name in compiled_differently:
+            why = "the same source compiled differently: its unoptimized code is the base's"
+        elif name in tree_only:
+            why = "only the tree has it: the module takes it as its own code where the delivered code calls it"
+        elif name in left:
+            why = "left at the host's version"
+        elif name in base_only:
+            why = "only the base has it, and it is unreachable once the set is bound"
+        else:
+            why = "its source is unchanged and it does not contain an inlined copy of any function changed in source"
+        found.append({"name": name, "why": why})
+    return found
+
+
+def source_name(name: str) -> str:
+    """A function's name without the suffixes GCC gives its clones and parts
+    (.isra.0, .constprop.0, .part.0, .cold), which no unoptimized object has."""
+    while True:
+        stripped = re.sub(r"\.(part|isra|constprop|cold|lto_priv|localalias)(\.\d+)?$", "", name)
+        if stripped == name:
+            return name
+        name = stripped
+
+
+def base_only_outcome(reached: list[str], is_chosen: bool, has_adapter: bool) -> str:
+    """What a delivery does with a function the base has and the tree lacks,
+    given the code that can still call it once the set is bound (reached):
+    "unreachable" when reached is empty; "left" when the operator did not
+    choose it, so it stays at the host's version together with its callers,
+    as an unchosen changed function does; "adapter" when an adapter is given;
+    otherwise "refused". A chosen base-only function that a "left" one calls
+    is decided by its own outcome, with the left one among its callers."""
+    if not reached:
+        return "unreachable"
+    if not (is_chosen or has_adapter):
+        return "left"
+    return "adapter" if has_adapter else "refused"
+
+
+def scope_of(symbol: str) -> str | None:
+    """The class a member function belongs to, from its demangled name."""
+    head, _ = split_signature(demangle(symbol))
+    scope, _ = split_scope(head)
+    return scope
+
+
+# ---------------------------------------------------------------------------
+# The executable's words and who reads them.
+
+_DISASSEMBLY: dict[str, str] = {}
+
+
+def disassembly(image: HostImage) -> str:
+    """The executable's disassembly, read once."""
+    key = str(image.binary)
+    if key not in _DISASSEMBLY:
+        _DISASSEMBLY[key] = subprocess.run(["objdump", "-d", "-w", "--no-show-raw-insn", key],
+                                           capture_output=True, text=True, check=True).stdout
+    return _DISASSEMBLY[key]
+
+def words_holding(image: HostImage, symbol: HostSymbol) -> list[int]:
+    """The data words of the executable the loader relocates to hold the
+    function's address (their link-time addresses)."""
+    return sorted(use.site for use in image.uses_of(symbol) if use.how == "address" and use.function is None)
+
+
+def readers_of(image: HostImage, addresses: Iterable[int]) -> dict[int, list[str]]:
+    """The functions whose instructions read each word, from the disassembly's
+    RIP-relative references."""
+    wanted = {f"{address:x}": address for address in addresses}
+    readers: dict[int, set[str]] = {address: set() for address in wanted.values()}
+    if not wanted:
+        return {}
+    header = re.compile(r"^([0-9a-f]+) <(.+)>:$")
+    comment = re.compile(r"#\s+([0-9a-f]+) <")
+    current = None
+    for line in disassembly(image).splitlines():
+        match = header.match(line)
+        if match:
+            current = image.owner_of(match.group(2).split("@")[0])
+            continue
+        match = comment.search(line)
+        if match and match.group(1) in wanted and current is not None:
+            readers[wanted[match.group(1)]].add(current)
+    return {address: sorted(names) for address, names in readers.items()}
+
+
+# ---------------------------------------------------------------------------
+# Delivery modules already bound in the host.
+
+DELIVERY_PREFIX = "inline patch: delivery"
+
+
+@dataclasses.dataclass
+class EarlierDelivery:
+    """A delivery module that is bound in the host. Its members run the tree's
+    code of the units it delivered (units, by tree blob), and the names it
+    defines that the host lacks hold that code and its state."""
+    module_id: str
+    path: str
+    base: int                                   # where it is mapped, which is where it was linked for
+    end: int
+    units: dict[str, str]                       # unit path -> tree blob
+    members: dict[str, dict[str, Any]]          # host name -> role and replacement address
+    definitions: dict[str, tuple[int, str, bool, str | None]]  # name -> (address, kind, local, source file)
+
+
+def mapped_range(pid: int, path: str) -> tuple[int, int] | None:
+    """The lowest and highest address at which a process maps a file."""
+    low = high = None
+    with open(f"/proc/{pid}/maps") as maps:
+        for line in maps:
+            parts = line.split()
+            if len(parts) >= 6 and parts[5] == path:
+                start, end = (int(x, 16) for x in parts[0].split("-"))
+                low = start if low is None else min(low, start)
+                high = end if high is None else max(high, end)
+    return (low, high) if low is not None else None
+
+
+def file_definitions(path: str) -> dict[str, tuple[int, str, bool, str | None]]:
+    """The functions and objects a module's .symtab defines, by name: the
+    value (the address, for a module mapped where it was linked for), the
+    kind, whether the symbol is local, and the source of the FILE symbol it
+    follows."""
+    found: dict[str, tuple[int, str, bool, str | None]] = {}
+    source = None
+    in_symtab = False
+    for line in subprocess.run(["readelf", "-sW", path], capture_output=True, text=True,
+                               check=False).stdout.splitlines():
+        if line.startswith("Symbol table '.symtab'"):
+            in_symtab = True
+            continue
+        parts = line.split()
+        if not in_symtab or len(parts) < 8 or not parts[0].endswith(":"):
+            continue
+        kind, binding, index, name = parts[3], parts[4], parts[6], parts[7]
+        if kind == "FILE":
+            source = name
+            continue
+        if kind not in ("FUNC", "OBJECT") or index == "UND" or name.startswith("__qtra_"):
+            continue
+        found.setdefault(name, (int(parts[1], 16), kind, binding == "LOCAL", source))
+    return found
+
+
+def earlier_deliveries(client: Any, pid: int) -> list[EarlierDelivery]:
+    """Every bound delivery module of the host, read from its status (run
+    under its declared executor) and its file. One that is not mapped at the
+    address it was linked for refuses the plan, because its file's symbol
+    values would not be its addresses."""
+    found = []
+    for module in client.request("module.list"):
+        if not str(module.get("name", "")).startswith(DELIVERY_PREFIX):
+            continue
+        status = run_module(client, str(module["id"]), {"action": "status"})
+        if not status.get("bound"):
+            continue
+        path = str(module.get("path"))
+        mapped = mapped_range(pid, path)
+        if mapped is None or not status.get("placed"):
+            raise refuse(f"module {module['id']}", "an earlier delivery is bound but is not mapped at the address "
+                         "it was linked for", "release it, or deliver without the names it defines")
+        identity = status.get("identity") or {}
+        found.append(EarlierDelivery(
+            module_id=str(module["id"]), path=path, base=mapped[0], end=mapped[1],
+            units={u["unit"]: u["treeBlob"] for u in identity.get("units", [])},
+            members={m["name"]: {"role": m["role"], "replacement": int(m["replacement"], 16)}
+                     for m in status.get("members", [])},
+            definitions=file_definitions(path)))
+    return found
+
+
+class ImageWithDeliveries:
+    """The host image as the delivered code finds names in it while earlier
+    deliveries are bound: a function an earlier delivery rebuilt (reached
+    only through its module) resolves to its replacement there, and a name
+    only an earlier delivery defines resolves to that definition, so the new
+    code shares the earlier module's code and state. Only names of units
+    whose tree blob equals the current tree's are taken from an earlier
+    delivery."""
+
+    def __init__(self, image: HostImage, host_base: int, earlier: list[EarlierDelivery],
+                 current_blobs: dict[str, str]) -> None:
+        self.image = image
+        self.host_base = host_base
+        self.earlier = [d for d in earlier
+                        if all(current_blobs.get(unit) == blob for unit, blob in d.units.items())]
+        self.taken: dict[str, str] = {}      # name -> the module id it resolved to
+
+    def __getattr__(self, attribute: str) -> Any:
+        return getattr(self.image, attribute)
+
+    def lookup(self, name: str, file: str | None = None) -> list[HostSymbol]:
+        for delivery in self.earlier:
+            member = delivery.members.get(name)
+            if member is not None and member["role"] == "rebuilt":
+                own = next((s for s in self.image.lookup(name) if s.kind == "FUNC"), None)
+                self.taken[name] = delivery.module_id
+                return [HostSymbol(name, member["replacement"] - self.host_base, 0, "FUNC",
+                                   own.local if own else False, False, False, False, own.file if own else None)]
+        found = self.image.lookup(name)
+        if found:
+            return found
+        for delivery in self.earlier:
+            if name in delivery.definitions:
+                address, kind, local, source = delivery.definitions[name]
+                self.taken[name] = delivery.module_id
+                return [HostSymbol(name, address - self.host_base, 0, kind, local, False, False, False, source)]
+        return []
+
+
+def module_imports(client: Any) -> dict[str, list[str]]:
+    """The undefined dynamic symbols of every loaded module, by its path."""
+    imports: dict[str, list[str]] = {}
+    for module in client.request("module.list"):
+        path = module.get("path")
+        if not path or not os.path.exists(path):
+            continue
+        names = []
+        for line in subprocess.run(["readelf", "--dyn-syms", "-W", path], capture_output=True,
+                                   text=True, check=False).stdout.splitlines():
+            parts = line.split()
+            if len(parts) >= 8 and parts[6] == "UND":
+                names.append(parts[7].split("@")[0])
+        imports[path] = names
+    return imports
+
+
+def data_readers(image: HostImage, symbol: HostSymbol) -> list[str]:
+    """The functions that refer to an object, at any offset into it, from the
+    disassembly's RIP-relative references, which objdump names <object> or
+    <object+0x..>."""
+    pattern = re.compile(rf"<{re.escape(symbol.name)}(\+0x[0-9a-f]+)?>")
+    header = re.compile(r"^([0-9a-f]+) <(.+)>:$")
+    current = None
+    readers: set[str] = set()
+    for line in disassembly(image).splitlines():
+        match = header.match(line)
+        if match:
+            current = image.owner_of(match.group(2).split("@")[0])
+            continue
+        if current is not None and "#" in line and pattern.search(line.split("#", 1)[1]):
+            readers.add(current)
+    return sorted(readers)
+
+
+# ---------------------------------------------------------------------------
+# The base.
+
+def base_candidates(repository: pathlib.Path, record: dict, executable: pathlib.Path,
+                    units: list[str]) -> list[str]:
+    """Commits the host may have been built from, newest first: the newest not
+    younger than its executable, then each earlier one that changed a unit,
+    kept only where every header blob of the host's record is that commit's.
+    Needed for a host built before c21714d, whose hello lacks builtFrom; it is
+    removed once all such hosts have ended."""
+    before = f"@{int(executable.stat().st_mtime)}"
+    newest = git(repository, "rev-list", "-1", f"--before={before}", "HEAD").split()
+    touching = git(repository, "rev-list", f"--before={before}", "HEAD", "--", *units).split()
+    ordered = list(dict.fromkeys(newest + touching))
+    headers = {name.removeprefix("source:"): entry["blob"] for name, entry in record.get("headers", {}).items()
+               if name.startswith("source:") and entry.get("blob")}
+    kept = []
+    for commit in ordered:
+        listed = git(repository, "ls-tree", "-r", commit, "--", *sorted(headers), check=False)
+        at = {}
+        for line in listed.splitlines():
+            meta, _, path = line.partition("\t")
+            parts = meta.split()
+            if len(parts) == 3:
+                at[path] = parts[2]
+        if all(at.get(path) == blob for path, blob in headers.items()):
+            kept.append(commit)
+    return kept
+
+
+def unit_entry(entries: list[CompileEntry], graph: dict[str, Any], repository: pathlib.Path,
+               unit: str) -> tuple[CompileEntry, str]:
+    """The host build's compilation of a unit, and the path under which the
+    inline graph lists the unit's object."""
+    # By the object's name, which is the unit's path in its tree: the host may
+    # have been built from another checkout than the tree's.
+    for item in graph["objects"]:
+        if item.get("output", "").endswith(f"/{unit}.o"):
+            return entry_for_output(entries, item["output"]), item["output"]
+    raise refuse(unit, "the host's build did not compile this unit", "give a unit of the host's own target")
+
+
+def compile_unit(entry: CompileEntry, source: pathlib.Path, output: pathlib.Path,
+                 options: list[str], overlay: pathlib.Path | None, repository: pathlib.Path,
+                 mode: str = "compile", unit: str | None = None) -> list[str]:
+    """Compiles source with the build's context for entry. With overlay, the
+    host's headers are found first; a base unit written elsewhere finds the
+    headers beside it in its own directory as the host had them, then the
+    tree's."""
+    extra = list(options)
+    if overlay is not None and unit is not None:
+        directory = pathlib.Path(unit).parent
+        extra += ["-iquote", str(overlay / directory), "-iquote", str(repository / directory)]
+    command = derive_unit_command(entry, mode, output, source=source, extra=extra)
+    if overlay is not None:
+        command = module_interface.search_path_with(command, overlay, repository, entry.directory)
+    run_command(command, entry.directory)
+    return command
+
+
+# ---------------------------------------------------------------------------
+# The plan.
+
+@dataclasses.dataclass
+class Delivery:
+    # The commit the proof ran on, and every candidate the search kept: the
+    # commits between them did not change the units' text the host compiled,
+    # so each reproduces equally and any of them is a correct base.
+    base: str
+    baseFrom: str
+    baseCandidates: list[str]
+    units: list[dict[str, Any]]
+    members: list[dict[str, Any]]
+    words: list[dict[str, Any]]
+    adapters: list[dict[str, Any]]
+    left: list[str]
+    startOnly: list[str]
+    # Host functions whose optimized code differs and that are not affected:
+    # the same source compiled differently, which do not need delivering.
+    compiledDifferently: list[str]
+    unreachable: list[dict[str, Any]]
+    retired: list[dict[str, Any]]
+    # Objects the tree no longer has that are read only by host code this
+    # delivery does not replace.
+    retiredElsewhere: list[dict[str, Any]]
+    changedObjects: list[dict[str, Any]]
+    own: list[dict[str, Any]]
+    layouts: list[dict[str, Any]]
+    acceptHeaders: list[str]
+    notReached: list[str]
+    # Functions the operator named that are not members, each with why.
+    namedNotDelivered: list[dict[str, str]] = dataclasses.field(default_factory=list)
+    # Delivery modules already bound in the host, each with the functions of
+    # this plan it already runs at the tree's version (not taken again) and
+    # the names the new code resolves into it.
+    earlierDeliveries: list[dict[str, Any]] = dataclasses.field(default_factory=list)
+    module: str | None = None
+
+    def to_json(self) -> dict[str, Any]:
+        return dataclasses.asdict(self)
+
+
+def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, workdir: pathlib.Path,
+                  functions: Iterable[str] = (), adapters: dict[str, str] | None = None,
+                  adapter_sources: Iterable[pathlib.Path] = (), precondition: str | None = None,
+                  at_bind: str | None = None, dry_run: bool = True) -> Delivery:
+    """Works out the delivery of `units` into the host the client is connected
+    to, and with dry_run false builds its module, without changing the host."""
+    adapters = dict(adapters or {})
+    named = set(functions)
+    image, graph, _manifest, hello = host_evidence(client)
+    pid = int(hello["pid"])
+    earlier = earlier_deliveries(client, pid)
+    executable = pathlib.Path(f"/proc/{pid}/exe")
+    record = module_interface.read(executable)
+    if record is None:
+        raise refuse("host", "the host's executable has no interface record",
+                     "a host built with the module check records one")
+    repository = dict(module_interface.trees(build_dir))["source"]
+    entries = load_database(build_dir / "compile_commands.json")
+    workdir.mkdir(parents=True, exist_ok=True)
+    overlay = module_interface.overlay(record, repository, workdir / "host-headers")
+
+    # 1 and 2: the base, proved by reproducing the host's code.
+    built_from = (hello.get("builtFrom") or {}).get("commit")
+    # The search serves a host built before c21714d (base_candidates).
+    candidates = [built_from] if built_from else base_candidates(repository, record, executable, units)
+    base_from = "hello.builtFrom" if built_from else "searched"
+    compiled: dict[str, dict[str, Any]] = {}
+    base = None
+    trials: list[str] = []
+    for commit in candidates:
+        proved = True
+        for unit in units:
+            entry, output = unit_entry(entries, graph, repository, unit)
+            place = workdir / "base" / commit[:12] / pathlib.Path(unit).name
+            place.parent.mkdir(parents=True, exist_ok=True)
+            place.write_text(git(repository, "show", f"{commit}:{unit}"))
+            obj = place.with_suffix(".o")
+            compile_unit(entry, place, obj, ANALYSIS_OPTIONS, overlay, repository, unit=unit)
+            file = pathlib.Path(unit).name
+            for name, defined in defined_in(obj).items():
+                if defined.kind != "FUNC" or defined.binding == "WEAK":
+                    continue
+                hosts = [s for s in image.lookup(name) if s.kind == "FUNC" and (not s.local or s.file == file)]
+                if not hosts:
+                    continue
+                difference = reproduction_difference(image, hosts[0], obj, defined.section)
+                if difference is not None:
+                    trials.append(f"{commit[:12]} {unit} {name}: {difference}")
+                    proved = False
+                    break
+            if not proved:
+                break
+            compiled[unit] = {"entry": entry, "output": output, "base": obj, "baseSource": place}
+        if proved:
+            base = commit
+            break
+    if base is None:
+        raise refuse("base", "each candidate commit fails to reproduce the host's code for some function of "
+                     f"the units (tried {len(candidates)}: {'; '.join(trials[:6])})",
+                     "the host was probably built with uncommitted changes; that source, as it was "
+                     "built, would serve as the base")
+
+    # 3: what changed in source, and the set.
+    #
+    # Optimized code differs between two compilations of one unit for reasons
+    # other than its text (what else was inlined around it), so a change is
+    # decided on code compiled without optimization: there a function's code
+    # depends on its own text and on the types and constants it uses, and
+    # every inline function that is used has a copy of its own. A function
+    # whose unoptimized code differs, or that one side alone defines (other
+    # than an inline function the other side does not use), is changed in
+    # source; a host function is affected when it is changed in source or
+    # holds a copy of one that is (the host's inline graph, compute_set). A
+    # function whose optimized code differs and that is not affected is the
+    # same source compiled differently and does not need delivering.
+    optimized_differs: set[str] = set()
+    source_changed: set[str] = set()
+    tree_only: list[str] = []
+    base_only: list[str] = []
+    # What the tree's unoptimized units define: a function changed in source
+    # that is not among them was removed, and its host copies are decided as
+    # the base's functions the tree lacks are (step 5), not taken from the tree.
+    tree_source_names: set[str] = set()
+    unit_reports = []
+    unit_of: dict[str, str] = {}
+    for unit in units:
+        work = compiled[unit]
+        stem = pathlib.Path(unit).stem
+        tree_obj = workdir / "tree" / (stem + ".o")
+        tree_obj.parent.mkdir(parents=True, exist_ok=True)
+        work["treeCommand"] = compile_unit(work["entry"], repository / unit, tree_obj, ANALYSIS_OPTIONS,
+                                           None, repository)
+        work["tree"] = tree_obj
+        before, after = defined_in(work["base"]), defined_in(tree_obj)
+        file = pathlib.Path(unit).name
+        work["file"] = file
+        for name in (*before, *after):
+            unit_of.setdefault(name, unit)
+        for name, defined in after.items():
+            if defined.kind != "FUNC":
+                continue
+            if name not in before:
+                tree_only.append(name)
+            elif not same_code(image, before[name], defined, work["base"], tree_obj):
+                optimized_differs.add(name)
+        missing_from_tree = [name for name, defined in before.items()
+                             if defined.kind == "FUNC" and name not in after and image.lookup(name)]
+        source_base = workdir / "source" / (stem + ".base.o")
+        source_tree = workdir / "source" / (stem + ".tree.o")
+        source_base.parent.mkdir(parents=True, exist_ok=True)
+        compile_unit(work["entry"], work["baseSource"], source_base, SOURCE_OPTIONS, overlay, repository, unit=unit)
+        compile_unit(work["entry"], repository / unit, source_tree, SOURCE_OPTIONS, None, repository)
+        unoptimized_base, unoptimized_tree = defined_in(source_base), defined_in(source_tree)
+        tree_source_names |= set(unoptimized_tree)
+        # A function the base's optimized object has and the tree's lacks is
+        # removed only when the tree's unoptimized object lacks it too;
+        # otherwise the tree's optimizer inlined it or cloned it differently,
+        # and the host's copy is the same source compiled differently.
+        for name in missing_from_tree:
+            if source_name(name) in unoptimized_tree:
+                optimized_differs.add(name)
+            else:
+                base_only.append(name)
+        for name in {*unoptimized_base, *unoptimized_tree}:
+            a, b = unoptimized_base.get(name), unoptimized_tree.get(name)
+            if (a or b).kind != "FUNC":
+                continue
+            unit_of.setdefault(name, unit)
+            if a is None or b is None:
+                # One side alone has it. For an inline function or a template's
+                # instance (weak) that says the unit began or stopped using
+                # it, which its users' own code shows, not that its definition
+                # changed.
+                if (a or b).binding != "WEAK":
+                    source_changed.add(name)
+            elif not same_code(image, a, b, source_base, source_tree):
+                source_changed.add(name)
+        work["retiredObjects"] = [name for name, d in before.items()
+                                  if d.kind == "OBJECT" and name not in after and image.lookup(name)]
+        # Objects both have and the host has whose initial content the tree
+        # changed: a delivered function would otherwise read the host's copy,
+        # holding the base's content or what the host wrote since.
+        work["changedObjects"] = []
+        for name, defined in after.items():
+            if defined.kind != "OBJECT" or name not in before or not image.lookup(name):
+                continue
+            if object_content(work["base"], before[name]) != object_content(tree_obj, defined):
+                work["changedObjects"].append({"name": name, "readOnly": read_only(tree_obj, defined),
+                                               "section": defined.section})
+        unit_reports.append({"unit": unit, "baseBlob": git(repository, "rev-parse", f"{base}:{unit}").strip(),
+                             "treeBlob": git(repository, "hash-object", unit).strip()})
+    unit_record = module_interface.record_for(
+        [(compiled[u]["treeCommand"], compiled[u]["entry"].directory, repository / u) for u in units],
+        module_interface.trees(build_dir), build_dir)
+    differing_headers = sorted({shown.split(" (read by")[0]
+                                for shown in module_interface.admits(unit_record, record, []).get("differing", [])})
+
+    def host_function(name: str) -> bool:
+        return any(s.kind == "FUNC" for s in image.lookup(name))
+
+    # A cold part is code of its function: a change in it is the function's.
+    def parent(name: str) -> str:
+        return name[:-5] if name.endswith(".cold") else name
+    source_changed = {parent(name) for name in source_changed}
+    optimized_differs = {parent(name) for name in optimized_differs}
+    # A unit's initializer runs only at start, so rebinding it has no effect;
+    # whatever it would set up differently needs a step that runs once at bind.
+    start_only = sorted(name for name in source_changed | optimized_differs
+                        if name.startswith("_GLOBAL__sub_I_") and host_function(name))
+    seeds = sorted(name for name in source_changed if not name.startswith("_GLOBAL__sub_I_")
+                   and name not in base_only and name in tree_source_names
+                   and (host_function(name) or name in graph["functions"]))
+    removed = set(base_only)
+
+    def chosen(name: str) -> bool:
+        return (not named or name in named or f"@{unit_of.get(name, '')}" in named
+                or demangle(name).split("(")[0] in named)
+
+    # Earlier deliveries whose units are at the current tree's version: the
+    # functions they bind already run the tree's code.
+    current_blobs = {unit: git(repository, "hash-object", unit).strip()
+                     for delivery in earlier for unit in delivery.units}
+    same_tree = [d for d in earlier if all(current_blobs.get(u) == b for u, b in d.units.items())]
+    delivered_earlier = {name: d.module_id for d in same_tree for name in d.members}
+    already: dict[str, set[str]] = {}
+    members: dict[str, dict[str, Any]] = {}
+    refusals: list[dict[str, str]] = []
+    # Code that is rebuilt with the set, or that the delivery leaves
+    # unreachable or binds to an adapter (base-only functions; step 5 refuses
+    # one that stays reachable without an adapter): an address it takes of a
+    # member does not reach the host's copy.
+    # A function the operator names by symbol is rebuilt with the set too, so
+    # an address it takes of a member is the new copy's (below).
+    named_host = {n for n in named if not n.startswith("@") and host_function(n)}
+    inside = {name for name in seeds if host_function(name)} | set(base_only) | named_host
+    affected: set[str] = set()
+    for name in seeds:
+        found = compute_set(image, graph, name, address_inside=inside)
+        # A unit's initializer holding a copy ran at start and does not run
+        # again: listed as start-only, neither a member nor a refusal.
+        initializers = {m.name for m in found.members if m.name.startswith("_GLOBAL__sub_I_")}
+        initializers |= {r.name for r in found.refusals if r.name.startswith("_GLOBAL__sub_I_")}
+        start_only = sorted(set(start_only) | initializers)
+        # A host copy of a function the tree lacks (a clone of a removed one)
+        # is decided in step 5, with the base's other functions the tree lacks.
+        skipped = initializers | {m.name for m in found.members if parent(m.name) in removed} \
+            | {r.name for r in found.refusals if parent(r.name) in removed}
+        names = {parent(m.name) for m in found.members} - skipped
+        affected |= names
+        if not (chosen(name) or any(chosen(n) for n in names)):
+            continue
+        refusals += [dict(r.to_json(), changedInSource=name,
+                          chain=next((m.reason for m in found.members if m.name == r.name), ""))
+                     for r in found.refusals if r.name not in skipped]
+        for member in found.members:
+            if member.name in skipped:
+                continue
+            if member.name in delivered_earlier:
+                # An earlier delivery of the same tree already runs it.
+                already.setdefault(delivered_earlier[member.name], set()).add(member.name)
+                continue
+            if member.name.endswith(".cold"):
+                # Taken with its function, which is the member.
+                whole = next((s for s in image.lookup(member.name[:-5]) if s.kind == "FUNC"), None)
+                if whole is not None:
+                    members.setdefault(whole.name, {"name": whole.name,
+                                                    "role": "entry" if whole.dynamic else "rebuilt",
+                                                    "object": member.object, "address": whole.address,
+                                                    "reason": f"its cold part {member.reason}"})
+                continue
+            members.setdefault(member.name, {"name": member.name, "role": member.role,
+                                             "object": member.object, "address": member.symbol.address,
+                                             "reason": member.reason})
+    # A named function that takes the address of a member (a lambda's invoker
+    # that it stores in a std::function, for one) joins the set, so that the
+    # pointer it stores from the bind on reaches the new copy. A pointer it
+    # stored before the bind still reaches the host's copy (notReached).
+    address_takers: list[dict[str, Any]] = []
+    for name in sorted(named_host - set(members) - set(delivered_earlier)):
+        taken = []
+        for member_name in members:
+            symbol = next((s for s in image.lookup(member_name) if s.kind == "FUNC"), None)
+            if symbol is not None and any(u.how == "address" and u.function == name for u in image.uses_of(symbol)):
+                taken.append(member_name)
+        if not taken:
+            continue
+        symbol = next(s for s in image.lookup(name) if s.kind == "FUNC")
+        owner_unit = unit_of.get(name)
+        if owner_unit is None:
+            refusals.append({"name": name, "reason": "it takes the address of " + ", ".join(taken) + ", and "
+                             "none of the delivered units defines it", "remedy": "deliver its unit too"})
+            continue
+        members[name] = {"name": name, "role": "entry" if symbol.dynamic else "rebuilt",
+                         "object": compiled[owner_unit]["output"], "address": symbol.address,
+                         "reason": "it takes the address of " + ", ".join(taken)}
+        address_takers.append({"function": name, "takesTheAddressOf": taken})
+    if refusals:
+        raise PatchRefused(refusals)
+    left = sorted(name for name in affected if host_function(name) and name not in members
+                  and name not in delivered_earlier and not name.startswith("_GLOBAL__sub_I_"))
+    compiled_differently = sorted(name for name in optimized_differs
+                                  if host_function(name) and name not in affected and name not in start_only)
+    # Kept for the stale check below: a delivered function must not reach the
+    # host's copy of one that changed in source.
+    changed = sorted(affected)
+
+    # 8: the planner on every entry, and the words of an entry it refuses.
+    words: list[dict[str, Any]] = []
+    # The planner's answer for every entry member and adapter target, kept in
+    # the plan beside each.
+    entry_names = sorted({n for n, m in members.items() if m["role"] == "entry"} | set(adapters))
+    answers = {a.get("symbol"): a for a in client.request("patch.check", {"symbols": entry_names})} \
+        if entry_names else {}
+    for name, member in members.items():
+        answer = answers.get(name)
+        if answer is not None:
+            member["planner"] = {"code": answer.get("code"), "redirect": answer.get("redirect"),
+                                 "coverage": (answer.get("coverage") or {}).get("coverage")}
+    for refusal in entry_refusals(client, [m for m in _members_for_check(members, image)]):
+        member = members[refusal.name]
+        symbol = next(s for s in image.lookup(member["name"]) if s.kind == "FUNC")
+        uses = image.uses_of(symbol)
+        held = words_holding(image, symbol)
+        outcome = refused_entry_outcome(uses, set(members), bool(held))
+        if outcome == "rebuilt":
+            member["role"] = "rebuilt"
+            member["plannerRefusal"] = refusal.reason
+            member["reason"] += "; its entry stays the host's, since every caller is in the set"
+            continue
+        if outcome is None:
+            raise refuse(member["name"], f"the planner refuses its entry ({refusal.reason}), and it is "
+                         "reached otherwise than through words that hold its address: "
+                         + ", ".join(f"{u.how} from {u.function or u.where}" for u in uses),
+                         "a prepared entry, a trap gateway once one is live, or its callers in the set")
+        member["role"] = "word"
+        member["plannerRefusal"] = refusal.reason
+        readers = readers_of(image, held)
+        for address in held:
+            words.append({"member": member["name"], "caller": "", "offset": f"{address:#x}",
+                          "spelled": f"&{member['name']}@{address:#x}", "readBy": readers.get(address, [])})
+
+    # 5: functions the base has and the tree lacks.
+    imports = module_imports(client)
+    bound_names = {n for n, m in members.items() if m["role"] in ("entry", "rebuilt")}
+    word_names = {n for n, m in members.items() if m["role"] == "word"}
+    adapter_list = []
+    unreachable = []
+    callers_cache: dict[str, list[str]] = {}
+
+    def callers(name: str) -> list[str]:
+        if name not in callers_cache:
+            symbol = next((s for s in image.lookup(name) if s.kind == "FUNC"), None)
+            callers_cache[name] = sorted({u.function or u.where for u in image.uses_of(symbol)}) if symbol else []
+        return callers_cache[name]
+
+    def reachable(name: str, seen: set[str]) -> list[str]:
+        """What still reaches a base-only function once the set is bound."""
+        if name in seen:
+            return []
+        seen.add(name)
+        reached = [path for path, names in imports.items() if name in names]
+        for caller in callers(name):
+            if caller in word_names:
+                reached.append(f"{caller} (the host's own copy, still reached through values read from "
+                               "its words before the delivery)")
+            elif caller in bound_names or caller in adapters or caller in delivered_earlier:
+                # Bound by this set, adapted, or bound by an earlier delivery of
+                # the same tree: the host's copy of the caller is not entered.
+                continue
+            elif caller in base_only:
+                if reachable(caller, seen):
+                    reached.append(caller)
+            else:
+                reached.append(caller)
+        return reached
+
+    for name in base_only:
+        if name in delivered_earlier:
+            # An earlier delivery binds it (an adapter of the base's signature).
+            already.setdefault(delivered_earlier[name], set()).add(name)
+            continue
+        reached = reachable(name, set())
+        outcome = base_only_outcome(reached, chosen(name), name in adapters)
+        if outcome == "unreachable":
+            unreachable.append({"name": name, "callers": callers(name)})
+            continue
+        if outcome == "left":
+            left.append(name)
+            continue
+        if outcome == "refused":
+            raise refuse(name, "the tree no longer has this function of the base, and it stays reachable "
+                         "from " + "; ".join(reached),
+                         "an adapter of the delivery's inputs: a function of the base's signature that calls "
+                         "the tree's code (--adapter BASE_SYMBOL=FUNCTION with --adapter-source)")
+        symbol = next(s for s in image.lookup(name) if s.kind == "FUNC")
+        adapter_list.append({"base": name, "adapter": adapters[name], "address": symbol.address,
+                             "reachedFrom": reached})
+    entry_answers = entry_refusals(client, [_Checked(a["base"]) for a in adapter_list])
+    if entry_answers:
+        raise PatchRefused([r.to_json() for r in entry_answers])
+
+    # 4, 6 and the module's own objects: extraction from the tree's assembly.
+    host_base, module_base = choose_module_base(pid)
+    # The delivered code finds names in the host and in the earlier deliveries.
+    resolving = ImageWithDeliveries(image, host_base, earlier, current_blobs)
+    symbols = {name: f"__qtra_member_{i}" for i, name in enumerate(sorted(members))}
+    adapter_imports: set[str] = set()
+    adapter_objects = []
+    context = compiled[units[0]]["entry"]
+    for source in adapter_sources:
+        obj = workdir / "adapters" / (source.stem + ".o")
+        obj.parent.mkdir(parents=True, exist_ok=True)
+        compile_unit(context, source, obj, ["-fvisibility=hidden"], None, repository)
+        adapter_objects.append(obj)
+        adapter_imports |= {line.split()[-1] for line in subprocess.run(
+            ["nm", "-u", str(obj)], capture_output=True, text=True, check=True).stdout.splitlines() if line.strip()}
+    extracted_sources = []
+    changed_objects: list[dict[str, Any]] = []
+    retired_elsewhere: list[dict[str, Any]] = []
+    own: list[dict[str, Any]] = []
+    retired: list[dict[str, Any]] = []
+    layouts: list[dict[str, Any]] = []
+    all_before: dict[str, Layout] = {}
+    all_after: dict[str, Layout] = {}
+    crossing: dict[str, set[str]] = {}
+    unit_of_layout: dict[str, str] = {}
+    statics_of: dict[str, list[tuple[str, str]]] = {}
+    not_reached: list[str] = [f"a pointer to {', '.join(t['takesTheAddressOf'])} that {t['function']} stored "
+                              "before the bind still reaches the host's copy" for t in address_takers]
+    file_cache: list[bytes] = []
+
+    def host_file_bytes() -> bytes:
+        if not file_cache:
+            file_cache.append(elf_file.read(image.binary))
+        return file_cache[0]
+
+    # Every unit's assembly, and which of each unit's tree-only functions and
+    # objects the others' rebuilt code calls: the module has the only copy of
+    # those, so the defining unit's extraction takes them and gives them a
+    # hidden global name, until no rebuilt code needs a name that neither the
+    # module nor the host's loader has.
+    assemblies: dict[str, AssemblyUnit] = {}
+    for unit in units:
+        assembly_path = workdir / "tree" / (pathlib.Path(unit).stem + ".s")
+        compile_unit(compiled[unit]["entry"], repository / unit, assembly_path, REBUILD_OPTIONS, None,
+                     repository, mode="assemble")
+        assemblies[unit] = AssemblyUnit(assembly_path.read_text())
+    loadable = loader_names(image.binary)
+    exports = {unit: {name: name for name in adapter_imports if assemblies[unit].defines(name)} for unit in units}
+    while True:
+        wanted: set[str] = set()
+        for unit in units:
+            work = compiled[unit]
+            trial = Extractor(assemblies[unit], resolving, work["file"], symbols, module_base, host_base,
+                              member_addresses=True, exported=dict(exports[unit]))
+            for member in members.values():
+                if member["object"] == work["output"]:
+                    trial.take_member(member["name"])
+            for name in exports[unit]:
+                trial._take(name)
+            trial.run()
+            wanted |= {b.symbol for b in trial.bindings.values() if b.to == "loader" and b.symbol not in loadable}
+        grown = False
+        for name in sorted(wanted):
+            owner = next((u for u in units if assemblies[u].defines(name) and assemblies[u].is_global(name)), None)
+            if owner is not None and name not in exports[owner]:
+                exports[owner][name] = name
+                grown = True
+        if not grown:
+            break
+    missing = sorted(name for name in wanted if not any(assemblies[u].defines(name) for u in units))
+    if missing:
+        raise refuse(", ".join(missing), "the delivered code calls these, which only the tree has and which "
+                     "none of the delivered units defines, so the dynamic loader could not resolve them",
+                     "deliver the unit that defines each too (--deliver), naming only what the set needs")
+
+    for unit in units:
+        work = compiled[unit]
+        holders = [m for m in members.values() if m["object"] == work["output"]]
+        unit_asm = assemblies[unit]
+        exported = dict(exports[unit])
+        # Which host objects the delivered code reads, by a first extraction
+        # that binds every symbol the host defines to the host's definition.
+        probe = Extractor(unit_asm, resolving, work["file"], symbols, module_base, host_base,
+                          member_addresses=True, exported=dict(exported))
+        for member in holders:
+            probe.take_member(member["name"])
+        for name in exported:
+            probe._take(name)
+        probe.run()
+        read_by_delivery = {b.symbol for b in probe.bindings.values() if b.to == "host"}
+        for changed_object in work["changedObjects"]:
+            hosts = [s for s in image.lookup(changed_object["name"]) if not s.local or s.file == work["file"]]
+            changed_object["usedBy"] = data_readers(image, hosts[0]) if hosts else []
+            changed_object["readByTheDelivery"] = changed_object["name"] in read_by_delivery
+            if not changed_object["readByTheDelivery"]:
+                # The host's own code keeps reading its own copy, as before.
+                changed_objects.append(changed_object)
+                continue
+            if not changed_object["readOnly"]:
+                raise refuse(changed_object["name"], "the tree changed the initial content of this writable "
+                             "object, which the host has: it holds the base's initial content or whatever the "
+                             "host has written since, and the delivered code would read that",
+                             "a conversion written for the delivery, applied at bind")
+            outside = [f for f in changed_object["usedBy"] if f not in members
+                       and not any(u["name"] == f for u in unreachable)]
+            if outside:
+                raise refuse(changed_object["name"], "the tree changed this read-only object, which the delivered "
+                             "code takes as its own, and host functions outside the set read the host's copy: "
+                             + ", ".join(outside), "deliver those functions too")
+            changed_objects.append(changed_object)
+        extractor = Extractor(unit_asm, resolving, work["file"], symbols, module_base, host_base,
+                              member_addresses=True, exported=exported,
+                              own_names={c["name"] for c in work["changedObjects"] if c.get("readByTheDelivery")})
+        for member in holders:
+            if not extractor.take_member(member["name"]):
+                raise refuse(member["name"], f"the tree's {unit} does not produce it out of line",
+                             "mark it noinline, or deliver its callers")
+        for name in exported:
+            extractor._take(name)
+        extractor.run()
+        if extractor.refusals:
+            raise PatchRefused(extractor.refusals)
+        # 4: a changed function outside the set, reached by the rebuilt code,
+        # would run the host's old copy, unless an earlier delivery of the same
+        # tree already runs it (its entry is redirected, or the name resolves
+        # into that module).
+        stale = [b.symbol for b in extractor.bindings.values()
+                 if b.to == "host" and b.symbol in changed and b.symbol not in members
+                 and b.symbol not in delivered_earlier]
+        if stale:
+            raise refuse(", ".join(stale), "the delivered code calls these, which differ in the tree and "
+                         "are not delivered, so it would call the host's old copies",
+                         "deliver them too (name them)")
+        # 4 (b): a module-own object the unit's initializer writes.
+        initializers = [c for c in unit_asm.chunks if c.section.startswith(".text.startup")]
+        own_objects = [b.symbol for b in extractor.bindings.values()
+                       if b.to == "module" and b.kind in ("global", "file-local static",
+                                                          "function-local static", "guard variable")]
+        written = sorted({name for chunk in initializers for line in chunk.lines for name in own_objects
+                          if re.search(rf"\b{re.escape(name)}\b", line)})
+        if written:
+            raise refuse(", ".join(written), "the tree's unit constructs these before main, and a delivery "
+                         "takes functions and not the unit's initializer (GCC emits one for the whole unit), "
+                         "so they would keep the initial bytes stored in the module's file",
+                         "an initializer per object (Clang emits those), or the object as a function-local "
+                         "static, whose guard comes with the function that uses it")
+        sizes = {}
+        for chunk in unit_asm.chunks:
+            for line in chunk.lines:
+                found = re.match(r"^\s*\.size\s+([^,\s]+),\s*(\d+)\s*$", line)
+                if found:
+                    sizes[found.group(1)] = int(found.group(2))
+        # The taken functions that refer to each own object: the object holds
+        # state that the host's code would need after a release when one of
+        # them has a copy in the host (own_blocks_release).
+        taken_texts = {function: "\n".join("\n".join(unit_asm.chunks[i].lines)
+                                           for i in unit_asm.function_chunks(function))
+                       for function in extractor.functions}
+        for name in own_objects:
+            if unit_asm.types.get(name) != "@object":
+                continue    # an alias of a function, which has no state of its own
+            alias = f"__qtra_own_{len(own)}"
+            extractor.exported[name] = alias
+            users = sorted(function for function, text in taken_texts.items()
+                           if re.search(rf"(?<![\w.$]){re.escape(name)}(?![\w.$])", text))
+            own.append({"name": name, "symbol": alias, "size": sizes.get(name, 0), "usedBy": users,
+                        "blocksRelease": own_blocks_release(users, host_function)})
+        source = workdir / "tree" / (pathlib.Path(unit).stem + ".members.s")
+        source.write_text(extractor.assembly())
+        extracted_sources.append((work["entry"], source))
+        # 6, case 3: host objects the tree no longer has.
+        for name in work["retiredObjects"]:
+            hosts = [s for s in image.lookup(name) if not s.local or s.file == work["file"]]
+            if not hosts:
+                continue
+            symbol = hosts[0]
+            referencing = data_readers(image, symbol)
+            replaced = {*members, *(u["name"] for u in unreachable), *(a["base"] for a in adapter_list)}
+            if not set(referencing) & replaced:
+                # Code the delivery leaves as it is reads it, as before: the
+                # tree no longer has it, but this delivery does not retire it.
+                retired_elsewhere.append({"name": name, "usedBy": referencing})
+                continue
+            # A unit's initializer ran at start and does not run again.
+            outside = [f for f in referencing if f not in replaced and not f.startswith("_GLOBAL__sub_I_")]
+            if outside:
+                raise refuse(name, "the tree no longer has this object, and host functions outside the set "
+                             "use it: " + ", ".join(outside), "deliver those functions too")
+            # Its initial bytes as stored in the executable file, read by the
+            # tools' one ELF reader: zeros for a section without bytes in the
+            # file (filled at load), else the stored bytes, which the module
+            # compares with at bind.
+            data = host_file_bytes()
+            found = next((e for e in elf_file.symbols(data, lambda n: n == name)
+                          if e.value == symbol.address), None)
+            section = next((t for t in elf_file.sections(data) if found and t.index == found.section), None)
+            zero = section is None or section.type == elf_file.SHT_NOBITS
+            file_bytes = b"" if zero else data[elf_file.file_offset(data, found):][:symbol.size]
+            retired.append({"name": name, "host": host_base + symbol.address, "size": symbol.size,
+                            "image": 0 if zero else 1, "section": section.name if section else "?",
+                            "fileBytes": file_bytes.hex() if not zero else "zero-filled at load",
+                            "usedBy": referencing})
+        # 6: class layouts the members reach.
+        base_g = workdir / "layout" / (pathlib.Path(unit).stem + ".base.o")
+        tree_g = workdir / "layout" / (pathlib.Path(unit).stem + ".tree.o")
+        base_g.parent.mkdir(parents=True, exist_ok=True)
+        compile_unit(work["entry"], work["baseSource"], base_g, LAYOUT_OPTIONS, overlay, repository, unit=unit)
+        compile_unit(work["entry"], repository / unit, tree_g, LAYOUT_OPTIONS, None, repository)
+        unit_statics: list[tuple[str, str]] = []
+        for name, layout in layouts_in(base_g, unit_statics).items():
+            all_before.setdefault(name, layout)
+            unit_of_layout.setdefault(name, unit)
+        statics_of[unit] = unit_statics
+        for name, layout in layouts_in(tree_g).items():
+            all_after.setdefault(name, layout)
+        # The classes whose objects pass between the delivered code and the
+        # host's code: the members' own classes and parameter types, and for
+        # each host function the delivered code calls, its class, its
+        # parameter types and the template arguments of its instantiation,
+        # each with the members that call it.
+        for member in holders:
+            for name in type_names(member["name"]):
+                crossing.setdefault(name, set()).add(member["name"])
+        texts = {member["name"]: "\n".join("\n".join(unit_asm.chunks[i].lines)
+                                           for i in unit_asm.function_chunks(member["name"]))
+                 for member in holders}
+        for binding in extractor.bindings.values():
+            if binding.to != "host" or binding.kind != "function":
+                continue
+            reached_by = {m for m, text in texts.items() if binding.symbol in text} or {"(the module's code)"}
+            for name in type_names(binding.symbol):
+                crossing.setdefault(name, set()).update(reached_by)
+    # 6: each of those classes must compare equal, together with the classes
+    # it contains as members or as template arguments of members' types. A
+    # project class that neither build's debug information describes is
+    # listed as not compared. A class that differs is admitted only when
+    # used_only_by_the_set establishes that only the set's code creates and
+    # uses its objects.
+    admitted: dict[str, dict[str, Any]] = {}
+    inside_after_bind = set(members) | {u["name"] for u in unreachable}
+
+    def still_entered(name: str, seen: set[str] | None = None) -> bool:
+        """Whether host code outside the set can still call a function once the
+        set is bound: true when the function is exported, when its address is
+        stored somewhere other than in a function's code, or when one of its
+        callers outside the set can still be called."""
+        if name in inside_after_bind:
+            return False
+        seen = seen if seen is not None else set()
+        if name in seen:
+            return False
+        seen.add(name)
+        symbol = next((s for s in image.lookup(name) if s.kind == "FUNC"), None)
+        if symbol is None:
+            return False
+        if symbol.dynamic:
+            return True
+        return any(use.function is None or still_entered(use.function, seen) for use in image.uses_of(symbol))
+    for name in sorted(crossing):
+        if name not in all_before and name not in all_after:
+            if declared_in_project(name, repository):
+                layouts.append({"name": name, "compared": False, "reachedBy": sorted(crossing[name]),
+                                "reason": "neither build's debug information describes it"})
+            continue
+        while (difference := layout_difference(name, all_before, all_after, admitted=admitted)) is not None:
+            owner = unit_of_layout.get(difference.of)
+            why = used_only_by_the_set(
+                difference.of, owner, statics_of.get(owner, []),
+                [n for n, d in defined_in(compiled[owner]["base"]).items() if d.kind == "FUNC"],
+                all_before, still_entered, callers) if owner else None
+            if why is None:
+                raise refuse(difference.of, f"its layout differs between the base and the tree: {difference}",
+                             "a conversion run at bind that rewrites each live object to the tree's layout, "
+                             "with every function that uses its objects in the set; this version refuses")
+            admitted[difference.of] = {"difference": str(difference), "admittedBecause": why}
+        entry = {"name": name, "compared": True, "reachedBy": sorted(crossing[name]),
+                 "holds": sorted(held_types(name, all_before))}
+        differing = {held: admitted[held] for held in sorted(admitted) if held == name or held in entry["holds"]}
+        if differing:
+            entry["differs"] = differing
+        if added := enumerators_added(name, all_before, all_after):
+            # Base code outside the set that branches on the enum would meet a
+            # value it does not know; the plan lists the new values for that check.
+            entry["enumeratorsAdded"] = added
+        layouts.append(entry)
+    # 7: the headers the load accepts, from the units as the tree compiles them
+    # (the shell and the adapters add theirs when the module is built).
+    accept_now = differing_headers
+    for word in words:
+        not_reached.append(f"a value read from the word at {word['offset']} before the delivery still names "
+                           f"the host's own {word['member']}; read by " + ", ".join(word["readBy"]))
+
+    delivery = Delivery(base=base, baseFrom=base_from, baseCandidates=list(candidates), units=unit_reports,
+                        members=[dict(m, address=f"{m['address']:#x}") for m in members.values()],
+                        words=words, adapters=[dict(a, address=f"{a['address']:#x}") for a in adapter_list],
+                        left=sorted(left), startOnly=start_only, compiledDifferently=compiled_differently, unreachable=unreachable, retired=[dict(r, host=f"{r['host']:#x}") for r in retired],
+                        retiredElsewhere=retired_elsewhere, changedObjects=changed_objects,
+                        own=own, layouts=layouts, acceptHeaders=accept_now, notReached=not_reached,
+                        namedNotDelivered=named_not_delivered(named, members, adapters, compiled_differently,
+                                                              tree_only, base_only, left),
+                        earlierDeliveries=[{"moduleId": d.module_id, "path": d.path,
+                                            "sameTree": d in same_tree,
+                                            "alreadyDelivered": sorted(already.get(d.module_id, set())),
+                                            "namesResolvedIntoIt": sorted(n for n, m in resolving.taken.items()
+                                                                          if m == d.module_id)}
+                                           for d in earlier])
+    if dry_run:
+        return delivery
+
+    # Build the module: the extracted units, the adapters, the shell.
+    objects = []
+    for entry, source in extracted_sources:
+        built = source.with_suffix(".o")
+        run_command([entry.arguments[0], "-c", str(source), "-o", str(built)], entry.directory)
+        objects.append(built)
+    objects += adapter_objects
+    file_images = any(r["image"] == 1 for r in retired)
+    if file_images:
+        reader = workdir / "adapters" / "elf_object.o"
+        compile_unit(context, repository / "src" / "agent" / "elf_object.cpp", reader, ["-fvisibility=hidden"],
+                     None, repository)
+        objects.append(reader)
+    table = workdir / "delivery_table.h"
+    ranges = sum(s.read_text().count(".Lqtra_s") for _e, s in extracted_sources) // 2
+    lines = [f'#define QTRA_INLINE_TARGET "delivery: {", ".join(units)}"',
+             f"#define QTRA_INLINE_MODULE_BASE {module_base:#x}ULL",
+             f"#define QTRA_INLINE_RANGE_COUNT {max(ranges, 1)}",
+             "#define QTRA_INLINE_MEMBERS(X) \\"]
+    for name, member in sorted(members.items()):
+        lines.append(f'    X("{name}", {host_base + member["address"]:#x}ULL, '
+                     f'{"true" if member["role"] == "entry" else "false"}, {symbols[name]}) \\')
+    for adapter in adapter_list:
+        lines.append(f'    X("{adapter["base"]}", {host_base + adapter["address"]:#x}ULL, true, {adapter["adapter"]}) \\')
+    lines.append("")
+    lines.append("#define QTRA_DELIVERY_WORDS(X) \\")
+    for word in words:
+        function = host_base + next(m["address"] for m in members.values() if m["name"] == word["member"])
+        lines.append(f'    X("{word["caller"]}", "{word["spelled"]}", {symbols[word["member"]]}, '
+                     f'{host_base + int(word["offset"], 16):#x}ULL, {function:#x}ULL) \\')
+    lines.append("")
+    lines.append("#define QTRA_DELIVERY_RETIRED(X) \\")
+    for item in retired:
+        lines.append(f'    X("{item["name"]}", {item["host"]:#x}ULL, {item["size"]}, {item["image"]}) \\')
+    lines.append("")
+    lines.append("#define QTRA_DELIVERY_OWN(X) \\")
+    for item in own:
+        lines.append(f'    X("{item["name"]}", {item["symbol"]}, {item["size"]}, '
+                     f'{"true" if item["blocksRelease"] else "false"}) \\')
+    lines.append("")
+    if precondition:
+        lines.append(f"#define QTRA_DELIVERY_PRECONDITION {precondition}")
+    if at_bind:
+        lines.append(f"#define QTRA_DELIVERY_AT_BIND {at_bind}")
+    if file_images:
+        lines.append("#define QTRA_DELIVERY_FILE_IMAGES 1")
+    identity = {"base": base, "baseFrom": base_from, "tree": git(repository, "rev-parse", "HEAD").strip(),
+                "units": unit_reports,
+                "members": {n: m["role"] for n, m in members.items()},
+                "adapters": {a["base"]: a["adapter"] for a in adapter_list}}
+    lines.append(f"#define QTRA_DELIVERY_IDENTITY {json.dumps(json.dumps(identity))}")
+    table.write_text("\n".join(lines) + "\n")
+    module = workdir / f"delivery_{os.getpid()}_{pid}.so"
+    extra = ["-include", str(table), "-fvisibility=hidden", f"-Wl,-Ttext-segment={module_base:#x}",
+             "-Wl,-z,max-page-size=4096", *(f"-Wl,{built}" for built in objects)]
+    compile_module(MODULE_SOURCE, build_dir / "compile_commands.json", context=str(context.output),
+                   output=module, extra=extra, host_binary=executable, respect_access_control=True)
+    check_module_layout(module, module_base, host_base)
+    # Every name the module leaves to the loader is one the host or its
+    # libraries define; a weak one may stay unresolved.
+    unresolved = sorted(parts[-1].split("@")[0]
+                        for parts in (line.split() for line in subprocess.run(
+                            ["nm", "-D", "--undefined-only", str(module)], capture_output=True, text=True,
+                            check=True).stdout.splitlines())
+                        if parts and parts[0] == "U" and parts[-1].split("@")[0] not in loader_names(image.binary))
+    if unresolved:
+        raise refuse(str(module), "the module needs symbols that it does not define and that the host's "
+                     "loader cannot resolve: "
+                     + ", ".join(unresolved), "deliver the units that define them")
+    # 7: the module's record covers what its code read: the shell, the units
+    # as the tree has them, the adapters.
+    shell = derive_unit_command(context, "compile", workdir / "shell.o", source=MODULE_SOURCE,
+                                extra=["-include", str(table)])
+    compilations = [(shell, context.directory, MODULE_SOURCE)]
+    compilations += [(compiled[u]["treeCommand"], compiled[u]["entry"].directory, repository / u) for u in units]
+    compilations += [(derive_unit_command(context, "compile", workdir / "x.o", source=s), context.directory, s)
+                     for s in adapter_sources]
+    module_record = module_interface.record_for(compilations, module_interface.trees(build_dir), build_dir)
+    module_interface.embed(module, module_record)
+    verdict = module_interface.admits(module_record, record, [])
+    delivery.acceptHeaders = sorted({shown.split(" (read by")[0] for shown in verdict.get("differing", [])})
+    delivery.module = str(module)
+    return delivery
+
+
+@dataclasses.dataclass
+class _Checked:
+    """What entry_refusals reads of a member."""
+    name: str
+    role: str = "entry"
+
+
+def own_blocks_release(users: Iterable[str], host_function: Any) -> bool:
+    """Whether an object the module owns holds state the host's code needs
+    after a release: some function that uses it has a copy in the host (by
+    its name, or by its name without a clone's suffix), so that the host's
+    copy runs again once the set is released and does not see the state the
+    module's copy wrote. An object only functions the tree alone has use (a
+    cache of something read from the process) is private to the module."""
+    return any(host_function(user) or host_function(source_name(user)) for user in users)
+
+
+def refused_entry_outcome(uses: list[Any], members: set[str], held_by_words: bool) -> str | None:
+    """What a delivery does with a member whose entry the planner refuses:
+    "rebuilt" when every use is a call or jump from a member (or a member's
+    cold part), so the rebuilt callers reach the new copy and the entry is
+    left as it is; "word" when every use is an address held in a data word,
+    which the delivery rebinds; otherwise None, a refusal."""
+    if uses and all(use.how in ("call", "jump") and (use.function or "").removesuffix(".cold") in members
+                    for use in uses):
+        return "rebuilt"
+    if held_by_words and all(use.how == "address" and use.function is None for use in uses):
+        return "word"
+    return None
+
+
+def _members_for_check(members: dict[str, dict[str, Any]], image: HostImage) -> list[_Checked]:
+    return [_Checked(name) for name, member in members.items() if member["role"] == "entry"]
+
+
+def holders_names(holders: list[dict[str, Any]]) -> list[str]:
+    return [h["name"] for h in holders]
+
+
+def load_and_bind(client: Any, delivery: Delivery) -> tuple[str, dict[str, Any]]:
+    """Loads the module with exactly the headers that differ accepted, and
+    binds the set and its words."""
+    if delivery.module is None:
+        raise ValueError("a dry run does not build a module")
+    loaded = client.request("snippet.load", {"path": delivery.module, "acceptHeaders": delivery.acceptHeaders})
+    module_id = str(loaded["moduleId"])
+    return module_id, run_module(client, module_id, {"action": "bind"})
+
+
+if __name__ == "__main__":
+    print("deliver_units.py is a library. The command is: python3 tools/agentctl.py patch --deliver UNIT "
+          "[--deliver UNIT ...] [--function SYMBOL ...] [--adapter BASE=FUNCTION --adapter-source FILE] "
+          "[--precondition FUNCTION] [--dry-run]", file=sys.stderr)
+    raise SystemExit(2)

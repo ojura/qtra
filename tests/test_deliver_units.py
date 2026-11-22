@@ -1,0 +1,471 @@
+"""The parts of tools/deliver_units.py that decide from files alone, tested on
+objects and repositories made here: which functions differ between two builds
+of a unit, what an object defines, how a class's layout is read from DWARF and
+compared, when a differing class is admitted, which types a function's name
+contains, what happens to functions only the base has, and which commits a
+host may have been built from.
+
+The delivery into a running host is checked by its procedure.
+"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+
+import deliver_units  # noqa: E402
+
+BASE = r"""
+struct Shape { int side; int depth; };
+struct Holder { Shape shape; long count; };
+int area(const Shape& s) { return s.side * s.side; }
+int volume(const Shape& s) { return area(s) * s.depth; }
+int retiredTotal = 0;
+int counted(Holder& h) { return static_cast<int>(++h.count) + retiredTotal; }
+"""
+
+TREE = r"""
+struct Shape { int side; int depth; };
+struct Holder { Shape shape; long count; long more; };
+int area(const Shape& s) { return s.side * s.side; }
+int volume(const Shape& s) { return area(s) * s.depth + 1; }
+int counted(Holder& h) { return static_cast<int>(++h.count); }
+int fresh(int x) { return x * 3; }
+"""
+
+
+def compile_object(directory: Path, name: str, text: str, *options: str) -> Path:
+    source = directory / f"{name}.cpp"
+    source.write_text(text)
+    output = directory / f"{name}.o"
+    subprocess.run(["c++", "-O2", "-ffunction-sections", "-fdata-sections", *options, "-c", str(source),
+                    "-o", str(output)], check=True)
+    return output
+
+
+class TwoBuilds(unittest.TestCase):
+    def setUp(self) -> None:
+        scratch = tempfile.TemporaryDirectory(prefix="qtra-deliver-")
+        self.addCleanup(scratch.cleanup)
+        self.directory = Path(scratch.name)
+
+    def test_what_each_build_defines(self) -> None:
+        base = deliver_units.defined_in(compile_object(self.directory, "base", BASE, "-g0"))
+        tree = deliver_units.defined_in(compile_object(self.directory, "tree", TREE, "-g0"))
+        self.assertIn("_Z4areaRK5Shape", base)
+        self.assertEqual(base["retiredTotal"].kind, "OBJECT")
+        self.assertNotIn("retiredTotal", tree, "the tree no longer has the object")
+        self.assertIn("_Z5freshi", tree)
+        self.assertNotIn("_Z5freshi", base)
+
+    def test_a_layout_that_grew_is_named_and_one_that_did_not_is_equal(self) -> None:
+        base = deliver_units.layouts_in(compile_object(self.directory, "base", BASE, "-g", "-gno-split-dwarf"))
+        tree = deliver_units.layouts_in(compile_object(self.directory, "tree", TREE, "-g", "-gno-split-dwarf"))
+        self.assertEqual(base["Shape"].size, 8)
+        self.assertEqual([m[:2] for m in base["Shape"].members], [("side", 0), ("depth", 4)])
+        self.assertIsNone(deliver_units.layout_difference("Shape", base, tree))
+        difference = deliver_units.layout_difference("Holder", base, tree)
+        self.assertIsNotNone(difference)
+        self.assertIn("Holder", difference)
+
+    def test_an_enum_by_its_values_and_a_class_in_an_unnamed_namespace_by_the_demanglers_name(self) -> None:
+        text = r"""
+namespace outer { enum class Kind { First, Second }; namespace { struct Inner { int a; }; } }
+outer::Kind kindOf(int x) { return static_cast<outer::Kind>(x); }
+int inner() { static outer::Inner held{1}; return held.a; }
+"""
+        base = deliver_units.layouts_in(compile_object(self.directory, "enum_base", text, "-g", "-gno-split-dwarf",
+                                                       "-femit-class-debug-always"))
+        added = deliver_units.layouts_in(compile_object(
+            self.directory, "enum_added", text.replace("Second }", "Second, Third }"), "-g", "-gno-split-dwarf",
+            "-femit-class-debug-always"))
+        moved = deliver_units.layouts_in(compile_object(
+            self.directory, "enum_moved", text.replace("First, Second", "Zeroth, First, Second"), "-g",
+            "-gno-split-dwarf", "-femit-class-debug-always"))
+        self.assertEqual([m[:2] for m in base["outer::Kind"].members], [("First", 0), ("Second", 1)])
+        self.assertIn("outer::(anonymous namespace)::Inner", base)
+        self.assertIsNone(deliver_units.layout_difference("outer::Kind", base, added),
+                          "an added enumerator leaves every stored value meaning what it meant")
+        self.assertEqual(deliver_units.enumerators_added("outer::Kind", base, added), ["Third"])
+        self.assertIn("First", deliver_units.layout_difference("outer::Kind", base, moved))
+
+    def test_a_held_class_that_changed_is_found_through_its_holder(self) -> None:
+        base = {"Outer": deliver_units.Layout("Outer", 16, [("inner", 0, "Inner")]),
+                "Inner": deliver_units.Layout("Inner", 16, [("a", 0, "long"), ("b", 8, "long")])}
+        tree = {"Outer": deliver_units.Layout("Outer", 16, [("inner", 0, "Inner")]),
+                "Inner": deliver_units.Layout("Inner", 16, [("a", 0, "long"), ("c", 8, "long")])}
+        self.assertIn("Inner", deliver_units.layout_difference("Outer", base, tree))
+
+
+LITERALS = r"""
+void use(const char*);
+void kept() { use("the same in both"); }
+void changed() { use("BASE"); }
+"""
+
+
+class ChangedInSource(unittest.TestCase):
+    """Change is decided from unoptimized compiles (SOURCE_OPTIONS), where a
+    literal has to be compared alone: one function's literal changing leaves
+    the other function of the unit unchanged."""
+
+    def setUp(self) -> None:
+        scratch = tempfile.TemporaryDirectory(prefix="qtra-deliver-source-")
+        self.addCleanup(scratch.cleanup)
+        self.directory = Path(scratch.name)
+
+    def compile(self, name: str, text: str) -> Path:
+        source = self.directory / f"{name}.cpp"
+        source.write_text(text)
+        output = self.directory / f"{name}.o"
+        subprocess.run(["c++", *deliver_units.SOURCE_OPTIONS, "-c", str(source), "-o", str(output)], check=True)
+        return output
+
+    def test_only_the_function_whose_literal_changed_differs(self) -> None:
+        base = self.compile("base", LITERALS)
+        tree = self.compile("tree", LITERALS.replace("BASE", "TREE, longer"))
+        image = deliver_units.HostImage.__new__(deliver_units.HostImage)
+        image.by_name = {}
+        defined_base, defined_tree = deliver_units.defined_in(base), deliver_units.defined_in(tree)
+        self.assertTrue(deliver_units.same_code(image, defined_base["_Z4keptv"], defined_tree["_Z4keptv"],
+                                                base, tree))
+        self.assertFalse(deliver_units.same_code(image, defined_base["_Z7changedv"], defined_tree["_Z7changedv"],
+                                                 base, tree))
+
+
+PREFIXED = r"""
+#include <atomic>
+std::atomic<int> counter;
+int add() { return counter.fetch_add(1); }
+void clear(long* p) { for (int i = 0; i < 64; ++i) p[i] = 0; }
+"""
+
+
+class PrefixedInstructions(unittest.TestCase):
+    """An instruction after a prefix on the same line ("lock xaddl", "rep
+    stosl") is part of the mnemonic. The extractor records only the operands'
+    symbols, so the check for symbols the loader cannot resolve does not list
+    the mnemonic."""
+
+    def test_the_names_are_the_operands_symbols(self) -> None:
+        scratch = tempfile.TemporaryDirectory(prefix="qtra-deliver-prefix-")
+        self.addCleanup(scratch.cleanup)
+        directory = Path(scratch.name)
+        source = directory / "prefixed.cpp"
+        source.write_text(PREFIXED)
+        assembly = directory / "prefixed.s"
+        subprocess.run(["c++", "-Os", "-ffunction-sections", "-fdata-sections", "-S", str(source),
+                        "-o", str(assembly)], check=True)
+        text = assembly.read_text()
+        self.assertIn("lock xadd", text, "the compiler emits the prefixed instruction this test reads")
+        self.assertIn("rep stos", text)
+        image = deliver_units.HostImage.__new__(deliver_units.HostImage)
+        image.by_name = {}
+        image.lookup = lambda name, file=None: []
+        extractor = deliver_units.Extractor(deliver_units.AssemblyUnit(text), image, "prefixed.cpp", {}, 0, 0)
+        for name in ("_Z3addv", "_Z5clearPl"):
+            self.assertTrue(extractor.take_member(name), name)
+        extractor.run()
+        names = set(extractor.bindings)
+        self.assertIn("counter", names)
+        self.assertFalse(names & {"xaddl", "stosl", "stosq", "lock", "rep"}, sorted(names))
+
+
+class UsedOnlyByTheSet(unittest.TestCase):
+    """A class of an unnamed namespace whose layout differs is admitted when
+    only the set's code creates and uses its objects."""
+
+    LOCAL = "ns::(anonymous namespace)::Tables"
+    # ns::(anonymous namespace)::consider(Tables const&) and its caller visit.
+    CONSIDER = "_ZN2ns12_GLOBAL__N_18considerERKNS0_6TablesE"
+    VISIT = "_ZN2ns12_GLOBAL__N_15visitEv"
+    LAYOUTS = {LOCAL: deliver_units.Layout(LOCAL, 8, [("a", 0, "long")])}
+
+    def callers(self, name: str) -> list[str]:
+        return [self.VISIT] if name == self.CONSIDER else []
+
+    @staticmethod
+    def called_from_outside(delivered: set[str]):
+        return lambda name: name not in delivered
+
+    def check(self, name: str, statics: list, functions: list, entered, callers=None):
+        return deliver_units.used_only_by_the_set(name, "unit.cpp", statics, functions, self.LAYOUTS, entered,
+                                                  callers or self.callers)
+
+    def test_admitted_when_the_functions_taking_it_and_their_callers_are_delivered(self) -> None:
+        why = self.check(self.LOCAL, [], [self.CONSIDER, self.VISIT],
+                         self.called_from_outside({self.CONSIDER, self.VISIT}))
+        self.assertIsNotNone(why)
+        self.assertIn("consider", why[-1])
+
+    def test_refused_when_a_caller_stays_at_the_hosts_version(self) -> None:
+        self.assertIsNone(self.check(self.LOCAL, [], [self.CONSIDER, self.VISIT],
+                                     self.called_from_outside({self.CONSIDER})))
+
+    def test_admitted_when_a_copy_outside_the_set_is_called_only_from_it(self) -> None:
+        # The host's other copy of consider, called only by the delivered one.
+        other = "_ZN2ns12_GLOBAL__N_18considerERKNS0_6TablesE.part.0"
+        why = self.check(self.LOCAL, [], [self.CONSIDER, other], lambda name: False,
+                         lambda name: [self.CONSIDER] if name == other else [])
+        self.assertIsNotNone(why)
+
+    def test_refused_when_a_static_variable_contains_it(self) -> None:
+        self.assertIsNone(self.check(self.LOCAL, [("held", self.LOCAL)], [self.CONSIDER],
+                                     self.called_from_outside({self.CONSIDER, self.VISIT})))
+
+    def test_refused_for_a_class_that_other_units_can_use(self) -> None:
+        self.assertIsNone(self.check("ns::Tables", [], [], lambda name: True))
+
+    def test_the_difference_reports_its_class_and_skips_an_admitted_one(self) -> None:
+        base = {"Outer": deliver_units.Layout("Outer", 8, [("inner", 0, "Inner*")]),
+                "Inner": deliver_units.Layout("Inner", 8, [("a", 0, "long")])}
+        tree = {"Outer": deliver_units.Layout("Outer", 8, [("inner", 0, "Inner*")]),
+                "Inner": deliver_units.Layout("Inner", 16, [("a", 0, "long"), ("b", 8, "long")])}
+        found = deliver_units.layout_difference("Outer", base, tree)
+        self.assertEqual(found.of, "Inner")
+        self.assertIsNone(deliver_units.layout_difference("Outer", base, tree, admitted={"Inner"}))
+
+
+class TypeNames(unittest.TestCase):
+    """The types read from a function's demangled name: its class with that
+    class's template arguments, and its parameter types. Its own name, its
+    namespaces and a template function's return type are excluded."""
+
+    def test_a_member_function(self) -> None:
+        self.assertEqual(deliver_units.type_names(
+            "_ZN13runtime_agent12PatchService12releaseEntryEPvbRSt6vectorImSaImEER7QString"),
+            {"runtime_agent::PatchService", "std::vector", "std::allocator", "QString"})
+
+    def test_a_destructor_names_its_class(self) -> None:
+        self.assertEqual(deliver_units.type_names("_ZN12RuntimeAgent13CallbackLeaseD2Ev"),
+                         {"RuntimeAgent::CallbackLease"})
+
+    def test_a_template_argument_of_the_class_and_not_the_return_type(self) -> None:
+        names = deliver_units.type_names(
+            "_ZN12QHashPrivate4DataINS_4NodeIP12QLocalSocketN12RuntimeAgent11ClientStateEEEE12findOrInsertIS3_EENS7_"
+            "15InsertionResultERKT_")
+        self.assertIn("RuntimeAgent::ClientState", names)
+        self.assertNotIn("QHashPrivate::Data::findOrInsert", names)
+        self.assertFalse(any("InsertionResult" in name for name in names), names)
+
+    def test_a_function_in_an_anonymous_namespace(self) -> None:
+        names = deliver_units.type_names(
+            "_ZN13runtime_agent12_GLOBAL__N_18considerERK12dl_phdr_infoRKNS0_13DynamicTablesERKNS0_4SpanERK10"
+            "Elf64_Phdr.isra.0")
+        self.assertIn("runtime_agent::(anonymous namespace)::DynamicTables", names)
+        self.assertNotIn("anonymous", names)
+        self.assertNotIn("runtime_agent::(anonymous namespace)::consider", names)
+
+
+class BaseOnly(unittest.TestCase):
+    """A function the base has and the tree lacks, by what reaches it and
+    whether the operator chose it."""
+
+    def test_every_outcome(self) -> None:
+        outcome = deliver_units.base_only_outcome
+        self.assertEqual(outcome([], True, False), "unreachable")
+        self.assertEqual(outcome([], False, False), "unreachable")
+        self.assertEqual(outcome(["caller"], False, False), "left",
+                         "one the operator did not choose stays with its callers")
+        self.assertEqual(outcome(["caller"], True, False), "refused")
+        self.assertEqual(outcome(["caller"], True, True), "adapter")
+        self.assertEqual(outcome(["caller"], False, True), "adapter", "naming an adapter chooses it")
+
+
+class NamedNotDelivered(unittest.TestCase):
+    def test_each_named_function_left_out_says_why(self) -> None:
+        found = deliver_units.named_not_delivered(
+            ["member", "@unit.cpp", "adapted", "same", "fresh", "kept", "gone", "untouched"],
+            {"member": {}}, {"adapted": "adapter"}, ["same"], ["fresh"], ["gone"], ["kept"])
+        why = {entry["name"]: entry["why"] for entry in found}
+        self.assertEqual(set(why), {"same", "fresh", "kept", "gone", "untouched"})
+        self.assertIn("compiled differently", why["same"])
+        self.assertIn("only the tree has it", why["fresh"])
+        self.assertIn("left", why["kept"])
+        self.assertIn("only the base has it", why["gone"])
+        self.assertIn("holds no copy", why["untouched"])
+
+
+class BuildOnly(unittest.TestCase):
+    """agentctl patch --deliver --build-only builds the module and stops: it
+    calls plan_delivery with dry_run false and does not load or bind the
+    module."""
+
+    def test_it_builds_and_does_not_load(self) -> None:
+        import agentctl
+        from unittest import mock
+
+        calls: dict[str, object] = {}
+
+        def plan(client: object, **fields: object) -> object:
+            calls["dry_run"] = fields["dry_run"]
+            return mock.Mock(to_json=lambda: {"module": "/w/delivery.so"})
+
+        client = mock.Mock()
+        args = agentctl.build_parser().parse_args(
+            ["patch", "--deliver", "src/agent/trap_gateway.cpp", "--build-only", "--workdir", "/w"])
+        with mock.patch.object(deliver_units, "plan_delivery", plan), \
+                mock.patch.object(deliver_units, "load_and_bind") as load_and_bind:
+            code, answer = agentctl.deliver_command(client, args)
+        self.assertEqual((code, answer), (0, {"module": "/w/delivery.so"}))
+        self.assertIs(calls["dry_run"], False)
+        load_and_bind.assert_not_called()
+        client.request.assert_not_called()
+
+
+ALIASED = r"""
+#include <string>
+struct Holder { std::string text; __attribute__((noinline)) ~Holder() { text.clear(); } };
+int f(const char* p) { Holder h{p}; return int(h.text.size()); }
+"""
+
+
+class Aliases(unittest.TestCase):
+    """Taken code that calls a destructor by its D1 alias gets the alias
+    defined again in the extracted assembly, next to the D2 body it names."""
+
+    def test_the_alias_of_a_taken_body_is_defined(self) -> None:
+        scratch = tempfile.TemporaryDirectory(prefix="qtra-deliver-alias-")
+        self.addCleanup(scratch.cleanup)
+        directory = Path(scratch.name)
+        source = directory / "aliased.cpp"
+        source.write_text(ALIASED)
+        assembly = directory / "aliased.s"
+        subprocess.run(["c++", "-O2", "-ffunction-sections", "-fdata-sections", "-S", str(source),
+                        "-o", str(assembly)], check=True)
+        text = assembly.read_text()
+        self.assertIn("call\t_ZN6HolderD1Ev", text, "the compiler calls the destructor by its alias")
+        image = deliver_units.HostImage.__new__(deliver_units.HostImage)
+        image.by_name = {}
+        image.lookup = lambda name, file=None: []
+        extractor = deliver_units.Extractor(deliver_units.AssemblyUnit(text), image, "aliased.cpp",
+                                            {"_Z1fPKc": "__qtra_member_0"}, 0, 0)
+        self.assertTrue(extractor.take_member("_Z1fPKc"))
+        extractor.run()
+        output = extractor.assembly()
+        self.assertIn("\t.set\t_ZN6HolderD1Ev, _ZN6HolderD2Ev", output)
+        self.assertIn("\t.hidden\t_ZN6HolderD1Ev", output)
+
+
+class EarlierDeliveries(unittest.TestCase):
+    """A second delivery finds names in the first: a function the first
+    rebuilt resolves to its replacement there, and a name only the first
+    defines resolves to its definition, so both share that code and state.
+    A first delivery from another version of the unit is not used."""
+
+    HOST_BASE = 0x10000
+
+    class Host:
+        def __init__(self, symbols):
+            self.symbols = symbols
+
+        def lookup(self, name, file=None):
+            return [s for s in self.symbols if s.name == name]
+
+    def delivery(self, blob: str) -> "deliver_units.EarlierDelivery":
+        return deliver_units.EarlierDelivery(
+            module_id="39", path="/m.so", base=0x800000, end=0x900000, units={"src/unit.cpp": blob},
+            members={"visit": {"role": "rebuilt", "replacement": 0x801000},
+                     "entry": {"role": "entry", "replacement": 0x802000}},
+            definitions={"tableCount": (0x8f0000, "OBJECT", True, "unit.cpp")})
+
+    def setUp(self) -> None:
+        own = deliver_units.HostSymbol("visit", 0x500, 16, "FUNC", True, False, False, False, "unit.cpp")
+        entry = deliver_units.HostSymbol("entry", 0x600, 16, "FUNC", False, False, True, False, None)
+        self.host = self.Host([own, entry])
+
+    def test_names_resolve_into_a_delivery_of_the_same_tree(self) -> None:
+        image = deliver_units.ImageWithDeliveries(self.host, self.HOST_BASE, [self.delivery("b1")],
+                                                  {"src/unit.cpp": "b1"})
+        visit = image.lookup("visit")[0]
+        self.assertEqual(self.HOST_BASE + visit.address, 0x801000, "the rebuilt copy, not the host's old code")
+        self.assertEqual((visit.local, visit.file), (True, "unit.cpp"))
+        self.assertEqual(image.lookup("entry")[0].address, 0x600, "an entry is redirected at the host's address")
+        table = image.lookup("tableCount")[0]
+        self.assertEqual(self.HOST_BASE + table.address, 0x8f0000)
+        self.assertEqual(image.taken, {"visit": "39", "tableCount": "39"})
+
+    def test_a_delivery_of_another_version_is_not_used(self) -> None:
+        image = deliver_units.ImageWithDeliveries(self.host, self.HOST_BASE, [self.delivery("b0")],
+                                                  {"src/unit.cpp": "b1"})
+        self.assertEqual(image.lookup("visit")[0].address, 0x500)
+        self.assertEqual(image.lookup("tableCount"), [])
+
+
+class RefusedEntries(unittest.TestCase):
+    """A member whose entry the planner refuses: rebuilt when every caller is
+    in the set, rebound through its words when only words hold its address,
+    and refused otherwise."""
+
+    @staticmethod
+    def use(how: str, function: str | None) -> object:
+        return deliver_units.Use(function, 0, how, ".data.rel.ro")
+
+    def test_every_outcome(self) -> None:
+        outcome = deliver_units.refused_entry_outcome
+        members = {"caller", "other"}
+        self.assertEqual(outcome([self.use("call", "caller"), self.use("jump", "other.cold")], members, False),
+                         "rebuilt")
+        self.assertEqual(outcome([self.use("address", None)], members, True), "word")
+        self.assertIsNone(outcome([self.use("call", "outside")], members, True))
+        self.assertIsNone(outcome([self.use("address", None), self.use("call", "caller")], members, True))
+        self.assertIsNone(outcome([self.use("address", None)], members, False))
+
+
+class SourceNames(unittest.TestCase):
+    def test_clone_and_part_suffixes_are_removed(self) -> None:
+        self.assertEqual(deliver_units.source_name("_Z1fv.isra.0.cold"), "_Z1fv")
+        self.assertEqual(deliver_units.source_name("_Z1fv.constprop.0"), "_Z1fv")
+        self.assertEqual(deliver_units.source_name("_Z1fv"), "_Z1fv")
+
+
+class OwnObjects(unittest.TestCase):
+    """An object the module owns blocks its release when a function that uses
+    it has a copy in the host; one only the tree's own functions use is
+    private."""
+
+    def test_both_cases(self) -> None:
+        host = {"_Z6onTrapi", "_Z7considerv"}.__contains__
+        self.assertTrue(deliver_units.own_blocks_release(["_Z6onTrapi", "_Z5freshv"], host))
+        self.assertTrue(deliver_units.own_blocks_release(["_Z7considerv.isra.0"], host),
+                        "a clone of a function the host has")
+        self.assertFalse(deliver_units.own_blocks_release(["_Z13hostBuiltFromv"], host))
+        self.assertFalse(deliver_units.own_blocks_release([], host))
+
+
+class Candidates(unittest.TestCase):
+    """base_candidates keeps a commit only when every header blob the host's
+    record names is that commit's."""
+
+    def test_only_commits_with_the_records_headers(self) -> None:
+        scratch = tempfile.TemporaryDirectory(prefix="qtra-deliver-repo-")
+        self.addCleanup(scratch.cleanup)
+        repo = Path(scratch.name)
+        git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(git[:3] + ["init", "-q"], check=True)
+        (repo / "unit.cpp").write_text('#include "h.h"\nint f() { return 1; }\n')
+        (repo / "h.h").write_text("int f();\n")
+        subprocess.run(git + ["add", "."], check=True)
+        subprocess.run(git + ["commit", "-q", "-m", "first"], check=True)
+        first_blob = subprocess.run(git[:3] + ["rev-parse", "HEAD:h.h"], capture_output=True, text=True,
+                                    check=True).stdout.strip()
+        (repo / "h.h").write_text("int f();\nint g();\n")
+        (repo / "unit.cpp").write_text('#include "h.h"\nint f() { return 2; }\n')
+        subprocess.run(git + ["commit", "-q", "-am", "second"], check=True)
+        executable = repo / "host"
+        executable.write_text("")
+        record = {"headers": {"source:h.h": {"digest": "x", "blob": first_blob}}}
+        kept = deliver_units.base_candidates(repo, record, executable, ["unit.cpp"])
+        first = subprocess.run(git[:3] + ["rev-list", "--max-parents=0", "HEAD"], capture_output=True,
+                               text=True, check=True).stdout.strip()
+        self.assertEqual(kept, [first], "the second commit's header is not the record's")
+
+
+if __name__ == "__main__":
+    unittest.main()

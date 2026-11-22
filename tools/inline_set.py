@@ -336,7 +336,8 @@ def compute_set(image: HostImage,
                 target: str,
                 *,
                 local_entries: bool = False,
-                climb: bool = True) -> InlineSet:
+                climb: bool = True,
+                address_inside: Iterable[str] = ()) -> InlineSet:
     """The functions that hold a copy of target, followed through callers that
     were themselves inlined, down to functions with an entry of their own.
 
@@ -345,7 +346,13 @@ def compute_set(image: HostImage,
     like a global one (which needs the core to redirect local entries and is
     sound only for one reached solely through pointers), and climb=False
     refuses a local holder instead of rebuilding its callers.
+
+    address_inside names functions that are themselves rebuilt with the set
+    (tools/deliver_units.py): a local member whose address is taken only in
+    their code is not refused, since their rebuilt code takes the module's
+    copy's address.
     """
+    inside = set(address_inside)
     functions: dict[str, Any] = graph["functions"]
     objects = [o["output"] for o in graph["objects"]]
     sources = [pathlib.Path(o["source"] or "").name for o in graph["objects"]]
@@ -447,6 +454,8 @@ def compute_set(image: HostImage,
         if member.role != "rebuilt":
             continue
         for use in image.uses_of(symbol):
+            if use.how == "address" and use.function in inside:
+                continue
             if use.how == "address":
                 where = (f"in {use.function} at {use.site:#x}" if use.function
                          else f"in {use.where} at {use.site:#x}")

@@ -358,6 +358,30 @@ def compile_source(args: argparse.Namespace, source: Path, output: Path | None =
                           dry_run=getattr(args, "dry_run", False), configure=not getattr(args, "no_configure", False))
 
 
+def deliver_command(client: AgentClient, args: argparse.Namespace) -> tuple[int, JsonObject]:
+    """agentctl patch --deliver (tools/deliver_units.py)."""
+    import deliver_units
+    import inline_patch
+
+    client.subscribe(["operation."])
+    build = Path(args.build_dir or default_build_dir()).expanduser().resolve()
+    workdir = (Path(args.workdir).expanduser().resolve() if args.workdir
+               else build / "runtime-snippets" / f"deliver-{os.getpid()}-{int(time.time())}")
+    adapters = dict(item.split("=", 1) for item in args.adapter)
+    try:
+        delivery = deliver_units.plan_delivery(
+            client, units=args.deliver, build_dir=build, workdir=workdir, functions=args.function,
+            adapters=adapters, adapter_sources=[Path(s).expanduser().resolve() for s in args.adapter_source],
+            precondition=args.precondition, at_bind=args.at_bind, dry_run=args.dry_run and not args.build_only)
+    except inline_patch.PatchRefused as refused:
+        return 1, {"refused": refused.reasons}
+    if args.dry_run or args.build_only:
+        return 0, delivery.to_json()
+    module_id, bound = deliver_units.load_and_bind(client, delivery)
+    return (0 if bound.get("bound") else 1), {"moduleId": module_id, "bound": bound,
+                                              "delivery": delivery.to_json()}
+
+
 def inline_patch_command(client: AgentClient, args: argparse.Namespace) -> tuple[int, JsonObject]:
     """agentctl patch --inline and --inline-survey (tools/inline_patch.py,
     tools/inline_set.py)."""
@@ -1562,8 +1586,33 @@ def build_parser() -> argparse.ArgumentParser:
     patch.add_argument("--counter", action="store_true", help="with --inline: count the calls")
     patch.add_argument("--timer", action="store_true", help="with --inline: time each call")
     patch.add_argument("--dry-run", action="store_true",
-                       help="with --inline: print the set, with the core's answer for each entry, and build nothing")
-    patch.add_argument("--workdir", help="with --inline: where the rebuilt units and the module go")
+                       help="with --inline or --deliver: print the set, with the core's answer for each entry, "
+                            "and build nothing (a delivery's dry run compiles in --workdir to decide its plan)")
+    patch.add_argument("--workdir", help="with --inline or --deliver: where the rebuilt units and the module go")
+    patch.add_argument("--deliver", action="append", default=[], metavar="UNIT",
+                       help="bring this translation unit of the host (a path in the tree, such as "
+                            "src/agent/trap_gateway.cpp) to the tree's version, with the others given, as "
+                            "one set bound in the host (tools/deliver_units.py)")
+    patch.add_argument("--function", action="append", default=[], metavar="SYMBOL",
+                       help="with --deliver: deliver only these of the functions that differ, by symbol, or "
+                            "@UNIT for every one of that unit; the others are listed as left at the host's "
+                            "version")
+    patch.add_argument("--adapter", action="append", default=[], metavar="BASE=FUNCTION",
+                       help="with --deliver: bind the base's function BASE, which the tree no longer has, to "
+                            "FUNCTION of an --adapter-source, of the base's signature")
+    patch.add_argument("--adapter-source", action="append", default=[], metavar="FILE",
+                       help="with --deliver: a source of the delivery's inputs: adapters, a precondition")
+    patch.add_argument("--precondition", metavar="FUNCTION",
+                       help="with --deliver: an extern \"C\" const char* FUNCTION() of an --adapter-source, "
+                            "null when the host is in the state the delivery starts from")
+    patch.add_argument("--at-bind", metavar="FUNCTION",
+                       help="with --deliver: an extern \"C\" const char* FUNCTION(const RuntimeAgentHost*) of an "
+                            "--adapter-source, run once after the set and its words are bound, which does again "
+                            "for the tree's version what a function that ran only at start did; null when done")
+    patch.add_argument("--build-only", action="store_true",
+                       help="with --deliver: plan the delivery, build its module into --workdir and print the "
+                            "plan with the module's path. The module is not loaded, so a procedure can load and "
+                            "bind it as separate steps (snippet.load, then the module's bind request)")
     patch.add_argument("--inline-survey", action="store_true",
                        help="for every function the host's coverage manifest marks as inlined, whether its "
                             "set can be patched, and what blocks it")
@@ -1782,6 +1831,11 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 print_json(result, args.compact)
                 return 0
+
+            if args.subcommand == "patch" and args.deliver:
+                code, answer = deliver_command(client, args)
+                print_json(answer, args.compact)
+                return code
 
             if args.subcommand == "patch" and (args.inline or args.inline_survey):
                 code, answer = inline_patch_command(client, args)
