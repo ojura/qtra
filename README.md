@@ -1879,17 +1879,20 @@ steps; without either, agentctl loads and binds it at once. The plan is worked
 out in this order, and each step refuses with what blocks it and what would
 remove it (`tools/deliver_units.py`):
 
-1. The base: the commit the host was built from, from `hello`'s `builtFrom`,
-   or, for a host built before its record held the revision, searched among
-   the commits whose header blobs are the host's record's.
+1. The base: the revision and exact unit blobs in the running executable's
+   interface record, read through `/proc/<pid>/exe`. If a recorded blob is
+   unavailable, the plan refuses. For a host built before the record held
+   the revision, the planner searches commits whose header blobs match.
 2. The proof: the base's units, compiled with the build's own options against
-   the host's headers, reproduce every function of those units the host has.
-3. The set: a function is changed in source when its unoptimized code differs
-   between base and tree or the tree removed it; the host functions holding an
-   inlined copy of one are affected too. The functions the operator names
-   (`--function SYMBOL`, or `@UNIT` for a unit's) are taken; the other
-   affected ones are listed as left at the host's version, and functions whose
-   source is unchanged but compile differently are listed as such.
+   the host's headers, are compared with the running executable's code.
+3. The set: the planner preprocesses with the build's own options, then
+   compares code compiled without optimization. The set includes changed
+   functions and functions that hold inlined copies of them. `--function
+   SYMBOL` or `--function @UNIT` selects which affected functions to deliver.
+   If optimized code for a selected function differs and the source
+   comparison and inline graph do not explain why, the plan refuses.
+   Unselected functions with such differences appear in
+   `optimizedOnlyDifferences`; a delivery that calls one also refuses.
 4. The entries: the planner's answer (`patch.check`) for every function bound
    at its entry. An entry the planner refuses is rebuilt when every caller is
    in the set, or reached through the data words that hold its address (the

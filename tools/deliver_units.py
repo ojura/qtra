@@ -550,7 +550,7 @@ def declared_in_project(name: str, repository: pathlib.Path) -> bool:
 
 
 def named_not_delivered(named: Iterable[str], members: dict[str, Any], adapters: dict[str, str],
-                        compiled_differently: list[str], tree_only: list[str], base_only: list[str],
+                        optimized_only: list[str], tree_only: list[str], base_only: list[str],
                         left: list[str]) -> list[dict[str, str]]:
     """Each function the operator named by its symbol that the delivery does
     not bind, and why."""
@@ -558,8 +558,8 @@ def named_not_delivered(named: Iterable[str], members: dict[str, Any], adapters:
     for name in sorted(n for n in named if not n.startswith("@")):
         if name in members or name in adapters:
             continue
-        if name in compiled_differently:
-            why = "the same source compiled differently: its unoptimized code is the base's"
+        if name in optimized_only:
+            why = "its optimized code differs, and the source comparison does not explain why"
         elif name in tree_only:
             why = "only the tree has it: the module takes it as its own code where the delivered code calls it"
         elif name in left:
@@ -882,6 +882,18 @@ def compile_unit(entry: CompileEntry, source: pathlib.Path, output: pathlib.Path
     return command
 
 
+def compile_for_source_comparison(entry: CompileEntry, source: pathlib.Path, output: pathlib.Path,
+                                  overlay: pathlib.Path | None, repository: pathlib.Path, unit: str) -> None:
+    """Expose out-of-line bodies without changing which source the build sees."""
+    preprocessed = output.with_suffix(".ii")
+    try:
+        compile_unit(entry, source, preprocessed, ANALYSIS_OPTIONS, overlay, repository,
+                     mode="preprocess", unit=unit)
+        compile_unit(entry, preprocessed, output, SOURCE_OPTIONS + ["-x", "c++-cpp-output"], None, repository)
+    finally:
+        preprocessed.unlink(missing_ok=True)
+
+
 # ---------------------------------------------------------------------------
 # The plan.
 
@@ -899,9 +911,9 @@ class Delivery:
     adapters: list[dict[str, Any]]
     left: list[str]
     startOnly: list[str]
-    # Host functions whose optimized code differs and that are not affected:
-    # the same source compiled differently, which do not need delivering.
-    compiledDifferently: list[str]
+    # Unselected host functions with optimized differences not explained by
+    # the source comparison or the inline graph. They stay at the host's version.
+    optimizedOnlyDifferences: list[str]
     unreachable: list[dict[str, Any]]
     retired: list[dict[str, Any]]
     # Objects the tree no longer has that are read only by host code this
@@ -993,17 +1005,12 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
 
     # 3: what changed in source, and the set.
     #
-    # Optimized code differs between two compilations of one unit for reasons
-    # other than its text (what else was inlined around it), so a change is
-    # decided on code compiled without optimization: there a function's code
-    # depends on its own text and on the types and constants it uses, and
-    # every inline function that is used has a copy of its own. A function
-    # whose unoptimized code differs, or that one side alone defines (other
-    # than an inline function the other side does not use), is changed in
-    # source; a host function is affected when it is changed in source or
-    # holds a copy of one that is (the host's inline graph, compute_set). A
-    # function whose optimized code differs and that is not affected is the
-    # same source compiled differently and does not need delivering.
+    # Compiling without optimization exposes changes in bodies that the
+    # optimizer inlines or clones. Preprocess with the build's own options so
+    # branches selected by __OPTIMIZE__ and similar macros are compared too.
+    # Changes found this way and the host copies in the inline graph explain
+    # some optimized differences. The others may change behavior or be a
+    # consequence of optimization; the planner does not assume equivalence.
     optimized_differs: set[str] = set()
     source_changed: set[str] = set()
     tree_only: list[str] = []
@@ -1039,8 +1046,8 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
         source_base = workdir / "source" / (stem + ".base.o")
         source_tree = workdir / "source" / (stem + ".tree.o")
         source_base.parent.mkdir(parents=True, exist_ok=True)
-        compile_unit(work["entry"], work["baseSource"], source_base, SOURCE_OPTIONS, overlay, repository, unit=unit)
-        compile_unit(work["entry"], repository / unit, source_tree, SOURCE_OPTIONS, None, repository)
+        compile_for_source_comparison(work["entry"], work["baseSource"], source_base, overlay, repository, unit)
+        compile_for_source_comparison(work["entry"], repository / unit, source_tree, None, repository, unit)
         unoptimized_base, unoptimized_tree = defined_in(source_base), defined_in(source_tree)
         tree_source_names |= set(unoptimized_tree)
         # A function the base's optimized object has and the tree's lacks is
@@ -1189,11 +1196,19 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
         raise PatchRefused(refusals)
     left = sorted(name for name in affected if host_function(name) and name not in members
                   and name not in delivered_earlier and not name.startswith("_GLOBAL__sub_I_"))
-    compiled_differently = sorted(name for name in optimized_differs
-                                  if host_function(name) and name not in affected and name not in start_only)
-    # Kept for the stale check below: a delivered function must not reach the
-    # host's copy of one that changed in source.
-    changed = sorted(affected)
+    optimized_only = sorted(name for name in optimized_differs
+                            if host_function(name) and name not in affected and name not in start_only)
+    unexplained = [name for name in optimized_only if (chosen(name) or chosen(source_name(name)))
+                   and name not in delivered_earlier]
+    if unexplained:
+        raise PatchRefused([{"name": name, "reason": "its optimized code differs, and the source comparison "
+                             "and the inline graph do not explain why",
+                             "remedy": "establish whether the optimized difference changes behavior before "
+                             "delivering it, or select other functions if they do not reach it"}
+                            for name in unexplained])
+    # A new delivery must not call an unchosen host function with a change
+    # found in source or an unexplained optimized difference.
+    changed = affected | set(optimized_only)
 
     # 4: the planner on every entry, and the words of an entry it refuses.
     words: list[dict[str, Any]] = []
@@ -1585,10 +1600,12 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
     delivery = Delivery(base=base, baseFrom=base_from, baseCandidates=list(candidates), units=unit_reports,
                         members=[dict(m, address=f"{m['address']:#x}") for m in members.values()],
                         words=words, adapters=[dict(a, address=f"{a['address']:#x}") for a in adapter_list],
-                        left=sorted(left), startOnly=start_only, compiledDifferently=compiled_differently, unreachable=unreachable, retired=[dict(r, host=f"{r['host']:#x}") for r in retired],
+                        left=sorted(left), startOnly=start_only,
+                        optimizedOnlyDifferences=[n for n in optimized_only if n not in delivered_earlier],
+                        unreachable=unreachable, retired=[dict(r, host=f"{r['host']:#x}") for r in retired],
                         retiredElsewhere=retired_elsewhere, changedObjects=changed_objects,
                         own=own, layouts=layouts, acceptHeaders=accept_now, notReached=not_reached,
-                        namedNotDelivered=named_not_delivered(named, members, adapters, compiled_differently,
+                        namedNotDelivered=named_not_delivered(named, members, adapters, optimized_only,
                                                               tree_only, base_only, left),
                         earlierDeliveries=[{"moduleId": d.module_id, "path": d.path,
                                             "sameTree": d in same_tree,

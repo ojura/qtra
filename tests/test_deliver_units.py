@@ -310,7 +310,7 @@ class NamedNotDelivered(unittest.TestCase):
             {"member": {}}, {"adapted": "adapter"}, ["same"], ["fresh"], ["gone"], ["kept"])
         why = {entry["name"]: entry["why"] for entry in found}
         self.assertEqual(set(why), {"same", "fresh", "kept", "gone", "untouched"})
-        self.assertIn("compiled differently", why["same"])
+        self.assertIn("optimized code differs", why["same"])
         self.assertIn("only the tree has it", why["fresh"])
         self.assertIn("left", why["kept"])
         self.assertIn("only the base has it", why["gone"])
@@ -580,9 +580,46 @@ class DeliveryPlan(unittest.TestCase):
             return [{"symbol": name, "code": 0} for name in params["symbols"]]
         self.fail(f"dry-run planning made an unexpected RPC: {method}")
 
-    def plan(self, units=None, name="plan"):
+    def plan(self, units=None, name="plan", functions=()):
         return deliver_units.plan_delivery(self, units=units or [self.UNIT], build_dir=self.build,
-                                           workdir=self.build / name, dry_run=True)
+                                           workdir=self.build / name, dry_run=True, functions=functions)
+
+    def test_release_only_source_change_is_a_delivery_member(self):
+        text = '''
+extern "C" int value() {
+#ifdef __OPTIMIZE__
+    return 7;
+#else
+    return 4;
+#endif
+}
+'''
+        (self.repo / self.UNIT).write_text(text)
+        binary, _, hello = self.build_host("host", {self.UNIT: "value"})
+        self.start(binary, hello)
+        (self.repo / self.UNIT).write_text(text.replace("return 7", "return 11"))
+        self.assertEqual([member["name"] for member in self.plan().members], ["value"])
+
+    def test_unexplained_optimized_change_is_not_treated_as_unchanged(self):
+        text = '''
+static inline int helper(int x) { return __builtin_constant_p(x) ? 7 : x; }
+extern "C" int value() { return helper(42); }
+'''
+        (self.repo / self.UNIT).write_text(text)
+        relay = 'extern "C" int value(); extern "C" int relay() { return value() + 1; }\n'
+        (self.repo / self.EXTRA).write_text(relay)
+        symbols = {self.UNIT: "value", self.EXTRA: "relay"}
+        binary, _, hello = self.build_host("host", symbols)
+        self.start(binary, hello)
+        (self.repo / self.UNIT).write_text(text.replace("? 7", "? 11"))
+        with self.assertRaisesRegex(deliver_units.PatchRefused, "value: its optimized code differs"):
+            self.plan(list(symbols))
+        partial = self.plan(list(symbols), functions=["other"])
+        self.assertEqual(partial.members, [])
+        self.assertEqual(partial.optimizedOnlyDifferences, ["value"])
+        (self.repo / self.EXTRA).write_text(relay.replace("+ 1", "+ 2"))
+        with self.assertRaisesRegex(deliver_units.PatchRefused, r"value: the delivered code calls"):
+            self.plan(list(symbols), functions=["relay"])
 
     def test_base_uses_recorded_blobs_and_running_inode_after_path_replacement(self):
         base = self.git("rev-parse", "HEAD")
