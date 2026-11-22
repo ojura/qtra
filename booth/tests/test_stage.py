@@ -26,7 +26,7 @@ from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
-from agentctl import AgentClient, ProtocolError
+from agentctl import AgentClient, ProtocolError, handed_over
 from private_display import OwnDisplay, can_draw, child_environment
 
 from compile_snippet import preset_tree  # noqa: E402
@@ -1556,10 +1556,10 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         # scene's effect triggers the Möbius module's action, whose handler
         # queues the install for the cube's next frame (snippets/mobius_ring.cpp).
         def handover():
-            try:
-                return self.client.request("stash.get", {"key": MOBIUS_NAME + "/handover"})
-            except RuntimeError:
-                return {}
+            # The stash answers an entry's bytes as base64; handed_over reads
+            # them as the module's record.
+            handed = handed_over(self.client, MOBIUS_NAME)
+            return (handed or {}).get("record") or {}
 
         self.run_stage(stateFile=str(self.state_file))
         probe = self.drawing_probe()
