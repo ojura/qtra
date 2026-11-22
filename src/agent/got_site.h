@@ -24,9 +24,11 @@
 // The slot is normally mapped read-only after the loader finishes, so making it
 // writable is a permission change and not a race.
 
+#include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace runtime_agent {
@@ -159,6 +161,35 @@ struct CallerQuery {
         return CallerQuery{std::string{}, std::move(who)};
     }
 };
+
+namespace address_word {
+inline constexpr char prefix = '&';
+inline constexpr char offsetSeparator = '@';
+inline constexpr std::string_view hexPrefix = "0x";
+} // namespace address_word
+
+// Select the function by its dynamic symbol in the caller's object, or by
+// its address in the running process. Select the word by its offset from
+// the caller object's base. The address distinguishes same-named locals.
+[[nodiscard]] inline std::string addressWordSelector(const std::uintptr_t function,
+                                                     const std::uintptr_t offset,
+                                                     const std::string_view dynamicName = {})
+{
+    std::string selector(1, address_word::prefix);
+    const auto appendHex = [&selector](std::uintptr_t value) {
+        char digits[2 * sizeof value];
+        const auto converted = std::to_chars(digits, digits + sizeof digits, value, 16);
+        selector.append(address_word::hexPrefix).append(digits, converted.ptr);
+    };
+    if (dynamicName.empty()) {
+        appendHex(function);
+    } else {
+        selector.append(dynamicName);
+    }
+    selector.push_back(address_word::offsetSeparator);
+    appendHex(offset);
+    return selector;
+}
 
 // Every slot matching the query, in the order the loader lists the objects.
 //

@@ -139,6 +139,23 @@ __attribute__((noinline, optimize("no-omit-frame-pointer"))) int oneByte(int x)
     return tripled(x) + other(x);
 }
 
+// The host reaches this function through a relocated word. The stack local
+// forces the frame-pointer prologue, which starts with a one-byte push.
+extern "C" __attribute__((noipa, optimize("no-omit-frame-pointer"))) int qtraWordOnly(int x)
+{
+    volatile int result = x + 17;
+    return result;
+}
+
+namespace {
+int (*volatile wordOnlyPointer)(int) = qtraWordOnly;
+}
+
+int callWordOnly(int x)
+{
+    return wordOnlyPointer(x);
+}
+
 int threadLocal(int x)
 {
     ++t_calls;

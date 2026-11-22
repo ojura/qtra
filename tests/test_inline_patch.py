@@ -454,6 +454,72 @@ class RetiredDelivery(unittest.TestCase):
             finally:
                 subprocess.run(["git", "-C", str(ROOT), "worktree", "remove", "--force", str(later)], check=True)
 
+    def test_planner_delivers_an_entry_and_a_word_only_function(self):
+        from compile_snippet import configure_tree
+        from module_interface import trees
+
+        source = dict(trees(BUILD))["source"]
+        with tempfile.TemporaryDirectory(prefix="qtra-planned-word-") as scratch:
+            case = Path(scratch)
+            later = case / "tree"
+            subprocess.run(["git", "-C", str(ROOT), "worktree", "add", "--quiet", "--detach", str(later), "HEAD"],
+                           check=True)
+            try:
+                relative = "tests/inline_fixture.cpp"
+                original = (source / relative).read_text()
+                (later / relative).write_text(original.replace("result = x + 17", "result = x + 71")
+                                                    .replace("return scaled(x) + calls * 1000;", "return 91;"))
+                build = preset_tree(later)
+                build.mkdir(parents=True)
+                configure_tree(build, later)
+                host = Host(FIXTURE_HOST, "inline-fixture-host", case)
+                try:
+                    target = "qtraWordOnly"
+                    cmd = [sys.executable, str(later / "tools" / "agentctl.py"), "--socket", str(host.socket),
+                           "--wait", "60", "patch", "--deliver", relative, "--function", target, "--function", ALPHA,
+                           "--build-only", "--build-dir", str(build), "--workdir", str(case / "delivery")]
+                    done = subprocess.run(cmd, capture_output=True, text=True, timeout=150)
+                    self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                    plan = json.loads(done.stdout)
+                    roles = {m["name"]: m["role"] for m in plan["members"]}
+                    self.assertEqual(roles[target], "word", plan)
+                    self.assertEqual(roles[ALPHA], "entry", plan)
+                    operand, = plan["words"]
+                    self.assertEqual(operand["member"], target)
+                    self.assertEqual(operand["functionSymbol"], target)
+                    self.assertNotEqual(operand["functionOffset"], operand["offset"])
+                    client = host.client
+                    loaded = client.request("snippet.load", {"path": plan["module"],
+                                                             "acceptHeaders": plan["acceptHeaders"]})
+                    module = str(loaded["moduleId"])
+                    original_status = inline_patch.status(client, module)
+                    self.assertEqual(original_status["words"][0]["word"], f"&{target}@{operand['offset']}")
+                    self.assertEqual(client.request("fixture.call", {"x": 2})["wordOnly"], 19)
+                    bound = inline_patch.run_module(client, module, {"action": "bind"})
+                    self.assertTrue(bound["bound"], bound)
+                    self.assertTrue(bound["words"][0]["holdsTheReplacement"], bound)
+                    called = client.request("fixture.call", {"x": 2})
+                    self.assertEqual((called["alpha"], called["wordOnly"]), (91, 73))
+                    restored = inline_patch.unbind(client, module)
+                    self.assertFalse(restored["bound"], restored)
+                    self.assertEqual(restored["words"], original_status["words"])
+                    self.assertEqual(client.request("fixture.call", {"x": 2})["wordOnly"], 19)
+
+                    (later / relative).write_text(original.replace("return doubled(x) + 1;",
+                                                                    "return doubled(x) + 9;"))
+                    # This local is reached only through its address. The
+                    # default planner still refuses it before word emission.
+                    local = [sys.executable, str(later / "tools" / "agentctl.py"), "--socket", str(host.socket),
+                             "--wait", "60", "patch", "--deliver", relative, "--function", VIA_POINTER,
+                             "--dry-run", "--build-dir", str(build), "--workdir", str(case / "local")]
+                    refused = subprocess.run(local, capture_output=True, text=True, timeout=150)
+                    self.assertNotEqual(refused.returncode, 0, refused.stdout)
+                    self.assertIn("its address is taken", refused.stdout + refused.stderr)
+                finally:
+                    host.close()
+            finally:
+                subprocess.run(["git", "-C", str(ROOT), "worktree", "remove", "--force", str(later)], check=True)
+
     def check_delivery(self, later, build, case, host, unit, condition):
         cmd = [sys.executable, str(later / "tools" / "agentctl.py"), "--socket", str(host.socket), "--wait", "60",
                "patch", "--deliver", unit, "--function", "qtraRetiredRead", "--build-only", "--build-dir", str(build),
@@ -495,27 +561,37 @@ class RetiredDelivery(unittest.TestCase):
 class MixedDeliveryRelease(unittest.TestCase):
     """Use the delivery shell over a real entry and relocated address word."""
 
-    def load_mixed(self, binary, case, *, refused_word=False):
+    def load_mixed(self, binary, case, *, refused_word=False, member_name=VIA_POINTER,
+                   member_file="inline_fixture.cpp", wrong_object=False):
         from compile_snippet import compile_module
+        from deliver_units import planned_address_words, word_table_rows
         from inline_set import HostImage
 
         host = Host(binary, "inline-fixture-host", case)
         self.addCleanup(host.close)
         exe = Path(f"/proc/{host.pid}/exe")
         image = HostImage(exe)
-        def address(name):
-            return image.lookup(name)[0].address
-
+        entry = image.lookup(ALPHA)[0]
+        candidates = [sym for sym in image.lookup(member_name) if sym.kind == "FUNC"]
+        member, = [sym for sym in candidates if sym.file == member_file]
+        self.assertEqual(len(candidates), 2 if member_name != VIA_POINTER else 1)
         base, module_base = inline_patch.choose_module_base(host.pid)
-        word = address("_ZN14inline_fixture12_GLOBAL__N_112pointerTableE")
-        second_word = f' X("", "&missing_test_word", testWord, {base + word:#x}ULL, ' \
-            f'{base + address(VIA_POINTER):#x}ULL)' if refused_word else ""
+        operand, = planned_address_words(image, member)
+        self.assertEqual(int(operand["functionOffset"], 16), member.address)
+        self.assertNotIn("functionSymbol", operand)
+        self.assertNotEqual(operand["functionOffset"], operand["offset"])
+        words = [dict(operand, caller="mixed.so")] if wrong_object else [operand]
+        if refused_word:
+            # Read this neighboring word in status, but the loader relocated
+            # only the real word to the selected function.
+            words.append(dict(operand, offset=f"{int(operand['offset'], 16) + 8:#x}"))
+        rows = " ".join(word_table_rows(words, {member.name: "testWord"}, base))
         table = case / "mixed.h"
         table.write_text(f'''#define QTRA_INLINE_TARGET "mixed release test"
 #define QTRA_INLINE_MODULE_BASE {module_base:#x}ULL
 #define QTRA_INLINE_RANGE_COUNT 1
-#define QTRA_INLINE_MEMBERS(X) X("{ALPHA}", {base + address(ALPHA):#x}ULL, true, testEntry)
-#define QTRA_DELIVERY_WORDS(X) X("", "&{base + address(VIA_POINTER):#x}@{word:#x}", testWord, {base + word:#x}ULL, {base + address(VIA_POINTER):#x}ULL){second_word}
+#define QTRA_INLINE_MEMBERS(X) X("{ALPHA}", {base + entry.address:#x}ULL, true, testEntry)
+#define QTRA_DELIVERY_WORDS(X) {rows}
 asm(R"(
 .text
 .hidden testEntry
@@ -595,7 +671,7 @@ testWord:
         initial = inline_patch.status(client, module)
         refused = inline_patch.run_module(client, module, {"action": "bind"})
         self.assertLess(refused["code"], 0, refused)
-        self.assertEqual(refused["failedWord"], "&missing_test_word")
+        self.assertEqual(refused["failedWord"], initial["words"][1]["word"])
         self.assertNotIn("rollbackCode", refused)
         self.assertFalse(refused["bound"], refused)
         self.assertEqual(refused["bindingIds"], [])
@@ -603,6 +679,35 @@ testWord:
         called = client.request("fixture.call", {"x": 2})
         self.assertNotEqual(called["alpha"], 61)
         self.assertEqual(called["delta"], 5)
+
+    def test_planned_local_operands_distinguish_same_named_functions_and_objects(self):
+        name = "_ZN12_GLOBAL__N_19host_twinEi"
+        for wrong_object in (False, True):
+            with self.subTest(wrong_object=wrong_object):
+                directory = tempfile.TemporaryDirectory(prefix="qtra-local-word-")
+                self.addCleanup(directory.cleanup)
+                client, module = self.load_mixed(FIXTURE_HOST, Path(directory.name), member_name=name,
+                                                 member_file="inline_fixture_host.cpp", wrong_object=wrong_object)
+                original = inline_patch.status(client, module)
+                word, = original["words"]
+                self.assertTrue(word["holdsTheFunction"], word)
+                self.assertEqual(word["member"], name)
+                self.assertRegex(word["word"], r"^&0x[0-9a-f]+@0x[0-9a-f]+$")
+                called = client.request("fixture.call", {"x": 2})
+                self.assertEqual((called["twin"], called["otherTwin"]), (11, 8))
+                bound = inline_patch.run_module(client, module, {"action": "bind"})
+                if wrong_object:
+                    self.assertLess(bound["code"], 0, bound)
+                    self.assertEqual(bound["failedWord"], word["word"])
+                    self.assertFalse(bound["bound"], bound)
+                    self.assertEqual(bound["words"], original["words"])
+                else:
+                    self.assertTrue(bound["bound"], bound)
+                    called = client.request("fixture.call", {"x": 2})
+                    self.assertEqual((called["twin"], called["otherTwin"]), (62, 8))
+                    self.assertEqual(inline_patch.unbind(client, module)["words"], original["words"])
+                called = client.request("fixture.call", {"x": 2})
+                self.assertEqual((called["twin"], called["otherTwin"]), (11, 8))
 
     @unittest.skipUnless(os.environ.get("QTRA_TEST_PRE_REPORT_HOST"), "set a privately built host without release reports")
     def test_older_host_refuses_before_binding(self):

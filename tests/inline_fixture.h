@@ -24,6 +24,7 @@ int beta(int x, const void** vtable);
 int gamma(int x);
 int delta(int x);
 int oneByte(int x);
+int callWordOnly(int x);
 int threadLocal(int x);
 State state();
 

@@ -23,7 +23,11 @@ __attribute__((used, noinline)) int host_twin(int x)
     return x * 5 + 1;
 }
 
+int (*volatile twinPointer)(int) = host_twin;
+
 } // namespace
+
+int callOtherTwin(int x);
 
 int main(int argc, char** argv)
 {
@@ -58,6 +62,9 @@ int main(int argc, char** argv)
                 {QStringLiteral("beta"), beta},
                 {QStringLiteral("gamma"), gamma},
                 {QStringLiteral("delta"), delta},
+                {QStringLiteral("wordOnly"), inline_fixture::callWordOnly(x)},
+                {QStringLiteral("twin"), twinPointer(x)},
+                {QStringLiteral("otherTwin"), callOtherTwin(x)},
                 {QStringLiteral("oneByte"), oneByte},
                 {QStringLiteral("threadLocal"), threadLocal},
                 {QStringLiteral("calls"), state.calls},

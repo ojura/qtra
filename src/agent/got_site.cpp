@@ -196,23 +196,23 @@ struct AddressWords {
 
 bool hexNumber(const std::string& text, std::uintptr_t& value)
 {
-    if (text.size() < 3 || text.compare(0, 2, "0x") != 0) {
+    if (text.size() <= address_word::hexPrefix.size() || !text.starts_with(address_word::hexPrefix)) {
         return false;
     }
     char* end = nullptr;
     errno = 0;
-    value = static_cast<std::uintptr_t>(std::strtoull(text.c_str() + 2, &end, 16));
+    value = static_cast<std::uintptr_t>(std::strtoull(text.c_str() + address_word::hexPrefix.size(), &end, 16));
     return errno == 0 && end != nullptr && *end == '\0';
 }
 
 bool parseAddressWords(const std::string& symbol, AddressWords& words, std::string& error)
 {
-    if (symbol.empty() || symbol[0] != '&') {
+    if (symbol.empty() || symbol[0] != address_word::prefix) {
         return true;
     }
     words.requested = true;
     std::string named = symbol.substr(1);
-    if (const std::size_t at = named.find('@'); at != std::string::npos) {
+    if (const std::size_t at = named.find(address_word::offsetSeparator); at != std::string::npos) {
         if (!hexNumber(named.substr(at + 1), words.offset)) {
             error = "'" + symbol + "': the offset after '@' has to be 0x and hex digits";
             return false;
@@ -224,7 +224,7 @@ bool parseAddressWords(const std::string& symbol, AddressWords& words, std::stri
         error = "'" + symbol + "' names no function: give &name or &0x<address>";
         return false;
     }
-    if (named.compare(0, 2, "0x") == 0 && !hexNumber(named, words.address)) {
+    if (named.starts_with(address_word::hexPrefix) && !hexNumber(named, words.address)) {
         error = "'" + symbol + "': the address has to be 0x and hex digits";
         return false;
     }

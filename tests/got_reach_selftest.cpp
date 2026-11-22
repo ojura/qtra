@@ -22,6 +22,8 @@
 
 extern "C" void* relrWordsTarget();
 extern "C" int relrWordsCall(int index, int x);
+extern "C" int namedWordTarget(int x);
+extern "C" int namedWordCall(int x);
 
 #include <QByteArray>
 
@@ -574,10 +576,9 @@ int main()
         // replacement.
         std::vector<runtime_agent::GotBinding> bound;
         for (const runtime_agent::GotSite& word : words) {
-            char named[96];
-            std::snprintf(named, sizeof named, "%s@0x%lx", spelled,
-                          static_cast<unsigned long>(reinterpret_cast<std::uintptr_t>(word.slot)
-                                                     - reinterpret_cast<std::uintptr_t>(word.caller.base)));
+            const std::string named = runtime_agent::addressWordSelector(
+                reinterpret_cast<std::uintptr_t>(&wordTarget),
+                reinterpret_cast<std::uintptr_t>(word.slot) - reinterpret_cast<std::uintptr_t>(word.caller.base));
             runtime_agent::GotSite site;
             runtime_agent::GotBinding binding;
             std::string why;
@@ -586,7 +587,7 @@ int main()
                                  runtime_agent::LandingPadRule::Required, binding, why)) {
                 bound.push_back(binding);
             } else {
-                std::printf("  FAIL binding %s: %s\n", named, why.c_str());
+                std::printf("  FAIL binding %s: %s\n", named.c_str(), why.c_str());
                 ++failures;
             }
         }
@@ -644,10 +645,9 @@ int main()
         const bool found = runtime_agent::resolveGotSlots(packed, spelled, words, why);
         check(found && words.size() == 2, found ? "both packed words are found" : why.c_str());
         if (words.size() == 2) {
-            char named[96];
-            std::snprintf(named, sizeof named, "%s@0x%lx", spelled,
-                          static_cast<unsigned long>(reinterpret_cast<std::uintptr_t>(words[0].slot)
-                                                     - reinterpret_cast<std::uintptr_t>(words[0].caller.base)));
+            const std::string named = runtime_agent::addressWordSelector(
+                reinterpret_cast<std::uintptr_t>(relrWordsTarget()),
+                reinterpret_cast<std::uintptr_t>(words[0].slot) - reinterpret_cast<std::uintptr_t>(words[0].caller.base));
             runtime_agent::GotSite site;
             runtime_agent::GotBinding first;
             const int index = reinterpret_cast<std::uintptr_t>(words[0].slot)
@@ -681,6 +681,33 @@ int main()
             check(registry.unbind(second.id, 25, why) && relrWordsCall(index, 1) == 8
                       && relrWordsCall(1 - index, 1) == 8,
                   "both released, the words hold the function's address again");
+        }
+    }
+
+    std::printf("a word relocated by dynamic symbol name is selected by name and offset\n");
+    {
+        const auto caller = runtime_agent::CallerQuery::byName("librelr_words.so");
+        runtime_agent::GotSite site;
+        std::string why;
+        const bool found = runtime_agent::resolveGotSlot(caller, "&namedWordTarget", site, why);
+        check(found, found ? "the symbol names a relocated word" : why.c_str());
+        if (found) {
+            const auto offset = reinterpret_cast<std::uintptr_t>(site.slot)
+                - reinterpret_cast<std::uintptr_t>(site.caller.base);
+            const auto target = reinterpret_cast<std::uintptr_t>(&namedWordTarget);
+            runtime_agent::GotSite selected;
+            const std::string numeric = runtime_agent::addressWordSelector(target, offset);
+            check(!runtime_agent::resolveGotSlot(caller, numeric, selected, why),
+                  "the numeric form still does not select a relocation that names a symbol");
+            const std::string named = runtime_agent::addressWordSelector(target, offset, "namedWordTarget");
+            runtime_agent::GotBinding binding;
+            const bool bound = runtime_agent::resolveGotSlot(caller, named, selected, why)
+                && selected.slot == site.slot
+                && registry.bind(selected, reinterpret_cast<void*>(&wordReplacement), 24,
+                                 runtime_agent::LandingPadRule::Required, binding, why);
+            check(bound && namedWordCall(1) == 102, bound ? "the formatted selector redirects the named word" : why.c_str());
+            check(bound && registry.unbind(binding.id, 24, why) && namedWordCall(1) == 12,
+                  "releasing restores the loader's named relocation");
         }
     }
 

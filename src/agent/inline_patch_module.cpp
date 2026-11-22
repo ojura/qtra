@@ -25,12 +25,13 @@
 //
 // and for a delivery, each optional:
 //
-//   QTRA_DELIVERY_WORDS(X)      X(caller, spelled, replacement, host address of
-//                               the word, host address of the function): data words that
+//   QTRA_DELIVERY_WORDS(X)      X(caller, member, dynamic symbol or "",
+//                               replacement, object base, word offset,
+//                               function address): data words that
 //                               hold the address of a member whose entry cannot
 //                               be redirected, bound after the set through
-//                               patch_bind_slot ("&name@0x<offset>",
-//                               src/agent/got_site.h). On bind failure, the
+//                               patch_bind_slot (src/agent/got_site.h).
+//                               On bind failure, the
 //                               shell asks the host to release the full set.
 //   QTRA_DELIVERY_RETIRED(X)    X(name, host address, size, initial hex): host
 //                               objects the tree no longer has. nullptr means
@@ -168,7 +169,7 @@ std::atomic<unsigned long long> maxNs[probeCount + 1];
 #define QTRA_DELIVERY_IDENTITY "{}"
 #endif
 
-#define QTRA_DECLARE_WORD(caller, spelled, symbol, word, function) \
+#define QTRA_DECLARE_WORD(caller, member, dynamic, symbol, base, offset, function) \
     extern "C" char symbol[] __attribute__((visibility("hidden")));
 QTRA_DELIVERY_WORDS(QTRA_DECLARE_WORD)
 #undef QTRA_DECLARE_WORD
@@ -186,13 +187,19 @@ extern "C" const char* QTRA_DELIVERY_PRECONDITION() __attribute__((visibility("h
 
 struct Word {
     const char* caller;
-    const char* spelled;
+    const char* member;
+    const char* dynamic;
     void* replacement;
-    std::uintptr_t at;
+    std::uintptr_t base;
+    std::uintptr_t offset;
     std::uintptr_t function;
+
+    std::uintptr_t address() const { return base + offset; }
+    std::string selector() const { return runtime_agent::addressWordSelector(function, offset, dynamic); }
 };
-#define QTRA_WORD(caller, spelled, symbol, word, function) Word{caller, spelled, symbol, word, function},
-const Word words[] = {QTRA_DELIVERY_WORDS(QTRA_WORD) Word{nullptr, nullptr, nullptr, 0, 0}};
+#define QTRA_WORD(caller, member, dynamic, symbol, base, offset, function) \
+    Word{caller, member, dynamic, symbol, base, offset, function},
+const Word words[] = {QTRA_DELIVERY_WORDS(QTRA_WORD) Word{nullptr, nullptr, nullptr, nullptr, 0, 0, 0}};
 #undef QTRA_WORD
 constexpr std::size_t wordCount = sizeof words / sizeof words[0] - 1;
 RuntimeAgentPatchBinding wordBound[wordCount + 1]{};
@@ -397,27 +404,30 @@ QJsonObject statusOf(const RuntimeAgentHost* host)
     }
     QJsonArray wordStates;
     for (std::size_t index = 0; index < wordCount; ++index) {
+        const Word& word = words[index];
         // What the word holds now and the protection of its page, read here
         // in the process: what a procedure checks before the bind and after.
-        void* const holds = std::atomic_ref<void*>(*reinterpret_cast<void**>(words[index].at))
+        auto** const at = reinterpret_cast<void**>(word.address());
+        void* const holds = std::atomic_ref<void*>(*at)
                                 .load(std::memory_order_acquire);
         int protection = 0;
         std::string why;
-        const bool read = runtime_agent::pageProtectionOf(reinterpret_cast<void*>(words[index].at), protection, why);
+        const bool read = runtime_agent::pageProtectionOf(at, protection, why);
         wordStates.append(QJsonObject{
-            {QStringLiteral("caller"), QString::fromLatin1(words[index].caller)},
-            {QStringLiteral("word"), QString::fromLatin1(words[index].spelled)},
-            {QStringLiteral("at"), runtime_agent::hexText(words[index].at)},
+            {QStringLiteral("caller"), QString::fromLatin1(word.caller)},
+            {QStringLiteral("member"), QString::fromLatin1(word.member)},
+            {QStringLiteral("word"), QString::fromStdString(word.selector())},
+            {QStringLiteral("at"), runtime_agent::hexText(word.address())},
             {QStringLiteral("holds"), runtime_agent::addressText(holds)},
-            {QStringLiteral("holdsTheFunction"), reinterpret_cast<std::uintptr_t>(holds) == words[index].function},
-            {QStringLiteral("holdsTheReplacement"), holds == words[index].replacement},
+            {QStringLiteral("holdsTheFunction"), reinterpret_cast<std::uintptr_t>(holds) == word.function},
+            {QStringLiteral("holdsTheReplacement"), holds == word.replacement},
             {QStringLiteral("pageProtection"),
              read ? QJsonValue(QStringLiteral("%1%2%3")
                                    .arg((protection & PROT_READ) != 0 ? QLatin1Char('r') : QLatin1Char('-'))
                                    .arg((protection & PROT_WRITE) != 0 ? QLatin1Char('w') : QLatin1Char('-'))
                                    .arg((protection & PROT_EXEC) != 0 ? QLatin1Char('x') : QLatin1Char('-')))
                   : QJsonValue(QString::fromStdString(why))},
-            {QStringLiteral("replacement"), runtime_agent::addressText(words[index].replacement)},
+            {QStringLiteral("replacement"), runtime_agent::addressText(word.replacement)},
             {QStringLiteral("bindingId"), wordBound[index].id != 0 ? QJsonValue(QString::number(wordBound[index].id))
                                                              : QJsonValue()},
         });
@@ -575,7 +585,8 @@ void bindSet(const RuntimeAgentHost* host)
     for (std::size_t index = 0; index < wordCount; ++index) {
         const Word& word = words[index];
         RuntimeAgentPatchBinding binding{};
-        const std::int32_t wordCode = host->patch_bind_slot(host->agent_context, word.caller, word.spelled,
+        const std::string selector = word.selector();
+        const std::int32_t wordCode = host->patch_bind_slot(host->agent_context, word.caller, selector.c_str(),
                                                             word.replacement, &binding);
         if (wordCode == RUNTIME_AGENT_PATCH_OK) {
             wordBound[index] = binding;
@@ -584,7 +595,7 @@ void bindSet(const RuntimeAgentHost* host)
         const ReleaseResult rollback = unbindSet(host);
         QJsonObject refused = statusOf(host);
         refused.insert(QStringLiteral("code"), wordCode);
-        refused.insert(QStringLiteral("failedWord"), QString::fromLatin1(word.spelled));
+        refused.insert(QStringLiteral("failedWord"), QString::fromStdString(selector));
         reportRollback(refused, rollback);
         finish(host, refused);
         return;

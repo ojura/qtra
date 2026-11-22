@@ -11,4 +11,11 @@ __attribute__((used, noinline)) int host_twin(int x)
     return x * 3 + 2;
 }
 
+int (*volatile twinPointer)(int) = host_twin;
+
 } // namespace
+
+int callOtherTwin(int x)
+{
+    return twinPointer(x);
+}

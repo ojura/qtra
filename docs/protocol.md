@@ -393,8 +393,10 @@ not follow them.
   a host callback, whose address the host copies from its own table into every
   invocation's struct. `&0x<address>` gives a local function by its address.
   Where several words hold it, the bind is refused and the refusal lists each
-  word's offset, and `&name@0x<offset>` binds one; a caller redirecting all of
-  them binds each and releases what it bound when one is refused. The first
+  word's offset, and `&name@0x<offset>` or `&0x<address>@0x<offset>` binds one.
+  The address selects the function; the offset selects the word within the
+  caller object. A caller redirecting several words binds each and releases
+  what it bound when one is refused. The first
   binding on a word is refused when the word no longer holds the address the
   loader wrote. A copy of the address taken out of the word earlier still
   reaches the function.
@@ -509,7 +511,12 @@ to the tree's code. It runs under `gui` and answers three requests:
   (`entry`, bound at its entry; `rebuilt`, reached only through the module's
   code), its host address and its replacement; each word it binds (`at`,
   `holds`, `holdsTheFunction`, `holdsTheReplacement`, `pageProtection`,
-  `bindingId`); the checks bind makes before it writes: `placed` (loaded at the
+  `bindingId`); the plan records each word's `offset` and the selected
+  `functionOffset` in the executable. When a dynamic name identifies that
+  function, the plan also records `functionSymbol`. The shell reports `word`
+  as `&name@0x<offset>` for that case or `&0x<address>@0x<offset>` otherwise,
+  and `member` as the source symbol. The checks bind makes
+  before it writes: `placed` (loaded at the
   address it was linked for, every entry at its recorded address) with
   `placement` saying why not, `precondition` (null when the host is in the
   state the delivery starts from), and each retired object's

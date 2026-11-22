@@ -713,6 +713,31 @@ def words_holding(image: HostImage, symbol: HostSymbol) -> list[int]:
     return sorted(use.site for use in image.uses_of(symbol) if use.how == "address" and use.function is None)
 
 
+def planned_address_words(image: HostImage, member: HostSymbol) -> list[dict[str, Any]]:
+    """The selected function and its relocated words, as offsets in the executable."""
+    held = words_holding(image, member)
+    readers = readers_of(image, held)
+    coordinates = {"member": member.name, "caller": "", "functionOffset": f"{member.address:#x}"}
+    # The resolver needs a name for relocations that refer to a dynamic
+    # symbol. Use one only when it identifies the selected address in the
+    # executable; a local function can share a name with another definition.
+    dynamic = {s.address for s in image.lookup(member.name) if s.kind == "FUNC" and s.dynamic}
+    if member.dynamic and dynamic == {member.address}:
+        coordinates["functionSymbol"] = member.name
+    return [dict(coordinates, offset=f"{address:#x}", readBy=readers.get(address, [])) for address in held]
+
+
+def word_table_rows(words: Iterable[dict[str, Any]], symbols: dict[str, str], host_base: int) -> list[str]:
+    """Emit operands. The shell formats them for the host's slot resolver."""
+    rows = []
+    for word in words:
+        function = host_base + int(word["functionOffset"], 16)
+        dynamic = json.dumps(word.get("functionSymbol", ""))
+        rows.append(f'    X({json.dumps(word["caller"])}, {json.dumps(word["member"])}, {dynamic}, '
+                    f'{symbols[word["member"]]}, {host_base:#x}ULL, {word["offset"]}ULL, {function:#x}ULL)')
+    return rows
+
+
 def readers_of(image: HostImage, addresses: Iterable[int]) -> dict[int, list[str]]:
     """The functions whose instructions read each word, from the disassembly's
     RIP-relative references."""
@@ -1387,7 +1412,8 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
                                  "coverage": (answer.get("coverage") or {}).get("coverage")}
     for refusal in entry_refusals(client, [m for m in _members_for_check(members, image)]):
         member = members[refusal.name]
-        symbol = next(s for s in image.lookup(member["name"]) if s.kind == "FUNC")
+        symbol = next(s for s in image.lookup(member["name"]) if s.kind == "FUNC"
+                      and s.address == member["address"])
         uses = image.uses_of(symbol)
         held = words_holding(image, symbol)
         outcome = refused_entry_outcome(uses, set(members), bool(held))
@@ -1403,10 +1429,7 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
                          "a prepared entry, a trap gateway once one is live, or its callers in the set")
         member["role"] = "word"
         member["plannerRefusal"] = refusal.reason
-        readers = readers_of(image, held)
-        for address in held:
-            words.append({"member": member["name"], "caller": "", "offset": f"{address:#x}",
-                          "spelled": f"&{member['name']}@{address:#x}", "readBy": readers.get(address, [])})
+        words.extend(planned_address_words(image, symbol))
 
     # 5: functions the base has and the tree lacks.
     imports = module_imports(client)
@@ -1823,10 +1846,8 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
         lines.append(f'    X("{adapter["base"]}", {host_base + adapter["address"]:#x}ULL, true, {adapter["adapter"]}) \\')
     lines.append("")
     lines.append("#define QTRA_DELIVERY_WORDS(X) \\")
-    for word in words:
-        function = host_base + next(m["address"] for m in members.values() if m["name"] == word["member"])
-        lines.append(f'    X("{word["caller"]}", "{word["spelled"]}", {symbols[word["member"]]}, '
-                     f'{host_base + int(word["offset"], 16):#x}ULL, {function:#x}ULL) \\')
+    for row in word_table_rows(words, symbols, host_base):
+        lines.append(row + " \\")
     lines.append("")
     lines.append("#define QTRA_DELIVERY_RETIRED(X) \\")
     for item in retired:
