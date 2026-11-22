@@ -2416,9 +2416,10 @@ private:
             return x - m.gap;
         };
 
-        std::vector<QRectF> obstacles, labels;
+        std::vector<QRectF> obstacles;
+        std::vector<const QRectF*> labels;
         std::vector<int> failed, namesFailed;   // nodes whose labels, and lamps whose names, found no free place
-        std::map<int, int> widened;   // per node: 1 widened across the layers, 2 across the lanes
+        std::map<int, std::array<int, 2>> widened;   // per node: passes that widened across layers and lanes
         QRectF box;
         for (int pass = 0; pass < Net::widenPasses; ++pass) {
             sub = m.sub + subRoom;
@@ -2499,14 +2500,14 @@ private:
             // What a candidate box covers; empty when it is free. With own,
             // a label placed there already is not what covers it; without
             // returns, neither is a track's returning line running across it.
-            const auto blocking = [&](const QRectF& candidate, int self, bool own = false, bool returns = true) {
+            const auto blocking = [&](const QRectF& candidate, int self, const QRectF* own = nullptr, bool returns = true) {
                 const QRectF inner = padded(candidate, -m.u), wide = inner.adjusted(-m.gap * Net::wideAlong, -m.gap * Net::wideAcross, m.gap * Net::wideAlong, m.gap * Net::wideAcross);
                 QRectF hit;
                 for (const int i : flow.nodes) if (i != self && nodes_[std::size_t(i)].glyph.intersects(inner)) hit = hit.united(nodes_[std::size_t(i)].glyph);
                 for (std::size_t k = flow.nodes.size(); k < obstacles.size(); ++k) if (obstacles[k].intersects(inner)) hit = hit.united(obstacles[k]);
                 for (const auto& [piece, arc] : lines)
                     if (piece.intersects(inner) && (returns || !returning(arc) || piece.width() <= piece.height())) hit = hit.united(piece);
-                for (const auto& other : labels) if (other.intersects(wide) && !(own && other == candidate)) hit = hit.united(other);
+                for (const auto* other : labels) if (other != own && other->intersects(wide)) hit = hit.united(*other);
                 return hit;
             };
             const auto clear = [&](const QRectF& candidate, int self) { return blocking(candidate, self).isNull(); };
@@ -2519,7 +2520,7 @@ private:
                 lamp.namesBox = QRectF();
                 for (const QRectF& place : places) if (clear(place, lamp.rule)) { lamp.namesBox = place; break; }
                 if (lamp.namesBox.isNull()) { lamp.namesBox = places.front(); namesFailed.push_back(int(k)); }
-                labels.push_back(lamp.namesBox);
+                labels.push_back(&lamp.namesBox);
             }
             // Labels, the long ones and those with few choices first.
             std::vector<int> order;
@@ -2541,7 +2542,7 @@ private:
                 if (node.side == NoSide) { node.side = sides.front(); failed.push_back(i); }
                 node.text = labelBox(node, m, true, node.side == TrackStart ? trackStart(node.track) : 0, sub);
                 node.words = labelBox(node, m, false, node.side == TrackStart ? trackStart(node.track) : 0, sub);
-                labels.push_back(node.text);
+                labels.push_back(&node.text);
             }
             // Names that found no free place below their rule's arc nor above
             // it make room there. Below them in their track, a track's
@@ -2577,7 +2578,7 @@ private:
                     if (const double lanes = lower(i); lanes > 0 && nodes_[std::size_t(i)].glyph.intersects(inner)) spreadFor(nodes_[std::size_t(i)].glyph, lanes);
                 for (const auto& other : lamps_)
                     if (const double lanes = lower(other.rule); lanes > 0 && other.box.intersects(inner)) spreadFor(other.box, lanes);
-                const QRectF hit = blocking(wanted, lamp.rule, true, false);
+                const QRectF hit = blocking(wanted, lamp.rule, &lamp.namesBox, false);
                 const int layer = std::clamp(rule.layer - minLayer, 0, layers - 1);
                 if (!hit.isNull() && hit.left() > wanted.left() + m.u && layer < layers - 1) {
                     double share = 1;
@@ -2610,12 +2611,14 @@ private:
             // Make room where a label found none, in the direction of what
             // covers its first choice: between its layer and the next or the
             // one before, or between its lane and the one above or below.
-            // Each label widens each way once; a label that still finds no
-            // place is reported.
+            // Recheck after a widening: an arc can take a different path
+            // when its endpoints move. Allow a second widening for a small
+            // obstruction that remains after the first changes.
             for (const int i : failed) {
                 Node& node = nodes_[std::size_t(i)];
                 if (node.head) continue;
-                const QRectF wanted = node.text, hit = blocking(wanted, i);
+                const QRectF wanted = node.text, hit = blocking(wanted, i, &node.text);
+                if (hit.isNull()) continue;
                 const int layer = std::clamp(int(std::floor(node.along)) - minLayer, 0, layers - 1);
                 const int lane = int(std::floor(node.lane));
                 const QPointF away = hit.center() - node.at;
@@ -2625,9 +2628,13 @@ private:
                 const bool sideways = hit.height() >= wanted.height() * Net::coversWhole ? true
                                     : hit.width() >= wanted.width() * Net::coversWhole ? false : std::abs(away.x()) > std::abs(away.y()) * Net::sidewaysBias;
                 const bool centred = node.side == AboveSide || node.side == BelowSide;
-                int& done = widened[i];
-                if (sideways && !(done & 1)) {
-                    done |= 1; grew = true;
+                auto& [acrossLayers, acrossLanes] = widened[i];
+                const bool smallObstruction = hit.width() < wanted.width() / 4;
+                const bool canWiden = acrossLayers == 0 || (acrossLayers == 1 && acrossLanes > 0 && smallObstruction);
+                const int aboveOrBelow = away.y() < 0 ? lane - 1 : lane;
+                const bool canLift = acrossLanes == 0 && aboveOrBelow >= minLane && aboveOrBelow < maxLane;
+                if ((sideways || !canLift) && canWiden && layers > 1) {
+                    ++acrossLayers; grew = true;
                     if (centred) {
                         // Room on both sides of a label centred on its place.
                         const double amount = std::min(wanted.width(), std::max(m.gap, wanted.width() - (hit.right() - hit.left()) + 2 * m.gap)) / 2 + m.gap;
@@ -2642,13 +2649,10 @@ private:
                         if (away.x() < 0 && layer > 0) extraX[std::size_t(layer - 1)] += amount;
                         else if (layer < layers - 1) extraX[std::size_t(layer)] += amount;
                     }
-                } else if (!(done & 2)) {
-                    done |= 2; grew = true;
+                } else if (canLift) {
+                    ++acrossLanes; grew = true;
                     const double amount = std::min(wanted.height() * Net::liftShare, std::max(m.gap, away.y() < 0 ? hit.bottom() - wanted.top() : wanted.bottom() - hit.top())) + m.gap;
-                    extraY[away.y() < 0 ? lane - 1 : lane] += amount;
-                } else if (!(done & 1)) {
-                    done |= 1; grew = true;
-                    if (layer < layers - 1) extraX[std::size_t(layer)] += std::min(wanted.width(), m.col) + m.gap;
+                    extraY[aboveOrBelow] += amount;
                 }
             }
             if (!grew) break;
