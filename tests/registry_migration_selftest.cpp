@@ -16,6 +16,8 @@
 
 #include <dlfcn.h>
 
+#include <algorithm>
+#include <cstring>
 #include <future>
 #include <mutex>
 #include <stdexcept>
@@ -110,6 +112,8 @@ struct ListingSocket {
     OldRegistry& history;
     Handler handler = nullptr;
     void* user = nullptr;
+    QByteArray stashMetadata;
+    bool truncateStash = false;
     QLocalServer server;
     QLocalSocket client;
 
@@ -139,6 +143,12 @@ struct ListingSocket {
         RuntimeAgentHost api{};
         api.struct_size = sizeof(api);
         api.agent_context = this;
+        api.stash_list = [](void* opaque, char* buffer, std::int64_t capacity) -> std::int64_t {
+            const auto& self = *static_cast<ListingSocket*>(opaque);
+            const auto size = static_cast<std::int64_t>(self.stashMetadata.size());
+            if (buffer) std::memcpy(buffer, self.stashMetadata.constData(), std::min(size, capacity));
+            return buffer && self.truncateStash ? size + 1 : size;
+        };
         api.command_install = [](void* opaque, const char* name, const char* params, Handler call,
                                  void* user, std::uint64_t* id) -> std::int32_t {
             auto& self = *static_cast<ListingSocket*>(opaque);
@@ -463,9 +473,11 @@ int main(int argc, char** argv)
     oldWriters.closeWriters();
     Handover handover(history, &OldRegistry::nextId, [&] { return oldWriters.access(); });
     ListingSocket socket(history, files.filePath(QStringLiteral("listing.sock")));
-    CHECK(handover.installListing(socket.host(), [&](const QString& name) -> std::optional<quint64> {
-        return name == successor->name ? std::optional<quint64>(successorId) : std::nullopt;
-    }));
+    socket.stashMetadata = QJsonDocument(QJsonArray{QJsonObject{
+        {QStringLiteral("key"), QStringLiteral("historical record/installed")},
+        {QStringLiteral("moduleId"), QString::number(successorId)},
+    }}).toJson(QJsonDocument::Compact);
+    CHECK(handover.installListing(socket.host()));
     CHECK(socket.list().value(QStringLiteral("result")).toArray() == history.list());
 
     QString error;
@@ -508,6 +520,10 @@ int main(int argc, char** argv)
     oldWriters.closeWriters();
     CHECK(handover.prepare(error) == Handover::Stage::Ready);
     CHECK(handover.publish(validate, error) == Handover::Publication::Published);
+    socket.truncateStash = true;
+    CHECK(socket.list().value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toString()
+          == QStringLiteral("registry_stash_unavailable"));
+    socket.truncateStash = false;
     const auto accepted = socket.list().value(QStringLiteral("result")).toArray();
     CHECK(accepted.size() == 2);
     for (const auto& item : accepted) {

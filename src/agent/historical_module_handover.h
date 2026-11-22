@@ -2,11 +2,13 @@
 
 #include "agent/module_registry.h"
 #include "agent/module_listing.h"
+#include "agent/module_handover.h"
 
 #include <QJsonObject>
 #include <cstdint>
 #include <exception>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <QJsonDocument>
 #include <utility>
@@ -49,21 +51,22 @@ public:
     HistoricalModuleHandover(const HistoricalModuleHandover&) = delete;
     HistoricalModuleHandover& operator=(const HistoricalModuleHandover&) = delete;
 
-    // Install from the same module as the publisher. The callback reads the
-    // installed writer ID through the historical stash owner's typed API.
+    // Install from the same module as the publisher. Read the installed mark
+    // writer from the host's stash metadata, not from the mark's payload.
     // Keep this handover alive until the layer has been removed.
-    using InstalledWriter = std::function<std::optional<quint64>(const QString&)>;
-    [[nodiscard]] bool installListing(const RuntimeAgentHost& host, InstalledWriter installedWriter)
+    [[nodiscard]] bool installListing(const RuntimeAgentHost& host)
     {
-        if (m_listingLayer || !installedWriter
+        if (m_listingLayer
             || host.struct_size < offsetof(RuntimeAgentHost, command_continue) + sizeof(host.command_continue)
-            || !host.command_install || !host.command_remove || !host.command_answer || !host.command_continue) {
+            || !host.command_install || !host.command_remove || !host.command_answer || !host.command_continue
+            || !host.stash_list) {
             return false;
         }
         std::uint64_t layer = 0;
         if (host.command_install(host.agent_context, "module.list", nullptr, &answerListing, this, &layer))
             return false;
-        m_installedWriter = std::move(installedWriter);
+        m_stashList = host.stash_list;
+        m_listingContext = host.agent_context;
         m_answer = host.command_answer;
         m_continue = host.command_continue;
         m_listingLayer = layer;
@@ -76,7 +79,8 @@ public:
         if (m_checking || m_published || !host.command_remove
             || host.command_remove(host.agent_context, m_listingLayer)) return false;
         m_listingLayer = 0;
-        m_installedWriter = {};
+        m_stashList = nullptr;
+        m_listingContext = nullptr;
         return true;
     }
 
@@ -219,7 +223,28 @@ private:
             self.m_answer(request, nullptr, "registry_draining", "the module registry is waiting to publish its records");
             return;
         }
-        const auto json = QJsonDocument(moduleListWithShares(self.m_selection->list(), self.m_installedWriter))
+        const auto length = self.m_stashList(self.m_listingContext, nullptr, 0);
+        QJsonDocument metadata;
+        if (length > 0 && length < std::numeric_limits<qsizetype>::max()) {
+            QByteArray bytes(static_cast<qsizetype>(length), Qt::Uninitialized);
+            if (self.m_stashList(self.m_listingContext, bytes.data(), length) == length)
+                metadata = QJsonDocument::fromJson(bytes);
+        }
+        if (!metadata.isArray()) {
+            self.m_answer(request, nullptr, "registry_stash_unavailable", "the host did not supply a complete stash listing");
+            return;
+        }
+        const auto entries = metadata.array();
+        const auto writer = [&](const QString& name) -> std::optional<quint64> {
+            const auto key = QString::fromUtf8(module_handover::key(name.toUtf8().constData(), "installed"));
+            for (const auto entry : entries) {
+                const auto record = entry.toObject();
+                if (record.value(QStringLiteral("key")).toString() == key)
+                    return record.value(QStringLiteral("moduleId")).toString().toULongLong();
+            }
+            return std::nullopt;
+        };
+        const auto json = QJsonDocument(moduleListWithShares(self.m_selection->list(), writer))
                               .toJson(QJsonDocument::Compact);
         self.m_answer(request, json.constData(), nullptr, nullptr);
     }
@@ -256,7 +281,8 @@ private:
     bool m_published = false;
     bool m_checking = false;
     std::uint64_t m_listingLayer = 0;
-    InstalledWriter m_installedWriter;
+    void* m_listingContext = nullptr;
+    decltype(RuntimeAgentHost::stash_list) m_stashList = nullptr;
     decltype(RuntimeAgentHost::command_answer) m_answer = nullptr;
     decltype(RuntimeAgentHost::command_continue) m_continue = nullptr;
 };
