@@ -3011,10 +3011,17 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual(self.run_stage()["composerMode"], "message")
 
         pages_before = self.client.request("object.get", {"objectName": "partySuggestionPages", "property": "currentIndex"})
-        self.set_text("partyMessage", "robot")
-        self.assertEqual(self.client.request("object.get", {"objectName": "partySuggestionPages", "property": "currentIndex"}), pages_before,
-                         "typing replaced the suggestions page with a loading view")
-        self.assertFalse(self.client.request("object.get", {"objectName": "partyResults", "property": "enabled"}), "stale results remained selectable")
+        robot_reply = threading.Event()
+        self.server.search_gates["robot"] = robot_reply
+        try:
+            self.set_text("partyMessage", "robot")
+            self.eventually(lambda: "robot" in self.server.searches, "replacement search did not start")
+            self.assertEqual(self.client.request("object.get", {"objectName": "partySuggestionPages", "property": "currentIndex"}), pages_before,
+                             "typing replaced the suggestions page with a loading view")
+            self.assertFalse(self.client.request("object.get", {"objectName": "partyResults", "property": "enabled"}),
+                             "stale results remained selectable while the replacement search was pending")
+        finally:
+            robot_reply.set()
         self.eventually(lambda: self.run_stage()["suggestionState"] == "results", "search response was not displayed")
         self.client.request("object.set", {"objectName": "partyResults", "property": "currentRow", "value": 0})
         self.assertEqual(self.run_stage()["composerMode"], "dedication")
