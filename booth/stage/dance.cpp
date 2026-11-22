@@ -350,6 +350,14 @@ public:
         // The shared scene records every rendered frame; this layer needs no
         // repaint timer of its own.
         clock_.start(); frameClock_.start();
+        // The act's clock and the confetti's start continue from the
+        // generation before, counting the time between its handover and now,
+        // so the dancers stand where the act has them at this moment.
+        if (resume.contains(QStringLiteral("clockSeconds"))) {
+            const qint64 away = std::max<qint64>(0, now - resume.value(QStringLiteral("clockAt")).toInteger());
+            clockOffset_ = resume.value(QStringLiteral("clockSeconds")).toDouble() + away / double(msPerSecond);
+            burstStart_ = resume.value(QStringLiteral("burstStart")).toDouble(burstStart_);
+        }
         connect(&socket_, &QLocalSocket::connected, this, [this] {
             audioError_.clear();
             socket_.write("{\"id\":1,\"command\":\"event.subscribe\",\"params\":{\"prefixes\":[\"audio.beat\"]}}\n");
@@ -449,6 +457,13 @@ public:
                 {QStringLiteral("songRevision"), songRevision_}, {QStringLiteral("bursts"), bursts_},
                 {QStringLiteral("burstActive"), seconds() - burstStart_ < Burst::life},
                 {QStringLiteral("clockSeconds"), seconds()},
+                // The last frame the dance drew: the act's clock it was drawn
+                // at and where each of its actors was, read together.
+                {QStringLiteral("drawn"), QJsonObject{{QStringLiteral("clockSeconds"), drawnClock_}, {QStringLiteral("actors"), [this] {
+                    QJsonObject actors;
+                    for (const auto& [name, box] : drawnActors_) actors.insert(name, QJsonArray{box.x(), box.y(), box.width(), box.height()});
+                    return actors;
+                }()}}},
                 {QStringLiteral("props"), propReport_}, {QStringLiteral("propThemes"), propThemeReport()},
                 {QStringLiteral("lensZoom"), view_.lensZoom()},
                 {QStringLiteral("lensButton"), QJsonObject{
@@ -530,6 +545,7 @@ private:
         const double w = width(), h = height(), u = danceUnit(w, h);
         const double t = seconds();
         if (w < 2 || h < 2) return;
+        const std::size_t firstActor = frame.sprites.size();
         // A held prop's extent comes from its own drawing. It is measured here,
         // before any actor is recorded, because measuring inside an actor's
         // callback would end that actor's recording.
@@ -561,6 +577,8 @@ private:
         }
         submitConfetti(frame, w, h, u, t);
         submitBurst(frame, w, h, u, t);
+        drawnClock_ = t; drawnActors_.clear();
+        for (std::size_t i = firstActor; i < frame.sprites.size(); ++i) drawnActors_.emplace_back(frame.sprites[i].name, frame.sprites[i].bounds);
         ++frames_; drawMs_ = work.nsecsElapsed() / nsPerMs;
     }
     // The act on the floor: the one the controller started last.
@@ -1024,8 +1042,10 @@ private:
             });
         }
     }
-    // The act's clock in seconds. A test can set it (clockSeconds) to reach a
-    // moment of an act, such as the stadium card.
+    // The act's clock in seconds, which the dancers' motion and the confetti
+    // follow. A new generation continues it from the handover (resume). A
+    // test can set it (clockSeconds) to reach a moment of an act, such as the
+    // stadium card.
     double seconds() const { return clock_.elapsed() / double(msPerSecond) + clockOffset_; }
     KoloSet koloSet(double w, double h) const
     {
@@ -1829,6 +1849,10 @@ private:
     double burstStart_ = -100; int bursts_ = 0;
     QTimer poll_; QElapsedTimer clock_, frameClock_; QLocalSocket socket_;
     double clockOffset_ = 0;
+    // The act's clock the last frame was drawn at, and where that frame drew
+    // each of the dance's actors.
+    double drawnClock_ = 0;
+    std::vector<std::pair<QString, QRect>> drawnActors_;
     QByteArray buffer_, bytes_; QString stateFile_, socketPath_, audioError_, stateError_, act_, songKey_;
     QString theme_ = QStringLiteral("record"), automaticTheme_ = QStringLiteral("record"), themeSource_ = QStringLiteral("automatic");
     quint64 frames_ = 0, beats_ = 0; qint64 formStartedAt_ = 0, formIntervalMs_ = Pace::formMs;
@@ -1843,8 +1867,9 @@ constexpr const char* descriptorName = "LARICS procedural party dance";
 module_handover::Keeper keeper;
 // Everything a new generation needs to come up as this one is, in the fields
 // of a run request (module_handover.h). "resume" is what it continues from
-// rather than sets: the act, its cycle and the form timer as they run, and the
-// song and theme the props follow.
+// rather than sets: the act, its cycle and the form timer as they run, the
+// act's clock with the wall time it was read at and the confetti's start on
+// that clock, and the song and theme the props follow.
 QJsonObject handover(const PartyDance& d)
 {
     return {{QStringLiteral("stateFile"), d.stateFile_}, {QStringLiteral("agentSocket"), d.socketPath_},
@@ -1856,7 +1881,9 @@ QJsonObject handover(const PartyDance& d)
                 {QStringLiteral("formStartedAt"), d.formStartedAt_}, {QStringLiteral("formIntervalMs"), d.formIntervalMs_},
                 {QStringLiteral("songKey"), d.songKey_}, {QStringLiteral("songRevision"), d.songRevision_},
                 {QStringLiteral("automaticTheme"), d.automaticTheme_}, {QStringLiteral("theme"), d.theme_},
-                {QStringLiteral("themeSource"), d.themeSource_}}},
+                {QStringLiteral("themeSource"), d.themeSource_},
+                {QStringLiteral("clockSeconds"), d.seconds()}, {QStringLiteral("clockAt"), QDateTime::currentMSecsSinceEpoch()},
+                {QStringLiteral("burstStart"), d.burstStart_}}},
             {QStringLiteral("lensZoom"), d.view_.lensZoom()}};
 }
 void PartyDance::keep()

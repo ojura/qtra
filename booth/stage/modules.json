@@ -25,7 +25,7 @@
       {"module": "LARICS / LYRICS party stage", "request": {"status": true},
        "fields": {"des.problems": "equal", "des.steps": "rising", "keepClear.avoids.*": "equal"}},
       {"module": "LARICS procedural party dance", "request": {"status": true},
-       "fields": {"lensZoom": "equal", "formIntervalMs": "equal", "formPhaseMs": "equal"}}
+       "fields": {"lensZoom": "equal", "formIntervalMs": "equal", "formPhaseMs": "equal", "clockSeconds": "rising"}}
     ]
   }
 }

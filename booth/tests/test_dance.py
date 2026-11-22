@@ -1997,6 +1997,63 @@ class PartyDance(unittest.TestCase):
         self.assertEqual(normal()["registries"], [])
         self.assertEqual(marks(), [])
 
+    def test_the_act_clock_and_the_dancers_continue_across_a_reload(self):
+        # The act's clock (clockSeconds) drives the dancers' motion and the
+        # confetti. The dance hands it over with the wall time it was read at,
+        # and a new generation continues it, counting the time between the
+        # handover and its take-over, so the dancers stand where the act has
+        # them at that moment instead of where they stood at the act's start;
+        # a volley of confetti in the air goes on falling. The dancers' places
+        # follow the act's clock: drawn at the same clock, the new generation
+        # puts each dancer where the old one did, within what a dancer moves
+        # between the two frames compared, which is at most one frame apart.
+        self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path, act="kolo", clockSeconds=400)
+
+        def drawn():
+            """The act's clock the dance's last frame was drawn at, and where
+            that frame drew the kolo's dancers."""
+            frame = self.run_dance()["drawn"]
+            return frame["clockSeconds"], {name: box for name, box in frame["actors"].items() if name.startswith("dance.kolo.dancer.")}
+
+        def moved(a, b):
+            return max(max(abs(x - y) for x, y in zip(a[name], b[name])) for name in a)
+
+        self.stage.eventually(lambda: len(drawn()[1]) >= 2, "the kolo's dancers were not drawn")
+        # How fast the dancers move, in pixels per second of the act's clock.
+        first = drawn()
+        second = drawn()
+        while second[0] == first[0]:
+            second = drawn()
+        self.assertEqual(set(first[1]), set(second[1]), "the kolo's cast changed between two frames")
+        speed = moved(first[1], second[1]) / (second[0] - first[0])
+        self.stage.magic("/konfeti")
+        fired = time.monotonic()
+        reference = drawn()
+        before = self.run_dance()
+        self.assertTrue(before["burstActive"], "the confetti did not fly")
+        clock, wall = before["clockSeconds"], time.monotonic()
+        self.run_dance(restore=True)
+        self.module = self.new_generation("party_dance")
+        after = self.run_dance()
+        elapsed = time.monotonic() - wall
+        self.assertAlmostEqual(after["clockSeconds"] - clock, elapsed, delta=.5,
+                               msg=f"the act's clock went from {clock:.2f} to {after['clockSeconds']:.2f} s across a reload "
+                                   f"that took {elapsed:.2f} s")
+        # A volley lasts 4.6 s (Burst::life); one fired less than 4 s ago is
+        # still in the air after the reload.
+        if time.monotonic() - fired < 4:
+            self.assertTrue(after["burstActive"], "the confetti in the air vanished with the reload")
+        # The new generation, set to the clock of the old one's last frame,
+        # draws the dancers where that frame did.
+        self.run_dance(clockSeconds=reference[0])
+        again = drawn()
+        while not reference[0] <= again[0] < reference[0] + 1:
+            again = drawn()
+        self.assertEqual(set(again[1]), set(reference[1]), "the new generation drew another cast")
+        self.assertLessEqual(moved(reference[1], again[1]), speed * (again[0] - reference[0]) + 2,
+                             f"at the act's clock {reference[0]:.3f} s the dancers stood elsewhere after the reload")
+        self.run_dance(restore=True)
+
     def test_stage_fleet_follows_the_marks_of_a_replaced_dance(self):
         # The stage acquires the marks registry once (booth/stage/stage.cpp,
         # PartyStage's constructor) and reads it through that pointer. The
