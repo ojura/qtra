@@ -1,8 +1,9 @@
 // Draws a shaded sphere orbiting the cube, installed into the live process.
 //
-// The shared party scene draws the sphere in its opaque phase after the host
-// cube and before translucent actors. Preparation reads the host's elapsed
-// time once per frame, and the opaque callback uses those prepared matrices.
+// The shared scene (include/demo/scene.h) draws the sphere in its opaque phase
+// after the host cube and before translucent actors. Preparation reads the
+// host's elapsed time once per frame, and the opaque callback uses those
+// prepared matrices.
 //
 // Loading the snippet also adds a checkable "Orbiting sphere" entry to the Cube
 // menu, so the sphere can be switched from the GUI as well as over the socket.
@@ -10,7 +11,7 @@
 
 #include "agent/agent_abi.h"
 #include "cube_widget.h"
-#include "demo/party_scene.h"
+#include "demo/scene.h"
 #include "agent/module_handover.h"
 #include "scene_toggle.h"
 
@@ -77,7 +78,7 @@ struct OrbitState {
     // Rendering and resource destruction use the context that created them.
     QOpenGLContext* owner = nullptr;
     QObject geometryOwner;
-    QPointer<party_scene::Scene> scene;
+    QPointer<scene::Scene> scene;
     QMatrix4x4 mvp;
     QMatrix3x3 normalMatrix;
     QOpenGLShaderProgram program;
@@ -212,9 +213,9 @@ bool installSphere(CubeWidget* cube, QString& error)
     state->vertexArray.release();
     state->vertexBuffer.release();
 
-    state->scene = party_scene::Scene::acquire(cube, &state->geometryOwner);
-    state->geometryOwner.setObjectName(QStringLiteral("partyOrbitGeometry"));
-    party_scene::GeometryPasses passes;
+    state->scene = scene::Scene::acquire(cube, &state->geometryOwner);
+    state->geometryOwner.setObjectName(QStringLiteral("orbitGeometry"));
+    scene::GeometryPasses passes;
     passes.prepare = [cube, state] { prepareOrbitingSphere(cube, *state); };
     passes.opaque = [state] { drawOrbitingSphere(*state); };
     state->scene->addGeometryOwner(&state->geometryOwner, std::move(passes));

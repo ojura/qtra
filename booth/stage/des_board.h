@@ -36,7 +36,7 @@
 // nothing fires. The column on the right holds the matrices, one column per
 // rule: F_v, F_r, F_u and F_D above the row of x, S_v, S_r, S_u and S_y below
 // it, with the vectors beside them. All text is fitted by the shared rule for
-// text boxes (party_text.h).
+// text boxes (text_fit.h).
 //
 // How it moves. When a rule fires, dots run from the places it read into its
 // bar, the bar flashes, and dots run on to what it starts, releases, feeds and
@@ -71,8 +71,8 @@
 // so are who holds a resource and who waits for it, for what the application
 // draws beside the board.
 #include "agent/discrete_events.h"
-#include "demo/party_scene.h"
-#include "demo/party_text.h"
+#include "demo/scene.h"
+#include "demo/text_fit.h"
 
 #include <QElapsedTimer>
 #include <QFontMetricsF>
@@ -102,7 +102,7 @@
 #include <utility>
 #include <vector>
 
-namespace party_scene {
+namespace party {
 
 class DesBoard {
 public:
@@ -211,7 +211,7 @@ public:
     // around it, with the same pace and the same hold before its dots run.
     void setLensZoom(bool on) { settings_.lensZoom = on; }
     bool lensZoom() const { return settings_.lensZoom; }
-    void submit(Frame& frame, const DesMirror& des, double t, double pulse, double ratio)
+    void submit(scene::Frame& frame, const DesMirror& des, double t, double pulse, double ratio)
     {
         QElapsedTimer clock; clock.start();
         if (!built_) return;
@@ -785,14 +785,14 @@ public:
 
     // A sine wave between 0 and 1.
     static double wave(double phase) { return .5 + .5 * std::sin(phase); }
-    static double seconds(qint64 ms) { return double(ms) / msPerSecond; }
-    static double milliseconds(const QElapsedTimer& clock) { return double(clock.nsecsElapsed()) / nsPerMs; }
+    static double seconds(qint64 ms) { return double(ms) / scene::msPerSecond; }
+    static double milliseconds(const QElapsedTimer& clock) { return double(clock.nsecsElapsed()) / scene::nsPerMs; }
     // How bright the matrices' last step is, since the rule fired: rising to
     // half while its dots gather, full when it fires, then fading.
     static constexpr double flashGathering = .5;
     static double flash(double since)
     {
-        return since < gathers ? Ease::steady(since / gathers) * flashGathering : 1 - Ease::steady((since - gathers) / flashDecaySeconds);
+        return since < gathers ? scene::Ease::steady(since / gathers) * flashGathering : 1 - scene::Ease::steady((since - gathers) / flashDecaySeconds);
     }
     static constexpr int smallestFont = 6;
     static QFont font(double pixels, bool bold = true)
@@ -851,7 +851,7 @@ private:
     // the lens stays up for one entry, how long each step of the tour lasts.
     static constexpr qint64 lensRiseMs = 900, lensSinkMs = 900, braceMs = 1100, hintMs = 600;
     // The glow of a rule in focus starts this long before its dots run.
-    static constexpr double braceSeconds = double(braceMs) / msPerSecond;
+    static constexpr double braceSeconds = double(braceMs) / scene::msPerSecond;
     // An entry needs entryMs once its dots run, and the lens stays up
     // lensHoldMs after that; both wait for the lens to close on another
     // flow, to open on this one, and the brace.
@@ -913,7 +913,7 @@ private:
             cursor = entry.start + showMs;
             kept.push_back(entry);
         }
-        for (std::size_t k = 0; k < kept.size(); ++k) kept[k].end = k + 1 < kept.size() ? kept[k + 1].start : kept[k].start + qint64(readingSeconds * msPerSecond);
+        for (std::size_t k = 0; k < kept.size(); ++k) kept[k].end = k + 1 < kept.size() ? kept[k + 1].start : kept[k].start + qint64(readingSeconds * scene::msPerSecond);
         const Focus before = focus_;
         focus_ = Focus();
         int current = -1;
@@ -987,11 +987,11 @@ private:
         if (lensLevel_ <= 0) lensFlow_ = wanted ? focus_.flow : -1;
         const double target = wanted && focus_.flow == lensFlow_ ? 1 : 0;
         const double before = lensLevel_;
-        if (target > lensLevel_) lensLevel_ = std::min(target, lensLevel_ + dt * msPerSecond / double(lensRiseMs));
-        else lensLevel_ = std::max(target, lensLevel_ - dt * msPerSecond / double(lensSinkMs));
+        if (target > lensLevel_) lensLevel_ = std::min(target, lensLevel_ + dt * scene::msPerSecond / double(lensRiseMs));
+        else lensLevel_ = std::max(target, lensLevel_ - dt * scene::msPerSecond / double(lensSinkMs));
         if (lensLevel_ >= 1 && before < 1) lensOpenedAt_ = now;
         if (lensLevel_ <= 0) lensFlow_ = -1;
-        focus_.lens = Ease::inOut(lensLevel_);
+        focus_.lens = scene::Ease::inOut(lensLevel_);
     }
     // When the controller last did anything: its newest logged event.
     static qint64 quietFrom(const DesMirror& des) { return des.events().empty() ? std::numeric_limits<qint64>::min() / 2 : des.events().back().at; }
@@ -1079,7 +1079,7 @@ private:
         // A new layout fades in over the one before it.
         const double adopted = std::chrono::duration<double>(std::chrono::steady_clock::now() - adoptedAt_).count();
         if (!fadeFrom_.isNull() && adopted < fadeSeconds) {
-            p.setOpacity(1 - Ease::inOut(adopted / fadeSeconds));
+            p.setOpacity(1 - scene::Ease::inOut(adopted / fadeSeconds));
             p.drawImage(QRectF(fadeArea_.topLeft() - area_.board.topLeft(), fadeArea_.size()), fadeFrom_);
             p.setOpacity(1);
         } else if (!fadeFrom_.isNull()) fadeFrom_ = QImage();
@@ -1093,7 +1093,7 @@ private:
                 const double since = seconds(now - rules[r].lastFired);
                 const int flow = nodes_[std::size_t(nodeOf_[RuleNode][r])].flow;
                 if (since < 0 || since > focusSeconds || flow < 0) continue;
-                active[std::size_t(flow)] = std::max(active[std::size_t(flow)], Ease::inOut(since / veilRise) * Ease::inOut((focusSeconds - since) / veilFall));
+                active[std::size_t(flow)] = std::max(active[std::size_t(flow)], scene::Ease::inOut(since / veilRise) * scene::Ease::inOut((focusSeconds - since) / veilFall));
             }
             const double strongest = active.empty() ? 0 : *std::max_element(active.begin(), active.end());
             p.setPen(Qt::NoPen);
@@ -1113,7 +1113,7 @@ private:
         p.setOpacity(1);
         // What the new layout added glows for a moment.
         if (adopted < addedSeconds) {
-            const double glow = 1 - Ease::inOut(adopted / addedSeconds);
+            const double glow = 1 - scene::Ease::inOut(adopted / addedSeconds);
             for (const int i : added_) {
                 const Node& node = nodes_[std::size_t(i)];
                 using A = Look::Added;
@@ -1129,7 +1129,7 @@ private:
             using L = Look::TourTerm;
             const Term& term = terms_[std::size_t(focus_.term)];
             const double local = focusLocal(now), length = focusLength();
-            const double strength = Ease::inOut(local / tourTermEase) * Ease::inOut((length - local) / tourTermEase);
+            const double strength = scene::Ease::inOut(local / tourTermEase) * scene::Ease::inOut((length - local) / tourTermEase);
             if (term.block >= 0) {
                 const Block& block = blocks_[std::size_t(term.block)];
                 const QRectF rows(grid_.left, block.top, grid_.cell * double(rules.size()), std::max(1, block.rows) * grid_.cell);
@@ -1144,7 +1144,7 @@ private:
                 if (node.condition || node.kind != term.kind) continue;
                 if (term.kind == RuleNode && rules[std::size_t(node.index)].dispatch < 0) continue;
                 const double across = node.at.x() / std::max(1.0, area_.board.width()) * sweepAcross;
-                const double light = strength * Ease::inOut((local - sweepDelay - across) / sweepRise);
+                const double light = strength * scene::Ease::inOut((local - sweepDelay - across) / sweepRise);
                 if (light <= invisible) continue;
                 p.setPen(stroke(Ink::board(), L::placeAlpha * light, L::placePen * u)); p.setBrush(Qt::NoBrush);
                 if (node.kind == RuleNode) p.drawRoundedRect(padded(node.glyph, L::barPad * u), L::barCorner * u, L::barCorner * u);
@@ -1160,7 +1160,7 @@ private:
             if (since < 0 || since > columnSeconds) continue;
             const QRectF column = grid_.columns[r];
             const double fade = since < columnHoldSeconds ? 1.0 : 1 - (since - columnHoldSeconds) / (columnSeconds - columnHoldSeconds);
-            const double upper = Ease::inOut(since / gathers), lower = Ease::inOut((since - gathers) / (arrives - gathers));
+            const double upper = scene::Ease::inOut(since / gathers), lower = scene::Ease::inOut((since - gathers) / (arrives - gathers));
             const double xTop = blocks_[std::size_t(grid_.x)].top, xBottom = xTop + grid_.cell;
             patch(QRectF(column.left(), column.top(), column.width(), (xTop - column.top()) * upper), fade);
             if (since >= gathers * Look::Column::xRowAt) patch(QRectF(column.left(), xTop - halfPixel, column.width(), grid_.cell + 2 * halfPixel), fade);
@@ -1201,7 +1201,7 @@ private:
             using B = Look::BlockName;
             using K = Look::BlockLabel;
             const double local = focusLocal(now), length = focusLength();
-            const double strength = Ease::inOut(local / tourMapEase) * Ease::inOut((length - local) / tourMapEase);
+            const double strength = scene::Ease::inOut(local / tourMapEase) * scene::Ease::inOut((length - local) / tourMapEase);
             const double big = B::pixels * u, shrunk = K::pixels / B::pixels;
             const double grown = shrunk + (1 - shrunk) * strength;
             p.setOpacity(strength);
@@ -1305,7 +1305,7 @@ private:
             using R = Look::TourRule;
             const int bar = nodeOf_[RuleNode][std::size_t(focus_.rule)];
             const double local = focusLocal(now), length = focusLength();
-            const double strength = fade * Ease::inOut(local / tourRuleEase) * Ease::inOut((length - local) / tourRuleEase);
+            const double strength = fade * scene::Ease::inOut(local / tourRuleEase) * scene::Ease::inOut((length - local) / tourRuleEase);
             p.setPen(stroke(nodes_[std::size_t(bar)].colour.lighter(Ink::lighterArc), R::arcAlpha * strength, R::arcPen * unit_)); p.setBrush(Qt::NoBrush);
             for (const int index : arcsOf_[std::size_t(bar)]) if (arcs_[std::size_t(index)].path.size() >= 2) p.drawPolyline(arcs_[std::size_t(index)].path);
             p.setPen(Qt::NoPen); p.setBrush(withAlpha(Ink::light(), R::barAlpha * strength));
@@ -1394,9 +1394,9 @@ private:
                 using J = Look::JobRing;
                 const double radius = node.size + J::gap * u;
                 p.setPen(stroke(node.colour.lighter(Ink::lighterRing), J::alpha, J::pen * u)); p.setBrush(Qt::NoBrush);
-                const int start = int(-t * Pulse::ringDegreesPerSecond * arcUnits + double(i) * J::phase) % (360 * arcUnits);
+                const int start = int(-t * Pulse::ringDegreesPerSecond * scene::arcUnits + double(i) * J::phase) % (360 * scene::arcUnits);
                 const QRectF box(node.at.x() - radius, node.at.y() - radius, 2 * radius, 2 * radius);
-                p.drawArc(box, start, int(J::sweep * arcUnits)); p.drawArc(box, start + 180 * arcUnits, int(J::sweep * arcUnits));
+                p.drawArc(box, start, int(J::sweep * scene::arcUnits)); p.drawArc(box, start + 180 * scene::arcUnits, int(J::sweep * scene::arcUnits));
             } else if (node.kind == ResourceNode && !des.resources()[std::size_t(node.index)].up) {
                 using S = Look::Strike;
                 const double reach = node.size + S::reach * u;
@@ -1462,8 +1462,8 @@ private:
             // and round each place it is going to mark. It fades as the dots
             // arrive.
             using N = Look::Hint;
-            const double hint = since < 0 ? Ease::inOut((since + braceSeconds) / hintRise) * (N::low + (1 - N::low) * std::sin(t * Pulse::hint))
-                                          : 1 - Ease::inOut((since - gathers) / (arrives + hintFall - gathers));
+            const double hint = since < 0 ? scene::Ease::inOut((since + braceSeconds) / hintRise) * (N::low + (1 - N::low) * std::sin(t * Pulse::hint))
+                                          : 1 - scene::Ease::inOut((since - gathers) / (arrives + hintFall - gathers));
             if (hint > invisible) {
                 p.setOpacity(1); p.setBrush(Qt::NoBrush);
                 for (const int index : arcsOf_[std::size_t(ruleNode)]) {
@@ -1485,13 +1485,13 @@ private:
                 const double along = arc.into ? since / gathers : (since - gathers) / (arrives - gathers);
                 if (along <= 0) continue;
                 using T = Look::Trail;
-                const QPolygonF lit = partial(arc, 0, Ease::inOut(along));
+                const QPolygonF lit = partial(arc, 0, scene::Ease::inOut(along));
                 p.setOpacity(1); p.setBrush(Qt::NoBrush);
                 p.setPen(stroke(rule.colour, T::glowAlpha * fade, T::glowPen * u)); p.drawPolyline(lit);
                 p.setPen(stroke(bright, T::coreAlpha * fade, T::corePen * u)); p.drawPolyline(lit);
                 if (along < 1) {
                     if (only < 0) ++flying_;
-                    const double head = Ease::inOut(along);
+                    const double head = scene::Ease::inOut(along);
                     p.setPen(stroke(Ink::light(), T::headAlpha, T::headPen * u)); p.drawPolyline(partial(arc, std::max(0.0, head - T::headLength), head));
                     const QPointF dot = pointAt(arc, head);
                     p.setPen(Qt::NoPen);
@@ -1501,22 +1501,22 @@ private:
                     using D = Look::Landing;
                     const double q = (since - arrives) / landingSeconds;
                     const Node& target = nodes_[std::size_t(arc.place)];
-                    p.setPen(stroke(bright, D::alpha * (1 - Ease::steady(q)), D::pen * u)); p.setBrush(Qt::NoBrush);
-                    ring(target.at, target.size + (D::from + D::grow * Ease::inOut(q)) * u);
+                    p.setPen(stroke(bright, D::alpha * (1 - scene::Ease::steady(q)), D::pen * u)); p.setBrush(Qt::NoBrush);
+                    ring(target.at, target.size + (D::from + D::grow * scene::Ease::inOut(q)) * u);
                 }
             }
             const double burst = (since - gathers) / burstSeconds;
             if (burst >= 0 && burst < 1) {
                 using B = Look::Burst;
                 p.setOpacity(1); p.setPen(Qt::NoPen);
-                p.setBrush(withAlpha(Ink::light(), 1 - Ease::steady(burst)));
+                p.setBrush(withAlpha(Ink::light(), 1 - scene::Ease::steady(burst)));
                 p.drawRoundedRect(padded(rule.glyph, u), B::corner * u, B::corner * u);
                 p.setBrush(Qt::NoBrush);
-                p.setPen(stroke(bright, B::ringAlpha * (1 - Ease::steady(burst)), B::ringPen * u));
-                ring(rule.at, (B::ringFrom + B::ringGrow * Ease::inOut(burst)) * u);
+                p.setPen(stroke(bright, B::ringAlpha * (1 - scene::Ease::steady(burst)), B::ringPen * u));
+                ring(rule.at, (B::ringFrom + B::ringGrow * scene::Ease::inOut(burst)) * u);
                 if (burst > B::innerAfter) {
-                    p.setPen(stroke(Ink::light(), B::innerAlpha * (1 - Ease::steady(burst)), B::innerPen * u));
-                    ring(rule.at, (B::innerFrom + B::innerGrow * Ease::inOut((burst - B::innerAfter) / (1 - B::innerAfter))) * u);
+                    p.setPen(stroke(Ink::light(), B::innerAlpha * (1 - scene::Ease::steady(burst)), B::innerPen * u));
+                    ring(rule.at, (B::innerFrom + B::innerGrow * scene::Ease::inOut((burst - B::innerAfter) / (1 - B::innerAfter))) * u);
                 }
             }
         }
@@ -1527,10 +1527,10 @@ private:
             using F = Look::Refused;
             const double q = since / refusedSeconds;
             const Node& input = nodes_[std::size_t(node)];
-            p.setPen(stroke(Ink::refused(), F::alpha * (1 - Ease::steady(q)), F::pen * u)); p.setBrush(Qt::NoBrush);
-            ring(input.at, input.size + (F::from + F::grow * Ease::inOut(std::min(1.0, q * F::growRate))) * u);
+            p.setPen(stroke(Ink::refused(), F::alpha * (1 - scene::Ease::steady(q)), F::pen * u)); p.setBrush(Qt::NoBrush);
+            ring(input.at, input.size + (F::from + F::grow * scene::Ease::inOut(std::min(1.0, q * F::growRate))) * u);
             const QPointF c = input.at; const double reach = input.size + F::crossReach * u;
-            p.setPen(stroke(Ink::refused(), 1 - Ease::steady(q), F::crossPen * u));
+            p.setPen(stroke(Ink::refused(), 1 - scene::Ease::steady(q), F::crossPen * u));
             p.drawLine(c + QPointF(-reach, -reach), c + QPointF(reach, reach)); p.drawLine(c + QPointF(-reach, reach), c + QPointF(reach, -reach));
         }
 
@@ -1572,12 +1572,12 @@ private:
             conditionsId_ = id;
             const QRectF device(0, 0, conditionNames_.width() * ratio, conditionNames_.height() * ratio);
             const Formatted line = formatted(runs);
-            const party_text::Fit fit = party_text::fit(line.text, font(headerFont_ * Look::Header::smallShare * ratio), device, Qt::AlignRight | Qt::AlignVCenter,
+            const text_fit::Fit fit = text_fit::fit(line.text, font(headerFont_ * Look::Header::smallShare * ratio), device, Qt::AlignRight | Qt::AlignVCenter,
                                                         Look::Header::conditionLines, Look::Header::smallestText * area_.unit * ratio, 0, line.formats);
             conditionsFit_ = fit.fits && !fit.shortened;
             QImage image(QSize(std::max(1, int(std::ceil(device.width()))), std::max(1, int(std::ceil(device.height())))), QImage::Format_ARGB32_Premultiplied);
             image.fill(Qt::transparent);
-            { QPainter q(&image); q.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing); party_text::draw(q, fit); }
+            { QPainter q(&image); q.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing); text_fit::draw(q, fit); }
             conditionsImage_ = {image, QSizeF(image.width() / ratio, image.height() / ratio), 1, 0};
         }
         p.setOpacity(1);
@@ -1592,11 +1592,11 @@ private:
         using R = Look::Reading;
         const bool reads = focus_.kind == FiredFocus || focus_.kind == RefusedFocus || focus_.kind == TourRule;
         const double age = focusLocal(now);
-        const double shown = !reads ? 0 : Ease::inOut(age / readingRise) * Ease::inOut(double(focus_.end - now) / readingFallMs);
+        const double shown = !reads ? 0 : scene::Ease::inOut(age / readingRise) * scene::Ease::inOut(double(focus_.end - now) / readingFallMs);
         patch(p, equation_, 1 - shown, ratio);
         if (focus_.kind == TourTerm && focus_.term >= 0 && std::size_t(focus_.term) < terms_.size()) {
             const Term& term = terms_[std::size_t(focus_.term)];
-            const double strength = Ease::inOut(age / tourTermEase) * Ease::inOut(seconds(focus_.end - now) / tourTermEase);
+            const double strength = scene::Ease::inOut(age / tourTermEase) * scene::Ease::inOut(seconds(focus_.end - now) / tourTermEase);
             p.setOpacity(1); p.setPen(Qt::NoPen); p.setBrush(withAlpha(Ink::board(), R::termBarAlpha * strength));
             p.drawRoundedRect(QRectF(QPointF(term.from, equationUnder_ + R::termBarDrop * area_.unit), QSizeF(term.to - term.from, R::termBarHeight * area_.unit)),
                               R::termBarCorner, R::termBarCorner);
@@ -1605,8 +1605,8 @@ private:
             const Reading reading = readingOf(des, focus_);
             const Patch& line = sentence(reading, ratio);
             double reveal = 1;
-            if (focus_.kind == FiredFocus) reveal = age < gathers ? line.split * Ease::inOut(age / gathers)
-                                                                  : line.split + (1 - line.split) * Ease::inOut((age - gathers) / (arrives - gathers));
+            if (focus_.kind == FiredFocus) reveal = age < gathers ? line.split * scene::Ease::inOut(age / gathers)
+                                                                  : line.split + (1 - line.split) * scene::Ease::inOut((age - gathers) / (arrives - gathers));
             reveal = std::clamp(reveal, 0.0, 1.0);
             const QPointF corner = readingBox().topLeft();
             p.setOpacity(shown * (focus_.kind == TourRule ? R::tourAlpha : 1.0));
@@ -2236,13 +2236,13 @@ private:
         m.headerFont = std::max(smallestLabel, qRound(base.headerFont * text));
         return m;
     }
-    // Text is fitted by the shared rule for text boxes (party_text::fit). A
+    // Text is fitted by the shared rule for text boxes (text_fit::fit). A
     // label keeps its size and takes one line, or two where it may wrap.
-    static party_text::Fit fitted(const QString& text, int pixels, const QRectF& box, int alignment, int lines)
+    static text_fit::Fit fitted(const QString& text, int pixels, const QRectF& box, int alignment, int lines)
     {
-        return party_text::fit(text, font(pixels), box, alignment, lines, pixels);
+        return text_fit::fit(text, font(pixels), box, alignment, lines, pixels);
     }
-    static constexpr double unbounded = party_text::unbounded;   // a width no label reaches
+    static constexpr double unbounded = text_fit::unbounded;   // a width no label reaches
     static QSizeF measured(const QString& text, int pixels, double widest = unbounded, int lines = 1)
     {
         const QFontMetricsF metrics(font(pixels));
@@ -2266,10 +2266,10 @@ private:
         return out;
     }
     // A line of runs fitted into a box, one line high.
-    static party_text::Fit fittedLine(const std::vector<Run>& runs, double pixels, const QRectF& box, double minimum)
+    static text_fit::Fit fittedLine(const std::vector<Run>& runs, double pixels, const QRectF& box, double minimum)
     {
         const Formatted line = formatted(runs);
-        return party_text::fit(line.text, font(pixels), box, Qt::AlignLeft | Qt::AlignVCenter, 1, minimum, 0, line.formats);
+        return text_fit::fit(line.text, font(pixels), box, Qt::AlignLeft | Qt::AlignVCenter, 1, minimum, 0, line.formats);
     }
 
     // Places one flow's nodes, routes its arcs and finds a free place for each
@@ -3072,13 +3072,13 @@ private:
             // The top line's fixed word beside the step counter.
             p.setPen(Ink::quiet());
             const double stepPixels = headerFont_ * Look::Header::smallShare;
-            party_text::draw(p, party_text::fit(settings_.words.step, font(stepPixels, false), stepWordBox_, Qt::AlignRight | Qt::AlignVCenter, 1, stepPixels));
+            text_fit::draw(p, text_fit::fit(settings_.words.step, font(stepPixels, false), stepWordBox_, Qt::AlignRight | Qt::AlignVCenter, 1, stepPixels));
         } else {
             // The rule base, on the top line while no rule has fired.
             terms_.clear();
             const std::vector<Run> runs = equation(des);
-            const party_text::Fit line = fittedLine(runs, readingFont_, readingBox(), Look::Header::smallestText * U);
-            const auto laid = party_text::layout(line);
+            const text_fit::Fit line = fittedLine(runs, readingFont_, readingBox(), Look::Header::smallestText * U);
+            const auto laid = text_fit::layout(line);
             const QTextLine first = laid->lineAt(0);
             int start = 0;
             for (const auto& run : runs) {
@@ -3201,7 +3201,7 @@ private:
             p.setPen(lit ? node.colour.lighter(Ink::lighterLabel) : node.start || node.trackLabel || node.condition ? ink : quiet);
             const bool toRight = node.side == LeftSide || node.side == TrackStart || node.side == UpperLeft;
             const int alignment = (toRight ? Qt::AlignRight : node.side == AboveSide || node.side == BelowSide ? Qt::AlignHCenter : Qt::AlignLeft) | Qt::AlignTop;
-            party_text::draw(p, fitted(node.label, node.font, node.words.adjusted(-1, 0, 1, 1), alignment, node.wraps ? 2 : 1));
+            text_fit::draw(p, fitted(node.label, node.font, node.words.adjusted(-1, 0, 1, 1), alignment, node.wraps ? 2 : 1));
         }
         // Lamps at the rules that read a condition.
         for (const auto& lamp : lamps_) {
@@ -3221,14 +3221,14 @@ private:
             const QString text = names.join(QStringLiteral(", "));
             const int pixels = std::max(N::lampNameSmallest, qRound(m.font * N::lampNameShare));
             p.setPen(lit ? Ink::lampEdge() : Ink::counterUnlit());
-            party_text::draw(p, fitted(text, pixels, QRectF(lamp.box.right() + m.u, c.y() - lineHeight(pixels) / 2, measured(text, pixels).width() + 2, lineHeight(pixels) + 1),
+            text_fit::draw(p, fitted(text, pixels, QRectF(lamp.box.right() + m.u, c.y() - lineHeight(pixels) / 2, measured(text, pixels).width() + 2, lineHeight(pixels) + 1),
                                        Qt::AlignLeft | Qt::AlignTop, 1));
         }
         // Column headers.
         for (const auto& header : headers_) {
             if (only >= 0 && header.flow != only) continue;
             p.setPen(lit ? Ink::digits() : quiet);
-            party_text::draw(p, fitted(header.text, header.font, header.box.adjusted(-1, 0, 1, 1), Qt::AlignHCenter | Qt::AlignTop, 1));
+            text_fit::draw(p, fitted(header.text, header.font, header.box.adjusted(-1, 0, 1, 1), Qt::AlignHCenter | Qt::AlignTop, 1));
         }
 
     }
@@ -3323,25 +3323,25 @@ private:
                 // A job in progress glows once its dot has arrived; a finished
                 // job whose next rule has not taken it blinks.
                 if (!job.active.empty())
-                    level = Ease::inOut((shown(i, job.lastStarted) - arrives) / lightRise) * (V::jobLow + (1 - V::jobLow) * std::sin(t * Pulse::jobLit + double(i)));
+                    level = scene::Ease::inOut((shown(i, job.lastStarted) - arrives) / lightRise) * (V::jobLow + (1 - V::jobLow) * std::sin(t * Pulse::jobLit + double(i)));
                 else if (!job.done.empty()) level = V::doneLow + V::doneSwing * wave(t * Pulse::done);
                 break;
             }
             case ResourceNode: {
                 const auto& resource = des.resources()[std::size_t(node.index)];
-                if (resource.up && resource.idle > 0) level = V::lit * Ease::inOut((shown(i, resource.lastReleased) - arrives) / lightRise);
+                if (resource.up && resource.idle > 0) level = V::lit * scene::Ease::inOut((shown(i, resource.lastReleased) - arrives) / lightRise);
                 break;
             }
             case InputNode: {
                 const auto& input = des.inputs()[std::size_t(node.index)];
                 if (input.condition()) level = input.on ? V::lit : 0;
                 else if (!input.waiting.empty()) level = V::waitingLow + V::waitingSwing * wave(t * Pulse::inputWaiting);
-                else level = 1 - Ease::steady(seconds(now - input.lastPosted) / postedSeconds);
+                else level = 1 - scene::Ease::steady(seconds(now - input.lastPosted) / postedSeconds);
                 break;
             }
             case OutputNode: {
                 const double since = shown(i, des.outputs()[std::size_t(node.index)].lastEmitted) - arrives;
-                level = since < 0 ? 0 : 1 - Ease::steady(since / emittedSeconds);
+                level = since < 0 ? 0 : 1 - scene::Ease::steady(since / emittedSeconds);
                 break;
             }
             case RuleNode: level = flash(age(des.rules()[std::size_t(node.index)].lastFired)); break;
@@ -3467,8 +3467,8 @@ private:
         if (const Patch* found = cachedPatch(id)) return *found;
         const QRectF box = readingBox();
         const QRectF device(0, 0, box.width() * ratio, box.height() * ratio);
-        const party_text::Fit line = fittedLine(reading.runs, readingFont_ * ratio, device, Look::Header::smallestText * area_.unit * ratio);
-        const auto laid = party_text::layout(line);
+        const text_fit::Fit line = fittedLine(reading.runs, readingFont_ * ratio, device, Look::Header::smallestText * area_.unit * ratio);
+        const auto laid = text_fit::layout(line);
         const double right = std::min(device.width(), line.bounds.right() + Look::Text::sentenceSlack);
         QImage image(QSize(std::max(1, int(std::ceil(right))), std::max(1, int(std::ceil(device.height())))), QImage::Format_ARGB32_Premultiplied);
         image.fill(Qt::transparent);
@@ -3499,11 +3499,11 @@ private:
         const QString id = patchId(QStringLiteral("t"), text, colour, size);
         if (const Patch* found = cachedPatch(id)) return *found;
         const QFontMetricsF metrics(font(size));
-        const party_text::Fit line = fitted(text, size, QRectF(X::margin, X::margin, metrics.horizontalAdvance(text) + X::margin, metrics.lineSpacing() + 1),
+        const text_fit::Fit line = fitted(text, size, QRectF(X::margin, X::margin, metrics.horizontalAdvance(text) + X::margin, metrics.lineSpacing() + 1),
                                             Qt::AlignLeft | Qt::AlignTop, 1);
         QImage image(QSize(int(std::ceil(line.bounds.right())) + X::margin, int(std::ceil(line.bounds.bottom())) + X::margin), QImage::Format_ARGB32_Premultiplied);
         image.fill(Qt::transparent);
-        { QPainter p(&image); p.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing); p.setPen(colour); party_text::draw(p, line); }
+        { QPainter p(&image); p.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing); p.setPen(colour); text_fit::draw(p, line); }
         return patches_.insert(id, {image, QSizeF(image.width() / ratio, image.height() / ratio), 1, (X::margin + metrics.ascent()) / ratio}).value();
     }
     // Text readable over whatever lies behind it: drawn in a dark colour at
@@ -3516,7 +3516,7 @@ private:
         if (const Patch* found = cachedPatch(id)) return *found;
         const QFontMetricsF metrics(font(size));
         const double pad = std::max(X::outlineLeast, size * X::outlineShare);
-        const party_text::Fit line = fitted(text, size, QRectF(pad + 1, pad + 1, metrics.horizontalAdvance(text) + X::margin, metrics.lineSpacing() + 1),
+        const text_fit::Fit line = fitted(text, size, QRectF(pad + 1, pad + 1, metrics.horizontalAdvance(text) + X::margin, metrics.lineSpacing() + 1),
                                             Qt::AlignLeft | Qt::AlignTop, 1);
         QImage image(QSize(int(std::ceil(line.bounds.right() + pad)) + X::margin, int(std::ceil(line.bounds.bottom() + pad)) + X::margin), QImage::Format_ARGB32_Premultiplied);
         image.fill(Qt::transparent);
@@ -3526,10 +3526,10 @@ private:
             p.setPen(Ink::outline());
             for (int k = 0; k < X::outlineCopies; ++k) {
                 const double angle = k * 2 * std::numbers::pi / X::outlineCopies;
-                p.save(); p.translate(std::cos(angle) * pad, std::sin(angle) * pad); party_text::draw(p, line); p.restore();
+                p.save(); p.translate(std::cos(angle) * pad, std::sin(angle) * pad); text_fit::draw(p, line); p.restore();
             }
             p.setPen(colour);
-            party_text::draw(p, line);
+            text_fit::draw(p, line);
         }
         return patches_.insert(id, {image, QSizeF(image.width() / ratio, image.height() / ratio), 1, (pad + 1 + metrics.ascent()) / ratio}).value();
     }
@@ -3645,4 +3645,4 @@ private:
     bool built_ = false, equationFits_ = true, readingFits_ = true;
 };
 
-} // namespace party_scene
+} // namespace party

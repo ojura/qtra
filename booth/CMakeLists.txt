@@ -1,5 +1,5 @@
 # The booth's stage modules, loaded into the cube's host. They reach into the
-# cube widget and share its scene compositor (include/demo/party_scene.h),
+# cube widget and share its scene compositor (include/demo/scene.h),
 # hence the root's include directories and -fno-access-control. Their headers
 # are beside them in stage/; snippets/ holds the cube demo's scene_toggle.h,
 # whose check that the cube's own context is current keeps the modules from

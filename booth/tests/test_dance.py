@@ -621,7 +621,7 @@ class PartyDance(unittest.TestCase):
         self.run_dance(restore=True)
 
     def test_an_act_fades_in_and_the_one_it_replaces_fades_out(self):
-        # Each act is a fade group of the scene (party_scene::Fade): the act
+        # Each act is a fade group of the scene (scene::Fade): the act
         # that comes on fades in, and the one it replaces keeps its last
         # actors on screen, fading out, until it has gone. The stage's panels
         # fade under the matrix act's board and back after it, and its control
@@ -766,7 +766,7 @@ class PartyDance(unittest.TestCase):
     def test_the_lens_button_keeps_clear_of_the_stages_panels(self):
         # The lens button is an act's control over the stage, and an act's
         # control never covers one of the stage's panels or controls
-        # (party_scene::placeControl). The stage publishes every card it draws
+        # (party::placeControl). The stage publishes every card it draws
         # and every widget it shows over the set; with the karaoke card shown
         # in the matrix act, the card is published, and in every sample the
         # visible button is clear of every published panel. Where a panel
@@ -1448,7 +1448,7 @@ class PartyDance(unittest.TestCase):
         self.run_dance(restore=True)
 
     def test_a_flyer_changes_sides_of_an_actor_only_beside_it(self):
-        # Every flyer's depth goes through one rule (party_scene::FlyerSides,
+        # Every flyer's depth goes through one rule (scene::FlyerSides,
         # booth/docs/stage.md "Fleet marks"): the nearer of a flyer and an
         # actor it overlaps changes only where their boxes do not overlap, so
         # in two samples in a row in which both overlap, the same one is
@@ -1530,7 +1530,7 @@ class PartyDance(unittest.TestCase):
         self.assertTrue(self.beats.subscribed.wait(3))
 
         def scene_id():
-            objects = [o for o in self.client.request("object.list", {}) if o.get("objectName") == "partySceneDepth"]
+            objects = [o for o in self.client.request("object.list", {}) if o.get("objectName") == "sceneDepth"]
             self.assertLessEqual(len(objects), 1, "separate module registries duplicated the compositor")
             return objects[0]["id"] if objects else None
 
@@ -1625,7 +1625,7 @@ class PartyDance(unittest.TestCase):
         self.stage.run_stage(composerDraft={"text": "Sačuvaj nacrt pri odbijenom uklanjanju.", "cursor": 18, "anchor": 4})
         draft = self.stage.editor_draft()
         self.stage.eventually(lambda: self.stage.run_stage()["sceneDepth"]["owners"] == 2, "owners did not join")
-        registry = next(o["id"] for o in self.client.request("object.list", {}) if o.get("objectName") == "partySceneDepth")
+        registry = next(o["id"] for o in self.client.request("object.list", {}) if o.get("objectName") == "sceneDepth")
         source = self.stage.folder / "private_executor_target.cpp"
         source.write_text(r"""#include "agent/agent_abi.h"
 #include <QJsonDocument>
@@ -1678,7 +1678,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
                 self.assertIn("GUI", json.dumps(result))
                 self.assertEqual(self.stage.run_stage()["sceneDepth"]["owners"], 2)
                 self.assertEqual(next(o["id"] for o in self.client.request("object.list", {})
-                                      if o.get("objectName") == "partySceneDepth"), registry)
+                                      if o.get("objectName") == "sceneDepth"), registry)
                 self.assertEqual(self.stage.editor_draft(), draft)
             for owner, remaining in ((self.module, 1), (self.stage.module, 0)):
                 operation = self.client.request("snippet.release", {"moduleId": owner, "executor": "gui"})
@@ -1688,7 +1688,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
                     self.assertEqual(self.stage.run_stage()["sceneDepth"]["owners"], remaining)
                     self.assertEqual(self.stage.editor_draft(), draft)
                 else:
-                    self.assertFalse(any(o.get("objectName") == "partySceneDepth" for o in self.client.request("object.list", {})))
+                    self.assertFalse(any(o.get("objectName") == "sceneDepth" for o in self.client.request("object.list", {})))
         finally:
             target("stop")
         self.assertFalse(self.stage.server.playback_requests or self.stage.server.skip_requests or self.stage.server.requests
@@ -1826,7 +1826,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
                                          act="kolo")["act"], "kolo")
         # The older layout's objects come first among the cube's children, which
         # is what a module that uses QObject::findChild relies on.
-        self.assertEqual(self.layouts(normal, "partySceneDepth"), [layout["scene"], other["scene"]])
+        self.assertEqual(self.layouts(normal, "sceneDepth"), [layout["scene"], other["scene"]])
         self.assertEqual(self.layouts(normal, "partyCommands"), [layout["commands"], other["commands"]])
         self.assertEqual(self.layouts(normal, "partyFormations"), [layout["formations"], other["formations"]])
 
@@ -1900,19 +1900,19 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.stage.run_stage(restore=True)
         # The stage's scene and command registry leave with it. The marks
         # registry it created stays: marks registries are never deleted.
-        self.assertEqual(self.layouts(normal, "partySceneDepth"), [other["scene"]])
+        self.assertEqual(self.layouts(normal, "sceneDepth"), [other["scene"]])
         self.assertEqual(self.layouts(normal, "partyCommands"), [other["commands"]])
         self.assertEqual(self.layouts(normal, "partyFormations"), both_marks)
         before = shifted()["scene"]["frames"]
         self.stage.eventually(lambda: shifted()["scene"]["frames"] > before + 2, "the shifted dance stopped with the stage")
         self.run_module(module, restore=True)
-        self.assertEqual(self.layouts(normal, "partySceneDepth"), [])
+        self.assertEqual(self.layouts(normal, "sceneDepth"), [])
         self.assertEqual(self.layouts(normal, "partyCommands"), [])
         self.assertEqual(self.layouts(normal, "partyFormations"), both_marks)
         self.assertFalse(shifted()["formations"]["active"])
         self.assertFalse(any(o.get("objectName") == "partyDance" for o in self.client.request("object.list", {})))
         self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path, act="kolo")
-        self.assertEqual(self.layouts(normal, "partySceneDepth"), [layout["scene"]])
+        self.assertEqual(self.layouts(normal, "sceneDepth"), [layout["scene"]])
         self.assertEqual(self.layouts(normal, "partyCommands"), [layout["commands"]])
         self.assertEqual(self.layouts(normal, "partyFormations"), both_marks)
         final = normal()
@@ -1936,7 +1936,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.run_module(module, restore=True)
         # The shifted layout's scene and commands leave with the shifted dance;
         # its marks object stays, empty.
-        self.assertEqual(self.layouts(normal, "partySceneDepth"), [layout["scene"]])
+        self.assertEqual(self.layouts(normal, "sceneDepth"), [layout["scene"]])
         self.assertEqual(self.layouts(normal, "partyCommands"), [layout["commands"]])
         self.assertEqual(self.layouts(normal, "partyFormations"), both_marks)
         self.assertFalse(shifted()["formations"]["active"])
@@ -1947,7 +1947,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertTrue(normal()["formations"]["active"])
         self.assertEqual(self.stage.editor_draft(), draft)
         self.stage.run_stage(restore=True)
-        self.assertEqual(self.layouts(normal, "partySceneDepth"), [layout["scene"]])
+        self.assertEqual(self.layouts(normal, "sceneDepth"), [layout["scene"]])
         self.assertEqual(self.layouts(normal, "partyCommands"), [layout["commands"]])
         self.assertEqual(self.layouts(normal, "partyFormations"), both_marks)
         final = normal()
@@ -2000,7 +2000,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         # the first registration keeps them, and the dance publishes its marks
         # into the registry that stayed.
         self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path, act="tram")
-        self.assertEqual(self.layouts(normal, "partySceneDepth"), [layout["scene"]])
+        self.assertEqual(self.layouts(normal, "sceneDepth"), [layout["scene"]])
         self.assertEqual(self.layouts(normal, "partyCommands"), [layout["commands"]])
         self.assertEqual(marks(), registry)
         self.assertEqual(set(normal()["commands"]["names"]), {"ples", "konfeti"})
@@ -2045,13 +2045,13 @@ REGISTRY_PROBE = r"""#include "agent/agent_abi.h"
 #include "cube_widget.h"
 #include "commands.h"
 #include "formation.h"
-#include "demo/party_scene.h"
+#include "demo/scene.h"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 namespace {
 void run(const RuntimeAgentHost* host) {
-    using namespace party_scene;
+    using namespace scene;
     auto* cube=static_cast<CubeWidget*>(host->find_qobject(host->agent_context,"cubeView"));
     const auto request=QJsonDocument::fromJson(QByteArray(host->request_json(host->invocation_context))).object();
     if(request.contains("front")) {
@@ -2068,7 +2068,7 @@ void run(const RuntimeAgentHost* host) {
     QJsonArray registries;
     for(QObject* child:cube->children()) {
         const QString name=child->objectName();
-        if(name=="partySceneDepth"||name=="partyCommands"||name=="partyFormations")
+        if(name=="sceneDepth"||name=="partyCommands"||name=="partyFormations")
             registries.append(QJsonArray{name,child->property(qtra::sharedIdentityProperty).toString()});
     }
     QJsonObject result{{"registries",registries},

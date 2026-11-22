@@ -618,7 +618,7 @@ void pa_simple_free(pa_simple *stream) { free(stream); }
         source = self.folder / "scene_depth_probe.cpp"
         source.write_text(r"""#include "agent/agent_abi.h"
 #include "cube_widget.h"
-#include "demo/party_scene.h"
+#include "demo/scene.h"
 #include <QJsonDocument>
 #include <QOpenGLShaderProgram>
 #include <QOpenGLVersionFunctionsFactory>
@@ -717,9 +717,9 @@ void run(const RuntimeAgentHost* host) {
         result.insert("imageSize",QJsonArray{image.width(),image.height()});
         result.insert("programLinked",program && program->isLinked());
         result.insert("programLog",program ? program->log() : QString());
-        auto* object=cube->findChild<QObject*>("partySceneDepth",Qt::FindDirectChildrenOnly);
+        auto* object=cube->findChild<QObject*>("sceneDepth",Qt::FindDirectChildrenOnly);
         if(object) {
-            auto* scene=static_cast<party_scene::Scene*>(object);
+            auto* scene=static_cast<scene::Scene*>(object);
             const auto metadata=scene->status(); result.insert("scene",metadata);
             for(const auto actor:metadata.value("actors").toArray()) {
                 const auto value=actor.toObject();
@@ -801,7 +801,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertFalse(self.run_stage()["karaoke"]["mode"])
         self.assertFalse(self.server.playback_requests or self.server.skip_requests or self.server.requests or self.server.message_attempts)
         self.run_stage(restore=True)
-        self.assertFalse(any(o.get("objectName") == "partySceneDepth" for o in self.client.request("object.list", {})),
+        self.assertFalse(any(o.get("objectName") == "sceneDepth" for o in self.client.request("object.list", {})),
                          "the final owner left a compositor behind")
         probe(restore=True)
 
@@ -3263,7 +3263,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
 
     def test_queue_cards_pass_to_their_next_places(self):
         # When the next song starts, each queue card goes to its next place by
-        # the scene's passage (party_scene::Fade::pass): its leaving copy fades
+        # the scene's passage (scene::Fade::pass): its leaving copy fades
         # out while it travels travelShare of the way, and its arriving copy
         # fades in from travelShare of the way back. The song that started
         # goes towards the place to its left, and a card new on the strip
@@ -3769,7 +3769,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
     def test_every_text_box_keeps_long_text_inside(self):
         # Every text box on the stage gets a text far too long for it. Each one
         # shrinks, wraps and is cut at a whole word with "…" by the shared
-        # fitting rule (include/demo/party_text.h), so its lines stay in its box.
+        # fitting rule (include/demo/text_fit.h), so its lines stay in its box.
         long_text = " ".join(["Ovo", "je", "namjerno", "predugačak", "tekst", "za", "svaku", "kutiju", "na", "pozornici"] * 12)
         long_word = "Riječbezikakvograzmakaodpočetkadokrajakojasenemožeprelomiti" * 3
         photo = self.folder / "long-caption.ppm"
@@ -3992,24 +3992,24 @@ class SceneTags(unittest.TestCase):
         source, library = stage.folder / "tag_probe.cpp", stage.folder / "tag_probe.so"
         source.write_text(r"""#include "agent/agent_abi.h"
 #include "cube_widget.h"
-#include "demo/party_scene.h"
+#include "demo/scene.h"
 #include <QJsonDocument>
 #include <QPointer>
 namespace {
 QPointer<CubeWidget> cube;
-QPointer<party_scene::Scene> scene;
+QPointer<scene::Scene> scene;
 QPointer<QObject> owner;
-void robot(party_scene::Frame& frame, const QString& id, const QRectF& body) {
+void robot(scene::Frame& frame, const QString& id, const QRectF& body) {
  frame.add(id, 6.F, [&](QPainter& p) { p.fillRect(body, QColor(90, 160, 220)); });
  QFont font(QStringLiteral("DejaVu Sans")); font.setPixelSize(24); font.setBold(true);
  const QString name = id.section(QLatin1Char('.'), 1);
- const auto placed = party_scene::placeTag(frame, id + QStringLiteral("-tag"), id, body.center().x(),
-  party_scene::tagSize(font, name, 300), party_scene::TagSide::Above, 4, QRectF(QPointF(), QSizeF(frame.size())));
+ const auto placed = scene::placeTag(frame, id + QStringLiteral("-tag"), id, body.center().x(),
+  scene::tagSize(font, name, 300), scene::TagSide::Above, 4, QRectF(QPointF(), QSizeF(frame.size())));
  if (placed.box.isEmpty()) return;
- party_scene::addTag(frame, placed.name, 5.F, QPointF(placed.box.center().x(), placed.box.top()), name, font,
+ scene::addTag(frame, placed.name, 5.F, QPointF(placed.box.center().x(), placed.box.top()), name, font,
   QColor(234, 246, 255), QColor(125, 228, 237), 300);
 }
-void paint(party_scene::Frame& frame) {
+void paint(scene::Frame& frame) {
  const double w = frame.size().width(), h = frame.size().height();
  robot(frame, QStringLiteral("probe.edge"), QRectF(w - 40, h * .45, 160, 120));
  robot(frame, QStringLiteral("probe.tall"), QRectF(w * .3, 2, 120, h - 4));
@@ -4026,7 +4026,7 @@ void run(const RuntimeAgentHost* host) {
  if (q.value("restore").toBool()) { release(host); return; }
  if (!cube) {
   cube = static_cast<CubeWidget*>(host->find_qobject(host->agent_context, "cubeView"));
-  owner = new QObject(cube); scene = party_scene::Scene::acquire(cube, owner);
+  owner = new QObject(cube); scene = scene::Scene::acquire(cube, owner);
   scene->addOwner(owner, paint);
  }
  QJsonObject result{{"scene", scene ? scene->status() : QJsonObject{}}, {"paneSize", QJsonArray{cube->width(), cube->height()}}};
@@ -4096,10 +4096,10 @@ class FleetKeepClear(unittest.TestCase):
 namespace {
 QPointer<CubeWidget> cube;
 QPointer<QObject> owner;
-QPointer<party_scene::Formations> formations;
+QPointer<party::Formations> formations;
 QElapsedTimer clock;
-party_scene::Formation formation() {
- party_scene::Formation f;
+party::Formation formation() {
+ party::Formation f;
  const double w = cube->width(), h = cube->height(), t = clock.elapsed() / 1000.0;
  f.walkers = {{QPointF(w * .3, h * .72), 0, 1, false}, {QPointF(w * .7, h * .72), 0, -1, false}};
  f.flyers = {{QPointF(w * .5, h * .72), h * .32, 1, true}};
@@ -4118,7 +4118,7 @@ void run(const RuntimeAgentHost* host) {
  if (q.value("restore").toBool()) { release(host); return; }
  if (!cube) {
   cube = static_cast<CubeWidget*>(host->find_qobject(host->agent_context, "cubeView"));
-  owner = new QObject(cube); formations = party_scene::Formations::acquire(cube, owner); clock.start();
+  owner = new QObject(cube); formations = party::Formations::acquire(cube, owner); clock.start();
   formations->setProvider(owner, formation);
  }
  host->complete_json(host->invocation_context, "{\"active\":true}");
@@ -4183,13 +4183,13 @@ class SceneTransparency(unittest.TestCase):
         source, library = stage.folder / "transparent_probe.cpp", stage.folder / "transparent_probe.so"
         source.write_text(r"""#include "agent/agent_abi.h"
 #include "cube_widget.h"
-#include "demo/party_scene.h"
+#include "demo/scene.h"
 #include <QJsonDocument>
 #include <QMap>
 #include <QPointer>
 namespace {
 QPointer<CubeWidget> cube;
-QPointer<party_scene::Scene> scene;
+QPointer<scene::Scene> scene;
 QPointer<QObject> actorOwner, stateOwner;
 QMetaObject::Connection before, after;
 QString mode="none";
@@ -4223,7 +4223,7 @@ void check() {
  ++checked;gl->glActiveTexture(GL_TEXTURE0);gl->glBindTexture(GL_TEXTURE_2D,0);
  gl->glDepthRange(range[0],range[1]);gl->glViewport(viewport[0],viewport[1],viewport[2],viewport[3]);
 }
-void paint(party_scene::Frame& frame) {
+void paint(scene::Frame& frame) {
  if(mode=="none")return;
  const QSizeF size=cube->size();const float depth=mode=="near"?2.F:18.F;
  const auto submit=[&](const QString& name,const QRectF& rect,const QColor& color) {
@@ -4290,9 +4290,9 @@ void run(const RuntimeAgentHost* host) {
   oldScale=cube->m_scale;oldSeconds=cube->m_elapsedSeconds;oldRunning=cube->isRunning();
   cube->setRunning(false);cube->m_scale=0;cube->m_elapsedSeconds=0;
   before=QObject::connect(cube,&CubeWidget::frameRendered,cube,[](qulonglong,float){seed();},Qt::DirectConnection);
-  actorOwner=new QObject(cube);stateOwner=new QObject(cube);scene=party_scene::Scene::acquire(cube,actorOwner);
+  actorOwner=new QObject(cube);stateOwner=new QObject(cube);scene=scene::Scene::acquire(cube,actorOwner);
   scene->addOwner(actorOwner,paint);
-  party_scene::GeometryPasses passes;passes.prepare=[] {
+  scene::GeometryPasses passes;passes.prepare=[] {
    ++prepared;
    auto* gl=QOpenGLVersionFunctionsFactory::get<QOpenGLFunctions_3_3_Core>(QOpenGLContext::currentContext());
    gl->glActiveTexture(GL_TEXTURE2);
@@ -4414,7 +4414,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         invoke(mobius, restore=True)
         invoke(orbit, restore=True)
         probe(restore=True)
-        self.assertFalse(any(o.get("objectName") == "partySceneDepth" for o in client.request("object.list", {})))
+        self.assertFalse(any(o.get("objectName") == "sceneDepth" for o in client.request("object.list", {})))
 
 
 if __name__ == "__main__":

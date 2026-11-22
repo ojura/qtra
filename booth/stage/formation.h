@@ -9,13 +9,13 @@
 // act's own text, such as the tram's destination sign or the stadium's card.
 // The cast knows how large its performers are drawn, so it moves each one out
 // of those regions: they repel it through a potential field
-// (party_scene::clearPush), and text that is shown already moves it off at
-// once (party_scene::clearOffset).
+// (party::clearPush), and text that is shown already moves it off at
+// once (party::clearOffset).
 //
 // Coordinates are the host cube's logical pixels, shared by every full-size
 // layer above it. Like the scene compositor, the registry is a named child of
 // the cube, so separately loaded modules of one registry layout find the same
-// object (party_registry.h). A cast reads only the marks published in the
+// object (registries.h). A cast reads only the marks published in the
 // object of its own layout.
 //
 // The registry stays when its provider leaves, and the next act of its layout
@@ -25,7 +25,7 @@
 // layout has left. Deleting it when its provider leaves needs every reader to
 // acquire again when its pointer is null; the takeover of an older layout, in
 // which the marks get an engine that is never deleted, would remove it too.
-#include "demo/party_registry.h"
+#include "demo/registries.h"
 
 #include <QObject>
 #include <QPointF>
@@ -40,7 +40,7 @@
 #include <limits>
 #include <vector>
 
-namespace party_scene {
+namespace party {
 
 struct Mark {
     QPointF ground;          // where a walker touches the floor, or the floor point below a flyer
@@ -259,4 +259,4 @@ private:
     QMetaObject::Connection panelsDestroyed_;
 };
 
-} // namespace party_scene
+} // namespace party

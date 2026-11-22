@@ -8,8 +8,9 @@
 //     would achieve nothing: advanceAnimation() overwrites all three from the
 //     step's output before the next paintGL() reads them. So the beat-driven
 //     punch and colour flash replace the step function.
-//   - The shared party scene prepares the geometry once after paintGL() has
-//     drawn the cube, then draws its glows in clipped view-depth intervals.
+//   - The shared scene (include/demo/scene.h) prepares the geometry once
+//     after paintGL() has drawn the cube, then draws its glows in clipped
+//     view-depth intervals.
 //     Cube and actor depth therefore occlude rings and particles consistently.
 //
 // The audio itself is captured and analysed on a separate thread; see
@@ -22,7 +23,7 @@
 #include "audio_analysis.h"
 #include "audio_acts.h"
 #include "cube_widget.h"
-#include "demo/party_scene.h"
+#include "demo/scene.h"
 #include "agent/module_handover.h"
 #include "scene_toggle.h"
 
@@ -207,7 +208,7 @@ out vec4 fragmentColor;
 
 void main()
 {
-    if (partyOutsideDepthSlice()) discard;
+    if (sceneOutsideDepthSlice()) discard;
     fragmentColor = vertexColor;
 }
 )glsl";
@@ -236,7 +237,7 @@ out vec4 fragmentColor;
 
 void main()
 {
-    if (partyOutsideDepthSlice()) discard;
+    if (sceneOutsideDepthSlice()) discard;
     // Round, soft-edged sprite. Squaring the falloff keeps the core bright and
     // the edge from looking like a disc with a hard rim.
     float radius = length(gl_PointCoord - vec2(0.5)) * 2.0;
@@ -247,7 +248,7 @@ void main()
 
 struct VizState {
     QOpenGLContext* owner = nullptr;
-    QPointer<party_scene::Scene> scene;
+    QPointer<scene::Scene> scene;
     QPointer<QObject> renderOwner;
     QMatrix4x4 preparedProjection;
     bool prepared = false;
@@ -1059,7 +1060,7 @@ void prepareFrame(CubeWidget* cube)
     ++state.framesDrawn;
 }
 
-void drawPreparedFrame(const party_scene::DepthSlice* slice)
+void drawPreparedFrame(const scene::DepthSlice* slice)
 {
     QOpenGLContext* context = QOpenGLContext::currentContext();
     if (viz == nullptr || !viz->prepared || context == nullptr || context != viz->owner
@@ -1089,7 +1090,7 @@ void drawPreparedFrame(const party_scene::DepthSlice* slice)
         if (slice != nullptr) {
             slice->apply(program);
         } else {
-            party_scene::DepthSlice::disable(program);
+            scene::DepthSlice::disable(program);
         }
     };
     if (!state.triangles.empty()) {
@@ -1127,14 +1128,14 @@ bool buildPrograms(VizState& state, QString& error)
 {
     if (!state.glowProgram.addShaderFromSourceCode(QOpenGLShader::Vertex, glowVertexShader)
         || !state.glowProgram.addShaderFromSourceCode(
-            QOpenGLShader::Fragment, party_scene::withDepthSlice(glowFragmentShader))
+            QOpenGLShader::Fragment, scene::withDepthSlice(glowFragmentShader))
         || !state.glowProgram.link()) {
         error = state.glowProgram.log();
         return false;
     }
     if (!state.pointProgram.addShaderFromSourceCode(QOpenGLShader::Vertex, pointVertexShader)
         || !state.pointProgram.addShaderFromSourceCode(
-            QOpenGLShader::Fragment, party_scene::withDepthSlice(pointFragmentShader))
+            QOpenGLShader::Fragment, scene::withDepthSlice(pointFragmentShader))
         || !state.pointProgram.link()) {
         error = state.pointProgram.log();
         return false;
@@ -1259,15 +1260,15 @@ bool install(CubeWidget* cube, const audio_analysis::Analyzer::Options& options,
     state->previousStep = bound.previous;
     state->renderOwner = new QObject(cube);
     state->renderOwner->setObjectName(QStringLiteral("audioPulseGeometry"));
-    state->scene = party_scene::Scene::acquire(cube, state->renderOwner);
-    party_scene::GeometryPasses passes;
+    state->scene = scene::Scene::acquire(cube, state->renderOwner);
+    scene::GeometryPasses passes;
     passes.prepare = [cube] { prepareFrame(cube); };
     passes.background = [] { drawPreparedFrame(nullptr); };
     passes.translucentActive = [] {
         return viz != nullptr && viz->prepared && viz->preparedRing
             && (!viz->triangles.empty() || !viz->points.empty());
     };
-    passes.translucent = [](const party_scene::DepthSlice& slice) {
+    passes.translucent = [](const scene::DepthSlice& slice) {
         drawPreparedFrame(&slice);
     };
     state->scene->addGeometryOwner(state->renderOwner, std::move(passes));

@@ -10,8 +10,8 @@
 #include "motion.h"
 #include "scene_defaults.h"
 #include "themes.h"
-#include "demo/party_scene.h"
-#include "demo/party_text.h"
+#include "demo/scene.h"
+#include "demo/text_fit.h"
 #include "agent/module_handover.h"
 #include "scene_toggle.h"
 
@@ -96,13 +96,13 @@
 #include <memory>
 
 namespace {
-using party_text::rectJson;
+using text_fit::rectJson;
 constexpr double pi = 3.14159265358979323846;
-using party_scene::arcUnits;
-using party_scene::Ease;
-using party_scene::lapSeconds;
-using party_scene::msPerSecond;
-using party_scene::nsPerMs;
+using scene::arcUnits;
+using scene::Ease;
+using scene::lapSeconds;
+using scene::msPerSecond;
+using scene::nsPerMs;
 double unit(double x) { return std::clamp(x, 0.0, 1.0); }
 // The stage's layout unit: one unit is a pixel on a 1280 x 800 stage, kept
 // between smallestUnit and largestUnit pixels. The overlay's measures are in
@@ -204,7 +204,7 @@ struct Header {
 // (moodShare, the rest of the width).
 //
 // When the queue changes, as when the next song starts, each card goes to
-// its new place by the scene's passage (party_scene::Fade::pass): it fades
+// its new place by the scene's passage (scene::Fade::pass): it fades
 // out at its old place, numbered as it was, while it travels part of the way
 // towards the new one, and fades in at the new place, numbered anew, from
 // part of the way back. A card new on the strip comes from the place to its
@@ -1128,7 +1128,7 @@ void paintGroupIcon(QPainter& p, const QString& group, const QPointF& centre, do
     p.restore();
 }
 
-// A label drawn by the shared fitting rule (include/demo/party_text.h). Its
+// A label drawn by the shared fitting rule (include/demo/text_fit.h). Its
 // text shrinks from the label's font size down to its minimum, wraps at word
 // boundaries up to its line count, and is cut at a whole word with "…" when it
 // still does not fit. QLabel keeps the whole text, so the `text` property and
@@ -1143,14 +1143,14 @@ public:
     // Ranges of the text set apart by weight or colour; positions count
     // characters of text().
     void setFormats(const QList<QTextLayout::FormatRange>& formats) { formats_ = formats; update(); }
-    party_text::Fit fitted() const
+    text_fit::Fit fitted() const
     {
         const QFont base = font();
         const int pixels = base.pixelSize() > 0 ? base.pixelSize() : QFontInfo(base).pixelSize();
-        return party_text::fit(text(), base, QRectF(contentsRect()), int(alignment()), lines_, pixels * scale_, 0, formats_);
+        return text_fit::fit(text(), base, QRectF(contentsRect()), int(alignment()), lines_, pixels * scale_, 0, formats_);
     }
     // How the text fits now, for status; empty while hidden or empty.
-    QJsonObject record() const { return isVisible() && !text().isEmpty() ? party_text::record(fitted()) : QJsonObject{}; }
+    QJsonObject record() const { return isVisible() && !text().isEmpty() ? text_fit::record(fitted()) : QJsonObject{}; }
     QString shown() const { return text().isEmpty() ? QString() : QString(fitted().text).replace(QChar::LineSeparator, QLatin1Char('\n')); }
     bool hasHeightForWidth() const override { return lines_ > 1; }
     // The height the text takes at its own size, up to the line count.
@@ -1159,7 +1159,7 @@ public:
         if (text().isEmpty()) return height() - contentsRect().height();
         const int frameX = width - (this->width() - contentsRect().width()), frameY = height() - contentsRect().height();
         const QFont base = font();
-        const auto natural = party_text::fit(text(), base, QRectF(0, 0, std::max(1, frameX), party_text::unbounded), Qt::AlignLeft | Qt::AlignTop,
+        const auto natural = text_fit::fit(text(), base, QRectF(0, 0, std::max(1, frameX), text_fit::unbounded), Qt::AlignLeft | Qt::AlignTop,
                                              lines_, base.pixelSize() > 0 ? base.pixelSize() : QFontInfo(base).pixelSize(), 0, formats_);
         return int(std::ceil(natural.bounds.height())) + frameY;
     }
@@ -1178,7 +1178,7 @@ protected:
         if (text().isEmpty()) return;
         QPainter p(this); p.setRenderHint(QPainter::TextAntialiasing);
         p.setPen(palette().color(isEnabled() ? QPalette::Active : QPalette::Disabled, foregroundRole()));
-        party_text::draw(p, fitted());
+        text_fit::draw(p, fitted());
     }
 private:
     int lines_;
@@ -1371,7 +1371,7 @@ inline QList<QTextLayout::FormatRange> keyFormats(int keyLength, const QColor& k
 // first row is the default target even before an arrow key picks one.
 class MagicList final : public QListWidget {
 public:
-    // The highlight springs to its row in slideMs (party_scene::Ease::spring)
+    // The highlight springs to its row in slideMs (scene::Ease::spring)
     // and pops in over popMs; the list scrolls to a row in
     // scrollMs and keeps scrollMargin pixels around it; rows open and close
     // one step every paceMs. The highlight is warm on the left and cool on
@@ -1428,7 +1428,7 @@ public:
         return -1;
     }
     // How far a row has opened, 0 closed to 1 open, eased. Rows open and close
-    // at the fade's pace (party_scene::Fade), the one that closes at the same
+    // at the fade's pace (scene::Fade), the one that closes at the same
     // time as the one that opens, so the list changes height in one motion.
     double openLevel(int row) const
     {
@@ -1447,9 +1447,9 @@ public:
     double arrival(int row) const { return row == targetRow() && pop_.state() == QAbstractAnimation::Running ? pop_.currentValue().toDouble() : 1; }
     // How the painted rows' texts fit, as "popup.<row>.<part>" in the list's
     // viewport coordinates; the delegate notes each one as it paints it.
-    void noteText(int row, const QString& part, const party_text::Fit& fit) const
+    void noteText(int row, const QString& part, const text_fit::Fit& fit) const
     {
-        text_.insert(QStringLiteral("popup.%1.%2").arg(row + 1).arg(part), party_text::record(fit));
+        text_.insert(QStringLiteral("popup.%1.%2").arg(row + 1).arg(part), text_fit::record(fit));
     }
     QJsonObject textRecords() const
     {
@@ -1585,7 +1585,7 @@ private:
     {
         const double elapsed = lapSeconds(clock_);
         const QString wanted = wantedKey();
-        if (!wanted.isEmpty() && !levels_.count(wanted)) levels_.emplace(wanted, party_scene::Fade::Level());
+        if (!wanted.isEmpty() && !levels_.count(wanted)) levels_.emplace(wanted, scene::Fade::Level());
         bool moving = false;
         for (auto it = levels_.begin(); it != levels_.end();) {
             moving = it->second.advance(it->first == wanted, elapsed) || moving;
@@ -1613,7 +1613,7 @@ private:
     QTimer rest_, pace_;
     QElapsedTimer clock_;
     mutable QMap<QString, QJsonObject> text_;
-    std::map<QString, party_scene::Fade::Level> levels_;
+    std::map<QString, scene::Fade::Level> levels_;
     QRectF highlight_;
     QString restBy_, expandedBy_, openKey_;
     QPoint pointerAt_;
@@ -1692,8 +1692,8 @@ public:
         // keeps how each one fit for status.
         const auto line = [&](const QString& part, const QString& words, const QFont& f, const QRectF& box, int alignment,
                               const QList<QTextLayout::FormatRange>& formats = {}) {
-            const auto fit = party_text::fit(words, f, box, alignment | Qt::AlignVCenter, 1, f.pixelSize(), 0, formats);
-            party_text::draw(p, fit);
+            const auto fit = text_fit::fit(words, f, box, alignment | Qt::AlignVCenter, 1, f.pixelSize(), 0, formats);
+            text_fit::draw(p, fit);
             if (list) list->noteText(index.row(), part, fit);
             return fit;
         };
@@ -1713,12 +1713,12 @@ public:
             const QString tag = index.data(MagicTagRole).toString();
             if (!song.time.text.isEmpty()) {
                 p.setPen(tag.isEmpty() ? palette.faint : index.data(MagicLiveRole).toBool() ? palette.warm : palette.accent);
-                party_text::draw(p, song.time); list->noteText(index.row(), QStringLiteral("time"), song.time);
+                text_fit::draw(p, song.time); list->noteText(index.row(), QStringLiteral("time"), song.time);
             }
-            p.setPen(palette.text); party_text::draw(p, song.title); list->noteText(index.row(), QStringLiteral("title"), song.title);
-            p.setPen(palette.muted); party_text::draw(p, song.artist); list->noteText(index.row(), QStringLiteral("artist"), song.artist);
+            p.setPen(palette.text); text_fit::draw(p, song.title); list->noteText(index.row(), QStringLiteral("title"), song.title);
+            p.setPen(palette.muted); text_fit::draw(p, song.artist); list->noteText(index.row(), QStringLiteral("artist"), song.artist);
             if (!song.more.text.isEmpty()) {
-                p.setPen(palette.accent); party_text::draw(p, song.more); list->noteText(index.row(), QStringLiteral("match"), song.more);
+                p.setPen(palette.accent); text_fit::draw(p, song.more); list->noteText(index.row(), QStringLiteral("match"), song.more);
             }
         });
         if (kind == MagicSong) {
@@ -1804,7 +1804,7 @@ public:
         faded(open, [&] {
             p.setPen(palette.muted);
             const auto help = openHelp(detail, helpBox(row, kind));
-            party_text::draw(p, help);
+            text_fit::draw(p, help);
             if (list) list->noteText(index.row(), QStringLiteral("help"), help);
         });
         if (kind == MagicCommand && !detail.isEmpty()) faded(1 - open, [&] {
@@ -1819,7 +1819,7 @@ private:
     // two lines beside it, the artist over up to two lines, then how a
     // description matched the song (MagicMoreRole). `height` is the row's
     // height from its top margin to the gap below the last line.
-    struct OpenSong { party_text::Fit time, title, artist, more; double height = 0; };
+    struct OpenSong { text_fit::Fit time, title, artist, more; double height = 0; };
     static OpenSong openSong(const QRectF& row, const QModelIndex& index)
     {
         using M = MagicRow;
@@ -1831,21 +1831,21 @@ private:
         if (!time.isEmpty()) {
             const QFont timeFont = stageFont(M::timePixels, !tag.isEmpty());
             const double width = std::min(QFontMetricsF(timeFont).horizontalAdvance(time) + 1, room * M::timeShare);
-            song.time = party_text::fit(time, timeFont, QRectF(right - width, row.top() + M::timeTop, width, M::timeHeight), Qt::AlignRight | Qt::AlignVCenter, 1,
+            song.time = text_fit::fit(time, timeFont, QRectF(right - width, row.top() + M::timeTop, width, M::timeHeight), Qt::AlignRight | Qt::AlignVCenter, 1,
                                         M::timePixels);
             titleRight -= width + M::gap;
         }
         const auto wrapped = [](const QString& words, const QFont& f, const QRectF& box, int lines) {
-            return party_text::fit(words, f, box, Qt::AlignLeft | Qt::AlignTop, lines, f.pixelSize());
+            return text_fit::fit(words, f, box, Qt::AlignLeft | Qt::AlignTop, lines, f.pixelSize());
         };
         double y = row.top() + M::openTop;
-        song.title = wrapped(index.data(MagicNameRole).toString(), stageFont(M::titlePixels, true), QRectF(left, y, std::max(1.0, titleRight - left), party_text::unbounded),
+        song.title = wrapped(index.data(MagicNameRole).toString(), stageFont(M::titlePixels, true), QRectF(left, y, std::max(1.0, titleRight - left), text_fit::unbounded),
                              M::titleLines);
         y += std::max(M::titleLine, song.title.bounds.height()) + M::titleGap;
-        song.artist = wrapped(index.data(MagicUsageRole).toString(), stageFont(M::artistPixels), QRectF(left, y, room, party_text::unbounded), M::artistLines);
+        song.artist = wrapped(index.data(MagicUsageRole).toString(), stageFont(M::artistPixels), QRectF(left, y, room, text_fit::unbounded), M::artistLines);
         y += std::max(M::artistLine, song.artist.bounds.height());
         if (const QString more = index.data(MagicMoreRole).toString(); !more.isEmpty()) {
-            song.more = wrapped(more, stageFont(M::matchPixels), QRectF(left, y + M::matchGap, room, party_text::unbounded), M::matchLines);
+            song.more = wrapped(more, stageFont(M::matchPixels), QRectF(left, y + M::matchGap, room, text_fit::unbounded), M::matchLines);
             y += M::matchGap + song.more.bounds.height();
         }
         song.height = std::max(double(closedHeight(MagicSong) - 2 * M::marginY), y + M::openBottom - row.top());
@@ -1863,14 +1863,14 @@ private:
         using M = MagicRow;
         const double left = M::commandText(row), right = row.right() - M::inset;
         const double key = kind == MagicCommand ? QFontMetricsF(stageFont(M::keyPixels, true)).horizontalAdvance(M::tabKey()) + 1 + M::gap : 0;
-        return {left, row.top() + helpTop(kind), std::max(1.0, right - key - left), party_text::unbounded};
+        return {left, row.top() + helpTop(kind), std::max(1.0, right - key - left), text_fit::unbounded};
     }
     // The whole help, at the size of a closed row's help, over up to eight
     // lines; the shared fitting rule wraps it, preferring sentence ends.
-    static party_text::Fit openHelp(const QString& detail, const QRectF& box)
+    static text_fit::Fit openHelp(const QString& detail, const QRectF& box)
     {
         const QFont f = stageFont(MagicRow::helpPixels);
-        return party_text::fit(detail, f, box, Qt::AlignLeft | Qt::AlignTop, MagicRow::helpLines, f.pixelSize());
+        return text_fit::fit(detail, f, box, Qt::AlignLeft | Qt::AlignTop, MagicRow::helpLines, f.pixelSize());
     }
 };
 
@@ -1906,7 +1906,7 @@ public:
     }
     // Showing fades the panel in while it unfolds, and hiding fades it out,
     // at the pace of an answer to the user's own input
-    // (party_scene::Fade::responseSeconds).
+    // (scene::Fade::responseSeconds).
     void setShown(bool shown)
     {
         if (shown == (isVisible() && !hiding_)) return;
@@ -1919,7 +1919,7 @@ public:
         }
         hiding_ = !shown;
         auto* opacity = new QPropertyAnimation(fade, QByteArrayLiteral("opacity"), fade);
-        opacity->setDuration(int(party_scene::Fade::responseSeconds * msPerSecond * std::abs((shown ? 1.0 : 0.0) - from)));
+        opacity->setDuration(int(scene::Fade::responseSeconds * msPerSecond * std::abs((shown ? 1.0 : 0.0) - from)));
         opacity->setStartValue(from); opacity->setEndValue(shown ? 1.0 : 0.0); opacity->setEasingCurve(Ease::responseFade());
         connect(opacity, &QPropertyAnimation::finished, this, [this, fade, shown] {
             if (graphicsEffect() != fade) return;
@@ -1967,8 +1967,8 @@ private:
     QVariantAnimation grow_;
     // The panel's smallest height and its height before it learns its
     // content's. It unfolds from the share of its height that leaves it
-    // party_scene::Fade::travelShare of the way to travel.
-    static constexpr double smallest = 56, firstHeight = 120, unfoldsFrom = 1 - party_scene::Fade::travelShare;
+    // scene::Fade::travelShare of the way to travel.
+    static constexpr double smallest = 56, firstHeight = 120, unfoldsFrom = 1 - scene::Fade::travelShare;
     double surface_ = 0, target_ = firstHeight;
     bool hiding_ = false;   // fading out after setShown(false); hidden when the fade ends
 };
@@ -2064,7 +2064,7 @@ public:
     }
     // `console` is the console the previous stage generation kept in its
     // handover entry (consoleState()).
-    RequestDesk(QMainWindow* window, const QString& baseUrl, party_scene::Commands* commands, const QJsonObject& console)
+    RequestDesk(QMainWindow* window, const QString& baseUrl, party::Commands* commands, const QJsonObject& console)
         : QDockWidget(QStringLiteral("Pjesme i razgovor s DJ-em"), window), base_(baseUrl), commands_(commands)
     {
         setObjectName(QStringLiteral("partyRequestPanel"));
@@ -2823,8 +2823,8 @@ private:
     // song is selected; "//" sends text that starts with a slash as a message.
     bool commandMode() const
     {
-        party_scene::CommandCall call;
-        return selectedTrack_.isEmpty() && commands_ && party_scene::parseCommand(message_->toPlainText(), call);
+        party::CommandCall call;
+        return selectedTrack_.isEmpty() && commands_ && party::parseCommand(message_->toPlainText(), call);
     }
     QJsonObject commandStatus() const
     {
@@ -2868,7 +2868,7 @@ private:
     void showCommands()
     {
         cancelResultArtwork();
-        party_scene::CommandCall call; party_scene::parseCommand(message_->toPlainText(), call);
+        party::CommandCall call; party::parseCommand(message_->toPlainText(), call);
         // A space after the name, as Tab leaves it, already asks for the choices.
         const QString typedText = message_->toPlainText();
         const bool naming = !typedText.mid(typedText.indexOf(QLatin1Char('/')) + 1).contains(QRegularExpression(QStringLiteral("\\s")));
@@ -2880,7 +2880,7 @@ private:
         // more to pick or type: a double click on such a row runs it.
         struct Row { QString label, completion; int kind; QString name, usage, detail, group; int matched; QString now = {}, blocked = {};
                      bool whole = false; };
-        const auto takesArgument = [](const party_scene::Command* command) {
+        const auto takesArgument = [](const party::Command* command) {
             return !command->usage.isEmpty() || !command->choices.isEmpty() || bool(command->complete);
         };
         const auto value = [](const std::function<QString()>& read) { return read ? read() : QString(); };
@@ -2892,32 +2892,32 @@ private:
             const QString last = choices.takeLast();
             return choices.join(QStringLiteral(", ")) + QStringLiteral(" ili ") + last;
         };
-        const party_scene::Command* chosen = naming ? nullptr : commands_->find(call.word);
+        const party::Command* chosen = naming ? nullptr : commands_->find(call.word);
         if (chosen) {
-            const QString typed = party_scene::foldCommand(call.arguments);
+            const QString typed = party::foldCommand(call.arguments);
             // The choice that is already the state is a self-loop: picking it changes nothing.
-            const QString current = party_scene::foldCommand(value(chosen->now));
+            const QString current = party::foldCommand(value(chosen->now));
             const auto offers = chosen->completions(call.arguments);
             QStringList offered;
-            for (const auto& offer : offers) offered << party_scene::foldCommand(offer.text);
+            for (const auto& offer : offers) offered << party::foldCommand(offer.text);
             // A choice leads on when the command, asked with the choice as the
             // typed text, offers something longer that it did not offer beside
             // it, as /postavi offers "govor=uključeno" after "govor=".
             const auto leadsOn = [&](const QString& choice) {
                 if (!chosen->complete) return false;
-                const QString folded = party_scene::foldCommand(choice);
+                const QString folded = party::foldCommand(choice);
                 for (const auto& next : chosen->completions(choice)) {
-                    const QString longer = party_scene::foldCommand(next.text);
+                    const QString longer = party::foldCommand(next.text);
                     if (longer != folded && longer.startsWith(folded) && !offered.contains(longer)) return true;
                 }
                 return false;
             };
             for (const auto& [choice, help] : offers)
-                if (party_scene::foldCommand(choice).startsWith(typed))
+                if (party::foldCommand(choice).startsWith(typed))
                     rows.push_back({QStringLiteral("/%1 %2").arg(call.word, choice), QStringLiteral("/%1 %2").arg(call.word, choice),
                                     MagicChoice, choice, QStringLiteral("/") + call.word, help.isEmpty() ? chosen->help : help, chosen->group,
                                     int(typed.size()),
-                                    !current.isEmpty() && party_scene::foldCommand(choice) == current ? QStringLiteral("sada ↺") : QString(),
+                                    !current.isEmpty() && party::foldCommand(choice) == current ? QStringLiteral("sada ↺") : QString(),
                                     chosen->blockedWith(choice), !leadsOn(choice)});
             // The command as typed, when no choice matches: whole once it has
             // the argument it takes.
@@ -2930,9 +2930,9 @@ private:
         } else if (naming) {
             // A row for every word that starts with what was typed: "/" lists
             // every name and alias, and /ko offers /kolo as well as /konga.
-            const QString typed = party_scene::foldCommand(call.word);
+            const QString typed = party::foldCommand(call.word);
             for (const auto& [name, command, alias] : commands_->words()) {
-                if (!party_scene::foldCommand(name).startsWith(typed)) continue;
+                if (!party::foldCommand(name).startsWith(typed)) continue;
                 const bool argument = takesArgument(command);
                 rows.push_back({QStringLiteral("/%1 %2").arg(name, alias ? QString() : command->usage).simplified() + QStringLiteral(": ") + command->help,
                                 QStringLiteral("/") + name + (argument && !alias ? QStringLiteral(" ") : QString()),
@@ -2978,7 +2978,7 @@ private:
     }
     void runCommand()
     {
-        party_scene::CommandCall call; party_scene::parseCommand(message_->toPlainText(), call);
+        party::CommandCall call; party::parseCommand(message_->toPlainText(), call);
         // Enter on a highlighted or partial name completes it first.
         if (commandPick_ >= 0 && results_->item(commandPick_)
             && results_->item(commandPick_)->data(commandRole).toString().trimmed() != message_->toPlainText().trimmed()) {
@@ -3017,7 +3017,7 @@ private:
         if (!commands_) return;
         commands_->add(this, {QStringLiteral("pjesma"), {QStringLiteral("song"), QStringLiteral("trazi")}, QStringLiteral("<upit>"),
             QStringLiteral("Traži pjesmu, i kad upit izgleda kao poruka"), QStringLiteral("Razgovor"), {},
-            [this](const party_scene::CommandCall& call, party_scene::CommandReply reply) {
+            [this](const party::CommandCall& call, party::CommandReply reply) {
                 if (call.arguments.size() < 2) { reply(false, QStringLiteral("Napiši što tražiš: /pjesma Dino Dvornik.")); return; }
                 // Leave the query in the box and search it as music.
                 const QString query = call.arguments;
@@ -3027,9 +3027,9 @@ private:
                     searchOverride_ = QStringLiteral("music"); cancelSearch(); ++searchVersion_; searchDelay_.stop(); search();
                 });
             }});
-        party_scene::Command help{QStringLiteral("pomoć"), {QStringLiteral("pomoc"), QStringLiteral("help"), QStringLiteral("?")}, QStringLiteral("[naredba]"),
+        party::Command help{QStringLiteral("pomoć"), {QStringLiteral("pomoc"), QStringLiteral("help"), QStringLiteral("?")}, QStringLiteral("[naredba]"),
             QStringLiteral("Popis naredbi, ili sve o jednoj"), QStringLiteral("Razgovor"), {},
-            [this](const party_scene::CommandCall& call, party_scene::CommandReply reply) {
+            [this](const party::CommandCall& call, party::CommandReply reply) {
                 if (!call.arguments.isEmpty()) { describeCommand(call, reply); return; }
                 if (!consoleVisible()) {
                     // Without console rows the list opens above the box instead.
@@ -3050,7 +3050,7 @@ private:
                     for (; next < words.size() && words[next].command == command; ++next) others << QStringLiteral("/") + words[next].word;
                     if (command->group != group || !commands) {
                         group = command->group;
-                        call.say(group.isEmpty() ? QStringLiteral("Ostalo") : group, party_scene::Output::Progress);
+                        call.say(group.isEmpty() ? QStringLiteral("Ostalo") : group, party::Output::Progress);
                     }
                     QString row = QStringLiteral("/%1 %2 %3").arg(words[i].word, command->usage, command->help).simplified();
                     if (!others.isEmpty()) row += QStringLiteral("  = ") + others.join(QStringLiteral(", "));
@@ -3062,16 +3062,16 @@ private:
             }};
         // /pomoć completes the name of the command it describes.
         help.complete = [this](const QString&) {
-            QList<party_scene::Completion> words;
+            QList<party::Completion> words;
             for (const auto& word : commands_->words()) words.push_back({word.word, word.command->help});
             return words;
         };
         commands_->add(this, std::move(help));
         // /postavi lists the modules' settings, or sets one: key=value. It
         // completes the keys, then the values of the key typed.
-        party_scene::Command settings{QStringLiteral("postavi"), {QStringLiteral("set"), QStringLiteral("postavke")}, QStringLiteral("[ključ=vrijednost]"),
+        party::Command settings{QStringLiteral("postavi"), {QStringLiteral("set"), QStringLiteral("postavke")}, QStringLiteral("[ključ=vrijednost]"),
             QStringLiteral("Postavke modula: bez argumenta popis s vrijednostima, ključ=vrijednost mijenja jednu"), QStringLiteral("Razgovor"), {},
-            [this](const party_scene::CommandCall& call, party_scene::CommandReply reply) {
+            [this](const party::CommandCall& call, party::CommandReply reply) {
                 const auto all = commands_->settings();
                 QStringList keys;
                 for (const auto* setting : all) keys << setting->key;
@@ -3096,8 +3096,8 @@ private:
         // Each offer says what it does: a key its setting's help and value
         // now, a value its setting's help and whether it is already set.
         settings.complete = [this](const QString& arguments) {
-            QList<party_scene::Completion> offers;
-            const auto now = [](const party_scene::Setting& setting) { return setting.now ? setting.now() : QString(); };
+            QList<party::Completion> offers;
+            const auto now = [](const party::Setting& setting) { return setting.now ? setting.now() : QString(); };
             const qsizetype equals = arguments.indexOf(QLatin1Char('='));
             if (equals < 0) {
                 for (const auto* setting : commands_->settings()) {
@@ -3108,10 +3108,10 @@ private:
                 return offers;
             }
             if (const auto* setting = commands_->findSetting(arguments.left(equals))) {
-                const QString current = party_scene::foldCommand(now(*setting));
+                const QString current = party::foldCommand(now(*setting));
                 for (const auto& value : setting->values)
                     offers.push_back({setting->key + QLatin1Char('=') + value,
-                                      party_scene::foldCommand(value) == current ? QStringLiteral("%1. Već je %2.").arg(setting->help, value) : setting->help});
+                                      party::foldCommand(value) == current ? QStringLiteral("%1. Već je %2.").arg(setting->help, value) : setting->help});
             }
             return offers;
         };
@@ -3121,7 +3121,7 @@ private:
     // The console's own commands: its view, history, re-runs and housekeeping.
     void registerConsoleCommands()
     {
-        using party_scene::CommandCall; using party_scene::CommandReply; using party_scene::Output;
+        using party::CommandCall; using party::CommandReply; using party::Output;
         const QString group = QStringLiteral("Konzola");
         const auto add = [this, group](QString name, QStringList aliases, QString usage, QString help, QStringList choices,
                                        std::function<void(const CommandCall&, CommandReply)> run) {
@@ -3157,8 +3157,8 @@ private:
                     else { reply(false, QStringLiteral("U konzoli nema posla #%1.").arg(wanted)); return; }
                 } else {
                     for (auto job = jobs_.rbegin(); job != jobs_.rend() && line.isEmpty(); ++job) {
-                        party_scene::CommandCall parsed;
-                        if (job->id != call.job && !job->parent && party_scene::parseCommand(job->line, parsed)
+                        party::CommandCall parsed;
+                        if (job->id != call.job && !job->parent && party::parseCommand(job->line, parsed)
                             && commands_->find(parsed.word) != commands_->find(call.word)) line = job->line;
                     }
                     if (line.isEmpty()) { reply(false, QStringLiteral("Nema prethodne naredbe za ponoviti.")); return; }
@@ -3169,7 +3169,7 @@ private:
         add(QStringLiteral("prikaz"), {QStringLiteral("view"), QStringLiteral("filtar"), QStringLiteral("filter")}, QStringLiteral("sve|razgovor|konzola"),
             QStringLiteral("Što transkript prikazuje"), {QStringLiteral("sve"), QStringLiteral("razgovor"), QStringLiteral("konzola")},
             [this](const CommandCall& call, CommandReply reply) {
-                const QString folded = party_scene::foldCommand(call.arguments.simplified());
+                const QString folded = party::foldCommand(call.arguments.simplified());
                 QString view;
                 if (folded == QStringLiteral("sve") || folded == QStringLiteral("all")) view = QStringLiteral("sve");
                 else if (folded == QStringLiteral("razgovor") || folded == QStringLiteral("chat")) view = QStringLiteral("razgovor");
@@ -3183,7 +3183,7 @@ private:
         add(QStringLiteral("moduli"), {QStringLiteral("modules")}, QString(), QStringLiteral("Koji modul nosi koje naredbe"), {},
             [this](const CommandCall& call, CommandReply reply) {
                 // Each module's commands with every word they answer to.
-                QMap<QString, QStringList> owned; QMap<QString, QSet<const party_scene::Command*>> counted; qsizetype size = 0;
+                QMap<QString, QStringList> owned; QMap<QString, QSet<const party::Command*>> counted; qsizetype size = 0;
                 for (const auto& [name, command, alias] : commands_->words()) {
                     const QString owner = commands_->ownerOf(command);
                     owned[owner] << QStringLiteral("/") + name;
@@ -3212,12 +3212,12 @@ private:
             });
     }
     // Everything about one command: names, arguments, choices and its module.
-    void describeCommand(const party_scene::CommandCall& call, party_scene::CommandReply reply)
+    void describeCommand(const party::CommandCall& call, party::CommandReply reply)
     {
         const QString word = QString(call.arguments).remove(QLatin1Char('/')).section(QLatin1Char(' '), 0, 0);
         const auto* command = commands_->find(word);
         if (!command) { reply(false, QStringLiteral("Nepoznata naredba /%1. Upiši / za popis.").arg(word)); return; }
-        call.say(QStringLiteral("/%1 %2").arg(command->name, command->usage).simplified(), party_scene::Output::Progress);
+        call.say(QStringLiteral("/%1 %2").arg(command->name, command->usage).simplified(), party::Output::Progress);
         call.say(command->help);
         QStringList names; for (const auto& word : commands_->wordsOf(command)) names << QStringLiteral("/") + word.word;
         if (names.size() > 1) call.say(QStringLiteral("imena: ") + names.join(QStringLiteral(", ")));
@@ -3225,7 +3225,7 @@ private:
         // The same state the popup shows: the current value or transition, or
         // the resource the command lacks right now.
         const QString missing = command->blockedWith();
-        if (!missing.isEmpty()) call.say(missing, party_scene::Output::Missing);
+        if (!missing.isEmpty()) call.say(missing, party::Output::Missing);
         else if (command->now && !command->now().isEmpty()) call.say(QStringLiteral("sada: ") + command->now());
         call.say(QStringLiteral("skupina %1, modul %2").arg(command->group, ownerLabel(commands_->ownerOf(command))));
         reply(true, QString());
@@ -3236,7 +3236,7 @@ private:
     enum JobState { JobRunning, JobDone, JobFailed, JobInterrupted };
     // seq orders lines and runs exactly as they were created; several can
     // share one millisecond.
-    struct ConsoleLine { qint64 at = 0; party_scene::Output kind = party_scene::Output::Info; QString text; quint64 seq = 0; };
+    struct ConsoleLine { qint64 at = 0; party::Output kind = party::Output::Info; QString text; quint64 seq = 0; };
     struct ConsoleJob {
         quint64 id = 0, parent = 0, seq = 0; int depth = 0;
         qint64 started = 0, finished = 0;
@@ -3262,8 +3262,8 @@ private:
     void connectConsole()
     {
         if (!commands_) return;
-        party_scene::CommandConsole console;
-        console.started = [this](const party_scene::CommandCall& call, const QString& line, quint64 parent) {
+        party::CommandConsole console;
+        console.started = [this](const party::CommandCall& call, const QString& line, quint64 parent) {
             ConsoleJob job; job.id = nextJob_++; job.parent = parent; job.depth = call.depth; job.seq = ++consoleSeq_;
             job.started = QDateTime::currentMSecsSinceEpoch(); job.line = line.left(DeskLimits::longestLine);
             job.sender = call.sender.isEmpty() ? QStringLiteral("pozornica") : call.sender.left(longestSender);
@@ -3273,7 +3273,7 @@ private:
             consoleChanged();
             return id;
         };
-        console.output = [this](quint64 id, party_scene::Output kind, const QString& line) {
+        console.output = [this](quint64 id, party::Output kind, const QString& line) {
             auto* job = consoleJob(id); if (!job) return;
             if (int(job->output.size()) >= consoleOutputLimit) { job->output.erase(job->output.begin()); ++job->omitted; }
             job->output.push_back({QDateTime::currentMSecsSinceEpoch(), kind, line.left(DeskLimits::longestOutput), ++consoleSeq_});
@@ -3386,7 +3386,7 @@ private:
     {
         using C = ConsoleLayout;
         const int depth = std::min(job.depth, C::deepest);
-        party_scene::CommandCall parsed; party_scene::parseCommand(job.line, parsed);
+        party::CommandCall parsed; party::parseCommand(job.line, parsed);
         const QString arguments = parsed.arguments.isEmpty() ? QString()
             : QStringLiteral(" <span style='color:%1'>%2</span>").arg(ConsoleStyle::arguments, parsed.arguments.toHtmlEscaped());
         // A nested run shares its parent's time and usually its sender; it
@@ -3415,8 +3415,8 @@ private:
         for (const auto& item : items) {
             if (item.child) { html += jobHtml(*item.child); continue; }
             const auto& line = *item.line;
-            const bool error = line.kind == party_scene::Output::Error, warning = line.kind == party_scene::Output::Warning;
-            const bool progress = line.kind == party_scene::Output::Progress, missing = line.kind == party_scene::Output::Missing;
+            const bool error = line.kind == party::Output::Error, warning = line.kind == party::Output::Warning;
+            const bool progress = line.kind == party::Output::Progress, missing = line.kind == party::Output::Missing;
             html += consoleRow(depth, error ? QStringLiteral("✗") : warning ? QStringLiteral("⚠") : progress ? QStringLiteral("→")
                                       : missing ? QStringLiteral("⊗") : QStringLiteral("&nbsp;"),
                                error ? ConsoleStyle::error : warning || missing ? ConsoleStyle::warning : progress ? ConsoleStyle::progress : ConsoleStyle::muted,
@@ -3529,7 +3529,7 @@ private:
             if (job.state == JobRunning) job.state = JobInterrupted;
             for (const auto& line : object.value(QStringLiteral("output")).toArray()) {
                 const auto row = line.toObject();
-                job.output.push_back({qint64(number(row, "at", 0)), party_scene::Output(std::clamp(int(number(row, "kind", 0)), 0, 4)), text(row, "text"),
+                job.output.push_back({qint64(number(row, "at", 0)), party::Output(std::clamp(int(number(row, "kind", 0)), 0, 4)), text(row, "text"),
                                       quint64(number(row, "seq", 0))});
             }
             if (job.id) jobs_.push_back(std::move(job));
@@ -4144,7 +4144,7 @@ private:
     quint64 chatScrollCount_ = 0;
     QString chatScrollStop_;
     QUrl base_;
-    QPointer<party_scene::Commands> commands_;
+    QPointer<party::Commands> commands_;
     std::deque<ConsoleJob> jobs_;
     std::vector<ConsoleNote> notes_;
     quint64 nextJob_ = 1, commandRevision_ = 0, consoleSeq_ = 0;
@@ -4298,7 +4298,7 @@ public:
         configureWindowToggle({});
         window->setWindowTitle(QStringLiteral("LARICS / LYRICS after hours"));
         // The desk lists the shared commands, so the registry exists before it.
-        commands_ = party_scene::Commands::acquire(cube_, this);
+        commands_ = party::Commands::acquire(cube_, this);
         // The controller exists before the commands: a command is an input to it.
         des_ = qtra::Des::acquire();
         // At host exit the window deletes this stage as one of its children;
@@ -4316,9 +4316,9 @@ public:
         toolTip_ = new StageToolTip(window, this);
         showRequests(true);
         cursorScope_ = new DjCursorScope(window, this);
-        scene_ = party_scene::Scene::acquire(cube_, this);
-        if (scene_) scene_->addOwner(this, [this](party_scene::Frame& frame) { submitScene(frame); });
-        formations_ = party_scene::Formations::acquire(cube_, this);
+        scene_ = scene::Scene::acquire(cube_, this);
+        if (scene_) scene_->addOwner(this, [this](scene::Frame& frame) { submitScene(frame); });
+        formations_ = party::Formations::acquire(cube_, this);
         // The act's props keep clear of the stage's own panels.
         if (formations_) formations_->setPanels(this, [this] { return panelRegions(); });
         show(); raise();
@@ -4645,7 +4645,7 @@ public:
             for (const auto& mark : marks_.walkers) walkers.append(QJsonArray{mark.ground.x(), mark.ground.y()});
             for (const auto& mark : marks_.flyers) flyers.append(QJsonArray{mark.ground.x(), mark.ground.y(), mark.altitude});
             result.insert(QStringLiteral("marks"), QJsonObject{{QStringLiteral("active"), marksActive_},
-                {QStringLiteral("identity"), qtra::joinIdentity<party_scene::Formations>()},
+                {QStringLiteral("identity"), qtra::joinIdentity<party::Formations>()},
                 {QStringLiteral("walkers"), walkers}, {QStringLiteral("flyers"), flyers}, {QStringLiteral("laneY"), marks_.laneY}});
         }
         result.insert(QStringLiteral("sceneDepth"), scene_ ? scene_->status()
@@ -4667,7 +4667,7 @@ public:
     // The service's switches, each changed in one place: /postavi and the
     // commands that change the same thing (/govor, /vic, /slika) call these.
     // `on` empty asks for the state without changing it.
-    void configureSpeech(std::optional<bool> on, party_scene::CommandReply reply)
+    void configureSpeech(std::optional<bool> on, party::CommandReply reply)
     {
         QJsonObject body; if (on) body.insert(QStringLiteral("speechEnabled"), *on);
         adminPost(QStringLiteral("configure"), body, [reply](QJsonObject data, QString error) {
@@ -4677,7 +4677,7 @@ public:
                         : speech.value(QStringLiteral("enabled")).toBool() ? QStringLiteral("Govor je uključen.") : QStringLiteral("Govor je isključen."));
         });
     }
-    void configureAutoJokes(bool on, party_scene::CommandReply reply)
+    void configureAutoJokes(bool on, party::CommandReply reply)
     {
         adminPost(QStringLiteral("configure"), {{QStringLiteral("autoJokes"), on}}, [reply](QJsonObject data, QString error) {
             if (!error.isEmpty()) { reply(false, QStringLiteral("Vicevi nisu promijenjeni: ") + error); return; }
@@ -4685,7 +4685,7 @@ public:
                                                                              : QStringLiteral("Pozornica više sama ne ubacuje viceve; /vic ih i dalje govori."));
         });
     }
-    void configurePhotos(bool on, party_scene::CommandReply reply)
+    void configurePhotos(bool on, party::CommandReply reply)
     {
         adminPost(QStringLiteral("configure"), {{QStringLiteral("bookEnabled"), on}}, [reply](QJsonObject data, QString error) {
             if (!error.isEmpty()) { reply(false, QStringLiteral("Fotografije nisu promijenjene: ") + error); return; }
@@ -4818,9 +4818,9 @@ protected:
         const QPointF centre = area.center();
         const double radius = area.height() * C::radiusShare;
         p.save();
-        // The count fades in at the scene's pace (party_scene::Fade); the
+        // The count fades in at the scene's pace (scene::Fade); the
         // finale pops in, then fades out at that pace.
-        using party_scene::Fade;
+        using scene::Fade;
         if (left > 0) {
             p.setOpacity(Ease::inOut(age / Fade::seconds));
             const double second = left - std::floor(left);                     // 1 → 0 within each second
@@ -4845,15 +4845,15 @@ protected:
             p.translate(centre); p.scale(scale, scale); p.translate(-centre);
             p.setPen(Qt::NoPen); p.setBrush(StageInk::shade(C::finaleAlpha));
             p.drawRoundedRect(card.band, radius * C::finaleCorner, radius * C::finaleCorner);
-            p.setPen(orange); party_text::draw(p, card.words);
-            textPass_->insert(QStringLiteral("countdown.finale"), party_text::record(card.words));
+            p.setPen(orange); text_fit::draw(p, card.words);
+            textPass_->insert(QStringLiteral("countdown.finale"), text_fit::record(card.words));
         }
         p.restore();
     }
     // The finale's card and words. The words follow the shared fitting rule in
     // the countdown area less its padding, in at most two lines, and the card
     // grows to hold them. Painting is clipped to the countdown area.
-    struct FinaleCard { QRectF band; party_text::Fit words; };
+    struct FinaleCard { QRectF band; text_fit::Fit words; };
     FinaleCard finaleCard(double w, double h, double u) const
     {
         using C = Countdown;
@@ -4861,7 +4861,7 @@ protected:
         const double radius = area.height() * C::radiusShare, pad = radius * C::finalePad;
         const QFont font = stageFont(radius * C::finaleWords, true);
         const auto fitIn = [&](const QRectF& box) {
-            return party_text::fit(countdownFinale_, font, box.adjusted(pad, pad, -pad, -pad), Qt::AlignCenter, C::finaleLines, C::finaleSmallest);
+            return text_fit::fit(countdownFinale_, font, box.adjusted(pad, pad, -pad, -pad), Qt::AlignCenter, C::finaleLines, C::finaleSmallest);
         };
         const double half = std::max(radius * C::finaleHalf, fitIn(area).bounds.height() / 2 + pad);
         const QRectF band(area.x(), area.center().y() - half, area.width(), 2 * half);
@@ -4938,17 +4938,17 @@ protected:
         static inline const QSize largestQr{320, 320}, largestPhoto{2200, 1600};
     };
     static constexpr double longAgo = -100;
-    // Draws text in its box by the shared fitting rule (include/demo/party_text.h)
+    // Draws text in its box by the shared fitting rule (include/demo/text_fit.h)
     // and records how it fit, under `name`, for stage status. The pen gives the
     // colour. Unless given, the minimum size is 80% of the design size.
-    party_text::Fit drawFitted(QPainter& p, const QString& name, const QString& words, const QFont& font, const QRectF& box,
+    text_fit::Fit drawFitted(QPainter& p, const QString& name, const QString& words, const QFont& font, const QRectF& box,
                                int alignment, int maxLines = 1, double minimumPixels = -1, double gap = 0,
                                const QList<QTextLayout::FormatRange>& formats = {})
     {
-        const auto fit = party_text::fit(words, font, box, alignment, maxLines,
+        const auto fit = text_fit::fit(words, font, box, alignment, maxLines,
                                          minimumPixels >= 0 ? minimumPixels : std::max(11.0, font.pixelSize() * .8), gap, formats);
-        party_text::draw(p, fit);
-        textPass_->insert(name, party_text::record(fit));
+        text_fit::draw(p, fit);
+        textPass_->insert(name, text_fit::record(fit));
         return fit;
     }
     // Draws one of the stage's panels and records it, under `name`, for the
@@ -5068,7 +5068,7 @@ protected:
     static QString queueKey(const QJsonObject& track) { return text(track, "uid", text(track, "uri") + QLatin1Char('\n') + text(track, "title")); }
     // How far the queue's passage has come, from 0 when the queue changed to
     // 1 once its cards stand at their new places.
-    double queueProgress() const { return std::clamp((seconds() - queueChanged_) / party_scene::Fade::seconds, 0.0, 1.0); }
+    double queueProgress() const { return std::clamp((seconds() - queueChanged_) / scene::Fade::seconds, 0.0, 1.0); }
     // Each card's move from the queue `before` to the queue now.
     QueuePassage queuePassage(const QJsonArray& before, double w, double u) const
     {
@@ -5122,7 +5122,7 @@ protected:
                 if (!card.to.isEmpty()) drawQueueCard(p, move.to, move.track, card.to, {}, 1, u, orange, white, true);
                 continue;
             }
-            const auto pass = party_scene::Fade::pass(card.origin, card.destination, progress);
+            const auto pass = scene::Fade::pass(card.origin, card.destination, progress);
             if (!card.from.isEmpty())
                 drawQueueCard(p, move.from, move.track, card.from, pass.leavingAt - card.from.topLeft(), pass.leaving, u, orange, white, false);
             if (!card.to.isEmpty())
@@ -5183,7 +5183,7 @@ protected:
             for (const auto& move : passage.moves) {
                 const auto card = queueCardMove(move, passage, w, h, u);
                 if (card.still) continue;
-                using party_scene::Fade;
+                using scene::Fade;
                 const auto now = Fade::pass(card.origin, card.destination, passage.progress);
                 cards.append(QJsonObject{{QStringLiteral("uid"), text(move.track, "uid")}, {QStringLiteral("title"), text(move.track, "title")},
                     {QStringLiteral("from"), move.from + 1}, {QStringLiteral("to"), card.to.isEmpty() ? 0 : move.to + 1},
@@ -5197,8 +5197,8 @@ protected:
                     {QStringLiteral("leaving"), card.from.isEmpty() ? 0.0 : now.leaving}, {QStringLiteral("arriving"), card.to.isEmpty() ? 0.0 : now.arriving}});
             }
         }
-        return {{QStringLiteral("progress"), progress}, {QStringLiteral("seconds"), party_scene::Fade::seconds},
-                {QStringLiteral("travelShare"), party_scene::Fade::travelShare}, {QStringLiteral("cards"), cards}};
+        return {{QStringLiteral("progress"), progress}, {QStringLiteral("seconds"), scene::Fade::seconds},
+                {QStringLiteral("travelShare"), scene::Fade::travelShare}, {QStringLiteral("cards"), cards}};
     }
     // A card of the song playing at `playing`, in its own layout unit `cu`,
     // at opacity `shown`.
@@ -5368,7 +5368,7 @@ private:
     // jobs: the rules start the pausing job while Spotify plays and the
     // resuming job while it is paused, and each sends an explicit pause or
     // resume, never a toggle.
-    struct Transport { party_scene::DesCommand command; QString job, label, direction; bool pauses = false; };
+    struct Transport { party::DesCommand command; QString job, label, direction; bool pauses = false; };
     static const std::array<Transport, 4>& transports()
     {
         static const std::array<Transport, 4> all{{
@@ -5505,7 +5505,7 @@ private:
     // taken on an older observation must not be sent later. A command's run
     // lists what was missing; the refusal says why.
     // Returns whether the transport job started.
-    bool dispatchPlayback(const Transport& transport, PlaybackDone done = {}, const party_scene::CommandCall* call = nullptr)
+    bool dispatchPlayback(const Transport& transport, PlaybackDone done = {}, const party::CommandCall* call = nullptr)
     {
         reportSpotify();
         const qint64 run = keepRun({{}, {}, done});
@@ -5514,7 +5514,7 @@ private:
             : des_ ? des_->post(transport.command.input(), data) : qtra::DesOffer{};
         if (offer.started) return true;
         runs_.remove(run);
-        if (done) done(false, party_scene::DesCommand::refusalSentence(offer));
+        if (done) done(false, party::DesCommand::refusalSentence(offer));
         return false;
     }
     // The transport job: one guarded request to the service, never repeated.
@@ -6040,7 +6040,7 @@ private:
 
         // The sung line keeps its syllable colours, so it is laid out from its
         // fit with formats instead of drawn by drawFitted.
-        const auto fitted = party_text::fit(text(frame.line, "text"), stageFont(L::linePixels * u, true), at.line, Qt::AlignCenter, L::lineLines,
+        const auto fitted = text_fit::fit(text(frame.line, "text"), stageFont(L::linePixels * u, true), at.line, Qt::AlignCenter, L::lineLines,
                                             L::lineFloor(u), L::noteGap * v);
         const QString words = fitted.text;
         QList<QTextLayout::FormatRange> formats;
@@ -6057,9 +6057,9 @@ private:
             }
             formats.append(range); offset += length;
         }
-        const auto layout = party_text::layout(fitted, formats);
+        const auto layout = text_fit::layout(fitted, formats);
         p.setPen(StageInk::lyricsLine()); layout->draw(&p, QPointF());
-        textPass_->insert(QStringLiteral("lyrics.line"), party_text::record(fitted));
+        textPass_->insert(QStringLiteral("lyrics.line"), text_fit::record(fitted));
         QPointF note;
         if (!words.isEmpty() && noteLength > 0) {
             const double cursor = std::clamp(noteOffset + noteLength * frame.progress, 0.0, double(words.size()));
@@ -6169,11 +6169,11 @@ private:
         // previous regions are included so that finished elements are erased.
         const QRegion animated = animatedRegion(t);
         // The photograph fades in and out, and the queue's cards pass to new
-        // places, at the scene's pace (party_scene::Fade); the layer is drawn
+        // places, at the scene's pace (scene::Fade); the layer is drawn
         // again while either moves, and once more as the queue's cards stand.
         const double bookElapsed = lapSeconds(bookClock_);
         const bool bookMoves = bookShown_.advance(bookVisible(), bookElapsed);
-        if (bookMoves || t - queueChanged_ < party_scene::Fade::seconds + fadeRepaintSlack) invalidateLayer();
+        if (bookMoves || t - queueChanged_ < scene::Fade::seconds + fadeRepaintSlack) invalidateLayer();
         else if (!(animated + animated_).isEmpty()) update(animated + animated_);
         animated_ = animated;
     }
@@ -6192,7 +6192,7 @@ private:
         // Captions fade in and out; between the fades they hold still.
         if (!cue_.text.isEmpty()) {
             const double age = t - cueStart_;
-            const double fading = party_scene::Fade::seconds + fadeRepaintSlack;
+            const double fading = scene::Fade::seconds + fadeRepaintSlack;
             if (age < fading || cue_.seconds - age < fading) add(captionRect(w, h, u));
         }
         // The delivery bubble's pointer follows its moving robot.
@@ -6233,7 +6233,7 @@ private:
         // The card holds the caption's fitted words: at most C::lines lines,
         // and a caption too long for them is cut rather than shrunk below
         // smallestShare.
-        const auto words = party_text::fit(cue_.text, stageFont(C::pixels * u, true), QRectF(0, 0, widest - padX, C::tallest * u - padY),
+        const auto words = text_fit::fit(cue_.text, stageFont(C::pixels * u, true), QRectF(0, 0, widest - padX, C::tallest * u - padY),
                                            Qt::AlignCenter, C::lines, captionMinimum(u));
         const double width = std::min(widest, std::max(C::narrowest * u, words.bounds.width() + padX));
         const double height = std::min(C::tallest * u, words.bounds.height() + padY);
@@ -6254,7 +6254,7 @@ private:
         if (cue_.text.isEmpty()) return;
         using C = Caption;
         const double age = seconds() - cueStart_;
-        using party_scene::Fade;
+        using scene::Fade;
         const double opacity = std::min(Ease::inOut(age / Fade::seconds), Ease::inOut((cue_.seconds - age) / Fade::seconds));
         p.save(); p.setOpacity(opacity);
         const QRectF card = captionRect(w, h, u);
@@ -6264,7 +6264,7 @@ private:
                    card.adjusted(C::padX * u, C::padY * u, -C::padX * u, -C::padY * u), Qt::AlignCenter, C::lines, captionMinimum(u));
         p.restore();
     }
-    void submitScene(party_scene::Frame& frame)
+    void submitScene(scene::Frame& frame)
     {
         if (!isVisible() || !cube_) return;
         const double w = width(), h = height(), t = seconds();
@@ -6280,7 +6280,7 @@ private:
         // Ambient marks live on one far plane. Bodies are separate submissions,
         // so foreground dancers and the existing 3-D depth can cross the fleet.
         // The ambience and the fleet are fade groups of the scene
-        // (party_scene::Fade): a change of scene mode fades them in and out.
+        // (scene::Fade): a change of scene mode fades them in and out.
         if (mode != QStringLiteral("quiet")) {
             const auto ambience = frame.group(QStringLiteral("stage.ambience.") + mode);
             frame.add(QStringLiteral("fleet-ambience"), A::depth, [&](QPainter& p) {
@@ -6310,7 +6310,7 @@ private:
 
             });
         }
-        const auto formation = formations_ ? formations_->current() : party_scene::Formation{};
+        const auto formation = formations_ ? formations_->current() : party::Formation{};
         // Visiting performers keep clear of the kinds of region clearRules
         // lists: the act's text, and for those on the floor the props its
         // performers carry; a flyer passes props and scenery by depth
@@ -6323,7 +6323,7 @@ private:
         marks_ = formation;
         // The act may cover the stage's panels and keep a place for the song
         // card. The panels fade out under it and back after it at the
-        // scene's pace (party_scene::Fade), the act's own actors with them;
+        // scene's pace (scene::Fade), the act's own actors with them;
         // the last covers stay known while the panels come back. The layer
         // is drawn again while the cover moves, and the control buttons
         // follow after this frame.
@@ -6340,7 +6340,7 @@ private:
         const QRectF stageArea(0, 0, w, h);
         // The scene's actors of the frame before, which every flyer keeps its
         // side of while it overlaps them (FlyerSides).
-        static const std::vector<party_scene::Sprite> none;
+        static const std::vector<scene::Sprite> none;
         const auto& composed = scene_ ? scene_->composed() : none;
         flyerSides_.beginFrame();
         if (mode == QStringLiteral("robots")) {
@@ -6490,7 +6490,7 @@ private:
         float depth = cubeViewDistance;
         bool carrying = false, flying = false;
     };
-    FleetPose fleetPose(int kind, double w, double h, double u, double t, const party_scene::Formation& formation) const
+    FleetPose fleetPose(int kind, double w, double h, double u, double t, const party::Formation& formation) const
     {
         FleetPose pose;
         pose.scale = fleetScale(kind, u);
@@ -6509,15 +6509,15 @@ private:
             const double y = std::min(h * (F::row + fleetRobot(kind).restShift), graphicsBottom(w, h, u) - F::below * pose.scale - F::floorSlack);
             pose.at = QPointF(x, y); pose.floor = QPointF(x, y + standing); pose.facing = std::cos(t + kind);
         }
-        pose.depth = party_scene::groundDepth(pose.floor.y() / h);
+        pose.depth = scene::groundDepth(pose.floor.y() / h);
         return pose;
     }
-    // Each tag sits against what its robot drew this frame (party_scene::placeTag).
+    // Each tag sits against what its robot drew this frame (scene::placeTag).
     // A walker's tag stands on the floor just in front of its wheels, so the
     // floor never covers it. A flyer's tag sits above its rotors, because a
     // carried record hangs below it. A tag placed above stays at its robot's
     // depth; one below a walker takes the floor's depth at its own bottom.
-    void fleetTag(party_scene::Frame& frame, const QString& id, int kind, const FleetPose& pose, double h, double u, QColor accent) const
+    void fleetTag(scene::Frame& frame, const QString& id, int kind, const FleetPose& pose, double h, double u, QColor accent) const
     {
         using T = FleetTag;
         const QString name = robotName(kind);
@@ -6526,13 +6526,13 @@ private:
         const bool flies = robotFlies(kind);
         // The gap grows with the robot, up to a bound in screen units, so the
         // tag of a large robot such as MORUS still sits against it.
-        const auto placed = party_scene::placeTag(frame, id + QStringLiteral("-tag"), id, pose.at.x(),
-            party_scene::tagSize(font, name, widest), flies ? party_scene::TagSide::Above : party_scene::TagSide::Below,
+        const auto placed = scene::placeTag(frame, id + QStringLiteral("-tag"), id, pose.at.x(),
+            scene::tagSize(font, name, widest), flies ? scene::TagSide::Above : scene::TagSide::Below,
             std::min(T::gap * pose.scale, T::largestGap * u), QRectF(0, 0, width(), h - T::bottom * u), keepClearBoxes(false));
         if (placed.box.isEmpty()) return;
-        const bool onFloor = !flies && placed.side == party_scene::TagSide::Below;
-        const float depth = onFloor ? party_scene::groundDepth(placed.box.bottom() / h) : pose.depth;
-        party_scene::addTag(frame, placed.name, depth, QPointF(placed.box.center().x(), placed.box.top()), name, font,
+        const bool onFloor = !flies && placed.side == scene::TagSide::Below;
+        const float depth = onFloor ? scene::groundDepth(placed.box.bottom() / h) : pose.depth;
+        scene::addTag(frame, placed.name, depth, QPointF(placed.box.center().x(), placed.box.top()), name, font,
                             StageInk::tag(), alpha(accent, T::edge), widest);
     }
     // A delivery on stage. Its three jobs are the controller's: the robot
@@ -6726,7 +6726,7 @@ private:
     double fleetPresence(int kind, double t) const
     {
         const double away = awaySince_[std::size_t(kind)];
-        using party_scene::Fade;
+        using scene::Fade;
         return away >= 0 ? 1 - Ease::inOut((t - away) / Fade::seconds) : Ease::inOut((t - backSince_[std::size_t(kind)]) / Fade::seconds);
     }
     // A record or a message delivered automatically, by whichever robot the
@@ -6739,16 +6739,16 @@ private:
     }
     // A delivery asked for by a command. The run answers when the robot sets
     // off; until then its console row says what it waits for.
-    void askDelivery(const party_scene::DesCommand& command, QJsonObject data, const party_scene::CommandCall& call, party_scene::CommandReply reply)
+    void askDelivery(const party::DesCommand& command, QJsonObject data, const party::CommandCall& call, party::CommandReply reply)
     {
         const qint64 run = keepRun({call, reply, {}});
         data.insert(QStringLiteral("run"), run); data.insert(QStringLiteral("holdsText"), true);
         const auto offer = command.post(des_, call, data);
         if (offer.accepted) return;
         runs_.remove(run);
-        reply(false, QStringLiteral("Dostava nije krenula: ") + party_scene::DesCommand::refusal(offer) + QLatin1Char('.'));
+        reply(false, QStringLiteral("Dostava nije krenula: ") + party::DesCommand::refusal(offer) + QLatin1Char('.'));
     }
-    FleetPose deliveryPose(double w, double h, double u, const Delivery& delivery, double t, const party_scene::Formation& formation) const
+    FleetPose deliveryPose(double w, double h, double u, const Delivery& delivery, double t, const party::Formation& formation) const
     {
         using L = DeliveryLane;
         FleetPose pose;
@@ -6770,7 +6770,7 @@ private:
             pose.at = QPointF(x, std::clamp(h * (flies ? L::flyerRow : L::walkerRow) - hop, minY, maxY));
             pose.floor = QPointF(x, flies ? h * L::flyerFloor : pose.at.y() + standing);
         }
-        pose.depth = party_scene::groundDepth(pose.floor.y() / h);
+        pose.depth = scene::groundDepth(pose.floor.y() / h);
         return pose;
     }
     // The delivery robot is as large as the room the act's text leaves on its
@@ -6779,8 +6779,8 @@ private:
     // robot is. A robot that fits keeps its size. The size follows its target
     // by party_motion's rule, and changes at once when text appears shown
     // already.
-    void fitDelivery(party_scene::Frame& frame, double w, double h, double u, Delivery& delivery,
-                     const party_scene::Formation& formation, double now)
+    void fitDelivery(scene::Frame& frame, double w, double h, double u, Delivery& delivery,
+                     const party::Formation& formation, double now)
     {
         auto& fit = delivery.fit;
         const double held = fit.scale;
@@ -6842,7 +6842,7 @@ private:
     {
         pose.at += shift;
         if (pose.flying) pose.floor.rx() += shift.x(); else pose.floor += shift;
-        pose.depth = party_scene::groundDepth(pose.floor.y() / h);
+        pose.depth = scene::groundDepth(pose.floor.y() / h);
         return pose;
     }
     // What the stage's visiting performers keep clear of, by the kind of
@@ -6858,7 +6858,7 @@ private:
     //   not a whole approach away.
     struct ClearRule { const char* kind; bool flyers; bool neverCovered; };
     static constexpr ClearRule clearRules[] = {{"text", true, true}, {"prop", false, false}};
-    static const ClearRule* clearRule(const party_scene::KeepClear& region)
+    static const ClearRule* clearRule(const party::KeepClear& region)
     {
         for (const auto& rule : clearRules) if (region.kind == QLatin1String(rule.kind)) return &rule;
         return nullptr;
@@ -6886,7 +6886,7 @@ private:
         }
         return boxes;
     }
-    static bool neverCovered(const party_scene::KeepClear& region)
+    static bool neverCovered(const party::KeepClear& region)
     {
         const auto rule = clearRule(region);
         return rule && rule->neverCovered;
@@ -6906,7 +6906,7 @@ private:
     // circles the disco ball. Text reaches `approach` pixels further sideways,
     // so a performer leaves it early; a prop reaches only keepClearGap, so a
     // robot rests beside a raised prop. The regions repel
-    // it through a potential field (party_scene::clearPush) and a weak spring
+    // it through a potential field (party::clearPush) and a weak spring
     // (keepClearSpring) draws it back toward its mark, so it drifts around a
     // region that moves, such as a dancer's raised prop, instead of flipping
     // between exits; the drift follows party_motion's rule. The drift never
@@ -6915,7 +6915,7 @@ private:
     // conga and a delivery robot's does as it arrives and leaves, follows that
     // path off and back. Text that is shown is never covered: when the drift
     // has not got far enough, or text appears shown already, as when the act
-    // changes, the performer moves off it at once (party_scene::clearOffset).
+    // changes, the performer moves off it at once (party::clearOffset).
     QPointF clearShift(const QString& key, const std::function<QRectF(QPointF)>& cover, double approach, const QRectF& limit,
                        bool flies, double now, QPointF prefer = {}) const
     {
@@ -6932,18 +6932,18 @@ private:
         // its mark it rests in the gap's margin instead of leaning onto the
         // region, however far it is from its mark.
         const QPointF pull = -from * keepClearSpring;
-        const double sideways = gap * party_scene::clearPushSideways;
-        QPointF target = from + party_scene::clearPush(cover(from), early, gap, approach, side)
-            + party_scene::clearPush(cover(from), beside, gap, 0, side)
+        const double sideways = gap * party::clearPushSideways;
+        QPointF target = from + party::clearPush(cover(from), early, gap, approach, side)
+            + party::clearPush(cover(from), beside, gap, 0, side)
             + QPointF(std::clamp(pull.x(), -sideways, sideways), std::clamp(pull.y(), -gap, gap));
         // The stage, widened by where the performer's own path puts it.
         const QRectF drawn = cover(target), allowed = limit.united(cover(QPointF()));
         target += QPointF(std::max(allowed.left() - drawn.left(), std::min(0.0, allowed.right() - drawn.right())),
                           std::max(allowed.top() - drawn.top(), std::min(0.0, allowed.bottom() - drawn.bottom())));
         state.offset = party_motion::follow(state.motion, target, now, width());
-        if (!party_scene::keepsClear(cover(state.offset), text, kept))
+        if (!party::keepsClear(cover(state.offset), text, kept))
             state.offset = party_motion::place(
-                state.motion, state.offset + party_scene::clearOffset(cover(state.offset), text, gap, limit, state.offset), now);
+                state.motion, state.offset + party::clearOffset(cover(state.offset), text, gap, limit, state.offset), now);
         return state.offset;
     }
     // The speech bubble and its pointer to the delivery robot, in screen space.
@@ -6959,12 +6959,12 @@ private:
     // still cover pushes the bubble off it at once (shownTextBoxes).
     Bubble deliveryBubble(double w, double h, double u, const Delivery& delivery, double t) const
     {
-        const auto raw = deliveryPose(w, h, u, delivery, t, formations_ ? formations_->current() : party_scene::Formation{});
+        const auto raw = deliveryPose(w, h, u, delivery, t, formations_ ? formations_->current() : party::Formation{});
         const auto clearing = clearings_.find(QStringLiteral("fleet-delivery-") + robotName(delivery.kind));
         Bubble bubble = bubbleAt(w, h, u, delivery, t, clearing == clearings_.end() ? raw : moved(raw, clearing->second.offset, h));
         const auto shown = shownTextBoxes();
-        if (!party_scene::keepsClear(bubble.box, shown, keepClearKept)) {
-            const QPointF away = party_scene::clearOffset(bubble.box, shown, keepClearGap, QRectF(0, 0, w, h));
+        if (!party::keepsClear(bubble.box, shown, keepClearKept)) {
+            const QPointF away = party::clearOffset(bubble.box, shown, keepClearGap, QRectF(0, 0, w, h));
             bubble.box.translate(QPointF(0, std::round(away.y()))); bubble.anchor.ry() += std::round(away.y());
         }
         return bubble;
@@ -6983,7 +6983,7 @@ private:
         const double width = (delivery.holdsText ? B::messageWidth : B::callWidth) * u;
         const QFont font = uiFont(u, UiMetrics::secondary, true);
         const double line = QFontMetricsF(font).lineSpacing();
-        const auto words = party_text::fit(bubbleWords(delivery, t), font, QRectF(0, 0, width - B::textSpare * u, B::textHeight * u + (B::lines - 1) * line),
+        const auto words = text_fit::fit(bubbleWords(delivery, t), font, QRectF(0, 0, width - B::textSpare * u, B::textHeight * u + (B::lines - 1) * line),
                                            Qt::AlignCenter, B::lines, std::max(B::smallestPixels, font.pixelSize() * B::smallestShare));
         const double height = B::height * u + (words.lines - 1) * QFontMetricsF(words.font).lineSpacing();
         // Screen UI that moves does so on whole pixels: the raster engine puts
@@ -6997,10 +6997,10 @@ private:
     // The bubble is open while its robot holds the stage centre, which it
     // shares with the photographs; the two are never on screen together.
     // The bubble fades in as the robot starts telling and out before it
-    // stops, at the scene's pace (party_scene::Fade).
+    // stops, at the scene's pace (scene::Fade).
     void drawDeliveryBubble(QPainter& p, double w, double h, double u, QColor orange, const Delivery& delivery, double t)
     {
-        using party_scene::Fade;
+        using scene::Fade;
         const double told = t - delivery.phaseStart;
         const auto bubble = deliveryBubble(w, h, u, delivery, t);
         p.save(); p.setOpacity(std::min(Ease::inOut(told / Fade::seconds), Ease::inOut((tellSeconds - told) / Fade::seconds)));
@@ -7069,15 +7069,15 @@ private:
     // line asked for while it is off is not sent to the mixer at all: the
     // words go on screen as a caption, and the run names the missing resource
     // in its console row.
-    void speakLine(const QString& words, party_scene::CommandReply reply, const party_scene::CommandCall* call = nullptr)
+    void speakLine(const QString& words, party::CommandReply reply, const party::CommandCall* call = nullptr)
     {
-        const party_scene::CommandCall run = call ? *call : party_scene::CommandCall{};
+        const party::CommandCall run = call ? *call : party::CommandCall{};
         const qint64 id = keepRun({run, reply, {}});
         // A refused line names on its run what the voice lacked; it is shown anyway.
         const auto offer = sayCommand_.post(des_, run, {{QStringLiteral("run"), id}, {QStringLiteral("text"), words}});
         if (offer.started) return;
         runs_.remove(id);
-        const QString why = party_scene::DesCommand::refusal(offer);
+        const QString why = party::DesCommand::refusal(offer);
         adminPost(QStringLiteral("cue"), {{QStringLiteral("text"), words}}, [reply, why](QJsonObject, QString error) {
             if (!error.isEmpty()) { reply(false, QStringLiteral("Nije izgovoreno: ") + error); return; }
             reply(true, QStringLiteral("Tekst je na ekranu, bez izgovora: ") + why + QLatin1Char('.'));
@@ -7095,13 +7095,13 @@ private:
                 if (!run.reply) return;
                 if (!error.isEmpty()) { run.reply(false, QStringLiteral("Nije izgovoreno: ") + error); return; }
                 if (data.value(QStringLiteral("queued")).toBool()) { run.reply(true, QStringLiteral("Izgovaram, a tekst je i na ekranu.")); return; }
-                run.call.say(voiceLabel(), party_scene::Output::Missing);
+                run.call.say(voiceLabel(), party::Output::Missing);
                 run.reply(true, QStringLiteral("Tekst je na ekranu, bez izgovora: ") + text(data, "error", voiceLabel() + QStringLiteral(" nije dostupan.")));
             });
     }
     // A caption through the party service, which decides how long it shows
     // (booth::captionSeconds): at least askedSeconds when that is above 0.
-    void caption(const QString& words, double askedSeconds, party_scene::CommandReply reply)
+    void caption(const QString& words, double askedSeconds, party::CommandReply reply)
     {
         QJsonObject cue{{QStringLiteral("text"), words}};
         if (askedSeconds > 0) cue.insert(QStringLiteral("seconds"), askedSeconds);
@@ -7110,7 +7110,7 @@ private:
                 reply(error.isEmpty(), error.isEmpty() ? QStringLiteral("Natpis je na ekranu.") : QStringLiteral("Natpis nije prikazan: ") + error);
             });
     }
-    void scene(const QJsonObject& change, const QString& done, party_scene::CommandReply reply)
+    void scene(const QJsonObject& change, const QString& done, party::CommandReply reply)
     {
         adminPost(QStringLiteral("scene"), change, [reply, done](QJsonObject, QString error) {
             reply(error.isEmpty(), error.isEmpty() ? done : QStringLiteral("Prizor nije promijenjen: ") + error);
@@ -7127,7 +7127,7 @@ private:
         countdownToken_ = part.id; countdownCall_ = run.call;
         for (int left = secondsLeft - 1; left >= 1; --left)
             QTimer::singleShot((secondsLeft - left) * msPerSecond, this, [this, call = run.call, left, token = part.id] {
-                if (token == countdownToken_) call.say(QString::number(left), party_scene::Output::Progress);
+                if (token == countdownToken_) call.say(QString::number(left), party::Output::Progress);
             });
         QTimer::singleShot(secondsLeft * msPerSecond, this, [this, token = part.id] {
             if (token != countdownToken_ || !des_) return;
@@ -7142,7 +7142,7 @@ private:
     {
         if (part.id != countdownToken_ || !des_) return;
         countdownToken_ = 0;
-        countdownCall_.say(QStringLiteral("prekinuto novim odbrojavanjem"), party_scene::Output::Warning);
+        countdownCall_.say(QStringLiteral("prekinuto novim odbrojavanjem"), party::Output::Warning);
         qtra::Des::Together together(des_);
         des_->post(QStringLiteral("cut")); des_->complete(QStringLiteral("counting"), part.id);
     }
@@ -7151,7 +7151,7 @@ private:
     void finaleStarts(const qtra::DesToken& part)
     {
         finaleToken_ = part.id;
-        countdownCall_.say(countdownFinale_, party_scene::Output::Progress);
+        countdownCall_.say(countdownFinale_, party::Output::Progress);
         QTimer::singleShot(int(finaleSeconds * msPerSecond), this, [this, token = part.id] {
             if (token != finaleToken_) return;
             finaleToken_ = 0;
@@ -7212,7 +7212,7 @@ private:
     }
     // What a command's run waits for: its console call and reply, kept until
     // the job the controller starts for it picks them up.
-    struct Run { party_scene::CommandCall call; party_scene::CommandReply reply; std::function<void(bool, const QString&)> done; };
+    struct Run { party::CommandCall call; party::CommandReply reply; std::function<void(bool, const QString&)> done; };
     qint64 keepRun(Run run) { runs_.insert(++runIds_, std::move(run)); return runIds_; }
     Run takeRun(const qtra::DesToken& part) { return runs_.take(qint64(part.data.value(QStringLiteral("run")).toDouble())); }
     void reportSpotify()
@@ -7233,7 +7233,7 @@ private:
         using namespace Qt::StringLiterals;
         // The stage's callbacks build and delete widgets, which must not
         // happen inside a widget's drawing, such as the cube's paint.
-        des_->guard(this, party_scene::drawingGuard(QStringLiteral("the stage's"), cube_));
+        des_->guard(this, party::drawingGuard(QStringLiteral("the stage's"), cube_));
         using qtra::DesInput;
         using qtra::DesToken;
 
@@ -7421,7 +7421,7 @@ private:
         const double u = layoutUnit(w, h);
         for (int kind = 0; kind < fleetSize; ++kind) {
             const double scale = robotHasMark(kind) ? fleetScale(kind, u) : deliveryScale(kind, u);
-            const QRectF drawn = party_scene::measureDrawing(size(), [&](QPainter& p) {
+            const QRectF drawn = scene::measureDrawing(size(), [&](QPainter& p) {
                 robot(p, kind, QPointF(w / 2, h / 2), scale, 0, 0, 1, 0, false);
             });
             const double footprint = std::round(drawn.width() / w * footprintPrecision) / footprintPrecision;
@@ -7444,9 +7444,9 @@ private:
     // that went through drawPanel or recordPanel (the cards, the karaoke
     // card, the caption, the bubble, the book, the QR code and the queue
     // preview), and the widgets it shows over the set while they are visible.
-    std::vector<party_scene::KeepClear> panelRegions() const
+    std::vector<party::KeepClear> panelRegions() const
     {
-        std::vector<party_scene::KeepClear> regions(layerPanels_);
+        std::vector<party::KeepClear> regions(layerPanels_);
         regions.insert(regions.end(), animatedPanels_.begin(), animatedPanels_.end());
         for (const auto& widget : overSet_)
             if (widget && widget->isVisible()) regions.push_back({widget->objectName(), QRectF(widget->geometry()), true, QStringLiteral("panel")});
@@ -7513,20 +7513,20 @@ private:
     static QString voiceLabel() { return QStringLiteral("govor"); }
     // Whether a line asked for now would be spoken, as the controller answers
     // for /reci's input: the voice is in service and free.
-    bool voiceTakesLine() { return des_ && !party_scene::DesCommand::blocks(des_->lack(sayCommand_.input())); }
+    bool voiceTakesLine() { return des_ && !party::DesCommand::blocks(des_->lack(sayCommand_.input())); }
     // The overlay's file name when the request names none.
     static QString ruleFileName() { return QStringLiteral("des-rules.json"); }
     // The Magic box commands whose runs are events for the controller, each
     // with its input. registerDes() declares the inputs and registerCommands()
     // the commands, both from these bindings.
-    const party_scene::DesCommand deliveryCommand_{QStringLiteral("dostava"), QStringLiteral("delivery")};
-    const party_scene::DesCommand countdownCommand_{QStringLiteral("odbrojavanje"), QStringLiteral("countdown")};
-    const party_scene::DesCommand sayCommand_{QStringLiteral("reci"), QStringLiteral("say")};
+    const party::DesCommand deliveryCommand_{QStringLiteral("dostava"), QStringLiteral("delivery")};
+    const party::DesCommand countdownCommand_{QStringLiteral("odbrojavanje"), QStringLiteral("countdown")};
+    const party::DesCommand sayCommand_{QStringLiteral("reci"), QStringLiteral("say")};
     // /slika asks the service for a photograph, which comes back as a cue on
     // this input like the ones the service's own rotation chooses.
-    const party_scene::DesCommand photoCommand_{QStringLiteral("slika"), QStringLiteral("photo")};
+    const party::DesCommand photoCommand_{QStringLiteral("slika"), QStringLiteral("photo")};
     // /robot with one input per robot.
-    static party_scene::DesCommand robotCommand(int kind)
+    static party::DesCommand robotCommand(int kind)
     {
         return {QStringLiteral("robot"), QStringLiteral("call.") + robotName(kind), robotName(kind)};
     }
@@ -7640,15 +7640,15 @@ private:
     // Matches an argument against a choice table without case or diacritics.
     static QString choose(const QString& argument, const QList<QPair<QStringList, QString>>& table)
     {
-        const QString folded = party_scene::foldCommand(argument.simplified());
+        const QString folded = party::foldCommand(argument.simplified());
         for (const auto& [names, value] : table)
-            for (const auto& name : names) if (party_scene::foldCommand(name) == folded) return value;
+            for (const auto& name : names) if (party::foldCommand(name) == folded) return value;
         return {};
     }
     void registerCommands()
     {
         if (!commands_) return;
-        using party_scene::CommandCall; using party_scene::CommandReply;
+        using party::CommandCall; using party::CommandReply;
         const auto add = [this](QString name, QStringList aliases, QString usage, QString help, QString group, QStringList choices,
                                 std::function<void(const CommandCall&, CommandReply)> run, std::function<QString()> now = {},
                                 std::function<QString(const QString&)> blocked = {}) {
@@ -7657,7 +7657,7 @@ private:
         };
         // A command bound to an input: its name and its blocked hook come from
         // the binding. `free` lists the arguments that do not post to the input.
-        const auto bound = [this](const party_scene::DesCommand& command, QStringList aliases, QString usage, QString help, QString group,
+        const auto bound = [this](const party::DesCommand& command, QStringList aliases, QString usage, QString help, QString group,
                                   QStringList choices, std::function<void(const CommandCall&, CommandReply)> run, std::function<QString()> now = {},
                                   const QStringList& free = {}) {
             commands_->add(this, {command.name(), std::move(aliases), std::move(usage), std::move(help), std::move(group), std::move(choices),
@@ -7694,11 +7694,11 @@ private:
         // it is kept and set by the one function that changes it.
         const auto addSwitch = [this](QString key, QStringList aliases, QString help, std::function<bool()> isOn,
                                       std::function<void(bool, CommandReply)> apply) {
-            commands_->addSetting(this, {key, std::move(aliases), {party_scene::switchWord(true), party_scene::switchWord(false)}, std::move(help),
-                [isOn] { return party_scene::switchWord(isOn()); },
+            commands_->addSetting(this, {key, std::move(aliases), {party::switchWord(true), party::switchWord(false)}, std::move(help),
+                [isOn] { return party::switchWord(isOn()); },
                 [key, apply](const QString& value, CommandReply reply) {
-                    const auto on = party_scene::switchValue(value);
-                    if (!on) { reply(false, QStringLiteral("%1: upiši %2 ili %3.").arg(key, party_scene::switchWord(true), party_scene::switchWord(false))); return; }
+                    const auto on = party::switchValue(value);
+                    if (!on) { reply(false, QStringLiteral("%1: upiši %2 ili %3.").arg(key, party::switchWord(true), party::switchWord(false))); return; }
                     apply(*on, reply);
                 }});
         };
@@ -7762,7 +7762,7 @@ private:
                 const QString first = call.arguments.section(QLatin1Char(' '), 0, 0);
                 int kind = -1;
                 for (int candidate = 0; candidate < fleetSize; ++candidate)
-                    if (party_scene::foldCommand(robotName(candidate)) == party_scene::foldCommand(first)) kind = candidate;
+                    if (party::foldCommand(robotName(candidate)) == party::foldCommand(first)) kind = candidate;
                 if (kind < 0) {
                     reply(false, QStringLiteral("Odaberi robota: ") + fleet.mid(0, fleetSize - 1).join(QStringLiteral(", ")) + QStringLiteral(" ili ")
                                      + fleet.last() + QLatin1Char('.'));
@@ -7794,7 +7794,7 @@ private:
                     {QStringLiteral("finale"), finale.isEmpty() ? QStringLiteral("SADA!") : finale}});
                 if (offer.accepted) return;
                 runs_.remove(run);
-                reply(false, QStringLiteral("Odbrojavanje nije počelo: ") + party_scene::DesCommand::refusal(offer) + QLatin1Char('.'));
+                reply(false, QStringLiteral("Odbrojavanje nije počelo: ") + party::DesCommand::refusal(offer) + QLatin1Char('.'));
             });
         // /slika shows a photograph from the book: any other than the one on
         // screen, or the next or previous in the book's order. It also switches
@@ -7835,9 +7835,9 @@ private:
                 if (choice == QStringLiteral("on") || choice == QStringLiteral("off")) { configurePhotos(choice == QStringLiteral("on"), reply); return; }
                 if (!enabled) { reply(false, QStringLiteral("Fotografije su isključene; uključi ih s /slika uključi.")); return; }
                 const auto lack = des_ ? des_->lack(photoCommand_.input()) : qtra::DesOffer{};
-                if (!des_ || party_scene::DesCommand::blocks(lack)) {
-                    party_scene::DesCommand::missing(call, lack);
-                    reply(false, QStringLiteral("Fotografija nije prikazana: ") + party_scene::DesCommand::refusal(lack) + QLatin1Char('.')); return;
+                if (!des_ || party::DesCommand::blocks(lack)) {
+                    party::DesCommand::missing(call, lack);
+                    reply(false, QStringLiteral("Fotografija nije prikazana: ") + party::DesCommand::refusal(lack) + QLatin1Char('.')); return;
                 }
                 QJsonObject body;
                 if (choice != QStringLiteral("show")) body.insert(QStringLiteral("step"), choice);
@@ -7868,7 +7868,7 @@ private:
                         if (!rule.value(QStringLiteral("source")).toString().isEmpty()) ++live;
                         if (rule.value(QStringLiteral("refused")).toBool()) ++out;
                     }
-                    for (const auto& problem : des_->problemList()) call.say(croatian(problem), party_scene::Output::Warning);
+                    for (const auto& problem : des_->problemList()) call.say(croatian(problem), party::Output::Warning);
                     reply(true, QStringLiteral("Pravila na snazi: %1, uživo izmijenjena: %2, izostavljena: %3.").arg(rules.size() - out).arg(live).arg(out));
                     return;
                 }
@@ -7877,7 +7877,7 @@ private:
                     const QJsonObject rule = value.toObject();
                     const QString key = rule.value(QStringLiteral("key")).toString(), body = rule.value(QStringLiteral("text")).toString();
                     if (!key.contains(filter, Qt::CaseInsensitive) && !body.contains(filter, Qt::CaseInsensitive)) continue;
-                    call.say(key + QStringLiteral(": ") + body, party_scene::Output::Info);
+                    call.say(key + QStringLiteral(": ") + body, party::Output::Info);
                     ++shown;
                 }
                 reply(true, QStringLiteral("Pravila koja sadrže „%1”: %2.").arg(filter).arg(shown));
@@ -7920,7 +7920,7 @@ private:
                 const QString uid = text(state_.value(QStringLiteral("nowPlaying")).toObject(), "uid");
                 if (theme.isEmpty()) { reply(false, QStringLiteral("Odaberi rekvizit: ") + motifList + QStringLiteral(".")); return; }
                 if (uid.isEmpty()) {
-                    call.say(QStringLiteral("pjesma koja svira"), party_scene::Output::Missing);
+                    call.say(QStringLiteral("pjesma koja svira"), party::Output::Missing);
                     reply(false, QStringLiteral("Motiv se veže uz pjesmu koja svira, a nijedna ne svira.")); return;
                 }
                 scene({{QStringLiteral("songVisual"), theme == QStringLiteral("auto") ? QJsonValue() : QJsonValue(QJsonObject{
@@ -7938,9 +7938,9 @@ private:
             });
         // The scene's energy and the robots' size are numbers in a range, which
         // the commands take in percent: the number itself, or a step from the
-        // value now (party_scene::NumberRange).
+        // value now (party::NumberRange).
         constexpr int percent = 100;
-        const party_scene::NumberRange energies{0, percent, 10};
+        const party::NumberRange energies{0, percent, 10};
         const auto energyNow = [this] {
             return qRound(unit(number(state_.value(QStringLiteral("scene")).toObject(), "energy", booth::sceneDefaults().energy)) * percent);
         };
@@ -7969,7 +7969,7 @@ private:
         // The robots' size in percent is their share of the largest size the
         // stage draws them at (GraphicsScale), so 100 is the largest, and the
         // size they have without a setting is that share of a scale of 1.
-        const party_scene::NumberRange sizes{qRound(GraphicsScale::smallest / GraphicsScale::largest * percent), percent, 5};
+        const party::NumberRange sizes{qRound(GraphicsScale::smallest / GraphicsScale::largest * percent), percent, 5};
         const auto sizeNow = [this] { return qRound(graphicsScale() / GraphicsScale::largest * percent); };
         const auto asPercent = [](int value) { return QStringLiteral("%1 %").arg(value); };
         commands_->add(this, {QStringLiteral("veličina"), {QStringLiteral("velicina"), QStringLiteral("size")},
@@ -8027,7 +8027,7 @@ private:
             return [this, &transport, started](const CommandCall& call, CommandReply reply) {
                 // A request that is on its way says so; one that failed before sending has replied.
                 if (dispatchPlayback(transport, [reply](bool ok, const QString& notice) { reply(ok, notice); }, &call) && transportBusy())
-                    call.say(started, party_scene::Output::Progress);
+                    call.say(started, party::Output::Progress);
             };
         };
         const auto& [pause, resume, next, previous] = transports();
@@ -8035,7 +8035,7 @@ private:
         // Playback rows name the transition they cause, and say why when
         // Spotify cannot take it now. The blocked hook reads Spotify's state
         // as the controller has it; the stage reports it first.
-        const auto playbackBlocked = [this](const party_scene::DesCommand& command) {
+        const auto playbackBlocked = [this](const party::DesCommand& command) {
             return [this, hook = command.blockedHook(des_)](const QString& argument) { reportSpotify(); return hook(argument); };
         };
         add(pause.command.name(), {QStringLiteral("pause"), QStringLiteral("play"), QStringLiteral("pusti")}, QString(),
@@ -8089,7 +8089,7 @@ private:
             for (const auto& choice : entry.value(QStringLiteral("choices")).toArray()) choices << choice.toString();
             commands_->add(owner, {name, aliases, text(entry, "usage"), text(entry, "help", QStringLiteral("Naredba iz datoteke")),
                 text(entry, "group", group), choices,
-                [this, steps](const party_scene::CommandCall& call, party_scene::CommandReply reply) {
+                [this, steps](const party::CommandCall& call, party::CommandReply reply) {
                     runSteps(steps, call, std::move(reply));
                 }});
             ++count;
@@ -8100,7 +8100,7 @@ private:
     // Runs a declared command's steps. Each step announces itself in the
     // console when it starts, commands it runs appear nested under this run,
     // and this run answers once its last step has answered.
-    void runSteps(const QJsonArray& steps, const party_scene::CommandCall& call, party_scene::CommandReply reply)
+    void runSteps(const QJsonArray& steps, const party::CommandCall& call, party::CommandReply reply)
     {
         const auto fill = [call](QString words) {
             return words.replace(QStringLiteral("{args}"), call.arguments).replace(QStringLiteral("{sender}"), call.sender).simplified();
@@ -8112,12 +8112,12 @@ private:
             if (value.isArray()) { QJsonArray array; for (const auto& item : value.toArray()) array.append(fillValue(item)); return array; }
             return value;
         };
-        struct Progress { int pending = 0, failed = 0, total = 0; party_scene::CommandReply reply; };
+        struct Progress { int pending = 0, failed = 0, total = 0; party::CommandReply reply; };
         const auto progress = std::make_shared<Progress>();
         progress->pending = progress->total = int(steps.size()); progress->reply = std::move(reply);
         // A nested command reports in its own row; other steps report here.
         const auto answered = [progress, call](bool ok, const QString& notice, bool nested) {
-            if (!nested && !notice.isEmpty()) call.say(notice, ok ? party_scene::Output::Info : party_scene::Output::Error);
+            if (!nested && !notice.isEmpty()) call.say(notice, ok ? party::Output::Info : party::Output::Error);
             if (!ok) ++progress->failed;
             if (--progress->pending > 0) return;
             progress->reply(progress->failed == 0, progress->failed == 0
@@ -8150,7 +8150,7 @@ private:
                 action = [this, words, answered] { speakLine(words, [answered](bool ok, const QString& notice) { answered(ok, notice, false); }); };
             }
             const QString heading = QStringLiteral("korak %1/%2: %3").arg(index).arg(steps.size()).arg(label);
-            const auto begin = [call, heading, action] { call.say(heading, party_scene::Output::Progress); action(); };
+            const auto begin = [call, heading, action] { call.say(heading, party::Output::Progress); action(); };
             const double delay = number(step, "delay", 0);
             if (delay <= 0) { begin(); continue; }
             call.say(QStringLiteral("korak %1/%2 počinje za %3 s").arg(index).arg(steps.size()).arg(delay));
@@ -8239,12 +8239,12 @@ private:
         return card;
     }
     QPointer<CubeWidget> cube_;
-    QPointer<party_scene::Scene> scene_;
-    QPointer<party_scene::Formations> formations_;
+    QPointer<scene::Scene> scene_;
+    QPointer<party::Formations> formations_;
     // The act's keep-clear regions as the last scene frame read them, and each
     // performer's move out of them: where it is, when it was last placed, and
     // which regions were published then (clearShift).
-    std::vector<party_scene::KeepClear> keepClear_;
+    std::vector<party::KeepClear> keepClear_;
     // Performers keep this many pixels from the regions they keep clear of
     // when they move out of them, and are moved off the act's shown text at
     // once when they come closer than keepClearKept.
@@ -8255,14 +8255,14 @@ private:
     static constexpr double keepClearGap = 6, keepClearKept = 4, keepClearSpring = .05;
     // The delivery robot is never drawn smaller than this scale.
     static constexpr double smallestDelivery = .65;
-    party_scene::Formation marks_;
+    party::Formation marks_;
     bool marksActive_ = false;
     struct Clearing { QPointF offset; party_motion::Follower motion; bool flies = false; };
     mutable std::map<QString, Clearing> clearings_;
     // Every flying actor's depth goes through it: a flyer changes sides of an
-    // actor it overlaps only beside it (party_scene::FlyerSides).
-    party_scene::FlyerSides flyerSides_;
-    QPointer<party_scene::Commands> commands_;
+    // actor it overlaps only beside it (scene::FlyerSides).
+    scene::FlyerSides flyerSides_;
+    QPointer<party::Commands> commands_;
     QPointer<QObject> fileCommands_, agentCommands_;   // owners of declared commands
     QFileSystemWatcher commandsWatcher_;
     QTimer commandsReload_, karaokeReport_;
@@ -8285,7 +8285,7 @@ private:
     quint64 cueToken_ = 0, countdownToken_ = 0, finaleToken_ = 0, photoToken_ = 0, photoWaiting_ = 0, transportToken_ = 0;
     QString transportJob_, photoKey_;
     qint64 photoExpires_ = 0;
-    party_scene::CommandCall countdownCall_;
+    party::CommandCall countdownCall_;
     int jokeIndex_ = 0;
     double countdownStart_ = longAgo, countdownSeconds_ = 0;
     QString countdownFinale_;
@@ -8340,7 +8340,7 @@ private:
     QRectF requestRect_, qrBounds_, playingBounds_, bookImage_, bookCaption_;
     double playingUnit_ = 1;           // the card's own layout unit, smaller in an act's place
     std::vector<QRectF> covers_;       // where the act covers the stage's panels (Formation::covers), kept while they fade back
-    party_scene::Fade::Level covered_; // how far the act's cover has faded in
+    scene::Fade::Level covered_; // how far the act's cover has faded in
     QElapsedTimer coverClock_;
     QRectF songCard_;                  // where the act keeps a place for the song card (Formation::songCard)
     QStringList faintControls_;        // the control buttons drawn faint over the act
@@ -8351,8 +8351,8 @@ private:
     QMap<QString, QJsonObject>* textPass_ = &layerText_;
     // The panels each pass drew (drawPanel), which the stage publishes
     // (panelRegions), and the widgets it shows over the set (overSet).
-    std::vector<party_scene::KeepClear> layerPanels_, animatedPanels_;
-    std::vector<party_scene::KeepClear>* panelPass_ = &layerPanels_;
+    std::vector<party::KeepClear> layerPanels_, animatedPanels_;
+    std::vector<party::KeepClear>* panelPass_ = &layerPanels_;
     std::vector<QPointer<QWidget>> overSet_;
     QSet<QString> seenCues_;
     Cue cue_;
@@ -8365,7 +8365,7 @@ private:
     static constexpr double paintTimingWeight = .1;
     QRegion animated_;
     QImage layer_;
-    party_scene::Fade::Level bookShown_;   // how far the photograph has faded in
+    scene::Fade::Level bookShown_;   // how far the photograph has faded in
     QElapsedTimer bookClock_;
     bool layerDirty_ = true;
     int progressPixels_ = -1;
@@ -8411,10 +8411,10 @@ void release(const RuntimeAgentHost* host)
         host->fail(host->invocation_context, "Party stage release requires the GUI executor."); return;
     }
     // The render executor runs on the GUI thread as well, inside the cube's
-    // paintGL(); party_scene::invocationInsideDrawing says whether this
+    // paintGL(); party::invocationInsideDrawing says whether this
     // invocation is under it, from the host's own answer where it gives one;
     // widgets deleted there go in the middle of Qt's repaint.
-    if (party_scene::invocationInsideDrawing(host)) {
+    if (party::invocationInsideDrawing(host)) {
         host->fail(host->invocation_context, "Party stage release requires the GUI executor (executor=gui); under the render executor it would delete "
                                              "its widgets in the middle of the cube's paint."); return;
     }
@@ -8441,7 +8441,7 @@ void run(const RuntimeAgentHost* host)
     // its painting. Widgets built and shown there go in the middle of Qt's
     // repaint, and the heap is corrupted a moment later.
     auto* cube = static_cast<CubeWidget*>(host->find_qobject(host->agent_context, "cubeView"));
-    if (party_scene::invocationInsideDrawing(host)) {
+    if (party::invocationInsideDrawing(host)) {
         host->fail(host->invocation_context, "Party stage requires the GUI executor (executor=gui); under the render executor it would build "
                                              "and show its widgets in the middle of the cube's paint."); return;
     }

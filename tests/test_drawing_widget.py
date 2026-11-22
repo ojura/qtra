@@ -80,7 +80,7 @@ class DrawingWidget(unittest.TestCase):
     def test_the_host_names_the_executor_an_invocation_runs_under(self) -> None:
         """invocation_executor: the host's own answer, which the stage's and
         the dance's run and release read before falling back on drawingWidget()
-        (party_scene::invocationInsideDrawing)."""
+        (party::invocationInsideDrawing)."""
         self.assertEqual(self.ran({"action": "status"})["invocationExecutor"], "gui")
         self.ran({"action": "window", "shown": True})
         self.assertEqual(self.ran({"action": "status"}, executor="render")["invocationExecutor"],

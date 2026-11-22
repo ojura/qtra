@@ -5,8 +5,8 @@ session, forks, subagents and teammates. Put them in every brief you write.
 
 An application keeps its own rules beside its code, and they apply on top of
 these to its files. The DJ booth's are in `booth/AGENTS.md`; read them before
-working on any file in `booth/` or on the party scene headers the booth shares
-with the cube demo (`include/demo/party_*.h`).
+working on any file in `booth/` or on the scene headers the booth shares with
+the cube demo (`include/demo/scene.h`, `text_fit.h` and `registries.h`).
 
 ## Deploy into the running host; never restart
 
@@ -68,7 +68,7 @@ an application of it:
 
 - the cube demo: `src/` outside `src/agent`, the `qt_runtime_cube` executable,
   its `cube_patch_*` modules, the modules in `snippets/` and the headers in
-  `include/demo/`, among them the scene compositor (`party_scene.h`) that the
+  `include/demo/`, among them the scene compositor (`scene.h`) that the
   cube's modules and the booth's stage share;
 - the DJ booth (the party), which runs inside the cube's host: everything in
   `booth/`.

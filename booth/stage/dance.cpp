@@ -10,7 +10,7 @@
 #include "motion.h"
 #include "scene_defaults.h"
 #include "themes.h"
-#include "demo/party_scene.h"
+#include "demo/scene.h"
 #include "agent/module_handover.h"
 #include "scene_toggle.h"
 
@@ -46,11 +46,11 @@
 #include <vector>
 
 namespace {
-using party_scene::arcUnits;
-using party_scene::lapSeconds;
-using party_scene::msPerSecond;
-using party_scene::nsPerMs;
-using party_text::rectJson;
+using scene::arcUnits;
+using scene::lapSeconds;
+using scene::msPerSecond;
+using scene::nsPerMs;
+using text_fit::rectJson;
 constexpr double pi = 3.14159265358979323846;
 double fraction(double value) { return value - std::floor(value); }
 QColor opacity(QColor color, double value) { color.setAlphaF(std::clamp(value, 0.0, 1.0)); return color; }
@@ -314,7 +314,7 @@ public:
     // `resume` is what the previous generation kept in its handover entry to
     // continue from: the act, its cycle, the form timer, the song and the theme.
     PartyDance(CubeWidget* cube, const QJsonObject& resume)
-        : QWidget(cube), cube_(cube), scene_(party_scene::Scene::acquire(cube, this))
+        : QWidget(cube), cube_(cube), scene_(scene::Scene::acquire(cube, this))
     {
         setObjectName(QStringLiteral("partyDance")); setFocusPolicy(Qt::NoFocus);
         setAttribute(Qt::WA_TransparentForMouseEvents); setAttribute(Qt::WA_NoSystemBackground);
@@ -365,10 +365,10 @@ public:
             // or the window changed, so the act starts without a pause.
             if (des_ && isVisible() && width() > 2 && height() > 2) { mirror_.refresh(des_); view_.prepare(mirror_, width(), height(), devicePixelRatioF()); }
         });
-        scene_->addOwner(this, [this](party_scene::Frame& frame) { submit(frame); });
-        formations_ = party_scene::Formations::acquire(cube, this);
+        scene_->addOwner(this, [this](scene::Frame& frame) { submit(frame); });
+        formations_ = party::Formations::acquire(cube, this);
         if (formations_) formations_->setProvider(this, [this] { return formation(); });
-        commands_ = party_scene::Commands::acquire(cube, this);
+        commands_ = party::Commands::acquire(cube, this);
         des_ = qtra::Des::acquire();
         connect(qApp, &QCoreApplication::aboutToQuit, this, [this] { quitting_ = true; });
         registerDes();
@@ -513,7 +513,7 @@ private:
     {
         pulse_ *= std::exp(-std::max(0.0, frameClock_.restart() / double(msPerSecond)) / Pace::pulseDecay);
     }
-    void submit(party_scene::Frame& frame)
+    void submit(scene::Frame& frame)
     {
         if (!isVisible()) return;
         decayPulse();
@@ -535,7 +535,7 @@ private:
         placeProps(t);
         // Frame::add executes each painter callback immediately and records its drawing.
         // The controller itself is the seventh act. Each act is a fade group
-        // of the scene (party_scene::Fade): the act that comes on fades in,
+        // of the scene (scene::Fade): the act that comes on fades in,
         // and the one it replaces fades out where it last stood.
         {
             const auto act = frame.group(actGroup(currentAct()));
@@ -548,7 +548,7 @@ private:
             else submitDisco(frame, w, h, u, t);
             if (currentAct() == QStringLiteral("disco") || currentAct() == QStringLiteral("streamers"))
                 for (const auto& fan : cast_)
-                    frame.add(fan.name, party_scene::groundDepth(fan.at.y() / h), [&](QPainter& p) { drawFan(p, fan, placementOf(fan), t); });
+                    frame.add(fan.name, scene::groundDepth(fan.at.y() / h), [&](QPainter& p) { drawFan(p, fan, placementOf(fan), t); });
         }
         submitConfetti(frame, w, h, u, t);
         placeLensButton();
@@ -576,7 +576,7 @@ private:
     }
     // Sets the lens's enlarging and says so: the setting "zumiranje" and
     // /matrica zumiraj both answer through it.
-    void zoomLens(bool on, party_scene::CommandReply reply)
+    void zoomLens(bool on, party::CommandReply reply)
     {
         setLensZoom(on);
         reply(true, view_.lensZoom() ? QStringLiteral("Povećavanje aktivnog dijela je uključeno.")
@@ -584,7 +584,7 @@ private:
     }
     // The lens button stands in the board's lower right corner while the
     // matrix act is on stage (DesView::lensButtonPlace), placed by the rule
-    // for every act's control (party_scene::placeControl): it moves inside
+    // for every act's control (party::placeControl): it moves inside
     // the board out of any panel or control the stage shows there, such as
     // the karaoke card, and is left out while no place on the board keeps
     // clear of them.
@@ -593,8 +593,8 @@ private:
         if (!lensButton_) return;
         lensPlace_ = {};
         if (isVisible() && currentAct() == QStringLiteral("matrix")) {
-            const auto room = party_scene::DesView::lensButtonRoom(width(), height());
-            lensPlace_ = party_scene::placeControl(room.wanted, formations_ ? formations_->panels() : std::vector<party_scene::KeepClear>{},
+            const auto room = party::DesView::lensButtonRoom(width(), height());
+            lensPlace_ = party::placeControl(room.wanted, formations_ ? formations_->panels() : std::vector<party::KeepClear>{},
                                                    room.gap, room.limit);
         }
         const bool shown = !lensPlace_.box.isEmpty();
@@ -623,7 +623,7 @@ private:
             const int size = std::max(smallestIcon, qRound(side * lensIconShare));
             QPixmap pixmap(size, size); pixmap.fill(Qt::transparent);
             QPainter p(&pixmap); p.setRenderHint(QPainter::Antialiasing);
-            QColor ink = party_scene::DesBoard::Ink::board(); ink.setAlphaF(on ? 1.0 : offInk);
+            QColor ink = party::DesBoard::Ink::board(); ink.setAlphaF(on ? 1.0 : offInk);
             const double s = size;
             QPainterPath play;
             play.moveTo(s * .10, s * .12); play.lineTo(s * .62, s * .42); play.lineTo(s * .10, s * .72); play.closeSubpath();
@@ -645,7 +645,7 @@ private:
     static QString lensButtonStyle(int side)
     {
         using L = LensButton;
-        const QColor edge = party_scene::DesBoard::Ink::board(), ground = party_scene::DesBoard::Ink::paper();
+        const QColor edge = party::DesBoard::Ink::board(), ground = party::DesBoard::Ink::paper();
         const auto rgba = [](const QColor& c, int alpha) { return QStringLiteral("rgba(%1,%2,%3,%4)").arg(c.red()).arg(c.green()).arg(c.blue()).arg(alpha); };
         return QStringLiteral("QPushButton { background: %1; border: %2px solid %3; border-radius: %4px; }"
                               "QPushButton:checked { border: %5px solid %6; }"
@@ -657,7 +657,7 @@ private:
     // on the floor gives way, its rule releases the floor, and the dispatcher
     // lets the wanted act take it.
     // A run that asked for the act gets its console lines from the binding.
-    qtra::DesOffer callAct(const QString& act = {}, const party_scene::CommandCall* call = nullptr)
+    qtra::DesOffer callAct(const QString& act = {}, const party::CommandCall* call = nullptr)
     {
         qtra::DesOffer offer; offer.accepted = offer.started = true;
         if (!act.isEmpty() && act == onStage_ && actToken_) return offer;
@@ -674,8 +674,8 @@ private:
     QString nextAct() const { return danceActs().at((danceActs().indexOf(onStage_) + 1) % danceActs().size()); }
     // The Magic box commands whose runs are events for the controller, each
     // with its input.
-    const party_scene::DesCommand danceCommand_{QStringLiteral("ples"), QStringLiteral("dance")};
-    const party_scene::DesCommand confettiCommand_{QStringLiteral("konfeti"), QStringLiteral("confetti")};
+    const party::DesCommand danceCommand_{QStringLiteral("ples"), QStringLiteral("dance")};
+    const party::DesCommand confettiCommand_{QStringLiteral("konfeti"), QStringLiteral("confetti")};
     // The dance's part of the party's discrete-event model: the acts share the
     // floor, and the confetti cannons fire one volley at a time.
     void registerDes()
@@ -683,7 +683,7 @@ private:
         if (!des_) return;
         // Nothing is evaluated inside a widget's drawing: the act's callbacks
         // must not run inside the cube's paint.
-        des_->guard(this, party_scene::drawingGuard(QStringLiteral("the dance's"), cube_));
+        des_->guard(this, party::drawingGuard(QStringLiteral("the dance's"), cube_));
         using namespace Qt::StringLiterals;
         using qtra::DesInput;
         using qtra::DesToken;
@@ -835,16 +835,16 @@ private:
         commands_->add(this, {danceCommand_.name(), aliases, QStringLiteral("<ples>|auto|zadrži"),
             QStringLiteral("Mijenja ples; %1 i %2 odmah skaču na njega; %3 zumiraj uključeno|isključeno uključuje i isključuje povećavanje aktivnog dijela")
                 .arg(jumps.join(QStringLiteral(", ")), last, QStringLiteral("/") + matrixWord()), QStringLiteral("Ples"), choices,
-            [this, names, choices](const party_scene::CommandCall& call, party_scene::CommandReply reply) {
+            [this, names, choices](const party::CommandCall& call, party::CommandReply reply) {
                 // "/kolo" names the act itself; "/ples kolo" names it as an argument.
-                const QString word = party_scene::foldCommand(call.word) == party_scene::foldCommand(danceCommand_.name())
-                    || party_scene::foldCommand(call.word) == QStringLiteral("dance") ? call.arguments : call.word;
-                const QString folded = party_scene::foldCommand(word.simplified());
+                const QString word = party::foldCommand(call.word) == party::foldCommand(danceCommand_.name())
+                    || party::foldCommand(call.word) == QStringLiteral("dance") ? call.arguments : call.word;
+                const QString folded = party::foldCommand(word.simplified());
                 // "/matrica zumiraj uključeno|isključeno" turns the lens's
                 // enlarging on or off without changing the act.
-                if (folded == party_scene::foldCommand(matrixWord()) && !call.arguments.trimmed().isEmpty()) {
-                    QStringList parts = party_scene::foldCommand(call.arguments.simplified()).split(QRegularExpression(QStringLiteral("[\\s=]+")), Qt::SkipEmptyParts);
-                    const auto on = party_scene::switchValue(parts.value(1));
+                if (folded == party::foldCommand(matrixWord()) && !call.arguments.trimmed().isEmpty()) {
+                    QStringList parts = party::foldCommand(call.arguments.simplified()).split(QRegularExpression(QStringLiteral("[\\s=]+")), Qt::SkipEmptyParts);
+                    const auto on = party::switchValue(parts.value(1));
                     if (parts.value(0) != QStringLiteral("zumiraj") || !on) {
                         reply(false, QStringLiteral("Upiši /matrica zumiraj uključeno ili /matrica zumiraj isključeno.")); return;
                     }
@@ -853,13 +853,13 @@ private:
                 }
                 QString act;
                 for (const auto& [croatian, name] : names)
-                    if (folded == party_scene::foldCommand(croatian) || folded == name) act = name;
+                    if (folded == party::foldCommand(croatian) || folded == name) act = name;
                 const qint64 now = QDateTime::currentMSecsSinceEpoch();
                 if (!act.isEmpty()) {
                     // Jump to the act; the automatic rotation continues from it.
                     act_ = QStringLiteral("auto"); formStartedAt_ = now;
                     const auto offer = callAct(act, &call);
-                    if (!offer.accepted) { reply(false, QStringLiteral("Ples nije promijenjen: ") + party_scene::DesCommand::refusal(offer) + QLatin1Char('.')); return; }
+                    if (!offer.accepted) { reply(false, QStringLiteral("Ples nije promijenjen: ") + party::DesCommand::refusal(offer) + QLatin1Char('.')); return; }
                     reply(true, QStringLiteral("Ples: %1. Sljedeća promjena za %2 s.").arg(word.simplified()).arg(formIntervalMs_ / msPerSecond));
                 } else if (folded == QStringLiteral("auto")) {
                     act_ = QStringLiteral("auto"); formStartedAt_ = now;
@@ -880,17 +880,17 @@ private:
             }, danceCommand_.blockedHook(des_, free)});
         // The same switch for /postavi zumiranje=uključeno|isključeno.
         commands_->addSetting(this, {QStringLiteral("zumiranje"), {QStringLiteral("zoom"), QStringLiteral("lensZoom")},
-            {party_scene::switchWord(true), party_scene::switchWord(false)},
+            {party::switchWord(true), party::switchWord(false)},
             QStringLiteral("Matrica povećava aktivni dio; isključeno samo zatamni ostatak"),
-            [this] { return party_scene::switchWord(view_.lensZoom()); },
-            [this](const QString& value, party_scene::CommandReply reply) {
-                const auto on = party_scene::switchValue(value);
+            [this] { return party::switchWord(view_.lensZoom()); },
+            [this](const QString& value, party::CommandReply reply) {
+                const auto on = party::switchValue(value);
                 if (!on) { reply(false, QStringLiteral("zumiranje: upiši uključeno ili isključeno.")); return; }
                 zoomLens(*on, reply);
             }});
         commands_->add(this, {confettiCommand_.name(), {QStringLiteral("confetti"), QStringLiteral("bum")}, QString(),
             QStringLiteral("Topovi konfeta iz oba donja kuta"), QStringLiteral("Ples"), {},
-            [this](const party_scene::CommandCall& call, party_scene::CommandReply reply) {
+            [this](const party::CommandCall& call, party::CommandReply reply) {
                 if (!des_) { burstStart_ = seconds(); ++bursts_; invalidateScene(); reply(true, QStringLiteral("Konfeti!")); return; }
                 // The volley's job answers the run when the cannons fire.
                 const qint64 run = ++volleyRuns_;
@@ -898,7 +898,7 @@ private:
                 const auto offer = confettiCommand_.post(des_, call, {{QStringLiteral("run"), run}});
                 if (offer.accepted) return;
                 volleyReplies_.remove(run);
-                reply(false, QStringLiteral("Konfeti nisu ispaljeni: ") + party_scene::DesCommand::refusal(offer) + QLatin1Char('.'));
+                reply(false, QStringLiteral("Konfeti nisu ispaljeni: ") + party::DesCommand::refusal(offer) + QLatin1Char('.'));
             }, {}, confettiCommand_.blockedHook(des_)});
     }
     // Two confetti cannons in the bottom corners. Each piece leaves its cannon
@@ -917,7 +917,7 @@ private:
         std::vector<Obstacle> placed;   // device pixels
         // The stage's own panels over the set, such as the card of the song
         // playing, which a prop raised overhead could otherwise reach.
-        const std::vector<party_scene::KeepClear> panels = formations_ ? formations_->panels() : std::vector<party_scene::KeepClear>{};
+        const std::vector<party::KeepClear> panels = formations_ ? formations_->panels() : std::vector<party::KeepClear>{};
         for (const auto& performer : cast_) {
             if (!performer.carries) continue;
             const QTransform toPerformer = performer.upper().inverted();
@@ -962,7 +962,7 @@ private:
         propRegions_.clear();
         for (const auto& prop : placed) propRegions_.push_back({prop.name, prop.box, true, QStringLiteral("prop")});
         regionReport_ = {};
-        std::vector<party_scene::KeepClear> reported = regions_;
+        std::vector<party::KeepClear> reported = regions_;
         reported.insert(reported.end(), panels.begin(), panels.end());
         for (const auto& region : reported) {
             const QRectF& b = region.box;
@@ -989,12 +989,12 @@ private:
         static constexpr double cannonX = .02, cannonRow = 1.02, flip = 6, flipSpread = 7, spin = 220, spinSpread = 300, ink = .92;
         static constexpr double pieceWidth = 10, pieceHeight = 18;
     };
-    void submitBurst(party_scene::Frame& frame, double w, double h, double u, double t)
+    void submitBurst(scene::Frame& frame, double w, double h, double u, double t)
     {
         using B = Burst;
         const double age = t - burstStart_;
         if (age < 0 || age > B::life) return;
-        const double fade = party_scene::Ease::steady((B::life - age) / B::fade);
+        const double fade = scene::Ease::steady((B::life - age) / B::fade);
         for (int i = 0; i < B::pieces; ++i) {
             const double r1 = fraction(i * B::firstSpread), r2 = fraction(i * B::secondSpread + B::secondFrom), r3 = fraction(i * B::thirdSpread + B::thirdFrom);
             const double flight = age - r3 * B::delay;
@@ -1111,10 +1111,10 @@ private:
     // Everything on the set that something keeps clear of, by kind: the act's
     // text, its performers and its scenery. The marks publish these; the act's
     // props keep clear of all of them and visiting performers of the text.
-    std::vector<party_scene::KeepClear> actRegions(const QString& act, const std::vector<Performer>& performers,
+    std::vector<party::KeepClear> actRegions(const QString& act, const std::vector<Performer>& performers,
                                                    double w, double h, double u, double t) const
     {
-        std::vector<party_scene::KeepClear> regions;
+        std::vector<party::KeepClear> regions;
         if (act == QStringLiteral("tram")) {
             regions.push_back({QStringLiteral("dance.tram.sign"), tramSignPanel(tramSet(w, h, u, t), u), true});
         } else if (act == QStringLiteral("stadium")) {
@@ -1138,9 +1138,9 @@ private:
     }
     // Marks for visiting performers. Each act places them where they take part
     // in its scene instead of standing in its dancers' path.
-    party_scene::Formation formation() const
+    party::Formation formation() const
     {
-        party_scene::Formation result;
+        party::Formation result;
         const double w = width(), h = height(), u = danceUnit(w, h), t = seconds();
         if (!isVisible() || w < 2 || h < 2) return result;
         const auto facing = [](double velocity) { return velocity < 0 ? -1.0 : 1.0; };
@@ -1214,12 +1214,12 @@ private:
         constexpr int warmShift = 2;
         return palette[std::size_t((index + songRevision_ + (cool_ ? 0 : warmShift)) % int(palette.size()))];
     }
-    void submitDisco(party_scene::Frame& frame, double w, double h, double u, double t)
+    void submitDisco(scene::Frame& frame, double w, double h, double u, double t)
     {
         using D = DiscoAct;
         const Disc disc = discoBall(w, h, u); const QPointF ball = disc.center; const double radius = disc.radius;
         const double horizon = h * D::horizon, bottom = h * D::floorBottom;
-        frame.add(QStringLiteral("dance.disco.lights"), party_scene::groundDepth(D::horizon), [&](QPainter& p) {
+        frame.add(QStringLiteral("dance.disco.lights"), scene::groundDepth(D::horizon), [&](QPainter& p) {
             p.setPen(Qt::NoPen);
             for (int i = 0; i < D::lights; ++i) {
                 const double end = w * (D::lightFrom + i * D::lightSpacing + D::lightSway * std::sin(t * D::lightSwaySpeed + i));
@@ -1245,7 +1245,7 @@ private:
                 }
             }
         });
-        frame.add(QStringLiteral("dance.disco.ball"), party_scene::groundDepth(D::horizon), [&](QPainter& p) {
+        frame.add(QStringLiteral("dance.disco.ball"), scene::groundDepth(D::horizon), [&](QPainter& p) {
             p.setPen(QPen(D::threadInk(), D::thread * u)); p.drawLine(QPointF(ball.x(), 0), ball - QPointF(0, radius));
             p.setPen(Qt::NoPen); p.setBrush(D::body()); p.drawEllipse(ball, radius, radius);
             for (int row = 0; row < D::latitudes; ++row) for (int col = 0; col < D::longitudes; ++col) {
@@ -1262,7 +1262,7 @@ private:
             p.setBrush(Qt::NoBrush); p.setPen(QPen(opacity(color(0), D::rimInk), D::rim * u)); p.drawEllipse(ball, radius, radius);
         });
     }
-    void submitStreamers(party_scene::Frame& frame, double w, double h, double u, double t)
+    void submitStreamers(scene::Frame& frame, double w, double h, double u, double t)
     {
         using S = StreamersAct;
         for (int ribbon = 0; ribbon < S::ribbons; ++ribbon) {
@@ -1274,7 +1274,7 @@ private:
                 point ? path.lineTo(x, y) : path.moveTo(x, y);
             }
             frame.add(QStringLiteral("dance.streamer.%1").arg(ribbon),
-                      party_scene::groundDepth(S::ribbonRow + ribbon * S::ribbonSpacing * u / h), [&](QPainter& p) {
+                      scene::groundDepth(S::ribbonRow + ribbon * S::ribbonSpacing * u / h), [&](QPainter& p) {
                 p.setBrush(Qt::NoBrush); p.setPen(QPen(opacity(color(ribbon), S::glow), (S::glowWidth + S::glowPulse * pulse_) * u, Qt::SolidLine, Qt::RoundCap));
                 p.drawPath(path);
                 p.setPen(QPen(opacity(color(ribbon), S::core), S::coreWidth * u, Qt::SolidLine, Qt::RoundCap)); p.drawPath(path);
@@ -1282,7 +1282,7 @@ private:
         }
         for (int record = 0; record < S::records; ++record) {
             const Disc disc = streamerRecord(record, w, h, u, t); const QPointF center = disc.center; const double r = disc.radius;
-            frame.add(QStringLiteral("dance.record.%1").arg(record), party_scene::groundDepth(center.y() / h), [&](QPainter& p) {
+            frame.add(QStringLiteral("dance.record.%1").arg(record), scene::groundDepth(center.y() / h), [&](QPainter& p) {
                 p.setPen(QPen(opacity(color(record), S::rim), S::rimWidth * u)); p.setBrush(S::vinyl()); p.drawEllipse(center, r, r);
                 p.setBrush(Qt::NoBrush); p.setPen(QPen(S::groove(), u));
                 for (int groove = 1; groove <= S::grooves; ++groove)
@@ -1534,24 +1534,24 @@ private:
         if (place) drawPlacedProp(p, fan, *place, t);
         p.restore();
     }
-    void submitStadium(party_scene::Frame& frame, double w, double h, double u, double t)
+    void submitStadium(scene::Frame& frame, double w, double h, double u, double t)
     {
         using S = StadiumAct;
         for (const auto& fan : cast_)
-            frame.add(fan.name, party_scene::groundDepth(fan.at.y() / h), [&](QPainter& p) { drawFan(p, fan, placementOf(fan), t); });
+            frame.add(fan.name, scene::groundDepth(fan.at.y() / h), [&](QPainter& p) { drawFan(p, fan, placementOf(fan), t); });
         const double phase = stadiumCardPhase(t);
         if (phase >= S::cardFrom && phase < S::cardUntil) {
             const QRectF card = stadiumCard(w, h, u);
             QFont font(QStringLiteral("DejaVu Sans")); font.setPixelSize(qRound(S::words * u)); font.setBold(true);
-            const auto words = party_text::fit(static_cast<int>(t / S::cardCycle) % 2 ? QStringLiteral("BIS!") : QStringLiteral("OPA!"), font,
+            const auto words = text_fit::fit(static_cast<int>(t / S::cardCycle) % 2 ? QStringLiteral("BIS!") : QStringLiteral("OPA!"), font,
                                                card.adjusted(S::padX * u, S::padY * u, -S::padX * u, -S::padY * u), Qt::AlignCenter, 1,
                                                font.pixelSize() * S::smallestShare);
-            frame.text.insert(QStringLiteral("dance.stadium.card"), party_text::record(words));
-            frame.add(QStringLiteral("dance.stadium.card"), party_scene::groundDepth(S::firstRow), [&](QPainter& p) {
-                using party_scene::Ease;
+            frame.text.insert(QStringLiteral("dance.stadium.card"), text_fit::record(words));
+            frame.add(QStringLiteral("dance.stadium.card"), scene::groundDepth(S::firstRow), [&](QPainter& p) {
+                using scene::Ease;
                 p.save(); p.setOpacity(std::min(Ease::steady((phase - S::cardFrom) / S::cardFade), Ease::steady((S::cardUntil - phase) / S::cardFade)));
                 p.setPen(QPen(color(2), stadiumCardOutline(u))); p.setBrush(DanceInk::dark()); p.drawRoundedRect(card, S::corner * u, S::corner * u);
-                p.setPen(S::wordsInk()); party_text::draw(p, words);
+                p.setPen(S::wordsInk()); text_fit::draw(p, words);
                 p.restore();
             });
         }
@@ -1562,7 +1562,7 @@ private:
     static QRectF congaHead(int robot) { return robot == 0 ? QRectF(-34, -147, 68, 68) : QRectF(-30, -132, 60, 39); }
     static QRectF congaBody() { return QRectF(-25, -88, 50, 53); }
     static QRectF congaHat(int robot) { return robot == 0 ? QRectF(-15, -171, 30, 26) : QRectF(-10, -153, 20, 22); }
-    void submitConga(party_scene::Frame& frame, double w, double h, double u, double t)
+    void submitConga(scene::Frame& frame, double w, double h, double u, double t)
     {
         using C = CongaAct;
         QPainterPath trail;
@@ -1583,7 +1583,7 @@ private:
                 p.setPen(Qt::NoPen); p.setBrush(C::shadow()); p.drawEllipse(C::shadowBox);
                 p.restore();
             });
-            frame.add(performer.name, party_scene::groundDepth(y / h), [&](QPainter& p) {
+            frame.add(performer.name, scene::groundDepth(y / h), [&](QPainter& p) {
                 p.save(); p.translate(x, y); p.scale(performer.scale, performer.scale);
                 const PropPlacement* place = placementOf(performer);
                 p.setPen(QPen(opacity(accent, C::limbInk), C::limbWidth, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
@@ -1631,7 +1631,7 @@ private:
             });
         }
     }
-    void submitKolo(party_scene::Frame& frame, double w, double h, double u, double t)
+    void submitKolo(scene::Frame& frame, double w, double h, double u, double t)
     {
         using K = KoloAct;
         struct Dancer { QPointF foot, shoulder; double scale, step, bounce; int id; };
@@ -1661,7 +1661,7 @@ private:
                 p.setPen(Qt::NoPen); p.setBrush(K::shadow()); p.drawEllipse(K::shadowBox);
                 p.restore();
             });
-            frame.add(QStringLiteral("dance.kolo.dancer.%1").arg(d.id), party_scene::groundDepth(d.foot.y() / h), [&](QPainter& p) {
+            frame.add(QStringLiteral("dance.kolo.dancer.%1").arg(d.id), scene::groundDepth(d.foot.y() / h), [&](QPainter& p) {
                 // Each dancer keeps both arms at the shared hand coordinates.
                 p.setPen(QPen(opacity(color(d.id), K::armInk), K::armWidth * u, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
                 for (const auto& hand : {hands[(d.id + K::dancers - 1) % K::dancers], hands[d.id]}) {
@@ -1693,14 +1693,14 @@ private:
             });
         }
     }
-    void submitTram(party_scene::Frame& frame, double w, double h, double u, double t)
+    void submitTram(scene::Frame& frame, double w, double h, double u, double t)
     {
         using T = TramAct;
         // A travelling city backdrop and one large blue tram, with dancing passengers.
         for (int building = 0; building < T::buildings; ++building) {
             const double x = w * (fraction(building / double(T::buildings) - t * T::citySpeed) * T::citySpan + T::cityFrom);
             const double height = (T::buildingHeight + (building * int(T::buildingStep)) % int(T::buildingSpread)) * u, bottom = h * T::cityBottom;
-            frame.add(QStringLiteral("dance.tram.building.%1").arg(building), party_scene::groundDepth(T::cityRow), [&](QPainter& p) {
+            frame.add(QStringLiteral("dance.tram.building.%1").arg(building), scene::groundDepth(T::cityRow), [&](QPainter& p) {
                 p.setPen(QPen(opacity(color(building), T::buildingEdge), T::buildingEdgeWidth * u));
                 p.setBrush(T::building(building));
                 p.drawRoundedRect(QRectF(x, bottom - height, w * T::buildingWidth, height), T::buildingCorner * u, T::buildingCorner * u);
@@ -1722,17 +1722,17 @@ private:
             }
         });
         const double tw = set.width, th = set.height, x = set.x, y = set.y;
-        const float depth = party_scene::groundDepth(rail / h);
+        const float depth = scene::groundDepth(rail / h);
         // The destination sign: the line number on the left, then, as on a
         // real tram, the destination and the next stop in turn.
         const QRectF sign = tramSignPanel(set, u).adjusted(T::signInset * u, 0, -T::signInset * u, 0);
         QFont signFont(QStringLiteral("DejaVu Sans")); signFont.setPixelSize(qRound(T::signPixels * u)); signFont.setBold(true);
-        const auto route = party_text::fit(QStringLiteral("30"), signFont, QRectF(sign.left(), sign.top(), T::routeWidth * u, sign.height()),
+        const auto route = text_fit::fit(QStringLiteral("30"), signFont, QRectF(sign.left(), sign.top(), T::routeWidth * u, sign.height()),
                                            Qt::AlignLeft | Qt::AlignVCenter, 1, signFont.pixelSize() * T::smallestShare);
-        const auto stop = party_text::fit(static_cast<int>(t / T::stopSeconds) % 2 ? QStringLiteral("SLJEDEĆA: REFREN") : QStringLiteral("LARICS"), signFont,
+        const auto stop = text_fit::fit(static_cast<int>(t / T::stopSeconds) % 2 ? QStringLiteral("SLJEDEĆA: REFREN") : QStringLiteral("LARICS"), signFont,
                                           sign.adjusted(T::stopInset * u, 0, -T::stopInset * u, 0), Qt::AlignCenter, 1, signFont.pixelSize() * T::smallestShare);
-        frame.text.insert(QStringLiteral("dance.tram.route"), party_text::record(route));
-        frame.text.insert(QStringLiteral("dance.tram.sign"), party_text::record(stop));
+        frame.text.insert(QStringLiteral("dance.tram.route"), text_fit::record(route));
+        frame.text.insert(QStringLiteral("dance.tram.sign"), text_fit::record(stop));
         frame.add(QStringLiteral("dance.tram.wire"), depth, [&](QPainter& p) {
             p.setPen(QPen(T::wireInk(), T::wireWidth * u));
             p.drawLine(QPointF(0, set.wire), QPointF(w, set.wire));
@@ -1765,7 +1765,7 @@ private:
             }
             p.setPen(Qt::NoPen); p.setBrush(T::signInk());
             p.drawRoundedRect(tramSignPanel(set, u), T::signCorner * u, T::signCorner * u);
-            p.setPen(T::signWords()); party_text::draw(p, route); party_text::draw(p, stop);
+            p.setPen(T::signWords()); text_fit::draw(p, route); text_fit::draw(p, stop);
             p.setPen(QPen(T::stripe(), T::stripeWidth * u));
             p.drawLine(QPointF(x + T::stripeInset * u, y + T::stripeY * u), QPointF(x + tw - T::stripeInset * u, y + T::stripeY * u));
             p.setPen(Qt::NoPen); p.setBrush(T::headlamp());
@@ -1786,7 +1786,7 @@ private:
         static constexpr double bottom = 1.08, rise = .88, spin = 12, turn = 37, ink = .24, energyInk = .17, pulseInk = .12;
         static constexpr double width = 9, length = 18, lift = 12, corner = 1;
     };
-    void submitConfetti(party_scene::Frame& frame, double w, double h, double u, double t)
+    void submitConfetti(scene::Frame& frame, double w, double h, double u, double t)
     {
         using C = Confetti;
         for (int i = 0; i < C::pieces; ++i) {
@@ -1803,18 +1803,18 @@ private:
         }
     }
     QPointer<CubeWidget> cube_;
-    QPointer<party_scene::Scene> scene_;
-    QPointer<party_scene::Formations> formations_;
-    QPointer<party_scene::Commands> commands_;
+    QPointer<scene::Scene> scene_;
+    QPointer<party::Formations> formations_;
+    QPointer<party::Commands> commands_;
     QPointer<qtra::Des> des_;
     bool quitting_ = false;   // the application is about to quit (aboutToQuit)
-    party_scene::DesView view_;
+    party::DesView view_;
     qtra::DesMirror mirror_;   // the controller as the board reads it
     QString onStage_ = QStringLiteral("disco");
     QPointer<QPushButton> lensButton_;
-    party_scene::ControlPlace lensPlace_;   // where the lens button stands, and the stage panel it keeps clear of
+    party::ControlPlace lensPlace_;   // where the lens button stands, and the stage panel it keeps clear of
     quint64 actToken_ = 0;
-    QHash<qint64, party_scene::CommandReply> volleyReplies_;
+    QHash<qint64, party::CommandReply> volleyReplies_;
     qint64 volleyRuns_ = 0;
     double burstStart_ = -100; int bursts_ = 0;
     QTimer poll_; QElapsedTimer clock_, frameClock_; QLocalSocket socket_;
@@ -1823,7 +1823,7 @@ private:
     QString theme_ = QStringLiteral("record"), automaticTheme_ = QStringLiteral("record"), themeSource_ = QStringLiteral("automatic");
     quint64 frames_ = 0, beats_ = 0; qint64 formStartedAt_ = 0, formIntervalMs_ = Pace::formMs;
     QHash<QString, QRectF> propBounds_; QJsonArray propReport_, regionReport_;
-    std::vector<Performer> cast_; std::vector<party_scene::KeepClear> regions_, propRegions_; QHash<QString, PropPlacement> placements_;
+    std::vector<Performer> cast_; std::vector<party::KeepClear> regions_, propRegions_; QHash<QString, PropPlacement> placements_;
     QHash<QString, PropMotion> propMotion_;
     int cycle_ = 0, songRevision_ = 0; double pulse_ = 0, bpm_ = 0, drawMs_ = 0, energy_ = booth::sceneDefaults().energy; bool cool_ = true;
 };
@@ -1862,10 +1862,10 @@ void release(const RuntimeAgentHost* host)
         host->fail(host->invocation_context, "Use the GUI executor to release party dance"); return;
     }
     // The render executor runs on the GUI thread as well, inside the cube's
-    // paintGL(); party_scene::invocationInsideDrawing says whether this
+    // paintGL(); party::invocationInsideDrawing says whether this
     // invocation is under it, from the host's own answer where it gives one;
     // a widget deleted there goes in the middle of Qt's repaint.
-    if (party_scene::invocationInsideDrawing(host)) {
+    if (party::invocationInsideDrawing(host)) {
         host->fail(host->invocation_context, "Use the GUI executor (executor=gui) to release party dance; under the render executor it would "
                                              "delete its widget in the middle of the cube's paint"); return;
     }
@@ -1889,7 +1889,7 @@ void run(const RuntimeAgentHost* host)
     // paintGL(), where qtra::drawingWidget() names the cube by Qt's own mark of
     // its painting. A widget built and shown there goes in the middle of Qt's
     // repaint.
-    if (party_scene::invocationInsideDrawing(host)) {
+    if (party::invocationInsideDrawing(host)) {
         host->fail(host->invocation_context, "Use the GUI executor (executor=gui) to run party dance; under the render executor it would build "
                                              "and show its widget in the middle of the cube's paint"); return;
     }

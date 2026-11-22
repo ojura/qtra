@@ -1,8 +1,9 @@
 #pragma once
 
-// The party modules share three registries, each a named direct child of the
-// host cube: the scene compositor (party_scene.h), the Magic box commands
-// (booth/stage/commands.h) and the acts' marks (booth/stage/formation.h). Each
+// Modules loaded into the cube share three registries, each a named direct
+// child of the host cube: the scene compositor (scene.h), which the cube
+// demo's modules and the booth's share, and the booth's Magic box commands
+// (booth/stage/commands.h) and its acts' marks (booth/stage/formation.h). Each
 // is a shared object (include/agent/shared_object.h): its header states it
 // with QTRA_SHARED_OBJECT, its acquire joins it through qtra::join with the
 // joining module's keeper, and every module uses the object made from the same

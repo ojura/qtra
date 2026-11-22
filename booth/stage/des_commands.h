@@ -26,7 +26,7 @@
 #include <QPointer>
 #include <QWidget>
 
-namespace party_scene {
+namespace party {
 
 // The guard the stage and the dance register with the controller, and the
 // check their run and release make: inside a widget's drawing
@@ -161,4 +161,4 @@ private:
     QString name_, input_, argument_;
 };
 
-} // namespace party_scene
+} // namespace party

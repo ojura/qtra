@@ -89,7 +89,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
 IDENTITY_PROBE_HEADER = r"""#pragma once
 #include "agent/shared_object.h"
 #include "cube_widget.h"
-#include "demo/party_text.h"
+#include "demo/text_fit.h"
 class IdentityProbe final : public QObject {
     QTRA_SHARED_OBJECT("identityProbe");
 public:
@@ -453,12 +453,12 @@ class ModuleCheck(unittest.TestCase):
     def test_a_module_built_against_the_host_shares_at_the_identity_of_a_plain_build(self) -> None:
         # The shared class's header includes one header the host read
         # (cube_widget.h), which a build against the host takes from its
-        # overlay inside the build tree, and one it did not (party_text.h),
+        # overlay inside the build tree, and one it did not (text_fit.h),
         # which comes from the source tree either way.
         host_headers_record = module_interface.read(BUILD / "qt_runtime_cube")
         host_headers = host_headers_record["headers"]
         self.assertIn("source:src/cube_widget.h", host_headers)
-        self.assertNotIn("source:include/demo/party_text.h", host_headers)
+        self.assertNotIn("source:include/demo/text_fit.h", host_headers)
         (self.folder / "identity_probe.h").write_text(IDENTITY_PROBE_HEADER)
         source = self.folder / "identity_probe.cpp"
         source.write_text(IDENTITY_PROBE)

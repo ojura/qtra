@@ -7,13 +7,13 @@
 // and a module's commands leave with the QObject that registered them. A name
 // registered again replaces the older command: a reloaded module takes over its
 // commands without restarting the desk. Modules of one registry layout share
-// one object (party_registry.h); the commands registered in an object of
+// one object (registries.h); the commands registered in an object of
 // another layout are not listed or run here.
 //
 // One console at a time watches every run, whoever starts it: the desk, the
 // countdown, a declared command's steps or the DJ agent. It hears the line, the
 // run's nesting, any output lines and the single outcome.
-#include "demo/party_registry.h"
+#include "demo/registries.h"
 
 #include <QHash>
 #include <QList>
@@ -29,7 +29,7 @@
 #include <optional>
 #include <vector>
 
-namespace party_scene {
+namespace party {
 
 // Case-folded, without Croatian diacritics, so /pomoć and /pomoc match.
 inline QString foldCommand(QString words)
@@ -394,4 +394,4 @@ private:
     QMetaObject::Connection consoleWatch_;
 };
 
-} // namespace party_scene
+} // namespace party

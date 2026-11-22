@@ -251,7 +251,7 @@ showing its error; the client never retries that GET automatically.
   tooltip as a window of its own, and on a Wayland session the compositor may
   put that window in a corner of the screen, far from the widget it explains.
   The stage's tooltip is one label in the window, in the desk's colours and
-  size (`tooltipStyle`), fitted by `party_text::fit`, opened below the pointer's
+  size (`tooltipStyle`), fitted by `text_fit::fit`, opened below the pointer's
   cursor (above it at the window's bottom) and kept inside the window. Every
   tooltip request of a widget in the window comes to it: a widget's `toolTip`,
   an item view's row by its tooltip role, and the chat's work marks, whose
@@ -452,7 +452,7 @@ Painting performs no network or file work; a failed cover keeps a musical placeh
 
 ## Text in boxes
 
-Every text box on the stage follows one rule, `include/demo/party_text.h`. Text
+Every text box on the stage follows one rule, `include/demo/text_fit.h`. Text
 takes the largest size, from its design size down to a minimum, at which it fits
 its box in at most a given number of lines. Text that does not fit even at the
 minimum size is cut at a whole word and ends with "…"; a single word longer than
@@ -461,7 +461,7 @@ it fits at, and chooses where its lines break: first at the end of a sentence,
 wherever that keeps the line count, then so the lines come out in a slight comb:
 each line a little longer than the next, or a little shorter (an inverse comb),
 whichever the words come closer to, with the first and last line apart by about
-an eighth of the box's width (`combSpread` in `include/demo/party_text.h`), less
+an eighth of the box's width (`combSpread` in `include/demo/text_fit.h`), less
 when the lines are too full to step by that much. So a block of lines does not
 read as cut to one length, and a last line does not hold one leftover word. A
 full stop after a number or a single letter ("21. studenoga", an initial) does
@@ -499,7 +499,7 @@ text that left its box, and `text.shortened` names text that was cut. The
 scene's tags and signs appear there too, under their names.
 
 ```sh
-(cd build/release && ctest -R party-text --output-on-failure)
+(cd build/release && ctest -R text-fit --output-on-failure)
 python3 -m unittest discover -s booth/tests -p test_stage.py -k every_text_box -k every_desk_text -v
 ```
 
@@ -661,7 +661,7 @@ cover a grey photograph without darkening it.
 
 ## Shared scene depth
 
-`include/demo/party_scene.h` owns a `partySceneDepth` QObject beneath the
+`include/demo/scene.h` owns a `sceneDepth` QObject beneath the
 existing CubeWidget. The separately loaded stage, dance, orbit, Möbius and audio
 modules of one registry identity discover that same object and register explicit
 owners (see [Registry identities](#registry-identities) for modules of different
@@ -677,7 +677,7 @@ Each fleet body, fleet name tag and each dancer, prop holder or scenery
 contribution is its own billboard. Wheels, hands, carried props and tram
 passengers stay with their body's drawing. A name tag is placed against the
 bounds its robot drew in the same frame, as the recorder measured them
-(`party_scene::placeTag`), so a carried prop, a pose or a change to the drawing
+(`scene::placeTag`), so a carried prop, a pose or a change to the drawing
 cannot separate the two. A walking robot's tag stands on the floor just in front
 of its wheels, so the floor rows in front of the robot never cover it. A flying
 robot's tag sits just above its rotors at its depth, because a carried record
@@ -720,7 +720,7 @@ while a photograph is shown. Status reports `overlayPaintMs` and
 
 Front actors are drawn above all of that. An actor submitted with
 `Frame::front()` leaves scene depth and goes to the front layer
-(`partySceneFront`), an always-on-top QOpenGLWidget over the stage pane that
+(`sceneFront`), an always-on-top QOpenGLWidget over the stage pane that
 Qt composites after the widgets' backing store. It is a child of the window,
 kept over the cube's rectangle, and is created when the first front actor
 arrives. Confetti, both the act's
@@ -778,7 +778,7 @@ owner; releases that need GL also require the cube's own current context.
 ### Coming on and going off
 
 Everything that comes onto the party screen or leaves it gradually does so by
-one rule, `party_scene::Fade` in `include/demo/party_scene.h`: 0.8 seconds
+one rule, `scene::Fade` in `include/demo/scene.h`: 0.8 seconds
 from hidden to shown and back, eased at both ends, from wherever it stands, so
 a change of mind halfway never jumps. Interface elements that answer the
 user's own typing, such as the Magic box's panel, use the rule's shorter
@@ -803,8 +803,8 @@ leaves it 40% to travel.
 
 ### Easing
 
-How every change eases over time is one policy, `party_scene::Ease` in
-`include/demo/party_scene.h`, read by the stage, the dance, the board and the
+How every change eases over time is one policy, `scene::Ease` in
+`include/demo/scene.h`, read by the stage, the dance, the board and the
 Qt animations of the stage's panels; how long a change takes stays with the
 change, and a fade takes `Fade`'s pace. A change that starts and ends at rest
 (every fade and crossfade, a queue card's passage, the lens's zoom and the
@@ -889,8 +889,8 @@ behind the props and the scenery by depth: EagleRed circles the disco ball
 through the fans' raised props instead of steering around them. A flyer
 changes sides of an actor it overlaps only beside it, never while drawn over
 it: every flyer's depth, the flying robots', a flying delivery's and its
-record's, goes through one rule, `party_scene::FlyerSides`
-(`include/demo/party_scene.h`). A flyer's depth comes from its floor point,
+record's, goes through one rule, `scene::FlyerSides`
+(`include/demo/scene.h`). A flyer's depth comes from its floor point,
 which need not lie under what it is drawn over; in the conga the drone leads
 the line on its wavy path, where its floor point and the leader's swap which
 is nearer twice in every wave while it hovers over the leader's prop. For each
@@ -957,7 +957,7 @@ as `lensButton`, whose `showsSetting` is false if the button's state ever
 differs from the setting; the board reports it as `focus.lensZoom`.
 
 The button is an act's control over the stage, and an act's control never
-covers one of the stage's panels or controls (`party_scene::placeControl` in
+covers one of the stage's panels or controls (`party::placeControl` in
 `formation.h`). Where a panel the stage shows meets the button's place, such
 as the karaoke card, the button moves up inside the board, its margin clear of
 the panel; while no place on the board keeps clear of them, it is not shown.
@@ -976,7 +976,7 @@ own set.
 The act does not know how large the cast draws its performers, so the stage
 places them. Every frame it measures what each robot draws, carried record
 included, and the regions repel it through a potential field
-(`party_scene::clearPush`), with 6 pixels to spare. The push follows the
+(`party::clearPush`), with 6 pixels to spare. The push follows the
 gradient of a smooth distance between the robot's box and each region, so it
 turns and shrinks continuously as the robot and the region move: a robot
 drifts around a region that moves, such as a dancer's raised prop, instead of
@@ -987,7 +987,7 @@ robot back toward its mark, and the drift follows the stage's motion rule, so it
 leaves an announced region before the text shows. A shown region is never
 covered: when the drift has not got far enough, or text appears already shown,
 as when the act changes, the robot moves off it at once by the shortest move
-(`party_scene::clearOffset`). How far ahead a robot starts to move depends on
+(`party::clearOffset`). How far ahead a robot starts to move depends on
 what the region is (the stage's `clearRules`). The act's text, which is never
 covered, counts as if it were wider on each side: 120u, or half the robot's
 width if that is more, for a robot on its mark, and 240u for the delivery
@@ -1145,7 +1145,7 @@ changed registry into the same reload, rebuilding the ones that were not named
 from their own sources against the host (`shared_closure` in
 `tools/agentctl.py`). A change to the scene reloads the audio, orbit, Möbius,
 stage and dance modules together; a change to the commands or the marks reloads
-the stage and the dance. `include/demo/party_registry.h` states the rule the
+the stage and the dance. `include/demo/registries.h` states the rule the
 three share.
 
 A module's `acquire` returns the cube's direct child with the registry's name
@@ -1314,12 +1314,12 @@ where a key leads on to its values), or a command typed with its argument. The
 row that runs is the one the first press was on, because the first click lists
 the rows again. The stage's status lists the whole rows in `commands.whole`. A row that the selection
 or the pointer rests on for 650 ms opens, wrapped over as many lines as it
-takes by `party_text::fit`: a command row to its whole help, a choice row to
+takes by `text_fit::fit`: a command row to its whole help, a choice row to
 its command's help below the choice, and a song row to its whole title and
 artist (two lines each) and how a description matched it. An open row stays
 open until the selection or the pointer has rested on another row; then the
 two change in one motion, the old row closing while the new one opens at the
-fade's pace (`party_scene::Fade`), with their texts crossfaded inside the
+fade's pace (`scene::Fade`), with their texts crossfaded inside the
 rows' heights, and the panel follows the rows in the same frame. The row the
 pointer or the selection is on keeps its place while rows above it change. A
 row is known by what it shows, so it stays open when typing replaces the list

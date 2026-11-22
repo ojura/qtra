@@ -5,8 +5,8 @@ folder holds all of it: the request service and its guest page in
 `booth/service/`, the stage and dance modules and their manifest `modules.json`
 in `booth/stage/`, their tests in `booth/tests/`, their docs in `booth/docs/`,
 and the DJ's desk, playbook and material at the top. The stage shares the scene
-compositor with the cube demo (`include/demo/party_scene.h`, which includes
-`party_text.h` and `party_registry.h`). These rules apply to every booth file
+compositor with the cube demo (`include/demo/scene.h`, which includes
+`text_fit.h` and `registries.h`). These rules apply to every booth file
 and to those shared headers, on top of the repository's `AGENTS.md`.
 
 ## Deploying
@@ -34,19 +34,19 @@ and to those shared headers, on top of the repository's `AGENTS.md`.
 Add a new case to the shared rule instead of fixing one box, one robot or one
 act:
 
-- every text box is fitted by `party_text::fit` (`include/demo/party_text.h`);
+- every text box is fitted by `text_fit::fit` (`include/demo/text_fit.h`);
 - a name tag is placed against the outline its robot drew in the same frame
-  (`party_scene::placeTag`);
+  (`scene::placeTag`);
 - an act publishes its text areas with its marks, from the same boxes it draws
   them with, and visiting performers keep clear of them.
 - whatever comes onto the party screen or leaves it does so by
-  `party_scene::Fade` (`include/demo/party_scene.h`): a scene actor through a
+  `scene::Fade` (`include/demo/scene.h`): a scene actor through a
   fade group (`Frame::group`), anything the stage paints or shows over the
   scene through `Fade::Level`; nothing states a fade's own duration. An
   element that goes to another place fades on its way (`Fade::pass`)
   instead of sliding the whole way;
-- every change over time takes its curve from `party_scene::Ease`
-  (`include/demo/party_scene.h`), painted or animated by Qt; a new kind of
+- every change over time takes its curve from `scene::Ease`
+  (`include/demo/scene.h`), painted or animated by Qt; a new kind of
   change gets its entry there.
 
 ## Module code
@@ -57,7 +57,7 @@ act:
   children's signals reach its members.
 - **Shared registries:** the scene, command and formation registries are named
   children of the host cube, one object per identity of their code
-  (`include/demo/party_registry.h`, `include/agent/shared_object.h`). Change
+  (`include/demo/registries.h`, `include/agent/shared_object.h`). Change
   them as freely as any other code: agentctl's reload and up bring every module
   that joins a changed registry in together.
 - **Shared headers:** each header in `booth/stage` and `include/demo` includes

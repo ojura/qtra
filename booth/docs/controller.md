@@ -199,7 +199,7 @@ pair follows from that binding and from the controller's answer:
 
 The stage's and the dance's callbacks build and delete widgets, which must not
 happen inside Qt's repaint. Both modules register the same guard,
-`party_scene::drawingGuard()` (`booth/stage/des_commands.h`): it refuses while
+`party::drawingGuard()` (`booth/stage/des_commands.h`): it refuses while
 `qtra::drawingWidget()` names a widget, and says whether that widget is the
 cube, whose paint the render executor runs in. `drawingWidget()` reads Qt's own
 marks of a drawing in progress (`include/agent/painting.h`): it names the cube
@@ -370,7 +370,7 @@ stays in force. A rule set to `null` is switched off.
 
 The seventh dance act, `matrix` (`/ples matrica`), draws the controller itself
 from a `DesMirror`, in the automatic rotation like any other act. The board
-(`include/demo/des_board.h`) knows only the matrix model; the party's view
+(`booth/stage/des_board.h`) knows only the matrix model; the party's view
 (`booth/stage/des_view.h`) gives it its place, the words it writes in Croatian
 and the floor in front of it. Where the board stands on the stage, what it
 covers, the song card in its cut, the enlarged flow of the rule in focus and

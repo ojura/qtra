@@ -20,7 +20,7 @@
 
 #include "agent/agent_abi.h"
 #include "cube_widget.h"
-#include "demo/party_scene.h"
+#include "demo/scene.h"
 #include "agent/module_handover.h"
 #include "scene_toggle.h"
 
@@ -88,7 +88,7 @@ out vec4 fragmentColor;
 
 void main()
 {
-    if (partyOutsideDepthSlice()) discard;
+    if (sceneOutsideDepthSlice()) discard;
     vec3 lightDirection = normalize(vec3(0.45, 0.8, 0.6));
     float diffuse = abs(dot(normalize(shadingNormal), lightDirection));
     fragmentColor = vec4(color.rgb * (0.30 + 0.70 * diffuse), color.a);
@@ -110,7 +110,7 @@ struct RingState {
     Band surface;
     Band edge;
     QOpenGLFunctions_3_3_Core* gl = nullptr;
-    QPointer<party_scene::Scene> scene;
+    QPointer<scene::Scene> scene;
     QPointer<QObject> sceneOwner;
     float radius = defaultRadius;
     float width = defaultWidth;
@@ -243,7 +243,7 @@ void uploadGeometry(RingState* state)
     uploadBand(state, state->edge, edgeVertices, edgeIndices);
 }
 
-void drawRing(const CubeWidget* cube, const party_scene::DepthSlice* slice)
+void drawRing(const CubeWidget* cube, const scene::DepthSlice* slice)
 {
     if (ring == nullptr || ring->gl == nullptr
         || QOpenGLContext::currentContext() != ring->owner) return;
@@ -257,7 +257,7 @@ void drawRing(const CubeWidget* cube, const party_scene::DepthSlice* slice)
     ring->program.setUniformValue("normalMatrix", model.normalMatrix());
     gl->glEnable(GL_DEPTH_TEST); gl->glDepthFunc(GL_LEQUAL); gl->glDisable(GL_CULL_FACE);
     if (!slice) {
-        party_scene::DepthSlice::disable(ring->program);
+        scene::DepthSlice::disable(ring->program);
         gl->glDisable(GL_BLEND); gl->glDepthMask(GL_TRUE);
         ring->program.setUniformValue("color", QVector4D(edgeColor, 1.0F));
         ring->edge.array.bind();
@@ -297,7 +297,7 @@ bool installRing(CubeWidget* cube, QString& error)
     state->gl->initializeOpenGLFunctions();
 
     if (!state->program.addShaderFromSourceCode(QOpenGLShader::Vertex, ringVertexShader)
-        || !state->program.addShaderFromSourceCode(QOpenGLShader::Fragment, party_scene::withDepthSlice(ringFragmentShader))
+        || !state->program.addShaderFromSourceCode(QOpenGLShader::Fragment, scene::withDepthSlice(ringFragmentShader))
         || !state->program.link()) {
         error = state->program.log();
         delete state;
@@ -321,13 +321,13 @@ bool installRing(CubeWidget* cube, QString& error)
 
     ring = state;
     state->sceneOwner = new QObject(cube);
-    state->sceneOwner->setObjectName(QStringLiteral("partyMobiusSceneOwner"));
-    auto* scene = party_scene::Scene::acquire(cube, state->sceneOwner);
+    state->sceneOwner->setObjectName(QStringLiteral("mobiusSceneOwner"));
+    auto* scene = scene::Scene::acquire(cube, state->sceneOwner);
     state->scene = scene;
-    party_scene::GeometryPasses passes;
+    scene::GeometryPasses passes;
     passes.opaque = [cube] { drawRing(cube, nullptr); };
     passes.translucentActive = [] { return ring && ring->alpha > 0; };
-    passes.translucent = [cube](const party_scene::DepthSlice& slice) { drawRing(cube, &slice); };
+    passes.translucent = [cube](const scene::DepthSlice& slice) { drawRing(cube, &slice); };
     scene->addGeometryOwner(state->sceneOwner, std::move(passes));
     cube->update();
     return true;

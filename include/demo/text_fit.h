@@ -1,16 +1,16 @@
 #pragma once
 
-// One rule for every text box on the party stage. Text takes the largest size,
-// from its design size down to a minimum, at which it fits its box in at most a
-// given number of lines. Text that does not fit even at the minimum size is cut
-// at a whole word and ends with "…"; a single word longer than a line is cut
-// inside the word. Text that wraps keeps the size and the line count it fits at,
-// and its lines break at the end of a sentence wherever that keeps them, then in a
-// slight comb: each line a little longer than the next, or a little shorter (an
-// inverse comb), whichever the words come closer to, so the lines are neither cut
-// to one length nor left with one word on the last. The same
-// layout measures the text and draws it, so what is drawn is what was measured,
-// and a Fit says whether it stayed inside its box.
+// One rule for every text box that the scene and the booth's stage draw. Text
+// takes the largest size, from its design size down to a minimum, at which it
+// fits its box in at most a given number of lines. Text that does not fit even
+// at the minimum size is cut at a whole word and ends with "…"; a single word
+// longer than a line is cut inside the word. Text that wraps keeps the size and
+// the line count it fits at, and its lines break at the end of a sentence
+// wherever that keeps them, then in a slight comb: each line a little longer
+// than the next, or a little shorter (an inverse comb), whichever the words
+// come closer to, so the lines are neither cut to one length nor left with one
+// word on the last. The same layout measures the text and draws it, so what is
+// drawn is what was measured, and a Fit says whether it stayed inside its box.
 // Formats can set parts of the text apart, such as a key in bold and colour
 // before what it does; they take part in the measuring as well.
 //
@@ -32,10 +32,10 @@
 #include <cmath>
 #include <memory>
 
-namespace party_text {
+namespace text_fit {
 
-// A box as the party's modules report it in their status: [x, y, width,
-// height], and back.
+// A box as the modules report it in their status: [x, y, width, height], and
+// back.
 inline QJsonArray rectJson(const QRectF& r) { return QJsonArray{r.x(), r.y(), r.width(), r.height()}; }
 inline QRectF rectFromJson(const QJsonArray& a)
 {
@@ -408,4 +408,4 @@ inline QJsonObject record(const Fit& fit)
             {QStringLiteral("shortened"), fit.shortened}, {QStringLiteral("fits"), fit.fits}};
 }
 
-} // namespace party_text
+} // namespace text_fit

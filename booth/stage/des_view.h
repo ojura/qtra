@@ -30,8 +30,8 @@
 // with it; the docks keep their places as fractions of the pane's width, so a
 // resize moves them all at once.
 #include "agent/discrete_events.h"
-#include "demo/des_board.h"
-#include "demo/party_scene.h"
+#include "des_board.h"
+#include "demo/scene.h"
 #include "formation.h"
 
 #include <QJsonArray>
@@ -42,7 +42,7 @@
 #include <cmath>
 #include <vector>
 
-namespace party_scene {
+namespace party {
 
 class DesView {
 public:
@@ -99,7 +99,7 @@ public:
         g.area.dockedBottom = h * (dockedBottomBefore - (boardTopBefore - boardTop));
         // Just behind the performers on the docks: the set is behind the
         // board, and the robots and their props in front of it.
-        g.area.depth = groundDepth((g.dockY - h * depthAboveDocks) / h);
+        g.area.depth = scene::groundDepth((g.dockY - h * depthAboveDocks) / h);
         return g;
     }
     // Where the stage shows the song card: inside the board's cut.
@@ -118,7 +118,7 @@ public:
         return QRectF(g.area.board.right() - margin - side, g.area.board.bottom() - margin - side, side, side);
     }
     // Where the button may stand when the stage shows a panel over its place
-    // (party_scene::placeControl): inside the board by its margin, and its
+    // (party::placeControl): inside the board by its margin, and its
     // margin away from the panel.
     struct ControlRoom { QRectF wanted, limit; double gap = 0; };
     static ControlRoom lensButtonRoom(double w, double h)
@@ -163,7 +163,7 @@ public:
         cover(marks, g.area.board, songCard(g.area.unit));
         return marks;
     }
-    void submit(Frame& frame, const DesMirror& des, double w, double h, double t, double pulse, double ratio)
+    void submit(scene::Frame& frame, const DesMirror& des, double w, double h, double t, double pulse, double ratio)
     {
         prepare(des, w, h, ratio);
         ease(t);
@@ -204,8 +204,8 @@ public:
             const auto ripples = [&](QPointF c, double rx, double ry, QColor colour, const DesMirror::Resource& resource) {
                 for (const double since : {age(resource.lastTaken), age(resource.lastReleased) - F::returnDelay}) {
                     if (since < 0 || since > F::rippleSeconds) continue;
-                    const double q = since / F::rippleSeconds, grow = 1 + F::rippleGrow * Ease::inOut(q);
-                    ellipse(c, rx * grow, ry * grow, colour, F::rippleAlpha * (1 - Ease::steady(q)), 0, F::ripplePen);
+                    const double q = since / F::rippleSeconds, grow = 1 + F::rippleGrow * scene::Ease::inOut(q);
+                    ellipse(c, rx * grow, ry * grow, colour, F::rippleAlpha * (1 - scene::Ease::steady(q)), 0, F::ripplePen);
                 }
             };
             bool out = false;
@@ -235,7 +235,7 @@ public:
                 } else {
                     p.setPen(DesBoard::stroke(colour, F::arcAlpha, F::arcPen * k)); p.setBrush(Qt::NoBrush);
                     p.drawArc(QRectF(middle - QPointF(F::centreRx * k, F::centreRy * k), QSizeF(2 * F::centreRx * k, 2 * F::centreRy * k)),
-                              int(-t * F::arcDegreesPerSecond * arcUnits) % (360 * arcUnits), int(F::arcSweep * arcUnits));
+                              int(-t * F::arcDegreesPerSecond * scene::arcUnits) % (360 * scene::arcUnits), int(F::arcSweep * scene::arcUnits));
                 }
                 ripples(middle, F::centreRx * k, F::centreRy * k, colour, resource);
                 const auto& name = board_.words(resource.label, F::namePixels * k, white, ratio, true);
@@ -324,12 +324,12 @@ private:
         }
     }
     // Moves each dock towards its place, the same share of the way in the
-    // same time whatever the frame rate (party_scene::Ease::approach).
+    // same time whatever the frame rate (scene::Ease::approach).
     void ease(double t)
     {
         const double step = lastEase_ < 0 || t < lastEase_ ? std::numeric_limits<double>::infinity() : t - lastEase_;
         lastEase_ = t;
-        const double share = Ease::approach(step, dockSeconds);
+        const double share = scene::Ease::approach(step, dockSeconds);
         for (auto& dock : docks_) dock.at += (dock.target - dock.at) * share;
     }
 
@@ -340,4 +340,4 @@ private:
     int centre_ = -1;
 };
 
-} // namespace party_scene
+} // namespace party

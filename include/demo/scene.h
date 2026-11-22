@@ -1,12 +1,14 @@
 #pragma once
 
-// Shared by the separately loaded party modules. The registry lives in the
-// cube's QObject tree, once per registry layout (party_registry.h), not in a
-// DSO-local static. The host retains loaded DSOs, so the creating owner's
-// inline vtable remains valid across independent reloads.
+// Shared by the separately loaded modules that draw into the cube's scene: the
+// cube demo's audio pulse, orbit and Möbius ring, and the booth's stage and
+// dance. The registry lives in the cube's QObject tree, once per identity of
+// its code (registries.h), not in a DSO-local static. The host retains loaded
+// DSOs, so the creating owner's inline vtable remains valid across independent
+// reloads.
 #include "cube_widget.h"
-#include "demo/party_registry.h"
-#include "demo/party_text.h"
+#include "demo/registries.h"
+#include "demo/text_fit.h"
 
 #include <QByteArray>
 #include <QEasingCurve>
@@ -47,18 +49,19 @@
 #include <utility>
 #include <vector>
 
-namespace party_scene {
+namespace scene {
 
 
 // QPainter's arcs measure angles in sixteenths of a degree.
 inline constexpr int arcUnits = 16;
-// Time units: the party's clocks count milliseconds or nanoseconds.
+// Time units: the clocks of the modules that share the scene count
+// milliseconds or nanoseconds.
 inline constexpr int msPerSecond = 1000;
 inline constexpr double nsPerMs = 1e6;
 // Seconds since the clock's last lap, starting it on the first; restarts it.
 inline double lapSeconds(QElapsedTimer& clock) { return clock.isValid() ? clock.restart() / double(msPerSecond) : (clock.start(), 0.0); }
 
-// How the party eases a change over time: one policy for the stage's, the
+// How a change eases over time: one policy for the booth stage's, the
 // dance's and the board's painting and for the Qt animations of the stage's
 // panels. Each kind of change reads its curve here; how long it takes stays
 // with the change, and a fade takes Fade's pace.
@@ -107,7 +110,7 @@ struct Ease {
     static QEasingCurve scrollToNew() { return QEasingCurve::InOutCubic; }
 };
 
-// How things come onto the party screen and leave it: one rule for every fade
+// How things come onto the screen and leave it: one rule for every fade
 // there, whether the scene composites it (a fade group, Frame::group) or the
 // stage paints it over the scene (Fade::Level). A fade takes `seconds` from
 // hidden to shown and back, eased at both ends (Ease::inOut).
@@ -120,7 +123,7 @@ struct Fade {
     // only travelShare of the way, fading as it goes: it fades out at its old
     // place while moving travelShare of the way towards the new one, and fades
     // in at the new place from travelShare of the way back. A full slide
-    // across the party screen is a large motion for someone watching it; this
+    // across the screen is a large motion for someone watching it; this
     // keeps the cue of where an element went without that motion. The Magic
     // box panel unfolds the same share of its height.
     static constexpr double travelShare = .4;
@@ -158,7 +161,7 @@ struct Fade {
 // One tilted ground plane under the host's perspective camera. Its reciprocal
 // view depth is affine in screen y (a fraction of the height): at cubeRow it
 // is the cube's depth, it grows by slope per height, and it stays between
-// farthest and nearest. The fragment shaders' partyGroundDepth()
+// farthest and nearest. The fragment shaders' sceneGroundDepth()
 // (withDepthSlice) and the scene's ground rows read these values too.
 struct GroundPlane { static constexpr double cubeRow = .65, slope = .40, farthest = 18, nearest = 2.5; };
 inline float groundDepth(double y)
@@ -181,52 +184,52 @@ struct DepthSlice {
     QVector2D depthRange{0.F, 1.F};
     void apply(QOpenGLShaderProgram& program) const
     {
-        program.setUniformValue("partyClipEnabled", 1);
-        program.setUniformValue("partyClipPart", int(part));
-        program.setUniformValue("partyClipBounds", QVector2D(nearDepth, farDepth));
-        program.setUniformValue("partyProjection", QVector2D(projection(2, 2), projection(2, 3)));
-        program.setUniformValue("partyViewport", viewport);
-        program.setUniformValue("partyDepthRange", depthRange);
-        program.setUniformValue("partyCameraDistance", cubeViewDistance);
+        program.setUniformValue("sceneClipEnabled", 1);
+        program.setUniformValue("sceneClipPart", int(part));
+        program.setUniformValue("sceneClipBounds", QVector2D(nearDepth, farDepth));
+        program.setUniformValue("sceneProjection", QVector2D(projection(2, 2), projection(2, 3)));
+        program.setUniformValue("sceneViewport", viewport);
+        program.setUniformValue("sceneDepthRange", depthRange);
+        program.setUniformValue("sceneCameraDistance", cubeViewDistance);
     }
-    static void disable(QOpenGLShaderProgram& program) { program.setUniformValue("partyClipEnabled", 0); }
+    static void disable(QOpenGLShaderProgram& program) { program.setUniformValue("sceneClipEnabled", 0); }
 };
 
 inline QByteArray withDepthSlice(const char* fragmentSource)
 {
     static constexpr auto declarations = R"glsl(
-uniform int partyClipEnabled;
-uniform int partyClipPart;
-uniform vec2 partyClipBounds;
-uniform vec2 partyProjection;
-uniform vec4 partyViewport;
-uniform vec2 partyDepthRange;
-uniform float partyCameraDistance;
-float partyGroundDepth() {
-    float y = 1.0 - (gl_FragCoord.y - partyViewport.y) / partyViewport.w;
-    return 1.0 / clamp(1.0 / partyCameraDistance + (y - PARTY_GROUND_ROW) * PARTY_GROUND_SLOPE, 1.0 / PARTY_GROUND_FARTHEST, 1.0 / PARTY_GROUND_NEAREST);
+uniform int sceneClipEnabled;
+uniform int sceneClipPart;
+uniform vec2 sceneClipBounds;
+uniform vec2 sceneProjection;
+uniform vec4 sceneViewport;
+uniform vec2 sceneDepthRange;
+uniform float sceneCameraDistance;
+float sceneGroundDepth() {
+    float y = 1.0 - (gl_FragCoord.y - sceneViewport.y) / sceneViewport.w;
+    return 1.0 / clamp(1.0 / sceneCameraDistance + (y - SCENE_GROUND_ROW) * SCENE_GROUND_SLOPE, 1.0 / SCENE_GROUND_FARTHEST, 1.0 / SCENE_GROUND_NEAREST);
 }
-bool partyOutsideGroundInterval() {
-    if (partyClipEnabled == 0) return false;
-    float g = partyGroundDepth();
-    return !(g > partyClipBounds.x && g <= partyClipBounds.y);
+bool sceneOutsideGroundInterval() {
+    if (sceneClipEnabled == 0) return false;
+    float g = sceneGroundDepth();
+    return !(g > sceneClipBounds.x && g <= sceneClipBounds.y);
 }
-bool partyOutsideDepthSlice() {
-    if (partyClipEnabled == 0) return false;
-    float z = (gl_FragCoord.z - partyDepthRange.x) / (partyDepthRange.y - partyDepthRange.x);
-    float d = partyProjection.y / (2.0 * z - 1.0 + partyProjection.x);
-    float n = partyClipBounds.x, f = partyClipBounds.y;
-    float b = clamp(partyGroundDepth(), n, f);
-    if (partyClipPart == 1) n = b;
-    if (partyClipPart == 2) f = b;
+bool sceneOutsideDepthSlice() {
+    if (sceneClipEnabled == 0) return false;
+    float z = (gl_FragCoord.z - sceneDepthRange.x) / (sceneDepthRange.y - sceneDepthRange.x);
+    float d = sceneProjection.y / (2.0 * z - 1.0 + sceneProjection.x);
+    float n = sceneClipBounds.x, f = sceneClipBounds.y;
+    float b = clamp(sceneGroundDepth(), n, f);
+    if (sceneClipPart == 1) n = b;
+    if (sceneClipPart == 2) f = b;
     return !(d > n && d <= f);
 }
 )glsl";
     // The ground plane's values come from GroundPlane, written as GLSL floats.
     const auto glsl = [](double value) { return QByteArray::number(value, 'f', 6); };
     QByteArray ground(declarations);
-    ground.replace("PARTY_GROUND_ROW", glsl(GroundPlane::cubeRow)).replace("PARTY_GROUND_SLOPE", glsl(GroundPlane::slope))
-          .replace("PARTY_GROUND_FARTHEST", glsl(GroundPlane::farthest)).replace("PARTY_GROUND_NEAREST", glsl(GroundPlane::nearest));
+    ground.replace("SCENE_GROUND_ROW", glsl(GroundPlane::cubeRow)).replace("SCENE_GROUND_SLOPE", glsl(GroundPlane::slope))
+          .replace("SCENE_GROUND_FARTHEST", glsl(GroundPlane::farthest)).replace("SCENE_GROUND_NEAREST", glsl(GroundPlane::nearest));
     QByteArray result(fragmentSource);
     const auto version = result.indexOf("#version");
     const auto end = version < 0 ? -1 : result.indexOf('\n', version);
@@ -653,7 +656,7 @@ public:
     std::vector<Sprite> sprites;
     std::vector<TagPlacement> tags;
     QString error;
-    QJsonObject text;       // fitted text items by name (party_text::record)
+    QJsonObject text;       // fitted text items by name (text_fit::record)
 private:
     void record(const QString& name, float depth, const std::function<void(QPainter&)>& draw, bool ground, bool front)
     {
@@ -700,7 +703,7 @@ public:
     static constexpr int frontVertexFloats = 5;
     explicit FrontLayer(QWidget* parent) : QOpenGLWidget(parent)
     {
-        setObjectName(QStringLiteral("partySceneFront"));
+        setObjectName(QStringLiteral("sceneFront"));
         setAttribute(Qt::WA_AlwaysStackOnTop); setAttribute(Qt::WA_TransparentForMouseEvents);
         setAttribute(Qt::WA_NoSystemBackground); setAutoFillBackground(false); setFocusPolicy(Qt::NoFocus);
         QSurfaceFormat surface = format();
@@ -846,19 +849,19 @@ void main() {
 
 // A name tag: text on its own dark rounded backing, so it stays readable over
 // any scene content. Its text follows the shared fitting rule
-// (include/demo/party_text.h), in one line no wider than maxWidth; the tag is
+// (include/demo/text_fit.h), in one line no wider than maxWidth; the tag is
 // as wide as its fitted text.
 // A tag is tagHeight of its font's height tall; its text shrinks to at least
 // tagSmallestShare of the font's size, never below tagSmallestPixels; the
 // text stands tagInset of the tag's height inside each end; its edge is
 // tagEdge of its height wide, at least one pixel.
-inline constexpr double tagHeight = 1.32, tagSmallestShare = .75, tagSmallestPixels = 10, tagInset = .35, tagEdge = .05, tagUnbounded = party_text::unbounded;
+inline constexpr double tagHeight = 1.32, tagSmallestShare = .75, tagSmallestPixels = 10, tagInset = .35, tagEdge = .05, tagUnbounded = text_fit::unbounded;
 inline QColor tagBacking() { return QColor(7, 12, 24, 216); }
 inline double tagSmallestText(const QFont& font) { return std::max(tagSmallestPixels, font.pixelSize() * tagSmallestShare); }
 inline QSizeF tagSize(const QFont& font, const QString& text, double maxWidth = tagUnbounded)
 {
     const QFontMetricsF metrics(font);
-    const auto words = party_text::fit(text, font, QRectF(0, 0, maxWidth, metrics.height() * tagHeight), Qt::AlignCenter, 1, tagSmallestText(font));
+    const auto words = text_fit::fit(text, font, QRectF(0, 0, maxWidth, metrics.height() * tagHeight), Qt::AlignCenter, 1, tagSmallestText(font));
     return {words.bounds.width() + metrics.height(), metrics.height() * tagHeight};
 }
 
@@ -910,16 +913,16 @@ inline void addTag(Frame& frame, const QString& name, float depth, QPointF topCe
 {
     const QSizeF size = tagSize(font, text, maxWidth);
     const QRectF box(topCenter.x() - size.width() / 2, topCenter.y(), size.width(), size.height());
-    const auto words = party_text::fit(text, font, box.adjusted(size.height() * tagInset, 0, -size.height() * tagInset, 0), Qt::AlignCenter, 1,
+    const auto words = text_fit::fit(text, font, box.adjusted(size.height() * tagInset, 0, -size.height() * tagInset, 0), Qt::AlignCenter, 1,
                                        tagSmallestText(font));
     const auto recorded = frame.sprites.size();
     frame.add(name, depth, [&](QPainter& p) {
         p.setPen(QPen(edge, std::max(1.0, size.height() * tagEdge))); p.setBrush(tagBacking());
         p.drawRoundedRect(box, size.height() / 2, size.height() / 2);
-        p.setPen(ink); party_text::draw(p, words);
+        p.setPen(ink); text_fit::draw(p, words);
     });
     // A tag outside the frame records no sprite, and its text is not reported.
-    if (frame.sprites.size() > recorded) frame.text.insert(name, party_text::record(words));
+    if (frame.sprites.size() > recorded) frame.text.insert(name, text_fit::record(words));
 }
 
 // The rule for an actor that flies over others: it changes sides of an actor
@@ -1014,8 +1017,9 @@ private:
 // with depth testing off). That holds from the first to the last module of a
 // rolling reload in which a layout changed.
 class Scene final : public QObject {
-    // The scene is one object the party's modules share (include/agent/shared_object.h).
-    QTRA_SHARED_OBJECT("partySceneDepth");
+    // The scene is one object that the modules drawing into it share
+    // (include/agent/shared_object.h).
+    QTRA_SHARED_OBJECT("sceneDepth");
 public:
     using Provider = std::function<void(Frame&)>;
     // The cube's scene made from this module's code, created when there is
@@ -1052,7 +1056,7 @@ public:
                 {QStringLiteral("name"), sprite.name}, {QStringLiteral("depth"), sprite.depth},
                 {QStringLiteral("ground"), sprite.ground}, {QStringLiteral("front"), sprite.front},
                 {QStringLiteral("group"), sprite.group}, {QStringLiteral("opacity"), sprite.opacity},
-                {QStringLiteral("bounds"), party_text::rectJson(sprite.bounds)}});
+                {QStringLiteral("bounds"), text_fit::rectJson(sprite.bounds)}});
         };
         list(sprites_);
         list(frontSprites_);
@@ -1062,8 +1066,8 @@ public:
             {QStringLiteral("side"), tag.side == TagSide::Above ? QStringLiteral("above") : QStringLiteral("below")},
             {QStringLiteral("gap"), tag.side == TagSide::Above ? tag.ownerBounds.top() - tag.box.bottom()
                                                                : tag.box.top() - tag.ownerBounds.bottom()},
-            {QStringLiteral("overlaps"), tag.overlaps}, {QStringLiteral("box"), party_text::rectJson(tag.box)},
-            {QStringLiteral("ownerBounds"), party_text::rectJson(tag.ownerBounds)}});
+            {QStringLiteral("overlaps"), tag.overlaps}, {QStringLiteral("box"), text_fit::rectJson(tag.box)},
+            {QStringLiteral("ownerBounds"), text_fit::rectJson(tag.ownerBounds)}});
         QJsonObject fades;
         for (const auto& [name, group] : groups_)
             fades.insert(name, QJsonObject{{QStringLiteral("shown"), group.level.value()}, {QStringLiteral("present"), group.present},
@@ -1193,7 +1197,7 @@ uniform float opacity;
 noperspective in vec2 texCoord;
 out vec4 color;
 void main() {
-    if (groundSurface != 0 ? partyOutsideGroundInterval() : partyOutsideDepthSlice()) discard;
+    if (groundSurface != 0 ? sceneOutsideGroundInterval() : sceneOutsideDepthSlice()) discard;
     // The atlas holds premultiplied colour, so the sprite's opacity scales
     // all four channels. A fading sprite has no opaque pixels: it is drawn
     // in the translucent passes only.
@@ -1654,4 +1658,4 @@ void main() {
     QJsonObject text_;
 };
 
-} // namespace party_scene
+} // namespace scene

@@ -551,13 +551,13 @@ set_target_properties(agent_snippet_soliloquy_intermission PROPERTIES
     PREFIX "" OUTPUT_NAME "agent_snippet_soliloquy_intermission")
 agent_module(agent_snippet_soliloquy_intermission)
 
-# The party stage's shared text-fitting rule (include/demo/party_text.h), on its own.
-add_executable(party_text_selftest tests/party_text_selftest.cpp)
-target_include_directories(party_text_selftest PRIVATE include)
-target_link_libraries(party_text_selftest PRIVATE Qt6::Gui)
-target_compile_options(party_text_selftest PRIVATE -Wall -Wextra -Wpedantic)
-add_test(NAME party-text COMMAND party_text_selftest)
-set_tests_properties(party-text PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
+# The shared text-fitting rule (include/demo/text_fit.h), on its own.
+add_executable(text_fit_selftest tests/text_fit_selftest.cpp)
+target_include_directories(text_fit_selftest PRIVATE include)
+target_link_libraries(text_fit_selftest PRIVATE Qt6::Gui)
+target_compile_options(text_fit_selftest PRIVATE -Wall -Wextra -Wpedantic)
+add_test(NAME text-fit COMMAND text_fit_selftest)
+set_tests_properties(text-fit PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 
 add_library(agent_snippet_jack_in_the_box MODULE snippets/jack_in_the_box.cpp)
 target_include_directories(agent_snippet_jack_in_the_box PRIVATE include src)

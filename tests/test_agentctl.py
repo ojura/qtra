@@ -794,7 +794,7 @@ class ReloadOrderTests(unittest.TestCase):
         self.assertEqual([r["supersedes"] for r in results], ["4", "5"])
 
 
-SCENE_HEADER = "source:include/demo/party_scene.h"
+SCENE_HEADER = "source:include/demo/scene.h"
 
 
 class SharedClosureTests(unittest.TestCase):
@@ -840,7 +840,7 @@ class SharedClosureTests(unittest.TestCase):
 
     @staticmethod
     def scene(identity: str) -> list[dict]:
-        return [{"object": "partySceneDepth", "header": SCENE_HEADER, "identity": identity}]
+        return [{"object": "sceneDepth", "header": SCENE_HEADER, "identity": identity}]
 
     class Host:
         def __init__(self, modules: list[dict], installed: dict[str, str], index: list[tuple[str, str, list[str]]],
@@ -888,14 +888,14 @@ class SharedClosureTests(unittest.TestCase):
         dance = self.module("5", "dance", "booth/stage/dance.cpp", self.scene("a" * 16), (SCENE_HEADER,))
         other = self.module("6", "clock", "snippets/clock.cpp", [])
         host = self.Host([audio, stage, dance, other], {"audio": "1", "stage": "4", "dance": "5", "clock": "6"},
-                         [("partySceneDepth", "a" * 16, [audio["path"], stage["path"], dance["path"]])], self.names)
+                         [("sceneDepth", "a" * 16, [audio["path"], stage["path"], dance["path"]])], self.names)
         new_stage = self.elf("stage.so", self.record("booth/stage/stage.cpp", self.scene("b" * 16), (SCENE_HEADER,)))
         shared = shared_closure(host, [new_stage], ["4"], rebuild=self.rebuild_to("b" * 16))
         self.assertNotIn("refused", shared)
         self.assertEqual(sorted(self.rebuilt), ["1", "5"])
         self.assertEqual([(a["replace"], a["action"]) for a in shared["added"]], [("1", "rebuilt"), ("5", "rebuilt")])
-        self.assertTrue(all("joins partySceneDepth at " + "a" * 16 in a["reasons"][0] for a in shared["added"]))
-        self.assertEqual(shared["objects"], {"partySceneDepth": "b" * 16})
+        self.assertTrue(all("joins sceneDepth at " + "a" * 16 in a["reasons"][0] for a in shared["added"]))
+        self.assertEqual(shared["objects"], {"sceneDepth": "b" * 16})
         self.assertEqual(shared["checkout"], str(self.tree))
         self.assertEqual(shared["splits"], [])
         # The set comes up in the order the host first loaded the modules.
@@ -907,7 +907,7 @@ class SharedClosureTests(unittest.TestCase):
         stage = self.module("4", "stage", "booth/stage/stage.cpp", self.scene("a" * 16), (SCENE_HEADER,))
         dance = self.module("5", "dance", "booth/stage/dance.cpp", self.scene("a" * 16), (SCENE_HEADER,))
         host = self.Host([stage, dance], {"stage": "4", "dance": "5"},
-                         [("partySceneDepth", "a" * 16, [stage["path"], dance["path"]])], self.names)
+                         [("sceneDepth", "a" * 16, [stage["path"], dance["path"]])], self.names)
         new_stage = self.elf("stage.so", self.record("booth/stage/stage.cpp", self.scene("b" * 16), (SCENE_HEADER,)))
         shared = shared_closure(host, [new_stage], ["4"], plan_only=True, rebuild=self.rebuild_to("b" * 16))
         self.assertEqual(self.rebuilt, [])
@@ -929,8 +929,8 @@ class SharedClosureTests(unittest.TestCase):
         stage = self.module("4", "stage", "booth/stage/stage.cpp", self.scene("b" * 16), (SCENE_HEADER,))
         dance = self.module("5", "dance", "booth/stage/dance.cpp", self.scene("b" * 16), (SCENE_HEADER,))
         host = self.Host([old, stage, dance], {"stage": "4", "dance": "5"},
-                         [("partySceneDepth", "a" * 16, [old["path"]]),
-                          ("partySceneDepth", "b" * 16, [stage["path"], dance["path"]])], self.names)
+                         [("sceneDepth", "a" * 16, [old["path"]]),
+                          ("sceneDepth", "b" * 16, [stage["path"], dance["path"]])], self.names)
         new_dance = self.elf("dance.so", self.record("booth/stage/dance.cpp", self.scene("b" * 16), (SCENE_HEADER,)))
         shared = shared_closure(host, [new_dance], ["5"], rebuild=self.rebuild_to("b" * 16))
         self.assertNotIn("refused", shared)
@@ -944,14 +944,14 @@ class SharedClosureTests(unittest.TestCase):
                  self.elf("dance.so", self.record("booth/stage/dance.cpp", self.scene("b" * 16), (SCENE_HEADER,)))]
         refused = shared_closure(host, files, [None, None])
         self.assertIn("built from different code of a shared object", refused["refused"])
-        self.assertEqual(refused["splits"][0]["object"], "partySceneDepth")
+        self.assertEqual(refused["splits"][0]["object"], "sceneDepth")
         allowed = shared_closure(host, files, [None, None], allow_split=True)
         self.assertNotIn("refused", allowed)
         self.assertEqual(len(allowed["splits"]), 1)
 
     def test_a_split_that_remains_after_the_rebuild_is_refused(self) -> None:
         dance = self.module("5", "dance", "booth/stage/dance.cpp", self.scene("a" * 16), (SCENE_HEADER,))
-        host = self.Host([dance], {"dance": "5"}, [("partySceneDepth", "a" * 16, [dance["path"]])], self.names)
+        host = self.Host([dance], {"dance": "5"}, [("sceneDepth", "a" * 16, [dance["path"]])], self.names)
         new_stage = self.elf("stage.so", self.record("booth/stage/stage.cpp", self.scene("b" * 16), (SCENE_HEADER,)))
         refused = shared_closure(host, [new_stage], [None], rebuild=self.rebuild_to("c" * 16))
         self.assertEqual(self.rebuilt, ["5"])
@@ -961,7 +961,7 @@ class SharedClosureTests(unittest.TestCase):
 
     def test_a_reload_refused_for_a_shared_object_hands_over_and_runs_nothing(self) -> None:
         dance = self.module("5", "dance", "booth/stage/dance.cpp", self.scene("a" * 16), (SCENE_HEADER,))
-        host = self.Host([dance], {"dance": "5"}, [("partySceneDepth", "a" * 16, [dance["path"]])], self.names)
+        host = self.Host([dance], {"dance": "5"}, [("sceneDepth", "a" * 16, [dance["path"]])], self.names)
         new_stage = self.elf("stage.so", self.record("booth/stage/stage.cpp", self.scene("b" * 16), (SCENE_HEADER,)))
         host.subscribe = lambda prefixes, on_event=None: None
         answer = host.request
