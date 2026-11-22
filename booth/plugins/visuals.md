@@ -65,28 +65,25 @@ its exact occurrence returns.
 
 ## Build and preview silently
 
-Use the repository's configured build and host-matched modules. Once the normal
-host/stage dependencies are built, only the dance target needs rebuilding:
+For guest-facing previews, bring up the booth manifest on a private Xvfb display.
+The renderer is the real waterfall; its PulseAudio input is synthetic. The stage
+uses a local HTTP fixture. The capture waits for audio samples and drawn frames
+and checks that the renderer has hidden the demo cube. It reads the displayed
+pixels, including the guest panel, rather than asking Qt to repaint a widget.
+
+From the repository root, with the configured booth modules built, run:
 
 ```sh
-cmake --build build/release --target agent_snippet_party_dance --parallel 2
-PARTY_DANCE_CAPTURE=/tmp/dj-visual-preview \
-  python3 -m unittest discover -s booth/tests -p test_dance.py -v
-convert /tmp/dj-visual-preview.disco.png -resize 1280x800 \
-  /tmp/dj-visual-preview.disco-small.png
+python3 booth/tests/capture_booth.py --acts /tmp/dance-preview
+python3 booth/tests/capture_booth.py /tmp/board-preview
 ```
 
-The test owns an Xvfb display, qtra host, HTTP fixture, temporary state file and
-synthetic beat socket. It never loads the live audio analyzer or contacts a
-Spotify account. Its captures are actual private native renders, including the
-guest panel. The prefix produces `.disco.png`, `.bottles.png`, `.dandelion.png`,
-`.streamers.png`, `.conga.png`, `.stadium.png`, `.kolo.png` and `.tram.png`. Inspect the native render and
-the exact smaller resample, then delete the generated preview files.
-
-`RUNTIME_AGENT_TEST_BUILD_DIR` selects another built tree. The required host and
-stage setup is described in [the maintained party-stage guide](../docs/stage.md).
-Omit `PARTY_DANCE_CAPTURE` when only a state/protocol change needs validation;
-the same test command then runs without creating previews.
+Use a new output directory for each run. The first writes each act at display
+size, plus the bottles and dandelion themes. The second writes a full frame
+for each enlarged controller flow and `lenses.png`, a montage of the lens
+regions. The script uses Pillow with XCB support. `RUNTIME_AGENT_TEST_BUILD_DIR`
+selects another built tree. For isolated protocol and layout tests, see the
+[party-stage guide](../docs/stage.md).
 
 ## Reuse and extend
 

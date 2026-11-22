@@ -75,8 +75,26 @@ class PartyReload(unittest.TestCase):
     def executors(self) -> dict:
         return {str(m["id"]): m.get("lastExecutor") for m in self.client.request("module.list", {})}
 
-    def test_the_manifest_brings_every_module_up(self) -> None:
+    def up_for_preview(self) -> dict:
+        """Use the booth manifest and a private Pulse source for presentation captures."""
+        self.stage.state["scene"]["audioStyle"] = "waterfall"
+        self.stage.write_state()
         modules = self.up()
+        audio = modules["agent_snippet_audio_pulse.so"]["id"]
+
+        def drawn():
+            status = self.run_module(audio, "render")
+            self.assertTrue(status["installed"], status)
+            self.assertEqual(status["configuredDevice"], self.stage.audio_device)
+            self.assertEqual(status["style"], "waterfall")
+            self.assertEqual(status["cubeScale"], 0)
+            return status["captureHops"] > 4 and status["framesPrepared"] > 1
+
+        self.stage.eventually(drawn, "the private waterfall did not start drawing", seconds=20)
+        return modules
+
+    def test_the_manifest_brings_every_module_up(self) -> None:
+        modules = self.up_for_preview()
         # The fixture ran the orbit and Möbius modules from their build
         # outputs, and loaded the stage without running it: a generation that
         # never ran installed nothing, so up loads a stage of its own.

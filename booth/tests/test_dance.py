@@ -187,9 +187,6 @@ class PartyDance(unittest.TestCase):
         # renders the multisampled scene in software, so allow half a second.
         time.sleep(.5)
         self.assertGreater(self.run_dance()["frames"], active["frames"] + 2, "animation timer stopped")
-        capture = os.environ.get("PARTY_DANCE_CAPTURE")
-        if capture:
-            self.stage.capture_window(str(Path(capture).with_suffix(".disco.png")))
         for index, (title, theme) in enumerate([
                 ("Volim piti", "bottles"), ("Koktel ljubavi", "cocktail"),
                 ("Gdje Sam Bio", "compass"), ("Podigla Me Iz Pepela", "embers"),
@@ -197,8 +194,6 @@ class PartyDance(unittest.TestCase):
             self.stage.state["nowPlaying"].update(uid=f"song-{index}", uri=f"spotify:track:fixture{index}", title=title)
             self.stage.write_state()
             self.stage.eventually(lambda: self.run_dance()["theme"] == theme, f"theme did not follow {title}")
-            if capture and theme in ("bottles", "dandelion"):
-                self.stage.capture_window(str(Path(capture).with_suffix(f".{theme}.png")))
         song = self.run_dance()
         self.stage.state["nowPlaying"]["progressMs"] += 1000
         self.stage.state["queue"] = [{"title": "Volim piti", "uid": "queued-only"}]
@@ -223,16 +218,10 @@ class PartyDance(unittest.TestCase):
         self.assertTrue(self.beats.subscribed.wait(3), "beat stream did not reconnect")
         self.beats.beat(8)
         self.stage.eventually(lambda: self.run_dance()["beats"] == 8, "beat stream did not recover")
-        if capture:
-            self.stage.capture_window(str(Path(capture).with_suffix(".streamers.png")))
         self.run_dance(act="conga")
         self.stage.eventually(lambda: self.run_dance()["act"] == "conga", "third act did not start")
-        if capture:
-            self.stage.capture_window(str(Path(capture).with_suffix(".conga.png")))
         self.run_dance(act="stadium")
         self.stage.eventually(lambda: self.run_dance()["act"] == "stadium", "fourth act did not start")
-        if capture:
-            self.stage.capture_window(str(Path(capture).with_suffix(".stadium.png")))
         after = self.stage.run_stage(getComposerDraft=True)
         self.assertEqual(after["composerDraft"], original["composerDraft"])
         self.assertEqual(self.stage.magic_bounds(), original_bounds)
@@ -260,15 +249,10 @@ class PartyDance(unittest.TestCase):
         self.assertEqual(first["formation"], "closed-ring")
         self.assertEqual(first["availableActs"], ["disco", "streamers", "conga", "stadium", "kolo", "tram", "matrix"])
         self.stage.eventually(lambda: self.run_dance()["frames"] > 3, "the new circle did not render")
-        capture = os.environ.get("PARTY_DANCE_CAPTURE")
-        if capture:
-            self.stage.capture_window(str(Path(capture).with_suffix(".kolo.png")))
         before = self.run_dance()["frames"]
         tram = self.run_dance(act="tram")
         self.assertEqual(tram["formation"], "tram-passengers")
         self.stage.eventually(lambda: self.run_dance()["frames"] > before + 3, "the tram did not render")
-        if capture:
-            self.stage.capture_window(str(Path(capture).with_suffix(".tram.png")))
         self.run_dance(act="auto", startAct="kolo", formSeconds=1)
         self.stage.state_file.write_text("{broken")
         self.stage.eventually(lambda: self.run_dance()["act"] == "tram", "form rotation depended on state-file updates")

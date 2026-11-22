@@ -699,8 +699,9 @@ These tests own their display, host, HTTP fixture and synthetic beat socket.
 The photograph case reads the composited screen with ImageMagick's `import`,
 because a window grab paints the front layer itself, and checks that confetti
 cover a grey photograph without darkening it.
-`PARTY_DANCE_CAPTURE=/tmp/dance.png` writes private scene captures, including
-`dance.kolo.png` and `dance.tram.png`, for a visual check at the target size.
+For [visual previews](../plugins/visuals.md#build-and-preview-silently), use
+`booth/tests/capture_booth.py`. It runs the manifest with the audio visual; the
+isolated dance fixture omits that module and shows the demo cube.
 
 ## Shared scene depth
 

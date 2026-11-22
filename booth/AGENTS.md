@@ -111,6 +111,10 @@ act:
 
 ## Tests
 
+- For screenshots of the booth as guests see it, run its manifest on a private
+  display with the audio visual drawing from the private PulseAudio fixture
+  (`tests/capture_booth.py`). An isolated widget or module capture is useful
+  for debugging but does not show the complete booth.
 - The stage fixture fills freed memory with a pattern by default, through
   `child_environment` in `tools/private_display.py` (`poison_freed=True` in
   `booth/tests/test_stage.py`).
