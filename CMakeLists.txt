@@ -715,6 +715,44 @@ if(BUILD_TESTING)
     add_test(NAME agent-lifetime
              COMMAND agent_lifetime_selftest $<TARGET_FILE:lifetime_module>)
 
+    # Compile the delivered and current registry types side by side for the
+    # migration fixture. The historical declarations come from the source pin
+    # of the two deliveries, rather than a duplicate declaration in the test.
+    find_package(Git QUIET)
+    if(GIT_FOUND)
+        set(registry_history "${CMAKE_CURRENT_BINARY_DIR}/registry-migration/history")
+        set(registry_pin f0369bc)
+        foreach(file IN ITEMS module_registry.h module_registry.cpp)
+            execute_process(COMMAND "${GIT_EXECUTABLE}" show "${registry_pin}:src/agent/${file}"
+                WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+                OUTPUT_VARIABLE historical_registry_source RESULT_VARIABLE registry_history_result ERROR_QUIET)
+            if(NOT registry_history_result EQUAL 0)
+                break()
+            endif()
+            file(GENERATE OUTPUT "${registry_history}/agent/${file}" CONTENT "${historical_registry_source}")
+        endforeach()
+        if(registry_history_result EQUAL 0)
+            add_library(registry_migration_history OBJECT "${registry_history}/agent/module_registry.cpp")
+            set_target_properties(registry_migration_history PROPERTIES AUTOMOC OFF AUTOUIC OFF)
+            target_include_directories(registry_migration_history PRIVATE "${registry_history}" include src)
+            target_compile_definitions(registry_migration_history PRIVATE
+                ModuleRegistry=HistoricalModuleRegistry ModuleAcceptance=HistoricalModuleAcceptance)
+            target_link_libraries(registry_migration_history PRIVATE Qt6::Core)
+            add_executable(registry_migration_selftest
+                tests/registry_migration_selftest.cpp
+                src/agent/module_registry.cpp src/agent/module_interface.cpp src/agent/elf_object.cpp
+                $<TARGET_OBJECTS:registry_migration_history>)
+            set_target_properties(registry_migration_selftest PROPERTIES AUTOMOC OFF AUTOUIC OFF)
+            target_include_directories(registry_migration_selftest PRIVATE include src "${CMAKE_CURRENT_BINARY_DIR}")
+            target_link_libraries(registry_migration_selftest PRIVATE Qt6::Core ${CMAKE_DL_LIBS})
+            target_compile_options(registry_migration_selftest PRIVATE -Wall -Wextra -Wpedantic)
+            add_dependencies(registry_migration_selftest lifetime_module)
+            add_test(NAME registry-migration COMMAND registry_migration_selftest $<TARGET_FILE:lifetime_module>)
+        else()
+            message(STATUS "registry-migration requires the ${registry_pin} source history")
+        endif()
+    endif()
+
     # A caller whose calls go straight through a slot with no stub in between,
     # so the relocations that fill them are in the object's ordinary data
     # relocations and not in the table kept for stubs. Reading only one of those
