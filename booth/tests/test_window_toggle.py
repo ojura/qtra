@@ -164,7 +164,14 @@ class WindowToggle(unittest.TestCase):
         except (OSError, ValueError, RuntimeError):
             return {}
 
-    def eventually(self, check, message, seconds=6):
+    # How long a check waits. Each step here waits for the test host, which
+    # answers between software-rendered frames: after the stage starts, the
+    # helper's first requests went unanswered for 2 s at a time at a load of
+    # about 8, so 6 s did not always cover the first grab. A check that
+    # passes returns at once.
+    WAIT_SECONDS = 15
+
+    def eventually(self, check, message, seconds=WAIT_SECONDS):
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             if self.process.poll() is not None:
