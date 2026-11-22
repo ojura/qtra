@@ -1,22 +1,36 @@
 #pragma once
 
 // How the stage, its desk and the dance change what a widget shows besides
-// what it paints, and how they stack their widgets. Each change is made only
-// when it changes something: a widget that Qt restyles, refills or restacks
-// repaints, and a repaint made outside the scene's frame step makes the
-// window composite apart from the cube's frames
+// what it paints, how they stack their widgets, and when a text field's caret
+// blinks. Each change is made only when it changes something, and a caret
+// blinks only in its owner's frame step: a widget that Qt restyles, refills,
+// restacks or blinks repaints, and a repaint made outside the scene's frame
+// step makes the window composite apart from the cube's frames
 // (sceneDepth.window.offFrame names the events before such a pass).
 // booth/tests/test_widget_looks.py checks that the modules write these
-// nowhere else.
+// nowhere else and that every editable text field blinks through FrameCarets.
 
+#include <QAbstractEventDispatcher>
+#include <QCoreApplication>
+#include <QElapsedTimer>
+#include <QEvent>
+#include <QGuiApplication>
 #include <QHash>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QList>
 #include <QObject>
+#include <QPointer>
 #include <QString>
+#include <QStyleHints>
+#include <QTimerEvent>
 #include <QVariant>
 #include <QWidget>
 
+#include <chrono>
 #include <optional>
+#include <utility>
+#include <vector>
 
 namespace booth {
 
@@ -77,5 +91,102 @@ inline void raiseInOrder(const QList<QWidget*>& widgets)
         for (auto* widget : i.value()) widget->raise();
     }
 }
+
+// The carets of a set of text fields blink on the scene's frame clock. Qt
+// blinks a focused field's caret on a timer of the field's input control (a
+// QWidgetLineControl or QWidgetTextControl, the field's child), every half of
+// QStyleHints::cursorFlashTime(), and each blink repaints the caret's
+// rectangle in a window pass of its own between two cube frames. A caret
+// width of 0 hides the caret but repaints the same rectangle on every blink.
+// FrameCarets holds each blink of a field given to add() and hands it to the
+// control in its owner's frame step (step()), so Qt toggles its caret and
+// repaints the caret's rectangle inside the cube's frame. Qt still decides
+// how the caret looks, where it stands, when it shows steadily (while the
+// guest types) and when its blink is due; only the repaint moves, to the
+// frame step that follows, at most one frame later. The flash time itself
+// (QStyleHints) is the whole application's, and is left alone.
+//
+// A blink is held only while the owner steps: when no step has come for a
+// whole flash time, the control blinks on its own timer again, and status()
+// counts those blinks as unheld, so a field whose owner stops stepping keeps
+// a blinking caret and shows in status.
+class FrameCarets final : public QObject {
+public:
+    explicit FrameCarets(QObject* owner) : QObject(owner) {}
+    // Makes a field's caret blink on the frame clock, and returns the field.
+    template <class Field>
+    Field* add(Field* field)
+    {
+        if (!field) return field;
+        for (QObject* child : field->children())
+            if (child->inherits("QInputControl")) { child->installEventFilter(this); fields_.push_back({field, child}); }
+        return field;
+    }
+    // The owner's frame step: hands each held blink to its control.
+    void step()
+    {
+        stepped_.start();
+        for (auto& field : fields_) {
+            if (!field.held) continue;
+            const Qt::TimerId id = *std::exchange(field.held, std::nullopt);
+            if (!field.control || !isBlink(field.control, id)) continue;   // the control stopped or restarted its timer
+            QTimerEvent blink(id);
+            handing_ = true;
+            QCoreApplication::sendEvent(field.control, &blink);
+            handing_ = false;
+            ++field.blinks;
+        }
+    }
+    // Each field: its blinks handed over in a frame step, those it blinked on
+    // its own timer because no step came, whether a blink waits for the next
+    // step, and the field's box in its window.
+    QJsonObject status() const
+    {
+        QJsonArray fields;
+        for (const auto& field : fields_) {
+            if (!field.widget) continue;
+            const QRect box(field.widget->mapTo(field.widget->window(), QPoint()), field.widget->size());
+            fields.append(QJsonObject{{QStringLiteral("name"), field.widget->objectName()},
+                                      {QStringLiteral("control"), field.control ? QString::fromLatin1(field.control->metaObject()->className()) : QString()},
+                                      {QStringLiteral("focus"), field.widget->hasFocus()}, {QStringLiteral("blinks"), qint64(field.blinks)},
+                                      {QStringLiteral("unheld"), qint64(field.unheld)}, {QStringLiteral("held"), field.held.has_value()},
+                                      {QStringLiteral("box"), QJsonArray{box.x(), box.y(), box.width(), box.height()}}});
+        }
+        return {{QStringLiteral("fields"), fields}, {QStringLiteral("stepAgeMs"), stepped_.isValid() ? stepped_.elapsed() : -1},
+                {QStringLiteral("flashMs"), QGuiApplication::styleHints()->cursorFlashTime()}};
+    }
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        if (event->type() != QEvent::Timer || handing_) return false;
+        const Qt::TimerId id = static_cast<QTimerEvent*>(event)->id();
+        if (!isBlink(watched, id)) return false;
+        for (auto& field : fields_) {
+            if (field.control != watched) continue;
+            if (!stepped_.isValid() || stepped_.elapsed() > QGuiApplication::styleHints()->cursorFlashTime()) { ++field.unheld; return false; }
+            field.held = id;
+            return true;
+        }
+        return false;
+    }
+
+private:
+    // Qt runs a control's blink on a timer of half the flash time; its other
+    // timers (a triple click's, a password's echo) pass untouched.
+    static bool isBlink(QObject* control, Qt::TimerId id)
+    {
+        const int flash = QGuiApplication::styleHints()->cursorFlashTime();
+        auto* dispatcher = QAbstractEventDispatcher::instance(control->thread());
+        if (!dispatcher || flash < 2) return false;
+        for (const auto& timer : dispatcher->timersForObject(control))
+            if (timer.timerId == id) return timer.interval == std::chrono::milliseconds(flash / 2);
+        return false;
+    }
+    struct Field { QPointer<QWidget> widget; QPointer<QObject> control; std::optional<Qt::TimerId> held; quint64 blinks = 0, unheld = 0; };
+    std::vector<Field> fields_;
+    QElapsedTimer stepped_;
+    bool handing_ = false;
+};
 
 } // namespace booth

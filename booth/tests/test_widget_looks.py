@@ -7,8 +7,13 @@ Qt's setStyleSheet restyles a widget on every call, an equal sheet included,
 and the repaint and the layouts that run again after it repaint the window
 outside the frame that asked. raiseInOrder raises widgets only when their
 stacking order is wrong: QWidget::raise moves a widget past any later child
-of its parent, and each move repaints what lies under it. This test reads the
-source and needs no host."""
+of its parent, and each move repaints what lies under it. Every editable
+text field blinks its caret through FrameCarets, which holds Qt's blink of the
+field's input control and hands it over in its owner's frame step, so the
+caret's repaint joins the cube's frame; Qt's own blink timer repaints the
+caret's rectangle between two frames, even at a caret width of 0. This test
+reads the source and needs no host; test_stage.py's
+test_a_focused_fields_caret_blinks_with_the_frame runs the fields."""
 import re
 import unittest
 from pathlib import Path
@@ -16,6 +21,16 @@ from pathlib import Path
 STAGE_DIR = Path(__file__).resolve().parents[1] / "stage"
 HEADER = STAGE_DIR / "widget_looks.h"
 MODULES = [STAGE_DIR / "stage.cpp", STAGE_DIR / "dance.cpp"]
+# Every source of the stage's, the desk's and the dance's modules.
+SOURCES = sorted(STAGE_DIR.glob("*.cpp")) + sorted(p for p in STAGE_DIR.glob("*.h") if p.name != "widget_looks.h")
+# The widgets whose own child is Qt's input control (QWidgetLineControl,
+# QWidgetTextControl), which blinks the caret; FrameCarets::add takes these.
+CARET_FIELDS = ("QLineEdit", "QPlainTextEdit", "QTextEdit")
+# Widgets with a caret one level further down (a spin box's or an editable
+# combo box's line edit), which FrameCarets does not reach yet: a module that
+# makes one needs FrameCarets to learn it first.
+NESTED_CARET_FIELDS = ("QAbstractSpinBox", "QSpinBox", "QDoubleSpinBox", "QDateTimeEdit", "QDateEdit", "QTimeEdit",
+                       "QKeySequenceEdit", "QComboBox")
 
 
 def function_body(source, signature):
@@ -68,6 +83,36 @@ class WidgetLooksTest(unittest.TestCase):
                 self.assertEqual(cleared, [], f"{module.name} changes a document whose HTML showLook keeps")
                 self.assertNotIn("showLook(const Shown&", source, f"{module.name} keeps a second showLook")
                 self.assertNotIn("void raiseInOrder(", source, f"{module.name} keeps a second raiseInOrder")
+
+    def test_every_editable_field_blinks_its_caret_through_frame_carets(self):
+        sources = {path: path.read_text(encoding="utf-8") for path in SOURCES}
+        # A class of the modules' own that derives from a field is a field too.
+        fields = set(CARET_FIELDS)
+        for source in sources.values():
+            fields |= set(re.findall(r"class\s+(\w+)[^{;]*:\s*public\s+(?:" + "|".join(CARET_FIELDS) + r")\b", source))
+        fields -= {"QTextBrowser"}
+        made = 0
+        for path, source in sources.items():
+            with self.subTest(source=path.name):
+                carets = set(re.findall(r"FrameCarets\*\s*(\w+)", source))
+                # Each field is made inside FrameCarets::add of a FrameCarets
+                # the same source declares.
+                for line, text in statement_lines(source, r"\bnew\s+(?:" + "|".join(sorted(fields)) + r")\b"):
+                    made += 1
+                    wrapped = re.search(r"\b(\w+)->add\(new\s+\w+\b", text)
+                    self.assertTrue(wrapped and wrapped.group(1) in carets,
+                                    f"{path.name}:{line} makes an editable field outside FrameCarets::add: {text}")
+                nested = list(statement_lines(source, r"\bnew\s+(?:" + "|".join(NESTED_CARET_FIELDS) + r")\b"))
+                self.assertEqual(nested, [], f"{path.name} makes a field whose caret FrameCarets does not reach yet")
+                # A text browser is read-only; one made editable has a caret.
+                editable = list(statement_lines(source, r"setReadOnly\(false\)|Qt::TextEditable"))
+                self.assertEqual(editable, [], f"{path.name} makes a read-only text widget editable outside FrameCarets")
+                # Every FrameCarets is stepped, so the blinks it holds are handed over.
+                for name in carets:
+                    self.assertTrue(re.search(rf"\b{name}->step\(\)", source), f"{path.name} never steps {name}")
+                # The flash time is the whole application's.
+                self.assertNotIn("setCursorFlashTime", source, f"{path.name} changes the application's flash time")
+        self.assertGreater(made, 0, "the modules make no editable field, so this test checks nothing")
 
 
 if __name__ == "__main__":

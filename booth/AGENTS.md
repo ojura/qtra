@@ -98,7 +98,9 @@ act:
   (`booth/tests/test_widget_looks.py`). What a network reply or a timer
   brings is stored and shown by the next frame step, as the DJ's presence and
   the chat's failure from the chat's reply, and the playback controls after a
-  state read, are.
+  state read, are. An editable text field is made through `FrameCarets::add`
+  (same header), whose owner steps it in its frame step, so the caret's blink
+  repaints inside the cube's frame instead of on Qt's own timer.
 - **Network replies:** the stage and the desk read a reply only through
   `replyBody` or `readBounded`, which read nothing from a closed (aborted)
   reply, and let a reply go only through `dropReply`, which cuts its

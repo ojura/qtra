@@ -909,7 +909,21 @@ rendering; the desk's status counts its renders, the renders that gave the HTML
 it already held, and its writes (`transcript`). They raise widgets only when the stacking
 order is wrong (`raiseInOrder`): raising the eight playback controls one by one
 moved each of them and repainted the overlay under them every time they were
-laid out.
+laid out. A focused text field's caret blinks on the same clock (`FrameCarets`
+in `booth/stage/widget_looks.h`): Qt blinks it on a timer of the field's input
+control every half of the flash time, and each blink repaints the caret's
+rectangle in a pass of its own, at a caret width of 0 too. `FrameCarets` holds
+each blink of the fields made through `FrameCarets::add` (the name field and
+the composer, which is also the dedication and the search field) and hands it
+to the control in the desk's frame step, so Qt toggles and repaints its own
+caret inside the cube's frame, at most one frame late. The flash time itself,
+the whole application's `QStyleHints`, is left alone. Without a step for a
+whole flash time the control blinks on its own timer again. The stage's status
+reports `carets`: each field's `blinks` handed over in a step, the `unheld`
+ones its own timer blinked, whether a blink waits for the next step (`held`),
+and its `box` in the window, with the `flashMs` and the age of the last step
+(`stepAgeMs`). `booth/tests/test_widget_looks.py` fails when a module makes an
+editable field outside `FrameCarets::add` or a `FrameCarets` it never steps.
 
 ### Easing
 

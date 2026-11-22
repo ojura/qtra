@@ -367,6 +367,7 @@ void dropReply(QNetworkReply* reply, QObject* owner)
 using booth::Look;
 using booth::showLook;
 using booth::raiseInOrder;
+using booth::FrameCarets;
 QString coverUrl(const QJsonObject& track)
 {
     QString wanted = text(track, "artUrl");
@@ -2270,7 +2271,10 @@ public:
         auto* body = new QWidget(this); body->setObjectName(QStringLiteral("partyDeskBody"));
         using L = DeskLayout;
         auto* layout = new QVBoxLayout(body); layout->setContentsMargins(L::bodyX, L::bodyTop, L::bodyX, L::bodyBottom); layout->setSpacing(L::spacing);
-        name_ = new QLineEdit(body); name_->setObjectName(QStringLiteral("partyName"));
+        // Every editable field's caret blinks on the scene's frame clock
+        // (FrameCarets, widget_looks.h), stepped in stepFrame.
+        carets_ = new FrameCarets(this);
+        name_ = carets_->add(new QLineEdit(body)); name_->setObjectName(QStringLiteral("partyName"));
         name_->setPlaceholderText(QStringLiteral("Tvoje ime (po želji)"));
         QSettings settings(QStringLiteral("qtra"), QStringLiteral("party"));
         guestId_ = settings.value(QStringLiteral("guestId")).toString();
@@ -2364,7 +2368,7 @@ public:
         cancelSong_ = new QPushButton(QStringLiteral("Odustani od pjesme"), selectedPage_);
         cancelSong_->setObjectName(QStringLiteral("partyCancelSong")); selectedLayout->addWidget(cancelSong_);
         suggestions_->addWidget(selectedPage_);
-        message_ = new QPlainTextEdit(body); message_->setObjectName(QStringLiteral("partyMessage"));
+        message_ = carets_->add(new QPlainTextEdit(body)); message_->setObjectName(QStringLiteral("partyMessage"));
         message_->setPlaceholderText(QStringLiteral("Magic box: pjesma, izvođač, poruka DJ-u ili /naredba…"));
         message_->setLineWrapMode(QPlainTextEdit::WidgetWidth); message_->setTabChangesFocus(true);
         message_->installEventFilter(this);
@@ -2520,7 +2524,8 @@ public:
                 {QStringLiteral("panelBottomGap"), widget()->height() - magicHelp_->geometry().bottom() - 1},
                 {QStringLiteral("composerMode"), selectedTrack_.isEmpty() ? QStringLiteral("message") : QStringLiteral("dedication")},
                 {QStringLiteral("suggestionState"), suggestionState_}, {QStringLiteral("selectedTrack"), text(selectedTrack_, "title")},
-                {QStringLiteral("commands"), commandStatus()}, {QStringLiteral("console"), consoleStatus()}};
+                {QStringLiteral("commands"), commandStatus()}, {QStringLiteral("console"), consoleStatus()},
+                {QStringLiteral("carets"), carets_->status()}};
     }
     QJsonObject draft() const
     {
@@ -2861,6 +2866,7 @@ private:
     // four times a second.
     void stepFrame(double elapsed)
     {
+        carets_->step();
         advanceWaits(elapsed);
         results_->stepFrame();
         const bool tick = deskTick_.elapsed() >= DeskPace::tickMs;
@@ -4374,6 +4380,7 @@ private:
     QString activeSearchId_;
     QPointer<QNetworkReply> activeSearchReply_;
     QJsonObject guestInput_;
+    FrameCarets* carets_ = nullptr;
     QLineEdit* name_;
     QPlainTextEdit* message_;
     MagicList* results_;

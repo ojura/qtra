@@ -3683,6 +3683,77 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual(after["passesWithoutCubeFrame"] - before["passesWithoutCubeFrame"], 0,
                          "a state read made the window composite outside a frame")
 
+    def test_a_focused_fields_caret_blinks_with_the_frame(self):
+        """A focused text field's caret blinks on the scene's frame clock
+        (FrameCarets, booth/stage/widget_looks.h): Qt's blink timer of the
+        field's input control is held, and the desk's frame step hands each
+        blink to the control, so Qt toggles its caret and repaints the caret's
+        rectangle inside the cube's frame. With the composer and then the name
+        field focused for some seconds, nobody typing, the window composites
+        no pass outside a frame while its passes go on, and the caret goes on
+        blinking: the blinks are handed over at the pace of the flash time,
+        and the field as drawn differs between two blinks and is the same
+        again two blinks apart."""
+        self.run_stage(stateFile=str(self.state_file), fullscreen=False)
+        self.eventually(lambda: self.run_stage()["sceneDepth"].get("frameStepOwners", 0) >= 1, "the stage did not step on the scene's clock")
+        windows = subprocess.check_output(["xdotool", "search", "--pid", str(self.process.pid), "--name", "LARICS"],
+                                          env=self.environment, text=True).splitlines()
+        subprocess.run(["xdotool", "windowfocus", windows[-1]], env=self.environment, check=True)
+
+        def field(name):
+            return next(f for f in self.run_stage()["carets"]["fields"] if f["name"] == name)
+
+        def drawn(name, box):
+            """The field as the window draws it now, with the count of blinks
+            handed over while the capture ran, or None when one was."""
+            blinks = field(name)["blinks"]
+            image = self.folder / f"caret-{name}.ppm"
+            self.capture_window(str(image))
+            if field(name)["blinks"] != blinks:
+                return None
+            data = image.read_bytes()
+            tokens, offset = [], 0
+            while len(tokens) < 4:   # P6, width, height, the largest value
+                while data[offset:offset + 1].isspace():
+                    offset += 1
+                end = offset
+                while not data[end:end + 1].isspace():
+                    end += 1
+                tokens.append(data[offset:end]); offset = end
+            width = int(tokens[1]); offset += 1
+            x, y, w, h = box
+            rows = [data[offset + 3 * ((y + r) * width + x):offset + 3 * ((y + r) * width + x + w)] for r in range(h)]
+            return blinks, b"".join(rows)
+
+        for name in ("partyMessage", "partyName"):
+            with self.subTest(field=name):
+                self.client.request("object.invoke", {"objectName": name, "method": "setFocus"})
+                self.eventually(lambda: field(name)["focus"], f"{name} did not take the focus")
+                time.sleep(1)
+                window, caret = self.run_stage()["sceneDepth"]["window"], field(name)
+                seconds = 4
+                time.sleep(seconds)
+                after, later = self.run_stage()["sceneDepth"]["window"], field(name)
+                self.assertGreater(after["passes"] - window["passes"], 10, "the scene saw no passes of the window")
+                self.assertEqual(after["passesWithoutCubeFrame"] - window["passesWithoutCubeFrame"], 0,
+                                 f"the focused {name} made the window composite outside a frame: "
+                                 + json.dumps(after["offFrame"]["last"][-3:], ensure_ascii=False))
+                half = self.run_stage()["carets"]["flashMs"] / 2000
+                self.assertGreaterEqual(later["blinks"] - caret["blinks"], int(seconds / half) - 2, f"{name}'s caret stopped blinking")
+                self.assertEqual(later["unheld"], caret["unheld"], f"{name} blinked on Qt's own timer")
+                # As drawn: one image for each parity of the blinks handed
+                # over, two of one of them.
+                seen = {}
+                deadline = time.monotonic() + 20
+                while time.monotonic() < deadline and not (len(seen) == 2 and max(len(v) for v in seen.values()) >= 2):
+                    sample = drawn(name, later["box"])
+                    if sample:
+                        seen.setdefault(sample[0] % 2, []).append(sample[1])
+                self.assertEqual(len(seen), 2, f"{name} was not drawn after blinks of both parities")
+                self.assertNotEqual(seen[0][0], seen[1][0], f"{name}'s caret looks the same after one blink")
+                for images in seen.values():
+                    self.assertTrue(all(image == images[0] for image in images), f"{name}'s caret looks different two blinks apart")
+
     def test_qts_animations_step_on_the_frame_clock(self):
         """Qt's animations, such as the Magic box popup's slide and
         highlight, advance on the scene's animation driver, which only the
