@@ -51,6 +51,7 @@ BUILD = Path(os.environ.get("RUNTIME_AGENT_TEST_BUILD_DIR", preset_tree(ROOT)))
 FIXTURE_HOST = BUILD / "inline_fixture_host"
 CUBE_HOST = BUILD / "qt_runtime_cube"
 CALLER = BUILD / "test_inline_patch_caller.so"
+UNDECLARED = BUILD / "test_drawing_probe.so"
 
 SCALED = "_ZN14inline_fixture6scaledEi"
 DOUBLED = "_ZN14inline_fixture7doubledEi"
@@ -404,7 +405,7 @@ class FixturePatch(unittest.TestCase):
         self.assertEqual(other.lines(), [])
 
 
-@unittest.skipUnless(CUBE_HOST.exists() and CALLER.exists(), "this build has no cube host")
+@unittest.skipUnless(CUBE_HOST.exists() and CALLER.exists() and UNDECLARED.exists(), "this build has no cube host")
 @unittest.skipUnless(can_draw(), "no display can be had on this machine")
 class RunningHostPatch(unittest.TestCase):
     """A Qt function the cube's host really inlined: a printf on every path."""
@@ -417,6 +418,11 @@ class RunningHostPatch(unittest.TestCase):
         self.addCleanup(self.host.close)
         self.caller = str(self.host.client.request("snippet.load",
                                                    {"path": str(CALLER)})["moduleId"])
+        # The host refuses another executor than the one a module declares
+        # before it looks the executor up, so the executor path asks with a
+        # module that declares none: the drawing probe, loaded and never run.
+        self.undeclared = str(self.host.client.request("snippet.load",
+                                                       {"path": str(UNDECLARED)})["moduleId"])
         build_id = self.host.client.request("hello")["buildId"]
         self.manifest = self.directory / "unknown.json"
         self.manifest.write_text(json.dumps({"buildId": build_id, "targets": {
@@ -426,11 +432,13 @@ class RunningHostPatch(unittest.TestCase):
                              "target": "example"}
 
     def executor_path(self) -> str:
-        """snippet.run with an executor that does not exist: the refusal lists
-        the executors, which RuntimeAgent::executorChoices puts together."""
+        """snippet.run with an executor that does not exist, for a module that
+        declares none: the refusal lists the executors, which
+        RuntimeAgent::executorChoices puts together."""
         with self.assertRaises(ProtocolError) as refused:
-            self.host.client.request("snippet.run", {"moduleId": self.caller,
+            self.host.client.request("snippet.run", {"moduleId": self.undeclared,
                                                      "executor": "nowhere", "request": {}})
+        self.assertIn("executor must be one of", str(refused.exception))
         return str(refused.exception)
 
     def prefix_path(self) -> int:
