@@ -24,10 +24,9 @@
 // fixed at link time; it binds the entry members as one set through
 // patch_bind_set. release unbinds.
 //
-// It follows the module conventions (include/agent/module_handover.h): it
-// answers {"describe": true} before anything else, its descriptor declares the
-// gui executor, since it binds through the host's patch service on the
-// agent's thread, and the generation whose set is bound writes the installed
+// It follows the module conventions (include/agent/module_handover.h): its
+// descriptor declares the gui executor, since it binds through the host's
+// patch service on the agent's thread, and the generation whose set is bound writes the installed
 // entry "inline patch: <target>/installed", which unbind and release drop. It
 // hands nothing over: the change is compiled into each generation, and the
 // set is bound by a request, not by configuration a successor would take.

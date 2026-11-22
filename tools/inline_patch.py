@@ -1559,8 +1559,7 @@ def check_module_layout(module: pathlib.Path, base: int, host_base: int) -> None
 def run_module(client: Any, module_id: str, request: dict[str, Any],
                timeout: float = 30) -> dict[str, Any]:
     """Runs the request on the module under the executor agentctl's rule gives
-    it (run_generation): the one its descriptor declares on a host that reports
-    it, the one its describe answer names on an older host, the executor of its
+    it (run_generation): the one its descriptor declares, the executor of its
     own last run, or none named, and the host decides. The client has to be
     subscribed to operation events."""
     from agentctl import loaded_snippet_modules, run_generation  # noqa: PLC0415

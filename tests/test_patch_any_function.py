@@ -511,6 +511,11 @@ class TrapAndSlotBindings(unittest.TestCase):
         self.assertEqual(len(listed), 1, listed)
         self.assertNotEqual(listed[0]["selected"], listed[0]["original"], listed[0])
         self.assertEqual(listed[0]["selectedBinding"], bound["slots"][0]["bindingId"], listed[0])
+        # The binding hands back the function as original, and what it
+        # displaced as previous, which is the function while nothing else is
+        # bound to the slot.
+        self.assertEqual(bound["slots"][0]["original"], listed[0]["original"], bound)
+        self.assertEqual(bound["slots"][0]["previous"], listed[0]["original"], bound)
 
         # Every run of the target calls toJson once through that slot; the
         # tracer's own answers go through its own table and are not counted.

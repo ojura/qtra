@@ -15,11 +15,12 @@
 // "targets" ("parse", "nextId", "clock"), so a test reads them from this
 // module instead of writing them again.
 //
-// The status answer and the trap answer report under "thread" the thread the
-// request ran on, which is the thread a trap binding is made on and the one
-// enteredOnlyOnBindingThread speaks of: the executor, whether it is the thread
-// of the agent's object (the application's child named "runtimeAgent", which
-// answers requests), whether it blocks SIGTRAP, and its id.
+// The status answer and the trap answer report, under "thread", the thread the
+// request ran on. A trap binding is made on that thread, and
+// enteredOnlyOnBindingThread states that only that thread calls the function.
+// The report gives the executor, whether the thread is the one of the agent's
+// object (the application's child whose objectName is "runtimeAgent", which
+// answers requests), whether the thread blocks SIGTRAP, and its id.
 //
 // Counting any function, local ones included, in one of two slots, each by
 // one of the three ways a function is redirected:
@@ -43,8 +44,7 @@
 //     the first n bytes at the function's entry as they are in memory, as hex,
 //     so a caller can compare them with the file's after a gateway is removed
 // It declares the gui executor, since a bind is made on the agent's thread,
-// answers {"describe": true} (include/agent/module_handover.h), and its
-// release takes out every binding it holds.
+// and its release takes out every binding it holds.
 //
 // The name is resolved in this module by resolveFunction
 // (src/agent/elf_object.cpp, compiled in), by the rule the host's patch.check
@@ -109,9 +109,6 @@ extern "C" void tracer_count_slot1();
 
 namespace {
 
-// Defined below; run answers describe from it.
-extern const RuntimeAgentSnippet descriptor;
-
 static_assert(sizeof(RuntimeAgentPatchBinding) == 24 && offsetof(RuntimeAgentPatchBinding, original) == 8,
               "the thunks read original at these offsets");
 
@@ -172,6 +169,11 @@ QJsonObject counts()
                     QString::number(__atomic_load_n(&tracer_slot_calls[index], __ATOMIC_RELAXED)));
         slot.insert(QStringLiteral("bound"), countSlots[index].bound);
         slot.insert(QStringLiteral("bindingId"), QString::number(tracer_slot_binding[index].id));
+        // What the host handed back for the binding (agent_abi.h): the
+        // function, reached without reentering the redirection, and what this
+        // binding displaced.
+        slot.insert(QStringLiteral("original"), runtime_agent::addressText(tracer_slot_binding[index].original));
+        slot.insert(QStringLiteral("previous"), runtime_agent::addressText(tracer_slot_binding[index].previous));
         counted.append(slot);
     }
     return QJsonObject{{QStringLiteral("parseCalls"), parseCalls.load()},
