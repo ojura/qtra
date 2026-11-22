@@ -4843,14 +4843,18 @@ public:
                 regions.append(QJsonObject{{QStringLiteral("name"), region.name}, {QStringLiteral("shown"), region.shown},
                     {QStringLiteral("kind"), region.kind},
                     {QStringLiteral("box"), rectJson(region.box)}});
-            QJsonObject shifts, avoids;
+            // What each performer keeps clear of (avoids), and each name tag
+            // (tagAvoids), apart: a tag is not a performer, and a reader that
+            // takes avoids for the performers would take a flyer's tag for a
+            // flyer.
+            QJsonObject shifts, avoids, tagAvoids;
             for (const auto& [key, clearing] : clearings_) {
                 shifts.insert(key, QJsonArray{clearing.offset.x(), clearing.offset.y()});
                 avoids.insert(key, avoidedKinds(clearing.flies));
             }
-            for (const auto& [tag, flies] : tagFlies_) avoids.insert(tag, avoidedKinds(flies));
+            for (const auto& [tag, flies] : tagFlies_) tagAvoids.insert(tag, avoidedKinds(flies));
             result.insert(QStringLiteral("keepClear"), QJsonObject{{QStringLiteral("regions"), regions}, {QStringLiteral("shifts"), shifts},
-                                                                   {QStringLiteral("avoids"), avoids}});
+                                                                   {QStringLiteral("avoids"), avoids}, {QStringLiteral("tagAvoids"), tagAvoids}});
             // Per flyer, the actors whose side it holds and the changes of side
             // it refused (FlyerSides).
             result.insert(QStringLiteral("flyerSides"), flyerSides_.status());

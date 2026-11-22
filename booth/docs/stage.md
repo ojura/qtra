@@ -1009,8 +1009,8 @@ depth only where it is beside it. The stage reports the rule's outcome under
 `flyerSides`: per flyer, the actors whose side it holds (`front` or `behind`,
 and whether its floor point asks for the other side now), how many changes of
 side it refused, and how many holds conflicted. The stage
-reports what each performer keeps clear of in `keepClear.avoids`, and each
-name tag under its own name. A region
+reports what each performer keeps clear of in `keepClear.avoids`, and what
+each name tag keeps clear of in `keepClear.tagAvoids`. A region
 never pushes a performer off the stage, and the stage does not hold one on it
 either: a performer whose own path leaves the stage, as EagleRed's does in the
 conga and a delivery robot's does as it arrives and leaves, follows it off and
