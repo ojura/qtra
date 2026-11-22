@@ -1315,6 +1315,7 @@ protected:
         // that; it looks at nothing but the event's type for any other.
         if (providerOwner_ && object->isWidgetType())
             if (const char* change = widgetChange(event->type())) noteProviderChange(change, object);
+        if (event->type() == QEvent::MetaCall) noteAnimationTimer(object);
         if (event->type() == QEvent::Paint && object->isWidgetType()) {
             auto* widget = static_cast<QWidget*>(object);
             if (widget->window() == window_ && widget != cube_) passPainted_.insert(objectLabel(widget));
@@ -1886,6 +1887,22 @@ void main() {
         std::vector<std::pair<QPointer<QObject>, std::function<void()>>> due;
         for (const auto& step : steps_) due.emplace_back(step.owner, step.step);
         for (const auto& [owner, step] : due) if (owner) step();
+        // A frame's work can change a widget's size or place, as rows that
+        // open and a panel that follows them do, and can start or retarget
+        // an animation. Qt runs both later from the event loop: the layouts
+        // that follow a change are posted, and an animation is taken into
+        // Qt's running animations by a queued call to its animation timer,
+        // whose first step sets the animated value. From there their repaint
+        // would make a pass of the window apart from the cube's frame, so the
+        // frame step runs them itself: the layouts, the animations those
+        // layouts started, and the layouts that their first step changes,
+        // each of which can post the next (a dock's new size posts its main
+        // window's layout). postedRounds bounds the chain.
+        for (int round = 0; round < postedRounds; ++round) {
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+            for (const QPointer<QObject>& timer : animationTimers_)
+                if (timer) QCoreApplication::sendPostedEvents(timer, QEvent::MetaCall);
+        }
     }
     struct FrameStep { QPointer<QObject> owner; std::function<void()> step; QMetaObject::Connection destroyed; };
     std::vector<FrameStep> steps_;
@@ -1916,6 +1933,21 @@ void main() {
         driverUse_ = new QObject(driver_);
         driverUse_->setObjectName(QString::fromLatin1(driverUserName));
     }
+    // Qt's per-thread animation timers (QAnimationTimer, QUnifiedTimer) are
+    // not reachable through Qt's public API, so the scene learns each one from
+    // the first queued call the application delivers to it.
+    void noteAnimationTimer(QObject* object)
+    {
+        const char* name = object->metaObject()->className();
+        if (qstrcmp(name, "QAnimationTimer") != 0 && qstrcmp(name, "QUnifiedTimer") != 0) return;
+        for (const QPointer<QObject>& known : animationTimers_) if (known == object) return;
+        animationTimers_.emplace_back(object);
+    }
+    std::vector<QPointer<QObject>> animationTimers_;
+    // A frame step runs posted layouts and animation starts this many times
+    // over: a widget's layout, its parent's, the main window's, and an
+    // animation that one of them starts.
+    static constexpr int postedRounds = 4;
     void leaveAnimationDriver()
     {
         delete driverUse_;

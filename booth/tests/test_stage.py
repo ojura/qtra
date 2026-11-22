@@ -3632,24 +3632,41 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
     def test_qts_animations_step_on_the_frame_clock(self):
         """Qt's animations, such as the Magic box popup's slide and
         highlight, advance on the scene's animation driver, which only the
-        frame clock steps. Opening the popup and moving its highlight runs
-        those animations and makes the window composite no pass of its own;
-        the driver runs while they do."""
+        frame clock steps, and the rows' opening steps on the same clock. The
+        text typed into the composer repaints at once, as the answer to the
+        input; everything that follows it while the popup opens and closes
+        (the animations, the rows, the layouts they change, and Qt's start of
+        each animation) makes the window composite no pass of its own. The
+        driver runs while they do."""
         self.run_stage(stateFile=str(self.state_file), fullscreen=False)
         self.eventually(lambda: self.run_stage()["sceneDepth"]["animationDriver"]["present"], "the scene installed no animation driver")
         time.sleep(1)
-        before = self.run_stage()["sceneDepth"]["window"]
+
+        def window():
+            return self.run_stage()["sceneDepth"]["window"]
+
+        def passes_while(what, follow):
+            # magic() has read the stage once after the input, so the input's
+            # own pass lies before `before`.
+            before = window()
+            follow()
+            after = window()
+            self.assertEqual(after["passesWithoutCubeFrame"] - before["passesWithoutCubeFrame"], 0,
+                             f"the popup made the window composite outside a frame while it {what}: "
+                             + json.dumps(after.get("offFrame"), ensure_ascii=False))
+
         self.assertTrue(self.magic("/", enter=False)["commands"]["suggestions"], "the Magic box popup offered nothing")
-        running = False
-        for _ in range(20):
-            running = running or self.run_stage()["sceneDepth"]["animationDriver"]["running"]
-            time.sleep(.05)
-        self.assertTrue(running, "no animation ran on the scene's driver while the popup opened")
+        running = []
+
+        def watch():
+            for _ in range(20):
+                running.append(self.run_stage()["sceneDepth"]["animationDriver"]["running"])
+                time.sleep(.05)
+
+        passes_while("opened", watch)
+        self.assertTrue(any(running), "no animation ran on the scene's driver while the popup opened")
         self.magic("", enter=False)
-        time.sleep(1)
-        after = self.run_stage()["sceneDepth"]["window"]
-        self.assertEqual(after["passesWithoutCubeFrame"] - before["passesWithoutCubeFrame"], 0,
-                         "the popup's animations made the window composite outside a frame")
+        passes_while("closed", lambda: time.sleep(1))
 
     def test_queue_cards_pass_to_their_next_places(self):
         # When the next song starts, each queue card goes to its next place by
