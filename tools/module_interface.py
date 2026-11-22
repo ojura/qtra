@@ -203,11 +203,10 @@ def layout_digest(arguments: Sequence[str]) -> str:
     return hashlib.sha256(json.dumps([Path(arguments[0]).name, flags]).encode()).hexdigest()[:16]
 
 
-def headers_read(arguments: Sequence[str], directory: Path, source: Path) -> list[str]:
-    """Every header one compilation reads, by preprocessing it with -M.
-
-    The compiler is asked again rather than read from the build's own depfiles,
-    which Ninja consumes into its log while the build runs."""
+def preprocessor_command(arguments: Sequence[str], directory: Path, source: Path) -> list[str]:
+    """One compilation's command without what makes it compile, link or write
+    a depfile, and without its source: what is left runs the preprocessor with
+    the compilation's own options and defines."""
     kept: list[str] = []
     skip = False
     for token in arguments:
@@ -220,14 +219,72 @@ def headers_read(arguments: Sequence[str], directory: Path, source: Path) -> lis
         if token in ("-c", "-MD", "-MMD", "-MP", "-shared") or token.startswith("-Wl,"):
             continue
         kept.append(token)
+    return [t for t in kept if not compile_snippet._same_file_argument(
+        t, compile_snippet.CompileEntry(directory, source, None, ()))]
+
+
+def headers_read(arguments: Sequence[str], directory: Path, source: Path) -> list[str]:
+    """Every header one compilation reads, by preprocessing it with -M.
+
+    The compiler is asked again rather than read from the build's own depfiles,
+    which Ninja consumes into its log while the build runs."""
     with tempfile.NamedTemporaryFile(suffix=".d") as depfile:
-        command = [t for t in kept if not compile_snippet._same_file_argument(
-            t, compile_snippet.CompileEntry(directory, source, None, ()))]
-        subprocess.run(command + ["-M", "-MF", depfile.name, str(source)], cwd=directory,
-                       check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(preprocessor_command(arguments, directory, source) + ["-M", "-MF", depfile.name, str(source)],
+                       cwd=directory, check=True, stdout=subprocess.DEVNULL)
         text = Path(depfile.name).read_text().replace("\\\n", " ")
     return [p for p in shlex.split(text.partition(":")[2])
             if not p.endswith((".cpp", ".cc", ".c")) and Path(p).resolve() != source.resolve()]
+
+
+# The builtin macros whose value depends on where a file is, how deep or how
+# often it is included, or when it is compiled, and not on what it declares.
+# preprocessed_digests holds each constant, so a checkout in another folder, a
+# header read from a host's overlay, a comment that moves lines or another
+# include order leaves a digest equal.
+PLACE_MACROS = {"__FILE__": '""', "__BASE_FILE__": '""', "__FILE_NAME__": '""', "__LINE__": "0",
+                "__INCLUDE_LEVEL__": "0", "__COUNTER__": "0", "__DATE__": '""', "__TIME__": '""',
+                "__TIMESTAMP__": '""'}
+_LINE_MARKER = re.compile(rb'# \d+ "((?:[^"\\]|\\.)*)"')
+_MARKER_ESCAPE = re.compile(rb'\\([0-7]{1,3}|.)')
+
+
+def preprocessed_digests(arguments: Sequence[str], directory: Path, source: Path) -> dict[Path, str]:
+    """For one compilation, what the compiler saw from each file it read: the
+    digest of the text the preprocessor made of that file, by the file's
+    resolved path. That text has every macro expanded and every conditional
+    section decided as this compilation defines them, on its command line, in
+    the headers read before and in the unit itself, so a define that changes a
+    class changes the digest of the header that declares it, and a define no
+    line of the file reads leaves it as it was. Each run of whitespace counts
+    as one space, string literals stay as they are, and the macros in
+    PLACE_MACROS are held constant. The preprocessor's line markers say which
+    file each line came from."""
+    command = [*preprocessor_command(arguments, directory, source),
+               *(f"-D{name}={value}" for name, value in PLACE_MACROS.items()), "-w", "-E", str(source)]
+    done = subprocess.run(command, cwd=directory, capture_output=True)
+    if done.returncode != 0:
+        raise RuntimeError(f"preprocessing {source} for the identity of its shared classes failed: "
+                           + done.stderr.decode(errors="replace").strip()[-1500:])
+    texts: dict[Path, list[bytes]] = {}
+    by_name: dict[bytes, list[bytes] | None] = {}
+    current: list[bytes] | None = None
+    for line in done.stdout.splitlines():
+        marker = _LINE_MARKER.match(line)
+        if marker is None:
+            if current is not None:
+                current.append(line)
+            continue
+        if marker.group(1) not in by_name:
+            # The file's name with the preprocessor's backslash and octal
+            # escapes undone; "<built-in>" and "<command-line>" are not files.
+            name = _MARKER_ESCAPE.sub(lambda m: bytes([int(m.group(1), 8) & 0xFF]) if m.group(1)[:1].isdigit()
+                                      else m.group(1), marker.group(1))
+            by_name[marker.group(1)] = None if name.startswith(b"<") else texts.setdefault(
+                (Path(directory) / os.fsdecode(name)).resolve(), [])
+        current = by_name[marker.group(1)]
+    return {path: hashlib.sha256(" ".join(t for t in _TOKENS.findall(b"\n".join(lines).decode(errors="replace"))
+                                          if not t.isspace()).encode()).hexdigest()[:16]
+            for path, lines in texts.items()}
 
 
 def blob_ids(repository: Path, files: Sequence[Path]) -> list[str | None]:
@@ -269,10 +326,10 @@ def built_from(repository: Path, blobs: dict[str, str]) -> dict | None:
 # Shared objects (include/agent/shared_object.h). A module that joins a shared
 # object carries a join record, qtra::detail::JoinRecordOf<Class>::record, for
 # each class it joins; write_record finds them by their symbols, computes each
-# object's identity from the headers this module's compilation read, writes it
-# into the record's placeholder and lists the object under "shares". The one
-# comparison of identities is shared_splits, and the one comparison of two
-# builds' headers is header_differences.
+# object's identity from what this module's compilation saw of the headers
+# (shared_identity), writes it into the record's placeholder and lists the
+# object under "shares". The one comparison of identities is shared_splits,
+# and the one comparison of two builds' headers is header_differences.
 
 JOIN_MAGIC = b"qtrajoin"
 JOIN_SYMBOL = "JoinRecordOf"
@@ -312,24 +369,31 @@ def join_records(data: bytes) -> list[dict]:
 
 
 def shared_identity(header: Path, compilation: tuple[Sequence[str], Path, Path], record: Mapping[str, Any],
-                    keys: Mapping[Path, str]) -> str:
+                    keys: Mapping[Path, str], seen: Mapping[Path, str] | None = None) -> str:
     """The identity of the code a shared object is made from, as one module's
-    compilation read it: the layout digest of the options that decide type
-    layout, and the key and declarations digest of the defining header and of
-    every project header it includes, taken from the interface record the same
-    step has just made (`record`, with `keys` from record_and_keys), sorted by
-    key. One -M run on the header with the compilation's own command finds the
-    headers. The record names a header read from a host's overlay by its
-    source name, as admission compares it, so the identity depends on the
-    layout options and on what the headers declare, not on the folder a header
-    was read from: a build against a host and a plain build of the same
-    declarations agree. A compilation that defines
+    compilation saw it: the layout digest of the options that decide type
+    layout, and for the defining header and every project header it includes,
+    sorted by the key the interface record the same step has just made names
+    it by (`record`, with `keys` from record_and_keys), the key and the digest
+    of what this compilation's preprocessor made of it (preprocessed_digests,
+    passed as `seen` when the caller has it). So a define that adds a field,
+    on the command line or in the unit before the include, gives another
+    identity, and a define none of those headers reads, such as the ones a
+    build adds per target, does not. One -M run on the header with the
+    compilation's own command finds the headers. The record names a header
+    read from a host's overlay by its source name, as admission compares it,
+    and the preprocessor's text is digested with the place macros held
+    constant, so the identity does not depend on the folder a header was read
+    from: a build against a host, a plain build and a build in another
+    checkout of the same declarations agree. A compilation that defines
     QTRA_SHARED_IDENTITY_VARIANT on its command line adds that name, for a test
     build of a second identity from the same code."""
     arguments, directory, source = compilation
     unit = compile_snippet.CompileEntry(directory, source, None, ())
     own = [token for token in arguments if not compile_snippet._same_file_argument(token, unit)]
     read = headers_read([*own, "-x", "c++"], directory, header)
+    if seen is None:
+        seen = preprocessed_digests(*compilation)
     parts = [record["layout"]]
     variant = next((token.partition("=")[2] for token in arguments if token.startswith(f"-D{IDENTITY_VARIANT}=")), "")
     if variant:
@@ -344,7 +408,9 @@ def shared_identity(header: Path, compilation: tuple[Sequence[str], Path, Path],
             raise RuntimeError(f"{path}, which {defining} includes, is not among the headers the module's "
                                "compilations read, so the record holds no digest for it")
         if path == defining or key.startswith(("source:", "build:")):
-            named[key] = record["headers"][key]["digest"]
+            # A header this unit never reached, while its others did, adds
+            # nothing to what the compiler saw.
+            named[key] = seen.get(path, "not read")
     parts += [f"{key}:{digest}" for key, digest in sorted(named.items())]
     return hashlib.sha256("\n".join(parts).encode()).hexdigest()[:IDENTITY_LENGTH]
 
@@ -384,6 +450,7 @@ def write_record(binary: Path, compilations: Sequence[tuple[Sequence[str], Path,
     data = bytearray(binary.read_bytes())
     joins = join_records(bytes(data))
     shares = []
+    seen: dict[int, dict[Path, str]] = {}
     if joins:
         for join in joins:
             header = Path(join["header"])
@@ -392,7 +459,11 @@ def write_record(binary: Path, compilations: Sequence[tuple[Sequence[str], Path,
             header = header.resolve()
             readers = compilations if len(compilations) == 1 else [
                 c for c in compilations if header in {Path(p).resolve() for p in headers_read(*c)}]
-            identities = {shared_identity(header, c, record, keys): c for c in readers or compilations[:1]}
+            identities = {}
+            for c in readers or compilations[:1]:
+                if id(c) not in seen:
+                    seen[id(c)] = preprocessed_digests(*c)
+                identities[shared_identity(header, c, record, keys, seen[id(c)])] = c
             if len(identities) > 1:
                 raise RuntimeError(f"the units of one module read {place_name(header, places)} as different code, "
                                    "so one shared class would have two definitions in it: "

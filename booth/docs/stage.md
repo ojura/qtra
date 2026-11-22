@@ -1247,13 +1247,15 @@ a shared object (`include/agent/shared_object.h`): it states
 `qtra::join` with an object of the joining module that lives as long as the
 join. The step of the build that writes the module's interface record writes
 into the module the identity of the code it compiled each class from: a digest
-of the class's header and of the project headers that header includes, with the
-options that decide type layout. The interface record lists the same identities
+of what the module's compilation saw of the class's header and of the project
+headers that header includes, after the preprocessor applied the compilation's
+defines, with the options that decide type layout. The interface record lists the same identities
 under `shares`, and each registry object holds its identity in the property
 `qtraSharedIdentity`.
 
 A change to a registry's header, or to a project header it includes, changes
-the identity of every module that joins that registry. `agentctl reload` and
+the identity of every module that joins that registry, and so does a define
+that changes what the compiler sees in them. `agentctl reload` and
 `agentctl up` read the host's index of joins and take every module that joins a
 changed registry into the same reload, rebuilding the ones that were not named
 from their own sources against the host (`shared_closure` in

@@ -320,6 +320,40 @@ class SharedIdentities(unittest.TestCase):
         header.write_text(header.read_text().replace("Part part;", "Part part; int extra = 0;"))
         self.assertNotEqual(self.build()[1]["shares"][0]["identity"], second)
 
+    def test_the_identity_follows_the_declarations_the_compilation_saw(self) -> None:
+        # The class gains a field only under -DWIDE, so the same header text
+        # gives two layouts.
+        header = self.tree / "include" / "shape.h"
+        header.write_text(header.read_text().replace(
+            "Part part;", "Part part;\n#ifdef WIDE\n    double wide[2] = {};\n#endif"))
+        narrow = self.build()[1]["shares"][0]["identity"]
+        wide = self.build(extra=("-DWIDE",))[1]["shares"][0]["identity"]
+        self.assertNotEqual(wide, narrow)
+        # A define the class's headers never read, such as those a build adds
+        # per target, leaves it equal.
+        self.assertEqual(self.build(extra=("-Dscratch_target_EXPORTS", "-DQT_NETWORK_LIB"))[1]["shares"][0]["identity"],
+                         narrow)
+        # A define the unit makes before it includes the header counts as one
+        # on the command line does.
+        (self.tree / "join_wide.cpp").write_text("#define WIDE\n" + JOINING_UNIT)
+        self.assertEqual(self.build("join_wide.cpp")[1]["shares"][0]["identity"], wide)
+
+    def test_a_checkout_in_another_folder_gives_the_same_identity(self) -> None:
+        # The class states its header's path through __FILE__, which differs
+        # between the two folders.
+        first = self.build()[1]["shares"][0]["identity"]
+        other = Path(tempfile.mkdtemp(prefix="qtra-shared-identity-other-"))
+        self.addCleanup(shutil.rmtree, other)
+        shutil.copytree(self.tree / "include", other / "include")
+        shutil.copy2(self.tree / "join.cpp", other / "join.cpp")
+        source = other / "join.cpp"
+        binary = other / "join.so"
+        arguments = [*qt_compile_arguments(), "-I", str(other / "include")]
+        subprocess.run([*arguments, "-fPIC", "-shared", str(source), "-o", str(binary)], cwd=other, check=True)
+        written = module_interface.write_record(binary, [([*arguments, "-fPIC", "-c", str(source)], other, source)],
+                                                [("source", other)])
+        self.assertEqual(written["shares"][0]["identity"], first)
+
     def test_a_variant_define_gives_a_second_identity_and_a_layout_option_a_third(self) -> None:
         normal = self.build()[1]["shares"][0]["identity"]
         variant = self.build(extra=(f"-D{module_interface.IDENTITY_VARIANT}=shift",))[1]["shares"][0]["identity"]

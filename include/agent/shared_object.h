@@ -26,8 +26,9 @@
 // identity. The step that writes the module's interface record, after the link
 // and the same for a CMake build and the build oracle
 // (tools/module_interface.py, write_record), finds each record by its symbol,
-// computes the identity, the digest of the defining header and of the project
-// headers it includes as this module's compilation read them, together with the
+// computes the identity, the digest of what this module's compilation saw of
+// the defining header and of the project headers it includes, after its
+// preprocessor applied every define that reaches them, together with the
 // options that decide type layout, writes it into the placeholder and lists the
 // object with its identity under "shares" in the interface record. The record
 // is constinit, so its bytes, magic and placeholder included, are in the file
