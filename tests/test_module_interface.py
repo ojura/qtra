@@ -534,18 +534,20 @@ class ModuleCheck(unittest.TestCase):
 
     def test_the_record_does_not_depend_on_the_linked_host(self) -> None:
         """The host's record recomputed from the compile database alone equals
-        the one in its binary, so a relink that changes no header or option
-        leaves it, and every module's, as it was. The commit it names is the
-        checkout's HEAD when it was recorded, which a later commit moves. What
-        the binary shares comes from the join records in the linked binary
-        (write_record), so it is read from there and is empty for the host."""
+        the one in its binary in everything admission compares, so a relink
+        that changes no header or option leaves it, and every module's, as it
+        was. sourceBlobs and revision say where the binary came from and are not
+        compared (the record's description in module_interface.py): the
+        working tree's files and HEAD move after a build without a relink, so
+        a recomputation reads them as they are now. What the binary shares
+        comes from the join records in the linked binary (write_record), so it
+        is read from there and is empty for the host."""
         embedded = module_interface.read(BUILD / "qt_runtime_cube")
         recomputed = module_interface.record_target(BUILD, "qt_runtime_cube", None)
         self.assertEqual(embedded["shares"], [])
-        self.assertEqual({k: v for k, v in embedded.items() if k not in ("revision", "shares")},
-                         {k: v for k, v in recomputed.items() if k not in ("revision", "shares")})
-        self.assertEqual(embedded["revision"]["differsFromCommit"],
-                         recomputed["revision"]["differsFromCommit"])
+        where_from = ("revision", "sourceBlobs", "shares")
+        self.assertEqual({k: v for k, v in embedded.items() if k not in where_from},
+                         {k: v for k, v in recomputed.items() if k not in where_from})
 
     def test_building_a_module_does_not_build_the_host(self) -> None:
         # ninja reads the tree's build file, which an oracle in the same tree
