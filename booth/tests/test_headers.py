@@ -20,6 +20,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 from compile_snippet import derive_unit_command, load_database, preset_tree, select_entry
+from test_stage import STAGE_CONTEXT  # noqa: E402
 
 BUILD = Path(os.environ.get("RUNTIME_AGENT_TEST_BUILD_DIR", preset_tree(ROOT)))
 HEADERS = sorted([*(ROOT / "booth" / "stage").glob("*.h"), *(ROOT / "include" / "demo").glob("*.h")])
@@ -30,7 +31,7 @@ class SharedHeadersTest(unittest.TestCase):
         database = BUILD / "compile_commands.json"
         if not database.exists():
             self.skipTest(f"{database} does not exist; configure the build first")
-        entry = select_entry(load_database(database), "booth/stage/stage.cpp")
+        entry = select_entry(load_database(database), STAGE_CONTEXT)
         self.assertTrue(HEADERS, "found no headers to check")
         with tempfile.TemporaryDirectory() as folder:
             for header in HEADERS:

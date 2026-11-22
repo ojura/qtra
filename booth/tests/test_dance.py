@@ -1768,7 +1768,7 @@ class PartyDance(unittest.TestCase):
             source.write_text(REGISTRY_PROBE)
             library = probes["folder"] / f"registry_probe_{shift}.so"
             compiled = subprocess.run([fixture.sys.executable, str(fixture.ROOT / "tools" / "agentctl.py"), "--compact", "compile",
-                "--compile-db", str(fixture.BUILD / "compile_commands.json"), "--context", "booth/stage/stage.cpp",
+                "--compile-db", str(fixture.BUILD / "compile_commands.json"), "--context", fixture.STAGE_CONTEXT,
                 str(source), "--output", str(library),
                 *(["--extra=-DQTRA_SHARED_IDENTITY_VARIANT=shift"] if shift else [])], capture_output=True, text=True)
             self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)

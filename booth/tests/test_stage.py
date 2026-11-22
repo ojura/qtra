@@ -35,6 +35,11 @@ sys.path.insert(0, str(ROOT / "booth" / "service"))
 from limits import GUEST_INPUT  # noqa: E402
 from state_dir import admin_token_file  # noqa: E402
 BUILD = Path(os.environ.get("RUNTIME_AGENT_TEST_BUILD_DIR", preset_tree(ROOT)))
+# The stage module's compilation, whose flags a fixture built against the
+# stage takes (agentctl compile --context): its object's path, because other
+# targets compile booth/stage/stage.cpp too, such as the drawing-only
+# generation test_stage_draw.
+STAGE_CONTEXT = "agent_snippet_party_stage.dir/stage/stage.cpp.o"
 # The controller's endpoint module.
 ENDPOINT = BUILD / "agent_snippet_des.so"
 WINDOW_CAPTURE = BUILD / "agent_snippet_window_capture.so"
@@ -770,7 +775,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
 """)
         library = self.folder / "scene_depth_probe.so"
         compiled = subprocess.run([sys.executable, str(ROOT / "tools" / "agentctl.py"), "--compact", "compile",
-            "--compile-db", str(BUILD / "compile_commands.json"), "--context", "booth/stage/stage.cpp",
+            "--compile-db", str(BUILD / "compile_commands.json"), "--context", STAGE_CONTEXT,
             str(source), "--output", str(library)], capture_output=True, text=True)
         self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
         module = self.client.request("snippet.load", {"path": str(library)})["moduleId"]
@@ -2222,7 +2227,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
 """)
         probe_library = self.folder / "cursor_probe.so"
         compiled = subprocess.run([sys.executable, str(ROOT / "tools" / "agentctl.py"), "--compact", "compile",
-            "--compile-db", str(BUILD / "compile_commands.json"), "--context", "booth/stage/stage.cpp",
+            "--compile-db", str(BUILD / "compile_commands.json"), "--context", STAGE_CONTEXT,
             str(probe_source), "--output", str(probe_library)],
             capture_output=True, text=True)
         self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
@@ -4572,7 +4577,7 @@ const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnipp
 extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet_init() { return &descriptor; }
 """)
         compiled = subprocess.run([sys.executable, str(ROOT / "tools" / "agentctl.py"), "--compact", "compile",
-            "--compile-db", str(BUILD / "compile_commands.json"), "--context", "booth/stage/stage.cpp",
+            "--compile-db", str(BUILD / "compile_commands.json"), "--context", STAGE_CONTEXT,
             str(source), "--output", str(library)], capture_output=True, text=True)
         self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
         module = client.request("snippet.load", {"path": str(library)})["moduleId"]
@@ -4663,7 +4668,7 @@ const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI, sizeof(RuntimeAgentSnipp
 extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet_init() { return &descriptor; }
 """)
         compiled = subprocess.run([sys.executable, str(ROOT / "tools" / "agentctl.py"), "--compact", "compile",
-            "--compile-db", str(BUILD / "compile_commands.json"), "--context", "booth/stage/stage.cpp",
+            "--compile-db", str(BUILD / "compile_commands.json"), "--context", STAGE_CONTEXT,
             str(source), "--output", str(library)], capture_output=True, text=True)
         self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
         stage.run_stage(stateFile=str(stage.state_file), fullscreen=False)
@@ -4850,7 +4855,7 @@ const RuntimeAgentSnippet descriptor{RUNTIME_AGENT_ABI,sizeof(RuntimeAgentSnippe
 extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet_init(){return &descriptor;}
 """)
         compiled = subprocess.run([sys.executable, str(ROOT / "tools" / "agentctl.py"), "--compact", "compile",
-            "--compile-db", str(BUILD / "compile_commands.json"), "--context", "booth/stage/stage.cpp",
+            "--compile-db", str(BUILD / "compile_commands.json"), "--context", STAGE_CONTEXT,
             str(source), "--output", str(library)], capture_output=True, text=True)
         self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
         probe_module = client.request("snippet.load", {"path": str(library)})["moduleId"]
