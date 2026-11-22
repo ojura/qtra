@@ -941,7 +941,10 @@ if(BUILD_TESTING)
         # drives this configuration's own binary. Without it every
         # configuration would run that test against whatever build/release
         # happened to hold.
-        set_tests_properties(python-tool-tests PROPERTIES
+        # 288 tests took 654 seconds with their hosts below the live ones
+        # (tools/private_display.py), close enough to ctest's default limit of
+        # 1500 that a loaded machine would stop them, so the limit is stated.
+        set_tests_properties(python-tool-tests PROPERTIES TIMEOUT 3600
             ENVIRONMENT "PYTHONPATH=${CMAKE_SOURCE_DIR}/tools;RUNTIME_AGENT_TEST_BUILD_DIR=${CMAKE_BINARY_DIR}")
     endif()
 endif()

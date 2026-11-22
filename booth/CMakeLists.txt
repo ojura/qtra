@@ -86,12 +86,25 @@ if(BUILD_TESTING AND Python3_Interpreter_FOUND)
     set_tests_properties(booth-test-builds PROPERTIES FIXTURES_SETUP booth-test-builds)
 
     # The stage, dance and window toggle tests, which start private hosts of
-    # this configuration's build.
-    add_test(NAME booth-stage-tests
-             COMMAND ${Python3_EXECUTABLE} -m unittest discover
-                     -s ${CMAKE_CURRENT_SOURCE_DIR}/tests -p "test_*.py" -v)
-    set_tests_properties(booth-stage-tests PROPERTIES FIXTURES_REQUIRED booth-test-builds ENVIRONMENT
-        "PYTHONPATH=${BOOTH_PYTHON_DEPS}:${PROJECT_SOURCE_DIR}/tools;BOOTH_PYTHON_DEPS=${BOOTH_PYTHON_DEPS};RUNTIME_AGENT_TEST_BUILD_DIR=${CMAKE_BINARY_DIR}")
+    # this configuration's build: one ctest test per file, booth-stage-tests.<file>,
+    # so `ctest -R booth-stage-tests` runs them all, `-j` runs them side by side,
+    # and each has a time limit of its own. Their hosts run below the live
+    # ones (tools/private_display.py): all the files in one test reached
+    # ctest's default limit of 1500 seconds in test_stage.py, and on their own
+    # test_stage.py took 886 seconds and test_dance.py 976, side by side at a
+    # load of about 9, so each file has BOOTH_STAGE_TEST_SECONDS.
+    set(BOOTH_STAGE_TEST_SECONDS 3600)
+    file(GLOB booth_stage_test_files CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_*.py)
+    foreach(test_file IN LISTS booth_stage_test_files)
+        get_filename_component(test_module ${test_file} NAME_WE)
+        string(REGEX REPLACE "^test_" "" test_name ${test_module})
+        add_test(NAME booth-stage-tests.${test_name}
+                 COMMAND ${Python3_EXECUTABLE} -m unittest discover
+                         -s ${CMAKE_CURRENT_SOURCE_DIR}/tests -p "${test_module}.py" -v)
+        set_tests_properties(booth-stage-tests.${test_name} PROPERTIES
+            FIXTURES_REQUIRED booth-test-builds TIMEOUT ${BOOTH_STAGE_TEST_SECONDS} ENVIRONMENT
+            "PYTHONPATH=${BOOTH_PYTHON_DEPS}:${PROJECT_SOURCE_DIR}/tools;BOOTH_PYTHON_DEPS=${BOOTH_PYTHON_DEPS};RUNTIME_AGENT_TEST_BUILD_DIR=${CMAKE_BINARY_DIR}")
+    endforeach()
 
     # The request service, its desk, launcher and helpers, without a display.
     add_test(NAME booth-service-tests
