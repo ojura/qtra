@@ -813,6 +813,24 @@ extern "C" int value() { return helper(42); }
         with self.assertRaisesRegex(deliver_units.PatchRefused, r"did not reproduce.*unit\.cpp value"):
             self.plan()
 
+    def test_retired_object_without_a_verified_elf_section_is_refused(self):
+        from unittest import mock
+
+        source = self.repo / self.UNIT
+        source.write_text('extern "C" { unsigned char retired = 7; int value() { return retired; } }\n')
+        binary, _, hello = self.build_host("host", {self.UNIT: "value"})
+        self.start(binary, hello)
+        source.write_text('extern "C" int value() { return 11; }\n')
+        self.assertEqual(self.plan(name="verified").retired[0]["fileBytes"], "07")
+        symbols = deliver_units.elf_file.symbols
+
+        def missing(*args, **kwargs):
+            return (symbol for symbol in symbols(*args, **kwargs) if symbol.name != "retired")
+
+        with mock.patch.object(deliver_units.elf_file, "symbols", side_effect=missing):
+            with self.assertRaisesRegex(deliver_units.PatchRefused, "retired: the running ELF does not verify"):
+                self.plan(name="missing")
+
     def test_missing_promised_blob_refuses_even_when_head_reproduces_the_host(self):
         missing = "a" * 40
 

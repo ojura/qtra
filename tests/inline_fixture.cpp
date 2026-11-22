@@ -22,6 +22,23 @@
 
 #include <cstdint>
 
+#include <cstdlib>
+
+// Used by the default delivery test. The initializer can change the live
+// byte without changing the initial image or leaving a callable writer.
+extern "C" {
+unsigned char qtraRetiredByte = 7;
+__attribute__((noipa)) int qtraRetiredRead() { return qtraRetiredByte; }
+}
+namespace {
+[[maybe_unused]] const int changedRetired = [] {
+    if (std::getenv("QTRA_TEST_CHANGE_RETIRED_BYTE")) {
+        qtraRetiredByte = 11;
+    }
+    return 0;
+}();
+}
+
 namespace inline_fixture {
 
 int g_calls = 0;

@@ -410,6 +410,88 @@ class FixturePatch(unittest.TestCase):
 
 @unittest.skipUnless(CUBE_HOST.exists() and CALLER.exists() and UNDECLARED.exists(), "this build has no cube host")
 @unittest.skipUnless(can_draw(), "no display can be had on this machine")
+class RetiredDelivery(unittest.TestCase):
+    def test_default_delivery_checks_the_retired_file_image_before_binding(self) -> None:
+        import shutil
+        from unittest import mock
+        from compile_snippet import configure_tree
+        from module_interface import trees
+
+        source = dict(trees(BUILD))["source"]
+        with tempfile.TemporaryDirectory(prefix="qtra-retired-delivery-") as scratch:
+            folder = Path(scratch)
+            later = folder / "tree"
+            subprocess.run(["git", "-C", str(ROOT), "worktree", "add", "--quiet", "--detach", str(later), "HEAD"],
+                           check=True)
+            try:
+                # Use the toolkit under test even when the suite is run from an
+                # edited checkout. The base unit is recovered from the host record.
+                for relative in ("tools/deliver_units.py", "src/agent/inline_patch_module.cpp",
+                                 "src/agent/elf_object.cpp", "src/agent/elf_object.h"):
+                    shutil.copyfile(ROOT / relative, later / relative)
+                relative = "tests/inline_fixture.cpp"
+                original = (source / relative).read_text()
+                first = original.index("#include <cstdlib>")
+                last = original.index("namespace inline_fixture {")
+                (later / relative).write_text(original[:first] +
+                    'extern "C" __attribute__((noipa)) int qtraRetiredRead() { return 17; }\n' + original[last:])
+                build = preset_tree(later)
+                build.mkdir(parents=True)
+                configure_tree(build, later)
+                for condition in ("original", "changed", "unverified"):
+                    with self.subTest(condition=condition):
+                        case = folder / condition
+                        case.mkdir()
+                        with mock.patch.dict(os.environ):
+                            os.environ.pop("QTRA_TEST_CHANGE_RETIRED_BYTE", None)
+                            if condition == "changed":
+                                os.environ["QTRA_TEST_CHANGE_RETIRED_BYTE"] = "1"
+                            host = Host(FIXTURE_HOST, "inline-fixture-host", case)
+                        try:
+                            self.check_delivery(later, build, case, host, relative, condition)
+                        finally:
+                            host.close()
+            finally:
+                subprocess.run(["git", "-C", str(ROOT), "worktree", "remove", "--force", str(later)], check=True)
+
+    def check_delivery(self, later, build, case, host, unit, condition):
+        cmd = [sys.executable, str(later / "tools" / "agentctl.py"), "--socket", str(host.socket), "--wait", "60",
+               "patch", "--deliver", unit, "--function", "qtraRetiredRead", "--build-only", "--build-dir", str(build),
+               "--workdir", str(case / "delivery")]
+        done = subprocess.run(cmd, capture_output=True, text=True, timeout=150)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        plan = json.loads(done.stdout)
+        self.assertEqual([(item["name"], item["fileBytes"]) for item in plan["retired"]],
+                         [("qtraRetiredByte", "07")])
+        path = Path(plan["module"])
+        if condition == "unverified":
+            # Change the planned hex bytes in this test module, not the loaded
+            # executable or the fixture object's live memory.
+            import elf_file
+
+            data = path.read_bytes()
+            readonly = next(section for section in elf_file.sections(data) if section.name == ".rodata")
+            first, last = readonly.offset, readonly.offset + readonly.size
+            image = data[first:last]
+            self.assertEqual(image.count(b"07\0"), 1)
+            path.write_bytes(data[:first] + image.replace(b"07\0", b"06\0", 1) + data[last:])
+        module = host.client.request("snippet.load", {"path": str(path), "acceptHeaders": plan["acceptHeaders"]})
+        module_id = str(module["moduleId"])
+        retired = inline_patch.status(host.client, module_id)["retired"][0]
+        self.assertIs(retired["equalsInitialBytes"], condition == "original")
+        if condition != "original":
+            expected = {"changed": "live bytes differ", "unverified": "backing file bytes differ"}[condition]
+            before = host.client.request("patch.entries")
+            self.assertIn(expected, retired["imageProblem"])
+            with self.assertRaisesRegex(RuntimeError, "qtraRetiredByte: " + expected):
+                inline_patch.run_module(host.client, module_id, {"action": "bind"})
+            self.assertEqual(host.client.request("patch.entries"), before)
+        else:
+            answer = inline_patch.run_module(host.client, module_id, {"action": "bind"})
+            self.assertTrue(answer["bound"], answer)
+            inline_patch.unbind(host.client, module_id)
+
+
 class RunningHostPatch(unittest.TestCase):
     """A Qt function the cube's host really inlined: a printf on every path."""
 

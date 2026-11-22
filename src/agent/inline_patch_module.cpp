@@ -31,12 +31,10 @@
 //                               be redirected, bound after the set through
 //                               patch_bind_slot ("&name@0x<offset>",
 //                               src/agent/got_site.h), all or none with it
-//   QTRA_DELIVERY_RETIRED(X)    X(name, host address, size, image): host objects
-//                               the tree no longer has; bind refuses unless the
-//                               bytes of each in memory equal its initial bytes
-//                               as stored in the executable file (image 0: zeros,
-//                               for .bss; 1: the file's bytes), which shows that
-//                               the host never wrote to it
+//   QTRA_DELIVERY_RETIRED(X)    X(name, host address, size, initial hex): host
+//                               objects the tree no longer has. nullptr means
+//                               zero-filled. For stored bytes, bind verifies
+//                               the backing file and the planned and live bytes.
 //   QTRA_DELIVERY_OWN(X)        X(name, symbol, size, blocksRelease): this
 //                               module's own objects; taken as they are when the
 //                               module is loaded. Release refuses while one that
@@ -85,6 +83,7 @@
 #include <QStringList>
 
 #include <algorithm>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -204,10 +203,10 @@ struct Retired {
     const char* name;
     std::uintptr_t host;
     std::size_t size;
-    int image;
+    const char* initialHex;
 };
-#define QTRA_RETIRED(name, host, size, image) Retired{name, host, size, image},
-const Retired retired[] = {QTRA_DELIVERY_RETIRED(QTRA_RETIRED) Retired{nullptr, 0, 0, 0}};
+#define QTRA_RETIRED(name, host, size, initialHex) Retired{name, host, size, initialHex},
+constexpr Retired retired[] = {QTRA_DELIVERY_RETIRED(QTRA_RETIRED) Retired{nullptr, 0, 0, nullptr}};
 #undef QTRA_RETIRED
 constexpr std::size_t retiredCount = sizeof retired / sizeof retired[0] - 1;
 
@@ -258,47 +257,35 @@ QStringList ownChanged(const bool blockingOnly = false)
     return changed;
 }
 
-// The retired host objects whose bytes in memory differ from their initial
-// bytes as stored in the executable file.
-QStringList retiredWritten(const RuntimeAgentHost* host)
+// An empty reason means the object's bytes equal its verified initial bytes.
+QString retiredProblem(const Retired& object)
 {
-    QStringList written;
-    for (std::size_t index = 0; index < retiredCount; ++index) {
-        const Retired& object = retired[index];
-        const auto* bytes = reinterpret_cast<const unsigned char*>(object.host);
-        bool same = true;
-        if (object.image == 0) {
-            for (std::size_t at = 0; at < object.size && same; ++at) {
-                same = bytes[at] == 0;
-            }
-        } else {
-#ifdef QTRA_DELIVERY_FILE_IMAGES
-            // The words stored at that address in the executable file
-            // (src/agent/elf_object.cpp, compiled into this module for it).
-            std::vector<std::uintptr_t> addresses;
-            for (std::size_t at = 0; at < object.size; at += sizeof(std::uint64_t)) {
-                addresses.push_back(object.host + at);
-            }
-            std::vector<std::uint64_t> file;
-            std::string why;
-            same = runtime_agent::fileWordsAt(reinterpret_cast<const void*>(object.host), addresses, file, why);
-            for (std::size_t word = 0; same && word < file.size(); ++word) {
-                const std::size_t length = std::min<std::size_t>(sizeof(std::uint64_t),
-                                                                 object.size - word * sizeof(std::uint64_t));
-                same = std::memcmp(bytes + word * sizeof(std::uint64_t), &file[word], length) == 0;
-            }
-#else
-            // Without the file reader compiled in, the module does not read
-            // the file's bytes, so it counts the object as written.
-            same = false;
-#endif
-        }
-        if (!same) {
-            written.append(QString::fromLatin1(object.name));
-        }
+    const auto* bytes = reinterpret_cast<const unsigned char*>(object.host);
+    if (object.initialHex == nullptr) {
+        return std::all_of(bytes, bytes + object.size, [](unsigned char byte) { return byte == 0; })
+            ? QString{} : QStringLiteral("live bytes differ from their zero-filled image");
     }
-    (void)host;
-    return written;
+    // Inline-only builds have no retired table and do not link the file reader.
+    if constexpr (retiredCount != 0) {
+        std::vector<unsigned char> file;
+        std::string why;
+        if (!runtime_agent::fileBytesAt(object.host, object.size, file, why)) {
+            return QStringLiteral("initial file image could not be verified: ") + QString::fromStdString(why);
+        }
+        const QByteArray plannedHex(object.initialHex);
+        const QByteArray expected = QByteArray::fromHex(plannedHex);
+        if (static_cast<std::size_t>(expected.size()) != object.size || expected.toHex() != plannedHex) {
+            return QStringLiteral("the planned initial image is missing or invalid");
+        }
+        if (std::memcmp(expected.constData(), file.data(), object.size) != 0) {
+            return QStringLiteral("backing file bytes differ from the planned initial image");
+        }
+        if (std::memcmp(bytes, file.data(), object.size) != 0) {
+            return QStringLiteral("live bytes differ from the initial file image");
+        }
+        return {};
+    }
+    return QStringLiteral("the build has no retired table");
 }
 
 RuntimeAgentPatchBinding bound[memberCount]{};
@@ -421,14 +408,15 @@ QJsonObject statusOf(const RuntimeAgentHost* host)
         });
     }
     QJsonArray retiredStates;
-    const QStringList written = retiredWritten(host);
     for (std::size_t index = 0; index < retiredCount; ++index) {
         const QString name = QString::fromLatin1(retired[index].name);
+        const QString problem = retiredProblem(retired[index]);
         retiredStates.append(QJsonObject{
             {QStringLiteral("name"), name},
             {QStringLiteral("host"), runtime_agent::hexText(retired[index].host)},
             {QStringLiteral("size"), static_cast<qint64>(retired[index].size)},
-            {QStringLiteral("equalsInitialBytes"), !written.contains(name)},
+            {QStringLiteral("equalsInitialBytes"), problem.isEmpty()},
+            {QStringLiteral("imageProblem"), problem.isEmpty() ? QJsonValue() : QJsonValue(problem)},
         });
     }
     QString placement;
@@ -514,15 +502,12 @@ void bindSet(const RuntimeAgentHost* host)
         return;
     }
 #endif
-    if (const QStringList written = retiredWritten(host); !written.isEmpty()) {
-        host->fail(host->invocation_context,
-                   ("the bytes of host objects that the tree no longer has differ from their initial "
-                    "bytes in the executable file, so host code wrote to them, and the delivered code "
-                    "would not read that state: "
-                    + written.join(QStringLiteral(", ")))
-                       .toUtf8()
-                       .constData());
-        return;
+    for (std::size_t i = 0; i < retiredCount; ++i) {
+        if (const QString problem = retiredProblem(retired[i]); !problem.isEmpty()) {
+            host->fail(host->invocation_context,
+                       (QString::fromLatin1(retired[i].name) + QStringLiteral(": ") + problem).toUtf8().constData());
+            return;
+        }
     }
     RuntimeAgentPatchRequest requests[memberCount]{};
     const Member* entries[memberCount]{};

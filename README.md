@@ -1919,8 +1919,11 @@ blocks delivery and how to proceed when a check fails (`tools/deliver_units.py`)
    not verify an earlier delivery, a plan that selects its units or needs its
    code or objects refuses and leaves its bindings and state in place.
 7. Objects: one the tree no longer has may be read only by functions in the
-   set or left unreachable, and bind checks that its bytes still equal its
-   initial bytes in the executable file; one whose initial content the tree
+   set or left unreachable. For a file-backed object, bind verifies the
+   running executable's backing file and checks that its bytes match the
+   bytes from planning and those in memory. For a zero-filled object, bind
+   checks that its live bytes are zero. An unavailable image or a mismatch
+   refuses before bindings are written. An object whose initial content the tree
    changed is taken as the module's own when it is read-only, and refuses
    when it is writable.
 8. Layouts: every class whose objects pass between the delivered code and the

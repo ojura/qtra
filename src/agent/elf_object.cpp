@@ -516,10 +516,15 @@ std::string objectName(const LoadedObject& object)
     return object.mainProgram ? "the main program (" + object.path + ")" : object.path;
 }
 
-bool fileWordsAt(const void* object, const std::vector<std::uintptr_t>& addresses,
-                 std::vector<std::uint64_t>& words, std::string& error)
+namespace {
+struct ImageRange {
+    std::uintptr_t address;
+    std::size_t size;
+    void* output;
+};
+
+bool readImageRanges(const void* object, const std::vector<ImageRange>& ranges, std::string& error)
 {
-    words.clear();
     ImageSearch search;
     search.address = reinterpret_cast<std::uintptr_t>(object);
     ::dl_iterate_phdr(&visitImage, &search);
@@ -584,26 +589,50 @@ bool fileWordsAt(const void* object, const std::vector<std::uintptr_t>& addresse
         ::close(descriptor);
         return false;
     }
-    for (const std::uintptr_t address : addresses) {
+    for (const auto& [address, size, output] : ranges) {
         const auto held = std::find_if(segments.loads.begin(), segments.loads.end(),
-                                       [address](const Segment& segment) {
-                                           return address >= segment.from
-                                               && address + sizeof(std::uint64_t) <= segment.fileEnd;
+                                       [address, size](const Segment& segment) {
+                                           return address >= segment.from && address <= segment.fileEnd
+                                               && size <= segment.fileEnd - address;
                                        });
-        std::uint64_t word = 0;
         if (held == segments.loads.end()
-            || ::pread(descriptor, &word, sizeof word,
-                       static_cast<off_t>(held->offset + (address - held->from)))
-                != static_cast<ssize_t>(sizeof word)) {
+            || ::pread(descriptor, output, size, static_cast<off_t>(held->offset + (address - held->from)))
+                != static_cast<ssize_t>(size)) {
             error = "the file holds no bytes for " + hexNumber(address);
             ::close(descriptor);
-            words.clear();
             return false;
         }
-        words.push_back(word);
     }
     ::close(descriptor);
     return true;
+}
+} // namespace
+
+bool fileWordsAt(const void* object, const std::vector<std::uintptr_t>& addresses,
+                 std::vector<std::uint64_t>& words, std::string& error)
+{
+    words.resize(addresses.size());
+    std::vector<ImageRange> ranges;
+    ranges.reserve(addresses.size());
+    for (std::size_t i = 0; i < addresses.size(); ++i) {
+        ranges.push_back({addresses[i], sizeof words[i], &words[i]});
+    }
+    if (readImageRanges(object, ranges, error)) {
+        return true;
+    }
+    words.clear();
+    return false;
+}
+
+bool fileBytesAt(const std::uintptr_t address, const std::size_t size,
+                 std::vector<unsigned char>& bytes, std::string& error)
+{
+    bytes.resize(size);
+    if (readImageRanges(reinterpret_cast<const void*>(address), {{address, size, bytes.data()}}, error)) {
+        return true;
+    }
+    bytes.clear();
+    return false;
 }
 
 std::shared_ptr<const LoadedObject> loadedObjectAt(const void* address, std::string& error)

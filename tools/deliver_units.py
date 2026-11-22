@@ -18,9 +18,6 @@ same numbers. The module, its table and the
 delivery's adapters are written to the work directory, outside the repository.
 
 Limits of this version, each with what removes it:
-- A retired host object whose initial bytes are stored in the file (not
-  zero-filled) is checked only when the module links the file reader in
-  (QTRA_DELIVERY_FILE_IMAGES).
 - A class whose layout differs is refused unless only the set's code creates
   and uses its objects; a conversion run at bind, which rewrites each live
   object to the tree's layout, would remove that refusal.
@@ -1664,8 +1661,15 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
             found = next((e for e in elf_file.symbols(data, lambda n: n == name)
                           if e.value == symbol.address), None)
             section = next((t for t in elf_file.sections(data) if found and t.index == found.section), None)
-            zero = section is None or section.type == elf_file.SHT_NOBITS
+            if (section is None or not section.flags & elf_file.SHF_ALLOC or found is None
+                    or found.size != symbol.size or not symbol.size or not section.address <= symbol.address <= section.address + section.size - symbol.size):
+                raise refuse(name, "the running ELF does not verify the object's initial image",
+                             "supply the running executable with its object symbol and section intact")
+            zero = section.type == elf_file.SHT_NOBITS
             file_bytes = b"" if zero else data[elf_file.file_offset(data, found):][:symbol.size]
+            if not zero and len(file_bytes) != symbol.size:
+                raise refuse(name, "the running ELF is missing bytes of the object's initial image",
+                             "supply the intact executable the running host was built from")
             retired.append({"name": name, "host": host_base + symbol.address, "size": symbol.size,
                             "image": 0 if zero else 1, "section": section.name if section else "?",
                             "fileBytes": file_bytes.hex() if not zero else "zero-filled at load",
@@ -1802,12 +1806,10 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
         run_command([entry.arguments[0], "-c", str(source), "-o", str(built)], entry.directory)
         objects.append(built)
     objects += adapter_objects
-    file_images = any(r["image"] == 1 for r in retired)
-    if file_images:
-        reader = workdir / "adapters" / "elf_object.o"
-        compile_unit(context, repository / "src" / "agent" / "elf_object.cpp", reader, ["-fvisibility=hidden"],
-                     None, repository)
-        objects.append(reader)
+    reader = workdir / "elf_object.o"
+    reader_source = MODULE_SOURCE.with_name("elf_object.cpp")
+    reader_command = compile_unit(context, reader_source, reader, ["-fvisibility=hidden"], None, repository)
+    objects.append(reader)
     table = workdir / "delivery_table.h"
     ranges = sum(s.read_text().count(".Lqtra_s") for _e, s in extracted_sources) // 2
     lines = [f'#define QTRA_INLINE_TARGET "delivery: {", ".join(units)}"',
@@ -1828,7 +1830,8 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
     lines.append("")
     lines.append("#define QTRA_DELIVERY_RETIRED(X) \\")
     for item in retired:
-        lines.append(f'    X("{item["name"]}", {item["host"]:#x}ULL, {item["size"]}, {item["image"]}) \\')
+        initial = json.dumps(item["fileBytes"]) if item["image"] == 1 else "nullptr"
+        lines.append(f'    X("{item["name"]}", {item["host"]:#x}ULL, {item["size"]}, {initial}) \\')
     lines.append("")
     lines.append("#define QTRA_DELIVERY_OWN(X) \\")
     for item in own:
@@ -1839,8 +1842,6 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
         lines.append(f"#define QTRA_DELIVERY_PRECONDITION {precondition}")
     if at_bind:
         lines.append(f"#define QTRA_DELIVERY_AT_BIND {at_bind}")
-    if file_images:
-        lines.append("#define QTRA_DELIVERY_FILE_IMAGES 1")
     identity = {"base": base, "baseFrom": base_from, "tree": git(repository, "rev-parse", "HEAD").strip(),
                 "units": unit_reports,
                 "usesDeliveries": sorted(set(resolving.taken.values())),
@@ -1869,7 +1870,7 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
     # as the tree has them, the adapters.
     shell = derive_unit_command(context, "compile", workdir / "shell.o", source=MODULE_SOURCE,
                                 extra=["-include", str(table)])
-    compilations = [(shell, context.directory, MODULE_SOURCE)]
+    compilations = [(shell, context.directory, MODULE_SOURCE), (reader_command, context.directory, reader_source)]
     compilations += [(compiled[u]["treeCommand"], compiled[u]["entry"].directory, repository / u) for u in units]
     compilations += [(derive_unit_command(context, "compile", workdir / "x.o", source=s), context.directory, s)
                      for s in adapter_sources]

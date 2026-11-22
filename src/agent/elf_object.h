@@ -125,6 +125,10 @@ struct LoadedObject {
 [[nodiscard]] bool fileWordsAt(const void* object, const std::vector<std::uintptr_t>& addresses,
                                std::vector<std::uint64_t>& words, std::string& error);
 
+// Read exactly size bytes from the verified backing file at a loaded address.
+[[nodiscard]] bool fileBytesAt(std::uintptr_t address, std::size_t size,
+                               std::vector<unsigned char>& bytes, std::string& error);
+
 // A function found by address or by name.
 struct FunctionSymbol {
     const void* entry = nullptr;
