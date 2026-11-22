@@ -13,6 +13,9 @@ namespace runtime_agent {
 // Application-thread handover from a registry compiled with its original
 // declarations. The application owns the dispatch and must switch every
 // registry consumer to it. A null selection dispatches to the old registry.
+// A historical dispatch adapter chooses its old entry points whenever
+// historicalSelection() is null. Merely calling the current methods with the
+// historical fallback would access fields of the wrong type.
 // An old context and the record it points to are never changed by this class.
 // Existing callbacks may still read immutable old fields after publication.
 // The application changes the access state on this same thread and keeps the
@@ -38,6 +41,8 @@ public:
     HistoricalModuleHandover(HistoricalRegistry& historical, ModuleRegistry::IdSource ids,
                              std::unique_ptr<ModuleRegistry>& selection, ReadAccess readAccess)
         : m_historical(&historical), m_ids(ids), m_selection(selection), m_readAccess(std::move(readAccess)) {}
+    HistoricalModuleHandover(HistoricalRegistry& historical, ModuleRegistry::IdSource ids, ReadAccess readAccess)
+        : HistoricalModuleHandover(historical, ids, ModuleRegistry::processSelection(), std::move(readAccess)) {}
     HistoricalModuleHandover(const HistoricalModuleHandover&) = delete;
     HistoricalModuleHandover& operator=(const HistoricalModuleHandover&) = delete;
 
@@ -45,6 +50,7 @@ public:
     {
         error.clear();
         if (m_published) return Stage::Published;
+        if (m_checking) return Stage::Busy;
         m_staged.reset();
         const auto epoch = m_readAccess().writerEpoch;
         if (epoch == 0) return Stage::Busy;
@@ -84,21 +90,69 @@ public:
         }
     }
 
-    // Keep historical writes closed from preparation through publication.
-    // On refusal discard the candidate so the application may reopen the old
-    // registry and retry from a fresh snapshot. On success new calls may
-    // change the new registry immediately; switching back is not a rollback.
-    [[nodiscard]] Publication publish(QString& error)
+    // The candidate becomes the selected owner with admission still closed.
+    // A failed check restores the previous selection before destroying the
+    // candidate. The application may then reopen the same historical writers.
+    [[nodiscard]] Publication publish(const ModuleRegistry::Validator& validate, QString& error)
     {
         error.clear();
         if (m_published) return Publication::AlreadyPublished;
+        if (m_checking) {
+            error = QStringLiteral("registry validation is already running");
+            return Publication::Refused;
+        }
         if (!m_staged || m_readAccess().writerEpoch != m_stagedEpoch || m_selection) {
             m_staged.reset();
             error = QStringLiteral("publication requires a staged registry, drained historical writers and an unchanged selection");
             return Publication::Refused;
         }
-        m_selection = std::move(m_staged);
-        m_published = true;
+        // The normal new-build registry is the fallback for current app code.
+        // Refuse to replace an initialized fallback: that would leave its
+        // retained contexts and records outside the selected registry.
+        auto& fallback = ModuleRegistry::defaultRegistry();
+        auto fallbackClosed = fallback.beginMigration();
+        if (!fallbackClosed || !fallback.isDrained() || !fallback.list().isEmpty()) {
+            m_staged.reset();
+            error = QStringLiteral("historical publication requires an unused fallback registry");
+            return Publication::Refused;
+        }
+        bool accepted = false;
+        {
+            auto candidateClosed = m_staged->beginMigration();
+            if (!candidateClosed) {
+                m_staged.reset();
+                error = QStringLiteral("close candidate admission on the application thread");
+                return Publication::Refused;
+            }
+            m_selection = std::move(m_staged);
+            m_checking = true;
+            try {
+                accepted = validate(m_selection->list(), error);
+                if (m_readAccess().writerEpoch != m_stagedEpoch) {
+                    error = QStringLiteral("historical writer admission changed during validation");
+                    accepted = false;
+                }
+            } catch (const std::exception& exception) {
+                error = QString::fromUtf8(exception.what());
+                accepted = false;
+            } catch (...) {
+                error = QStringLiteral("historical registry validation threw an unknown exception");
+                accepted = false;
+            }
+            m_checking = false;
+            if (!accepted) {
+                m_staged = std::move(m_selection);
+            } else {
+                // Commit. candidateClosed reopens the new owner on scope
+                // exit. From then on recovery must preserve its new writes.
+                m_published = true;
+            }
+        }
+        if (!accepted) {
+            m_staged.reset();
+            if (error.isEmpty()) error = QStringLiteral("historical registry validation refused publication");
+            return Publication::Refused;
+        }
         return Publication::Published;
     }
 
@@ -149,6 +203,7 @@ private:
     std::unique_ptr<ModuleRegistry> m_staged;
     std::uint64_t m_stagedEpoch = 0;
     bool m_published = false;
+    bool m_checking = false;
 };
 
 } // namespace runtime_agent

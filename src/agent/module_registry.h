@@ -137,6 +137,11 @@ public:
     // modules hold is never unloaded either, so there is nothing here to
     // reclaim even in principle.
     [[nodiscard]] static ModuleRegistry& instance();
+    // Only application-thread dispatch reads the selection. A callback uses
+    // the owner it was given, and does not consult the application selector.
+    // During historical validation the candidate is selected but closed.
+    [[nodiscard]] static ModuleRegistry* historicalSelection();
+    [[nodiscard]] static ModuleRegistry& selected(ModuleRegistry& fallback);
 
     using IdSource = quint64 (*)();
     explicit ModuleRegistry(IdSource ids = &nextId) : m_ids(ids) {}
@@ -220,6 +225,8 @@ public:
     [[nodiscard]] Borrow borrowForCallback(const Slot* slot);
     [[nodiscard]] const Slot* slot(quint64 id) const;
 
+    // Inspect the tentative selection without obtaining a writer lease.
+    using Validator = std::function<bool(const QJsonArray&, QString&)>;
     using Converter = std::function<std::unique_ptr<LoadedModule>(const LoadedModule&)>;
     enum class Publish { Waiting, Published, Refused };
     class Migration final {
@@ -230,7 +237,7 @@ public:
         Migration& operator=(const Migration&) = delete;
         ~Migration();
         explicit operator bool() const noexcept { return owner != nullptr; }
-        [[nodiscard]] Publish tryPublish(const Converter& convert, QString& error);
+        [[nodiscard]] Publish tryPublish(const Converter& convert, const Validator& validate, QString& error);
 
     private:
         friend class ModuleRegistry;
@@ -254,7 +261,11 @@ private:
     [[nodiscard]] Borrow acquire(bool inherited);
     void releaseBorrow();
     void endMigration();
-    [[nodiscard]] Publish publish(const Converter& convert, QString& error);
+    template<class> friend class HistoricalModuleHandover;
+    [[nodiscard]] static std::unique_ptr<ModuleRegistry>& processSelection();
+    [[nodiscard]] static ModuleRegistry& defaultRegistry();
+    [[nodiscard]] bool isDrained() const;
+    [[nodiscard]] Publish publish(const Converter& convert, const Validator& validate, QString& error);
 
     const IdSource m_ids;
     std::unordered_map<quint64, Slot> m_modules;

@@ -164,6 +164,7 @@ int registryMigration(const quint64 id, void* handle, const BoolEntry isInside,
     check(callAfter() && attributedRetainedLogs.load() == named + 1,
           "an independent callback can read its record before drain");
 
+    const Registry::Validator accept = [](const QJsonArray&, QString&) { return true; };
     {
         holdRetainedLog.store(true);
         std::thread retained([&] { (void)callAfter(); });
@@ -172,7 +173,7 @@ int registryMigration(const quint64 id, void* handle, const BoolEntry isInside,
         auto logDrain = registry.beginMigration();
         const auto result = logDrain.tryPublish([](const Registry::LoadedModule&) {
             return std::unique_ptr<Registry::LoadedModule>{};
-        }, error);
+        }, accept, error);
         check(heldLog && result == Registry::Publish::Waiting,
               "an independent log pins its record before taking the agent lifetime lease");
         releaseRetainedLog.release();
@@ -216,7 +217,7 @@ int registryMigration(const quint64 id, void* handle, const BoolEntry isInside,
         return std::make_unique<Registry::LoadedModule>(record);
     };
     const auto waiting = [&] {
-        return migration.tryPublish(refuseSecond, error) == Registry::Publish::Waiting && converted == 0;
+        return migration.tryPublish(refuseSecond, accept, error) == Registry::Publish::Waiting && converted == 0;
     };
     check(waiting(), "queued invocation holds the registry before native entry");
     const auto refused = send(QStringLiteral("snippet.run"), runParams);
@@ -238,7 +239,7 @@ int registryMigration(const quint64 id, void* handle, const BoolEntry isInside,
           "a nested logging callback on the executor retains its record during drain");
     check(waiting(), "completion queued back to the owner still holds the registry");
     QCoreApplication::sendPostedEvents(&agent, QEvent::MetaCall);
-    check(migration.tryPublish(refuseSecond, error) == Registry::Publish::Refused && converted == 2,
+    check(migration.tryPublish(refuseSecond, accept, error) == Registry::Publish::Refused && converted == 2,
           "conversion failed after staging one record and reopened the registry");
     {
         const auto borrow = registry.borrow();
@@ -251,12 +252,38 @@ int registryMigration(const quint64 id, void* handle, const BoolEntry isInside,
     check(callAfter() && attributedRetainedLogs.load() == named + 3,
           "the retained context reads the old record again after refusal");
 
-    auto commit = registry.beginMigration();
-    check(commit.tryPublish([](const Registry::LoadedModule& before) {
+    const Registry::Converter copy = [](const Registry::LoadedModule& before) {
         auto replacement = std::make_unique<Registry::LoadedModule>(before);
         replacement->name.detach();
         return replacement;
-    }, error) == Registry::Publish::Published, "published typed replacements in the registry owner");
+    };
+    const auto validateClosed = [&](const QJsonArray& snapshot, QString&) {
+        check(snapshot.size() == 2 && reinterpret_cast<std::uintptr_t>(slot->get()) != oldAddress,
+              "validation sees the candidate in the live registry owner");
+        check(!registry.borrow(), "validation does not open ordinary admission");
+        const auto reply = send(QStringLiteral("snippet.run"), runParams);
+        check(reply.value(QStringLiteral("error")).toObject().value(QStringLiteral("code"))
+                  == QStringLiteral("registry_draining"), "validation refuses a socket writer");
+        const int logs = unattributedRetainedLogs.load();
+        check(callAfter() && unattributedRetainedLogs.load() == logs + 1,
+              "an independent retained callback cannot read the candidate during validation");
+        return true;
+    };
+    auto rollback = registry.beginMigration();
+    check(rollback.tryPublish(copy, [&](const QJsonArray& snapshot, QString& why) {
+        validateClosed(snapshot, why);
+        why = QStringLiteral("fixture rejected the candidate");
+        return false;
+    }, error) == Registry::Publish::Refused && error == QStringLiteral("fixture rejected the candidate"),
+          "validation can refuse before reopening writers");
+    check(reinterpret_cast<std::uintptr_t>(slot->get()) == oldAddress && !probe.isDetached(),
+          "failed validation restored the exact record without retiring it");
+    check(callAfter() && attributedRetainedLogs.load() == named + 4,
+          "rollback reopens the original record to independent callbacks");
+
+    auto commit = registry.beginMigration();
+    check(commit.tryPublish(copy, validateClosed, error) == Registry::Publish::Published,
+          "a checked publication committed typed replacements and reopened admission");
     {
         const auto borrow = registry.borrow();
         const auto* after = registry.module(id);
@@ -267,7 +294,7 @@ int registryMigration(const quint64 id, void* handle, const BoolEntry isInside,
               "the stable slot and handle index reach the replacement with its run history");
     }
     check(probe.isDetached(), "the old record was destroyed before the registry reopened");
-    check(callAfter() && attributedRetainedLogs.load() == named + 4,
+    check(callAfter() && attributedRetainedLogs.load() == named + 5,
           "the same retained host callback now reads the replacement");
     return failures == 0 ? 0 : 1;
 }

@@ -1251,7 +1251,7 @@ void RuntimeAgent::handlePatchCheck(QLocalSocket* socket,
 RuntimeAgent::ModuleRegistry::Borrow RuntimeAgent::borrowRecords(QLocalSocket* socket,
                                                                  const QJsonValue& requestId)
 {
-    auto borrow = m_modules.borrow();
+    auto borrow = ModuleRegistry::selected(m_modules).borrow();
     if (!borrow) {
         sendError(socket, requestId, QStringLiteral("registry_draining"),
                   QStringLiteral("the module registry is waiting to migrate its records"));
@@ -1267,7 +1267,7 @@ void RuntimeAgent::handleModuleList(QLocalSocket* socket,
     if (!borrow) {
         return;
     }
-    sendSuccess(socket, requestId, withShares(m_modules.list()));
+    sendSuccess(socket, requestId, withShares(ModuleRegistry::selected(m_modules).list()));
     return;
 }
 
@@ -1353,7 +1353,7 @@ void RuntimeAgent::handleSnippetLoad(QLocalSocket* socket,
     for (const QJsonValue& header : parameters.value(QStringLiteral("acceptHeaders")).toArray()) {
         accept.headers.append(header.toString());
     }
-    RuntimeAgent::LoadedModule* module = m_modules.loadSnippet(
+    RuntimeAgent::LoadedModule* module = ModuleRegistry::selected(m_modules).loadSnippet(
         parameters.value(QStringLiteral("path")).toString(), error, accept);
     if (module == nullptr) {
         sendError(socket, requestId, QStringLiteral("load_failed"), error);
@@ -1390,7 +1390,7 @@ void RuntimeAgent::replaceSnippets(Client client, const QJsonValue& requestId, c
         refuse(QStringLiteral("publication needs the GUI thread between module operations"));
         return;
     }
-    const auto borrow = m_modules.borrow();
+    const auto borrow = ModuleRegistry::selected(m_modules).borrow();
     if (!borrow) {
         refuse(QStringLiteral("the module registry is waiting to migrate its records"));
         return;
@@ -1412,8 +1412,8 @@ void RuntimeAgent::replaceSnippets(Client client, const QJsonValue& requestId, c
             refuse(QStringLiteral("each pair needs two distinct module IDs"));
             return;
         }
-        auto* old = m_modules.module(oldId);
-        auto* next = m_modules.module(newId);
+        auto* old = ModuleRegistry::selected(m_modules).module(oldId);
+        auto* next = ModuleRegistry::selected(m_modules).module(newId);
         if (!old || !next || old->name != next->name || names.contains(old->name)) {
             refuse(QStringLiteral("each pair must identify one distinct installed module and its successor"));
             return;
@@ -1454,7 +1454,7 @@ void RuntimeAgent::replaceSnippets(Client client, const QJsonValue& requestId, c
         // No event processing between validation and the last selection.
         for (auto& selection : selections) {
             auto* module = selection.incoming;
-            const ModuleRegistry::Borrow::NativeCall native(borrow, m_modules.slot(module->id));
+            const ModuleRegistry::Borrow::NativeCall native(borrow, ModuleRegistry::selected(m_modules).slot(module->id));
             module->replacement()->select(selection.runtime, &selection.host);
         }
     }
@@ -1480,7 +1480,7 @@ void RuntimeAgent::handleSnippetRun(QLocalSocket* socket,
     quint64 moduleId = 0;
     const bool ok = parseUnsignedInteger(
         parameters.value(QStringLiteral("moduleId")), moduleId);
-    RuntimeAgent::LoadedModule* module = m_modules.module(ok ? moduleId : 0);
+    RuntimeAgent::LoadedModule* module = ModuleRegistry::selected(m_modules).module(ok ? moduleId : 0);
     if (module == nullptr || module->kind != QLatin1String("snippet")) {
         sendError(socket, requestId, QStringLiteral("module_not_found"),
                   QStringLiteral("snippet module was not found"));
@@ -1541,7 +1541,7 @@ void RuntimeAgent::handleSnippetRelease(QLocalSocket* socket,
     quint64 moduleId = 0;
     const bool ok = parseUnsignedInteger(
         parameters.value(QStringLiteral("moduleId")), moduleId);
-    RuntimeAgent::LoadedModule* module = m_modules.module(ok ? moduleId : 0);
+    RuntimeAgent::LoadedModule* module = ModuleRegistry::selected(m_modules).module(ok ? moduleId : 0);
     if (module == nullptr || module->kind != QLatin1String("snippet")) {
         sendError(socket, requestId, QStringLiteral("module_not_found"),
                   QStringLiteral("snippet module was not found"));
@@ -2187,29 +2187,27 @@ RuntimeAgent::ModuleContext* RuntimeAgent::contextForModule(const LoadedModule* 
     if (module == nullptr) {
         return nullptr;
     }
-    if (const auto found = m_moduleContexts.find(module->id);
-        found != m_moduleContexts.end()) {
-        return found->second;
+    auto& registry = ModuleRegistry::selected(m_modules);
+    // A legacy agent can still have entries in its context cache. Find the
+    // allocation in this code's owner before reading the current context type.
+    // A module may still call through the old context after its cache entry
+    // changes, so keep that allocation with its original owner.
+    static auto* const ownedContexts = new std::unordered_map<ModuleContext*, std::unique_ptr<ModuleContext>>();
+    static auto* const ownedContextsMutex = new std::mutex();
+    std::lock_guard lock(*ownedContextsMutex);
+    if (const auto found = m_moduleContexts.find(module->id); found != m_moduleContexts.end()) {
+        const auto owned = ownedContexts->find(found->second);
+        if (owned != ownedContexts->end() && owned->second->registry == &registry) return owned->first;
     }
-
-    // A module may retain this pointer in callbacks for the rest of the process.
-    // The owning agent can stop accepting callbacks, but the context itself is
-    // never freed.
-    static auto* const contexts =
-        new std::vector<std::unique_ptr<ModuleContext>>();
-    static auto* const contextsMutex = new std::mutex();
 
     auto context = std::make_unique<ModuleContext>();
     context->lifetime = m_callbackLifetime;
-    context->slot = m_modules.slot(module->id);
-    context->registry = &m_modules;
+    context->slot = registry.slot(module->id);
+    context->registry = &registry;
     Q_ASSERT(context->slot && context->slot->get() == module);
     ModuleContext* const result = context.get();
-    {
-        std::lock_guard lock(*contextsMutex);
-        contexts->push_back(std::move(context));
-    }
-    m_moduleContexts.emplace(module->id, result);
+    ownedContexts->emplace(result, std::move(context));
+    m_moduleContexts.insert_or_assign(module->id, result);
     return result;
 }
 

@@ -179,6 +179,7 @@ int main(int argc, char** argv)
         OldReaders readers;
         Handover handover(*history, &OldRegistry::nextId, current, [&] { return readers.access(); });
         QString error;
+        const NewRegistry::Validator accept = [](const QJsonArray&, QString&) { return true; };
         CHECK(handover.retire(&history) == Handover::Retirement::NotPublished);
         auto* before = history->adopt(oldRecord(handles[0], original, &prefix, target.get(), target.get()));
         const auto id = before->id;
@@ -233,7 +234,7 @@ int main(int argc, char** argv)
         inconsistent->handle = handles[2];
         CHECK(handover.prepare(error) == Handover::Stage::Failed && !error.isEmpty());
         inconsistent->handle = savedHandle;
-        CHECK(handover.publish(error) == Handover::Publication::Refused && !error.isEmpty());
+        CHECK(handover.publish(accept, error) == Handover::Publication::Refused && !error.isEmpty());
         CHECK(!current && context->module == before && oldCallbackId(*context) == id);
         CHECK(history->module(id) == before && history->moduleForHandle(handles[0]) == before);
         CHECK(history->module(otherId) == originalPatch && history->moduleForHandle(handles[1]) == originalPatch);
@@ -242,18 +243,18 @@ int main(int argc, char** argv)
 
         CHECK(handover.prepare(error) == Handover::Stage::Ready && error.isEmpty());
         readers.reopen();
-        CHECK(handover.publish(error) == Handover::Publication::Refused && !error.isEmpty());
+        CHECK(handover.publish(accept, error) == Handover::Publication::Refused && !error.isEmpty());
         CHECK(!current && oldCallbackId(*other) == otherId);
         {
             auto writableAgain = readers.borrow(before);
             writableAgain->record->lastAttemptedExecutor = QStringLiteral("changed after refusal");
         }
         readers.closeWriters();
-        CHECK(handover.publish(error) == Handover::Publication::Refused);
+        CHECK(handover.publish(accept, error) == Handover::Publication::Refused);
         CHECK(handover.prepare(error) == Handover::Stage::Ready);
         readers.reopen();
         readers.closeWriters();
-        CHECK(handover.publish(error) == Handover::Publication::Refused); // stale drain epoch
+        CHECK(handover.publish(accept, error) == Handover::Publication::Refused); // stale drain epoch
         CHECK(!current && history->module(id) == before && oldCallbackId(*context) == id);
         CHECK(handover.prepare(error) == Handover::Stage::Ready);
         // A competing selection is independent of the staged candidate. A
@@ -264,7 +265,7 @@ int main(int argc, char** argv)
         competing->id = competingId;
         competing->handle = handles[2];
         const auto* selected = current->adopt(std::move(competing));
-        CHECK(handover.publish(error) == Handover::Publication::Refused);
+        CHECK(handover.publish(accept, error) == Handover::Publication::Refused);
         CHECK(current->module(competingId) == selected && current->moduleForHandle(handles[2]) == selected);
         CHECK(history->module(id) == before && oldCallbackId(*context) == id);
         current.reset(); // The fixture did not dispatch calls to this selection.
@@ -279,8 +280,8 @@ int main(int argc, char** argv)
             CHECK(context->module == old && oldCallbackId(*context) == id);
         });
         legacyEntered.get_future().get();
-        CHECK(handover.publish(error) == Handover::Publication::Published && error.isEmpty());
-        CHECK(current && handover.publish(error) == Handover::Publication::AlreadyPublished);
+        CHECK(handover.publish(accept, error) == Handover::Publication::Published && error.isEmpty());
+        CHECK(current && handover.publish(accept, error) == Handover::Publication::AlreadyPublished);
 
         CHECK(handover.retire(&history) == Handover::Retirement::ReadersRemain);
         CHECK(history->module(id) == context->module && oldCallbackId(*context) == id);
@@ -359,4 +360,49 @@ int main(int argc, char** argv)
         CHECK(::dlclose(handles[index]) == 0);
         CHECK(!::dlopen(QFile::encodeName(paths[index]).constData(), RTLD_NOW | RTLD_NOLOAD));
     }
+
+    // Exercise the production selector used by RuntimeAgent and CubePatches,
+    // independently of the destroyable owners tested above.
+    auto& fallback = NewRegistry::instance();
+    OldRegistry history;
+    void* retainedHandle = openModule(original);
+    auto* retained = history.adopt(oldRecord(retainedHandle, original, &prefix, nullptr, nullptr));
+    const auto retainedId = retained->id;
+    const OldContext retainedContext{std::make_shared<int>(0), retained};
+    OldReaders oldWriters;
+    oldWriters.closeWriters();
+    Handover handover(history, &OldRegistry::nextId, [&] { return oldWriters.access(); });
+    QString error;
+    CHECK(handover.prepare(error) == Handover::Stage::Ready);
+    const auto validate = [&](const QJsonArray& current, QString&) {
+        auto& candidate = NewRegistry::instance();
+        CHECK(&candidate != &fallback && !candidate.borrow());
+        CHECK(!candidate.borrowForCallback(candidate.slot(retainedId)));
+        CHECK(current.size() == 1 && history.module(retainedId) == retained);
+        CHECK(retainedContext.module == retained && oldCallbackId(retainedContext) == retainedId);
+        return true;
+    };
+    CHECK(handover.publish([&](const QJsonArray& current, QString& why) {
+        validate(current, why);
+        return false;
+    }, error) == Handover::Publication::Refused);
+    CHECK(!NewRegistry::historicalSelection() && &NewRegistry::instance() == &fallback);
+    CHECK(history.module(retainedId) == retained && oldCallbackId(retainedContext) == retainedId);
+    oldWriters.reopen();
+    {
+        auto historicalWriter = oldWriters.borrow(retained);
+        historicalWriter->record->lastExecutor = QStringLiteral("ran after rollback");
+    }
+    oldWriters.closeWriters();
+    CHECK(handover.prepare(error) == Handover::Stage::Ready);
+    CHECK(handover.publish(validate, error) == Handover::Publication::Published);
+    auto& committed = NewRegistry::instance();
+    const auto borrow = committed.borrow();
+    CHECK(borrow && history.module(retainedId) == retained && oldCallbackId(retainedContext) == retainedId);
+    const auto* converted = committed.module(retainedId);
+    CHECK(converted && converted->lastExecutor == QStringLiteral("ran after rollback"));
+    const auto issuedByOriginal = OldRegistry::nextId();
+    auto* created = committed.loadSnippet(third, error, NewRegistry::Acceptance{.unchecked = true});
+    CHECK(created && created->id == issuedByOriginal + 1 && committed.module(created->id) == created);
+
 }

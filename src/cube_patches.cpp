@@ -43,7 +43,8 @@ CubePatches::~CubePatches()
 
 QJsonObject CubePatches::loadEntryPatch(const QString& path, QString& error)
 {
-    const auto borrow = m_registry.borrow();
+    auto& registry = runtime_agent::ModuleRegistry::selected(m_registry);
+    const auto borrow = registry.borrow();
     if (!borrow) {
         error = QStringLiteral("the module registry is waiting to migrate its records");
         return {};
@@ -54,11 +55,11 @@ QJsonObject CubePatches::loadEntryPatch(const QString& path, QString& error)
                            {QStringLiteral("path"), record.path}};
     };
     runtime_agent::ModuleRegistry::Admission admission;
-    void* handle = m_registry.open(path, error, {}, &admission);
+    void* handle = registry.open(path, error, {}, &admission);
     if (handle == nullptr) {
         return {};
     }
-    if (LoadedModule* existing = m_registry.moduleForHandle(handle); existing != nullptr) {
+    if (LoadedModule* existing = registry.moduleForHandle(handle); existing != nullptr) {
         runtime_agent::ModuleRegistry::closeUnadopted(handle);
         if (existing->kind == QLatin1String("cubePatch")) {
             return describe(*existing);
@@ -88,7 +89,7 @@ QJsonObject CubePatches::loadEntryPatch(const QString& path, QString& error)
     }
 
     auto module = std::make_unique<LoadedModule>();
-    module->id = m_registry.allocateId();
+    module->id = registry.allocateId();
     module->path = QFileInfo(path).absoluteFilePath();
     module->name = QString::fromUtf8(descriptor->name_utf8 != nullptr
                                          ? descriptor->name_utf8
@@ -99,7 +100,7 @@ QJsonObject CubePatches::loadEntryPatch(const QString& path, QString& error)
     module->admittedBy = admission.by;
     module->interfaceCompared = admission.compared;
     module->acceptedHeaders = admission.accepted;
-    return describe(*m_registry.adopt(std::move(module)));
+    return describe(*registry.adopt(std::move(module)));
 }
 
 void CubePatches::refreshLabel()
@@ -111,8 +112,9 @@ void CubePatches::refreshLabel()
     const runtime_agent::PatchStatus patch = m_patches.status();
     QString label = QStringLiteral("builtin");
     if (patch.state == runtime_agent::PatchState::GatewayReplacement) {
-        const auto borrow = m_registry.borrow();
-        const LoadedModule* owner = borrow ? m_registry.module(patch.selectedOwner) : nullptr;
+        auto& registry = runtime_agent::ModuleRegistry::selected(m_registry);
+        const auto borrow = registry.borrow();
+        const LoadedModule* owner = borrow ? registry.module(patch.selectedOwner) : nullptr;
         label = owner != nullptr
             ? QStringLiteral("entry: %1").arg(owner->name)
             : QStringLiteral("entry: binding %1").arg(patch.selectedBinding);
@@ -139,12 +141,13 @@ bool CubePatches::activateEntryPatch(const quint64 id,
                                      const bool acceptIncompleteCoverage,
                                      QString& error)
 {
-    const auto borrow = m_registry.borrow();
+    auto& registry = runtime_agent::ModuleRegistry::selected(m_registry);
+    const auto borrow = registry.borrow();
     if (!borrow) {
         error = QStringLiteral("the module registry is waiting to migrate its records");
         return false;
     }
-    LoadedModule* loaded = m_registry.module(id);
+    LoadedModule* loaded = registry.module(id);
     if (loaded == nullptr || loaded->kind != QLatin1String("cubePatch")
         || loaded->descriptor == nullptr) {
         error = QStringLiteral("module %1 is not a cube patch").arg(id);
@@ -245,11 +248,12 @@ QJsonObject CubePatches::patchStatus()
 
 QJsonObject CubePatches::moduleStatus(const quint64 id, bool* draining) const
 {
-    const auto borrow = m_registry.borrow();
+    auto& registry = runtime_agent::ModuleRegistry::selected(m_registry);
+    const auto borrow = registry.borrow();
     if (draining != nullptr) {
         *draining = !borrow;
     }
-    const LoadedModule* loaded = borrow ? m_registry.module(id) : nullptr;
+    const LoadedModule* loaded = borrow ? registry.module(id) : nullptr;
     return loaded != nullptr ? runtime_agent::ModuleRegistry::describe(*loaded) : QJsonObject{};
 }
 

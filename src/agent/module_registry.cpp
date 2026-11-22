@@ -125,7 +125,8 @@ void ModuleRegistry::endMigration()
     m_draining = false;
 }
 
-ModuleRegistry::Publish ModuleRegistry::Migration::tryPublish(const Converter& convert, QString& error)
+ModuleRegistry::Publish ModuleRegistry::Migration::tryPublish(const Converter& convert,
+                                                              const Validator& validate, QString& error)
 {
     if (owner == nullptr) {
         error = QStringLiteral("the module registry migration is not active");
@@ -135,14 +136,14 @@ ModuleRegistry::Publish ModuleRegistry::Migration::tryPublish(const Converter& c
         error = QStringLiteral("publish the module registry on the application thread");
         return Publish::Refused;
     }
-    const Publish result = owner->publish(convert, error);
+    const Publish result = owner->publish(convert, validate, error);
     if (result != Publish::Waiting) {
         std::exchange(owner, nullptr)->endMigration();
     }
     return result;
 }
 
-ModuleRegistry::Publish ModuleRegistry::publish(const Converter& convert, QString& error)
+ModuleRegistry::Publish ModuleRegistry::publish(const Converter& convert, const Validator& validate, QString& error)
 {
     {
         std::lock_guard lock(m_access);
@@ -177,8 +178,22 @@ ModuleRegistry::Publish ModuleRegistry::publish(const Converter& convert, QStrin
         for (auto& [slot, next] : staged) {
             slot->swap(next);
         }
-        // The staged vector now owns the old records. Their typed destructors
-        // run before tryPublish reopens the registry.
+        // Keep the original records until the checked selection is accepted.
+        // Even validation that reenters the application cannot borrow here.
+        bool accepted = false;
+        try {
+            accepted = validate(list(), error);
+        } catch (const std::exception& exception) {
+            error = QString::fromUtf8(exception.what());
+        } catch (...) {
+            error = QStringLiteral("module registry validation threw an unknown exception");
+        }
+        if (!accepted) {
+            for (auto& [slot, before] : staged) slot->swap(before);
+            if (error.isEmpty()) error = QStringLiteral("module registry validation refused publication");
+            return Publish::Refused;
+        }
+        // Commit: destroy the old records before tryPublish reopens admission.
         return Publish::Published;
     } catch (const std::exception& exception) {
         error = QString::fromUtf8(exception.what());
@@ -188,7 +203,35 @@ ModuleRegistry::Publish ModuleRegistry::publish(const Converter& convert, QStrin
     return Publish::Refused;
 }
 
+bool ModuleRegistry::isDrained() const
+{
+    std::lock_guard lock(m_access);
+    return m_draining && m_borrows == 0;
+}
+
+std::unique_ptr<ModuleRegistry>& ModuleRegistry::processSelection()
+{
+    static auto* const selection = new std::unique_ptr<ModuleRegistry>();
+    return *selection;
+}
+
 ModuleRegistry& ModuleRegistry::instance()
+{
+    return selected(defaultRegistry());
+}
+
+ModuleRegistry* ModuleRegistry::historicalSelection()
+{
+    return processSelection().get();
+}
+
+ModuleRegistry& ModuleRegistry::selected(ModuleRegistry& fallback)
+{
+    auto* choice = historicalSelection();
+    return choice ? *choice : fallback;
+}
+
+ModuleRegistry& ModuleRegistry::defaultRegistry()
 {
     // Never destroyed. See the header: what it holds is referred to by patched
     // entries that outlive every adapter.
