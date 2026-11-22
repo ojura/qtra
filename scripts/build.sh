@@ -4,7 +4,10 @@ set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 preset=${1:-release}
 
-cmake --preset "$preset" -S "$root"
-cmake --build --preset "$preset" --parallel
+# The build and the tests run as background work, below the live hosts
+# (tools/cpu_weight.py).
+background=(python3 "$root/tools/cpu_weight.py" run --)
+"${background[@]}" cmake --preset "$preset" -S "$root"
+"${background[@]}" cmake --build --preset "$preset" --parallel
 
-ctest --preset "$preset"
+"${background[@]}" ctest --preset "$preset"

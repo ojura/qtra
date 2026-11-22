@@ -181,7 +181,8 @@ reports you relay.
   oracle's cmake, ninja, compiler and linker runs are background work too, and
   a host `agentctl up` starts or attaches to is a live host: a scope of its
   own with a high CPU weight, on the kept cores, each thread with a short
-  slice. Start test hosts and builds through these, not beside them.
+  slice. Start test hosts and builds through these, not beside them; run a
+  build or a test run by hand through `python3 tools/cpu_weight.py run --`.
 - Report a frame-rate measurement together with the load average it was taken
   at; other agents' software-rendered test hosts load the machine heavily.
 

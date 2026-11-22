@@ -94,6 +94,15 @@ class BackgroundWork(unittest.TestCase):
         cpus = compiled[1].split(":", 1)[1].strip()
         self.assertEqual(cpu_weight._cpu_list(cpus), cpu_weight.background_cpus())
 
+    def test_a_command_run_by_hand_runs_as_background_work(self) -> None:
+        done = subprocess.run(ordinary([sys.executable, str(ROOT / "tools" / "cpu_weight.py"), "run", "--", "sh", "-c",
+                                        "cat /proc/self/cgroup; grep Cpus_allowed_list /proc/self/status"]),
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        group, cpus = done.stdout.splitlines()
+        self.assertIn(f"/{cpu_weight.BACKGROUND_SLICE}/{cpu_weight.UNIT_PREFIX}-build-", group)
+        self.assertEqual(cpu_weight._cpu_list(cpus.split(":", 1)[1]), cpu_weight.background_cpus())
+
     @unittest.skipUnless(can_draw() and not private_display.on_host(), "a private display is required")
     def test_a_test_process_its_display_and_its_host_run_in_one_background_scope(self) -> None:
         display = OwnDisplay()

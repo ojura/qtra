@@ -1472,11 +1472,20 @@ host. `up`'s report says where the host runs under `cpu`, and
 python3 tools/cpu_weight.py show PID            # scope, weights, cores and slice of a process
 python3 tools/cpu_weight.py live PID            # make a running host a live host
 python3 tools/cpu_weight.py background PID...   # make running processes background work
+python3 tools/cpu_weight.py run -- COMMAND...   # run a command as background work
 ```
 
-Builds run by hand (`cmake --build`) run where the shell runs, in `app.slice`,
-on every core. Without a user manager on the bus, processes stay in the group
-they were started in, and the cores and the slice are set all the same.
+A build or a test run started by hand runs as background work through `run`,
+as `scripts/build.sh` runs its configure, build and tests:
+
+```bash
+python3 tools/cpu_weight.py run -- cmake --build build/release
+```
+
+Without it, it runs where the shell runs, in `app.slice`, on every core,
+including the two kept for live hosts. Without a user manager on the bus,
+processes stay in the group they were started in, and the cores and the slice
+are set all the same.
 
 ### Checking the host before and after a change
 

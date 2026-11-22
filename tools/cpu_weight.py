@@ -45,6 +45,8 @@ set all the same. placement() reports where a process runs.
     python3 tools/cpu_weight.py show PID            where a process runs, as JSON
     python3 tools/cpu_weight.py live PID            make a running host a live host
     python3 tools/cpu_weight.py background PID...   make running processes background work
+    python3 tools/cpu_weight.py run -- COMMAND...   run a command as background work, such as a
+                                                    build run by hand
 
 A test process's background scope ends with it: once it ends, however it
 ends, a watcher ends every process left in its scope (end_with), so a host or
@@ -597,12 +599,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     commands.add_parser("live", help="make a running host a live host").add_argument("pid", type=int)
     commands.add_parser("background", help="make running processes background work").add_argument(
         "pids", type=int, nargs="+")
+    run = commands.add_parser("run", help="run a command as background work, such as a build run by hand")
+    run.add_argument("argv", nargs=argparse.REMAINDER, metavar="-- COMMAND")
     watch = commands.add_parser("end-with", help="the watcher end_with starts: end what is left in UNIT "
                                                  "once PID, started at START, ends")
     watch.add_argument("pid", type=int)
     watch.add_argument("start")
     watch.add_argument("unit")
     args = parser.parse_args(argv)
+    if args.command == "run":
+        command = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
+        if not command:
+            parser.error("run needs a command")
+        command = background_command(command)
+        os.execvp(command[0], command)
     if args.command == "end-with":
         _end_scope_with(args.pid, args.start, args.unit)
         return 0
