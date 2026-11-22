@@ -1502,16 +1502,19 @@ class PartyDance(unittest.TestCase):
 
     def test_a_performer_changes_sides_of_an_actor_only_beside_it(self):
         # Every visiting performer's depth goes through one rule
-        # (scene::OverlapSides, booth/docs/stage.md "Fleet marks"), on the
-        # floor or in the air: the nearer of a performer and an actor it
-        # overlaps changes only where their boxes do not overlap, so in two
-        # samples in a row in which both overlap, the same one is nearer.
-        # Every act is sampled, and a flying delivery with its record. The
-        # conga starts 15 s into its clock: about 3 s later the drone's floor
-        # point on the line's wavy path asks to swap sides with the leader
-        # while it hovers over the leader's raised prop, which the stage must
-        # refuse and report under overlapSides. A walker passes the fans'
-        # props by depth the same way, so one of them holds a side somewhere.
+        # (scene::OverlapSides, booth/docs/stage.md "Fleet marks"). Where the
+        # performer and an actor it overlaps both stand on the floor (a robot
+        # on its wheels, an actor the dance adds with Frame::stand), it takes
+        # the side their floor points give, in every frame. Where one of them
+        # does not stand (a flyer, a record in the air, hung or set scenery),
+        # the nearer of the two changes only where their boxes do not overlap,
+        # so in two samples in a row in which both overlap, the same one is
+        # nearer. Every act is sampled, and a flying delivery with its record.
+        # The conga starts 15 s into its clock: about 3 s later the drone's
+        # floor point on the line's wavy path asks to swap sides with the
+        # leader while it hovers over the leader's raised prop, which the stage
+        # must refuse and report under overlapSides. The walkers take the floor
+        # points' side of the dancers and fans they pass.
         self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path)
         self.stage.eventually(lambda: self.stage.run_stage()["marks"]["active"], "the stage did not read the dance's marks")
 
@@ -1519,40 +1522,51 @@ class PartyDance(unittest.TestCase):
             return a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]
 
         def sample(label, seconds, until=None):
-            """Samples the scene; returns the pairs compared, the performers
-            seen, the walkers that held a side, and the stage's overlapSides
-            at the end."""
+            """Samples the scene; returns the held pairs compared, the
+            performers seen, the walkers that took a floor order, and the
+            stage's overlapSides at the end."""
             previous, compared, seen, walked, start = {}, 0, set(), set(), time.monotonic()
             status = self.stage.run_stage()
             while time.monotonic() - start < seconds and not (until and until(status)):
                 status = self.stage.run_stage()
+                sides = status["overlapSides"]
                 # The stage's performers are those it moves out of the text, a
-                # delivery and its record among them. One with a shadow on the
-                # floor flies; one without walks.
+                # delivery and its record among them.
                 performers = list(status["keepClear"]["avoids"])
-                every = {a["name"] for a in status["sceneDepth"]["actors"]}
                 actors = {a["name"]: a for a in status["sceneDepth"]["actors"] if not a.get("ground") and not a.get("front")}
                 current = {}
-                for performer in (p for p in performers if p in actors):
+                for performer in (p for p in performers if p in actors and p in sides):
                     seen.add(performer)
                     own = performer.removesuffix("-record").removesuffix("-flight")
+                    report = sides[performer]
                     for name, actor in actors.items():
                         if name.startswith(own) or not overlaps(actors[performer]["bounds"], actor["bounds"]):
                             continue
-                        current[(performer, name)] = actors[performer]["depth"] < actor["depth"]
+                        nearer = actors[performer]["depth"] < actor["depth"]
+                        stands = sides[name]["stands"] if name in sides else actor.get("stands", False)
+                        if report["stands"] and stands:
+                            # Two standing drawings: the floor points' side.
+                            floor = sides[name]["floor"] if name in sides else actor["depth"]
+                            if not report["conflicting"] and abs(report["floor"] - floor) > .01:
+                                self.assertEqual(nearer, report["floor"] < floor,
+                                                 f"{label}: {performer} took the wrong side of standing {name}: {report}")
+                            continue
+                        current[(performer, name)] = nearer
+                # A performer whose sides conflicted gave one up in this frame
+                # (booth/docs/stage.md); its other sides are compared.
                 for key, nearer in current.items():
-                    if key in previous:
+                    given = {g["actor"] for g in sides[key[0]].get("lastConflict", {}).get("gaveUp", [])} if sides[key[0]]["conflicting"] else set()
+                    if key in previous and key[1] not in given:
                         compared += 1
                         self.assertEqual(previous[key], nearer, f"{label}: {key[0]} swapped sides of {key[1]} while drawn over it")
                 previous = current
-                for performer, report in status["overlapSides"].items():
-                    if report["holds"] and performer.startswith("fleet-") and "-delivery-" not in performer \
-                            and performer + "-shadow" not in every:
+                for performer, report in sides.items():
+                    if report["stands"] and any(h["floor"] for h in report["holds"]) and performer.startswith("fleet-") \
+                            and "-delivery-" not in performer:
                         walked.add(performer)
                 time.sleep(.05)
             sides = status["overlapSides"]
             for performer, report in sides.items():
-                self.assertEqual(report["conflicts"], 0, f"{label}: {performer}'s holds conflicted: {report}")
                 for hold in report["holds"]:
                     self.assertIn(hold["side"], ("front", "behind"), report)
             return compared, seen, walked, sides
@@ -1575,9 +1589,9 @@ class PartyDance(unittest.TestCase):
                 self.assertIsNotNone(drone, "conga: no flyer was drawn")
                 self.assertGreater(refused(sides, drone), refused(before, drone),
                                    f"conga: {drone}'s floor point never asked to swap sides while over the line: {sides.get(drone)}")
-        # A walker held a side of an actor it overlapped, a fan's raised prop
-        # or a dancer, somewhere in the acts.
-        self.assertTrue(walkers, "no walker ever overlapped an actor, so the rule was not seen at work on the floor")
+        # A walker took the floor points' side of a standing actor it passed,
+        # a dancer, a fan or the tram, somewhere in the acts.
+        self.assertTrue(walkers, "no walker ever overlapped a standing actor, so the floor order was not seen at work")
         # A flying delivery and its record go through the same rule.
         flying = next(a["name"].removeprefix("fleet-").removesuffix("-shadow") for a in self.stage.run_stage()["sceneDepth"]["actors"]
                       if a["name"].endswith("-shadow") and not a["name"].startswith("fleet-delivery-"))

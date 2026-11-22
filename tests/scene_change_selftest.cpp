@@ -7,10 +7,11 @@
 // it has begun. A follower (scene::motion) reports the speed of its last step
 // while it follows a target that moves on a little each frame, so a slow
 // drift counts as motion, and zero once it has arrived. A performer among
-// other actors (scene::OverlapSides) changes sides of one only beside it, and
-// takes the side of an actor it begins to overlap from where it was drawn;
-// fellows keep one side between them, and a cycle of them resolves the same
-// way in every frame.
+// other actors (scene::OverlapSides) takes the floor points' side of a
+// standing actor when it stands too, and otherwise holds a side while they
+// overlap, starting on the floor points' side unless its held sides rule it
+// out; fellows keep one held side between them, and a cycle of them resolves
+// the same way in every frame.
 #include "demo/scene.h"
 
 #include <cstdio>
@@ -131,64 +132,182 @@ int main()
     check(std::abs(motion::stepSeconds(timed, 5.02) - .02) < 1e-9, "a step lasts the time since the last one");
     check(motion::stepSeconds(timed, 9) == motion::longestStep, "a step lasts at most longestStep");
 
-    // A performer among other actors (scene::OverlapSides) passes them by
-    // depth and changes sides of one only beside it. Larger depth is farther.
+    // A performer among other actors (scene::OverlapSides). Where both
+    // drawings stand on the floor, their floor points give their order in
+    // every frame; where one does not, the performer holds a side while they
+    // overlap, starting on the floor points' side unless the sides it keeps
+    // rule that out. Each case below follows from that. Larger depth is
+    // farther; a "drone" does not stand, a "walker" does.
     {
-        const auto actor = [](const char* name, float depth, QRect bounds) {
+        const auto actor = [](const char* name, float depth, QRect bounds, bool stands = false) {
             scene::Sprite sprite;
             sprite.name = QString::fromLatin1(name);
             sprite.depth = depth;
             sprite.bounds = bounds;
+            sprite.stands = stands;
             return sprite;
         };
         const QRectF over(0, 0, 40, 40);
-        const auto conflicts = [](const scene::OverlapSides& sides, const char* performer) {
-            return sides.status().value(QString::fromLatin1(performer)).toObject().value(QStringLiteral("conflicts")).toInt();
+        const auto report = [](const scene::OverlapSides& sides, const char* performer) {
+            return sides.status().value(QString::fromLatin1(performer)).toObject();
         };
-        const auto refused = [](const scene::OverlapSides& sides, const char* performer) {
-            return sides.status().value(QString::fromLatin1(performer)).toObject().value(QStringLiteral("refused")).toInt();
+        const auto conflicts = [&](const scene::OverlapSides& sides, const char* performer) {
+            return report(sides, performer).value(QStringLiteral("conflicts")).toInt();
+        };
+        const auto refused = [&](const scene::OverlapSides& sides, const char* performer) {
+            return report(sides, performer).value(QStringLiteral("refused")).toInt();
+        };
+        const auto gaveUp = [&](const scene::OverlapSides& sides, const char* performer) {
+            QStringList actors;
+            for (const auto& given : report(sides, performer).value(QStringLiteral("lastConflict")).toObject().value(QStringLiteral("gaveUp")).toArray())
+                actors << given.toObject().value(QStringLiteral("actor")).toString();
+            return actors;
         };
         // Beside an actor, a performer stands at its own depth on either side.
         scene::OverlapSides beside;
-        const std::vector<scene::Sprite> far{actor("fan", 5, QRect(100, 0, 40, 40))};
+        const std::vector<scene::Sprite> far{actor("ball", 5, QRect(100, 0, 40, 40))};
         beside.beginFrame();
-        check(beside.hold("robot", 4, over, far, "robot") == 4, "beside an actor a performer stands at its own depth");
+        check(beside.hold("drone", 4, false, over, far, "drone") == 4, "beside an actor a performer stands at its own depth");
         beside.beginFrame();
-        check(beside.hold("robot", 6, over, far, "robot") == 6, "beside an actor a performer changes sides freely");
+        check(beside.hold("drone", 6, false, over, far, "drone") == 6, "beside an actor a performer changes sides freely");
 
-        // Over an actor it keeps the side it was drawn on when the overlap
-        // began, and counts the change its floor point asks for once.
+        // A drone over a hanging ball keeps the side the floor points gave
+        // when the overlap began, and counts the change its floor point asks
+        // for once.
         scene::OverlapSides held;
-        const std::vector<scene::Sprite> fan{actor("fan", 5, QRect(10, 10, 40, 40))};
+        const std::vector<scene::Sprite> ball{actor("ball", 5, QRect(10, 10, 40, 40))};
         held.beginFrame();
-        check(held.hold("robot", 6, over, fan, "robot") == 6, "a performer behind an actor stays at its own depth");
+        check(held.hold("drone", 6, false, over, ball, "drone") == 6, "a drone behind a ball stays at its own depth");
         held.beginFrame();
-        const float kept = held.hold("robot", 4, over, fan, "robot");
-        check(kept > 5, "over an actor a performer stays behind it when its floor point asks for the front");
+        check(held.hold("drone", 4, false, over, ball, "drone") > 5, "over a ball a drone stays behind it when its floor point asks for the front");
         held.beginFrame();
-        held.hold("robot", 4, over, fan, "robot");
-        check(refused(held, "robot") == 1, "a change of side asked for over several frames counts once as refused");
+        held.hold("drone", 4, false, over, ball, "drone");
+        check(refused(held, "drone") == 1, "a change of side asked for over several frames counts once as refused");
 
-        // A held performer that begins to overlap a second actor takes that
-        // actor's side from where it was drawn, not from its floor point:
-        // held behind the fan, it is behind the tram nearer than the fan too,
-        // so both holds are kept and none conflicts.
-        const std::vector<scene::Sprite> both{actor("fan", 5, QRect(10, 10, 40, 40)), actor("tram", 4.5F, QRect(-10, 20, 40, 40))};
+        // Held behind the ball, the drone begins to overlap a nearer record.
+        // The floor points put it in front of the record, but that side would
+        // take it in front of the ball it is held behind, so it starts behind
+        // the record, the side its holds allow, and nothing conflicts.
+        const std::vector<scene::Sprite> both{actor("ball", 5, QRect(10, 10, 40, 40)), actor("record", 4.5F, QRect(-10, 20, 40, 40))};
         held.beginFrame();
-        const float behindBoth = held.hold("robot", 4, over, both, "robot");
-        check(behindBoth > 5, "a performer held behind one actor stays behind a nearer one it begins to overlap");
-        check(conflicts(held, "robot") == 0, "holds taken from the drawn depth do not conflict");
-        check(refused(held, "robot") == 2, "the second actor's side its floor point asks to change counts as refused");
+        check(held.hold("drone", 4, false, over, both, "drone") > 5, "a hold that the held sides rule out starts on the side they allow");
+        check(conflicts(held, "drone") == 0, "a hold started on the allowed side does not conflict");
+        check(refused(held, "drone") == 2, "the record's side its floor point asks to change counts as refused");
 
-        // A performer absent from the frame before begins afresh, from its
-        // own depth.
-        held.beginFrame();
-        held.beginFrame();
-        check(held.hold("robot", 4, over, both, "robot") == 4, "a performer that begins afresh takes its sides from its own depth");
+        // A hold that ended does not reach into a new one: once the drone no
+        // longer overlaps the ball, a record it begins to overlap starts on
+        // the floor points' side, in front, although the drone was drawn
+        // behind the ball and the record in the frame before.
+        scene::OverlapSides ended;
+        ended.beginFrame();
+        ended.hold("drone", 6, false, over, ball, "drone");
+        ended.beginFrame();
+        check(ended.hold("drone", 4, false, over, ball, "drone") > 5, "the drone is held behind the ball");
+        const std::vector<scene::Sprite> record{actor("record", 4.5F, QRect(10, 10, 40, 40))};
+        ended.beginFrame();
+        check(ended.hold("drone", 4, false, over, record, "drone") == 4, "a new hold starts on the floor points' side");
 
-        // Two performers of the rule (fellows) that overlap each other and
-        // the same two dancers, as two robots on the floor in the kolo do,
-        // while their floor points cross: each frame the owner passes them
+        // A performer absent from the frame before begins afresh.
+        held.beginFrame();
+        held.beginFrame();
+        check(held.hold("drone", 4, false, over, both, "drone") == 4, "a performer that begins afresh takes its sides from its floor point");
+
+        // A walker passing a standing dancer takes the floor points' side in
+        // every frame: it is drawn at its own depth (within `margin` of the
+        // dancer's while their floor points are level), behind the dancer
+        // while its floor point is behind and in front once it is in front,
+        // and it refuses and conflicts with nothing.
+        {
+            scene::OverlapSides sides;
+            const std::vector<scene::Sprite> dancer{actor("dancer", 5, QRect(10, 10, 40, 40), true)};
+            bool own = true;
+            for (int frame = 0; frame < 20; ++frame) {
+                const float floor = 5.5F - frame * .05F;
+                sides.beginFrame();
+                own = own && std::abs(sides.hold("walker", floor, true, over, dancer, "walker") - floor) <= scene::OverlapSides::margin * 1.01F;
+            }
+            check(own, "a walker over a standing dancer is drawn at its floor point's depth in every frame");
+            check(refused(sides, "walker") == 0 && conflicts(sides, "walker") == 0, "a walker passing a standing dancer refuses and conflicts with nothing");
+        }
+
+        // The tram screenshot: a walker was held behind a standing kolo dancer
+        // at the back of the ring when the act changed, and the standing tram
+        // body arrived while the dancer was still fading out. Standing
+        // drawings take the floor points' side, so the walker stands at its
+        // floor point in front of the body in every frame, whatever it was
+        // drawn behind before.
+        {
+            scene::OverlapSides sides;
+            const QRect overlapping(0, 0, 40, 40);
+            float drawn = 6.5F;
+            bool inFront = true;
+            for (int frame = 0; frame < 30; ++frame) {
+                std::vector<scene::Sprite> before{actor("walker", drawn, overlapping, true)};
+                if (frame < 20) before.push_back(actor("kolo.dancer", 6.F, overlapping, true));
+                if (frame >= 10) before.push_back(actor("tram.body", 4.146F, QRect(-200, 0, 400, 40), true));
+                sides.beginFrame();
+                const float floor = std::max(3.775F, 6.5F - frame * .25F);
+                drawn = sides.hold("walker", floor, true, over, before, "walker");
+                if (frame >= 10) inFront = inFront && drawn < 4.146F;
+            }
+            check(inFront, "a walker stays in front of the standing tram body it stands in front of");
+        }
+
+        // A walker held behind a set piece that does not stand (the city
+        // behind the tram) when the standing body arrives in front of it: the
+        // floor points' order is kept first, so the walker gives up its side
+        // of the set piece once and stands in front of both, and then holds
+        // the side of the set piece it is drawn on.
+        {
+            scene::OverlapSides sides;
+            const QRect overlapping(0, 0, 40, 40);
+            float drawn = 9;
+            for (int frame = 0; frame < 40; ++frame) {
+                std::vector<scene::Sprite> before{actor("walker", drawn, overlapping, true), actor("city", 8.25F, QRect(-400, 0, 800, 40))};
+                if (frame >= 30) before.push_back(actor("tram.body", 4.146F, QRect(-200, 0, 400, 40), true));
+                sides.beginFrame();
+                drawn = sides.hold("walker", std::max(3.775F, 9.F - frame * .25F), true, over, before, "walker");
+                if (frame == 29) check(drawn > 8.25F, "the walker is held behind the city while its floor point walks to the front");
+            }
+            check(drawn < 4.146F, "the floor order of the walker and the tram body is kept before the hold of the city");
+            check(conflicts(sides, "walker") == 1 && gaveUp(sides, "walker") == QStringList{QStringLiteral("city")},
+                  "the walker gives up its side of the city once");
+        }
+
+        // A walker over a ground actor, such as the rails, is drawn at its own
+        // depth: the ground lies under every standing drawing, and the rule
+        // keeps no side of it.
+        {
+            scene::OverlapSides sides;
+            scene::Sprite rails = actor("rails", cubeViewDistance, QRect(0, 0, 400, 40));
+            rails.ground = true;
+            sides.beginFrame();
+            check(sides.hold("walker", 3.775F, true, over, {rails}, "walker") == 3.775F, "a walker over the rails stands at its own depth");
+            check(report(sides, "walker").value(QStringLiteral("holds")).toArray().isEmpty(), "a walker keeps no side of a ground actor");
+        }
+
+        // Two walkers passing each other take the floor points' side in every
+        // frame: each is drawn at its own depth (within `margin` of the other's
+        // while their floor points are level), and they keep no held side.
+        {
+            scene::OverlapSides sides;
+            const QRect overlapping(0, 0, 40, 40);
+            float a = 5, b = 6;
+            bool own = true;
+            for (int frame = 0; frame < 20; ++frame) {
+                const std::vector<scene::Sprite> before{actor("A", a, overlapping, true), actor("B", b, overlapping, true)};
+                const float floorA = 5 + frame * .1F, floorB = 6 - frame * .1F;
+                sides.beginFrame();
+                a = sides.hold("A", floorA, true, over, before, "A");
+                b = sides.hold("B", floorB, true, over, before, "B");
+                own = own && a == floorA && std::abs(b - floorB) <= scene::OverlapSides::margin * 1.01F;
+            }
+            check(own, "two walkers passing each other are drawn at their floor points' depths");
+            check(sides.pairs_.empty(), "two walkers keep no held side between them");
+        }
+
+        // Two drones (fellows) that overlap each other and the same two
+        // dancers while their floor points cross: each frame the owner passes them
         // through hold() in the same order, against the frame before. The
         // one in front stays in front, both stay between the dancers, and
         // neither jumps: each follows its own depth within its bounds.
@@ -202,7 +321,7 @@ int main()
                 const std::vector<scene::Sprite> before{actor("dancer.front", 4, overlapping), actor("dancer.back", 8, overlapping),
                                                         actor("A", a, overlapping), actor("B", b, overlapping)};
                 sides.beginFrame();
-                const float nextA = sides.hold("A", ownA, over, before, "A"), nextB = sides.hold("B", ownB, over, before, "B");
+                const float nextA = sides.hold("A", ownA, false, over, before, "A"), nextB = sides.hold("B", ownB, false, over, before, "B");
                 order = order && nextA < nextB;
                 between = between && nextA > 4 && nextB < 8;
                 smooth = smooth && (frame == 0 || (std::abs(nextA - a) < .1F && std::abs(nextB - b) < .1F));
@@ -214,8 +333,8 @@ int main()
             check(conflicts(sides, "A") == 0 && conflicts(sides, "B") == 0, "two fellows that hold each other's side do not conflict");
         }
 
-        // Two dancers circling past each other while a performer overlaps
-        // both, as in the kolo: the performer stands behind the front dancer
+        // Two dancers circling past each other while a drone overlaps both,
+        // as EagleRed does in the kolo: the drone is behind the front dancer
         // and in front of the back one, its floor point asks for the front,
         // and the dancers' depths cross. When both sides cannot be kept, the
         // performer keeps the one that leaves it nearest to where it was
@@ -228,11 +347,11 @@ int main()
             bool behindFront = true;
             for (int frame = 0; frame < 60; ++frame) {
                 const float front = 5 + frame * .02F, back = 6 - frame * .02F;
-                const std::vector<scene::Sprite> before{actor("dancer.1", front, overlapping), actor("dancer.2", back, overlapping),
+                const std::vector<scene::Sprite> before{actor("dancer.1", front, overlapping, true), actor("dancer.2", back, overlapping, true),
                                                         actor("P", drawn, overlapping)};
                 sides.beginFrame();
                 // Its floor point walks towards the front, 0.05 a frame.
-                const float next = sides.hold("P", std::max(4.F, 5.5F - frame * .05F), over, before, "P");
+                const float next = sides.hold("P", std::max(4.F, 5.5F - frame * .05F), false, over, before, "P");
                 if (frame > 0) largest = std::max(largest, std::abs(next - drawn));
                 behindFront = behindFront && next > front;
                 drawn = next;
@@ -246,7 +365,7 @@ int main()
                   "the conflict record says which dancer's side was given up");
         }
 
-        // A fellow carried in front of another by a dancer: A is in front of
+        // A drone carried in front of another by a dancer: A is in front of
         // B and B in front of C, and C must stay in front of a dancer that
         // comes nearer than A. C keeps its side of the dancer and gives up its
         // side of B, which becomes the side it is drawn on, in front of B.
@@ -265,9 +384,9 @@ int main()
                 for (const auto& [name, depth] : at) before.push_back(actor(name.toLatin1().constData(), depth, where[name]));
                 if (dancerThere) before.push_back(actor("dancer", dancer, dancerAt));
                 sides.beginFrame();
-                at["A"] = sides.hold("A", 5, where["A"], before, "A");
-                at["B"] = sides.hold("B", 6, where["B"], before, "B");
-                at["C"] = sides.hold("C", ownC, where["C"], before, "C");
+                at["A"] = sides.hold("A", 5, false, where["A"], before, "A");
+                at["B"] = sides.hold("B", 6, false, where["B"], before, "B");
+                at["C"] = sides.hold("C", ownC, false, where["C"], before, "C");
             };
             // A and B overlap: A in front. C, apart, overlaps a dancer behind it.
             step(9, true, 7);
@@ -295,7 +414,7 @@ int main()
                   "after a side is given up, the fellows' sides agree and none conflicts");
         }
 
-        // Three fellows whose sides form a cycle: A in front of B, B in front
+        // Three drones whose sides form a cycle: A in front of B, B in front
         // of C, and C in front of A, in the order they go through hold(). The
         // cycle cannot be kept. It resolves in the first frame and the same
         // way in every frame after it: A and B keep their side, and C, last in
@@ -310,7 +429,7 @@ int main()
                 for (const auto& [name, depth] : at) before.push_back(actor(name.toLatin1().constData(), depth, overlapping));
                 sides.beginFrame();
                 for (const auto& name : {QStringLiteral("A"), QStringLiteral("B"), QStringLiteral("C")})
-                    at[name] = sides.hold(name, name == QLatin1String("A") ? 5 : name == QLatin1String("B") ? 6 : 7, over, before, name);
+                    at[name] = sides.hold(name, name == QLatin1String("A") ? 5 : name == QLatin1String("B") ? 6 : 7, false, over, before, name);
             };
             step();
             step();

@@ -574,7 +574,7 @@ private:
             else submitDisco(frame, w, h, u, t);
             if (currentAct() == QStringLiteral("disco") || currentAct() == QStringLiteral("streamers"))
                 for (const auto& fan : cast_)
-                    frame.add(fan.name, scene::groundDepth(fan.at.y() / h), [&](QPainter& p) { drawFan(p, fan, placementOf(fan), t); });
+                    frame.stand(fan.name, fan.at.y() / h, [&](QPainter& p) { drawFan(p, fan, placementOf(fan), t); });
         }
         submitConfetti(frame, w, h, u, t);
         submitBurst(frame, w, h, u, t);
@@ -1580,7 +1580,7 @@ private:
     {
         using S = StadiumAct;
         for (const auto& fan : cast_)
-            frame.add(fan.name, scene::groundDepth(fan.at.y() / h), [&](QPainter& p) { drawFan(p, fan, placementOf(fan), t); });
+            frame.stand(fan.name, fan.at.y() / h, [&](QPainter& p) { drawFan(p, fan, placementOf(fan), t); });
         const double phase = stadiumCardPhase(t);
         if (phase >= S::cardFrom && phase < S::cardUntil) {
             const QRectF card = stadiumCard(w, h, u);
@@ -1625,7 +1625,7 @@ private:
                 p.setPen(Qt::NoPen); p.setBrush(C::shadow()); p.drawEllipse(C::shadowBox);
                 p.restore();
             });
-            frame.add(performer.name, scene::groundDepth(y / h), [&](QPainter& p) {
+            frame.stand(performer.name, y / h, [&](QPainter& p) {
                 p.save(); p.translate(x, y); p.scale(performer.scale, performer.scale);
                 const PropPlacement* place = placementOf(performer);
                 p.setPen(QPen(opacity(accent, C::limbInk), C::limbWidth, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
@@ -1703,7 +1703,7 @@ private:
                 p.setPen(Qt::NoPen); p.setBrush(K::shadow()); p.drawEllipse(K::shadowBox);
                 p.restore();
             });
-            frame.add(QStringLiteral("dance.kolo.dancer.%1").arg(d.id), scene::groundDepth(d.foot.y() / h), [&](QPainter& p) {
+            frame.stand(QStringLiteral("dance.kolo.dancer.%1").arg(d.id), d.foot.y() / h, [&](QPainter& p) {
                 // Each dancer keeps both arms at the shared hand coordinates.
                 p.setPen(QPen(opacity(color(d.id), K::armInk), K::armWidth * u, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
                 for (const auto& hand : {hands[(d.id + K::dancers - 1) % K::dancers], hands[d.id]}) {
@@ -1779,7 +1779,8 @@ private:
             p.setPen(QPen(T::wireInk(), T::wireWidth * u));
             p.drawLine(QPointF(0, set.wire), QPointF(w, set.wire));
         });
-        frame.add(QStringLiteral("dance.tram.body"), depth, [&](QPainter& p) {
+        // The car stands on its rails; the wire above it does not stand.
+        frame.stand(QStringLiteral("dance.tram.body"), rail / h, [&](QPainter& p) {
             // The pole runs from the roof to the wire.
             p.setPen(QPen(T::wireInk(), T::wireWidth * u));
             const double pole = x + tw * T::poleAt;

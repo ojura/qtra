@@ -4864,8 +4864,9 @@ public:
             for (const auto& tag : tags_) tagAvoids.insert(tag, avoidedKinds());
             result.insert(QStringLiteral("keepClear"), QJsonObject{{QStringLiteral("regions"), regions}, {QStringLiteral("shifts"), shifts},
                                                                    {QStringLiteral("avoids"), avoids}, {QStringLiteral("tagAvoids"), tagAvoids}});
-            // Per performer, the actors whose side it holds and the changes of
-            // side it refused (OverlapSides).
+            // Per performer, the sides it keeps of the actors it overlaps, by
+            // the floor points or held, and the changes of side it refused
+            // (OverlapSides).
             result.insert(QStringLiteral("overlapSides"), overlapSides_.status());
             // The motion rule and what moves by it now: each move out of the
             // way in pixels per second, each delivery's size in its fraction
@@ -6970,8 +6971,8 @@ private:
         // cover follow with the next frame (requestRepaint, controlsDue_).
         if (layerDirty_) { requestRepaint(); controlsDue_ = true; }
         const QRectF stageArea(0, 0, w, h);
-        // The scene's actors of the frame before, which every performer keeps
-        // its side of while it overlaps them (OverlapSides).
+        // The scene's actors of the frame before, which every performer takes
+        // its sides of (OverlapSides).
         static const std::vector<scene::Sprite> none;
         const auto& composed = scene_ ? scene_->composed() : none;
         overlapSides_.beginFrame();
@@ -6992,7 +6993,7 @@ private:
                 });
                 auto pose = moved(raw, clearShift(id, [&](QPointF shift) { return drawn.translated(shift); },
                                                   std::max(drawn.width() * S::approachShare, S::approach * u), stageArea, t), h);
-                pose.depth = overlapSides_.hold(id, pose.depth, drawn.translated(pose.at - raw.at), composed, id);
+                pose.depth = overlapSides_.hold(id, pose.depth, !pose.flying, drawn.translated(pose.at - raw.at), composed, id);
                 if (pose.flying) frame.ground(id + QStringLiteral("-shadow"), [&](QPainter& p) {
                     // A flyer's shadow marks the floor point its depth comes
                     // from, apart from the sides it holds (OverlapSides).
@@ -7026,7 +7027,7 @@ private:
                 return talking ? robotBox.united(bubbleAt(w, h, u, delivery, t, moved(raw, shift, h)).box) : robotBox;
             }, S::deliveryApproach * u, stageArea, t), h);
             const float floorDepth = pose.depth;
-            pose.depth = overlapSides_.hold(id, pose.depth, drawn.translated(pose.at - raw.at), composed, id);
+            pose.depth = overlapSides_.hold(id, pose.depth, !pose.flying, drawn.translated(pose.at - raw.at), composed, id);
             frame.add(id, pose.depth, [&](QPainter& p) {
                 robot(p, delivery.kind, pose.at, pose.scale, t, pose.at.x(), 1, pulse, pose.carrying);
             });
@@ -7049,7 +7050,7 @@ private:
                 at += clearShift(id + QStringLiteral("-record-flight"), [&](QPointF shift) { return record.translated(flying + shift); },
                                  0, stageArea, t, QPointF(0, pickup.y() - at.y()));
                 // The record flies too, from its robot's floor point.
-                const float recordDepth = overlapSides_.hold(id + QStringLiteral("-record"), floorDepth,
+                const float recordDepth = overlapSides_.hold(id + QStringLiteral("-record"), floorDepth, false,
                                                            record.translated(at - deck), composed, id);
                 frame.add(id + QStringLiteral("-record"), recordDepth, [&](QPainter& p) {
                     p.save(); p.setOpacity(fade); disc(p, at, radius, orange, turn); p.restore();
@@ -7490,9 +7491,9 @@ private:
     // reaching it, so it is gone before the text shows, and moves off it at
     // once when the drift is behind; the delivery robot is drawn smaller to
     // fit between such regions. Every other kind (the act's performers,
-    // props and scenery) a performer passes in front of or behind by depth,
-    // and changes sides of only beside it (OverlapSides), as EagleRed
-    // circles the disco ball and as a walker passes a dancer's raised prop.
+    // props and scenery) a performer passes in front of or behind by depth
+    // (OverlapSides), as EagleRed circles the disco ball and as a walker
+    // passes a dancer's raised prop.
     static constexpr const char* clearRules[] = {"text"};
     static bool keptClear(const party::KeepClear& region)
     {
@@ -8914,8 +8915,10 @@ private:
     // keepClear.tagAvoids.
     mutable std::set<QString> tags_;
     static constexpr QLatin1StringView tagSuffix{"-tag"};
-    // Every performer's depth goes through it: a performer changes sides of
-    // an actor it overlaps only beside it (scene::OverlapSides).
+    // Every performer's depth goes through it: a standing performer takes the
+    // floor points' side of a standing actor, and otherwise a performer
+    // changes sides of an actor it overlaps only beside it
+    // (scene::OverlapSides).
     scene::OverlapSides overlapSides_;
     QPointer<party::Commands> commands_;
     QPointer<QObject> fileCommands_, agentCommands_;   // owners of declared commands

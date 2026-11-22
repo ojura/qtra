@@ -994,30 +994,38 @@ streamers' orbiting records, kind `scenery`. The act's own props keep clear of
 every kind. The stage's visiting performers, on the floor or in the air, keep
 clear of the text only, and pass in front of and behind the act's performers,
 props (kind `prop`) and scenery by depth: EagleRed circles the disco ball
-through the fans' raised props instead of steering around them, and a robot on
-its walker mark passes a dancer's raised prop the same way. A performer changes
-sides of an actor it overlaps only beside it, never while drawn over it: every
-visiting performer's depth, the robots' on their marks, a delivery's and its
-record's, goes through one rule, `scene::OverlapSides`
-(`include/demo/scene.h`). A performer's depth comes from its floor point, which
-need not lie under what it is drawn over; in the conga the drone leads the line
-on its wavy path, where its floor point and the leader's swap which is nearer
-twice in every wave while it hovers over the leader's prop. For each actor of
-the scene's frame before that it overlaps, the performer keeps the side it had
-when the overlap began, so it passes in front of or behind an actor by depth
-only where it is beside it. Two visiting performers that overlap, such as
-Navines and EagleRed among the kolo's dancers, keep one side between them, and
-the one the stage places later in the frame keeps it against where the other
-stands in that frame. When the sides cannot all be kept, as when two kolo
-dancers a robot overlaps circle past each other, the robot keeps as many as it
-can, its sides of the act's actors before those of other visiting performers,
-choosing the set that leaves it nearest to where it was drawn. It passes the
-actors whose side it gave up, and from then on holds the side it is drawn on.
-The stage reports the rule's outcome under `overlapSides`: per performer, the
-actors whose side it holds (`front` or `behind`, and whether its floor point
-asks for the other side now), how many changes of side it refused, in how many
-frames its holds conflicted, whether they conflict now, and in the last
-conflict the actors whose side it gave up. The stage
+through the fans' raised props instead of steering around them. Every visiting
+performer's depth, the robots' on their marks, a delivery's and its record's,
+goes through one rule, `scene::OverlapSides` (`include/demo/scene.h`). A
+performer's depth comes from its floor point. Where the performer and an actor
+it overlaps both stand on the floor, each drawn above its own floor point (a
+robot on its wheels, a dancer, a fan, the tram on its rails; the dance adds
+these with `Frame::stand`), their floor points are their true order, and the
+performer takes that side in every frame: a walker passes a dancer and her
+raised prop as it walks past her, and stands in front of the tram it stands in
+front of. Where one of the two does not stand on its floor point (a flyer above
+its shadow, a record in the air, the disco ball, the streamers, the city behind
+the tram), its depth does not say which of the two is in front where they
+overlap, and in the conga the drone's floor point and the leader's swap which
+is nearer twice in every wave while it hovers over the leader's prop. For such
+a pair the performer holds a side for as long as they overlap, and changes it
+only beside the actor, never while drawn over it. A hold starts on the side the
+floor points give, unless the sides the performer already keeps rule that side
+out; then it starts on the side they allow. Two visiting performers that hold a
+side keep one side between them, and the one the stage places later in the
+frame keeps it against where the other stands in that frame. When the sides
+cannot all be kept, as when two kolo dancers EagleRed overlaps circle past each
+other, the performer keeps as many as it can, floor orders first, then the
+act's actors, then other visiting performers, choosing the set that leaves it
+nearest to where it was drawn. It passes the actors whose side it gave up, and
+from then on holds the side it is drawn on. The stage reports the rule's
+outcome under `overlapSides`: per performer, whether it stands and its floor
+point's depth, the actors whose side it keeps (`front` or `behind`, whether the
+floor points give it, and whether its floor point asks for the other side now),
+how many changes of side it refused, in how many frames its sides conflicted,
+whether they conflict now, and in the last conflict the actors whose side it
+gave up. The scene reports whether each actor stands under `sceneDepth.actors`.
+The stage
 reports what each performer keeps clear of in `keepClear.avoids`, and what
 each name tag keeps clear of in `keepClear.tagAvoids`. A region
 never pushes a performer off the stage, and the stage does not hold one on it
