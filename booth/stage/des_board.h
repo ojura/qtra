@@ -456,12 +456,24 @@ public:
             focus.insert(QStringLiteral("box"), QJsonArray{qRound(box.x()), qRound(box.y()), qRound(box.width()), qRound(box.height())});
         }
         for (const auto& flow : flows_) {
+            const auto f = std::size_t(&flow - flows_.data());
             QJsonArray tracks = QJsonArray::fromStringList(QStringList(flow.tracks.begin(), flow.tracks.end()));
+            const auto rectJson = [](const QRectF& box) { return QJsonArray{box.x(), box.y(), box.width(), box.height()}; };
+            QJsonObject framing;
+            if (f < lenses_.size()) {
+                const Lens& lens = lenses_[f];
+                QRectF labels;
+                for (const int i : flow.nodes) labels = labels.united(nodes_[std::size_t(i)].text);
+                for (const auto& header : headers_) if (header.flow == int(f)) labels = labels.united(header.box);
+                for (const auto& lamp : lamps_) if (nodes_[std::size_t(lamp.rule)].flow == int(f)) labels = labels.united(lamp.namesBox);
+                const QRectF projected(lens.rect.topLeft() + (labels.topLeft() - flow.box.topLeft()) * lens.zoom, labels.size() * lens.zoom);
+                framing = {{QStringLiteral("frame"), rectJson(lens.rect)}, {QStringLiteral("labels"), rectJson(projected)}};
+            }
             flows.append(QJsonObject{{QStringLiteral("nodes"), int(flow.nodes.size())}, {QStringLiteral("tracks"), tracks},
                                      {QStringLiteral("box"), QJsonArray{qRound(flow.box.x() + area_.board.x()), qRound(flow.box.y() + area_.board.y()),
                                                                         qRound(flow.box.width()), qRound(flow.box.height())}},
-                                     {QStringLiteral("docked"), flow.docked},
-                                     {QStringLiteral("lensLabelPixels"), lenses_.size() == flows_.size() ? measures(flow.scale).font * lenses_[std::size_t(&flow - flows_.data())].zoom : 0.0}});
+                                     {QStringLiteral("docked"), flow.docked}, {QStringLiteral("lensFraming"), framing},
+                                     {QStringLiteral("lensLabelPixels"), f < lenses_.size() ? measures(flow.scale).font * lenses_[f].zoom : 0.0}});
         }
         int placed = 0;
         QJsonArray unplaced;
@@ -618,7 +630,6 @@ public:
     static constexpr double readingRise = .2, readingFallMs = 800;          // the top line's sentence appears and goes
     static constexpr double tourTermEase = .6, tourMapEase = .5, tourRuleEase = .5;   // a tour step rises and falls
     static constexpr double sweepDelay = .3, sweepAcross = 1.4, sweepRise = .4;     // a tour term's light sweeps the board left to right
-    static constexpr double windowGlide = 5;                                 // a lens window follows its rule, per second
 
     // Where things go on the board, in board units unless the name says
     // otherwise, and the parameters of the search that packs the flows.
@@ -652,7 +663,7 @@ public:
         static constexpr double outlineRadius = 12, outlineSplitGap = 7, outlineInset = .75, dockedPadShare = .6;
         // The lens.
         static constexpr double lensLabel = 32;               // the pixels an enlarged flow's labels reach
-        static constexpr double lensZoomLargest = 3, lensWindowAt = .97, lensKeepGap = 4;   // lensWindowAt: below this share of the wanted zoom, the lens shows a window
+        static constexpr double lensZoomLargest = 3, lensKeepGap = 4;
     };
 
     // Laying out one flow's net: layers along the flow, lanes across it.
@@ -837,7 +848,7 @@ private:
     };
     // A flow's images for the lens, where it shows them (rect) and at what
     // zoom; a window shows part of the flow, around the rule in focus.
-    struct Lens { QImage dim, lit; QRectF rect; double zoom = 1; bool built = false, window = false; quint64 structure = 0; double buildMs = 0; };
+    struct Lens { QImage dim, lit; QRectF rect; double zoom = 1; bool built = false; quint64 structure = 0; double buildMs = 0; };
     // The layouts and the enlarged flows' images under way on worker threads.
     // A future of std::async waits for its task when it is destroyed, so a
     // board that goes away waits for its workers; the workers own copies of
@@ -973,16 +984,6 @@ private:
             }
         }
         easeLens(now);
-        // A window moves to the rule in focus: at once when the lens opens,
-        // in a glide when the focus moves within the flow.
-        if (lensFlow_ >= 0 && std::size_t(lensFlow_) < lenses_.size() && lenses_[std::size_t(lensFlow_)].window) {
-            const double target = focus_.flow == lensFlow_ && focus_.rule >= 0 ? nodes_[std::size_t(nodeOf_[RuleNode][std::size_t(focus_.rule)])].at.y()
-                                : windowFlow_ == lensFlow_ ? windowCentre_ : flows_[std::size_t(lensFlow_)].box.center().y();
-            const auto moment = std::chrono::steady_clock::now();
-            const double dt = std::chrono::duration<double>(moment - windowMoved_).count();
-            windowCentre_ = lensFlow_ != windowFlow_ || focus_.lens < lensShown ? target : windowCentre_ + (target - windowCentre_) * std::min(1.0, dt * windowGlide);
-            windowFlow_ = lensFlow_; windowMoved_ = moment;
-        }
         leadMs_ = focus_.kind == FiredFocus && lensFlow_ == focus_.flow && lensLevel_ >= 1 ? shownStart(focus_, now) - focus_.start : -1;
         if (focus_.kind != before.kind || focus_.start != before.start) ++focusChanges_;
     }
@@ -1062,22 +1063,13 @@ private:
         using K = Look::BlockLabel;
         return QPointF(grid_.vector - grid_.labels + K::inset * area_.unit, block.top + block.rows * grid_.cell / 2 + K::drop * area_.unit);
     }
-    // Where the lens stands, and the part of the flow it shows, both in
-    // board pixels. A window shows what lies around the rule in focus, as far
-    // across the flow as it reaches; the whole flow otherwise.
+    // The whole flow stays visible as the lens lifts it out of the map.
     std::pair<QRectF, QRectF> lensView() const
     {
         if (lensFlow_ < 0 || std::size_t(lensFlow_) >= lenses_.size()) return {};
-        const QRectF box = flows_[std::size_t(lensFlow_)].box;
-        const Lens& lens = lenses_[std::size_t(lensFlow_)];
-        QRectF source = box;
-        if (lens.window) {
-            source = QRectF(QPointF(), lens.rect.size() / lens.zoom);
-            source.moveCenter(QPointF(box.center().x(), windowCentre_));
-            source = keptInside(source, box);
-        }
+        const QRectF source = flows_[std::size_t(lensFlow_)].box;
+        const QRectF to = lenses_[std::size_t(lensFlow_)].rect;
         const double e = focus_.lens;
-        const QRectF to = lens.rect;
         return {QRectF(source.topLeft() * (1 - e) + to.topLeft() * e, source.size() * (1 - e) + to.size() * e), source};
     }
 
@@ -3025,25 +3017,13 @@ private:
                 const double label = measures(flows_[f].scale).font;
                 // The lens may reach over the docks; the performers there
                 // are drawn in front of the board.
-                const auto fit = [&](const QRectF& room, double& zoom) {
-                    zoom = std::clamp(std::min({L::lensLabel * U / std::max(1.0, label), room.width() / std::max(1.0, box.width()),
-                                                room.height() / std::max(1.0, box.height()), L::lensZoomLargest}), 1.0, L::lensZoomLargest);
-                    QRectF rect(QPointF(), box.size() * zoom);
-                    rect.moveCenter(box.center());
-                    return keptInside(rect, room);
-                };
-                double zoom = 1;
-                QRectF rect = fit(space, zoom);
-                // A flow that would not reach lensLabel as a whole is shown
-                // through a window at that size, which follows the rule.
-                const double wanted = std::min(L::lensZoomLargest, L::lensLabel * U / std::max(1.0, label));
-                if (zoom < wanted * L::lensWindowAt) {
-                    zoom = wanted;
-                    rect = QRectF(QPointF(), QSizeF(std::min(space.width(), box.width() * zoom), std::min(space.height(), box.height() * zoom)));
-                    rect.moveCenter(box.center());
-                    rect = keptInside(rect, space);
-                    lenses_[f].window = true;
-                }
+                // Fit the whole flow, including its label margins. A larger
+                // zoom would crop labels at the edges of the lens.
+                double zoom = std::min({L::lensLabel * U / std::max(1.0, label), space.width() / std::max(1.0, box.width()),
+                                        space.height() / std::max(1.0, box.height()), L::lensZoomLargest});
+                QRectF rect(QPointF(), box.size() * zoom);
+                rect.moveCenter(box.center());
+                rect = keptInside(rect, space);
                 // An enlarged flow stays inside the board's outline, out of
                 // the cut: it rises above the cut as far as the space lets
                 // it, then moves right of it, and when neither clears it, it
@@ -3744,7 +3724,6 @@ private:
     double lensBuildMs_ = 0;
     int lensBuilds_ = 0, focusChanges_ = 0;
     std::shared_ptr<Work> work_ = std::make_shared<Work>();
-    double windowCentre_ = 0;          // where a lens window over a tall flow is centred, in board y
     int lensFlow_ = -1;                // the flow the lens shows, which may still be closing after the focus moved on
     double lensLevel_ = 0;             // how far the lens is open, 0 to 1, before easing (easeLens)
     qint64 lensOpenedAt_ = 0;          // when the lens last finished opening, on the engine's clock
@@ -3756,8 +3735,6 @@ private:
     QString conditionsId_;             // the names and colours drawn in conditionsImage_
     Patch conditionsImage_;
     bool conditionsFit_ = true;
-    int windowFlow_ = -1;
-    std::chrono::steady_clock::time_point windowMoved_;
     int dropped_ = 0;                  // layouts a newer change overtook
     double structureMs_ = 0;           // the longest the GUI thread spent on one structure change
     mutable double frameMax_ = 0;      // the longest frame since status was last read

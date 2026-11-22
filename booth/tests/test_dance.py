@@ -528,6 +528,19 @@ class PartyDance(unittest.TestCase):
         keys = {f"{kind}:{element['key']}" for plural, kind in kinds.items() for element in model[plural]}
         return model, keys
 
+    def assert_lens_labels_fit(self, board):
+        for flow in board["flows"]:
+            with self.subTest(tracks=flow["tracks"], box=flow["box"]):
+                framing = flow["lensFraming"]
+                x, y, w, h = framing["frame"]
+                lx, ly, lw, lh = framing["labels"]
+                self.assertGreater(lw, 0)
+                self.assertGreater(lh, 0)
+                self.assertGreater(lx, x, "the lens cuts into the left label margin")
+                self.assertGreater(ly, y, "the lens cuts into the top label margin")
+                self.assertLess(lx + lw, x + w, "the lens cuts into the right label margin")
+                self.assertLess(ly + lh, y + h, "the lens cuts into the bottom label margin")
+
     def test_matrix_act_draws_the_live_controller(self):
         self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path, act="matrix")
 
@@ -550,6 +563,7 @@ class PartyDance(unittest.TestCase):
         self.assertEqual(shown["placed"], sum(counts.values()))
         self.assertEqual(set(shown["positions"]), keys)
         self.assertEqual(shown["overlaps"], [])
+        self.assert_lens_labels_fit(shown)
         panel = actors()["dance.matrix.board"]["bounds"]
         for key, (x, y) in shown["positions"].items():
             self.assertTrue(panel[0] <= x <= panel[0] + panel[2] and panel[1] <= y <= panel[1] + panel[3], key)
@@ -1042,6 +1056,7 @@ class PartyDance(unittest.TestCase):
         self.stage.eventually(settled, "the board did not lay the conditions out", seconds=10)
         shown = board()
         self.assertEqual(shown["overlaps"], [])
+        self.assert_lens_labels_fit(shown)
         model, _ = self.board_model()
         self.assertGreaterEqual(sum(i["admit"] == "condition" for i in model["inputs"]), 12)
         # The client's conditions start off and are named with the stage's
