@@ -23,12 +23,15 @@ number of software rasterizer threads (TEST_LLVMPIPE_THREADS).
 A test host runs from a copy of the host executable that the test process
 takes once (host_for_tests), so a build that relinks the executable while tests
 run changes neither the hosts already running nor the ones the run starts
-later.
+later. The copies of all test processes are kept under one folder
+(test_host_root), and the copies of runs that ended without removing theirs
+go at the next run's first call.
 """
 
 from __future__ import annotations
 
 import atexit
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -243,6 +246,76 @@ _test_hosts: dict[Path, Path] = {}
 # not hold up a call for another executable.
 _test_host_locks: dict[Path, threading.Lock] = {}
 _test_host_locks_lock = threading.Lock()
+# The copy folders of ended runs that this process's first call removed, or
+# None before that call.
+_ended_removed: list[str] | None = None
+
+
+def test_host_root() -> Path:
+    """The folder under which every test process of this user keeps its
+    copies (host_for_tests): one folder per process, named by process_name."""
+    return Path(tempfile.gettempdir()) / f"qtra-test-hosts-{os.getuid()}"
+
+
+def process_name(pid: int) -> str | None:
+    """A running process's name for its copy folder: its PID and its start
+    time in clock ticks after boot (/proc/<pid>/stat, field 22), so the name
+    stays its owner's when the PID is used again. None when no process has
+    that PID."""
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+    except (OSError, IndexError):
+        return None
+    return f"{pid}-{fields[19]}"
+
+
+def _mapped(folders: list[Path]) -> set[Path]:
+    """The folders under which some process this user can read maps a file,
+    such as a host still running from a copy whose test process ended."""
+    prefixes = {folder: f"{folder}/" for folder in folders}
+    found: set[Path] = set()
+    for maps in Path("/proc").glob("[0-9]*/maps"):
+        try:
+            text = maps.read_text()
+        except OSError:
+            continue
+        found.update(folder for folder, prefix in prefixes.items() if prefix in text)
+        if len(found) == len(prefixes):
+            break
+    return found
+
+
+def remove_ended_copies(root: Path | None = None) -> list[str]:
+    """Removes each copy folder under `root` (test_host_root) whose owner, the
+    process its name names, no longer runs and under which no process maps a
+    file, and returns their names. A folder whose name is not a process's is
+    left alone."""
+    root = test_host_root() if root is None else root
+    try:
+        entries = [entry for entry in root.iterdir() if entry.is_dir()]
+    except OSError:
+        return []
+    ended = []
+    for entry in entries:
+        pid, dash, start = entry.name.partition("-")
+        if not (pid.isdigit() and dash and start.isdigit()):
+            continue
+        if process_name(int(pid)) != entry.name:
+            ended.append(entry)
+    held = _mapped(ended) if ended else set()
+    removed = []
+    for entry in sorted(ended):
+        if entry not in held:
+            shutil.rmtree(entry, ignore_errors=True)
+            removed.append(entry.name)
+    return removed
+
+
+def _remove_own_copies(folder: Path) -> None:
+    """At exit: this process's copy folder, unless a host it started still
+    runs from it; a later run's first call removes it then."""
+    if folder not in _mapped([folder]):
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def coverage_folder(build: Path) -> str | None:
@@ -285,10 +358,13 @@ def _unfinished(copy: Path, binary: Path) -> tuple[str | None, str | None]:
 
 def host_for_tests(binary: Path | str) -> Path:
     """The executable a test starts a private host of `binary` from: a copy
-    taken whole, once per test process and executable, in a folder this
-    process removes when it ends, with the files of its build ID from the
-    build's coverage folder (coverage_folder) beside it, where the host reads
-    its manifest and the tools its inline graph. A relink of `binary` while the
+    taken whole, once per test process and executable, in this process's
+    folder under test_host_root, which it removes when it ends, with the files
+    of its build ID from the build's coverage folder (coverage_folder) beside
+    it, where the host reads its manifest and the tools its inline graph. The
+    first call of a process removes the folders of ended runs
+    (remove_ended_copies), which a run killed before its end leaves, and says
+    which in the line below. A relink of `binary` while the
     tests run changes neither the copy nor a host running from it, so every
     host this process starts runs the build the run began with. The first call
     says on standard error which build that is: its build ID and the commit its
@@ -303,11 +379,21 @@ def host_for_tests(binary: Path | str) -> Path:
     source = Path(binary).resolve()
     with _test_host_locks_lock:
         lock = _test_host_locks.setdefault(source, threading.Lock())
+    global _ended_removed
     with lock:
         if source in _test_hosts:
             return _test_hosts[source]
-        folder = Path(tempfile.mkdtemp(prefix="qtra-test-host-"))
-        atexit.register(shutil.rmtree, folder, True)
+        removed_now: list[str] = []
+        with _test_host_locks_lock:
+            own = test_host_root() / str(process_name(os.getpid()))
+            if _ended_removed is None:
+                test_host_root().mkdir(mode=0o700, exist_ok=True)
+                _ended_removed = removed_now = remove_ended_copies()
+                atexit.register(_remove_own_copies, own)
+            own.mkdir(mode=0o700, parents=True, exist_ok=True)
+        folder = own / hashlib.sha256(str(source).encode()).hexdigest()[:12]
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir()
         staging = folder / (source.name + ".partial")
         waiting_said = False
         while True:
@@ -341,6 +427,8 @@ def host_for_tests(binary: Path | str) -> Path:
         print(f"private_display: test hosts of {source} run {copy}, build ID {build_id}, built from "
               f"{revision.get('commit', 'an unrecorded commit')}"
               + (f" with {len(differs)} files differing from it: {', '.join(differs)}" if differs else "")
-              + (f" ({problem})" if problem else ""), file=sys.stderr, flush=True)
+              + (f" ({problem})" if problem else "")
+              + (f"; removed the copy folders of ended runs: {', '.join(removed_now)}" if removed_now else ""),
+              file=sys.stderr, flush=True)
         _test_hosts[source] = copy
         return copy

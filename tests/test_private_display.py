@@ -193,6 +193,69 @@ class TestHostsRunACopy(unittest.TestCase):
         self.assertEqual(module_interface.read(copy), build.record)
 
 
+class CopiesOfEndedRuns(unittest.TestCase):
+    """A run killed before its end leaves its copy folder under
+    test_host_root; the next process's first call removes it, unless a
+    process still maps a file in it or its owner still runs, and says so."""
+
+    def owner(self, *, ended: bool) -> str:
+        """The copy folder name of a process that has ended or still runs."""
+        process = subprocess.Popen(["sleep", "60"])
+        name = private_display.process_name(process.pid)
+        self.assertIsNotNone(name)
+        if ended:
+            process.kill()
+            process.wait()
+        else:
+            self.addCleanup(process.wait)
+            self.addCleanup(process.kill)
+        return str(name)
+
+    def copy_folder(self, name: str) -> Path:
+        folder = private_display.test_host_root() / name / "0123456789ab"
+        folder.mkdir(parents=True, mode=0o700)
+        self.addCleanup(shutil.rmtree, folder.parent, True)
+        return folder
+
+    def test_the_first_call_removes_ended_runs_copies_that_no_process_maps(self) -> None:
+        if not HOST.is_file():
+            self.skipTest(f"this build has no host at {HOST}")
+        private_display.test_host_root().mkdir(mode=0o700, exist_ok=True)
+        ended = self.copy_folder(self.owner(ended=True))
+        (ended / HOST.name).write_bytes(b"a copy")
+        # An ended run whose copy a process still runs from.
+        held = self.copy_folder(self.owner(ended=True))
+        shutil.copy2(shutil.which("sleep"), held / "sleep")
+        runner = subprocess.Popen([str(held / "sleep"), "60"])
+        self.addCleanup(runner.wait)
+        self.addCleanup(runner.kill)
+        live = self.copy_folder(self.owner(ended=False))
+        (live / HOST.name).write_bytes(b"a copy")
+
+        done = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); "
+                               "import private_display; print(private_display.host_for_tests(sys.argv[2]))",
+                               str(ROOT / "tools"), str(HOST)], capture_output=True, text=True, timeout=120)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertFalse(ended.parent.exists())
+        self.assertTrue((held / "sleep").is_file())
+        self.assertTrue((live / HOST.name).is_file())
+        line = next(l for l in done.stderr.splitlines() if "test hosts of" in l)
+        removed = line.partition("removed the copy folders of ended runs: ")[2].split(", ")
+        self.assertIn(ended.parent.name, removed)
+        self.assertNotIn(held.parent.name, removed)
+        self.assertNotIn(live.parent.name, removed)
+        # The copy went into that process's own folder, which it removed when
+        # it ended, as no process maps it.
+        copy = Path(done.stdout.strip())
+        self.assertEqual(copy.parent.parent.parent, private_display.test_host_root())
+        self.assertFalse(copy.parent.parent.exists())
+        # Once the runner ends, the next run's first call removes that one too.
+        runner.kill()
+        runner.wait()
+        self.assertIn(held.parent.name, private_display.remove_ended_copies())
+        self.assertFalse(held.parent.exists())
+
+
 def host_starts(source: str, path: Path) -> list[str]:
     """The places in a file's source that start a host, an argument list
     holding "--agent-socket", from something other than host_for_tests: one
