@@ -57,11 +57,12 @@ class LaunchTests(unittest.TestCase):
                 subprocess.CompletedProcess([], 0, '{"ok": true}', ''),
         ]) as run:
             answer = launch.start_stage(self.data, args)
-        self.assertEqual(json.loads((self.data / 'qtra-host.json').read_text()), {'pid': 34, 'socket': 'candidate.sock'})
+        self.assertEqual(json.loads((self.data / 'qtra-host.json').read_text()), {'pid': 34, 'socket': 'candidate.sock', 'buildDir': str(launch.default_build_dir())})
         self.assertEqual(answer['windowToggle'], {'ok': True})
         self.assertEqual(run.call_count, 2)
         self.assertEqual(Path(run.call_args_list[1].args[0][1]).name, 'window_toggle.py')
-        self.assertNotIn('--build-dir', run.call_args_list[0].args[0])
+        command = run.call_args_list[0].args[0]
+        self.assertEqual(command[command.index('--build-dir') + 1], str(launch.default_build_dir()))
 
     def test_stage_start_passes_each_explicit_build_to_the_existing_up_command(self):
         for label, pid in (("candidate", 34), ("fallback", 35)):
@@ -78,7 +79,32 @@ class LaunchTests(unittest.TestCase):
                 self.assertEqual(command[command.index('up') + 1], str(launch.MANIFEST))
                 self.assertEqual(command[command.index('--build-dir') + 1], str(build))
                 self.assertEqual(json.loads((self.data / 'qtra-host.json').read_text()),
-                                 {'pid': pid, 'socket': f'{label}.sock'})
+                                 {'pid': pid, 'socket': f'{label}.sock', 'buildDir': str(build)})
+
+    def test_recovery_reuses_last_successful_build_even_after_the_host_is_gone(self):
+        first = self.root / 'first'
+        fallback = self.root / 'fallback'
+        launch.publish_stage(self.data, {'pid': 100, 'socket': 'old.sock'}, first)
+        self.assertEqual(launch.stage_build_dir(self.data), first)
+        self.assertEqual(launch.stage_build_dir(self.data, fallback), fallback)
+        args = SimpleNamespace(port=8787, fullscreen=False, panel=False, build_dir=fallback)
+        failed = {'pid': 102, 'socket': 'candidate.sock', 'modules': []}
+        with patch.object(launch.subprocess, 'run', return_value=subprocess.CompletedProcess(
+                [], 1, json.dumps(failed), '')):
+            with self.assertRaises(RuntimeError):
+                launch.start_stage(self.data, args)
+        self.assertEqual(launch.stage_build_dir(self.data), first)
+        args.build_dir = None
+        installed = {'pid': 103, 'socket': 'recovered.sock', 'modules': []}
+        with patch.object(launch.subprocess, 'run', side_effect=[
+                subprocess.CompletedProcess([], 0, json.dumps(installed), ''),
+                subprocess.CompletedProcess([], 0, '{}', ''),
+        ]) as run:
+            launch.start_stage(self.data, args)
+        command = run.call_args_list[0].args[0]
+        self.assertEqual(command[command.index('--build-dir') + 1], str(first))
+        self.assertEqual(json.loads((self.data / 'qtra-host.json').read_text()),
+                         {'pid': 103, 'socket': 'recovered.sock', 'buildDir': str(first)})
 
     def record_process(self, data, port, script=None):
         command = ['python3', str(script or launch.ROOT / 'server.py'), '--data', str(data), '--port', str(port)]

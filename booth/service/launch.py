@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parent
 REPO = ROOT.parents[1]
 sys.path.insert(0, str(REPO / 'tools'))
 import file_lock
+from agentctl import default_build_dir
 
 
 def health(port):
@@ -130,6 +131,31 @@ def answering(port, pid):
         time.sleep(.2)
 
 
+def stage_build_dir(data, explicit=None):
+    """Use the last successful stage build unless the operator chose another."""
+    if explicit is not None:
+        return explicit.expanduser().resolve()
+    try:
+        record = json.loads((data / 'qtra-host.json').read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return default_build_dir().resolve()
+    if 'buildDir' not in record:
+        return default_build_dir().resolve()
+    build = Path(record['buildDir'])
+    if not build.is_absolute():
+        raise ValueError('The recorded native stage build directory must be absolute.')
+    return build
+
+
+def publish_stage(data, stage, build):
+    """Publish the host and its recovery build together after successful up."""
+    path = data / 'qtra-host.json'
+    temporary = path.with_suffix('.json.tmp')
+    temporary.write_text(json.dumps({'pid': stage['pid'], 'socket': stage['socket'], 'buildDir': str(build)}) + '\n',
+                         encoding='utf-8')
+    os.replace(temporary, path)
+
+
 def start_stage(data, args):
     """Brings the party's modules up in the host on the party's socket through
     agentctl, which starts the host when none runs there. A module with no
@@ -147,8 +173,8 @@ def start_stage(data, args):
     command = [sys.executable, str(REPO / 'tools/agentctl.py'), '--socket', str(socket), '--timeout', '30', '--compact',
                'up', str(MANIFEST), '--log', str(data / 'qtra.log'),
                '--pid-file', str(data / 'qtra.pid'), '--stash-file', str(data / 'qtra-stash.json')]
-    if args.build_dir is not None:
-        command += ['--build-dir', str(args.build_dir.expanduser().resolve())]
+    build = stage_build_dir(data, args.build_dir)
+    command += ['--build-dir', str(build)]
     for name, value in variables.items():
         command += ['--var', f'{name}={json.dumps(value) if isinstance(value, bool) else value}']
     process = subprocess.run(command, cwd=REPO, capture_output=True, text=True)
@@ -167,7 +193,7 @@ def start_stage(data, args):
                            + json.dumps(report, ensure_ascii=False))
     # Which host the party's stage is on is the one thing only this launcher
     # knows; the desk reads it here and asks the host for everything else.
-    (data / 'qtra-host.json').write_text(json.dumps({'pid': stage['pid'], 'socket': stage['socket']}) + '\n')
+    publish_stage(data, stage, build)
     toggle = subprocess.run([sys.executable, str(ROOT / 'window_toggle.py'), 'start', '--data', str(data),
                              '--socket', str(socket)], capture_output=True, text=True, timeout=8)
     stage['windowToggle'] = json.loads(toggle.stdout) if toggle.returncode == 0 else {'ok': False, 'error': toggle.stderr.strip()}
