@@ -880,7 +880,7 @@ def _parse(image: HostImage, text: str) -> tuple[list[Instruction], list[int | N
     return listing.instructions, listing.pointed
 
 
-def _listing(image: HostImage, text: str) -> Listing:
+def _listing(image: HostImage, text: str, obj: ObjectFile | None = None) -> Listing:
     """objdump's instructions as (mnemonic, operands, what they refer to and
     at which offset into it, the relocation), with the addresses taken out, so
     code linked at two addresses compares equal; and beside each the address
@@ -928,12 +928,20 @@ def _listing(image: HostImage, text: str) -> Listing:
                 # The listing's last instruction, whose end objdump does not
                 # print: with no immediate after it, the 32-bit field ends it.
                 addend += 4
+            label = re.split(r"[+-]0x", reloc_symbol)[0]
+            # A complete cold function and a split-out cold part both use an
+            # unlikely section. The symbol table, not the section prefix,
+            # identifies the function and the offset the relocation reaches.
+            if obj is not None and label.startswith(".text."):
+                named = obj.named_at(label, addend)
+                if named is not None:
+                    name, addend = named
             if name is not None and re.fullmatch(r"CSWTCH\.\d+", name):
                 # A lookup table the compiler made from a switch: numbered per
                 # unit, so compared by its bytes like any constant it made.
                 name = None
             reference = (name or "*", addend if name else None)
-            constant = None if name else (re.split(r"[+-]0x", reloc_symbol)[0], addend)
+            constant = None if name else (label, addend)
             points = None
         else:
             constant = None
@@ -1196,10 +1204,10 @@ def compare_code(image: HostImage, host_text: str, object_text: str, what: str,
     file: a string or a number by its bytes, wherever each build put it; a
     jump table by which instruction each entry reaches, as a local branch is.
     Without object_path such a reference is not compared."""
-    mine = _listing(image, object_text)
+    obj = object_file(object_path) if object_path is not None else None
+    mine = _listing(image, object_text, obj)
     host = _listing(image, host_text)
     ours, theirs, pointed = mine.instructions, host.instructions, host.pointed
-    obj = object_file(object_path) if object_path is not None else None
     if not ours:
         return f"the rebuilt object has no {what}"
     if any(item[3] in ("R_X86_64_TLSGD", "R_X86_64_TLSLD") for item in ours):
@@ -1287,13 +1295,13 @@ def compare_objects(image: HostImage, base_text: str, tree_text: str, base_objec
     and offsets, and every constant the compiler made the same by what it is,
     a string or a number by its bytes and a jump table by which instruction
     each entry reaches."""
-    base, tree = _listing(image, base_text), _listing(image, tree_text)
+    base_file, tree_file = object_file(base_object), object_file(tree_object)
+    base, tree = _listing(image, base_text, base_file), _listing(image, tree_text, tree_file)
     if base.instructions != tree.instructions:
         for index, (a, b) in enumerate(zip(base.instructions, tree.instructions)):
             if a != b:
                 return f"instruction {index} is {a} in the base and {b} in the tree"
         return f"the base has {len(base.instructions)} instructions and the tree {len(tree.instructions)}"
-    base_file, tree_file = object_file(base_object), object_file(tree_object)
     for index, (a, b) in enumerate(zip(base.constants, tree.constants)):
         if a is None and b is None:
             continue

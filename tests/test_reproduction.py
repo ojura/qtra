@@ -286,6 +286,29 @@ class Constants(unittest.TestCase):
         image.by_name = {}
         return inline_patch.compare_objects(image, text[0], text[1], base, tree, section, section)
 
+    def test_a_complete_cold_function_is_not_a_cold_fragment(self) -> None:
+        source = r"""
+extern "C" {
+__attribute__((cold, noipa, used)) static int cold_first(int x) { return x - 1; }
+__attribute__((cold, noipa, used)) static int cold_other(int x) { return x - 2; }
+int caller(int x) { return REACHED(x) + 1; }
+}
+"""
+        original = self.build("original", source.replace("REACHED", "cold_first"))
+        wrong = self.build("wrong", source.replace("REACHED", "cold_other"))
+        def section(obj: Path) -> str:
+            data = obj.read_bytes()
+            caller = next(elf_file.symbols(data, lambda name: name == "caller"))
+            return elf_file.sections(data)[caller.section].name
+
+        listing = subprocess.run(["objdump", "-d", "-r", "-w", "--no-show-raw-insn",
+                                  "-j", section(original), str(original)], capture_output=True, text=True, check=True).stdout
+        self.assertIn(".text.unlikely.cold_first", listing)
+        host = self.host(original)
+        caller = next(symbol for symbol in host.lookup("caller") if symbol.kind == "FUNC")
+        self.assertIsNone(inline_patch.reproduction_difference(host, caller, original, section(original)))
+        self.assertIn("cold_other", inline_patch.reproduction_difference(host, caller, wrong, section(wrong)))
+
     def test_the_same_constants_at_other_addresses_are_accepted(self) -> None:
         obj = self.build("base", CONSTANTS)
         image = self.host(obj)
