@@ -457,10 +457,12 @@ using Tags = std::pair<long, long>;
 long oldSelection(long) { return 101; }
 long newSelection(long) { return 202; }
 
+Function readSecond = drained_partner;
+
 Tags readSelectionOnWorker()
 {
     Tags tags;
-    std::thread([&] { tags = {drained_target(1), drained_partner(1)}; }).join();
+    std::thread([&] { tags = {drained_target(1), readSecond(1)}; }).join();
     return tags;
 }
 
@@ -545,6 +547,31 @@ void testSetVisibility(runtime_agent::PatchService& service, void* first, void* 
                   QStringLiteral("release delayed reader's replacement: %1").arg(error));
     }
     checkSelection(readSelectionOnWorker(), {4, 37}, QStringLiteral("after releasing both generations"));
+}
+
+void testMixedGatewayPublication(runtime_agent::PatchService& service, void* first)
+{
+    auto* const trapped = reinterpret_cast<void*>(trap_many_table[4]);
+    std::vector<runtime_agent::PatchBinding> entry;
+    runtime_agent::PatchBinding trap;
+    std::size_t failed = 0;
+    QString error;
+    const bool bound = service.bind({{first, reinterpret_cast<void*>(&newSelection)}}, 42, true,
+                                    entry, failed, error) == RUNTIME_AGENT_PATCH_OK
+        && service.bindTrap(trapped, reinterpret_cast<void*>(&oldSelection), 42,
+                            RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE, trap, error) == RUNTIME_AGENT_PATCH_OK;
+    check(bound, QStringLiteral("bind an entry and a trap for mixed publication: %1").arg(error));
+    if (!bound) return;
+    readSecond = trap_many_table[4];
+    selectionSteps = 1;
+    std::vector<std::uint64_t> released;
+    const auto code = service.release({entry[0].id, trap.id}, false, released, error, true);
+    selectionSteps = 0;
+    readSecond = drained_partner;
+    check(code == RUNTIME_AGENT_PATCH_OK && released.size() == 2,
+          QStringLiteral("atomically release the mixed gateway set: %1").arg(error));
+    checkSelection(pausedSelection, {202, 101}, QStringLiteral("entry and trap before publication"));
+    checkSelection(committedSelection, {4, 1}, QStringLiteral("entry and trap after publication"));
 }
 
 } // namespace
@@ -1597,6 +1624,7 @@ int main(int argc, char** argv)
     check(wrong == 0, QStringLiteral("no call returned a value of neither function (%1)").arg(wrong));
 
     testSetVisibility(service, target, partner);
+    testMixedGatewayPublication(service, target);
 
     std::printf("%s\n", failures == 0 ? "all patch service checks passed"
                                       : "patch service checks failed");
