@@ -92,6 +92,7 @@
 #include <QUuid>
 #include <QVariantAnimation>
 #include <QVBoxLayout>
+#include <QScreen>
 #include <QWindow>
 
 #include <algorithm>
@@ -4742,11 +4743,25 @@ public:
             {QStringLiteral("ahead"), state_.value(QStringLiteral("ahead")).toArray().size()}, {QStringLiteral("cacheLimit"), artworkCache_.maxCost()}});
         const auto control = playbackView();
         const QRect r = playbackButton_->geometry();
+        const auto* top = cube_->window();
+        const auto* nativeWindow = top->windowHandle();
+        const auto* screen = nativeWindow ? nativeWindow->screen() : nullptr;
+        const QJsonObject presentationWindow{
+            {QStringLiteral("widget"), top->objectName()},
+            {QStringLiteral("handle"), nativeWindow ? QString::number(quintptr(nativeWindow), 16) : QString()},
+            {QStringLiteral("screen"), screen ? screen->name() : QString()},
+            {QStringLiteral("exposed"), nativeWindow ? QJsonValue(nativeWindow->isExposed()) : QJsonValue()},
+            {QStringLiteral("visible"), top->isVisible()},
+            {QStringLiteral("minimized"), top->isMinimized()},
+            {QStringLiteral("active"), top->isActiveWindow()},
+            {QStringLiteral("buttonVisible"), playbackButton_->isVisible()},
+            {QStringLiteral("buttonOnWindow"), playbackButton_->window() == top}};
         result.insert(QStringLiteral("playbackControl"), QJsonObject{{QStringLiteral("enabled"), control.enabled},
             {QStringLiteral("paused"), control.paused}, {QStringLiteral("known"), control.known},
             {QStringLiteral("busy"), transportBusy()}, {QStringLiteral("reason"), control.reason},
             {QStringLiteral("label"), playbackButton_->text()}, {QStringLiteral("verification"), playbackStatus_->text()},
             {QStringLiteral("presentation"), playbackButton_->presentation()},
+            {QStringLiteral("presentationWindow"), presentationWindow},
             {QStringLiteral("presentationCounters"), playbackButton_->presentationCounters()},
             {QStringLiteral("confirmedIntent"), playbackButton_->confirmedIntent()},
 #ifdef QTRA_WAYLAND_PRESENTATION
