@@ -147,6 +147,8 @@ def start_stage(data, args):
     command = [sys.executable, str(REPO / 'tools/agentctl.py'), '--socket', str(socket), '--timeout', '30', '--compact',
                'up', str(MANIFEST), '--log', str(data / 'qtra.log'),
                '--pid-file', str(data / 'qtra.pid'), '--stash-file', str(data / 'qtra-stash.json')]
+    if args.build_dir is not None:
+        command += ['--build-dir', str(args.build_dir.expanduser().resolve())]
     for name, value in variables.items():
         command += ['--var', f'{name}={json.dumps(value) if isinstance(value, bool) else value}']
     process = subprocess.run(command, cwd=REPO, capture_output=True, text=True)
@@ -180,6 +182,7 @@ def main():
     parser.add_argument('--request-url', help='Guest-facing URL when a specific address is required.')
     parser.add_argument('--restart', action='store_true')
     parser.add_argument('--service-only', action='store_true')
+    parser.add_argument('--build-dir', type=Path, help='Build tree for the native stage host and its manifest modules')
     parser.add_argument('--fullscreen', action='store_true')
     parser.add_argument('--panel', action='store_true')
     args = parser.parse_args()

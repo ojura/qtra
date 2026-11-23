@@ -38,7 +38,7 @@ class LaunchTests(unittest.TestCase):
             {'path': 'audio.so', 'installed': False, 'error': 'audio device refused'},
             {'path': 'stage.so', 'installed': True, 'id': '9'},
         ]}
-        args = SimpleNamespace(port=8787, fullscreen=False, panel=False)
+        args = SimpleNamespace(port=8787, fullscreen=False, panel=False, build_dir=None)
         with patch.object(launch.subprocess, 'run', return_value=subprocess.CompletedProcess(
                 [], 1, json.dumps(failed), '')) as run:
             with self.assertRaises(RuntimeError) as raised:
@@ -51,7 +51,7 @@ class LaunchTests(unittest.TestCase):
 
     def test_successful_stage_start_publishes_candidate_and_starts_switcher(self):
         good = {'pid': 34, 'socket': 'candidate.sock', 'modules': [{'path': 'stage.so', 'installed': True}]}
-        args = SimpleNamespace(port=8787, fullscreen=False, panel=False)
+        args = SimpleNamespace(port=8787, fullscreen=False, panel=False, build_dir=None)
         with patch.object(launch.subprocess, 'run', side_effect=[
                 subprocess.CompletedProcess([], 0, json.dumps(good), ''),
                 subprocess.CompletedProcess([], 0, '{"ok": true}', ''),
@@ -61,6 +61,24 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual(answer['windowToggle'], {'ok': True})
         self.assertEqual(run.call_count, 2)
         self.assertEqual(Path(run.call_args_list[1].args[0][1]).name, 'window_toggle.py')
+        self.assertNotIn('--build-dir', run.call_args_list[0].args[0])
+
+    def test_stage_start_passes_each_explicit_build_to_the_existing_up_command(self):
+        for label, pid in (("candidate", 34), ("fallback", 35)):
+            with self.subTest(build=label):
+                build = self.root / label
+                args = SimpleNamespace(port=8787, fullscreen=False, panel=False, build_dir=build)
+                result = {'pid': pid, 'socket': f'{label}.sock', 'modules': [{'path': 'stage.so', 'installed': True}]}
+                with patch.object(launch.subprocess, 'run', side_effect=[
+                        subprocess.CompletedProcess([], 0, json.dumps(result), ''),
+                        subprocess.CompletedProcess([], 0, '{}', ''),
+                ]) as run:
+                    launch.start_stage(self.data, args)
+                command = run.call_args_list[0].args[0]
+                self.assertEqual(command[command.index('up') + 1], str(launch.MANIFEST))
+                self.assertEqual(command[command.index('--build-dir') + 1], str(build))
+                self.assertEqual(json.loads((self.data / 'qtra-host.json').read_text()),
+                                 {'pid': pid, 'socket': f'{label}.sock'})
 
     def record_process(self, data, port, script=None):
         command = ['python3', str(script or launch.ROOT / 'server.py'), '--data', str(data), '--port', str(port)]
