@@ -2173,6 +2173,9 @@ RuntimeAgent::recordOf(void* agentContext)
 
 RuntimeAgentHost RuntimeAgent::hostFor(LoadedModule* module, SnippetInvocation* invocation)
 {
+    // Record-reading callbacks have distinct symbols from those that received
+    // a historical direct-record context. A new table must resolve its slot
+    // callbacks in the new code, without rebinding any old saved address.
     return RuntimeAgentHost{
         RUNTIME_AGENT_ABI,
         sizeof(RuntimeAgentHost),
@@ -2181,7 +2184,7 @@ RuntimeAgentHost RuntimeAgent::hostFor(LoadedModule* module, SnippetInvocation* 
         // module it came from.
         contextForModule(module),
         invocation,
-        &RuntimeAgent::hostLog,
+        &RuntimeAgent::hostLogForSlot,
         &RuntimeAgent::hostEmitEvent,
         &RuntimeAgent::hostFindQObject,
         &RuntimeAgent::hostFindSymbol,
@@ -2189,23 +2192,23 @@ RuntimeAgentHost RuntimeAgent::hostFor(LoadedModule* module, SnippetInvocation* 
         &RuntimeAgent::hostCompleteJson,
         &RuntimeAgent::hostFail,
         &RuntimeAgent::hostMonotonicTimeNs,
-        &RuntimeAgent::hostStashPut,
+        &RuntimeAgent::hostStashPutForSlot,
         &RuntimeAgent::hostStashGet,
-        &RuntimeAgent::hostStashDrop,
+        &RuntimeAgent::hostStashDropForSlot,
         &RuntimeAgent::hostStashList,
-        &RuntimeAgent::hostPatchBind,
-        &RuntimeAgent::hostPatchUnbind,
-        &RuntimeAgent::hostStashPersist,
-        &RuntimeAgent::hostPatchBindSet,
-        &RuntimeAgent::hostPatchUnbindSet,
+        &RuntimeAgent::hostPatchBindForSlot,
+        &RuntimeAgent::hostPatchUnbindForSlot,
+        &RuntimeAgent::hostStashPersistForSlot,
+        &RuntimeAgent::hostPatchBindSetForSlot,
+        &RuntimeAgent::hostPatchUnbindSetForSlot,
         &RuntimeAgent::hostInvocationExecutor,
-        &RuntimeAgent::hostCommandInstall,
-        &RuntimeAgent::hostCommandRemove,
+        &RuntimeAgent::hostCommandInstallForSlot,
+        &RuntimeAgent::hostCommandRemoveForSlot,
         &RuntimeAgent::hostCommandAnswer,
         &RuntimeAgent::hostCommandContinue,
-        &RuntimeAgent::hostPatchBindSlot,
-        &RuntimeAgent::hostPatchBindTrap,
-        &RuntimeAgent::hostPatchUnbindSetReport,
+        &RuntimeAgent::hostPatchBindSlotForSlot,
+        &RuntimeAgent::hostPatchBindTrapForSlot,
+        &RuntimeAgent::hostPatchUnbindSetReportForSlot,
     };
 }
 
@@ -2401,7 +2404,7 @@ bool RuntimeAgent::clientWantsEvent(const ClientState& state, const QString& eve
     return false;
 }
 
-void RuntimeAgent::hostLog(void* agentContext,
+void RuntimeAgent::hostLogForSlot(void* agentContext,
                            const std::int32_t level,
                            const char* message)
 {
@@ -2483,7 +2486,7 @@ const char* RuntimeAgent::hostRequestJson(void* invocationContext)
     return invocation->requestJson.constData();
 }
 
-std::int32_t RuntimeAgent::hostCommandInstall(void* agentContext,
+std::int32_t RuntimeAgent::hostCommandInstallForSlot(void* agentContext,
                                               const char* name,
                                               const char* parametersJson,
                                               void (*handler)(void*, void*, const char*),
@@ -2539,7 +2542,7 @@ std::int32_t RuntimeAgent::hostCommandInstall(void* agentContext,
     return 0;
 }
 
-std::int32_t RuntimeAgent::hostCommandRemove(void* agentContext, const std::uint64_t layerId)
+std::int32_t RuntimeAgent::hostCommandRemoveForSlot(void* agentContext, const std::uint64_t layerId)
 {
     const auto [borrow, module] = recordOf(agentContext);
     CallbackLease lease = agentOf(agentContext);
@@ -2671,7 +2674,7 @@ std::uint64_t RuntimeAgent::hostMonotonicTimeNs(void* agentContext)
         : 0;
 }
 
-std::int32_t RuntimeAgent::hostPatchBind(void* agentContext,
+std::int32_t RuntimeAgent::hostPatchBindForSlot(void* agentContext,
                                          void* target,
                                          void* replacement,
                                          const std::uint32_t flags,
@@ -2679,10 +2682,10 @@ std::int32_t RuntimeAgent::hostPatchBind(void* agentContext,
 {
     const RuntimeAgentPatchRequest request{target, replacement};
     std::uint32_t failedIndex = 0;
-    return hostPatchBindSet(agentContext, &request, 1, flags, out, &failedIndex);
+    return hostPatchBindSetForSlot(agentContext, &request, 1, flags, out, &failedIndex);
 }
 
-std::int32_t RuntimeAgent::hostPatchBindTrap(void* agentContext,
+std::int32_t RuntimeAgent::hostPatchBindTrapForSlot(void* agentContext,
                                              void* target,
                                              void* replacement,
                                              const std::uint32_t flags,
@@ -2710,7 +2713,7 @@ std::int32_t RuntimeAgent::hostPatchBindTrap(void* agentContext,
     return result;
 }
 
-std::int32_t RuntimeAgent::hostPatchBindSlot(void* agentContext,
+std::int32_t RuntimeAgent::hostPatchBindSlotForSlot(void* agentContext,
                                              const char* caller,
                                              const char* symbol,
                                              void* replacement,
@@ -2739,7 +2742,7 @@ std::int32_t RuntimeAgent::hostPatchBindSlot(void* agentContext,
     return result;
 }
 
-std::int32_t RuntimeAgent::hostPatchBindSet(void* agentContext,
+std::int32_t RuntimeAgent::hostPatchBindSetForSlot(void* agentContext,
                                             const RuntimeAgentPatchRequest* requests,
                                             const std::uint32_t count,
                                             const std::uint32_t flags,
@@ -2788,19 +2791,19 @@ std::int32_t RuntimeAgent::hostPatchBindSet(void* agentContext,
     return result;
 }
 
-std::int32_t RuntimeAgent::hostPatchUnbind(void* agentContext, const std::uint64_t bindingId)
+std::int32_t RuntimeAgent::hostPatchUnbindForSlot(void* agentContext, const std::uint64_t bindingId)
 {
-    return hostPatchUnbindSet(agentContext, &bindingId, 1);
+    return hostPatchUnbindSetForSlot(agentContext, &bindingId, 1);
 }
 
-std::int32_t RuntimeAgent::hostPatchUnbindSet(void* agentContext,
+std::int32_t RuntimeAgent::hostPatchUnbindSetForSlot(void* agentContext,
                                               const std::uint64_t* bindingIds,
                                               const std::uint32_t count)
 {
-    return hostPatchUnbindSetReport(agentContext, bindingIds, count, nullptr, nullptr);
+    return hostPatchUnbindSetReportForSlot(agentContext, bindingIds, count, nullptr, nullptr);
 }
 
-std::int32_t RuntimeAgent::hostPatchUnbindSetReport(void* agentContext,
+std::int32_t RuntimeAgent::hostPatchUnbindSetReportForSlot(void* agentContext,
                                                   const std::uint64_t* bindingIds,
                                                   const std::uint32_t count,
                                                   RuntimeAgentPatchReleaseReport report,
@@ -2833,7 +2836,7 @@ std::int32_t RuntimeAgent::hostPatchUnbindSetReport(void* agentContext,
     return result;
 }
 
-std::int32_t RuntimeAgent::hostStashPut(void* agentContext,
+std::int32_t RuntimeAgent::hostStashPutForSlot(void* agentContext,
                                         const char* key,
                                         const void* bytes,
                                         const std::int64_t size,
@@ -2906,7 +2909,7 @@ std::int64_t RuntimeAgent::hostStashGet(void* agentContext,
     return total;
 }
 
-std::int32_t RuntimeAgent::hostStashDrop(void* agentContext, const char* key)
+std::int32_t RuntimeAgent::hostStashDropForSlot(void* agentContext, const char* key)
 {
     const auto [borrow, module] = recordOf(agentContext);
     CallbackLease lease = agentOf(agentContext);
@@ -2941,7 +2944,7 @@ std::int32_t RuntimeAgent::hostStashDrop(void* agentContext, const char* key)
     return 1;
 }
 
-std::int32_t RuntimeAgent::hostStashPersist(void* agentContext, const char* key, const std::int32_t persist)
+std::int32_t RuntimeAgent::hostStashPersistForSlot(void* agentContext, const char* key, const std::int32_t persist)
 {
     const auto [borrow, module] = recordOf(agentContext);
     CallbackLease lease = agentOf(agentContext);

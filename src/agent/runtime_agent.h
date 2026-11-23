@@ -361,30 +361,30 @@ private:
                                         const QString& eventName) const;
 
     // Stable host ABI callbacks.
-    static void hostLog(void* agentContext, std::int32_t level, const char* message);
+    static void hostLogForSlot(void* agentContext, std::int32_t level, const char* message);
     static void hostEmitEvent(void* agentContext, const char* name, const char* objectJson);
     static void* hostFindQObject(void* agentContext, const char* objectName);
     static void* hostFindSymbol(void* agentContext, const char* symbolName);
     static const char* hostRequestJson(void* invocationContext);
     static const char* hostInvocationExecutor(void* invocationContext);
-    static std::int32_t hostCommandInstall(void* agentContext,
+    static std::int32_t hostCommandInstallForSlot(void* agentContext,
                                            const char* name,
                                            const char* parametersJson,
                                            void (*handler)(void*, void*, const char*),
                                            void* user,
                                            std::uint64_t* layerId);
-    static std::int32_t hostCommandRemove(void* agentContext, std::uint64_t layerId);
+    static std::int32_t hostCommandRemoveForSlot(void* agentContext, std::uint64_t layerId);
     static void hostCommandAnswer(void* requestContext,
                                   const char* resultJson,
                                   const char* errorCode,
                                   const char* errorMessage);
     static void hostCommandContinue(void* requestContext, const char* parametersJson);
-    static std::int32_t hostPatchBindTrap(void* agentContext,
+    static std::int32_t hostPatchBindTrapForSlot(void* agentContext,
                                           void* target,
                                           void* replacement,
                                           std::uint32_t flags,
                                           RuntimeAgentPatchBinding* out);
-    static std::int32_t hostPatchBindSlot(void* agentContext,
+    static std::int32_t hostPatchBindSlotForSlot(void* agentContext,
                                           const char* caller,
                                           const char* symbol,
                                           void* replacement,
@@ -420,7 +420,7 @@ private:
     static void hostCompleteJson(void* invocationContext, const char* resultJson);
     static void hostFail(void* invocationContext, const char* error);
     static std::uint64_t hostMonotonicTimeNs(void* agentContext);
-    static std::int32_t hostStashPut(void* agentContext,
+    static std::int32_t hostStashPutForSlot(void* agentContext,
                                      const char* key,
                                      const void* bytes,
                                      std::int64_t size,
@@ -429,29 +429,29 @@ private:
                                      const char* key,
                                      void* buffer,
                                      std::int64_t capacity);
-    static std::int32_t hostStashDrop(void* agentContext, const char* key);
-    static std::int32_t hostPatchBind(void* agentContext,
+    static std::int32_t hostStashDropForSlot(void* agentContext, const char* key);
+    static std::int32_t hostPatchBindForSlot(void* agentContext,
                                       void* target,
                                       void* replacement,
                                       std::uint32_t flags,
                                       RuntimeAgentPatchBinding* out);
-    static std::int32_t hostPatchUnbind(void* agentContext, std::uint64_t bindingId);
-    static std::int32_t hostPatchBindSet(void* agentContext,
+    static std::int32_t hostPatchUnbindForSlot(void* agentContext, std::uint64_t bindingId);
+    static std::int32_t hostPatchBindSetForSlot(void* agentContext,
                                          const RuntimeAgentPatchRequest* requests,
                                          std::uint32_t count,
                                          std::uint32_t flags,
                                          RuntimeAgentPatchBinding* out,
                                          std::uint32_t* failedIndex);
-    static std::int32_t hostPatchUnbindSet(void* agentContext,
+    static std::int32_t hostPatchUnbindSetForSlot(void* agentContext,
                                            const std::uint64_t* bindingIds,
                                            std::uint32_t count);
-    static std::int32_t hostPatchUnbindSetReport(void* agentContext,
+    static std::int32_t hostPatchUnbindSetReportForSlot(void* agentContext,
                                                 const std::uint64_t* bindingIds,
                                                 std::uint32_t count,
                                                 RuntimeAgentPatchReleaseReport report,
                                                 void* reportContext);
     static std::int64_t hostStashList(void* agentContext, char* buffer, std::int64_t capacity);
-    static std::int32_t hostStashPersist(void* agentContext, const char* key, std::int32_t persist);
+    static std::int32_t hostStashPersistForSlot(void* agentContext, const char* key, std::int32_t persist);
 
     RuntimeAgentHost hostFor(LoadedModule* module, SnippetInvocation* invocation);
     void replaceSnippets(Client client, const QJsonValue& requestId, const QJsonObject& parameters);
