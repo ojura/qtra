@@ -121,7 +121,7 @@ if(RUNTIME_AGENT_PATCH_AREA_BYTES LESS 17)
 endif()
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
-    set_source_files_properties(src/cube_step.cpp PROPERTIES COMPILE_OPTIONS
+    set_source_files_properties(src/cube_step.cpp tests/patch_service_selftest_twin.cpp PROPERTIES COMPILE_OPTIONS
         "-fpatchable-function-entry=${RUNTIME_AGENT_PATCH_AREA_BYTES},0;-fno-lto;-fno-ipa-icf")
 endif()
 

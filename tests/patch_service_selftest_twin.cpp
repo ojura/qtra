@@ -21,3 +21,20 @@ extern "C" long twin_in_second(const long x)
 {
     return local_twin(x);
 }
+
+// The compiler inserts the prepared area before the opening CALL. Its callee
+// is a leaf and does not depend on stack alignment.
+extern "C" __attribute__((naked)) long prepared_call_callee(long)
+{
+    asm("lea 5(%rdi), %rax; ret");
+}
+
+extern "C" __attribute__((naked)) long prepared_opening_call(long)
+{
+    asm("call prepared_call_callee; add $2, %rax; ret");
+}
+
+extern "C" __attribute__((naked, patchable_function_entry(0))) long raw_opening_call(long)
+{
+    asm("call prepared_call_callee; add $2, %rax; ret");
+}

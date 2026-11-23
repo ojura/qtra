@@ -17,12 +17,17 @@
 
 #include "agent/agent_abi.h"
 #include "agent/elf_object.h"
+#include "agent/build_id.h"
+#include "agent/patch_area.h"
 #include "agent/function_json.h"
 #include "agent/got_registry.h"
 #include "agent/patch_service.h"
 #include "agent/trap_gateway.h"
 
 #include <QCoreApplication>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonObject>
 
@@ -199,6 +204,8 @@ extern "C" long one_byte_first(long x);   // x + 5
 extern "C" long local_target(long x);     // 2x + 21, local binding
 extern "C" long local_twin(long x);       // x + 100, local binding
 extern "C" long branch_first(long x);     // x + 9, or -1 for a negative x; a short js in its opening
+extern "C" long prepared_opening_call(long);
+extern "C" long raw_opening_call(long);
 extern "C" long twin_in_second(long x);   // its namesake's x + 200, called from the other file
 extern "C" long trap_loop_head(long x);   // a loop whose head is its first instruction
 extern "C" long trap_indirect(long x);    // x + 3, through an indirect jump in its body
@@ -392,6 +399,56 @@ QJsonObject entryFor(const void* function)
     return {};
 }
 
+// Both fixture entries are called only by this test, on the patching thread.
+void testOpeningCall(runtime_agent::PatchService& service)
+{
+    const QString build = runtime_agent::hostBuildId();
+    const QString path = runtime_agent::coverageManifestPath(build);
+    const QJsonObject report{{"coverage", "complete"}, {"callerExecutionDomain", QJsonObject{
+        {"strength", "declared"}, {"authorizesRequestBoundary", true}}}};
+    const QJsonObject document{{"buildId", build}, {"targets", QJsonObject{
+        {"prepared_opening_call", report}, {"raw_opening_call", report}}}};
+    QFile manifest(path);
+    const bool wrote = !build.isEmpty() && QDir().mkpath(QFileInfo(path).absolutePath())
+        && manifest.open(QIODevice::WriteOnly | QIODevice::NewOnly)
+        && manifest.write(QJsonDocument(document).toJson()) > 0;
+    check(wrote, QStringLiteral("wrote coverage evidence for the two fixture entries"));
+    manifest.close();
+    if (!wrote) return;
+
+    auto* const prepared = reinterpret_cast<void*>(&prepared_opening_call);
+    auto* const raw = reinterpret_cast<void*>(&raw_opening_call);
+    runtime_agent::PatchSite site;
+    std::string why;
+    const bool resolved = runtime_agent::resolvePatchSite(prepared, runtime_agent::patchAreaBytes, site, why);
+    check(resolved, QStringLiteral("the compiler reserved a patch area: %1").arg(QString::fromStdString(why)));
+    if (resolved) {
+        const auto* const body = static_cast<const char*>(site.patchAddress) + site.availableBytes;
+        const QByteArray before(body, 10);
+        check(static_cast<unsigned char>(before[0]) == 0xE8 && prepared_opening_call(3) == 10,
+              QStringLiteral("the body begins with CALL after the reserved area"));
+        std::vector<runtime_agent::PatchBinding> out;
+        std::size_t failed = 0;
+        QString error;
+        const auto code = service.bind({{prepared, reinterpret_cast<void*>(&targetReplacement)}}, 42,
+            false, out, failed, error, [](const auto& bound) {
+                targetOriginal.store(reinterpret_cast<Function>(bound[0].original));
+            });
+        check(code == RUNTIME_AGENT_PATCH_OK, QStringLiteral("bind with complete coverage: %1").arg(error));
+        if (code == RUNTIME_AGENT_PATCH_OK) {
+            check(prepared_opening_call(3) == 10 + shift && QByteArray(body, 10) == before,
+                  QStringLiteral("the replacement calls the original and leaves CALL and its return site untouched"));
+            check(service.unbind({out[0].id}, 42, error) == RUNTIME_AGENT_PATCH_OK && prepared_opening_call(3) == 10,
+                  QStringLiteral("release selects the original again"));
+        }
+        check(service.bind({{raw, reinterpret_cast<void*>(&targetReplacement)}}, 42, false, out, failed, error)
+              == RUNTIME_AGENT_PATCH_BIND_TARGET_UNPATCHABLE && error.contains(QStringLiteral("return address"))
+              && entryFor(raw).isEmpty() && raw_opening_call(3) == 10,
+              QStringLiteral("unprepared opening CALL is refused without a write: %1").arg(error));
+    }
+    check(manifest.remove(), QStringLiteral("removed the fixture coverage manifest"));
+}
+
 using Tags = std::pair<long, long>;
 
 long oldSelection(long) { return 101; }
@@ -475,6 +532,8 @@ int main(int argc, char** argv)
     auto* const target = reinterpret_cast<void*>(&drained_target);
     auto* const partner = reinterpret_cast<void*>(&drained_partner);
     auto* const oneByte = reinterpret_cast<void*>(&one_byte_first);
+
+    testOpeningCall(service);
 
     std::printf("a function whose first instruction is one byte is refused, and why\n");
     {
