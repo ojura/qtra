@@ -21,6 +21,8 @@ struct GatewaySelectionBanks;
 // set is being staged, its gateways use the shared committed epoch instead.
 class SelectionPublication final {
 public:
+    static SelectionPublication& instance();
+
     struct Change {
         void* entry;
         std::atomic<void*>* direct;

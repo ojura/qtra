@@ -10,6 +10,7 @@
 #include "agent/patch_site.h"
 #include "agent/prologue_relocation.h"
 #include "agent/got_registry.h"
+#include "agent/selection_publication.h"
 #include "agent/spin_drain.h"
 #include "agent/write_admission.h"
 
@@ -25,9 +26,6 @@
 #include <dlfcn.h>
 
 namespace runtime_agent {
-#ifdef QTRA_PATCH_SERVICE_SELFTEST
-void observeSelectionStepForTest();
-#endif
 namespace {
 
 // The write happens on the patching thread, which is the only thread that
@@ -493,16 +491,28 @@ std::int32_t PatchService::bind(const std::vector<PatchRequest>& requests,
             return RUNTIME_AGENT_PATCH_BIND_REPLACEMENT_UNREACHABLE;
         }
     }
+    std::vector<SelectionPublication::Change> changes;
+    changes.reserve(requests.size());
+    for (const auto& request : requests) {
+        auto& manager = PatchRegistry::instance().forEntry(request.target);
+        manager.reserveBinding();
+        changes.emplace_back(request.target, manager.selectionWord(), request.replacement);
+    }
+    auto& publication = SelectionPublication::instance();
+    std::string why;
+    if (!publication.prepare(changes, failedIndex, why)) {
+        error = QString::fromStdString(why);
+        out.assign(requests.size(), PatchBinding{});
+        return RUNTIME_AGENT_PATCH_BIND_REFUSED;
+    }
     if (beforeSelect) {
         beforeSelect(out);
     }
     for (std::size_t index = 0; index < requests.size(); ++index) {
         PatchRegistry::instance().forEntry(requests[index].target)
-            .commitBinding(out[index], requests[index].replacement, owner);
-#ifdef QTRA_PATCH_SERVICE_SELFTEST
-        observeSelectionStepForTest();
-#endif
+            .recordBinding(out[index], requests[index].replacement, owner);
     }
+    publication.publish(changes);
     if (m_observer) {
         for (const PatchRequest& request : requests) {
             m_observer(request.target);
@@ -538,10 +548,11 @@ std::int32_t PatchService::unbind(const std::vector<std::uint64_t>& bindingIds,
     return releaseBindings(bindingIds, owner, false, released, error);
 }
 
-const PatchService::TrapGeneration* PatchService::TrapEntry::newestLive() const
+const PatchService::TrapGeneration* PatchService::TrapEntry::newestLive(
+    const std::unordered_set<std::uint64_t>* excluded) const
 {
     for (auto it = generations.rbegin(); it != generations.rend(); ++it) {
-        if (!it->released) {
+        if (!it->released && (excluded == nullptr || !excluded->contains(it->id))) {
             return &*it;
         }
     }
@@ -740,15 +751,16 @@ std::int32_t PatchService::bindSlot(const QString& caller,
 std::int32_t PatchService::release(const std::vector<std::uint64_t>& bindingIds,
                                    const bool removeGateways,
                                    std::vector<std::uint64_t>& released,
-                                   QString& error)
+                                   QString& error, const bool requireAtomic)
 {
-    return releaseBindings(bindingIds, std::nullopt, removeGateways, released, error);
+    return releaseBindings(bindingIds, std::nullopt, removeGateways, released, error, requireAtomic);
 }
 
 std::int32_t PatchService::releaseBindings(const std::vector<std::uint64_t>& bindingIds,
                                            const std::optional<std::uint64_t> owner,
                                            const bool removeGateways,
-                                           std::vector<std::uint64_t>& released, QString& error)
+                                           std::vector<std::uint64_t>& released, QString& error,
+                                           const bool requireAtomic)
 {
     released.clear();
     error.clear();
@@ -759,7 +771,6 @@ std::int32_t PatchService::releaseBindings(const std::vector<std::uint64_t>& bin
         PatchManager* manager;
         void* entry;
         std::uint64_t id;
-        std::uint64_t owner;
     };
     std::vector<EntryMember> entries;
     std::vector<TrapGeneration*> generations;
@@ -777,7 +788,7 @@ std::int32_t PatchService::releaseBindings(const std::vector<std::uint64_t>& bin
             for (const auto& [liveId, liveOwner] : manager->liveBindings()) {
                 if (liveId == id) {
                     const PatchStatus status = manager->status();
-                    entries.push_back({manager, status.site->entry, id, liveOwner});
+                    entries.push_back({manager, status.site->entry, id});
                     holder = liveOwner;
                     live = true;
                     break;
@@ -809,52 +820,45 @@ std::int32_t PatchService::releaseBindings(const std::vector<std::uint64_t>& bin
         }
     }
 
-    // Slot writes are the only fallible part of changing the selections.
-    // Leave the entry and trap words and their ownership alone until it succeeds.
+    std::vector<SelectionPublication::Change> changes;
+    std::unordered_set<PatchManager*> managers;
+    for (const EntryMember& member : entries) {
+        if (managers.insert(member.manager).second) {
+            changes.emplace_back(member.entry, member.manager->selectionWord(),
+                                 member.manager->destinationWithout(requested));
+        }
+    }
+    for (const auto* trap : traps) {
+        const TrapGeneration* remaining = trap->newestLive(&requested);
+        changes.emplace_back(trap->gateway.entry, trap->gateway.selection,
+                             remaining != nullptr ? remaining->replacement : trap->gateway.original,
+                             trap->gateway.pendingSelection);
+    }
+    const bool changesGateway = std::any_of(changes.begin(), changes.end(), [](const auto& change) {
+        return change.direct->load(std::memory_order_acquire) != change.after;
+    });
+    const std::optional<std::size_t> slotWriteLimit = requireAtomic
+        ? std::optional<std::size_t>{changesGateway ? 0U : 1U} : std::nullopt;
+    auto& publication = SelectionPublication::instance();
     std::string why;
-    if (!m_slots.releaseMany(wordIds, owner, released, why)) {
+    std::size_t failed = 0;
+    if (!m_slots.releaseMany(wordIds, owner, released, why, slotWriteLimit,
+                             [&](std::string& reason) { return publication.prepare(changes, failed, reason); })) {
         error = QString::fromStdString(why);
         return RUNTIME_AGENT_PATCH_UNBIND_REFUSED;
     }
     std::unordered_set<std::uint64_t> committed(released.begin(), released.end());
-    std::vector<void*> changed;
-    const auto remember = [&changed](void* entry) {
-        if (std::find(changed.begin(), changed.end(), entry) == changed.end()) {
-            changed.push_back(entry);
-        }
-    };
-    // Release older entry bindings first, so an entry does not temporarily
-    // select another binding in the set when its newest binding goes away.
-    std::sort(entries.begin(), entries.end(), [](const EntryMember& a, const EntryMember& b) { return a.id < b.id; });
-    const auto appendDiagnostic = [](QString& messages, const QString& message) {
-        if (!messages.isEmpty()) {
-            messages.append(QStringLiteral("; "));
-        }
-        messages.append(message);
-    };
-    QString commitErrors;
-    for (const EntryMember& member : entries) {
-        if (member.manager->unbindWithResult(member.id, member.owner, why) == PatchUnbindResult::Released) {
-            committed.insert(member.id);
-            remember(member.entry);
-#ifdef QTRA_PATCH_SERVICE_SELFTEST
-            observeSelectionStepForTest();
-#endif
-        } else {
-            appendDiagnostic(commitErrors, QStringLiteral("binding %1: %2")
-                                                .arg(member.id).arg(QString::fromStdString(why)));
-        }
-    }
-    for (TrapGeneration* generation : generations) {
+    for (auto* manager : managers) manager->recordRelease(requested);
+    for (const auto& member : entries) committed.insert(member.id);
+    for (auto* generation : generations) {
         generation->released = true;
         committed.insert(generation->id);
     }
-    for (TrapEntry* trap : traps) {
-        const TrapGeneration* remaining = trap->newestLive();
-        trap->gateway.selection->store(remaining != nullptr ? remaining->replacement : trap->gateway.original,
-                                       std::memory_order_release);
-        remember(trap->gateway.entry);
-    }
+    publication.publish(changes);
+    const auto appendDiagnostic = [](QString& messages, const QString& message) {
+        if (!messages.isEmpty()) messages.append(QStringLiteral("; "));
+        messages.append(message);
+    };
     released.clear();
     for (const auto id : bindingIds) {
         if (committed.contains(id)) {
@@ -865,7 +869,7 @@ std::int32_t PatchService::releaseBindings(const std::vector<std::uint64_t>& bin
     // Turning idle gateways back into their original text is cleanup, not part
     // of selecting bindings. A refused cleanup leaves the gateway on original.
     QString cleanupErrors;
-    if (removeGateways && commitErrors.isEmpty()) {
+    if (removeGateways) {
         std::unordered_set<void*> checked;
         for (const EntryMember& member : entries) {
             if (member.manager->state() == PatchState::GatewayOriginal && checked.insert(member.entry).second) {
@@ -888,21 +892,7 @@ std::int32_t PatchService::releaseBindings(const std::vector<std::uint64_t>& bin
         }
     }
     if (m_observer) {
-        for (void* entry : changed) {
-            m_observer(entry);
-        }
-    }
-    if (!commitErrors.isEmpty()) {
-        QString ids;
-        for (const auto id : released) {
-            if (!ids.isEmpty()) {
-                ids.append(QStringLiteral(", "));
-            }
-            ids.append(QString::number(id));
-        }
-        error = QStringLiteral("entry commit failed after preflight: %1; released bindings: %2")
-                    .arg(commitErrors, ids);
-        return RUNTIME_AGENT_PATCH_UNBIND_REFUSED;
+        for (const auto& change : changes) m_observer(change.entry);
     }
     if (!cleanupErrors.isEmpty()) {
         error = QStringLiteral("released; gateway cleanup reported: %1")

@@ -125,7 +125,7 @@ public:
     [[nodiscard]] std::int32_t release(const std::vector<std::uint64_t>& bindingIds,
                                        bool removeGateways,
                                        std::vector<std::uint64_t>& released,
-                                       QString& error);
+                                       QString& error, bool requireAtomic = false);
 
     // Every live binding on one entry, released the same way.
     [[nodiscard]] std::int32_t releaseEntry(void* entry,
@@ -269,12 +269,14 @@ private:
         TrapGateway gateway;
         bool installed = false;
         std::vector<TrapGeneration> generations;
-        [[nodiscard]] const TrapGeneration* newestLive() const;
+        [[nodiscard]] const TrapGeneration* newestLive(
+            const std::unordered_set<std::uint64_t>* excluded = nullptr) const;
     };
     [[nodiscard]] TrapEntry* trapHolding(std::uint64_t bindingId) const;
     [[nodiscard]] std::int32_t releaseBindings(const std::vector<std::uint64_t>& bindingIds,
                                                std::optional<std::uint64_t> owner, bool removeGateways,
-                                               std::vector<std::uint64_t>& released, QString& error);
+                                               std::vector<std::uint64_t>& released, QString& error,
+                                               bool requireAtomic = false);
     [[nodiscard]] QJsonArray trapEntries();
     QHash<void*, std::shared_ptr<TrapEntry>> m_traps;
 

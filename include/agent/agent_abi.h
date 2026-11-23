@@ -303,8 +303,11 @@ struct RuntimeAgentHost {
     std::int32_t (*stash_persist)(void* agent_context, const char* key_utf8, std::int32_t persist);
 
     // Several targets bound as one set: every redirect is selected, or none
-    // is. Used when a change has to reach a function and the callers that
-    // inlined it together. out has count elements and is filled before any
+    // is. Calls that select their destination before publication see the
+    // previous selection; calls that select it afterwards see the new one.
+    // Two separate calls can be on opposite sides of that point. Used when a
+    // change has to reach a function and the callers that inlined it together.
+    // out has count elements and is filled before any
     // replacement is selected; on a refusal *failed_index names the request
     // that was refused. Returns the codes patch_bind does.
     std::int32_t (*patch_bind_set)(void* agent_context,
@@ -316,7 +319,9 @@ struct RuntimeAgentHost {
 
     // Checks every binding before changing any selection. Hosts with
     // patch_unbind_set_report also restore selections and permissions on an
-    // ordinary slot write failure. Refusals are published as patch.unbindRefused.
+    // ordinary slot write failure. A release including raw GOT-slot writes
+    // does not promise one publication point across those writes and gateways.
+    // Refusals are published as patch.unbindRefused.
     // Returns the codes patch_unbind does.
     std::int32_t (*patch_unbind_set)(void* agent_context,
                                      const std::uint64_t* binding_ids,

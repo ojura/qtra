@@ -488,8 +488,13 @@ into them do not pass through the entry.
   binding owners, and page permissions before returning `release_refused`.
   If recovery itself fails, the error lists which bindings remain released
   and which pages remain writable. `patch.entries` reports the resulting
-  selections. Calls on other threads may see a selection while the release
-  is in progress.
+  selections. Entry and trap gateways in a set publish their new destinations
+  at one point. Separate calls on opposite sides of that point may see different
+  generations. A set that changes raw GOT slots has rollback on write failure,
+  but raw readers do not share that publication point. For a `bindingIds`
+  request, pass `atomic: true` to refuse, before writing, a set that changes a
+  raw GOT slot and any other destination. A binding that is not selected does
+  not count as a destination change.
   With `removeGateways: true`, the service attempts to restore the function's
   original opening bytes after releasing the bindings. This also works by
   entry for a gateway whose bindings were released earlier. Cleanup warnings

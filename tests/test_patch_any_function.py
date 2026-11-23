@@ -584,6 +584,21 @@ class TrapAndSlotBindings(unittest.TestCase):
         self.host.run(self.target, {"calls": 0})
         self.assertEqual(self.calls(0), 3, "a released slot still counted")
 
+    def test_atomic_mixed_release_refuses_but_checked_release_succeeds(self) -> None:
+        symbol = "_ZNK13QJsonDocument6toJsonENS_10JsonFormatE"
+        slot = self.host.run(self.tracer, {"action": "slot", "slot": 0, "caller": LOCAL_TARGET.name,
+                                           "symbol": symbol})
+        trap = self.trap(1, "local_trap_indirect", enteredOnlyOnBindingThread=True, acceptIndirectJumps=True)
+        self.assertEqual((slot["code"], trap["code"]), (0, 0))
+        binding_ids = [slot["slots"][0]["bindingId"], trap["slots"][1]["bindingId"]]
+        before = self.host.ok("patch.entries")
+        with self.assertRaisesRegex(ProtocolError, "raw GOT slot"):
+            self.host.ok("patch.release", bindingIds=binding_ids, atomic=True)
+        self.assertEqual(self.host.ok("patch.entries"), before)
+        self.assertEqual(self.host.ok("patch.release", bindingIds=binding_ids)["released"], binding_ids)
+        self.host.run(self.target, {"indirectCalls": 2})
+        self.assertEqual((self.calls(0), self.calls(1)), (0, 0))
+
     def test_a_host_callback_is_reached_through_the_word_that_holds_its_address(self) -> None:
         """The host copies each callback's address from a word of its own global
         offset table into every invocation's struct (runSnippet). Redirecting

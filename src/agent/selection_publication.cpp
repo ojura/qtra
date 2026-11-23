@@ -56,7 +56,7 @@ void* readTrapSelection(const Destination& direct,
 }
 
 #ifdef QTRA_PATCH_SERVICE_SELFTEST
-void observeSelectionStepForTest();
+void observeSelectionStepForTest(bool committed);
 extern "C" {
 __attribute__((visibility("hidden"))) std::atomic<int> qtra_selection_test_phase{0};
 __attribute__((visibility("hidden"))) std::atomic<int> qtra_selection_test_arrived{0};
@@ -187,6 +187,12 @@ bool prepareEntrySelector(GatewaySelectionBanks&, std::string& error)
 #endif
 } // namespace
 
+SelectionPublication& SelectionPublication::instance()
+{
+    static auto* const publication = new SelectionPublication;
+    return *publication;
+}
+
 bool SelectionPublication::prepare(const std::span<Change> changes, std::size_t& failed,
                                    std::string& error)
 {
@@ -245,11 +251,14 @@ void SelectionPublication::publish(const std::span<const Change> changes) noexce
                     change.direct->store(site->entrySelector, std::memory_order_seq_cst);
                 }
 #ifdef QTRA_PATCH_SERVICE_SELFTEST
-                observeSelectionStepForTest();
+                observeSelectionStepForTest(false);
 #endif
             }
         }
         m_committed.store(next, std::memory_order_seq_cst);
+#ifdef QTRA_PATCH_SERVICE_SELFTEST
+        observeSelectionStepForTest(true);
+#endif
     }
     // Outside staging, each gateway again reads an ordinary direct pointer.
     for (const Change& change : changes) {

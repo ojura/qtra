@@ -151,9 +151,13 @@ public:
 
     // Release a set after checking it, with one final store per affected slot.
     // On a recovery failure, released lists which bindings stayed released.
+    // writeLimit and beforeWrites are checked after validation and before any
+    // slot or page permission is changed.
     [[nodiscard]] bool releaseMany(const std::vector<std::uint64_t>& ids,
                                    std::optional<std::uint64_t> owner,
-                                   std::vector<std::uint64_t>& released, std::string& error);
+                                   std::vector<std::uint64_t>& released, std::string& error,
+                                   std::optional<std::size_t> writeLimit = std::nullopt,
+                                   const std::function<bool(std::string&)>& beforeWrites = {});
 
     // The owner of a live binding, for checking a set of releases as a whole
     // before any is made; false when the id is not live.

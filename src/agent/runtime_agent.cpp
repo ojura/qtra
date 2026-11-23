@@ -686,7 +686,7 @@ void RuntimeAgent::registerCoreCommands()
     add("event.history", {"afterSequence", "limit", "prefixes"}, &RuntimeAgent::handleEventHistory);
     add("module.list", {}, &RuntimeAgent::handleModuleList);
     add("patch.entries", {}, &RuntimeAgent::handlePatchEntries);
-    add("patch.release", {"bindingIds", "entry", "object", "offset", "removeGateways"},
+    add("patch.release", {"bindingIds", "entry", "object", "offset", "removeGateways", "atomic"},
         &RuntimeAgent::handlePatchRelease);
     add("patch.check", {"symbols"}, &RuntimeAgent::handlePatchCheck);
     add("snippet.load", {"path", "acceptUnchecked", "acceptHeaders"}, &RuntimeAgent::handleSnippetLoad);
@@ -1179,6 +1179,12 @@ void RuntimeAgent::handlePatchRelease(QLocalSocket* socket,
 {
     runtime_agent::PatchService& service = runtime_agent::PatchService::instance();
     const bool removeGateways = parameters.value(QStringLiteral("removeGateways")).toBool(false);
+    const auto atomic = parameters.value(QStringLiteral("atomic"));
+    if (!atomic.isUndefined() && !atomic.isBool()) {
+        sendError(socket, requestId, QStringLiteral("invalid_parameter"),
+                  QStringLiteral("atomic must be a boolean"));
+        return;
+    }
     std::vector<std::uint64_t> released;
     QString error;
     std::int32_t code = RUNTIME_AGENT_PATCH_UNBIND_REFUSED;
@@ -1210,7 +1216,7 @@ void RuntimeAgent::handlePatchRelease(QLocalSocket* socket,
                       QStringLiteral("name bindingIds or an entry"));
             return;
         }
-        code = service.release(ids, removeGateways, released, error);
+        code = service.release(ids, removeGateways, released, error, atomic.toBool(false));
     }
     if (code != RUNTIME_AGENT_PATCH_OK) {
         sendError(socket, requestId, QStringLiteral("release_refused"), error);

@@ -441,13 +441,16 @@ void testOpeningCall(runtime_agent::PatchService& service)
             check(service.unbind({out[0].id}, 42, error) == RUNTIME_AGENT_PATCH_OK && prepared_opening_call(3) == 10,
                   QStringLiteral("release selects the original again"));
         }
-        check(service.bind({{raw, reinterpret_cast<void*>(&targetReplacement)}}, 42, false, out, failed, error)
-              == RUNTIME_AGENT_PATCH_BIND_TARGET_UNPATCHABLE && error.contains(QStringLiteral("return address"))
+        const auto rawCode = service.bind({{raw, reinterpret_cast<void*>(&targetReplacement)}}, 42, false, out, failed, error);
+        check(rawCode == RUNTIME_AGENT_PATCH_BIND_TARGET_UNPATCHABLE && error.contains(QStringLiteral("return address"))
               && entryFor(raw).isEmpty() && raw_opening_call(3) == 10,
               QStringLiteral("unprepared opening CALL is refused without a write: %1").arg(error));
     }
     check(manifest.remove(), QStringLiteral("removed the fixture coverage manifest"));
 }
+
+extern "C" std::atomic<int> qtra_selection_test_phase;
+extern "C" std::atomic<int> qtra_selection_test_arrived;
 
 using Tags = std::pair<long, long>;
 
@@ -463,6 +466,10 @@ Tags readSelectionOnWorker()
 
 int selectionSteps = 0;
 Tags pausedSelection;
+Tags committedSelection;
+std::thread delayedReader;
+long delayedResult;
+int delayedPhase = 0;
 
 void checkSelection(const Tags observed, const Tags expected, const QString& when)
 {
@@ -472,7 +479,7 @@ void checkSelection(const Tags observed, const Tags expected, const QString& whe
 
 void testSetVisibility(runtime_agent::PatchService& service, void* first, void* second)
 {
-    std::printf("which generations calls see between stores of one set\n");
+    std::printf("which generations calls see around publication of one set\n");
     std::vector<runtime_agent::PatchBinding> oldBindings;
     std::vector<runtime_agent::PatchBinding> newBindings;
     std::size_t failed = 0;
@@ -493,11 +500,12 @@ void testSetVisibility(runtime_agent::PatchService& service, void* first, void* 
     selectionSteps = 1;
     code = bind(&newSelection, newBindings);
     selectionSteps = 0;
+    checkSelection(committedSelection, {202, 202}, QStringLiteral("bind paused after publication, before direct slots resume"));
     check(code == RUNTIME_AGENT_PATCH_OK, QStringLiteral("bind new generation: %1").arg(error));
     if (code != RUNTIME_AGENT_PATCH_OK) {
         return;
     }
-    checkSelection(pausedSelection, {202, 101}, QStringLiteral("bind paused between stores"));
+    checkSelection(pausedSelection, {101, 101}, QStringLiteral("bind paused before publication"));
     checkSelection(readSelectionOnWorker(), {202, 202}, QStringLiteral("after bind"));
     code = service.unbind({newBindings[0].id, 999999}, 42, error);
     check(code == RUNTIME_AGENT_PATCH_UNBIND_NOT_LIVE, QStringLiteral("unknown release member refused"));
@@ -505,22 +513,58 @@ void testSetVisibility(runtime_agent::PatchService& service, void* first, void* 
     selectionSteps = 1;
     code = service.unbind({newBindings[0].id, newBindings[1].id}, 42, error);
     selectionSteps = 0;
+    checkSelection(committedSelection, {101, 101}, QStringLiteral("release paused after publication, before direct slots resume"));
     check(code == RUNTIME_AGENT_PATCH_OK, QStringLiteral("release new generation: %1").arg(error));
-    checkSelection(pausedSelection, {101, 202}, QStringLiteral("release paused between stores"));
+    checkSelection(pausedSelection, {202, 202}, QStringLiteral("release paused before publication"));
     checkSelection(readSelectionOnWorker(), {101, 101}, QStringLiteral("after release"));
-    code = service.unbind({oldBindings[0].id, oldBindings[1].id}, 42, error);
-    check(code == RUNTIME_AGENT_PATCH_OK, QStringLiteral("release old generation: %1").arg(error));
+    for (const int phase : {1, 2}) {
+        qtra_selection_test_arrived.store(0);
+        delayedPhase = phase;
+        const auto bindNew = bind(&newSelection, newBindings);
+        delayedPhase = 0;
+        const bool reached = qtra_selection_test_arrived.load() == phase;
+        // Two publications reuse the bank the stopped reader first saw.
+        std::vector<std::uint64_t> ids;
+        if (bindNew == RUNTIME_AGENT_PATCH_OK) ids = {newBindings[0].id, newBindings[1].id};
+        if (phase == 2) {
+            // Also release the binding this reader has already chosen.
+            ids.insert(ids.end(), {oldBindings[0].id, oldBindings[1].id});
+            oldBindings.clear();
+        }
+        const auto released = bindNew == RUNTIME_AGENT_PATCH_OK
+            ? service.unbind(ids, 42, error) : RUNTIME_AGENT_PATCH_UNBIND_REFUSED;
+        const auto rebound = bind(&newSelection, newBindings);
+        qtra_selection_test_phase.store(0);
+        if (delayedReader.joinable()) delayedReader.join();
+        check(reached && released == RUNTIME_AGENT_PATCH_OK && rebound == RUNTIME_AGENT_PATCH_OK
+              && delayedResult == (phase == 1 ? 202 : 101),
+              QStringLiteral("delayed selector %1: a stale bank is retried or an already selected destination stays callable")
+                  .arg(phase));
+        if (rebound == RUNTIME_AGENT_PATCH_OK)
+            check(service.unbind({newBindings[0].id, newBindings[1].id}, 42, error) == RUNTIME_AGENT_PATCH_OK,
+                  QStringLiteral("release delayed reader's replacement: %1").arg(error));
+    }
     checkSelection(readSelectionOnWorker(), {4, 37}, QStringLiteral("after releasing both generations"));
 }
 
 } // namespace
 
 namespace runtime_agent {
-void observeSelectionStepForTest()
+void observeSelectionStepForTest(bool committed)
 {
-    if (selectionSteps == 1) {
-        selectionSteps = 0;
+    if (selectionSteps == 1 && !committed) {
+        selectionSteps = 2;
         pausedSelection = readSelectionOnWorker();
+    } else if (selectionSteps == 2 && committed) {
+        selectionSteps = 0;
+        committedSelection = readSelectionOnWorker();
+    }
+    if (delayedPhase && !committed && !delayedReader.joinable()) {
+        qtra_selection_test_phase.store(delayedPhase);
+        delayedReader = std::thread([] { delayedResult = drained_target(1); });
+        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        while (qtra_selection_test_arrived.load() != delayedPhase && std::chrono::steady_clock::now() < end)
+            std::this_thread::yield();
     }
 }
 } // namespace runtime_agent
@@ -1208,6 +1252,19 @@ int main(int argc, char** argv)
         check(transactional.unbind(foreign, 17, error) == RUNTIME_AGENT_PATCH_UNBIND_WRONG_OWNER
                   && unchanged() && releaseFault.permissionCalls == 0,
               QStringLiteral("owner mismatch after live ids is refused before writes"));
+
+        check(transactional.release(requested, true, released, error, true) == RUNTIME_AGENT_PATCH_UNBIND_REFUSED
+                  && error.contains(QStringLiteral("raw GOT slot")) && released.empty()
+                  && unchanged() && releaseFault.permissionCalls == 0,
+              QStringLiteral("atomic mixed release refuses before any write"));
+        check(transactional.release({upperA.id, upperB.id}, false, released, error, true)
+                  == RUNTIME_AGENT_PATCH_UNBIND_REFUSED && released.empty() && unchanged()
+                  && releaseFault.permissionCalls == 0,
+              QStringLiteral("atomic release of two selected raw slots refuses before any write"));
+        check(transactional.release({trapUpper.id, upperA.id}, false, released, error, true)
+                  == RUNTIME_AGENT_PATCH_UNBIND_REFUSED && released.empty() && unchanged()
+                  && releaseFault.permissionCalls == 0,
+              QStringLiteral("atomic release of one raw slot and a changed gateway refuses before any write"));
 
         releaseFault.denyWritable = pageB;
         const auto openFailed = transactional.release(requested, true, released, error);

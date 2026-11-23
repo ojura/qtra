@@ -207,7 +207,9 @@ bool GotRegistry::unbind(const std::uint64_t id, const std::uint64_t owner, std:
 }
 
 bool GotRegistry::releaseMany(const std::vector<std::uint64_t>& ids, std::optional<std::uint64_t> owner,
-                              std::vector<std::uint64_t>& released, std::string& error)
+                              std::vector<std::uint64_t>& released, std::string& error,
+                              const std::optional<std::size_t> writeLimit,
+                              const std::function<bool(std::string&)>& beforeWrites)
 {
     released.clear();
     error.clear();
@@ -266,6 +268,12 @@ bool GotRegistry::releaseMany(const std::vector<std::uint64_t>& ids, std::option
             writes.push_back({slot.site.slot, before, after});
         }
     }
+    if (writeLimit && writes.size() > *writeLimit) {
+        error = "atomic release would change a raw GOT slot and another destination; "
+                "these readers do not share one publication point";
+        return false;
+    }
+    if (beforeWrites && !beforeWrites(error)) return false;
     const bool okay = writeSlotReleases(writes, error, m_protect);
     std::unordered_set<std::uint64_t> committed;
     for (const Change& change : changes) {
