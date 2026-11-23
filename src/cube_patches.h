@@ -29,7 +29,7 @@ public:
     CubePatches(const CubePatches&) = delete;
     CubePatches& operator=(const CubePatches&) = delete;
 
-    [[nodiscard]] QJsonObject loadEntryPatch(const QString& path, QString& error);
+    [[nodiscard]] QJsonObject loadPatchRecord(const QString& path, QString& error);
 
     // acceptIncompleteCoverage proceeds when the build could not establish that
     // replacing the target reaches every call.

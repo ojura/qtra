@@ -146,7 +146,7 @@ bool registerCubeProtocol(RuntimeAgent& agent, MainWindow& window, CubePatches& 
                                                    const QJsonValue& requestId,
                                                    const QJsonObject& parameters) {
         QString error;
-        const QJsonObject result = modules.loadEntryPatch(
+        const QJsonObject result = modules.loadPatchRecord(
             parameters.value(QStringLiteral("path")).toString(), error);
         if (result.isEmpty()) {
             agent.sendError(client, requestId, QStringLiteral("load_failed"), error);
