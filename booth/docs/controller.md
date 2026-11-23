@@ -119,8 +119,11 @@ release activates the button. If the same track and device already satisfy
 that intent, the stage sends no transport request. Otherwise its explicit
 `pause.intent` or `resume.intent` input reaches the same transport jobs. A
 keyboard shortcut or a button activation without a pointer gesture uses the
-intent shown at activation. This uses widget state, not a compositor
-presentation timestamp.
+intent shown at activation. When built with native Wayland presentation
+support, pointer presses use the last frame confirmed as presented before the
+input timestamp. If feedback is pending the accepted click waits briefly; an
+ambiguous or missing receipt sends no request. Other window systems use the
+Qt widget state at press.
 
 Where rules compete, the modules choose with priorities (`caption.cue`,
 `called.{R}` and `photo.begin` have priority 1) and with three dispatching

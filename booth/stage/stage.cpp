@@ -14,6 +14,12 @@
 #include "widget_looks.h"
 #include "demo/scene.h"
 #include "demo/text_fit.h"
+#include "playback_intent.h"
+#ifdef QTRA_WAYLAND_PRESENTATION
+// The generated C protocol descriptors use the declarations above, and are
+// compiled in the same C++ unit as the stage's receipt reader.
+#include "presentation-time-code.inc"
+#endif
 #include "agent/module_handover.h"
 #include "scene_toggle.h"
 
@@ -179,58 +185,6 @@ QString controlStyle(double scale, int pixels = UiMetrics::body)
     return QStringLiteral("QPushButton { font:600 %1px 'DejaVu Sans'; color:#ddfff4; background:#1b4a44; border:%4px solid #6bc6ab; border-radius:%2px; padding:%3px; } QPushButton:disabled { color:#aab5c5; background:#263141; border-color:#536174; } QPushButton:hover:enabled { background:#276258; } QPushButton:checked { color:#fff1d9; background:#654a29; border-color:#ffd089; }")
         .arg(uiFont(scale, pixels).pixelSize()).arg(std::max(B::smallestCorner, qRound(B::corner * scale))).arg(controlPadding(scale)).arg(B::border);
 }
-// The intent goes with the widget label, not with the latest playback state.
-// Qt still decides whether a gesture activates the button.
-struct PlaybackIntent {
-    bool paused;
-    QString uid, device;
-};
-
-class PlaybackIntentButton final : public QPushButton {
-public:
-    using QPushButton::QPushButton;
-    void present(std::optional<PlaybackIntent> intent) { presented_ = std::move(intent); }
-    const std::optional<PlaybackIntent>& intent() const { return activating_ ? pressed_ : presented_; }
-protected:
-    void mousePressEvent(QMouseEvent* event) override
-    {
-        if (event->button() == Qt::LeftButton)
-            pressed_ = hitButton(event->position().toPoint()) ? presented_ : std::nullopt;
-        QPushButton::mousePressEvent(event);
-    }
-    void mouseReleaseEvent(QMouseEvent* event) override
-    {
-        if (event->button() != Qt::LeftButton) { QPushButton::mouseReleaseEvent(event); return; }
-        activating_ = true;
-        QPushButton::mouseReleaseEvent(event);
-        activating_ = false;
-        pressed_.reset();
-    }
-    void keyPressEvent(QKeyEvent* event) override
-    {
-        if (event->key() == Qt::Key_Space && !event->isAutoRepeat()) pressed_ = presented_;
-        QPushButton::keyPressEvent(event);
-    }
-    void keyReleaseEvent(QKeyEvent* event) override
-    {
-        if (event->key() != Qt::Key_Space || event->isAutoRepeat()) { QPushButton::keyReleaseEvent(event); return; }
-        activating_ = true;
-        QPushButton::keyReleaseEvent(event);
-        activating_ = false;
-        pressed_.reset();
-    }
-    bool event(QEvent* event) override
-    {
-        if (!activating_ && (event->type() == QEvent::UngrabMouse || event->type() == QEvent::Hide
-            || event->type() == QEvent::FocusOut || event->type() == QEvent::WindowDeactivate
-            || (event->type() == QEvent::EnabledChange && !isEnabled()))) pressed_.reset();
-        return QPushButton::event(event);
-    }
-private:
-    std::optional<PlaybackIntent> presented_, pressed_;
-    bool activating_ = false;
-};
-
 // The card of the song playing, in layout units (layoutUnit, or the smaller
 // unit of an act's place for it): where it stands at the pane's top left, how
 // wide it is at most, and where its cover, words and progress line go.
@@ -4516,7 +4470,7 @@ public:
         playbackButton_ = overSet(new PlaybackIntentButton(cube_)); playbackButton_->setObjectName(QStringLiteral("partyPlaybackButton"));
         playbackButton_->setFocusPolicy(Qt::NoFocus); playbackButton_->setCursor(Qt::ArrowCursor);
         playbackButton_->installEventFilter(this);
-        connect(playbackButton_, &QPushButton::clicked, this, [this] { activatePlayback(playbackButton_->intent()); });
+        connect(playbackButton_, &QPushButton::clicked, this, [this] { playbackButton_->activate([this](auto intent) { activatePlayback(std::move(intent)); }); });
         playbackStatus_ = overSet(new FitLabel(cube_)); playbackStatus_->setObjectName(QStringLiteral("partyPlaybackStatus"));
         playbackStatus_->setAttribute(Qt::WA_TransparentForMouseEvents);
         playbackStatus_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
@@ -4583,9 +4537,24 @@ public:
             button->setFocusPolicy(Qt::NoFocus); button->setCursor(Qt::ArrowCursor); button->installEventFilter(this);
             if (kind == GuestShortcut::Playback) {
                 auto* playback = static_cast<PlaybackIntentButton*>(button);
-                connect(playback, &QPushButton::clicked, this, [this, playback] { activatePlayback(playback->intent()); });
+                connect(playback, &QPushButton::clicked, this, [this, playback] { playback->activate([this](auto intent) { activatePlayback(std::move(intent)); }); });
             } else connect(button, &QPushButton::clicked, action, &QAction::trigger);
         }
+#ifdef QTRA_WAYLAND_PRESENTATION
+        if (QGuiApplication::platformName().startsWith(QStringLiteral("wayland"))) {
+            auto* shortcut = static_cast<PlaybackIntentButton*>(shortcutButtons_[std::size_t(GuestShortcut::Playback)].data());
+            playbackButton_->trackPresentation();
+            shortcut->trackPresentation();
+            connect(cube, &QOpenGLWidget::aboutToCompose, this, [this, shortcut] {
+                auto* window = cube_->window()->windowHandle();
+                playbackButton_->submitPresentation(playbackPresentation_, window);
+                shortcut->submitPresentation(playbackPresentation_, window);
+            });
+            auto* feedback = new QTimer(this);
+            connect(feedback, &QTimer::timeout, this, [this] { playbackPresentation_.dispatch(); });
+            feedback->start(5);
+        }
+#endif
         configureWindowToggle({});
         window->setWindowTitle(QStringLiteral("LARICS / LYRICS after hours"));
         // The desk lists the shared commands, so the registry exists before it.
@@ -4777,6 +4746,7 @@ public:
             {QStringLiteral("paused"), control.paused}, {QStringLiteral("known"), control.known},
             {QStringLiteral("busy"), transportBusy()}, {QStringLiteral("reason"), control.reason},
             {QStringLiteral("label"), playbackButton_->text()}, {QStringLiteral("verification"), playbackStatus_->text()},
+            {QStringLiteral("presentation"), playbackButton_->presentation()},
             {QStringLiteral("looksEnabled"), playbackButton_->isEnabled()}, {QStringLiteral("wait"), playbackWait_.status()},
             {QStringLiteral("cursorPixels"), playbackButton_->cursor().pixmap().width()},
             {QStringLiteral("bounds"), rectJson(r)}});
@@ -9056,6 +9026,9 @@ private:
     QPointer<QWidget> returnFocus_;
     QPointer<QProcess> toggleProcess_;
     QPointer<PlaybackIntentButton> playbackButton_;
+#ifdef QTRA_WAYLAND_PRESENTATION
+    qtra::WaylandPresentation playbackPresentation_;
+#endif
     QPointer<QLabel> playbackStatus_;
     std::array<QPointer<QPushButton>, static_cast<std::size_t>(GuestShortcut::Count)> shortcutButtons_;
     QNetworkAccessManager artworkNetwork_{this}, controlNetwork_{this}, sourceLyricsNetwork_{this};

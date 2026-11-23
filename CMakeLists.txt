@@ -886,6 +886,9 @@ if(BUILD_TESTING)
     target_compile_options(discrete_events_selftest PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_definitions(discrete_events_selftest PRIVATE QTRA_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     add_test(NAME discrete-events COMMAND discrete_events_selftest)
+    add_executable(presented_input_selftest tests/presented_input_selftest.cpp)
+    target_include_directories(presented_input_selftest PRIVATE include)
+    add_test(NAME presented-input COMMAND presented_input_selftest)
 
     # The index of shared objects stays right whatever a teardown disconnects
     # (include/agent/shared_object.h).

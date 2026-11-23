@@ -37,6 +37,28 @@ target_link_libraries(agent_snippet_party_stage PRIVATE
 target_compile_options(agent_snippet_party_stage PRIVATE -fno-access-control)
 set_target_properties(agent_snippet_party_stage PROPERTIES
     PREFIX "" OUTPUT_NAME "agent_snippet_party_stage")
+# Use the native feedback protocol when the Qt Wayland interface and the
+# protocol development files are available.
+find_package(Qt6GuiPrivate QUIET)
+find_program(BOOTH_WAYLAND_SCANNER wayland-scanner)
+find_file(BOOTH_PRESENTATION_XML presentation-time.xml
+    PATH_SUFFIXES share/wayland-protocols/stable/presentation-time)
+if(PkgConfig_FOUND)
+    pkg_check_modules(BOOTH_WAYLAND QUIET IMPORTED_TARGET wayland-client)
+endif()
+get_target_property(BOOTH_QT_GUI_FEATURES Qt6::Gui QT_ENABLED_PUBLIC_FEATURES)
+if("wayland" IN_LIST BOOTH_QT_GUI_FEATURES AND TARGET Qt6::GuiPrivate AND TARGET PkgConfig::BOOTH_WAYLAND
+   AND BOOTH_WAYLAND_SCANNER AND BOOTH_PRESENTATION_XML)
+    set(BOOTH_PRESENTATION_SOURCE ${CMAKE_CURRENT_BINARY_DIR}/generated/presentation-time-code.inc)
+    set(BOOTH_PRESENTATION_HEADER ${CMAKE_CURRENT_BINARY_DIR}/generated/presentation-time-client.h)
+    add_custom_command(OUTPUT ${BOOTH_PRESENTATION_SOURCE} ${BOOTH_PRESENTATION_HEADER}
+        COMMAND ${BOOTH_WAYLAND_SCANNER} private-code ${BOOTH_PRESENTATION_XML} ${BOOTH_PRESENTATION_SOURCE}
+        COMMAND ${BOOTH_WAYLAND_SCANNER} client-header ${BOOTH_PRESENTATION_XML} ${BOOTH_PRESENTATION_HEADER}
+        DEPENDS ${BOOTH_PRESENTATION_XML} VERBATIM)
+    target_sources(agent_snippet_party_stage PRIVATE ${BOOTH_PRESENTATION_SOURCE} ${BOOTH_PRESENTATION_HEADER})
+    target_link_libraries(agent_snippet_party_stage PRIVATE Qt6::GuiPrivate PkgConfig::BOOTH_WAYLAND)
+    target_compile_definitions(agent_snippet_party_stage PRIVATE QTRA_WAYLAND_PRESENTATION)
+endif()
 agent_module(agent_snippet_party_stage)
 
 add_library(agent_snippet_party_dance MODULE stage/dance.cpp)
@@ -74,6 +96,10 @@ if(BUILD_TESTING AND Python3_Interpreter_FOUND)
         target_include_directories(${target} PRIVATE $<TARGET_PROPERTY:${module},INCLUDE_DIRECTORIES>)
         target_link_libraries(${target} PRIVATE $<TARGET_PROPERTY:${module},LINK_LIBRARIES>)
         target_compile_options(${target} PRIVATE -fno-access-control)
+        target_compile_definitions(${target} PRIVATE $<TARGET_PROPERTY:${module},COMPILE_DEFINITIONS>)
+        if(module STREQUAL "agent_snippet_party_stage" AND BOOTH_PRESENTATION_SOURCE)
+            target_sources(${target} PRIVATE ${BOOTH_PRESENTATION_SOURCE} ${BOOTH_PRESENTATION_HEADER})
+        endif()
         set_target_properties(${target} PROPERTIES PREFIX "" LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
         agent_module(${target})
     endfunction()
