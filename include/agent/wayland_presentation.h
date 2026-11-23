@@ -2,6 +2,7 @@
 
 #ifdef QTRA_WAYLAND_PRESENTATION
 #include <QGuiApplication>
+#include <QJsonObject>
 #include <QWindow>
 #include <QtGui/qguiapplication_platform.h>
 #include <qpa/qplatformwindow_p.h>
@@ -41,11 +42,14 @@ public:
 
     bool submit(QWindow* window, Receipt receipt)
     {
-        if (!window || !initialize()) return false;
+        if (!window) { lastFailure_ = "window-unavailable"; return false; }
+        if (!initialize()) { lastFailure_ = "presentation-unavailable"; return false; }
         const auto* native = window->nativeInterface<QNativeInterface::Private::QWaylandWindow>();
-        if (!native || !native->surface() || pending_.size() >= 128) return false;
+        if (!native || !native->surface()) { lastFailure_ = "surface-unavailable"; return false; }
+        if (pending_.size() >= 128) { lastFailure_ = "too-many-outstanding-requests"; return false; }
         auto* feedback = wp_presentation_feedback(protocol_, native->surface());
-        if (!feedback) return false;
+        if (!feedback) { lastFailure_ = "feedback-allocation-failed"; return false; }
+        lastFailure_ = nullptr;
         auto tag = std::make_unique<Tag>(Tag{this, std::move(receipt)});
         wp_presentation_feedback_add_listener(feedback, &feedbackListener_, tag.get());
         pending_.emplace(feedback, std::move(tag));
@@ -54,7 +58,16 @@ public:
 
     void dispatch()
     {
-        if (queue_) wl_display_dispatch_queue_pending(display_, queue_);
+        if (queue_ && wl_display_dispatch_queue_pending(display_, queue_) < 0)
+            lastFailure_ = "feedback-dispatch-failed";
+    }
+
+    QJsonObject status() const
+    {
+        return {{QStringLiteral("initialized"), initialized_}, {QStringLiteral("protocol"), protocol_ != nullptr},
+                {QStringLiteral("monotonicClock"), clock_ == CLOCK_MONOTONIC},
+                {QStringLiteral("pending"), qint64(pending_.size())},
+                {QStringLiteral("lastFailure"), lastFailure_ ? QString::fromLatin1(lastFailure_) : QString()}};
     }
 
 private:
@@ -113,6 +126,7 @@ private:
     wp_presentation* protocol_ = nullptr;
     std::uint32_t clock_ = ~0U;
     bool initialized_ = false;
+    const char* lastFailure_ = nullptr;
     std::unordered_map<struct wp_presentation_feedback*, std::unique_ptr<Tag>> pending_;
 };
 

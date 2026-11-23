@@ -5,6 +5,7 @@
 
 #include <QEvent>
 #include <QHash>
+#include <QJsonObject>
 #include <QKeyEvent>
 #include <QMap>
 #include <QMouseEvent>
@@ -37,6 +38,28 @@ public:
 #endif
         return QStringLiteral("widget");
     }
+    QJsonObject presentationCounters() const
+    {
+#ifdef QTRA_WAYLAND_PRESENTATION
+        return {{QStringLiteral("paints"), qint64(paints_)}, {QStringLiteral("compositions"), qint64(compositions_)},
+                {QStringLiteral("attempts"), qint64(attempts_)}, {QStringLiteral("requests"), qint64(requests_)},
+                {QStringLiteral("receipts"), qint64(receipts_)}, {QStringLiteral("discards"), qint64(discards_)}};
+#else
+        return {};
+#endif
+    }
+    QString confirmedIntent() const
+    {
+#ifdef QTRA_WAYLAND_PRESENTATION
+        if (tracking_) {
+            const auto latest = history_.at(qtra::WaylandPresentation::nowMs());
+            if (latest.outcome == qtra::PresentedInput::Outcome::resolved)
+                if (const auto intent = intents_.value(latest.intent))
+                    return intent->paused ? QStringLiteral("pause") : QStringLiteral("resume");
+        }
+#endif
+        return {};
+    }
     using Action = std::function<void(std::optional<PlaybackIntent>)>;
     void activate(Action action)
     {
@@ -58,19 +81,23 @@ public:
     void trackPresentation() { tracking_ = true; }
     void submitPresentation(qtra::WaylandPresentation& reporter, QWindow* window)
     {
+        ++compositions_;
         if (!tracking_ || !paintedId_ || submittedId_ == paintedId_) return;
         const auto intentId = paintedId_, frameId = ++frameId_;
         const auto now = qtra::WaylandPresentation::nowMs();
         if (!now) return;
+        ++attempts_;
         if (!reporter.submit(window, [self = QPointer<PlaybackIntentButton>(this), frameId, intentId](std::uint64_t at, bool shown) {
                 if (!self) return;
-                if (shown) { self->history_.presented(frameId, at); self->confirmed_ = true; }
+                if (shown) { ++self->receipts_; self->history_.presented(frameId, at); self->confirmed_ = true; }
                 else {
+                    ++self->discards_;
                     self->history_.discarded(frameId);
                     if (self->submittedId_ == intentId) self->submittedId_ = 0;
                 }
                 self->resolveClicks();
             })) return;
+        ++requests_;
         history_.submitted(frameId, now, intentId);
         submittedId_ = intentId;
     }
@@ -80,6 +107,7 @@ protected:
     void paintEvent(QPaintEvent* event) override
     {
         QPushButton::paintEvent(event);
+        ++paints_;
         if (tracking_ && (!paintedId_ || painted_ != presented_)) {
             painted_ = presented_;
             intents_.insert(++paintedId_, painted_);
@@ -162,6 +190,7 @@ private:
     QMap<quint64, PendingClick> clicks_;
     std::optional<PlaybackIntent> painted_;
     quint64 paintedId_ = 0, submittedId_ = 0, frameId_ = 0, clickId_ = 0, pressAt_ = 0;
+    quint64 paints_ = 0, compositions_ = 0, attempts_ = 0, requests_ = 0, receipts_ = 0, discards_ = 0;
     bool tracking_ = false, pointerActivation_ = false, confirmed_ = false;
 #endif
 };

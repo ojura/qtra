@@ -4747,6 +4747,11 @@ public:
             {QStringLiteral("busy"), transportBusy()}, {QStringLiteral("reason"), control.reason},
             {QStringLiteral("label"), playbackButton_->text()}, {QStringLiteral("verification"), playbackStatus_->text()},
             {QStringLiteral("presentation"), playbackButton_->presentation()},
+            {QStringLiteral("presentationCounters"), playbackButton_->presentationCounters()},
+            {QStringLiteral("confirmedIntent"), playbackButton_->confirmedIntent()},
+#ifdef QTRA_WAYLAND_PRESENTATION
+            {QStringLiteral("presentationReporter"), playbackPresentation_.status()},
+#endif
             {QStringLiteral("looksEnabled"), playbackButton_->isEnabled()}, {QStringLiteral("wait"), playbackWait_.status()},
             {QStringLiteral("cursorPixels"), playbackButton_->cursor().pixmap().width()},
             {QStringLiteral("bounds"), rectJson(r)}});
