@@ -179,6 +179,58 @@ QString controlStyle(double scale, int pixels = UiMetrics::body)
     return QStringLiteral("QPushButton { font:600 %1px 'DejaVu Sans'; color:#ddfff4; background:#1b4a44; border:%4px solid #6bc6ab; border-radius:%2px; padding:%3px; } QPushButton:disabled { color:#aab5c5; background:#263141; border-color:#536174; } QPushButton:hover:enabled { background:#276258; } QPushButton:checked { color:#fff1d9; background:#654a29; border-color:#ffd089; }")
         .arg(uiFont(scale, pixels).pixelSize()).arg(std::max(B::smallestCorner, qRound(B::corner * scale))).arg(controlPadding(scale)).arg(B::border);
 }
+// The intent goes with the widget label, not with the latest playback state.
+// Qt still decides whether a gesture activates the button.
+struct PlaybackIntent {
+    bool paused;
+    QString uid, device;
+};
+
+class PlaybackIntentButton final : public QPushButton {
+public:
+    using QPushButton::QPushButton;
+    void present(std::optional<PlaybackIntent> intent) { presented_ = std::move(intent); }
+    const std::optional<PlaybackIntent>& intent() const { return activating_ ? pressed_ : presented_; }
+protected:
+    void mousePressEvent(QMouseEvent* event) override
+    {
+        if (event->button() == Qt::LeftButton)
+            pressed_ = hitButton(event->position().toPoint()) ? presented_ : std::nullopt;
+        QPushButton::mousePressEvent(event);
+    }
+    void mouseReleaseEvent(QMouseEvent* event) override
+    {
+        if (event->button() != Qt::LeftButton) { QPushButton::mouseReleaseEvent(event); return; }
+        activating_ = true;
+        QPushButton::mouseReleaseEvent(event);
+        activating_ = false;
+        pressed_.reset();
+    }
+    void keyPressEvent(QKeyEvent* event) override
+    {
+        if (event->key() == Qt::Key_Space && !event->isAutoRepeat()) pressed_ = presented_;
+        QPushButton::keyPressEvent(event);
+    }
+    void keyReleaseEvent(QKeyEvent* event) override
+    {
+        if (event->key() != Qt::Key_Space || event->isAutoRepeat()) { QPushButton::keyReleaseEvent(event); return; }
+        activating_ = true;
+        QPushButton::keyReleaseEvent(event);
+        activating_ = false;
+        pressed_.reset();
+    }
+    bool event(QEvent* event) override
+    {
+        if (!activating_ && (event->type() == QEvent::UngrabMouse || event->type() == QEvent::Hide
+            || event->type() == QEvent::FocusOut || event->type() == QEvent::WindowDeactivate
+            || (event->type() == QEvent::EnabledChange && !isEnabled()))) pressed_.reset();
+        return QPushButton::event(event);
+    }
+private:
+    std::optional<PlaybackIntent> presented_, pressed_;
+    bool activating_ = false;
+};
+
 // The card of the song playing, in layout units (layoutUnit, or the smaller
 // unit of an act's place for it): where it stands at the pane's top left, how
 // wide it is at most, and where its cover, words and progress line go.
@@ -4461,10 +4513,10 @@ public:
         connect(&poll_, &QTimer::timeout, this, [this] { readState(); controlsDue_ = true; });
         poll_.start();
         auto* window = cube->window();
-        playbackButton_ = overSet(new QPushButton(cube_)); playbackButton_->setObjectName(QStringLiteral("partyPlaybackButton"));
+        playbackButton_ = overSet(new PlaybackIntentButton(cube_)); playbackButton_->setObjectName(QStringLiteral("partyPlaybackButton"));
         playbackButton_->setFocusPolicy(Qt::NoFocus); playbackButton_->setCursor(Qt::ArrowCursor);
         playbackButton_->installEventFilter(this);
-        connect(playbackButton_, &QPushButton::clicked, this, [this] { setPlaybackPaused(); });
+        connect(playbackButton_, &QPushButton::clicked, this, [this] { activatePlayback(playbackButton_->intent()); });
         playbackStatus_ = overSet(new FitLabel(cube_)); playbackStatus_->setObjectName(QStringLiteral("partyPlaybackStatus"));
         playbackStatus_->setAttribute(Qt::WA_TransparentForMouseEvents);
         playbackStatus_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
@@ -4488,7 +4540,7 @@ public:
             widget->setCursor(Qt::ArrowCursor); widget->installEventFilter(this);
         }
         sourceLyricsText_->hide();
-        playbackAction_ = createShortcut(GuestShortcut::Playback, [this] { setPlaybackPaused(); });
+        playbackAction_ = createShortcut(GuestShortcut::Playback, [this] { activatePlayback(playbackButton_->intent()); });
         previousAction_ = createShortcut(GuestShortcut::Previous, [this] { navigatePlayback(QStringLiteral("previous")); });
         nextAction_ = createShortcut(GuestShortcut::Next, [this] { navigatePlayback(QStringLiteral("next")); });
         lyricsAction_ = createShortcut(GuestShortcut::Lyrics, [this] { setLyricsMode(!lyricsMode_); });
@@ -4522,11 +4574,17 @@ public:
             });
         });
         for (std::size_t i = 0; i < guestShortcuts.size(); ++i) {
-            auto* action = shortcutAction(static_cast<GuestShortcut>(i));
-            auto* button = overSet(new QPushButton(cube_)); shortcutButtons_[i] = button;
+            const auto kind = static_cast<GuestShortcut>(i);
+            auto* action = shortcutAction(kind);
+            auto* button = kind == GuestShortcut::Playback
+                ? static_cast<QPushButton*>(overSet(new PlaybackIntentButton(cube_))) : overSet(new QPushButton(cube_));
+            shortcutButtons_[i] = button;
             button->setObjectName(QString::fromUtf8(guestShortcuts[i].objectName).replace(QStringLiteral("Action"), QStringLiteral("ShortcutButton")));
             button->setFocusPolicy(Qt::NoFocus); button->setCursor(Qt::ArrowCursor); button->installEventFilter(this);
-            connect(button, &QPushButton::clicked, action, &QAction::trigger);
+            if (kind == GuestShortcut::Playback) {
+                auto* playback = static_cast<PlaybackIntentButton*>(button);
+                connect(playback, &QPushButton::clicked, this, [this, playback] { activatePlayback(playback->intent()); });
+            } else connect(button, &QPushButton::clicked, action, &QAction::trigger);
         }
         configureWindowToggle({});
         window->setWindowTitle(QStringLiteral("LARICS / LYRICS after hours"));
@@ -5813,6 +5871,11 @@ private:
         playbackStatus_->setGeometry(qRound(cardRight - C::statusWidth * u), qRound(C::statusTop * u), qRound(C::statusWidth * u), qRound(C::statusHeight * u));
         reportSpotify();
         const auto control = playbackView();
+        const auto intent = control.known
+            ? std::optional<PlaybackIntent>(PlaybackIntent{!control.paused, control.uid, control.device}) : std::nullopt;
+        playbackButton_->present(intent);
+        if (auto* button = shortcutButtons_[std::size_t(GuestShortcut::Playback)].data())
+            static_cast<PlaybackIntentButton*>(button)->present(intent);
         playbackAction_->setEnabled(control.enabled);
         showLook(playbackAction_, {.text = control.known && control.paused ? QStringLiteral("Nastavi") : QString::fromUtf8(shortcutSpec(GuestShortcut::Playback).label)});
         previousAction_->setEnabled(control.enabled); nextAction_->setEnabled(control.enabled);
@@ -5909,9 +5972,21 @@ private:
             reply->deleteLater(); controlsDue_ = true;
         });
     }
-    void setPlaybackPaused()
+    void activatePlayback(std::optional<PlaybackIntent> intent)
     {
-        dispatchPlayback(transports()[0]);
+        if (!intent) return;
+        const auto current = playbackView();
+        if (!current.enabled || current.uid != intent->uid || current.device != intent->device) {
+            if (desk_) desk_->showNotice(current.reason.isEmpty() ? QStringLiteral("Pjesma ili uređaj se promijenio.") : current.reason);
+            return;
+        }
+        if (current.paused == intent->paused) {
+            if (desk_) desk_->showNotice(intent->paused ? QStringLiteral("Pjesma je već pauzirana.") : QStringLiteral("Pjesma već svira."));
+            return;
+        }
+        dispatchPlayback(transports()[intent->paused ? 0 : 1], [this](bool, const QString& notice) {
+            if (desk_) desk_->showNotice(notice);
+        }, nullptr, &*intent);
     }
     void navigatePlayback(const QString& direction)
     {
@@ -5926,13 +6001,20 @@ private:
     // taken on an older observation must not be sent later. A command's run
     // lists what was missing; the refusal says why.
     // Returns whether the transport job started.
-    bool dispatchPlayback(const Transport& transport, PlaybackDone done = {}, const party::CommandCall* call = nullptr)
+    bool dispatchPlayback(const Transport& transport, PlaybackDone done = {}, const party::CommandCall* call = nullptr,
+                          const PlaybackIntent* intent = nullptr)
     {
         reportSpotify();
         const qint64 run = keepRun({{}, {}, done});
-        const QJsonObject data{{QStringLiteral("run"), run}};
+        QJsonObject data{{QStringLiteral("run"), run}};
+        QString input = transport.command.input();
+        if (intent) {
+            input = intent->paused ? QStringLiteral("pause.intent") : QStringLiteral("resume.intent");
+            data.insert(QStringLiteral("intentUid"), intent->uid);
+            data.insert(QStringLiteral("intentDevice"), intent->device);
+        }
         const auto offer = call ? transport.command.post(des_, *call, data)
-            : des_ ? des_->post(transport.command.input(), data) : qtra::DesOffer{};
+            : des_ ? des_->post(input, data) : qtra::DesOffer{};
         if (offer.started) return true;
         runs_.remove(run);
         if (done) done(false, party::DesCommand::refusalSentence(offer));
@@ -5950,6 +6032,14 @@ private:
             if (des_) des_->complete(job, part.id);
         };
         const auto control = playbackView(true);
+        if (part.data.contains(QStringLiteral("intentUid"))) {
+            if (!control.enabled || control.uid != text(part.data, "intentUid") || control.device != text(part.data, "intentDevice")) {
+                report(false, QStringLiteral("Pjesma ili uređaj se promijenio.")); return;
+            }
+            if (control.paused == transport.pauses) {
+                report(true, control.paused ? QStringLiteral("Pjesma je već pauzirana.") : QStringLiteral("Pjesma već svira.")); return;
+            }
+        }
         const QByteArray token = adminToken();
         if (token.isEmpty()) { report(false, QStringLiteral("Privatna DJ kontrola nije dostupna.")); return; }
         QJsonObject data{{QStringLiteral("expectedCurrentUid"), control.uid}, {QStringLiteral("expectedDeviceId"), control.device},
@@ -7933,6 +8023,10 @@ private:
         const QString transport = u"reprodukcija"_s;
         des_->addResource(this, {u"spotify"_s, u"Spotify"_s, transport, 1});
         des_->addOutput(this, {u"transport"_s, u"potvrđeno"_s, transport, {}});
+        // Buttons supply an explicit intent. The Magic box /pauza input
+        // remains a toggle, but an in-progress gesture never posts to it.
+        des_->addInput(this, {u"pause.intent"_s, u"pauziraj"_s, transport, DesInput::Now});
+        des_->addInput(this, {u"resume.intent"_s, u"nastavi"_s, transport, DesInput::Now});
         QSet<QString> declared;
         for (const auto& each : transports()) {
             if (!declared.contains(each.command.input())) each.command.declare(des_, this, transport, DesInput::Now);
@@ -7989,8 +8083,10 @@ private:
             count.end:      finale → dial, countdowns
 
             pause.begin:    pause ⊗ spotify ⊗ playing → pausing
+            pause.intent:   pause.intent ⊗ spotify ⊗ playing → pausing
             pause.end:      pausing → spotify, transport
             resume.begin:   pause ⊗ spotify ⊗ paused ⊗ karaoke.current → resuming
+            resume.intent:  resume.intent ⊗ spotify ⊗ paused ⊗ karaoke.current → resuming
             resume.end:     resuming → spotify, transport
             next.begin:     next ⊗ spotify ⊗ karaoke.next → skipping
             next.end:       skipping → spotify, transport
@@ -8959,7 +9055,7 @@ private:
     QPointer<RequestDesk> desk_;
     QPointer<QWidget> returnFocus_;
     QPointer<QProcess> toggleProcess_;
-    QPointer<QPushButton> playbackButton_;
+    QPointer<PlaybackIntentButton> playbackButton_;
     QPointer<QLabel> playbackStatus_;
     std::array<QPointer<QPushButton>, static_cast<std::size_t>(GuestShortcut::Count)> shortcutButtons_;
     QNetworkAccessManager artworkNetwork_{this}, controlNetwork_{this}, sourceLyricsNetwork_{this};

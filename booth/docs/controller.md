@@ -113,7 +113,14 @@ The fleet's rules are families over the set `R` of the robots' names
 `home.{R}`), and the dance's over the set `A` of its acts (`{A}.on`,
 `{A}.off`), which the dance builds from its act table, `danceActTable()`. A
 pause and a resume share the input `pause`: `pause.begin` reads `playing` and
-`resume.begin` reads `paused`.
+`resume.begin` reads `paused`. The playback buttons instead record the intent
+shown by their Qt label when the user presses. Qt still decides whether the
+release activates the button. If the same track and device already satisfy
+that intent, the stage sends no transport request. Otherwise its explicit
+`pause.intent` or `resume.intent` input reaches the same transport jobs. A
+keyboard shortcut or a button activation without a pointer gesture uses the
+intent shown at activation. This uses widget state, not a compositor
+presentation timestamp.
 
 Where rules compete, the modules choose with priorities (`caption.cue`,
 `called.{R}` and `photo.begin` have priority 1) and with three dispatching

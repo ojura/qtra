@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import shutil
 import sys
+import subprocess
 import time
 import unittest
 
@@ -170,6 +171,70 @@ class PartyReload(unittest.TestCase):
                     self.assertFalse(listed["hadSuccessfulRun"], listed)
                 checks[path](new)
                 self.assertEqual(self.executors()[new], DECLARED[path])
+
+    def test_playback_press_intent_survives_state_change_and_drawing_switch(self) -> None:
+        booth = self.stage
+        fixture.admin_token_file(booth.folder).write_text("private-fixture-token")
+
+        def set_paused(paused):
+            stamp = int(time.time() * 1000)
+            booth.state["revision"] += 1
+            booth.state["spotify"] = {"connected": True, "observedAt": stamp}
+            booth.state["playbackState"] = {"paused": paused, "buffering": False,
+                                            "device": {"id": "fixture-device"}}
+            booth.state["nowPlaying"].update(uid="press-fixture", paused=paused, playing=not paused, clockValid=True)
+            booth.write_state()
+
+        installed = self.up()
+        stage = installed["agent_snippet_party_stage.so"]["id"]
+        # Timestamp the observation after startup, once render and GUI are ready.
+        set_paused(False)
+        win = subprocess.check_output(["xdotool", "search", "--pid", str(booth.process.pid), "--name", "LARICS"],
+                                      env=booth.environment, text=True).splitlines()[-1]
+        def control():
+            return self.run_module(stage, "gui", status=True)["playbackControl"]
+        def xdo(*args):
+            subprocess.run(["xdotool", *args], env=booth.environment, check=True)
+        def down():
+            return self.client.request("object.get", {"objectName": "partyPlaybackButton", "property": "down"})
+        def press():
+            x,y,w,h = control()["bounds"]
+            xdo("mousemove", "--sync", "--window", win, str(x + w // 2), str(y + h // 2), "mousedown", "1")
+            booth.eventually(down, "Qt did not receive the playback press")
+
+        booth.eventually(lambda: control()["enabled"] and control()["label"].startswith("Svira"), "pause was not presented")
+        press()
+        try:
+            report = self.reload("agent_snippet_audio_pulse.so", "agent_snippet_party_stage.so")
+            self.assertTrue(all(row["mode"] == "coordinated" for row in report["reloads"]))
+            stage = next(row["loaded"]["moduleId"] for row in report["reloads"]
+                         if row["loaded"]["name"] == "LARICS / LYRICS party stage")
+            self.assertTrue(down(), "drawing selection cancelled the retained press")
+            set_paused(True)
+            booth.eventually(lambda: control()["enabled"] and control()["label"].startswith("Pauzirano"),
+                              "the new pause state was not presented before release")
+        finally:
+            xdo("mouseup", "1")
+        booth.eventually(lambda: not down(), "Qt did not receive release")
+        self.assertEqual(booth.server.playback_requests, [], "release sent resume for a press that intended pause")
+
+        # Dragging out uses Qt's normal cancellation, even with a valid intent.
+        set_paused(True)
+        booth.eventually(lambda: control()["enabled"], "fake playback became stale before the cancellation check")
+        xdo("mousemove", "--sync", "--window", win, "1", "1")
+        press()
+        try:
+            xdo("mousemove", "--sync", "--window", win, "1", "1")
+        finally:
+            xdo("mouseup", "1")
+        booth.eventually(lambda: not down(), "Qt did not cancel the outside release")
+        self.assertEqual(booth.server.playback_requests, [])
+        # A non-pointer activation uses the currently presented intent, not the cancelled gesture.
+        set_paused(True)
+        booth.eventually(lambda: control()["enabled"], "fake playback became stale before non-pointer activation")
+        self.client.request("widget.click", {"objectName": "partyPlaybackButton"})
+        booth.eventually(lambda: len(booth.server.playback_requests) == 1, "activation did not resume")
+        self.assertEqual([r["paused"] for r in booth.server.playback_requests], [False])
 
     def test_two_drawing_replacements_keep_the_original_audio_binding(self) -> None:
         audio, stage = "agent_snippet_audio_pulse.so", "agent_snippet_party_stage.so"
