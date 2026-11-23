@@ -3,10 +3,12 @@ from __future__ import annotations
 
 from contextlib import ExitStack
 import itertools
+import json
 from pathlib import Path
 import signal
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -28,6 +30,37 @@ class LaunchTests(unittest.TestCase):
         paths = patch.object(launch, 'Path', side_effect=lambda value: self.proc if value == '/proc' else original_path(value))
         paths.start()
         self.addCleanup(paths.stop)
+
+    def test_failed_stage_start_reports_every_module_without_publishing_or_starting_switcher(self):
+        record = self.data / 'qtra-host.json'
+        record.write_text('{"pid": 12, "socket": "previous.sock"}\n')
+        failed = {'pid': 34, 'socket': 'candidate.sock', 'modules': [
+            {'path': 'audio.so', 'installed': False, 'error': 'audio device refused'},
+            {'path': 'stage.so', 'installed': True, 'id': '9'},
+        ]}
+        args = SimpleNamespace(port=8787, fullscreen=False, panel=False)
+        with patch.object(launch.subprocess, 'run', return_value=subprocess.CompletedProcess(
+                [], 1, json.dumps(failed), '')) as run:
+            with self.assertRaises(RuntimeError) as raised:
+                launch.start_stage(self.data, args)
+        report = json.loads(str(raised.exception).partition('needs attention: ')[2])
+        self.assertEqual(report['exitCode'], 1)
+        self.assertEqual(report['modules'], failed['modules'])
+        self.assertEqual(json.loads(record.read_text())['pid'], 12)
+        run.assert_called_once()
+
+    def test_successful_stage_start_publishes_candidate_and_starts_switcher(self):
+        good = {'pid': 34, 'socket': 'candidate.sock', 'modules': [{'path': 'stage.so', 'installed': True}]}
+        args = SimpleNamespace(port=8787, fullscreen=False, panel=False)
+        with patch.object(launch.subprocess, 'run', side_effect=[
+                subprocess.CompletedProcess([], 0, json.dumps(good), ''),
+                subprocess.CompletedProcess([], 0, '{"ok": true}', ''),
+        ]) as run:
+            answer = launch.start_stage(self.data, args)
+        self.assertEqual(json.loads((self.data / 'qtra-host.json').read_text()), {'pid': 34, 'socket': 'candidate.sock'})
+        self.assertEqual(answer['windowToggle'], {'ok': True})
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(Path(run.call_args_list[1].args[0][1]).name, 'window_toggle.py')
 
     def record_process(self, data, port, script=None):
         command = ['python3', str(script or launch.ROOT / 'server.py'), '--data', str(data), '--port', str(port)]

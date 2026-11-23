@@ -153,20 +153,22 @@ def start_stage(data, args):
     if not process.stdout.strip():
         raise RuntimeError('The request service is running, but the native stage needs attention: ' + process.stderr.strip())
     stage = json.loads(process.stdout)
+    if process.returncode:
+        failed_checks = [c for c in (stage.get('checks') or {}).get('results', []) if c.get('outcome') == 'failed']
+        modules = [{key: row[key] for key in ('path', 'action', 'id', 'installed', 'error', 'note') if key in row}
+                   for row in stage.get('modules', [])]
+        report = {'exitCode': process.returncode, 'modules': modules, 'failedChecks': failed_checks}
+        for key in ('error', 'note'):
+            if key in stage:
+                report[key] = stage[key]
+        raise RuntimeError('The request service is running, but the native stage needs attention: '
+                           + json.dumps(report, ensure_ascii=False))
     # Which host the party's stage is on is the one thing only this launcher
     # knows; the desk reads it here and asks the host for everything else.
     (data / 'qtra-host.json').write_text(json.dumps({'pid': stage['pid'], 'socket': stage['socket']}) + '\n')
     toggle = subprocess.run([sys.executable, str(ROOT / 'window_toggle.py'), 'start', '--data', str(data),
                              '--socket', str(socket)], capture_output=True, text=True, timeout=8)
     stage['windowToggle'] = json.loads(toggle.stdout) if toggle.returncode == 0 else {'ok': False, 'error': toggle.stderr.strip()}
-    if process.returncode:
-        # agentctl's report says what went wrong: modules that did not come
-        # up, and the checks of the host after the change that failed
-        # (tools/host_state.py).
-        failed = [c for c in (stage.get('checks') or {}).get('results', []) if c.get('outcome') == 'failed']
-        raise RuntimeError('The request service is running, but the native stage needs attention: '
-                           + json.dumps({'modules': [m for m in stage.get('modules', []) if not m.get('installed', True)],
-                                         'failedChecks': failed}, ensure_ascii=False))
     return stage
 
 
