@@ -66,6 +66,14 @@ class TwoBuilds(unittest.TestCase):
         self.assertIn("_Z5freshi", tree)
         self.assertNotIn("_Z5freshi", base)
 
+    def test_object_reader_keeps_full_function_section_names(self) -> None:
+        name = "long_function_" + "x" * 320
+        source = f'extern "C" int {name}(int x) {{ return x + 1; }}'
+        obj = compile_object(self.directory, "long-section", source, "-g0")
+        defined = deliver_units.defined_in(obj)[name]
+        self.assertEqual(defined.section, f".text.{name}")
+        self.assertIn(f"<{name}>:", deliver_units.listing_of(obj, defined.section))
+
     def test_a_layout_that_grew_is_named_and_one_that_did_not_is_equal(self) -> None:
         base = deliver_units.layouts_in(compile_object(self.directory, "base", BASE, "-g", "-gno-split-dwarf"))
         tree = deliver_units.layouts_in(compile_object(self.directory, "tree", TREE, "-g", "-gno-split-dwarf"))

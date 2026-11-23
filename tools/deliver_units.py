@@ -125,12 +125,9 @@ class Defined:
 
 def defined_in(obj: pathlib.Path) -> dict[str, Defined]:
     """The functions and objects an object file defines, by name."""
-    sections: dict[str, str] = {}
-    for line in subprocess.run(["readelf", "-SW", str(obj)], capture_output=True, text=True,
-                               check=True).stdout.splitlines():
-        match = re.match(r"\s*\[\s*(\d+)\]\s+(\S+)", line)
-        if match:
-            sections[match.group(1)] = match.group(2)
+    # readelf truncates long section names even in wide mode. Read the
+    # name table directly so objdump receives the actual section name.
+    sections = {str(section.index): section.name for section in elf_file.sections(obj.read_bytes())}
     found: dict[str, Defined] = {}
     for line in subprocess.run(["readelf", "-sW", str(obj)], capture_output=True, text=True,
                                check=True).stdout.splitlines():
