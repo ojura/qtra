@@ -1,4 +1,5 @@
 #include "agent/historical_module_handover.h"
+#include "cube_patch_loader.h"
 
 #define ModuleRegistry HistoricalModuleRegistry
 #define ModuleAcceptance HistoricalModuleAcceptance
@@ -110,14 +111,13 @@ private:
 struct ListingSocket {
     using Handler = void (*)(void*, void*, const char*);
     OldRegistry& history;
-    Handler handler = nullptr;
-    void* user = nullptr;
+    QHash<QString, std::pair<Handler, void*>> handlers;
     QByteArray stashMetadata;
     bool truncateStash = false;
     QLocalServer server;
     QLocalSocket client;
 
-    struct Reply { OldRegistry& history; QJsonObject json; };
+    struct Reply { OldRegistry& history; QString command; QJsonObject params; QJsonObject json; };
 
     ListingSocket(OldRegistry& old, const QString& socket) : history(old)
     {
@@ -129,10 +129,12 @@ struct ListingSocket {
         QObject::connect(peer, &QLocalSocket::readyRead, peer, [this, peer] {
             if (!peer->canReadLine()) return;
             const auto request = QJsonDocument::fromJson(peer->readLine()).object();
-            CHECK(request.value(QStringLiteral("command")).toString() == QStringLiteral("module.list"));
-            Reply response{history, {{QStringLiteral("id"), request.value(QStringLiteral("id"))}}};
+            const auto command = request.value(QStringLiteral("command")).toString();
+            const auto params = request.value(QStringLiteral("params")).toObject();
+            Reply response{history, command, params, {{QStringLiteral("id"), request.value(QStringLiteral("id"))}}};
+            const auto [handler, user] = handlers.value(command);
             CHECK(handler);
-            handler(user, &response, "{}");
+            handler(user, &response, QJsonDocument(params).toJson(QJsonDocument::Compact).constData());
             peer->write(QJsonDocument(response.json).toJson(QJsonDocument::Compact) + '\n');
             peer->flush();
         });
@@ -152,31 +154,66 @@ struct ListingSocket {
         api.command_install = [](void* opaque, const char* name, const char* params, Handler call,
                                  void* user, std::uint64_t* id) -> std::int32_t {
             auto& self = *static_cast<ListingSocket*>(opaque);
-            CHECK(QString::fromLatin1(name) == QStringLiteral("module.list") && !params && !self.handler);
-            self.handler = call;
-            self.user = user;
-            *id = 1;
+            const auto command = QString::fromLatin1(name);
+            CHECK(!params && !self.handlers.contains(command));
+            self.handlers.insert(command, {call, user});
+            *id = self.handlers.size();
             return 0;
         };
+        api.emit_event_json = [](void*, const char*, const char*) {};
         api.command_remove = [](void*, std::uint64_t) -> std::int32_t { return 0; };
         api.command_continue = [](void* opaque, const char* params) {
             auto& reply = *static_cast<Reply*>(opaque);
             CHECK(!params);
             reply.json.insert(QStringLiteral("ok"), true);
-            reply.json.insert(QStringLiteral("result"), reply.history.list());
+            if (reply.command == QStringLiteral("module.list")) {
+                reply.json.insert(QStringLiteral("result"), reply.history.list());
+                return;
+            }
+            CHECK(reply.command == QStringLiteral("patch.load"));
+            // Model the lower application callback with the historical
+            // registry's real load/adopt operations and a real patch module.
+            const auto path = reply.params.value(QStringLiteral("path")).toString();
+            QString buildId, error;
+            bool stamped = false;
+            OldRegistry::Admission admitted;
+            void* handle = reply.history.open(path, buildId, stamped, error, {}, &admitted);
+            if (!handle) qFatal("historical patch admission: %s", qPrintable(error));
+            const auto init = reinterpret_cast<CubeStepPatchInit>(::dlsym(handle, "cube_step_patch_init"));
+            CHECK(init);
+            const auto* descriptor = init();
+            CHECK(descriptor && descriptor->abi_version == CUBE_STEP_ABI && descriptor->struct_size >= sizeof(CubeStepPatch));
+            auto record = std::make_unique<Old>();
+            record->id = OldRegistry::nextId();
+            record->path = path;
+            record->name = QString::fromUtf8(descriptor->name_utf8);
+            record->kind = QStringLiteral("cubePatch");
+            record->handle = handle;
+            record->descriptor = descriptor;
+            record->admittedBy = admitted.by;
+            const auto* old = reply.history.adopt(std::move(record));
+            reply.json.insert(QStringLiteral("result"), QJsonObject{{QStringLiteral("moduleId"), QString::number(old->id)},
+                {QStringLiteral("name"), old->name}, {QStringLiteral("path"), old->path}});
         };
         api.command_answer = [](void* opaque, const char* json, const char* code, const char*) {
             auto& reply = *static_cast<Reply*>(opaque);
             reply.json.insert(QStringLiteral("ok"), !code);
             if (code) reply.json.insert(QStringLiteral("error"), QJsonObject{{QStringLiteral("code"), QString::fromLatin1(code)}});
-            else reply.json.insert(QStringLiteral("result"), QJsonDocument::fromJson(json).array());
+            else {
+                const auto document = QJsonDocument::fromJson(json);
+                reply.json.insert(QStringLiteral("result"), document.isArray() ? QJsonValue(document.array())
+                                                                               : QJsonValue(document.object()));
+            }
         };
         return api;
     }
 
-    QJsonObject list()
+    QJsonObject list() { return call(QStringLiteral("module.list")); }
+
+    QJsonObject call(const QString& command, const QJsonObject& params = {})
     {
-        client.write("{\"id\":1,\"command\":\"module.list\"}\n");
+        client.write(QJsonDocument(QJsonObject{{QStringLiteral("id"), 1}, {QStringLiteral("command"), command},
+            {QStringLiteral("params"), params}}).toJson(QJsonDocument::Compact) + '\n');
         client.flush();
         QElapsedTimer time;
         time.start();
@@ -236,7 +273,7 @@ void checkFreed(const void* address)
 int main(int argc, char** argv)
 {
     QCoreApplication application(argc, argv);
-    CHECK(argc == 2);
+    CHECK(argc == 3);
     CHECK(sizeof(Old) == 312 && sizeof(New) == 280);
     QTemporaryDir files;
     CHECK(files.isValid());
@@ -478,6 +515,29 @@ int main(int argc, char** argv)
         {QStringLiteral("moduleId"), QString::number(successorId)},
     }}).toJson(QJsonDocument::Compact);
     CHECK(handover.installListing(socket.host()));
+    CubePatchLoadLayer patchLoader;
+    CHECK(patchLoader.install(socket.host()));
+    const auto loadPatch = [&](const QString& file) {
+        const QString path = files.filePath(file);
+        CHECK(QFile::copy(QString::fromLocal8Bit(argv[2]), path));
+        const auto reply = socket.call(QStringLiteral("patch.load"), {{QStringLiteral("path"), path}});
+        if (!reply.value(QStringLiteral("ok")).toBool())
+            qFatal("patch.load refused: %s", QJsonDocument(reply).toJson(QJsonDocument::Compact).constData());
+        const auto patch = reply.value(QStringLiteral("result")).toObject();
+        CHECK(patch.value(QStringLiteral("path")).toString() == path);
+        CHECK(!patch.value(QStringLiteral("name")).toString().isEmpty());
+        const auto listing = socket.list().value(QStringLiteral("result")).toArray();
+        for (const auto item : listing) {
+            const auto row = item.toObject();
+            if (row.value(QStringLiteral("id")) != patch.value(QStringLiteral("moduleId"))) continue;
+            CHECK(row.value(QStringLiteral("name")) == patch.value(QStringLiteral("name")));
+            CHECK(row.value(QStringLiteral("path")) == patch.value(QStringLiteral("path")));
+            CHECK(row.value(QStringLiteral("kind")).toString() == QStringLiteral("cubePatch"));
+            return patch.value(QStringLiteral("moduleId")).toString().toULongLong();
+        }
+        qFatal("patch.load result missing from module.list");
+    };
+
     CHECK(socket.list().value(QStringLiteral("result")).toArray() == history.list());
 
     QString error;
@@ -486,7 +546,7 @@ int main(int argc, char** argv)
         auto& candidate = NewRegistry::instance();
         CHECK(&candidate != &fallback && !candidate.borrow());
         CHECK(!candidate.borrowForCallback(candidate.slot(retainedId)));
-        CHECK(current.size() == 2 && history.module(retainedId) == retained);
+        CHECK(current.size() == history.list().size() && history.module(retainedId) == retained);
         CHECK(socket.list().value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toString() == QStringLiteral("registry_draining"));
         CHECK(retainedContext.module == retained && oldCallbackId(retainedContext) == retainedId);
         return true;
@@ -513,6 +573,8 @@ int main(int argc, char** argv)
     CHECK(history.module(retainedId) == retained && oldCallbackId(retainedContext) == retainedId);
     CHECK(socket.list().value(QStringLiteral("result")).toArray() == history.list());
     oldWriters.reopen();
+    const auto rolledBackPatch = loadPatch(QStringLiteral("rollback.so"));
+    CHECK(history.module(rolledBackPatch));
     {
         auto historicalWriter = oldWriters.borrow(retained);
         historicalWriter->record->lastExecutor = QStringLiteral("ran after rollback");
@@ -525,7 +587,7 @@ int main(int argc, char** argv)
           == QStringLiteral("registry_stash_unavailable"));
     socket.truncateStash = false;
     const auto accepted = socket.list().value(QStringLiteral("result")).toArray();
-    CHECK(accepted.size() == 2);
+    CHECK(accepted.size() == 3);
     for (const auto& item : accepted) {
         const auto row = item.toObject();
         CHECK(!row.contains(QStringLiteral("stamped")));
@@ -536,7 +598,10 @@ int main(int argc, char** argv)
             CHECK(!row.contains(QStringLiteral("retainedRuntime")) && !row.contains(QStringLiteral("shares")));
         }
     }
+    const auto acceptedPatch = loadPatch(QStringLiteral("accepted.so"));
     auto& committed = NewRegistry::instance();
+    CHECK(committed.module(acceptedPatch) && !history.module(acceptedPatch));
+    CHECK(committed.module(rolledBackPatch) && history.module(rolledBackPatch));
     const auto borrow = committed.borrow();
     CHECK(borrow && history.module(retainedId) == retained && oldCallbackId(retainedContext) == retainedId);
     const auto* converted = committed.module(retainedId);
