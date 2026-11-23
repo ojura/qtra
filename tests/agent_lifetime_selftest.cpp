@@ -18,6 +18,7 @@
 #include <QLocalSocket>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QTemporaryDir>
 
 #include <atomic>
 #include <chrono>
@@ -98,7 +99,7 @@ bool until(const std::function<bool()>& ready, const bool processEvents = true)
     return false;
 }
 
-int registryMigration(const QString& ingressPath, const quint64 id, void* handle, const BoolEntry isInside,
+int registryMigration(const QString& ingressPath, const QString& modulePath, const quint64 id, void* handle, const BoolEntry isInside,
                       const VoidEntry release, const BoolEntry finished, const BoolEntry callAfter)
 {
     using Registry = runtime_agent::ModuleRegistry;
@@ -401,10 +402,80 @@ int registryMigration(const QString& ingressPath, const quint64 id, void* handle
     }
     QCoreApplication::sendPostedEvents(&agent, QEvent::MetaCall);
     check(inProgress().isEmpty(), "the host's operation status drains after finish reaches the owner");
+    auto ingressRollback = registry.beginMigration();
+    check(ingressRollback.tryPublish(copy, [&](const QJsonArray&, QString& why) {
+        check(control("status").value(QStringLiteral("closed")).toBool(),
+              "ingress remains closed while the selected records are validated");
+        why = QStringLiteral("fixture rejected the selected registry records");
+        return false;
+    }, error) == Registry::Publish::Refused && error == QStringLiteral("fixture rejected the selected registry records"),
+          "validation rejects the selected records before ingress reopens");
+
+    QTemporaryDir copies;
+    check(copies.isValid(), "made a private directory for new module generations");
+    const auto lifecycle = [&](const QString& label) {
+        const auto path = copies.filePath(label + QStringLiteral(".so"));
+        check(QFile::copy(modulePath, path), "copied a fresh module generation");
+        const auto reply = send(QStringLiteral("snippet.load"), {
+            {QStringLiteral("path"), path}, {QStringLiteral("acceptUnchecked"), true}});
+        const auto loadedId = reply.value(QStringLiteral("result")).toObject().value(QStringLiteral("moduleId"));
+        check(loadedId.isString(), "the reopened loader returns a new module ID");
+        if (!loadedId.isString()) return;
+        void* fixture = ::dlopen(QFile::encodeName(path).constData(), RTLD_NOW | RTLD_NOLOAD);
+        check(fixture != nullptr, "the loaded generation has a resident image");
+        if (!fixture) return;
+        const auto unhold = reinterpret_cast<VoidEntry>(::dlsym(fixture, "lifetimeModuleRelease"));
+        check(unhold != nullptr, "the fresh fixture exposes its wait control");
+        if (unhold) unhold();
+        ::dlclose(fixture);
+        if (!unhold) return;
+        const auto listed = [&] {
+            for (const auto row : listModules().value(QStringLiteral("result")).toArray()) {
+                const auto record = row.toObject();
+                if (record.value(QStringLiteral("id")) == loadedId) return record;
+            }
+            return QJsonObject{};
+        };
+        check(listed().value(QStringLiteral("path")).toString() == path,
+              "the listing sees the same generation the loader registered");
+        for (const auto& command : {QStringLiteral("snippet.run"), QStringLiteral("snippet.release")}) {
+            const auto started = send(command, {{QStringLiteral("moduleId"), loadedId},
+                                                {QStringLiteral("executor"), QStringLiteral("held")}});
+            const auto operationId = started.value(QStringLiteral("result")).toObject()
+                                         .value(QStringLiteral("operationId"));
+            check(operationId.isString() && queued, "the operation resolves the listed generation and queues it");
+            if (!queued) return;
+            std::thread executor(takeQueued());
+            executor.join();
+            // Do not pump the socket until deliberately delivering the posted completion.
+            {
+                auto pending = registry.beginMigration();
+                check(pending.tryPublish(copy, accept, error) == Registry::Publish::Waiting,
+                      "the new generation's posted completion still holds the registry");
+            }
+            QCoreApplication::sendPostedEvents(&agent, QEvent::MetaCall);
+            const auto events = send(QStringLiteral("event.history"), {
+                {QStringLiteral("prefixes"), QJsonArray{QStringLiteral("operation.finished")}}})
+                    .value(QStringLiteral("result")).toArray();
+            bool completed = false;
+            for (const auto event : events) {
+                const auto data = event.toObject().value(QStringLiteral("data")).toObject();
+                if (data.value(QStringLiteral("operationId")) == operationId) {
+                    completed = data.value(QStringLiteral("moduleId")) == loadedId
+                        && data.value(QStringLiteral("outcome")).toString() == QStringLiteral("completed");
+                }
+            }
+            check(completed, "completion reports success for the same module ID the loader returned");
+        }
+        check(listed().value(QStringLiteral("hadSuccessfulRun")).toBool()
+                  && listed().value(QStringLiteral("lastExecutor")).toString() == QStringLiteral("held"),
+              "the listed generation retains the completed run history");
+    };
     const auto reopened = control("open");
     check(!reopened.value(QStringLiteral("closed")).toBool(true), "rollback reopens the original command path");
     (void)send(QStringLiteral("fixture.patch.load"));
     check(appLoads == 2, "the original app writer is compatible after reopening");
+    lifecycle(QStringLiteral("after-rollback"));
     const auto closedAgain = control("close");
     check(closedAgain.value(QStringLiteral("epoch")) != closed.value(QStringLiteral("epoch")) && inProgress().isEmpty(),
           "a new drain epoch starts with the old work finished");
@@ -419,6 +490,7 @@ int registryMigration(const QString& ingressPath, const quint64 id, void* handle
     (void)control("open");
     (void)send(QStringLiteral("fixture.patch.load"));
     check(appLoads == 3, "commit reopens the application writer");
+    lifecycle(QStringLiteral("after-acceptance"));
     return failures == 0 ? 0 : 1;
 }
 
@@ -464,7 +536,7 @@ int main(int argc, char** argv)
         moduleId = module->id;
     }
     if (argc > 2 && std::string_view(argv[2]) == "--migration") {
-        return argc == 4 ? registryMigration(QString::fromLocal8Bit(argv[3]), moduleId, handle, isInside,
+        return argc == 4 ? registryMigration(QString::fromLocal8Bit(argv[3]), modulePath, moduleId, handle, isInside,
                                              release, finished, callAfter) : 2;
     }
 
