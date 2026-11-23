@@ -726,7 +726,13 @@ private:
                     cycle_ = std::max(0, int(danceActs().indexOf(act))); saveFormCycle(); invalidateScene();
                 },
                 // An act lasts until another is called; then it leaves the floor.
-                [this, job](const DesToken& part) { if (part.id == actToken_) actToken_ = 0; des_->complete(job, part.id); }});
+                [this, job](const DesToken& part) {
+                    if (part.id == actToken_) {
+                        actToken_ = 0;
+                        resumeStoppedAct_ = des_->producerDrain().value(u"paused"_s).toBool();
+                    }
+                    des_->complete(job, part.id);
+                }, true, {}, true});
         }
         // The dispatching rule for the floor: the act that was called, or the
         // next one in the rotation. It finds the act by the job a rule starts.
@@ -778,6 +784,11 @@ private:
     bool cameUp_ = false;
     void rotateForms()
     {
+        if (des_ && des_->producerDrain().value(QStringLiteral("paused")).toBool()) return;
+        if (std::exchange(resumeStoppedAct_, false) && !actToken_) {
+            callAct(onStage_);
+            return;
+        }
         if (act_ != QStringLiteral("auto")) return;
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
         if (now < formStartedAt_) { formStartedAt_ = now; saveFormCycle(); return; }
@@ -1857,6 +1868,7 @@ private:
     QPointer<QPushButton> lensButton_;
     party::ControlPlace lensPlace_;   // where the lens button stands, and the stage panel it keeps clear of
     quint64 actToken_ = 0;
+    bool resumeStoppedAct_ = false;
     QHash<qint64, party::CommandReply> volleyReplies_;
     qint64 volleyRuns_ = 0;
     quint64 volleyToken_ = 0;   // the volley the cannons are firing (endVolley)

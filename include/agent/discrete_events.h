@@ -121,6 +121,8 @@ struct DesJob {
     std::function<void(const DesToken&)> finish;
     bool givesWay = true;
     QJsonObject attrs;       // what its owner says about it for a view, such as {"tint": "#f17c75"}; the engine only keeps it
+    bool finishOnDrain = false; // A perpetual job whose finish callback can return its resources.
+    QStringList completionInputs; // Inputs the job can supply when it completes.
 };
 struct DesResource { QString key, label, group; int capacity = 1; QJsonObject attrs; };
 struct DesInput {
@@ -552,6 +554,8 @@ constexpr auto desJobFields()
     return std::make_tuple(QTRA_DES_FIELD(DesDeclared, "key", key), QTRA_DES_FIELD(DesDeclared, "label", label),
                            QTRA_DES_FIELD(DesDeclared, "group", group), QTRA_DES_FIELD(DesDeclared, "givesWay", givesWay),
                            QTRA_DES_FIELD(DesDeclared, "attrs", attrs),
+                           QTRA_DES_FIELD(DesDeclared, "finishOnDrain", finishOnDrain),
+                           QTRA_DES_FIELD(DesDeclared, "completionInputs", completionInputs),
                            QTRA_DES_FIELD(DesMarked, "active", active), QTRA_DES_FIELD(DesMarked, "done", done),
                            QTRA_DES_FIELD(DesMarked, "started", started), QTRA_DES_FIELD(DesMarked, "completed", completed),
                            QTRA_DES_FIELD(DesMarked, "lastStarted", lastStarted), QTRA_DES_FIELD(DesMarked, "lastCompleted", lastCompleted));
@@ -621,14 +625,14 @@ public:
     // reference anywhere gets one process-wide symbol, which the loader shares
     // between modules even though each is opened on its own, and a module that
     // carries a newer engine would then read the installed engine's number.
-    enum : int { version = 7 };
+    enum : int { version = 8 };
     // A digest of this header's engine code: everything from the top of this
     // file to the end of DesMachine, without this line. tests/test_engine_identity.py
     // computes it again and fails when the code changed and this digest, and
     // with it version, did not, so a changed engine cannot keep an old number.
     // The port reports an installed engine whose digest differs from a module's
     // engine of the same version (Des::engineMismatches).
-    static const char* codeDigest() { return "1cdad97bc3148a83334ea56af039f023117a1ade00c79b11e66e508dfa0dd7b3"; }
+    static const char* codeDigest() { return "69a1300391b45b6cd8e43d93ba981db4a640b5efdd6a7958257e15fc3666309e"; }
     enum : qint64 { never = std::numeric_limits<qint64>::min() / 4 };
 
     // Installs this engine on the port. An engine already there hands over its
@@ -670,7 +674,8 @@ public:
         static const std::vector<Verb> table{
             {"post", [](DesMachine& m, A a, H) { return m.post(keyOf(a), a.value(QStringLiteral("data")).toObject()); }},
             {"complete", [](DesMachine& m, A a, H) {
-                return QJsonObject{{QStringLiteral("done"), m.complete(keyOf(a), tokenOf(a), a.value(QStringLiteral("outcome")).toObject())}}; }},
+                return QJsonObject{{QStringLiteral("done"), m.complete(keyOf(a), tokenOf(a), a.value(QStringLiteral("outcome")).toObject(), a.value(QStringLiteral("continuation")).toString())}}; }},
+            {"drain", [](DesMachine& m, A a, H) { return m.producerDrain(a.value(QStringLiteral("action")).toString(QStringLiteral("status"))); }},
             {"ask", [](DesMachine& m, A a, H) { return m.ask(a.value(QStringLiteral("what")).toString(), keyOf(a)); }},
             {"revision", [](DesMachine& m, A, H) {
                 return QJsonObject{{QStringLiteral("structure"), qint64(m.structure_)}, {QStringLiteral("state"), qint64(m.state_)},
@@ -731,7 +736,8 @@ public:
         const QString key = keyOf(a), kind = a.value(QStringLiteral("kind")).toString(), label = a.value(QStringLiteral("label")).toString(),
                       group = a.value(QStringLiteral("group")).toString();
         DesProblem problem{QStringLiteral("noSuchKind"), {kind}, QStringLiteral("\"%1\" is not a kind of element").arg(kind)};
-        if (kind == QLatin1String("job")) problem = addJob(owner, key, label, group, a.value(QStringLiteral("givesWay")).toBool(true), hooks);
+        if (kind == QLatin1String("job")) problem = addJob(owner, key, label, group, a.value(QStringLiteral("givesWay")).toBool(true), a.value(QStringLiteral("finishOnDrain")).toBool(),
+                                                                  desStrings(a.value(QStringLiteral("completionInputs"))), hooks);
         else if (kind == QLatin1String("resource")) problem = addResource(owner, key, label, group, a.value(QStringLiteral("capacity")).toInt(1));
         else if (kind == QLatin1String("input")) {
             const int admit = DesInput::kindOf(a.value(QStringLiteral("admit")));
@@ -880,7 +886,8 @@ private:
         QJsonObject attrs;                    // what the owner says about it for a view
         QPointer<QObject> owner;
         DesHooks hooks;
-        bool givesWay = true;
+        bool givesWay = true, finishOnDrain = false;
+        QStringList completionInputs;
         std::vector<Part> active, done;       // in progress, and complete but not yet consumed by a rule
         quint64 started = 0, completed = 0;
         qint64 lastStarted = never, lastCompleted = never;
@@ -1013,7 +1020,8 @@ private:
         if (existing >= 0) { elements[std::size_t(existing)] = std::move(element); return elements[std::size_t(existing)]; }
         elements.push_back(std::move(element)); return elements.back();
     }
-    DesProblem addJob(QObject* owner, const QString& key, const QString& label, const QString& group, bool givesWay, const DesHooks& hooks)
+    DesProblem addJob(QObject* owner, const QString& key, const QString& label, const QString& group, bool givesWay,
+                      bool finishOnDrain, const QStringList& completionInputs, const DesHooks& hooks)
     {
         if (const DesProblem problem = taken(owner, key, 0); !problem.isEmpty()) return problem;
         // A replaced job's parts leave with it, since the new module did not
@@ -1021,7 +1029,8 @@ private:
         if (const int existing = find(jobs_, key); existing >= 0)
             for (const auto* tokens : {&jobs_[std::size_t(existing)].active, &jobs_[std::size_t(existing)].done})
                 for (const auto& token : *tokens) giveBack(token);
-        Job job; job.key = key; job.label = label; job.group = group; job.owner = owner; job.hooks = hooks; job.givesWay = givesWay;
+        Job job; job.key = key; job.label = label; job.group = group; job.owner = owner; job.hooks = hooks; job.givesWay = givesWay; job.finishOnDrain = finishOnDrain;
+        job.completionInputs = completionInputs;
         put(jobs_, std::move(job));
         return {};
     }
@@ -1228,6 +1237,30 @@ private:
         for (const auto& listener : listeners) if (listener.hooks.owner && listener.hooks.notify) listener.hooks.notify(notice);
     }
 
+    QJsonObject producerDrain(const QString& action)
+    {
+        if (action != QLatin1String("status")) {
+            if (action != QLatin1String("pause") && action != QLatin1String("resume"))
+                return fail(QStringLiteral("Use pause, resume or status."));
+            const bool pause = action == QLatin1String("pause");
+            if (pause != producersPaused_) {
+                producersPaused_ = pause;
+                if (pause) drainRejected_ = 0;
+                request();
+            }
+        }
+        int active = 0, completed = 0, waiting = 0, held = 0;
+        for (const auto& job : jobs_) { active += int(job.active.size()); completed += int(job.done.size()); }
+        for (const auto& input : inputs_) waiting += int(input.waiting.size());
+        for (const auto& resource : resources_) held += resource.capacity - resource.idle;
+        return {{QStringLiteral("paused"), producersPaused_},
+                {QStringLiteral("drained"), producersPaused_ && !active && !completed && !waiting && !held
+                                                && !guarded_ && !pending_ && !depth_ && !defer_},
+                {QStringLiteral("active"), active}, {QStringLiteral("completed"), completed},
+                {QStringLiteral("waiting"), waiting}, {QStringLiteral("held"), held},
+                {QStringLiteral("rejected"), qint64(drainRejected_)}};
+    }
+
     // Events from the modules.
     //
     // An input event: a command, a cue from the service, a request. The answer
@@ -1244,6 +1277,13 @@ private:
         if (dirty_) rebuild();
         const int index = find(inputs_, key);
         if (index < 0 || inputs_[std::size_t(index)].condition()) { Lack lack; lack.labels << key; lack.down = true; return answer(0, false, false, lack); }
+        if (producersPaused_) {
+            auto& input = inputs_[std::size_t(index)];
+            Lack lack; lack.down = true; lack.reason = QStringLiteral("New controller work is paused for drain.");
+            ++input.posted; ++input.refused; input.lastPosted = now(); ++drainRejected_; ++state_;
+            log(DesEvent::Refused, input.key, input.label, 0, lack.reason);
+            return answer(0, false, false, lack);
+        }
         // While a guard refuses, nothing is evaluated: an event that may not
         // wait is refused with the guard's reason, since it must not fire later.
         if (const QString reason = guardReason(); !reason.isEmpty() && inputs_[std::size_t(index)].kind == DesInput::Now) {
@@ -1357,13 +1397,22 @@ private:
     }
     // A job's completion event. The outcome is added to the part's data, where
     // later jobs and outputs read it.
-    bool complete(const QString& key, quint64 token, const QJsonObject& outcome)
+    bool complete(const QString& key, quint64 token, const QJsonObject& outcome, const QString& continuation)
     {
         const int index = find(jobs_, key);
         if (index < 0) return false;
         auto& job = jobs_[std::size_t(index)];
         const auto found = std::find_if(job.active.begin(), job.active.end(), [&](const Part& t) { return t.id == token; });
         if (found == job.active.end()) return false;
+        // A completion can supply an input needed to settle that same job.
+        // Validate the active token before admitting the input. A retry of a
+        // completed token produces neither another input nor a completion.
+        if (!continuation.isEmpty()) {
+            if (!job.completionInputs.contains(continuation)) return false;
+            const int input = find(inputs_, continuation);
+            if (input < 0 || inputs_[std::size_t(input)].condition()) return false;
+            enqueue(input, {});
+        }
         Part part = *found; job.active.erase(found);
         for (auto it = outcome.begin(); it != outcome.end(); ++it) part.data.insert(it.key(), it.value());
         part.since = now(); part.turn = ++turns_; part.asked = false;
@@ -1394,7 +1443,8 @@ private:
             const int i = find(inputs_, key);
             Lack lack;
             if (i < 0 || inputs_[std::size_t(i)].condition()) { lack.labels << key; lack.down = true; } else lack = lackOf(i);
-            const bool refused = i < 0 || inputs_[std::size_t(i)].condition() || (inputs_[std::size_t(i)].kind == DesInput::Now && !lack.labels.isEmpty());
+            if (producersPaused_) { lack.down = true; lack.reason = QStringLiteral("New controller work is paused for drain."); }
+            const bool refused = producersPaused_ || i < 0 || inputs_[std::size_t(i)].condition() || (inputs_[std::size_t(i)].kind == DesInput::Now && !lack.labels.isEmpty());
             return {{QStringLiteral("labels"), QJsonArray::fromStringList(lack.labels)}, {QStringLiteral("down"), lack.down},
                     {QStringLiteral("anyOf"), lack.anyOf}, {QStringLiteral("reason"), lack.reason}, {QStringLiteral("holders"), lack.holdersJson()},
                     {QStringLiteral("refused"), refused}};
@@ -1610,7 +1660,9 @@ private:
         }
         QJsonArray asks;
         for (const auto& ask : asks_) asks.append(QJsonObject{{QStringLiteral("job"), ask.job}, {QStringLiteral("part"), ask.token.json()}});
-        return {{QStringLiteral("engine"), version}, {QStringLiteral("now"), now()}, {QStringLiteral("notes"), notes}, {QStringLiteral("asks"), asks},
+        return {{QStringLiteral("engine"), version}, {QStringLiteral("now"), now()},
+                {QStringLiteral("producersPaused"), producersPaused_}, {QStringLiteral("drainRejected"), qint64(drainRejected_)},
+                {QStringLiteral("notes"), notes}, {QStringLiteral("asks"), asks},
                 {QStringLiteral("jobs"), jobs}, {QStringLiteral("resources"), resources}, {QStringLiteral("inputs"), inputs},
                 {QStringLiteral("outputs"), outputs}, {QStringLiteral("declared"), declared}, {QStringLiteral("overlays"), overlays},
                 {QStringLiteral("ruleStats"), stats}, {QStringLiteral("events"), events},
@@ -1629,6 +1681,8 @@ private:
         const auto number = [](const QJsonValue& value) { return quint64(value.toDouble()); };
         const auto hooksOf = [&](const char* kind, const QString& key) { return hooks.value(QLatin1String(kind) + QLatin1Char(':') + key); };
         origin_ = qint64(state.value(QStringLiteral("now")).toDouble());
+        producersPaused_ = state.value(QStringLiteral("producersPaused")).toBool();
+        drainRejected_ = number(state.value(QStringLiteral("drainRejected")));
         const QJsonObject counters = state.value(QStringLiteral("counters")).toObject();
         tokens_ = number(counters.value(QStringLiteral("tokens"))); turns_ = number(counters.value(QStringLiteral("turns")));
         sequence_ = number(counters.value(QStringLiteral("sequence"))); structure_ = number(counters.value(QStringLiteral("structure"))) + 1;
@@ -2042,17 +2096,36 @@ private:
         guarded_ = false; heldSince_ = never; heldBy_.clear();
         if (depth_ >= 24) { ++depthLimited_; QTimer::singleShot(0, this, [this] { settle(); }); return; }
         ++depth_;
-        askRecorded();
         for (int rounds = 0; rounds < 512; ++rounds) {
+            if (producersPaused_) {
+                for (auto& job : jobs_) {
+                    if (!job.finishOnDrain || !job.hooks.finish) continue;
+                    for (auto& token : job.active) {
+                        if (token.asked) continue;
+                        token.asked = true;
+                        log(DesEvent::AskedToFinish, job.key, job.label, token.id);
+                        asks_.push_back({job.key, token});
+                    }
+                }
+            }
+            askRecorded();
             if (dirty_) rebuild();
             const int nRules = int(rules_.size());
             // x̄ = F_v ⊗ v̄_c ⊕ F_r ⊗ r̄_c ⊕ F_u ⊗ ū, before the dispatching term.
             const auto blockedByJobs = fv_.orAnd(desNot(vc())), blockedByResources = fr_.orAnd(desNot(rc())),
                        blockedByInputs = fu_.orAnd(desNot(u()));
             std::vector<quint8> ready(std::size_t(nRules), 0);
-            for (int i = 0; i < nRules; ++i)
-                ready[std::size_t(i)] = rules_[std::size_t(i)].resolved && !blockedByJobs[std::size_t(i)]
+            for (int i = 0; i < nRules; ++i) {
+                const auto& rule = rules_[std::size_t(i)];
+                // A rule with no consumed event or completed job has no
+                // earlier work to settle. Conditions alone cannot start it
+                // during drain.
+                const bool hasWork = !producersPaused_ || !rule.needJobs.empty()
+                    || std::any_of(rule.needInputs.begin(), rule.needInputs.end(),
+                                   [&](int input) { return !inputs_[std::size_t(input)].condition(); });
+                ready[std::size_t(i)] = hasWork && rule.resolved && !blockedByJobs[std::size_t(i)]
                     && !blockedByResources[std::size_t(i)] && !blockedByInputs[std::size_t(i)];
+            }
             const auto grants = dispatch(ready);
             // ... ⊕ F_D ⊗ ū_D: a rule in a conflict fires only with its grant.
             std::vector<quint8> ud(std::size_t(fd_.columns), 0), granted(std::size_t(nRules), 0);
@@ -2323,6 +2396,8 @@ private:
     QTimer* retry_ = nullptr;             // runs an evaluation a guard held back
     QString lastGuard_;                   // the last reason a guard gave
     qint64 lastRefusalAt_ = never;        // when it gave it, on this engine's clock
+    bool producersPaused_ = false;
+    quint64 drainRejected_ = 0;
     bool guarded_ = false;                // an evaluation waits for a guard
     qint64 heldSince_ = never;            // since when, while guarded_
     QString heldBy_;                      // and by whose guard
@@ -2407,6 +2482,8 @@ public:
         if (job.finish) hooks.finish = [run = std::move(job.finish)](const QJsonObject& part) { run(DesToken::from(part)); };
         call(QStringLiteral("declare"), {{QStringLiteral("kind"), QStringLiteral("job")}, {QStringLiteral("key"), job.key}, {QStringLiteral("label"), job.label},
                                          {QStringLiteral("group"), job.group}, {QStringLiteral("givesWay"), job.givesWay},
+                                         {QStringLiteral("finishOnDrain"), job.finishOnDrain},
+                                         {QStringLiteral("completionInputs"), QJsonArray::fromStringList(job.completionInputs)},
                                          {QStringLiteral("attrs"), job.attrs}}, &hooks);
     }
     void addResource(QObject* owner, const DesResource& resource)
@@ -2508,6 +2585,9 @@ public:
         call(QStringLiteral("policy"), {{QStringLiteral("place"), place}}, &hooks);
     }
 
+    QJsonObject producerDrain(const QString& action = QStringLiteral("status"))
+    { return call(QStringLiteral("drain"), {{QStringLiteral("action"), action}}); }
+
     // Events from the modules.
     DesOffer post(const QString& key, const QJsonObject& data = {})
     {
@@ -2537,9 +2617,10 @@ public:
     {
         call(QStringLiteral("service"), {{QStringLiteral("key"), key}, {QStringLiteral("up"), up}, {QStringLiteral("reason"), reason}});
     }
-    bool complete(const QString& key, quint64 token, const QJsonObject& outcome = {})
+    bool complete(const QString& key, quint64 token, const QJsonObject& outcome = {}, const QString& continuation = {})
     {
-        return call(QStringLiteral("complete"), {{QStringLiteral("key"), key}, {QStringLiteral("token"), qint64(token)}, {QStringLiteral("outcome"), outcome}})
+        return call(QStringLiteral("complete"), {{QStringLiteral("key"), key}, {QStringLiteral("token"), qint64(token)}, {QStringLiteral("outcome"), outcome},
+                                                   {QStringLiteral("continuation"), continuation}})
             .value(QStringLiteral("done")).toBool();
     }
     // Several events that belong to one moment, such as a job's completion and

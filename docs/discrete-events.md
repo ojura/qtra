@@ -712,6 +712,26 @@ again when `structure` changed, only the elements' attributes from it when
 after the last one it has, when `state` or `structure` changed. In between it
 serves plain vectors and the matrices from memory.
 
+## Draining producer work
+
+`drain` with `action: "pause"` rejects new `post` requests at the engine, including
+requests from internal timers and commands. A rejected post gets no token and
+its input's refusal count and the drain's `rejected` count increase. `resume`
+reopens admission without replaying rejected posts.
+
+An event accepted before the pause stays in its input. Rules can settle such
+events and completed jobs, but conditions alone do not create new work during
+pause. `complete` still accepts an active job token. If a job declares
+`completionInputs`, its completion may supply one of those inputs in the same
+operation; retrying the completed token cannot supply it again.
+
+A perpetual job can declare `finishOnDrain` when its finish callback knows how
+to stop it safely and complete its part. The engine invokes that callback at
+the normal evaluation boundary. `drain` reports `drained` only when no active,
+completed or waiting parts or resource claims remain and evaluation is not
+pending or inside a batch. A part waiting on an unavailable condition or
+resource remains visible rather than being discarded.
+
 ## Verbs
 
 `Des::call(verb, arguments, hooks)` carries out one verb; through the
@@ -724,7 +744,8 @@ rule set.
 | Verb | Arguments | What it does |
 |---|---|---|
 | `post` | `key`, `data` | An event on an input. Answers whether it was accepted and started, and what it lacks. |
-| `complete` | `key`, `token`, `outcome` | A part of a job is complete. |
+| `complete` | `key`, `token`, `outcome`, `continuation` | Complete one active part. It may supply one of the job's declared `completionInputs` as part of that same completion. |
+| `drain` | `action` | `pause` refuses new posts without queuing them. `status` reports active, completed and waiting parts, held resources and rejected posts. `resume` reopens admission. |
 | `ask` | `what`, `key` | One answer: `has`, `idle`, `held`, `active`, `waiting`, `refusal` or `lacking`. |
 | `revision` | | The `structure`, `state` and `attrs` revisions. |
 | `level` | `key`, `on` | Sets a condition input. |

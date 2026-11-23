@@ -7757,8 +7757,7 @@ private:
         QTimer::singleShot(secondsLeft * msPerSecond, this, [this, token = part.id] {
             if (token != countdownToken_ || !des_) return;
             countdownToken_ = 0;
-            qtra::Des::Together together(des_);
-            des_->post(QStringLiteral("zero")); des_->complete(QStringLiteral("counting"), token);
+            des_->complete(QStringLiteral("counting"), token, {}, QStringLiteral("zero"));
         });
         if (run.reply) run.reply(true, QStringLiteral("Odbrojavam od %1.").arg(secondsLeft));
     }
@@ -7768,8 +7767,7 @@ private:
         if (part.id != countdownToken_ || !des_) return;
         countdownToken_ = 0;
         countdownCall_.say(QStringLiteral("prekinuto novim odbrojavanjem"), party::Output::Warning);
-        qtra::Des::Together together(des_);
-        des_->post(QStringLiteral("cut")); des_->complete(QStringLiteral("counting"), part.id);
+        des_->complete(QStringLiteral("counting"), part.id, {}, QStringLiteral("cut"));
     }
     // v_s: the finale word. The same rule feeds the confetti's input, so the
     // cannons fire with it when the dance module is loaded.
@@ -7926,7 +7924,7 @@ private:
         des_->addInput(this, {u"zero"_s, u"nula"_s, counting, DesInput::Queue});
         des_->addInput(this, {u"cut"_s, u"prekid"_s, counting, DesInput::Queue});
         des_->addJob(this, {u"counting"_s, u"odbrojavanje"_s, counting, [this](const DesToken& part) { countdownStarts(part); },
-                            [this](const DesToken& part) { countdownGivesWay(part); }});
+                            [this](const DesToken& part) { countdownGivesWay(part); }, true, {}, false, {u"zero"_s, u"cut"_s}});
         des_->addJob(this, {u"finale"_s, u"finale"_s, counting, [this](const DesToken& part) { finaleStarts(part); }, {}});
         des_->addOutput(this, {u"countdowns"_s, u"odbrojano"_s, counting, {}});
 

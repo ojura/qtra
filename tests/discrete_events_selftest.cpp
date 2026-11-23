@@ -1184,6 +1184,8 @@ void takeoverKeepsEveryField()
     const auto job = [&](const QString& key, bool endsEarly, bool givesWay) {
         qtra::DesJob declaration{key, key, q("test"), [&token, key](const DesToken& t) { token[key] = t.id; }, {}, givesWay, {{q("tint"), q("#123456")}}};
         if (endsEarly) declaration.finish = [](const DesToken&) {};   // asked to finish, it stays in progress
+        declaration.finishOnDrain = endsEarly;
+        declaration.completionInputs = {q("cue2")};
         s.des->addJob(&m.owner, declaration);
     };
     job(q("show"), true, true); job(q("hold"), false, false); job(q("twice"), false, true);
@@ -1262,6 +1264,38 @@ void takeoverKeepsEveryField()
           "the mirror reads the same fields through the same tables");
 }
 
+void producerDrain()
+{
+    Rig s; Module m;
+    m.resource(s.des, q("dial")); m.resource(s.des, q("floor"));
+    m.input(s.des, q("start")); m.input(s.des, q("rotate")); m.input(s.des, q("zero"));
+    s.des->addJob(&m.owner, {q("counting"), q("counting"), {}, [&](const DesToken& t) { m.token[q("counting")] = t.id; },
+                             {}, true, {}, false, {q("zero")}});
+    s.des->addJob(&m.owner, {q("dance"), q("dance"), {}, [&](const DesToken& t) { m.started << q("dance"); m.token[q("dance")] = t.id; },
+                            [&](const DesToken& t) { s.des->complete(q("dance"), t.id); }, true, {}, true});
+    check(m.rules(s.des, "count.begin: start ⊗ dial → counting\ncount.end: counting ⊗ zero → dial\n"
+                         "dance.begin: rotate ⊗ floor → dance\ndance.end: dance → floor").isEmpty(),
+          "drain fixture registers both finite and perpetual jobs");
+    s.des->post(q("start")); s.des->post(q("rotate"));
+    const auto paused = s.des->producerDrain(q("pause"));
+    check(paused.value(q("paused")).toBool() && !paused.value(q("drained")).toBool() && s.des->idle(q("floor")),
+          "draining asks the perpetual act to release its floor and leaves the countdown running");
+    const auto rotation = s.des->post(q("rotate")), countdown = s.des->post(q("start"));
+    check(!rotation.accepted && !countdown.accepted && rotation.token == 0 && countdown.token == 0
+          && !s.des->lack(q("start")).accepted && s.des->producerDrain().value(q("rejected")).toInt() == 2,
+          "paused posts are refused and accounted for without allocating tokens");
+    const auto token = m.token.value(q("counting"));
+    check(!s.des->complete(q("counting"), token, {}, q("rotate")), "an undeclared completion input is refused");
+    check(s.des->complete(q("counting"), token, {}, q("zero")) && !s.des->complete(q("counting"), token, {}, q("zero")),
+          "a declared continuation settles an active token once, including while paused");
+    check(s.des->producerDrain().value(q("drained")).toBool() && s.des->idle(q("dial")),
+          "the continuation returns the dial and completes the drain");
+    s.des->producerDrain(q("resume"));
+    check(m.started.size() == 1 && !s.des->active(q("counting")) && !s.des->waiting(q("rotate")),
+          "resume never replays refused posts");
+    check(s.des->post(q("rotate")).accepted && m.started.size() == 2, "resume accepts a fresh act exactly once");
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -1299,6 +1333,7 @@ int main(int argc, char** argv)
     guards();
     attributes();
     takeoverKeepsEveryField();
+    producerDrain();
     std::vector<unsigned> seeds{1u, 2u, 3u, 2026u, 12345u};
     if (const QByteArray extra = qgetenv("PARTY_DES_SEED"); !extra.isEmpty()) seeds.push_back(extra.toUInt());
     for (const unsigned seed : seeds) randomEventsKeepTheMarking(seed);

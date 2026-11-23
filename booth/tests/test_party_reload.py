@@ -433,6 +433,33 @@ class PartyReload(unittest.TestCase):
         result = self.run_module(new, "gui", setSearchIntent={**binding, "intent": "chat"})["searchIntentResult"]
         self.assertEqual(result, {"applied": True, "effectiveIntent": "chat"})
 
+    def test_producer_drain_finishes_countdown_and_stops_rotation(self) -> None:
+        installed = self.up()
+        stage = installed["agent_snippet_party_stage.so"]["id"]
+        dance = installed["agent_snippet_party_dance.so"]["id"]
+        endpoint = installed["agent_snippet_des.so"]["id"]
+
+        def drain(action="status"):
+            return self.run_module(endpoint, "gui", verb="drain", arguments={"action": action})
+
+        self.run_module(dance, "gui", act="auto", startAct="kolo", formSeconds=1)
+        self.run_module(stage, "gui", runCommand="/odbrojavanje 2")
+        self.stage.eventually(lambda: self.run_module(stage, "gui", status=True)["des"]["active"].get("counting"),
+                              "the first countdown did not start")
+        paused = drain("pause")
+        self.assertTrue(paused["paused"])
+        self.assertFalse(paused["drained"], paused)
+        act = self.run_module(dance, "gui", status=True)["act"]
+        self.run_module(stage, "gui", runCommand="/odbrojavanje 5")
+        self.stage.eventually(lambda: drain()["drained"], "the active countdown or its finale did not finish", seconds=20)
+        self.assertEqual(self.run_module(dance, "gui", status=True)["act"], act)
+        self.assertGreaterEqual(drain()["rejected"], 1)
+        self.assertFalse(drain("resume")["paused"])
+        self.stage.eventually(lambda: any(k.startswith("act.") for k in
+                                            self.run_module(stage, "gui", status=True)["des"]["active"]),
+                              "rotation did not resume")
+        self.assertNotIn("counting", self.run_module(stage, "gui", status=True)["des"]["active"])
+
     def test_a_reload_of_the_dance_continues_the_rotation_where_it_was(self) -> None:
         # The rotation moves on at least once, then waits ten minutes, so the
         # reload happens mid-act with a cycle past the first act and a timer
