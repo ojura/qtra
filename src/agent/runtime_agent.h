@@ -351,11 +351,6 @@ private:
                     QObject* target,
                     const QJsonValue& request,
                     SnippetEntry entry = SnippetEntry::Run);
-    void executeSnippet(LoadedModule* module,
-                        const std::shared_ptr<SnippetInvocation>& invocation);
-    void finishSnippet(LoadedModule* module,
-                       const std::shared_ptr<SnippetInvocation>& invocation);
-
     [[nodiscard]] QJsonValue parseSnippetResult(const QByteArray& json) const;
     [[nodiscard]] bool executorExists(const QString& name) const;
     [[nodiscard]] QString executorChoices() const;

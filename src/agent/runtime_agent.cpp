@@ -2237,14 +2237,85 @@ void RuntimeAgent::runSnippet(ModuleRegistry::Borrow borrow, LoadedModule* modul
         {QStringLiteral("executor"), executor},
     });
 
-    auto callback = [lifetime = m_callbackLifetime, module, invocation] {
-        CallbackLease lease(lifetime);
-        if (lease) {
-            lease->executeSnippet(module, invocation);
+    // The executor and posted completion belong to this scheduled invocation.
+    // They must not dispatch through an entry that a later implementation
+    // could replace with code expecting a different invocation layout.
+    const auto finish = [](RuntimeAgent& agent, LoadedModule* module,
+                           const std::shared_ptr<SnippetInvocation>& invocation) {
+        Q_ASSERT(QThread::currentThread() == agent.thread());
+        const auto borrow = std::move(invocation->recordBorrow);
+        agent.m_operationsInProgress.erase(invocation->operationId);
+
+        // All process-lifetime module bookkeeping belongs to the agent thread. The
+        // native entry may have run elsewhere, but its observed result arrives here.
+        if (invocation->enteredModule && invocation->entry == SnippetEntry::Run) {
+            module->lastAttemptedExecutor = invocation->executor;
+            module->lastAttemptedTarget = invocation->target;
+            module->hadAttemptedRun = true;
+        }
+
+        QJsonObject event{
+            {QStringLiteral("operationId"), QString::number(invocation->operationId)},
+            {QStringLiteral("kind"), invocation->entry == SnippetEntry::Release
+                ? QStringLiteral("snippetRelease") : QStringLiteral("snippet")},
+            {QStringLiteral("moduleId"), QString::number(module->id)},
+            {QStringLiteral("name"), module->name},
+        };
+        if (invocation->error.isEmpty()) {
+            // Only a run that got this far is worth remembering as the way to reach
+            // this module. Recording a failed attempt would send its release to the
+            // executor that already turned it away.
+            if (invocation->entry == SnippetEntry::Run) {
+                module->lastExecutor = invocation->executor;
+                module->lastTarget = invocation->target;
+                module->hadSuccessfulRun = true;
+            }
+            event.insert(QStringLiteral("outcome"), QStringLiteral("completed"));
+            event.insert(QStringLiteral("result"), agent.parseSnippetResult(invocation->resultJson));
         } else {
+            event.insert(QStringLiteral("outcome"), QStringLiteral("failed"));
+            event.insert(QStringLiteral("error"), invocation->error);
+        }
+        agent.publishEvent(QStringLiteral("operation.finished"), event);
+        // A completed release has just written its handover: the file gets it at
+        // once rather than at the next interval.
+        if (invocation->entry == SnippetEntry::Release && agent.m_stashDirty.exchange(false)) agent.writeStashFile();
+    };
+    auto callback = [lifetime = m_callbackLifetime, module, invocation, finish] {
+        CallbackLease lease(lifetime);
+        if (!lease) {
             // The executor may retain the callable after canceling its run.
             const auto borrow = std::move(invocation->recordBorrow);
+            return;
         }
+        invocation->enteredModule = true;
+        try {
+            const auto* context = static_cast<const ModuleContext*>(invocation->host.agent_context);
+            const ModuleRegistry::Borrow::NativeCall native(invocation->recordBorrow, context->slot);
+            if (invocation->entry == SnippetEntry::Release) {
+                module->snippet->release(&invocation->host);
+            } else {
+                module->snippet->run(&invocation->host);
+            }
+        } catch (const std::exception& exception) {
+            invocation->error = QString::fromUtf8(exception.what());
+        } catch (...) {
+            invocation->error = QStringLiteral("snippet threw a non-standard C++ exception");
+        }
+
+        if (!invocation->completed && invocation->error.isEmpty()) {
+            invocation->error = QStringLiteral(
+                "snippet returned without calling complete_json() or fail()");
+        }
+
+        if (QThread::currentThread() == lease->thread()) {
+            finish(*lease.get(), module, invocation);
+            return;
+        }
+        QMetaObject::invokeMethod(lease.get(), [lifetime, module, invocation, finish] {
+            CallbackLease completing(lifetime);
+            if (completing) finish(*completing.get(), module, invocation);
+        }, Qt::QueuedConnection);
     };
 
     bool scheduled = true;
@@ -2262,90 +2333,8 @@ void RuntimeAgent::runSnippet(ModuleRegistry::Borrow borrow, LoadedModule* modul
     if (!scheduled) {
         invocation->error = QStringLiteral("Qt rejected the queued snippet invocation");
         invocation->completed = true;
-        finishSnippet(module, invocation);
+        finish(*this, module, invocation);
     }
-}
-
-void RuntimeAgent::executeSnippet(RuntimeAgent::LoadedModule* module,
-                                  const std::shared_ptr<SnippetInvocation>& invocation)
-{
-    invocation->enteredModule = true;
-    try {
-        const auto* context = static_cast<const ModuleContext*>(invocation->host.agent_context);
-        const ModuleRegistry::Borrow::NativeCall native(invocation->recordBorrow, context->slot);
-        if (invocation->entry == SnippetEntry::Release) {
-            module->snippet->release(&invocation->host);
-        } else {
-            module->snippet->run(&invocation->host);
-        }
-    } catch (const std::exception& exception) {
-        invocation->error = QString::fromUtf8(exception.what());
-    } catch (...) {
-        invocation->error = QStringLiteral("snippet threw a non-standard C++ exception");
-    }
-
-    if (!invocation->completed && invocation->error.isEmpty()) {
-        invocation->error = QStringLiteral(
-            "snippet returned without calling complete_json() or fail()");
-    }
-
-    if (QThread::currentThread() == thread()) {
-        finishSnippet(module, invocation);
-        return;
-    }
-    QMetaObject::invokeMethod(
-        this,
-        [lifetime = m_callbackLifetime, module, invocation] {
-            CallbackLease lease(lifetime);
-            if (lease) {
-                lease->finishSnippet(module, invocation);
-            }
-        },
-        Qt::QueuedConnection);
-}
-
-void RuntimeAgent::finishSnippet(
-    RuntimeAgent::LoadedModule* module,
-    const std::shared_ptr<SnippetInvocation>& invocation)
-{
-    Q_ASSERT(QThread::currentThread() == thread());
-    const auto borrow = std::move(invocation->recordBorrow);
-    m_operationsInProgress.erase(invocation->operationId);
-
-    // All process-lifetime module bookkeeping belongs to the agent thread. The
-    // native entry may have run elsewhere, but its observed result arrives here.
-    if (invocation->enteredModule && invocation->entry == SnippetEntry::Run) {
-        module->lastAttemptedExecutor = invocation->executor;
-        module->lastAttemptedTarget = invocation->target;
-        module->hadAttemptedRun = true;
-    }
-
-    QJsonObject event{
-        {QStringLiteral("operationId"), QString::number(invocation->operationId)},
-        {QStringLiteral("kind"), invocation->entry == SnippetEntry::Release
-            ? QStringLiteral("snippetRelease") : QStringLiteral("snippet")},
-        {QStringLiteral("moduleId"), QString::number(module->id)},
-        {QStringLiteral("name"), module->name},
-    };
-    if (invocation->error.isEmpty()) {
-        // Only a run that got this far is worth remembering as the way to reach
-        // this module. Recording a failed attempt would send its release to the
-        // executor that already turned it away.
-        if (invocation->entry == SnippetEntry::Run) {
-            module->lastExecutor = invocation->executor;
-            module->lastTarget = invocation->target;
-            module->hadSuccessfulRun = true;
-        }
-        event.insert(QStringLiteral("outcome"), QStringLiteral("completed"));
-        event.insert(QStringLiteral("result"), parseSnippetResult(invocation->resultJson));
-    } else {
-        event.insert(QStringLiteral("outcome"), QStringLiteral("failed"));
-        event.insert(QStringLiteral("error"), invocation->error);
-    }
-    publishEvent(QStringLiteral("operation.finished"), event);
-    // A completed release has just written its handover: the file gets it at
-    // once rather than at the next interval.
-    if (invocation->entry == SnippetEntry::Release && m_stashDirty.exchange(false)) writeStashFile();
 }
 
 QJsonValue RuntimeAgent::parseSnippetResult(const QByteArray& json) const
