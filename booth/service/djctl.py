@@ -11,9 +11,18 @@ import urllib.parse
 from state_dir import DEFAULT_DATA, admin_token_file
 
 
+# djctl sends one of these actions. They include every transport and queue
+# command of the service (server.COMMAND_ACTIONS), and test_server.py checks
+# that. Of the transport commands, skip and playback check the expected song
+# and the device.
+ACTIONS = ('state', 'search', 'events', 'heartbeat', 'work', 'reply', 'cue', 'speak', 'scene', 'book', 'request',
+           'configure', 'karaoke', 'move', 'reorder', 'sync', 'resolve-search', 'playback', 'skip', 'next', 'pause',
+           'resume')
+
+
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument('action', choices=['state','search','events','heartbeat','work','reply','cue','speak','scene','book','request','configure','karaoke','move','reorder','sync','resolve-search','playback','next','pause','resume'])
+    p.add_argument('action', choices=ACTIONS)
     p.add_argument('text', nargs='?', default='')
     payload = p.add_mutually_exclusive_group()
     payload.add_argument('--json', default=None)

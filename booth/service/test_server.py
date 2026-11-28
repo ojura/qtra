@@ -15,6 +15,7 @@ from unittest.mock import patch
 import urllib.error
 import urllib.request
 
+import djctl
 import server
 from test_karaoke import sheet as karaoke_sheet
 from spotify_native import SpotifyError
@@ -1042,6 +1043,11 @@ class PartyTests(unittest.TestCase):
             http.shutdown()
             http.server_close()
             worker.join(timeout=2)
+
+
+class DjctlTests(unittest.TestCase):
+    def test_djctl_sends_every_command_action_of_the_service(self):
+        self.assertEqual(set(server.COMMAND_ACTIONS) - set(djctl.ACTIONS), set())
 
 
 class CaptionSecondsTests(unittest.TestCase):
