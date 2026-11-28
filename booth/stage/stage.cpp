@@ -799,10 +799,11 @@ const QStringList& commandJokes()
 // The fleet: robots 0 to fleetSize - 1. Each has its name; its own colour,
 // used for its body here and for its track and dock wherever the controller's
 // model is drawn; whether it flies; its mark in an act's formation, as an
-// index into the flyers' or the walkers' marks, or -1 for none (MORUS only
-// delivers); whether it carries on a fork; its scale on its mark and on the
-// delivery lane; the half span of its rotor arms if it flies; and the distance
-// of its resting row from FleetRest::row while the act does not have marks.
+// index into the flyers' or the walkers' marks, or -1 when it does not have a
+// mark (MORUS only delivers); whether it carries on a fork; its scale on its
+// mark and on the delivery lane; the half span of its rotor arms if it flies;
+// and the distance of its resting row from FleetRest::row while the act does
+// not have marks.
 struct FleetRobot {
     const char* name;
     const char* tint;
@@ -1118,7 +1119,7 @@ enum MagicRole {
     MagicNameRole,                       // command, choice or song title
     MagicUsageRole,                      // command arguments, a choice's command, or the artist
     MagicDetailRole,                     // command help, or how a song matched
-    MagicGroupRole,                      // command group, which picks the row's icon
+    MagicGroupRole,                      // command group; it selects the row's icon
     MagicMatchRole,                      // characters of the name matched by the typed text
     MagicTimeRole,                       // song duration
     MagicNowRole,                        // a setting's current value, or "sada" on the active choice
@@ -4525,8 +4526,9 @@ public:
             if (stalled && (!ticked_.isValid() || ticked_.elapsed() >= Pace::frameMs)) tick();
         });
         poll_.setInterval(Pace::pollMs);
-        // A state read changes what the overlay and its controls show; that
-        // change is painted with the next frame (repaintDue_, controlsDue_).
+        // A state read changes the content of the overlay and its controls,
+        // and that change is painted with the next frame (repaintDue_,
+        // controlsDue_).
         connect(&poll_, &QTimer::timeout, this, [this] { readState(); controlsDue_ = true; });
         poll_.start();
         auto* window = cube->window();
@@ -6814,7 +6816,7 @@ private:
         p.setOpacity(cardOpacity * lyricsContent_.value());
 
         // The sung line keeps its syllable colours, so it is laid out from its
-        // fit with formats instead of drawn by drawFitted.
+        // fit with formats, and not drawn by drawFitted.
         const auto fitted = text_fit::fit(text(frame.line, "text"), stageFont(L::linePixels * u, true), at.line, Qt::AlignCenter, L::lineLines,
                                             L::lineFloor(u), L::noteGap * v);
         const QString words = fitted.text;
@@ -7234,9 +7236,9 @@ private:
             fleetTag(frame, id, delivery.kind, pose, h, u, orange);
         }
         // A performer absent from this frame, such as a robot out on a
-        // delivery or a record that has landed, starts where its move would
-        // put it when it comes back, instead of moving there from where it
-        // was last drawn.
+        // delivery or a record that has landed, starts at its move's place
+        // when it comes back, and does not move there from where it was last
+        // drawn.
         for (auto it = clearings_.begin(); it != clearings_.end();)
             it = it->second.motion.time == t ? std::next(it) : clearings_.erase(it);
         // A tag lasts as long as its robot's clearing.
@@ -8036,7 +8038,7 @@ private:
     {
         if (!des_) return;
         using namespace Qt::StringLiterals;
-        // The stage's callbacks build and delete widgets, which must not
+        // The stage's callbacks build and delete widgets, and that must not
         // happen inside a widget's drawing, such as the cube's paint.
         des_->guard(this, party::drawingGuard(QStringLiteral("the stage's"), cube_));
         using qtra::DesInput;
@@ -8113,8 +8115,9 @@ private:
         des_->addJob(this, {u"finale"_s, u"finale"_s, counting, [this](const DesToken& part) { finaleStarts(part); }, {}});
         des_->addOutput(this, {u"countdowns"_s, u"odbrojano"_s, counting, {}});
 
-        // Spotify takes one transport command at a time, and none while its
-        // state is unconfirmed. A command that cannot start now is refused.
+        // Spotify takes one transport command at a time, and does not take one
+        // while its state is unconfirmed. A command that cannot start now is
+        // refused.
         const QString transport = u"reprodukcija"_s;
         des_->addResource(this, {u"spotify"_s, u"Spotify"_s, transport, 1});
         des_->addOutput(this, {u"transport"_s, u"potvrđeno"_s, transport, {}});
@@ -8286,7 +8289,7 @@ private:
         }
     }
     // The stage tells the service whether its karaoke panel shows a prepared
-    // timing file and for which recording: at once when that changes, and
+    // timing file, and the file's recording: at once when that changes, and
     // every 10 s while it shows one, because the service treats a report as
     // valid for 30 s. The report describes the stage's own state, so it runs
     // on a plain timer and is not a job; it does not hold Spotify.
@@ -9040,8 +9043,9 @@ private:
         return {{QStringLiteral("file"), commandsFile_}, {QStringLiteral("error"), commandsError_},
                 {QStringLiteral("declared"), commandsDeclared_}, {QStringLiteral("commands"), list}};
     }
-    // The photograph while it fades in or out: drawn in the time-driven pass
-    // from a sprite of it at rest, rendered once for the fade.
+    // Returns true while the photograph fades in or out; the photograph is
+    // then drawn in the time-driven pass from a sprite of it at rest, rendered
+    // once for the fade.
     bool bookMoving() const { return !book_.isNull() && !bookShown_.hidden() && !bookShown_.shown(); }
     void prepareBookSprite(double w, double h, double u)
     {
@@ -9076,8 +9080,8 @@ private:
         if (book_.isNull() || !bookShown_.shown()) return {};
         const auto book = state_.value(QStringLiteral("bookMoment")).toObject();
         const QRectF card(0, 0, w, h);
-        // The caption has its own dark band between the photograph and the queue
-        // cards, so its text never lies on photo content.
+        // The caption has its own dark band between the photograph and the
+        // queue cards, so its text does not lie on the photograph.
         const QFont titleFont = uiFont(u, UiMetrics::secondary, true), sourceFont = uiFont(u, UiMetrics::small);
         const QFontMetricsF titleMetrics(titleFont), sourceMetrics(sourceFont);
         const QString title = text(book, "title"), page = book.value(QStringLiteral("page")).toVariant().toString();
@@ -9108,21 +9112,21 @@ private:
     QPointer<CubeWidget> cube_;
     QPointer<scene::Scene> scene_;
     QPointer<party::Formations> formations_;
-    // The act's keep-clear regions as the last scene frame read them, and each
-    // performer's move out of them: where it is, when it was last placed, and
-    // which regions were published then (clearShift).
+    // The act's keep-clear regions as read by the last scene frame, and each
+    // performer's move out of them: its place, the time when it was last
+    // placed, and the regions published then (clearShift).
     std::vector<party::KeepClear> keepClear_;
-    // Performers keep this many pixels from the regions they keep clear of
+    // Performers keep keepClearGap pixels from the regions to be kept clear
     // when they move out of them, and are moved off the act's shown text at
-    // once when they come closer than keepClearKept.
-    // keepClearSpring is the rate per second at which a performer's offset is
-    // drawn back toward its mark (scene::motion::springBack), at most
-    // keepClearDrift pixels per second sideways and up or down; the field then
-    // moves the drawn-back place out of every region it reaches, so a
-    // performer held off a region rests just outside it at any frame rate.
+    // once when they come closer than keepClearKept. keepClearSpring is the
+    // rate per second of drawing a performer's offset back toward its mark
+    // (scene::motion::springBack), at most keepClearDrift pixels per second
+    // sideways and up or down; the field then moves the drawn-back place out
+    // of every region it reaches, so a performer held off a region rests just
+    // outside it at any frame rate.
     static constexpr double keepClearGap = 6, keepClearKept = 4, keepClearSpring = 3;
     static constexpr QPointF keepClearDrift{144, 360};
-    // The delivery robot is never drawn smaller than this scale.
+    // The delivery robot is not drawn smaller than this scale.
     static constexpr double smallestDelivery = .65;
     party::Formation marks_;
     bool marksActive_ = false;
@@ -9132,10 +9136,10 @@ private:
     // keepClear.tagAvoids.
     mutable std::set<QString> tags_;
     static constexpr QLatin1StringView tagSuffix{"-tag"};
-    // Every performer's depth goes through it: a standing performer takes the
-    // floor points' side of a standing actor, and otherwise a performer
-    // changes sides of an actor it overlaps only beside it
-    // (scene::OverlapSides).
+    // Every performer's depth goes through it: a performer drawn with
+    // frame.stand takes the side given by the floor points against another
+    // such actor, and otherwise a performer changes sides of an overlapping
+    // actor only beside it (scene::OverlapSides).
     scene::OverlapSides overlapSides_;
     QPointer<party::Commands> commands_;
     QPointer<QObject> fileCommands_, agentCommands_;   // owners of declared commands
@@ -9152,7 +9156,7 @@ private:
     std::vector<Delivery> deliveries_;
     std::array<double, fleetSize> awaySince_{-1, -1, -1, -1}, backSince_{longAgo, longAgo, longAgo, longAgo};
     std::array<double, fleetSize> footprints_{};   // as published in each robot's attributes
-    std::array<double, 3> footprintKey_{};         // the pane's width and height and graphicsScale they were measured for
+    std::array<double, 3> footprintKey_{};         // the pane's width and height and the graphicsScale at their measurement
     quint64 footprintPublications_ = 0;
     int lastCarrier_ = 2, lastDeliveryKind_ = -1;   // MORUS, the cargo drone, takes the first delivery
     QString lastDeliveryText_;
@@ -9183,19 +9187,20 @@ private:
     bool sourceLyricsNeeded_ = false, sourceLyricsAttempted_ = false, sourceLyricsOverflow_ = false;
     QHash<QString, QPointer<QNetworkReply>> coverReads_; // covers being read, by address
     scene::Fade::Level coverShown_;                        // how far the song card's cover has come in
-    QRectF coverRect_;                                     // where the song card draws its cover, from the layer
+    QRectF coverRect_;                                     // the song card's cover rectangle, from the layer
     double coverCardOpacity_ = 1;                          // the song card's own strength there
     QHash<QString, QImage> queueSprites_;                  // the queue's cards rendered for their passage
     QImage bookSprite_;                                    // the photograph rendered for its fade
     QRectF bookSpriteBounds_;
-    // What the cached layer was last drawn without, for the frame to draw
-    // (drawQueuePassage); and how many queue sprites the last frame drew.
+    // The elements left out of the cached layer when it was last drawn, for
+    // the frame to draw (drawQueuePassage), and the number of queue sprites
+    // drawn by the last frame.
     std::array<Mover, moverCount> movers_;                 // the moving elements (initMovers)
     int passageSprites_ = 0;
     QString restKey_;                                      // which moving elements were at rest when the layer was drawn
     QHash<QString, qint64> coverRetryAt_;                  // when a cover whose read failed may be read again
     QCache<QString, QImage> artworkCache_{Cover::besidesAhead};  // its limit follows the songs ahead (readCoversAhead)
-    QSet<QString> coversAhead_;                                   // the covers of the songs ahead, as the service names them
+    QSet<QString> coversAhead_;                                   // the covers of the songs ahead, as listed by the service
     QImage artwork_;
     QString artworkUrl_, artworkError_;
     qint64 playbackRefreshAfter_ = 0;
@@ -9214,7 +9219,7 @@ private:
     QString originalTitle_, stateFile_, adminTokenFile_, fileError_, qrPath_, bookPath_, lastTrack_, lastRequest_, effectError_;
     QHash<QString, bool> effectBefore_;
     QJsonObject state_, karaokeGeometry_, windowToggle_;
-    // The console the previous generation kept, until the desk takes it.
+    // The console kept by the previous generation, until the desk takes it.
     QJsonObject resumeConsole_;
     // Writes the handover entry while this generation is installed; the
     // stage's configuration also changes outside runs, as the guest types.
@@ -9233,9 +9238,9 @@ private:
     QElapsedTimer coverClock_;
     scene::Fade::Transition coverTransition_;
     qint64 coverFrame_ = 0;
-    // The waits the stage passes through (scene::Fade::Wait): the playback
-    // controls' while Spotify's state is being confirmed, and the lyrics
-    // card's while its lines or their clock are not there yet.
+    // The stage's waits (scene::Fade::Wait): the playback controls' wait while
+    // Spotify's state is being confirmed, and the lyrics card's wait while its
+    // lines or their clock are not there yet.
     ShownWait playbackWait_;
     scene::Fade::Wait lyricsWait_;
     QElapsedTimer waitClock_;
@@ -9243,7 +9248,7 @@ private:
     QElapsedTimer stepped_;  // since the last step of the scene's frame clock
     quint64 ticks_ = 0, frameTicks_ = 0; // every tick, and those on the scene's frame clock
     bool repaintDue_ = false, controlsDue_ = false; // a repaint, and the controls' update, waiting for the next frame
-    QString lyricsWaitLabel_, lyricsWaitReason_, lyricsWaitHint_; // what the lyrics card's wait says, kept while it fades out
+    QString lyricsWaitLabel_, lyricsWaitReason_, lyricsWaitHint_; // the lyrics card's wait texts, kept while the wait fades out
     int lyricsWaitHintLines_ = 1;
     scene::Fade::Level lyricsContent_; // how far the lyrics card's content has come in since it arrived
     scene::Fade::Level lyricsCard_;    // how far the lyrics card has come in as the screen opened
@@ -9251,7 +9256,7 @@ private:
     QImage lyricsLeavingImage_;        // that content, without the card's panel
     QRectF lyricsLeavingAt_;
     bool lyricsImaging_ = false;       // drawing the card into lyricsLeavingImage_, not onto the screen
-    QString lyricsContentKey_;         // whose content that is: the card and the occurrence
+    QString lyricsContentKey_;         // the key of that content: the card and the occurrence
     QRectF songCard_;                  // where the act keeps a place for the song card (Formation::songCard)
     QStringList faintControls_;        // the control buttons drawn faint over the act
     static constexpr double faintControlOpacity = .08;
@@ -9259,8 +9264,8 @@ private:
     // time-driven parts are painted at different times, so each keeps its own.
     QMap<QString, QJsonObject> layerText_, animatedText_;
     QMap<QString, QJsonObject>* textPass_ = &layerText_;
-    // The panels each pass drew (drawPanel), which the stage publishes
-    // (panelRegions), and the widgets it shows over the set (overSet).
+    // The panels drawn by each pass (drawPanel) and published by the stage
+    // (panelRegions), and the widgets shown over the set (overSet).
     std::vector<party::KeepClear> layerPanels_, animatedPanels_;
     std::vector<party::KeepClear>* panelPass_ = &layerPanels_;
     std::vector<QPointer<QWidget>> overSet_;
@@ -9284,22 +9289,23 @@ private:
 };
 
 QPointer<PartyStage> stage;
-// What a change to the host keeps of the stage (module_handover.h): the
-// composer's identity and draft revision from the handover, and from the
-// status the controller's problems and steps and what each performer keeps
-// clear of.
+// QTRA_KEEP lists the fields that agentctl compares before and after a change
+// to the host (module_handover.h): from the handover, the composer's identity
+// (equal) and draft revision (the same or larger); from the status, the
+// controller's problems (equal), its steps (the same or larger) and the kinds
+// of region kept clear by each performer (equal).
 QTRA_KEEP(R"({"requests": [
     {"request": {"handover": true},
      "fields": {"composerDraft.composerId": "equal", "composerDraft.draftRevision": "rising"}},
     {"request": {"status": true},
      "fields": {"des.problems": "equal", "des.steps": "rising", "keepClear.avoids.*": "equal"}}]})");
-// The commands the DJ agent last declared through a run request, which a new
-// generation declares again.
+// The commands declared last by the DJ agent through a run request; a new
+// generation declares them again.
 QJsonArray agentCommands;
 constexpr const char* descriptorName = "LARICS / LYRICS party stage";
 module_handover::Keeper keeper;
-// Everything a new generation needs to come up as this one is, in the fields
-// of a run request (module_handover.h).
+// Returns the fields of a run request that bring a new generation up in this
+// generation's state (module_handover.h).
 QJsonObject handover()
 {
     QJsonObject configuration{{QStringLiteral("stateFile"), stage->stateFile_},
@@ -9310,9 +9316,9 @@ QJsonObject handover()
         {QStringLiteral("lyricsMode"), stage->lyricsMode_}};
     const QString base = stage->property("requestBaseUrl").toString();
     if (!base.isEmpty()) configuration.insert(QStringLiteral("requestBaseUrl"), base);
-    // A rule file named by a request; without it a new generation would make
-    // the controller read the file beside the commands file instead. The
-    // rules themselves, the file's and the agent's, stay in the controller.
+    // A rule file given by a request; without it, a new generation would make
+    // the controller read the file beside the commands file instead. The rules
+    // themselves, the file's and the agent's, stay in the controller.
     if (!stage->rulesFile_.isEmpty()) configuration.insert(QStringLiteral("rulesFile"), stage->rulesFile_);
     const QJsonObject draft = stage->composerDraft();
     if (!draft.isEmpty()) configuration.insert(QStringLiteral("composerDraft"), draft);
@@ -9324,9 +9330,9 @@ QJsonObject handover()
 void release(const RuntimeAgentHost* host)
 {
     if (!host || host->abi_version != RUNTIME_AGENT_ABI) return;
-    // The descriptor declares the gui executor, and the host runs and
-    // releases the module there only, so its widgets are built and deleted on
-    // the GUI thread and never inside the cube's paint.
+    // The descriptor declares the gui executor, and the host runs and releases
+    // the module only there, so the module's widgets are built and deleted on
+    // the GUI thread and not inside the cube's paint.
     if (!stage) { drawing.owner = nullptr; host->complete_json(host->invocation_context, "{\"removed\":false}"); return; }
     keeper.writeLast(handover());
     delete stage.data();
@@ -9338,7 +9344,8 @@ void run(const RuntimeAgentHost* host)
 {
     if (!host || host->abi_version != RUNTIME_AGENT_ABI) return;
     QJsonObject request = module_handover::request(host);
-    // Reads only (module_handover.h): no installed mark, no handover write.
+    // A status request only reads (module_handover.h): it does not mark the
+    // generation installed or write the handover entry.
     if (request.value(QStringLiteral("status")).toBool()) {
         module_handover::complete(host, stage ? stage->status() : QJsonObject{{QStringLiteral("active"), false}}); return;
     }
@@ -9348,7 +9355,7 @@ void run(const RuntimeAgentHost* host)
     }
     auto* cube = static_cast<CubeWidget*>(host->find_qobject(host->agent_context, "cubeView"));
     if (request.value(QStringLiteral("restore")).toBool()) { release(host); return; }
-    // A generation coming up takes what the previous one handed over as
+    // A generation coming up uses the previous generation's handover as
     // defaults under the request's own fields.
     const bool comingUp = !stage;
     if (comingUp) request = module_handover::withHandover(module_handover::handed(host, descriptorName), request);
@@ -9361,8 +9368,9 @@ void run(const RuntimeAgentHost* host)
     if (!stage && cube->findChild<QWidget*>(QStringLiteral("partyStage"), Qt::FindDirectChildrenOnly)) {
         host->fail(host->invocation_context, "Release the previous party stage module first"); return;
     }
-    // The caller names the service's state file; the stage keeps no default
-    // location of its own. A later generation takes it from the handover.
+    // The caller gives the service's state file, and the stage does not have a
+    // default location of its own. A later generation takes the file from the
+    // handover.
     if (!stage && text(request, "stateFile").isEmpty()) {
         host->fail(host->invocation_context, "Party stage needs stateFile, the path of the service's published state, to start.");
         return;
