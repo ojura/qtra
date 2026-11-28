@@ -1,10 +1,11 @@
 """The party's modules come up from its manifest and keep their state across
-a reload, and the discrete-event controller they share stays consistent.
+a reload, and the discrete-event controller shared by them stays consistent.
 
 Each test runs on the stage suite's private host (booth/tests/test_stage.py:
-a private display, a fake Pulse device, freed memory poisoned), which loads the
-orbit and Möbius modules from the build directory and the stage without running
-it, the way modules were loaded before agentctl up.
+a private display, a fake Pulse device, freed memory poisoned). The fixture
+loads the orbit and Möbius modules from the build directory and loads the
+stage without running it, so agentctl up starts from modules that it did not
+load itself.
 """
 
 from __future__ import annotations
@@ -41,8 +42,8 @@ class PartyReload(unittest.TestCase):
         self.client = self.stage.client
         self.socket = self.stage.folder / "agent.sock"
         # The stage fixture's own end-of-test check runs the fixture's stage
-        # module, which these tests leave unrun; they check the controller
-        # through the installed generations instead.
+        # module, and these tests leave that module unrun, so they turn the
+        # check off and check the controller through the installed generations.
         self.stage.check_controller = False
 
     def agentctl(self, *args: str) -> tuple[int, dict]:
@@ -97,8 +98,8 @@ class PartyReload(unittest.TestCase):
     def test_the_manifest_brings_every_module_up(self) -> None:
         modules = self.up_for_preview()
         # The fixture ran the orbit and Möbius modules from their build
-        # outputs, and loaded the stage without running it: a generation that
-        # never ran installed nothing, so up loads a stage of its own.
+        # outputs, and loaded the stage without running it. A generation that
+        # never ran has not installed a stage, so up loads a stage of its own.
         self.assertEqual({path: modules[path]["action"] for path in FILES},
                          {"agent_snippet_audio_pulse.so": "loaded", "agent_snippet_orbit_sphere.so": "replaced",
                           "agent_snippet_mobius_ring.so": "replaced", "agent_snippet_party_stage.so": "loaded",
@@ -117,10 +118,11 @@ class PartyReload(unittest.TestCase):
         self.assertEqual({path: again[path]["action"] for path in FILES}, {path: "reused" for path in FILES})
 
     def test_every_party_module_declares_its_executor_and_runs_only_under_it(self) -> None:
-        # The host reads each module's executor from its descriptor, runs a
-        # request that names none there, and refuses a run under the other
-        # executor, naming the declared one. A request for the handover
-        # changes nothing.
+        # The host reads each module's executor from its descriptor and runs a
+        # request that does not specify an executor under the declared one. It
+        # refuses a run under the other executor, and the refusal gives the
+        # declared executor. The runs use a handover request, and that request
+        # does not change the module's state.
         listed = lambda module: next(m for m in self.client.request("module.list", {}) if str(m["id"]) == module)
         for path in FILES:
             module = str(self.client.request("snippet.load", {"path": str(BUILD / path)})["moduleId"])
@@ -269,8 +271,9 @@ class PartyReload(unittest.TestCase):
             self.assertEqual(step(), before, "selecting drawing code changed the existing patch entry")
             previous = incoming
 
-        # Release through the selected successor. It uses the original host
-        # context to give up the binding the retained runtime actually owns.
+        # Release through the selected successor. The release uses the
+        # original host context to give up the binding that belongs to the
+        # retained runtime.
         op = self.client.request("snippet.release", {"moduleId": previous})
         done = self.client.wait_for_operation(op["operationId"], timeout=20)["data"]
         self.assertEqual(done["outcome"], "completed", done)
@@ -284,7 +287,8 @@ class PartyReload(unittest.TestCase):
 
     def test_the_orbit_and_the_ring_come_up_as_they_were(self) -> None:
         # The stage selects the scene's effects from the party state, so these
-        # two are reloaded on the fixture's host, where the stage has not run.
+        # two are reloaded on the fixture's host, and the stage has not run
+        # there.
         orbit, ring = self.stage.geometry_modules["orbit_sphere"], self.stage.geometry_modules["mobius_ring"]
         self.run_module(orbit, "render")
         self.run_module(ring, "render", radius=3.0)
@@ -298,9 +302,9 @@ class PartyReload(unittest.TestCase):
         self.assertEqual(state["radius"], 3.0)
 
     def test_the_ring_keeps_its_shape_while_it_is_off(self) -> None:
-        # A radius set before the ring was switched off stays the ring's own: a
-        # generation that comes up with the ring off hands it on, reload after
-        # reload, and the ring comes back with it.
+        # A radius set before the ring was switched off stays with the ring: a
+        # generation that comes up with the ring off hands the radius on,
+        # reload after reload, and the ring comes back with it.
         ring = self.stage.geometry_modules["mobius_ring"]
         self.run_module(ring, "render", radius=4.5)
         self.run_module(ring, "render", remove=True)
@@ -323,9 +327,10 @@ class PartyReload(unittest.TestCase):
         return check
 
     def test_reloading_the_stage_runs_it_under_gui_and_the_host_lives(self) -> None:
-        # agentctl reload once ran a new stage generation under render, inside
-        # the cube's paint, while the dance was in the scene, and the live host
-        # aborted in free() from the stage's playback timer.
+        # A reload must run a new stage generation under gui. Under render the
+        # generation runs inside the cube's paint, and with the dance in the
+        # scene the live host aborted in free() from the stage's playback
+        # timer.
         stage = self.up()["agent_snippet_party_stage.so"]["id"]
         for _ in range(3):
             report = self.reload("agent_snippet_party_stage.so", release_first=True)
@@ -363,10 +368,11 @@ class PartyReload(unittest.TestCase):
         self.assertEqual(sum(1 for o in self.client.request("object.list", {}) if o.get("objectName") == "partyDance"), 1)
 
     def test_a_reload_checks_what_the_party_modules_declare_they_keep(self) -> None:
-        # The stage, the dance and the controller's endpoint declare what a
-        # change keeps of them (QTRA_KEEP, read from their interface records by
-        # tools/host_state.py); a reload reads the host before and after and
-        # compares. Each declared check is compared here and passes.
+        # The stage, the dance and the controller's endpoint declare which
+        # parts of their state must survive a change (QTRA_KEEP, read from
+        # their interface records by tools/host_state.py), and a reload reads
+        # the host before and after and compares them. Each declared check is
+        # compared here and passes.
         import module_interface
         ids = {path: module["id"] for path, module in self.up().items()}
         stage = ids["agent_snippet_party_stage.so"]
@@ -391,16 +397,17 @@ class PartyReload(unittest.TestCase):
         for name in ["host", "stayed", "patch.entries", "shared.index", "successor:LARICS / LYRICS party stage",
                      "successor:LARICS procedural party dance", *declared]:
             with self.subTest(check=name):
-                # A performer is listed in keepClear.avoids only once it has
-                # moved out of a region, which a stage that has just come up
-                # has not, so that one check may find no performer in both.
+                # A performer is listed in keepClear.avoids only after it has
+                # moved out of a region. A stage that has just come up has not
+                # moved a performer yet, so that one check may find the list
+                # empty before and after the reload.
                 allowed = {"passed", "not compared"} if name.endswith("keepClear.avoids.*") else {"passed"}
                 self.assertIn(results[name]["outcome"], allowed, results[name])
         self.assertEqual(results["LARICS procedural party dance#lensZoom"]["value"], False)
         self.assertTrue(results["LARICS / LYRICS party stage#composerDraft.composerId"]["value"])
         self.assertEqual(results["LARICS / LYRICS party stage#des.problems"]["value"], [])
-        # The requests the checks send change nothing: the installed marks are
-        # the new generations' and stay theirs.
+        # The requests sent by the checks do not change the installation: the
+        # installed marks belong to the new generations and stay theirs.
         for result in report["reloads"]:
             name = result["loaded"]["name"]
             self.assertEqual(self.client.request("stash.get", {"key": f"{name}/installed"})["moduleId"],
@@ -409,8 +416,8 @@ class PartyReload(unittest.TestCase):
     def test_a_stage_that_fails_to_come_up_leaves_its_state_for_the_previous_generation(self) -> None:
         stage = self.up()["agent_snippet_party_stage.so"]["id"]
         self.run_module(stage, "gui", composerDraft={"text": "Ovo se vraća.", "cursor": 2, "anchor": 2})
-        # A composer request to a generation that has no stage yet fails
-        # before it builds one.
+        # A composer request to a generation that does not have a stage yet
+        # fails before the generation builds one.
         report = self.reload("agent_snippet_party_stage.so", request='{"getComposerDraft": true}', code=1, release_first=True)
         self.assertFalse(report["installed"])
         self.assertEqual(report["mode"], "release-first")
@@ -422,8 +429,9 @@ class PartyReload(unittest.TestCase):
 
 
     def controller(self, stage: str) -> dict:
-        """The stage's answer with the controller's model, checked against the
-        controller's invariants (des_problems in the stage fixture)."""
+        """Return the stage's answer with the controller's model, after checking
+        the model against the controller's invariants (des_problems in the
+        stage fixture)."""
         status = self.run_module(stage, "gui", desModel=True)
         self.assertEqual(fixture.des_problems(status["desModel"], status["deliveries"]), [], status["des"])
         return status
@@ -431,8 +439,8 @@ class PartyReload(unittest.TestCase):
     def test_coordinated_stage_selection_keeps_the_delivery_in_progress(self) -> None:
         file = "agent_snippet_party_stage.so"
         original = self.up()[file]["id"]
-        # Prepare the candidate before starting the robot. Its journey and its
-        # resource claim are the things to compare across selection.
+        # Prepare the candidate before starting the robot. The test compares
+        # the robot's journey and its claim on a resource across the selection.
         copy = shutil.copy2(BUILD / file, self.stage.folder / file)
         loaded = self.client.request("snippet.load", {"path": str(copy)})
         pair = {"outgoing": original, "incoming": loaded["moduleId"]}
@@ -455,7 +463,8 @@ class PartyReload(unittest.TestCase):
         ids = {path: module["id"] for path, module in self.up().items()}
         stage = ids["agent_snippet_party_stage.so"]
         # The agent's rule and the robot on its way belong to different owners:
-        # the rule is the controller's, the delivery the stage generation's.
+        # the rule belongs to the controller, and the delivery to the stage
+        # generation.
         edit = self.run_module(stage, "gui", rules={"carry.MORUS": None})["rulesEdit"]
         self.assertTrue(edit["applied"], edit)
         self.run_module(stage, "gui", runCommand="/robot VIV Na putu kroz zamjenu.", sender="test")
@@ -467,8 +476,8 @@ class PartyReload(unittest.TestCase):
         self.assertEqual(report["mode"], "release-first")
         new = str(report["loaded"]["moduleId"])
         after = self.controller(new)
-        # The old generation's part left with it and returned the robot; the
-        # port, the engine and the agent's rule stayed.
+        # The old generation's delivery ended with it and returned the robot;
+        # the port, the engine and the agent's rule stayed.
         self.assertNotIn(token, [d["token"] for d in after["deliveries"]])
         self.assertGreaterEqual(after["desModel"]["returnedResources"], before["desModel"]["returnedResources"] + 1)
         self.assertEqual((after["des"]["port"], after["des"]["engineObject"]), (before["des"]["port"], before["des"]["engineObject"]))
@@ -480,9 +489,9 @@ class PartyReload(unittest.TestCase):
         self.controller(new)
 
     def test_a_reload_of_the_stage_hands_over_everything_it_keeps(self) -> None:
-        # The new generation hands over the record its predecessor did, the
-        # composer's identity and revision included, so a cue the DJ's desk
-        # bound to the draft before the reload applies after it.
+        # The new generation hands over the same record as its predecessor, the
+        # composer's identity and revision included, so a cue bound to the
+        # draft by the DJ's desk before the reload applies after it.
         stage = self.up()["agent_snippet_party_stage.so"]["id"]
         self.run_module(stage, "gui", composerDraft={"text": "Pusti nešto veselo", "cursor": 4, "anchor": 4}, panel=True)
         self.run_module(stage, "gui", runCommand="/pomoć", sender="test")
