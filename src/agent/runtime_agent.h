@@ -168,8 +168,10 @@ private:
         ModuleRegistry::Borrow recordBorrow;
     };
 
-    // A snippet operation started and not finished: scheduled by runSnippet,
-    // and running or waiting for its executor until finishSnippet reports it.
+    // A snippet operation that has started and not finished. runSnippet
+    // schedules it, and it stays here while it runs or waits for its executor,
+    // until the completion that runSnippet posts to the agent's thread removes
+    // it and publishes operation.finished.
     struct OperationInProgress {
         quint64 moduleId = 0;
         QString moduleName;
