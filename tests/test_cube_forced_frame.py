@@ -1,16 +1,16 @@
 """The cube draws a frame outside a paint in two places, both through
-grabFramebuffer(): the watchdog that drains queued render work when no paint
-arrives (CubeWidget::drainRenderQueueIfStalled) and the capture command
-(cube.capture, CubeWidget::captureFramebuffer). grabFramebuffer() returns with
-the cube's context current and its framebuffer bound; both put back the context
-that was current before (qtra::CurrentContextScope,
-include/agent/current_context.h), read here through
+grabFramebuffer(): the watchdog that drains queued render work when a paint
+does not arrive (CubeWidget::drainRenderQueueIfStalled), and the capture
+command (cube.capture, CubeWidget::captureFramebuffer). grabFramebuffer()
+returns with the cube's context current and its framebuffer bound, and both
+places put back the context that was current before (qtra::CurrentContextScope,
+include/agent/current_context.h). These tests read the current context through
 tests/drawing_probe_module.cpp on a private host.
 
-The cube's window is hidden in both tests, so no paint makes another context
-current between the readings and the render run goes through the watchdog. The
-context current before is the probe's own widget's, which its forced frame
-leaves current."""
+The cube's window is hidden in both tests, so a paint does not make another
+context current between the readings, and the render run goes through the
+watchdog. Before each draw of the cube, the context of the probe's own widget
+is current, because the probe's forced frame leaves it current."""
 
 from __future__ import annotations
 
@@ -51,8 +51,8 @@ class CubeForcedFrame(unittest.TestCase):
         self.addCleanup(self.host.close)
         self.module = self.host.ok("snippet.load", path=str(PROBE))["moduleId"]
         self.assertEqual(self.ran({"action": "window", "shown": False})["shown"], False)
-        # The context current before each draw of the cube: the probe's own
-        # widget's, left current by its forced frame.
+        # The probe's forced frame leaves the context of the probe's own widget
+        # current, and that context is current before each draw of the cube.
         self.earlier = self.ran({"action": "forceFrame"})["after"]["current"]
         self.assertIsNotNone(self.earlier)
 

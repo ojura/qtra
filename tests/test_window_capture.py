@@ -1,8 +1,11 @@
-"""The window capture module, on a private host.
+"""These tests run the window capture module
+(src/agent/modules/window_capture.cpp) on a private host.
 
-It captures the host's window to a file and as bytes, keeps its installed
-record in the stash, names the windows it can capture when asked for one that
-is not there, is kept out of a paint by the host, and leaves the window's OpenGL widget's context current no longer than its capture.
+The module captures the host's window to a file and as bytes, keeps its
+installed record in the stash, and lists the windows available for capture when
+a request asks for one that is not there. The host keeps the module out of a
+paint, and the module does not leave the context of the window's OpenGL widget
+current after the capture.
 """
 
 from __future__ import annotations
@@ -27,12 +30,13 @@ from compile_snippet import preset_tree  # noqa: E402
 BUILD = Path(os.environ.get("RUNTIME_AGENT_TEST_BUILD_DIR", preset_tree(ROOT)))
 BINARY = BUILD / "qt_runtime_cube"
 MODULE = BUILD / "agent_snippet_window_capture.so"
-# Reads which OpenGL context is current (tests/drawing_probe_module.cpp).
+# The drawing probe module reads which OpenGL context is current
+# (tests/drawing_probe_module.cpp).
 PROBE = BUILD / "test_drawing_probe.so"
 
 
 def png_size(data: bytes) -> tuple[int, int]:
-    """The width and height in a PNG's header."""
+    """Return the width and height from a PNG's header."""
     if data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR":
         raise AssertionError("not a PNG")
     return struct.unpack(">II", data[16:24])
@@ -57,7 +61,7 @@ class WindowCapture(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
         # The environment fills freed memory with a pattern, so a release that
-        # touches what it freed fails here.
+        # touches its freed memory fails here.
         environment = child_environment(self.display)
         self.process = subprocess.Popen([str(host_for_tests(BINARY)), "--agent-socket", str(self.folder / "agent.sock")],
                                         env=environment, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -110,29 +114,31 @@ class WindowCapture(unittest.TestCase):
         self.assertEqual(reply["pixels"], [round(side * reply["devicePixelRatio"]) for side in reply["size"]])
         self.assertTrue(self.installed())
 
-        # The same window by its name, as bytes.
+        # The test captures the same window by its name, as bytes.
         named = self.run_module({"window": reply["window"], "bytes": True})
         self.assertEqual(named["outcome"], "completed", named)
         self.assertEqual(png_size(base64.b64decode(named["result"]["png"])), tuple(reply["pixels"]))
 
-        # A window that is not there is refused with the windows that are.
+        # A request for a window that is not there fails, and the error lists
+        # the windows that are there.
         missing = self.run_module({"window": "noSuchWindow", "bytes": True})
         self.assertEqual(missing["outcome"], "failed", missing)
         self.assertIn('no top-level window named "noSuchWindow"', str(missing))
         self.assertIn(reply["window"], str(missing))
-        # So is a request that says neither where the image goes nor bytes.
+        # A request that gives neither a path for the image nor "bytes" fails
+        # too.
         self.assertEqual(self.run_module({})["outcome"], "failed")
 
-        # The release drops the installed record.
+        # Releasing the module removes its installed record from the stash.
         operation = self.client.request("snippet.release", {"moduleId": self.module, "executor": "gui"})
         self.assertEqual(self.client.wait_for_operation(operation["operationId"], timeout=20)["data"]["outcome"], "completed")
         self.assertFalse(self.installed())
         self.assertIsNone(self.process.poll(), "the host exited")
 
     def test_the_host_keeps_a_capture_out_of_the_paint(self) -> None:
-        # The render executor runs a call inside the cube's paintGL(), where a
-        # capture would draw the widget again. The module declares gui, so the
-        # host refuses a run under render before the module runs.
+        # The render executor runs a call inside the cube's paintGL(), and a
+        # capture there would draw the widget again. The module declares gui,
+        # so the host refuses a run under render before the module runs.
         with self.assertRaises(ProtocolError) as refused:
             self.run_module({"bytes": True}, executor="render")
         self.assertEqual(refused.exception.code, "wrong_executor")
@@ -141,11 +147,12 @@ class WindowCapture(unittest.TestCase):
 
     def test_a_capture_does_not_leave_the_opengl_widgets_context_current(self) -> None:
         # QWidget::grab() draws the window's OpenGL widget through its
-        # grabFramebuffer(), which returns with that widget's context current;
-        # the capture puts back the context current before, here the probe's
-        # own widget's. A paint of the window between the capture and the
-        # reading makes the window's own context current, not the widget's, so
-        # what the test can assert either way is that the widget's is not.
+        # grabFramebuffer(), and grabFramebuffer() returns with that widget's
+        # context current. The capture puts back the context that was current
+        # before it, here the context of the probe's own widget. A paint of the
+        # window between the capture and the reading makes the window's own
+        # context current instead of the widget's. In both cases the OpenGL
+        # widget's context is not current, and the test asserts that.
         probe = self.client.request("snippet.load", {"path": str(PROBE)})["moduleId"]
 
         def read(request: dict) -> dict:
