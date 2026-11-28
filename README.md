@@ -2185,7 +2185,8 @@ explains what blocks the delivery and how to proceed (`tools/deliver_units.py`):
    symbol. It follows member and template argument types and compares sizes,
    recorded alignments, base and member offsets, bit-field widths and
    positions, and enum values. A constant member offset can be encoded as a
-   number or a DWARF expression. Public definitions must agree across units
+   number or a DWARF expression, and a virtual base is located by its vtable
+   slot. Public definitions must agree across units
    within each build. Missing, conflicting or incomplete evidence for a
    required layout causes a refusal.
 
@@ -2196,6 +2197,18 @@ explains what blocks the delivery and how to proceed (`tools/deliver_units.py`):
    or thread storage, local values in reachable host functions, and types held
    through pointers and containers. If the evidence leaves such a use
    unresolved, the planner refuses the private layout change.
+
+   The reader takes a variable's storage from its DWARF location and the
+   object's symbols. In a function, a location list or a description that
+   reads a register or the frame belongs to an automatic variable, because
+   compilers describe a static variable by its address, its TLS offset or its
+   value. A variable without a location has static storage only if the object
+   defines or refers to a symbol that can belong to it: for a function's
+   variable, a local entity's symbol (`_ZZ<function>E<name>`). Each symbol at
+   a function's address, such as both variants of a constructor, owns the
+   function's variables. The reader cannot tell what a `void*` or an object of
+   a class that the unit only declares holds, so a static variable whose types
+   reach either leaves every private type of its unit unresolved.
 9. Admission: the module's interface record covers the delivered units, and
    the load accepts exactly the headers that differ from the host's record.
 10. The build: the module is linked for an address near the host, and every

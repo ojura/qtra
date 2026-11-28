@@ -4,6 +4,7 @@ from __future__ import annotations
 import dataclasses
 import io
 import pathlib
+import re
 import struct
 from contextlib import contextmanager
 from enum import Enum, auto
@@ -25,7 +26,8 @@ from inline_patch import PatchRefused
 class Layout:
     name: str
     size: int | None
-    members: list[tuple[str, int | None, str]]
+    # A member's byte offset, or the vtable slot that locates a virtual base.
+    members: list[tuple[str, int | str | None, str]]
     # A DWARF 2/3 bit offset is relative to a storage unit, not to the object.
     bit_fields: dict[int, dict[str, str]] = dataclasses.field(default_factory=dict)
     alignment: int | None = None
@@ -82,14 +84,17 @@ class _Place(Enum):
     MEMORY = auto()    # A fixed address in the image or in a thread's storage.
     FRAME = auto()     # An address in this invocation's frame.
     REGISTER = auto()  # A register can also hold a namespace-scope register variable.
+    UNDEFINED = auto()  # An empty description: the compiler did not keep this part.
     VALUE = auto()     # Describes the value, not the variable's storage.
     UNKNOWN = auto()
 
 
-# These three operations take one ULEB128 operand. Some pyelftools releases
-# do not parse them. Decode only those operands here; other instructions and
+# Some pyelftools releases do not parse these operations. The first three take
+# one ULEB128 operand; DW_OP_GNU_uninit takes none and only marks the value as
+# uninitialized. Decode only these operations here; other instructions and
 # their boundaries are read by DWARFExprParser.
 _INDEX_OPERATIONS = {0xa2: "DW_OP_constx", 0xfb: "DW_OP_GNU_addr_index", 0xfc: "DW_OP_GNU_const_index"}
+_MARKER_OPERATIONS = {0xf0: "DW_OP_GNU_uninit"}
 _ADDRESS_OPS = {"DW_OP_addr", "DW_OP_addrx", "DW_OP_GNU_addr_index"}
 _TLS_OPS = {"DW_OP_form_tls_address", "DW_OP_GNU_push_tls_address"}
 _VALUE_OPS = {"DW_OP_stack_value", "DW_OP_implicit_value", "DW_OP_implicit_pointer", "DW_OP_GNU_implicit_pointer"}
@@ -97,12 +102,17 @@ _CONSTANT_OPS = {"DW_OP_const1u", "DW_OP_const1s", "DW_OP_const2u", "DW_OP_const
                  "DW_OP_const4u", "DW_OP_const4s", "DW_OP_const8u", "DW_OP_const8s",
                  "DW_OP_constu", "DW_OP_consts", "DW_OP_constx", "DW_OP_GNU_const_index"}
 _PIECES = {"DW_OP_piece", "DW_OP_bit_piece"}
+_BRANCHES = {"DW_OP_bra", "DW_OP_skip"}
+# Operations that read a register, the frame or a value at the function's entry.
+_REGISTER_OPS = {"DW_OP_fbreg", "DW_OP_call_frame_cfa", "DW_OP_regx", "DW_OP_bregx", "DW_OP_entry_value",
+                 "DW_OP_GNU_entry_value", "DW_OP_regval_type", "DW_OP_GNU_regval_type", "DW_OP_GNU_parameter_ref"}
 
 
 @dataclasses.dataclass(frozen=True)
 class _Op:
     name: str
     args: tuple[Any, ...]
+    offset: int = 0  # the operation's first byte in the expression
 
 
 class _Expressions:
@@ -111,8 +121,8 @@ class _Expressions:
         self.uleb = unit.structs.Dwarf_uleb128("index")
 
     def parse(self, raw: bytes) -> list[_Op]:
-        def ordinary(data: bytes) -> list[_Op]:
-            return [_Op(op.op_name, tuple(op.args)) for op in self.parser.parse_expr(data)]
+        def ordinary(data: bytes, base: int = 0) -> list[_Op]:
+            return [_Op(op.op_name, tuple(op.args), base + op.offset) for op in self.parser.parse_expr(data)]
 
         try:
             return ordinary(raw)
@@ -121,28 +131,32 @@ class _Expressions:
         found = []
         start = 0
         for index, byte in enumerate(raw):
-            if index < start or byte not in _INDEX_OPERATIONS:
+            if index < start or byte not in _INDEX_OPERATIONS.keys() | _MARKER_OPERATIONS.keys():
                 continue
             # A byte with this value can also occur inside another instruction's
             # operands. Consume it only after a sequence of complete instructions.
             try:
-                prefix = ordinary(raw[start:index])
+                prefix = ordinary(raw[start:index], start)
             except (ELFError, KeyError):
+                continue
+            found.extend(prefix)
+            if byte in _MARKER_OPERATIONS:
+                found.append(_Op(_MARKER_OPERATIONS[byte], (), index))
+                start = index + 1
                 continue
             operand = io.BytesIO(raw[index + 1:])
             value = struct_parse(self.uleb, operand)
-            found.extend(prefix)
-            found.append(_Op(_INDEX_OPERATIONS[byte], (value,)))
+            found.append(_Op(_INDEX_OPERATIONS[byte], (value,), index))
             start = index + 1 + operand.tell()
-        found.extend(ordinary(raw[start:]))
+        found.extend(ordinary(raw[start:], start))
         return found
 
 
 def _piece(ops: list[_Op]) -> _Place:
     """An address at the end denotes memory. With DW_OP_stack_value it denotes the value itself."""
-    if not ops or any(op.name in ("DW_OP_bra", "DW_OP_skip") for op in ops):
+    if not ops or any(op.name in _BRANCHES for op in ops):
         return _Place.UNKNOWN
-    names = [op.name for op in ops if op.name != "DW_OP_nop"]
+    names = [op.name for op in ops if op.name not in ("DW_OP_nop", "DW_OP_GNU_uninit")]
     if not names:
         return _Place.UNKNOWN
     if names[-1] in _VALUE_OPS:
@@ -165,16 +179,93 @@ def _piece(ops: list[_Op]) -> _Place:
     return _Place.UNKNOWN
 
 
+def _reads_register(op: _Op) -> bool:
+    return (op.name in _REGISTER_OPS or op.name.removeprefix("DW_OP_reg").isdecimal()
+            or op.name.removeprefix("DW_OP_breg").isdecimal())
+
+
+def _variable_names(demangled: str) -> set[str]:
+    """The source names that a demangled object or TLS symbol can belong to:
+    its last scope component without ABI tags, each name bound by a
+    structured binding declaration, whose hidden object is spelled "[a, b]",
+    and the name of a C function's static variable, which GCC spells "name.N"."""
+    last = re.sub(r"\[abi:[^\]]*\]", "", demangled).rsplit("::", 1)[-1].strip()
+    if last.startswith("[") and last.endswith("]"):
+        return {part.strip() for part in last[1:-1].split(",")} | {last}
+    if "::" not in demangled and (c := re.fullmatch(r"([^.]+)\.\d+", demangled)):
+        return {last, c.group(1)}
+    return {last}
+
+
+def _without_template_arguments(name: str) -> str | None:
+    """A qualified name without its template argument lists and ABI tags, or
+    None when its angle brackets do not balance."""
+    name = re.sub(r"\[abi:[^\]]*\]", "", name)
+    kept = []
+    depth = 0
+    for char in name:
+        if char == "<":
+            depth += 1
+        elif char == ">":
+            depth -= 1
+            if depth < 0:
+                return None
+        elif depth == 0 and not char.isspace():
+            kept.append(char)
+    return "".join(kept) if depth == 0 else None
+
+
+def _template_argument_count(name: str) -> int | None:
+    """The number of template arguments in the first argument list of a
+    name that GCC wrote, or None when its brackets do not balance."""
+    count = depth = 0
+    for char in name[name.index("<"):]:
+        if char in "<([":
+            depth += 1
+            if depth == 1:
+                count = 1
+        elif char in ">)]":
+            depth -= 1
+            if depth == 0:
+                return count if name[name.index("<") + 1:].strip()[:1] != ">" else 0
+        elif char == "," and depth == 1:
+            count += 1
+    return None
+
+
+def _local_entity(symbol: str, demangled: str) -> bool:
+    """Whether a symbol can hold a function's variable with static storage.
+
+    The Itanium C++ ABI mangles such a variable as a local entity of its
+    function, _ZZ<function>E<name>. GCC 13 mangles a static structured binding
+    in a function as _ZNDC...E, without its function, and spells a C
+    function's static variable "name.N"."""
+    return (symbol.startswith("_ZZ") or demangled.rsplit("::", 1)[-1].startswith("[")
+            or re.fullmatch(r"[^.]+\.\d+", symbol) is not None)
+
+
+def _computes_value(ops: list[_Op]) -> bool:
+    """Whether every path through an expression with branches ends at its
+    final DW_OP_stack_value. A branch's two-byte operand counts from the end
+    of the branch operation, which is three bytes long."""
+    last = ops[-1]
+    if last.name != "DW_OP_stack_value" or any(op.name in _PIECES for op in ops):
+        return False
+    return all(0 <= op.offset + 3 + op.args[0] <= last.offset for op in ops if op.name in _BRANCHES)
+
+
 def _places(ops: list[_Op]) -> set[_Place]:
+    if any(op.name in _BRANCHES for op in ops):
+        return {_Place.VALUE if _computes_value(ops) else _Place.UNKNOWN}
     pieces = set()
     begin = 0
     for index, op in enumerate(ops):
         if op.name in _PIECES:
-            pieces.add(_piece(ops[begin:index]))
+            pieces.add(_piece(ops[begin:index]) if begin < index else _Place.UNDEFINED)
             begin = index + 1
-    if begin < len(ops) or not pieces:
+    if begin < len(ops):
         pieces.add(_piece(ops[begin:]))
-    return pieces
+    return pieces or {_Place.UNDEFINED}
 
 
 class _Reader:
@@ -200,10 +291,18 @@ class _Reader:
         symbols = image.table_symbols(".symtab")
         self.pc_symbols, self.duplicate_symbols = self._function_symbols(image, symbols)
         self.complete_symbols = any(section.type == elf_file.SHT_SYMTAB for section in image.sections)
-        self.objects = ({s.name for s in symbols if s.in_section and s.kind in ("OBJECT", "TLS")}
-                        if storage else set())
-        self.object_names: dict[str, set[str]] | None = None
+        common = elf_file.SHN_INDICES.SHN_COMMON
+        self.objects = ({s.name for s in symbols if s.name and s.kind in ("OBJECT", "TLS")
+                         and (s.in_section or s.section == common)} if storage else set())
+        # An undefined symbol is a variable or a function in another object
+        # that this object refers to; its type is usually NOTYPE.
+        self.references = ({s.name for s in symbols if s.name and s.section == elf_file.SHN_UNDEF
+                            and s.kind in ("NOTYPE", "OBJECT", "TLS")} if storage else set())
+        self.object_names: dict[str, set[tuple[str, str]]] | None = None
+        self.local_scopes: set[str] = set()
+        self.concrete_symbols: dict[int, set[str]] | None = None
         self.names: dict[DIE, str] = {}
+        self.naming: set[DIE] = set()
         self.private: dict[DIE, bool] = {}
         self.value_cache: dict[DIE, set[str] | None] = {}
         self.scope_numbers: dict[int, str] = {}
@@ -343,6 +442,47 @@ class _Reader:
         decl = self.declaration(die)
         if decl in self.names:
             return self.names[decl]
+        if decl in self.naming:
+            # A template argument that is declared inside this type's own scope.
+            return self.value(decl, "DW_AT_name") or "?"
+        self.naming.add(decl)
+        try:
+            name = self._qualified(decl)
+        finally:
+            self.naming.discard(decl)
+        self.names[decl] = name
+        return name
+
+    def specialization(self, die: DIE, name: str) -> str:
+        """Spell a class template specialization with the identity of each
+        template argument.
+
+        GCC writes the arguments into the name as source text, so each lambda
+        becomes "<lambda()>" and a local class becomes its function and name;
+        specializations over different lambdas of one function share a name.
+        GCC does not describe an unnamed template parameter. When the
+        specialization lists fewer parameters than the arguments in its name,
+        the identities of the listed ones follow GCC's name ("[with _Tp =
+        ...]"). An argument that the reader does not identify keeps GCC's
+        spelling."""
+        args = []
+        for arg in self.template_args(die):
+            if arg.tag == "DW_TAG_template_type_param":
+                try:
+                    args.append((self.value(arg, "DW_AT_name"), self.type_name(self.typ(arg), set())))
+                except IncompleteDWARF:
+                    return name
+            elif arg.tag == "DW_TAG_template_value_param" and "DW_AT_const_value" in arg.attributes:
+                args.append((self.value(arg, "DW_AT_name"), str(self.value(arg, "DW_AT_const_value"))))
+            else:
+                return name
+        if not args:
+            return name
+        if len(args) == _template_argument_count(name):
+            return name[:name.index("<")] + "<" + ", ".join(value for _, value in args) + ">"
+        return name + " [with " + ", ".join(f"{param or '?'} = {value}" for param, value in args) + "]"
+
+    def _qualified(self, decl: DIE) -> str:
         path = []
         within_function = False
         chain = []
@@ -364,8 +504,14 @@ class _Reader:
                 if linkage:
                     path = [linkage]
                 else:
-                    # An internal overload need not have a linkage name in the
-                    # DIE. Keep its formal parameter types as part of its scope.
+                    # GCC writes DW_AT_linkage_name only for a function with
+                    # external linkage. Keep an internal function's formal
+                    # parameter types as part of its scope, and its class,
+                    # which is not among the DIE's parents when the member
+                    # function is defined outside the class.
+                    owner = self.parent(function)
+                    if owner is not None and owner.tag in _CLASSES:
+                        path = [self.qualified(owner)]
                     params = [self.type_name(self.typ(c), set()) if self.typ(c) else "?" for c in function.iter_children()
                               if c.tag == "DW_TAG_formal_parameter"]
                     path.append((self.value(function, "DW_AT_name") or "(unnamed function)") + "(" + ",".join(params) + ")")
@@ -374,10 +520,10 @@ class _Reader:
                 path.append(self.scope_component(node))
             elif tag in _LAYOUTS | {"DW_TAG_typedef"}:
                 name = self.value(node, "DW_AT_name")
+                if name and "<" in name and tag in _CLASSES:
+                    name = self.specialization(node, name)
                 path.append(self.scope_component(node) if within_function or not name else name)
-        name = "::".join(path)
-        self.names[decl] = name
-        return name
+        return "::".join(path)
 
     def scope_function(self, die: DIE) -> DIE | None:
         node = self.parent(die)
@@ -493,7 +639,7 @@ class _Reader:
                                   signed=encoding in (ENUM_DW_ATE["DW_ATE_signed"], ENUM_DW_ATE["DW_ATE_signed_char"]))
         return self.integer(child, "DW_AT_const_value")
 
-    def member_offset(self, die: DIE) -> int | None:
+    def member_offset(self, die: DIE) -> int | str | None:
         key = "DW_AT_data_member_location"
         if key not in die.attributes:
             # DW_AT_data_bit_offset already locates a bit-field in the object.
@@ -506,6 +652,19 @@ class _Reader:
         # 2 describes an ordinary field by adding its constant byte offset.
         if all(op.name in ("DW_OP_plus_uconst", "DW_OP_nop") for op in ops):
             return sum(op.args[0] for op in ops if op.name == "DW_OP_plus_uconst")
+        # The Itanium C++ ABI places a virtual base where the object's vtable
+        # says: the vtable pointer, less the base's slot distance, holds the
+        # offset to add. The slot and the class's own layout determine the
+        # place, so the slot identifies it for a comparison between builds.
+        names = [op.name for op in ops]
+        if (names[:2] == ["DW_OP_dup", "DW_OP_deref"] and names[3:] == ["DW_OP_minus", "DW_OP_deref", "DW_OP_plus"]
+                and len(names) == 6):
+            slot = ops[2]
+            distance = (int(slot.name.removeprefix("DW_OP_lit")) if slot.name.removeprefix("DW_OP_lit").isdecimal()
+                        else slot.args[0] if slot.name in _CONSTANT_OPS - {"DW_OP_constx", "DW_OP_GNU_const_index"}
+                        else None)
+            if distance is not None:
+                return f"virtual base at vtable slot -{distance}"
         raise IncompleteDWARF("the byte offset depends on the object: " + ", ".join(op.name for op in ops))
 
     def layouts(self) -> dict[str, Layout]:
@@ -575,15 +734,19 @@ class _Reader:
         return result
 
     def descriptions(self, die: DIE) -> Iterator[list[_Op]]:
+        yield from self.location(die)[0]
+
+    def location(self, die: DIE) -> tuple[list[list[_Op]], bool]:
+        """The expressions of a variable's location, and whether they form a location list."""
         source = self.source(die, "DW_AT_location")
         if source is None:
-            return
+            return [], False
         attr = source.attributes["DW_AT_location"]
         loc = self.locations.parse_from_attribute(attr, source.cu["version"], source)
         entries = (loc,) if isinstance(loc, LocationExpr) else loc
-        for entry in entries:
-            if isinstance(entry, (LocationEntry, LocationExpr)):
-                yield self.expressions[source.cu.cu_offset].parse(bytes(entry.loc_expr))
+        parse = self.expressions[source.cu.cu_offset].parse
+        return ([parse(bytes(entry.loc_expr)) for entry in entries if isinstance(entry, (LocationEntry, LocationExpr))],
+                not isinstance(loc, LocationExpr))
 
     def value_types(self, root: DIE | None) -> set[str] | None:
         if root is None:
@@ -615,6 +778,10 @@ class _Reader:
                                 and not self.value(c, "DW_AT_external") and not self.value(c, "DW_AT_declaration"))
                 elif die.tag in _WRAPPED or die.tag in ("DW_TAG_array_type", "DW_TAG_typedef"):
                     work.append(self.typ(die))
+                elif die.tag == "DW_TAG_ptr_to_member_type":
+                    # A pointer to a member reaches no object, but its value
+                    # depends on the layout of the member's class.
+                    found.add(self.qualified(self.reference(die, "DW_AT_containing_type")))
                 else:
                     break
             else:
@@ -623,8 +790,45 @@ class _Reader:
                 self.value_cache[root] = None
         return self.value_cache[root]
 
+    def symbol_names(self) -> dict[str, set[tuple[str, str]]]:
+        """Each object or TLS symbol that this object defines or refers to, with
+        its demangled name, by the source names it can belong to."""
+        if self.object_names is None:
+            self.object_names = {}
+            for symbol in self.objects | self.references:
+                try:
+                    full = demangle(symbol)
+                except (OSError, ValueError, AttributeError):
+                    self.complete_symbols = False
+                    continue
+                for base in _variable_names(full):
+                    self.object_names.setdefault(base, set()).add((symbol, full))
+                if _local_entity(symbol, full):
+                    self.local_scopes.add(full.rsplit("::", 1)[0] if symbol.startswith("_ZZ") else "")
+        return self.object_names
+
+    def function_names(self, function: DIE) -> set[str]:
+        """The demangled names of a function: its linkage name, and the
+        symbols at the code of each of its concrete instances, without the
+        suffix of a clone (" [clone .constprop.0]")."""
+        if self.concrete_symbols is None:
+            self.concrete_symbols = {}
+            for offset, symbols in self.pc_symbols.items():
+                for source in self.sources(self.dies[offset]):
+                    self.concrete_symbols.setdefault(source.offset, set()).update(symbols)
+        symbols = set(self.concrete_symbols.get(function.offset, ()))
+        symbols.update(linkage for source in self.sources(function) if (linkage := self.linkage(source)))
+        names = set()
+        for symbol in symbols:
+            try:
+                names.add(re.sub(r"( \[clone [^\]]*\])+$", "", demangle(symbol)))
+            except (OSError, ValueError, AttributeError):
+                pass
+        return names
+
     def symbol_storage(self, die: DIE, decl: DIE) -> bool | None:
-        """Whether a defined object or TLS symbol belongs to this variable.
+        """Whether an object or TLS symbol that this object defines or refers
+        to belongs to this variable.
 
         GCC can describe both an address-taken constexpr and a constant it
         folded away by DW_AT_const_value alone. A namespace-scope variable
@@ -632,18 +836,42 @@ class _Reader:
         """
         linkage = self.linkage(die)
         if linkage:
-            return True if linkage in self.objects else False if self.complete_symbols else None
-        if self.object_names is None:
-            self.object_names = {}
-            for symbol in self.objects:
-                try:
-                    full = demangle(symbol)
-                except (OSError, ValueError, AttributeError):
-                    self.complete_symbols = False
-                    continue
-                self.object_names.setdefault(full.rsplit("::", 1)[-1], set()).add(full)
+            if linkage in self.objects or linkage in self.references:
+                return True
+            return False if self.complete_symbols else None
+        names = self.symbol_names()
         name = self.value(die, "DW_AT_name")
-        matches = self.object_names.get(name)
+        owner = self.scope_function(decl)
+        if owner is not None:
+            functions = self.function_names(owner)
+            if not name:
+                # An unnamed variable, such as the object of a structured
+                # binding. A function's variable with static storage has a
+                # symbol of the function's local entities, or one that omits
+                # the function: GCC 13's static structured binding, or a C
+                # static variable. "" in local_scopes stands for the latter.
+                if self.complete_symbols and functions and not (functions | {""}) & self.local_scopes:
+                    return False
+                return None
+            local = {(symbol, full) for symbol, full in names.get(name, ()) if _local_entity(symbol, full)}
+            if not local:
+                # The test is the name alone, so it does not depend on how the
+                # demangler and the DWARF producer spell scopes and types.
+                return False if self.complete_symbols else None
+            spellings = set(functions)
+            parent = self.parent(decl)
+            if parent is not None and parent.tag == "DW_TAG_subprogram":
+                spellings.add(self.qualified(parent))
+            if any(function + "::" + name == full for function in spellings for _, full in local):
+                return True
+            # _ZZ<function>E<name> demangles to "<function>::<name>", without
+            # a block's discriminator, so these symbols belong to other
+            # functions. An internal function without an out-of-line copy has
+            # neither a linkage name nor a symbol to compare with.
+            if functions and self.complete_symbols and all(symbol.startswith("_ZZ") for symbol, _ in local):
+                return False
+            return None
+        matches = {full for _, full in names.get(name, ())}
         if not matches:
             return False if self.complete_symbols and name else None
         parent = self.parent(decl)
@@ -653,19 +881,13 @@ class _Reader:
         full = scope + "::" + name if scope else name
         if full in matches:
             return True
-        owner = self.scope_function(decl)
-        if owner is not None:
-            symbol = self.linkage(owner)
-            if symbol:
-                try:
-                    if demangle(symbol) + "::" + name in matches:
-                        return True
-                except (OSError, ValueError, AttributeError):
-                    return None
-            # A block discriminator or an internal function without a linkage
-            # name can prevent an exact match with the demangler's spelling.
-            return None
-        return False if self.complete_symbols else None
+        # The demangler and the DWARF producer can spell a template argument
+        # differently ("long" and "long int"), so only a symbol in another
+        # scope, apart from template arguments, belongs to another variable.
+        key = _without_template_arguments(full)
+        if key is not None and all(_without_template_arguments(m) not in (key, None) for m in matches):
+            return False if self.complete_symbols else None
+        return None
 
     def storage(self, die: DIE) -> tuple[str, str]:
         decl = self.declaration(die)
@@ -673,16 +895,24 @@ class _Reader:
         linkage = self.linkage(die)
         if linkage and linkage in self.objects:
             return "persistent", ""
+        places = set()
         if self.source(die, "DW_AT_location") is not None:
             try:
-                places = {place for ops in self.descriptions(die) for place in _places(ops)}
+                descriptions, listed = self.location(die)
+                places = {place for ops in descriptions for place in _places(ops)} - {_Place.UNDEFINED}
             except (KeyError, NotImplementedError, ValueError) as exc:
                 return "unknown", f"the location description is not understood ({exc})"
-            if places == {_Place.MEMORY} or (global_scope and places and places <= {_Place.MEMORY, _Place.REGISTER}):
-                return "persistent", ""
-            if not global_scope and places & {_Place.FRAME, _Place.REGISTER} and places <= {
-                    _Place.VALUE, _Place.FRAME, _Place.REGISTER}:
+            # GCC writes a location list only from its variable tracking, which
+            # does not track a variable with static storage (track_expr_p in
+            # var-tracking.cc), and Clang writes one only for a local variable.
+            # Both describe a variable with static storage by its address, its
+            # TLS offset or its constant value, never relative to a register
+            # or to the frame.
+            if not global_scope and (listed or any(_reads_register(op) for ops in descriptions for op in ops)):
                 return "automatic", ""
+        if places:
+            if places == {_Place.MEMORY} or (global_scope and places <= {_Place.MEMORY, _Place.REGISTER}):
+                return "persistent", ""
             if places != {_Place.VALUE}:
                 return "unknown", "the location descriptions do not establish the variable's storage duration"
             value_only = True
@@ -691,8 +921,11 @@ class _Reader:
         backed = self.symbol_storage(die, decl)
         if backed:
             return "persistent", ""
-        if value_only and backed is False:
-            return "value", ""
+        # A variable with static or thread storage that the object stores or
+        # refers to has a defined or an undefined symbol. Without one that can
+        # belong to it, the object neither stores the variable nor refers to it.
+        if backed is False:
+            return ("value" if value_only else "absent"), ""
         if value_only:
             return "unknown", "the debug entry gives a value, but its backing storage could not be identified"
         return "unknown", "the definition does not describe its storage"
@@ -739,19 +972,35 @@ class _Reader:
         found.update(dict.fromkeys(self.duplicate_symbols))
         return found
 
+    def code_names(self, die: DIE) -> set[str]:
+        """Every symbol whose code is this concrete subprogram.
+
+        Symbols at one address in one section run the same instructions: the
+        complete and base object variants of a constructor or destructor, and
+        functions merged by identical code folding. Each of them runs the
+        variables that this DIE describes. A name defined in several places
+        also collects the variables of each of its bodies."""
+        names = self.pc_symbols.get(die.offset)
+        if names:
+            return set(names)
+        name = self.linkage(die) or self.value(die, "DW_AT_name")
+        return {name} if name else set()
+
     def evidence(self) -> LocalEvidence:
         result = LocalEvidence()
-        functions = {}
+        functions: dict[int, set[str]] = {}
         for die in self.dies.values():
             if die.tag == "DW_TAG_subprogram" and ("DW_AT_low_pc" in die.attributes or "DW_AT_ranges" in die.attributes):
-                name = self.function(die)
-                if not name:
+                names = self.code_names(die)
+                if not names:
                     result.unowned = True
                     continue
-                functions[die.offset] = name
-                values = result.functions.setdefault(name, [])
-                if typ := self.typ(die):
-                    values.append(("return value", self.value_types(typ)))
+                functions[die.offset] = names
+                returned = self.value_types(typ) if (typ := self.typ(die)) else None
+                for name in names:
+                    values = result.functions.setdefault(name, [])
+                    if typ:
+                        values.append(("return value", returned))
         for die in self.dies.values():
             if die.tag not in ("DW_TAG_variable", "DW_TAG_formal_parameter"):
                 continue
@@ -770,11 +1019,11 @@ class _Reader:
                     if owner is None or owner.offset in functions or self.source(die, "DW_AT_location") is not None:
                         result.uncertain_storage.append((name, self.value_types(self.typ(die)), why))
             if owner is not None and owner.offset in functions:
-                function = functions[owner.offset]
                 types = self.value_types(self.typ(die))
-                result.functions[function].append((name, types))
-                if types is None and die.tag == "DW_TAG_formal_parameter":
-                    result.opaque_parameters.add(function)
+                for function in functions[owner.offset]:
+                    result.functions[function].append((name, types))
+                    if types is None and die.tag == "DW_TAG_formal_parameter":
+                        result.opaque_parameters.add(function)
         return result
 
 
