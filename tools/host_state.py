@@ -1,101 +1,113 @@
-"""What a change to a running host keeps, read before the change and after it.
+"""Check the state kept by a change to a running host, by reading the host
+before the change and after it.
 
 agentctl's reload, up and patch --deliver change a host by loading modules,
-handing generations over and binding functions. Each reads the host once before
-its first write and once after its last (Watch), and compares the two readings
-under one set of rules. The rules of the core hold for every application:
+handing generations over and binding functions. Each of these commands reads
+the host once before its first write and once after its last write (Watch),
+and compares the two readings under one set of rules. The core's rules apply
+to every application:
 
-  host           the same process: hello's pid, name, build id, ABI and
-                 protocol versions, user and socket, and the trap gateways'
-                 handler, are equal; their counts of sites and traps do not fall.
+  host           the host is the same process: hello's pid, name, build id,
+                 ABI and protocol versions, user and socket, and the trap
+                 gateways' handler are equal, and the gateways' counts of sites
+                 and traps do not fall.
   stayed         every module that was not replaced is identical in every
-                 field module.list reports, and every module that appeared is
-                 one the change reports loading.
-  successor:<n>  the module of descriptor name n that the change replaced or
-                 loaded is the installed generation of its name
-                 (agentctl.current_generation), was admitted by its interface
-                 record (or as its predecessor was), and ran under the executor
-                 its descriptor declares (or, declaring none, the one its
-                 predecessor ran under). A generation selected by
-                 snippet.replace (mode "coordinated") did not run; its
-                 executor is the one it declares, which the host required to
-                 equal its predecessor's.
-  patch.entries  every entry patch.entries lists is unchanged field for field,
-                 except trapsTaken, which counts calls and does not fall, and
-                 except the entries whose bindings belong to a module the
-                 change replaced by releasing it first, or to a module the
-                 change loaded and ran: there each binding of a replaced module
-                 belongs to its successor, every other binding stays, and a
-                 binding added belongs to a module the change loaded and ran.
-                 A replaced module's bindings include those of the module
-                 whose file module.list reports as its runtimePath, whose
-                 runtime it took over in an earlier coordinated replacement.
-                 A coordinated replacement (snippet.replace) keeps every
-                 binding as it was, the runtime's binding id, owner and
-                 selected function included, and its successor, which did not
-                 run, adds none. An entry that appears belongs only to modules
-                 the change loaded and ran.
+                 field reported by module.list, and the change reports loading
+                 every module that appeared.
+  successor:<n>  the module with descriptor name n, loaded by the change as a
+                 replacement or as a new module, is the installed generation
+                 of its name (agentctl.current_generation). It was admitted by
+                 its interface record, or accepted, or admitted the same way as
+                 its predecessor, and it ran under the executor declared in its
+                 descriptor or, when the descriptor does not declare one, under
+                 the executor of its predecessor. A generation selected by
+                 snippet.replace (mode "coordinated") did not run. Its executor
+                 is the one declared in its descriptor, and the host required
+                 that executor to equal the predecessor's.
+  patch.entries  every entry listed by patch.entries is unchanged field for
+                 field, with two exceptions. trapsTaken counts calls, and it
+                 must not fall. The other exception is an entry whose bindings
+                 belong to a module replaced by the change after being released
+                 first, or to a module loaded and run by the change. In such an
+                 entry, each binding of a replaced module must belong to its
+                 successor, every other binding must stay, and an added binding
+                 must belong to a module loaded and run by the change. A
+                 replaced module's bindings include those of the module at its
+                 runtimePath in module.list: in an earlier coordinated
+                 replacement, the replaced module took over the runtime of that
+                 module. A coordinated replacement (snippet.replace) keeps
+                 every binding as it was, including the runtime's binding id,
+                 owner and selected function. Its successor did not run, so it
+                 does not add a binding. Every binding of an entry that appears
+                 must belong to a module loaded and run by the change.
   shared.index   the index of shared objects (include/agent/shared_object.h)
                  holds one identity per object name: modules do not join an
-                 object at two identities, and module.list marks no share as
-                 split, unless the change allowed a split
-                 (--allow-layout-split); and an identity no module joins is
-                 gone once another identity of its name has joiners. Every
-                 join belongs to a loaded module that is the installed
-                 generation of its name, or did already before the change; and
-                 an object that had joiners before has joiners after.
+                 object at two identities, and module.list does not mark any
+                 share as split, unless the change allowed a split
+                 (--allow-layout-split). An identity without joiners must be
+                 gone from the index once another identity of the same object
+                 has joiners. Every join belongs to a loaded module that is the
+                 installed generation of its name, unless the join already
+                 broke this rule before the change. An object that had joiners
+                 before the change still has joiners after it.
 
-What an application's state keeps is declared by each module, in its source,
-beside the code that produces it (QTRA_KEEP, include/agent/module_handover.h):
+Each module declares in its source, beside the code that produces its state,
+which parts of that state a change must keep (QTRA_KEEP,
+include/agent/module_handover.h):
 
     QTRA_KEEP(R"({"objects": ["registry", "port/engine"],
                   "requests": [{"request": {"status": true},
                                 "fields": {"counts.steps": "rising", "list.*": "equal",
                                            "clock": "changes"}}]})");
 
-The build copies it into the module's interface record ("keep",
+The build copies the declaration into the module's interface record ("keep";
 module_interface.keep_declaration checks its form), and each reading reads it
-from the file of every installed generation, so every change checks what the
-code running in the host declares, with no manifest:
+from the file of every installed generation. Every change therefore checks the
+declarations of the code that runs in the host, without a separate manifest:
 
-  objects   each named by its object name, or by a path of object names whose
-            first is found by name and each next is a direct child of the one
-            before it. It keeps its id and its address (object.describe).
-            Check object:<name>. The objects every installed generation and
-            every file the change loads declare are read before and after.
+  objects   each identified by its object name, or by a path of object names:
+            the first is found by name, and each later one is a direct child
+            of the one before it. The object must keep its id and its address
+            (object.describe). The check is object:<name>. The objects
+            declared by every installed generation and by every file loaded
+            by the change are read before and after the change.
   requests  a request sent to the module's installed generation, and fields
-            of its answer, each a dotted path ("*" stands for every key of an
-            object or index of a list, compared where both answers have it),
-            with a rule (module_interface.KEEP_RULES):
-              equal    the value after equals the value before;
-              rising   a number that is the same or larger after, which a
-                       count that is carried over and only grows is;
+            of its answer, each a dotted path with a rule
+            (module_interface.KEEP_RULES). "*" in a path matches every key of
+            an object and every index of a list, and a key is compared where
+            both answers have it. The rules are:
+              equal    the value after the change equals the value before;
+              rising   the number after the change is the same as or larger
+                       than the number before, as for a count that is handed
+                       over between generations and only grows;
               changes  the value may change; both values are reported.
-            Each reading sends a generation the requests it declares itself.
-            A field the generation installed after the change declares is
-            checked; it is not compared when the generation installed before
-            it declared no such request, or answered without the field, as a
-            generation older than the declaration does. Check <descriptor
-            name>#<field>.
+            Each reading sends each generation the requests declared by that
+            generation itself. A field declared by the generation installed
+            after the change is checked. The field is not compared when the
+            generation installed before the change did not declare the
+            request, or answered without the field, as a generation older than
+            the declaration does. The check is <descriptor name>#<field>.
 
 The requests must only read. A module's run marks its generation installed
-and writes its handover (include/agent/module_handover.h), so each module the
-checks read answers a request that changes nothing: {"handover": true}, which
-the conventions define, or {"status": true}, which answers a module's status
-the same way; a generation built before its module declared anything is sent
-nothing. The host records every run of a module (module.list's
-lastExecutor, lastAttemptedExecutor, hadSuccessfulRun, hadAttemptedRun and the
-target fields) and publishes its operation's events. A request leaves that
-record as it was only on a generation whose last run succeeded under the
-executor it declares, so a reading sends the requests to such a generation
-alone; a generation that has not run, as a coordinated replacement's successor
-has not, is not asked, and its fields are not compared. Before the change the requests are sent first and the host read after
-them; after the change the host is read first and the requests sent after, so
-the requests of the checks themselves never fall between the two readings.
+and writes its handover (include/agent/module_handover.h), so every module
+read by the checks must answer a request that leaves its state unchanged:
+either {"handover": true}, defined by the conventions, or {"status": true},
+answered with the module's status in the same way. A generation built before
+its module had a declaration is not sent a request. The host records every
+run of a module (module.list's lastExecutor, lastAttemptedExecutor,
+hadSuccessfulRun, hadAttemptedRun and the target fields) and publishes the
+events of its operation. A request leaves that record unchanged only on a
+generation whose last run succeeded under its declared executor, so a reading
+sends the requests only to such a generation. A generation that has not run,
+such as a coordinated replacement's successor, is not asked, and its fields
+are not compared. Before the change, the requests are sent first and the host
+is read after them; after the change, the host is read first and the requests
+are sent after it. The checks' own requests are therefore never between the
+two readings.
 
-A change that is planned to alter something a check covers states it
-(--expect-change <check>): that check then passes when the value changed, and
-fails when it stayed as it was.
+A change planned to alter a value covered by a check states this with
+--expect-change <check>: that check then passes when the value changed, and
+fails when the value stayed as it was.
 """
 
 from __future__ import annotations
@@ -119,15 +131,16 @@ GENERIC = {
                     "join held by an installed generation, and every object that had joiners still has them",
 }
 
-# hello's fields that identify the host process, and those that count.
+# The fields of hello that identify the host process (HOST_EQUAL), and the
+# fields that count (HOST_RISING).
 HOST_EQUAL = ("pid", "name", "buildId", "agentAbi", "protocolVersion", "uid", "socket",
               "trapGateways.handlerInstalled", "trapGateways.sigtrapAction")
 HOST_RISING = ("trapGateways.sites", "trapGateways.trapsTaken")
-# patch.entries fields that count while nothing is written (patch_service.cpp,
-# trapEntries): the traps taken at a site.
+# The patch.entries fields that keep counting while the entries are not
+# written (patch_service.cpp, trapEntries): the traps taken at a site.
 ENTRY_RISING = ("trapsTaken",)
-# The fields of a touched entry that must stay as they were besides its key: a
-# rebind must leave the mapping read-only.
+# The fields of an entry rebound by the change that must stay as they were,
+# besides the entry's key: a rebind must leave the mapping read-only.
 ENTRY_KEPT = ("mappingLeftWritable",)
 
 _ABSENT = object()
@@ -146,9 +159,9 @@ def successor_check(name: str) -> str:
 
 
 def path_values(value: Any, path: str) -> dict[str, Any]:
-    """Each concrete path a dotted field path reaches in `value`, with what it
-    holds there, or _ABSENT. "*" stands for every key of an object or index of
-    a list."""
+    """Return each concrete path matched by a dotted field path in `value`,
+    with the value found there or _ABSENT. "*" matches every key of an object
+    and every index of a list."""
     found = {"": value}
     for part in path.split("."):
         nxt: dict[str, Any] = {}
@@ -188,7 +201,8 @@ def number(value: Any) -> float | None:
 
 
 def compare_value(rule: str, before: Any, after: Any) -> tuple[bool, str | None]:
-    """Whether a value kept its rule, and what is wrong when it did not."""
+    """Return whether a value kept its rule, and what is wrong when it did
+    not."""
     if rule == "changes":
         return True, None
     if rule == "equal":
@@ -200,9 +214,9 @@ def compare_value(rule: str, before: Any, after: Any) -> tuple[bool, str | None]
 
 
 def entry_key(entry: Mapping[str, Any]) -> tuple:
-    """What identifies an entry of patch.entries from one reading to the next:
-    a slot by its caller, symbol, call kind and original target; an entry or a
-    trap site by its kind and address."""
+    """Return the key that identifies an entry of patch.entries from one
+    reading to the next: a slot by its caller, symbol, call kind and original
+    target, and an entry or a trap site by its kind and address."""
     if entry.get("kind") == "slot":
         return ("slot", entry.get("caller"), entry.get("symbol"), entry.get("callKind"), entry.get("original"))
     return (entry.get("kind") or "entry", entry.get("entry"))
@@ -215,9 +229,9 @@ def entry_label(entry: Mapping[str, Any]) -> str:
 
 
 def entry_owners(entry: Mapping[str, Any]) -> list[str]:
-    """The modules whose live bindings the entry holds: every binding of an
-    entry or a trap site, and the selected binding of a slot, which is the
-    only one a slot lists."""
+    """Return the modules that own the entry's live bindings: the owner of
+    every binding of an entry or a trap site, and the owner of a slot's
+    selected binding, the only binding listed for a slot."""
     if isinstance(entry.get("bindings"), list):
         return [str(b.get("owner")) for b in entry["bindings"]]
     if entry.get("liveBindings") and str(entry.get("selectedOwner") or "0") != "0":
@@ -234,8 +248,9 @@ def grouped(entries: Iterable[Mapping[str, Any]]) -> dict[tuple, list[Mapping[st
 
 def field_differences(before: Mapping[str, Any], after: Mapping[str, Any], *, rising: Iterable[str] = (),
                       only: Iterable[str] | None = None) -> list[dict]:
-    """The fields of two objects that differ, a field in `rising` compared as
-    a count that does not fall; with `only`, those fields alone."""
+    """Return the fields that differ between two objects. A field in `rising`
+    is compared as a count that must not fall. With `only`, only those fields
+    are compared."""
     rising = set(rising)
     names = list(only) if only is not None else sorted(set(before) | set(after))
     found = []
@@ -249,10 +264,10 @@ def field_differences(before: Mapping[str, Any], after: Mapping[str, Any], *, ri
 
 
 def changes_from(results: Iterable[Mapping[str, Any]]) -> list[dict]:
-    """What a reload or a bring-up changed, from its per-module results: the
-    module each loaded ("new"), the generation it replaces ("old", or None),
-    whether the old one was handed over or selected away, the mode and whether
-    the new one is installed."""
+    """Return the changes made by a reload or a bring-up, from its per-module
+    results: the module loaded for each result ("new"), the generation it
+    replaces ("old", or None), whether the old one was handed over or selected
+    away ("replaced"), the mode, and whether the new one is installed."""
     found = []
     for result in results:
         loaded = result.get("loaded") or {}
@@ -269,13 +284,13 @@ def changes_from(results: Iterable[Mapping[str, Any]]) -> list[dict]:
 
 
 def unrun_reason(module: Mapping[str, Any]) -> str | None:
-    """Why a reading does not send a generation its declared requests, or
-    None. The host records every run (module.list's hadSuccessfulRun,
-    lastExecutor and the rest), so a request leaves that record as it was
-    only on a generation whose last run succeeded under the executor it
-    declares, which the request runs under too. A generation that has not run
-    successfully, such as one snippet.replace selected without running it,
-    would get its first run record from the request."""
+    """Return why a reading does not send a generation its declared requests,
+    or None when it sends them. The host records every run (module.list's
+    hadSuccessfulRun, lastExecutor and the rest), so a request leaves that
+    record unchanged only on a generation whose last run succeeded under its
+    declared executor; the request runs under that executor too. A generation
+    that has not run successfully, such as one selected by snippet.replace
+    without running it, would get its first run record from the request."""
     if not module.get("hadSuccessfulRun"):
         return ("this generation has not run successfully (a coordinated replacement selects it without running "
                 "it), so a request would give it its first run record")
@@ -290,10 +305,11 @@ def request_key(request: Mapping[str, Any]) -> str:
 
 
 class Watch:
-    """The two readings of one change and their comparison. prepare() reads
-    what the files the change loads declare, and refuses an --expect-change
-    that names no check, before anything is written; before() is taken once,
-    by whichever step writes first; after() reads again and compares."""
+    """The two readings of one change, and their comparison. Before anything
+    is written, prepare() reads the declarations in the files loaded by the
+    change and refuses an --expect-change that does not match any check.
+    before() is taken once, by whichever step writes first, and after() reads
+    again and compares."""
 
     def __init__(self, client: Any, *, expect: Iterable[str] = (), allow_split: bool = False,
                  timeout: float = 10.0) -> None:
@@ -304,9 +320,9 @@ class Watch:
         self.first: dict | None = None
         self.incoming: list[dict] = []
         self.records: dict[str, dict | None] = {}
-        # Why the host is not read further: a request that timed out says the
-        # host does not answer within the timeout, and every further request
-        # would wait as long.
+        # Why the host is not read further. A request that timed out shows
+        # that the host does not answer within the timeout, and every further
+        # request would wait as long.
         self.broken: str | None = None
 
     @property
@@ -314,8 +330,8 @@ class Watch:
         return self.first is not None
 
     def declared(self, path: str | Path | None) -> dict | None:
-        """What the module in the file at `path` declares a change keeps of it
-        (its interface record's "keep"), or None; each file is read once."""
+        """Return the keep declaration of the module in the file at `path` (its
+        interface record's "keep"), or None. Each file is read once."""
         import module_interface  # noqa: PLC0415
         key = str(path or "")
         if key not in self.records:
@@ -326,8 +342,8 @@ class Watch:
         return self.records[key]
 
     def installed_declarations(self) -> dict[str, dict]:
-        """What each installed generation of the host declares, by descriptor
-        name; empty without a host."""
+        """Return the declaration of each installed generation of the host, by
+        descriptor name, or an empty dict without a host."""
         if self.client is None:
             return {}
         reading: dict = {"errors": {}}
@@ -335,9 +351,10 @@ class Watch:
         return reading["declared"]
 
     def prepare(self, incoming: Iterable[Mapping[str, Any]]) -> None:
-        """Takes the modules the change loads, each {"name": descriptor name or
-        None, "file": path}, and refuses an --expect-change that names no check
-        this change could run, before anything is written."""
+        """Take the modules loaded by the change, each {"name": descriptor name
+        or None, "file": path}. Before anything is written, refuse an
+        --expect-change that does not match any check available to this
+        change."""
         self.incoming = [{"name": m.get("name"), "file": str(m["file"])} for m in incoming]
         known = {check["check"] for check in self.plan()["checks"] if "<" not in check["check"]}
         unnamed = {field for m in self.incoming if not m["name"]
@@ -353,9 +370,10 @@ class Watch:
                              "this change declares")
 
     def plan(self) -> dict:
-        """The checks a change would run and the requests its readings would
-        send, from what the installed generations and the files the change
-        loads declare. A module not loaded yet is named by its file."""
+        """Return the checks of a change and the requests to be sent by its
+        readings, from the declarations of the installed generations and of the
+        files loaded by the change. A module that is not loaded yet is
+        identified by its file."""
         declared = self.installed_declarations()
         for module in self.incoming:
             keep = self.declared(module["file"])
@@ -381,7 +399,7 @@ class Watch:
         return {"checks": checks, "requests": requests}
 
     def before(self) -> None:
-        """The reading before the first write. A request that timed out
+        """Take the reading before the first write. A request that times out
         stops the change before it writes anything."""
         if self.first is None:
             self.first = self.reading(requests_first=True)
@@ -389,10 +407,12 @@ class Watch:
                 raise TimeoutError(f"the host was read before the change and {self.broken}; nothing was written")
 
     def after(self, changes: list[dict], *, unreported: str | None = None) -> dict:
-        """The checks section: each check's outcome, the requests each reading
-        sent, and, when a check failed, what the change replaced, from where,
-        and the handovers, so it can be taken back. `unreported` says why the
-        change's own report is missing, when it stopped with an error."""
+        """Read the host again, compare, and return the checks section: each
+        check's outcome, the requests sent by each reading, and, when a check
+        failed, the generations replaced by the change, their files and the
+        handovers, so the change can be taken back. `unreported` says why the
+        change's own report is missing when the change stopped with an
+        error."""
         if self.first is None:
             return {"passed": True, "results": [], "note": "the host was not read before a write, so nothing was "
                                                            "compared"}
@@ -417,8 +437,9 @@ class Watch:
         return section
 
     def judged(self, name: str, outcome: dict) -> dict:
-        """A comparison's outcome under --expect-change: an expected change
-        passes when the check found a difference, and fails when it did not."""
+        """Return a comparison's outcome under --expect-change: an expected
+        change passes when the check found a difference, and fails when it did
+        not."""
         result = {"check": name, **outcome}
         if name not in self.expect or outcome["outcome"] == "not compared":
             return result
@@ -457,8 +478,8 @@ class Watch:
         return reading.get(name)
 
     def installed(self, reading: dict) -> dict:
-        """module.list, the installed generation of every descriptor name, and
-        what each of them declares."""
+        """Read module.list, the installed generation of every descriptor
+        name, and the declaration of each of them."""
         from agentctl import current_generation  # noqa: PLC0415
         self.read(reading, "modules", lambda: self.client.request("module.list"))
         snippets = [m for m in reading.get("modules") or [] if isinstance(m, dict) and m.get("kind") == "snippet"]
@@ -475,10 +496,11 @@ class Watch:
         return reading
 
     def state(self, reading: dict) -> dict:
-        """hello, patch.entries, the index, and the objects declared by the
-        installed generations and by the files the change loads. module.list
-        is read again here, after the requests of a reading that sends them
-        first, so the run records they leave are in both readings."""
+        """Read hello, patch.entries, the index, and the objects declared by
+        the installed generations and by the files loaded by the change.
+        module.list is read again here, after the requests of a reading that
+        sends them first, so the run records left by those requests are in
+        both readings."""
         from agentctl import shared_index  # noqa: PLC0415
         self.read(reading, "hello", lambda: self.client.request("hello", {}))
         self.read(reading, "modules", lambda: self.client.request("module.list"))
@@ -493,8 +515,8 @@ class Watch:
         return reading
 
     def find_object(self, name: str) -> dict:
-        """The id, address and class of a named object, or why it was not
-        found."""
+        """Return the id, address and class of the object with this name or
+        path, or why it was not found."""
         from agentctl import ProtocolError  # noqa: PLC0415
         parts = [part for part in name.split("/") if part]
         try:
@@ -510,8 +532,9 @@ class Watch:
         return {"id": str(found.get("id")), "address": found.get("address"), "class": found.get("class")}
 
     def answers(self, reading: dict) -> dict:
-        """Each request an installed generation declares, sent to it, with the
-        answer or why there is none, by descriptor name and request."""
+        """Send each installed generation the requests declared by it, and
+        record each answer, or the reason an answer is missing, by descriptor
+        name and request."""
         from agentctl import ProtocolError, run_snippet  # noqa: PLC0415
         reading["answers"], reading["sent"] = {}, []
         if reading["declared"] and not self.broken:
@@ -548,8 +571,8 @@ class Watch:
 
 
 class Comparison:
-    """The checks of one change, from its two readings and what it reports
-    having changed."""
+    """The checks of one change, computed from its two readings and from the
+    changes it reports."""
 
     def __init__(self, before: dict, after: dict, changes: list[dict], allow_split: bool,
                  unreported: str | None) -> None:
@@ -558,11 +581,12 @@ class Comparison:
         self.unreported = unreported
         self.replaced = {c["old"] for c in changes if c["replaced"]}
         self.loaded = {c["new"] for c in changes}
-        # The modules whose bindings may change: a module replaced by
-        # releasing it first, together with the module whose file is its
-        # runtimePath, whose runtime and bindings it took over in an earlier
-        # coordinated replacement; and the modules loaded and run. A
-        # coordinated successor is selected without running and binds nothing.
+        # The modules whose bindings may change: a module replaced after being
+        # released first, together with the module at its runtimePath (in an
+        # earlier coordinated replacement, the replaced module took over that
+        # module's runtime and bindings); and the modules loaded and run by the
+        # change. A coordinated successor is selected without running, so it
+        # does not bind anything.
         modules = self.modules(before)
         by_path: dict[str, list[str]] = {}
         for module_id, module in modules.items():
@@ -580,9 +604,10 @@ class Comparison:
     def all(self) -> Iterable[tuple[str, dict]]:
         yield "host", self.host()
         yield "stayed", self.stayed()
-        # One check per module the change replaced something with or loaded,
-        # however many generations it replaced, as a delivery that supersedes
-        # several earlier ones does; patch.entries checks each one's bindings.
+        # One successor check for each module loaded by the change as a
+        # replacement or as a new installed module, however many generations
+        # it replaced; a delivery that supersedes several earlier deliveries
+        # replaces several. patch.entries checks the bindings of each.
         groups: dict[str, list[dict]] = {}
         for change in self.changes:
             if change["replaced"] or (change["old"] is None and change["installed"]):
@@ -659,9 +684,10 @@ class Comparison:
         return self.outcome(differences, compared=len([m for m in before if m not in replaced]))
 
     def successor(self, group: list[dict]) -> dict:
-        """The module `group` names as new: installed, admitted, and run under
-        its executor. `group` holds one change per generation it replaced,
-        or the one change that loaded it."""
+        """Check the module identified as new by `group`: it must be
+        installed, admitted, and run under its executor. `group` holds one
+        change for each generation replaced by the module, or the one change
+        that loaded it."""
         unread = self.unread("modules")
         if unread:
             return unread
@@ -735,11 +761,11 @@ class Comparison:
         return self.outcome(differences, entries=sum(len(v) for v in after.values()), changedByTheChange=moved)
 
     def owner_differences(self, before: list[str], after: list[str]) -> list[dict]:
-        """How the bindings of a touched entry differ from what the change
-        explains: the binding of a module replaced by releasing it first, or of
-        the runtime it took over, belongs to its successor, any other binding
-        stays, and an added binding belongs to a module the change loaded and
-        ran."""
+        """Return how the bindings of an entry rebound by the change differ
+        from the expected bindings: the binding of a module replaced after
+        being released first, or of the runtime it took over, must belong to
+        its successor, every other binding must stay, and an added binding must
+        belong to a module loaded and run by the change."""
         remaining = list(after)
         problems = []
         for owner in before:
@@ -757,17 +783,19 @@ class Comparison:
         return problems
 
     def joins(self, reading: dict) -> tuple[dict[str, dict[str, list[str]]], list[dict]]:
-        """The index as {object: {identity: [joiner paths]}}, and the joins
-        whose path is not the installed generation of a loaded module."""
+        """Return the index as {object: {identity: [joiner paths]}}, and the
+        joins whose path is not the file of an installed generation of a loaded
+        module."""
         objects: dict[str, dict[str, list[str]]] = {}
         for entry in reading.get("index") or []:
             objects.setdefault(entry["object"], {})[entry["identity"]] = list(entry["joiners"])
         modules = [m for m in reading.get("modules") or [] if isinstance(m, dict)]
         installed = set(i for i in (reading.get("installed") or {}).values() if i)
-        # A join is made by the file whose code joined: after a coordinated
-        # replacement that is the predecessor's file, which module.list reports
-        # as the installed generation's runtimePath, so that generation holds
-        # it (as agentctl.shared_closure reads the index).
+        # A join is recorded under the file whose code joined. After a
+        # coordinated replacement, that file is the predecessor's file, reported
+        # by module.list as the installed generation's runtimePath, so the
+        # installed generation holds the join (agentctl.shared_closure reads
+        # the index the same way).
         by_path = {module["path"]: module for module in modules if module.get("path")}
         for module in modules:
             if module.get("runtimePath") and str(module.get("id")) in installed:
@@ -875,8 +903,8 @@ class Comparison:
         else:
             common = [field]
             if lows[field] is _ABSENT and highs[field] is not _ABSENT and rule != "changes":
-                # A generation older than the field: the code that reports it
-                # came with the change.
+                # The generation before the change is older than the field: the
+                # code that reports the field came with the change.
                 return {"outcome": "not compared", "rule": rule, "after": shown(highs[field]),
                         "note": f"the answer before the change does not have {field}"}
         differences = []
@@ -902,11 +930,11 @@ class Comparison:
         return self.outcome(differences, **extra)
 
     def rollback(self) -> list[dict]:
-        """What taking each replacement back starts from: the generation it
-        replaced and the file that one was loaded from, which the host keeps
-        mapped and a fresh copy of which runs its code again, and the handover
-        the new generation came up from, which the stash still holds under the
-        key named."""
+        """Return, for each replacement, the starting points for taking it
+        back: the generation it replaced, the file of that generation, and the
+        handover read by the new generation when it started. The host keeps the
+        file mapped, and a fresh copy of the file runs its code again. The
+        stash still holds the handover under the key given here."""
         before = self.modules(self.before)
         found = []
         for change in self.changes:
