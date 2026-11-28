@@ -1337,11 +1337,11 @@ public:
         state.holds = std::move(held);
         return state.drawn = choice.depth;
     }
-    // Returns, per performer: whether it stands on the floor and its floor
-    // point's depth, the actors whose side it keeps now, on which side and
-    // whether the floor points give it (`floor`) or it is held, the number of
-    // side changes it refused, and the number of frames with conflicting
-    // bounds since the owner came up.
+    // Returns, for each performer: whether it stands on the floor, the depth
+    // of its floor point, its kept sides (for each actor, the side, and
+    // whether the floor points give that side (`floor`) or it is held), the
+    // number of refused side changes, and the number of frames with
+    // conflicting bounds since the owner came up.
     QJsonObject status() const
     {
         QJsonObject result;
