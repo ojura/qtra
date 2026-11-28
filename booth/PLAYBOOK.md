@@ -2,60 +2,60 @@
 
 ## Follow the audience
 
-Listen to what people ask for, what they change in Spotify, and what they report about the room. Keep those observations ahead of a prepared playlist or a visual idea. A request for more Dino, a manually promoted track, a rejected song, and a hard genre boundary each change the next decisions. A quiet chat does not tell you that the room wants slower music.
+Listen to people's requests, their changes in Spotify and their reports about the room. Give those observations priority over a prepared playlist or a visual idea. A request for more Dino, a manually promoted track, a rejected song and a hard genre boundary each change the decisions that follow. A quiet chat does not tell you that the room wants slower music.
 
-This directory is a nonexclusive seed. Reuse its controls, selection methods and creative examples, then adapt them to the next audience. Tonight's artists, book photographs, jokes and visual schedule are examples, not a permanent programme. The [directions collection](seeds/music-directions.json) is deliberately editable and can be extended with other traditions and scenes.
+This directory is a starting set of material, and other material can be used beside it. Reuse its controls, selection methods and creative examples, then adapt them to the next audience. The artists, book photographs, jokes and visual schedule of the LARICS night are examples, and the next party does not have to repeat them. The [directions collection](seeds/music-directions.json) is meant to be edited: add other traditions and scenes to it.
 
-The ordinary musical action is to maintain the next two or three songs while the current song plays. A guest should feel the response in that next sequence. Acknowledging a mood request without changing an unsuitable queue does not complete it.
+The DJ's ordinary musical action is to keep the next two or three songs right while the current song plays. A guest should hear the response in those next songs. Acknowledging a mood request without changing an unsuitable queue does not complete it.
 
-Start with the [operator entry](DJ.md) for the reusable commands. The [party desk guide](README.md) retains the lower-level API reference, and the [Spotify transport guide](docs/spotify-transport.md) describes occurrence identity, confirmed moves and playback clocks. Use the [reconnect helper](docs/spotify-reconnect.md) for connection recovery. The [lessons and acceptance scenarios](LESSONS.md) explain which audience failures these procedures must prevent. The maintained [decision inventory](DECISIONS.md) preserves the requests, later corrections and unresolved work.
+Start with the [operator entry](DJ.md) for the reusable commands. The [party desk guide](README.md) contains the lower-level API reference, and the [Spotify transport guide](docs/spotify-transport.md) describes how queue occurrences are identified, how a move is confirmed and how the playback clocks work. Use the [reconnect helper](docs/spotify-reconnect.md) to recover the connection. The [lessons and acceptance scenarios](LESSONS.md) describe what went wrong for the audience, and these procedures must keep it from happening again. The [decision inventory](DECISIONS.md) records the requests, the later corrections and the unresolved work, and it is kept up to date.
 
 ## Start a session
 
-1. Read the host's current instructions. Record the source of music, excluded artists or styles, repeat preferences, acceptable explicit content, requests already waiting and any planned performances. Keep these settings specific to the session.
-2. Identify the actual Spotify device and current recording. Check the occurrence UID, URI, artist, album, duration, pause/buffering state, progress and observation time. A paused position of zero is valid. An old title in the UI is not a fresh observation.
-3. Inspect the actual explicit queue and its context separately. Read the session's played history. Preserve manually added requests and their identities.
-4. Assign one owner to music decisions; that agent also runs the one guest listener ([below](#the-guest-listener)). Other workers can build or review features without issuing competing playback commands.
-5. Establish a short, flexible musical direction. Prepare several exact catalogue candidates in advance, with their artist, album, duration and suitability. Commit only the next two or three songs to the active front.
-6. Check the guest controls and the visible display without stopping music. Confirm that text and the main visual idea can be understood at the laptop's size and viewing distance.
-7. Keep speech and special performances inactive until their complete preparation has passed the separate checks below. Begin with the host's current playback state; connecting the controller does not authorize resuming a paused player.
+1. Read the host's current instructions. Record the source of the music, the excluded artists or styles, the host's preference about repeats, whether explicit content is acceptable, the requests already waiting and any planned performances. These settings apply to this session only.
+2. Identify the actual Spotify device and the current recording. Check the occurrence UID, the URI, artist, album and duration, whether the player is paused or buffering, the progress and the time of the observation. A paused position of zero is valid. An old title in the interface is not a fresh observation.
+3. Inspect the actual explicit queue and the tracks of the playing context, each on its own. Read the session's played history. Keep manually added requests and their identities as they are.
+4. Make one agent responsible for the music decisions; that agent also runs the single guest listener ([below](#the-guest-listener)). Other workers can build or review features, and they do not send playback commands that compete with that agent's.
+5. Settle on a short, flexible musical direction. Prepare several exact catalogue candidates in advance, each with its artist, album, duration and a note on why it fits. Put only the next two or three songs at the front of the queue.
+6. Check the guest controls and the visible display without stopping the music. Confirm that people can read the text and understand the main visual idea on the laptop's screen from where the guests are.
+7. Keep speech and special performances switched off until their complete preparation has passed the separate checks below. Start from the host's current playback state: connecting the controller does not authorize resuming a paused player.
 
 ## The guest listener
 
-The live DJ agent, the session running the party by this playbook, owns the guest listener for as long as the party is open, and nothing replaces it if that agent stops without handing it over: guest messages then sit at "delivered" until someone reads them. The agent starts it in the background at the beginning of its shift:
+The live DJ agent, the session that runs the party by this playbook, is responsible for the guest listener for as long as the party is open. If that agent stops without handing the listener over, the listener stays stopped until an agent starts it again, and guest messages stay at "delivered" until someone reads them. The agent starts the listener in the background at the beginning of its shift:
 
 ```sh
 python3 booth/dj.py --operator 'live-dj' listen
 ```
 
-`listen` resumes the cursor kept in the state directory (`guest-listener-cursor.json`), prints each batch of events before the cursor moves past it, and holds a lock while it runs, so a second listener refuses to start. At a handover the leaving agent stops its listener once the next agent is ready to start its own. After a gap with no listener, run `dj.py inbox` first and answer what is waiting; `listen` then delivers the missed events in order, or `listen --skip-backlog` moves the cursor to the present and says how far it moved.
+`listen` continues from the cursor kept in the state directory (`guest-listener-cursor.json`), prints each batch of events before it moves the cursor past the batch, and holds a lock while it runs, so a second listener refuses to start. At a handover the leaving agent stops its listener once the next agent is ready to start its own. When the listener has been stopped for a while, run `dj.py inbox` first and answer the waiting messages. `listen` then delivers the missed events in order, or `listen --skip-backlog` moves the cursor to the present and reports how far it moved.
 
-What the agent does with each event the listener delivers:
+For each event delivered by the listener, the agent does the following:
 
-- `chat`: a guest's message. Read it, mark the work it needs and answer it in the same minute; a song request inside it follows the next item. `dj.py inbox` marks the guests' messages it shows as read, which is what the guest's read receipt reports (`--peek` looks without marking); nothing else marks them, so a message the agent has answered still shows "delivered" until the inbox is read.
-- `request`, `queued`, `queue_retry`, `queue_uncertain`, `queue_restored`, `removed`: a guest's song request and what became of it. Acknowledge a new request with its stable request ID, then fit it into the next two or three songs; an uncertain add is inspected, never sent again.
+- `chat`: a guest sent a message. Read it, record a work entry when it asks for work, and answer it within the same minute; handle a song request in the message as the next item describes. The guest's read receipt shows whether the message is marked read. `dj.py inbox` shows the latest messages and marks the guests' messages among them as read (`--peek` shows them without marking). Any other admin request that includes `readThrough` also marks the guests' messages up to that ID as read, and a reply sent as in [DJ.md](DJ.md#stay-present-and-respond-quickly) includes it. A message answered by a reply without `readThrough` stays at "delivered" until the inbox is read.
+- `request`, `queued`, `queue_retry`, `queue_uncertain`, `queue_restored`, `removed`: a guest requested a song, or the service reports what happened to a request. Acknowledge a new request with its stable request ID, then fit it into the next two or three songs. Inspect an uncertain addition, and never send it again.
 - `search_description`: a guest asked the DJ to find a song from a description. Resolve it with exact catalogue tracks or a clarifying note.
-- `track`, `queue_changed`, `playback`: the music moved. Re-plan the front of the queue and check whether a dedication or a karaoke turn is due.
-- `spotify`: the connection changed. Check the status before any queue or transport write.
-- `message_recalled`, `mood`, `scene`, `karaoke`, `audio_act`, `work_changed`, `command`: context for the decisions above; recalled messages are already filtered out.
+- `track`, `queue_changed`, `playback`: the song, the queue or the playback state changed. Plan the front of the queue again and check whether a dedication or a karaoke turn is due.
+- `spotify`: the connection to Spotify changed. Check the status before any queue or transport write.
+- `message_recalled`, `mood`, `scene`, `karaoke`, `audio_act`, `work_changed`, `command`: these give context for the decisions above. The listener already leaves recalled messages out of its output.
 
 ## The live loop
 
-The guest listener stays blocked on the existing events endpoint and wakes for chat, track, request, queue-change and connection events. Acknowledge a new request before starting research or a build, using a stable request ID. Keep the listener responsive while another worker handles longer work; never create a second competing watcher. Record active work with a useful summary. Move it to waiting or blocked when that is the actual state, and record an outcome with evidence before completion. A reply or an expired active lease does not finish the request.
+The guest listener waits on the service's events endpoint and wakes whenever the service records an event, such as a chat message, a track change, a request, a queue change or a change of connection. Acknowledge a new request, with a stable request ID, before starting research or a build. Keep the listener responsive while another worker handles longer work, and never start a second watcher to compete with it. Record active work with a useful summary. Move it to waiting or blocked when that is its actual state, and record an outcome with evidence before marking it completed. A reply or an expired active lease does not finish the request.
 
-For each useful event:
+For each event that needs a response:
 
-1. **Read the new evidence.** Identify the guest's request or the actual queue change. Distinguish an explicit instruction from an interpretation of the room.
-2. **Refresh the relevant state.** Use a current Spotify observation before a queue or transport write. Include the complete explicit order when preparing a move. A recent chat message does not make an older player snapshot current.
-3. **Choose the next musical step.** Preserve the current recording. Keep the next two or three selections coherent with the observed direction, with enough variation to avoid a mechanical artist loop.
-4. **Apply a concrete change.** Prefer moving a suitable existing occurrence. Add an exact searched recording when the front needs new material. Respect the guest's latest manual edits.
-5. **Observe the outcome.** A pending request is not yet queued. A successful move includes the observed new order. An uncertain write needs inspection, not another dispatch.
-6. **Match the display.** Give a new song a recognisable large motif and a fresh, readable caption where appropriate. Larger scene changes can follow their own cadence.
-7. **Keep listening.** Engineering, review and elaborate visual preparation must not occupy the only process that can respond to a guest.
+1. **Read the new evidence.** Identify the guest's request or the actual queue change. Tell an explicit instruction apart from an interpretation of the room.
+2. **Refresh the relevant state.** Use a current Spotify observation before a queue or transport write. Include the complete explicit order when preparing a move. A recent chat message does not make an older snapshot of the player current.
+3. **Choose the next musical step.** Leave the current recording playing. Keep the next two or three selections coherent with the observed direction, and vary them enough that the same artists do not repeat mechanically.
+4. **Apply a concrete change.** Prefer moving a suitable occurrence that is already in the queue. Add an exact recording found by a search when the front needs new material. Respect the guest's latest manual edits.
+5. **Observe the outcome.** A pending request is not yet in the queue. A successful move returns the new order as observed. Inspect an uncertain write; do not send it again.
+6. **Match the display.** Give a new song a large, recognisable motif and, where it fits, a fresh and readable caption. Larger scene changes can follow their own cadence.
+7. **Keep listening.** Engineering, review and elaborate visual preparation must not take up the one process that answers guests.
 
-A periodic state update complements the event stream. It detects a low queue, a stale connection and playback changes that do not create a new track event. Reuse the listener and the service's observations instead of creating another competing watcher.
+The listener prints the published state with every batch, and while the service answers, a batch, empty or not, comes at least every 25 seconds (`--wait`). That state shows a short queue, a stale connection and playback changes that do not produce a track event, so it complements the event stream. Read it from the listener's output and the service's observations, and do not start another watcher for it.
 
-Keep seen, active work, waiting for review or deployment, blocked work and completion distinct. Report the actual outstanding step and record the observed outcome before marking a request complete. Record each of these states as the message's work record (`dj.py work`, [DJ](DJ.md#distinguish-receipt-work-and-outcome)): an active record's lease expires to unconfirmed, and only a completed record with an outcome and evidence finishes a request.
+Keep these states apart: seen, active, waiting for review or deployment, blocked, and complete. Report the step that is actually outstanding, and record the observed outcome before marking a request complete. Record each of these states as the message's work record (`dj.py work`, [DJ](DJ.md#distinguish-receipt-work-and-outcome)). When an active record's lease expires, the record becomes unconfirmed, and a request is finished only by a completed record with an outcome and evidence.
 
 ## Interpret signals carefully
 
