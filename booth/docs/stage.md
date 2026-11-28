@@ -964,149 +964,190 @@ that needs GL also requires the cube's own context to be current.
 
 ### Coming on and going off
 
-Everything that comes onto the party screen or leaves it gradually does so by
-one rule, `scene::Fade` in `include/demo/scene.h`: 0.8 seconds
-from hidden to shown and back, eased at both ends, from wherever it stands, so
-a change of mind halfway never jumps. Interface elements that answer the
-user's own typing, such as the Magic box's panel, use the rule's shorter
-`responseSeconds` (0.17 s).
-
-An element that goes to another place goes there in one continuous move
-that the eye can follow from where it leaves to where it lands, eased at
-both ends (`Fade::pass`). A move along the party screen is a large motion for
-someone watching it, so on its way the element dims to `passStrength` (35%)
-at the middle and comes back. An element that comes onto the screen as it
-moves fades in on its way, and one that leaves it fades out. When the queue
-changes, as when the next song starts, each queue card passes to its new
-place this way, its old number crossfading into its new one. A card new on
-the strip comes from the place to its right, a card that left the queue goes
-towards the place to its left, and a card pushed past the strip's end goes
-towards the place past it. Stage status `queuePassage` gives the passage's
-`progress` (1 once the cards stand), its `seconds` and `passStrength`, and
-each card that changes its place with its places `from` and `to` (counted
-from 1, 0 where it is not on the strip), whether it `left` the queue, its
-`way` (`moves`, `arrives`, `leaves`), where it is `at`, its `strength`, and how
-much of it its old number (`leaving`) and its new one (`arriving`) take;
-`queuePreview` and the stage's text and panels give each card at the place it
-goes to. The Magic box's panel unfolds from 60% of its height
+When anything comes onto the party screen or leaves it gradually, it
+follows one rule, `scene::Fade` in `include/demo/scene.h`. A fade takes 0.8
+seconds from hidden to shown and back, eased at both ends, and a fade that
+reverses halfway continues from the level it has reached, so the element
+does not jump. Interface elements that respond to the user's own typing,
+such as the Magic box's panel, fade at the rule's shorter `responseSeconds`
+(0.17 s), and that panel unfolds from 60% of its height as it comes in
 (`Fade::unfoldShare`).
 
-An element in motion (the queue's cards passing, the photograph fading, a
-cover that arrived after its song coming in) is drawn in the stage's
-time-driven pass, from an image of it rendered once for the move, over its own
-region only. The cached layer, which holds everything at rest, is drawn again
-when an element starts or ends a move, not on every frame of it. The moving
-elements, the queue's passage, a cover that comes in after its song and the
-photograph's fade, are one list in the stage, which the layer, the tick and the
-frame all go through: the layer records which elements it leaves out each time it
-is drawn, and the frame draws an element exactly while the last layer left it out,
-whatever the clock says at that paint, so an element is never missing from a frame
-between the end of its move and the layer taking it over. Status: `movers`, each
-with `moving`, `drawnBy` (`layer` or `frame`) and the frame's `framePaints` since
-the layer was drawn; the queue's passage also reports `layerLeftOut` and
-`spritesLastFrame`. A new moving element joins that list. The overlay steps on the scene's frame clock
-(`scene::Scene::onFrame` in `include/demo/scene.h`): on the cube's animation timer,
-right after the cube asks for its next frame, so Qt paints the overlay's changes
-in the same pass as the cube's frame and the window composites once per frame. A
-step taken after the cube's paint would ask for a pass of its own between two
-cube frames, and the window would composite more often than the cube draws. A
-repaint the stage asks for between two frames, as
-when a state read changes what it shows, waits for the next step
-(`requestRepaint`), and so does the update of its controls after a state read
-or under an act's cover. A timer ticks only while no step comes (`tickCount`,
-`frameTickCount`; the scene reports `frameSteps` and `frameStepOwners`). Qt's own
-animations, such as the Magic box popup's slide and highlight, step on the same
-clock: the scene installs a plain `QAnimationDriver` that only its frame steps
-advance, in place of Qt's default driver and its own timer. The scene counts the
-window's passes against the cube's frames (`sceneDepth.window`: `passes`, and
-`passesWithoutCubeFrame`, a pass in which the cube did not paint), so anything
-that still repaints outside the frame clock, from any module, shows there. It
-names what such a pass painted and what came before it: `window.offFrame.last`
-holds the last 16 such passes, each with the widgets it painted (`painted`) and
-the events the application delivered since the window's previous update request
-(`before`: timers, queued calls, sockets, and layout, move, resize, show, hide,
-style and stacking changes, each as its kind and its receiver's name, up to
-`eventsPerRecord` of them, the rest counted in `moreEvents`).
-`window.offFrame.painters` and `window.offFrame.causes` count each widget's and
-each event's appearances in such passes. A timer without a name appears with its
-interval, such as `timer: QTimer 1500 ms`. A scene provider (`addOwner`,
-`addGeometryOwner`) runs inside the cube's paint, and a widget it shows, hides,
-moves, resizes, restyles or raises there is repainted in a pass of its own:
-`sceneDepth.providerWidgetChanges` counts each such change by the provider's owner
-and by the change, with the last 16. Modules change their widgets in their frame
-step instead, as the dance places its lens button, and the scene shows and hides
-its own front layer there too. The desk's own work every 250 ms
-(its badges, the DJ's presence, the console's running rows, the return to the
-chat's end when idle) steps on the same clock through the stage's frame step, and
-so do the DJ's presence and the line above the transcript, including the
-chat's failure, that the chat's reply brings. A state read, a transport reply
-and a lyrics or playback command update the playback controls with the next
-frame (`controlsDue_`). The stage, the desk and the dance write a widget's style
-sheet, text, plain text, HTML and tooltip only when they change (`showLook` in
-`booth/stage/widget_looks.h`): Qt restyles a widget on every `setStyleSheet`
-call, and its repaint and the layouts that run again after it repaint the
-window outside the frame clock. The transcript's HTML is compared with the HTML
-`showLook` last wrote to it, kept beside it, since `toHtml()` returns Qt's own
-rendering; the desk's status counts its renders, the renders that gave the HTML
-it already held, and its writes (`transcript`). They raise widgets only when the stacking
-order is wrong (`raiseInOrder`): raising the eight playback controls one by one
-moved each of them and repainted the overlay under them every time they were
-laid out. A focused text field's caret blinks on the same clock (`FrameCarets`
-in `booth/stage/widget_looks.h`): Qt blinks it on a timer of the field's input
-control every half of the flash time, and each blink repaints the caret's
-rectangle in a pass of its own, at a caret width of 0 too. `FrameCarets` holds
-each blink of the fields made through `FrameCarets::add` (the name field and
-the composer, which is also the dedication and the search field) and hands it
-to the control in the desk's frame step, so Qt toggles and repaints its own
-caret inside the cube's frame, at most one frame late. The flash time itself,
-the whole application's `QStyleHints`, is left alone. Without a step for a
-whole flash time the control blinks on its own timer again. The stage's status
-reports `carets`: each field's `blinks` handed over in a step, the `unheld`
-ones its own timer blinked, whether a blink waits for the next step (`held`),
-and its `box` in the window, with the `flashMs` and the age of the last step
-(`stepAgeMs`). `booth/tests/test_widget_looks.py` fails when a module makes an
-editable field outside `FrameCarets::add` or a `FrameCarets` it never steps.
+An element that moves to another place gets there in one continuous move,
+eased at both ends, so the eye can follow it from its old place to its new
+one (`Fade::pass`). A move along the party screen is a large motion for
+someone watching it, so the element dims on its way, to 35% opacity
+(`passStrength`) at the middle of the move, and returns to full opacity at
+its end. An element that comes onto the screen during its move fades in on
+the way, and one that leaves the screen fades out. When the queue changes, as
+when the next song starts, each queue card moves to its new place this way,
+and its old number crossfades into its new one. A card that is new on the
+strip comes in from the place to its right, a card that left the queue moves
+towards the place to its left, and a card pushed past the end of the strip
+moves towards the place beyond the end.
+
+Stage status reports the queue's last passage under `queuePassage`: its
+`progress` (1 once the cards are at rest), its `seconds` and `passStrength`,
+and under `cards` each card that changes its place. For each such card it
+gives the places `from` and `to` (counted from 1, and 0 for a place off the
+strip), whether the card `left` the queue, its `way` (`moves`, `arrives` or
+`leaves`), its current position (`at`) and opacity (`strength`), and the
+shares of that opacity drawn with its old number (`leaving`) and with its new
+one (`arriving`). During the passage, `queuePreview`, the stage's `text`
+records and its published panels already give each card at its new place.
+
+An element in motion (the queue's cards on their way, the photograph fading
+in or out, a cover that arrived after its song fading in) is drawn in the
+stage's time-driven pass, from an image of it rendered once for the move, and
+only over its own region. The cached layer holds everything at rest, and the
+stage draws it again when an element starts or ends a move, not on every
+frame of the move. The stage keeps these moving elements in one list, and
+the layer, the tick and the frame all go through that list. Each time the
+layer is drawn, the stage records for each element whether the layer left it
+out, and the frame draws an element exactly while the last layer left it
+out, whatever the clock says at that paint. An element whose move has ended
+is therefore drawn by the frame at its end position until the next layer
+takes it over, and in every paint exactly one of the two draws it. Stage
+status lists the elements under `movers`, each with its `name`, whether it is
+`moving`, the pass that draws it (`drawnBy`: `layer` or `frame`), and how
+many times the frame has painted it since the layer was drawn
+(`framePaints`). The queue's passage also reports whether the last layer
+left it out (`layerLeftOut`) and how many card images the last frame drew
+(`spritesLastFrame`). A new moving element goes into the same list.
+
+The overlay advances with each step of the scene's frame clock
+(`scene::Scene::onFrame` in `include/demo/scene.h`). The clock steps on the
+cube's animation timer, right after the cube asks for its next frame, so Qt
+paints the overlay's changes in the same pass as the cube's frame, and the
+window composites once per frame. A step taken after the cube's paint would
+ask for a pass of its own between two cube frames, and the window would
+composite more often than the cube draws. When the stage needs a repaint
+between two frames, as after a state read that changes the overlay, the
+repaint waits for the next step (`requestRepaint`), and so does the update of
+the stage's controls after a state read or under an act's cover. The stage's
+own 33 ms timer ticks only when the clock has not stepped for a second
+(`Pace::stallMs`), as when the stage has no scene or the cube's window is
+hidden. Stage status counts every tick in `tickCount` and the ticks on the
+frame clock in `frameTickCount`, and the scene reports its `frameSteps` and
+the number of owners that step on its clock (`frameStepOwners`). Qt's own
+animations, such as the slide and the highlight of the Magic box popup, step
+on the same clock: the scene installs a plain `QAnimationDriver` that
+advances only in the scene's frame steps, in place of Qt's default driver and
+its timer.
+
+The scene counts the window's passes against the cube's frames under
+`sceneDepth.window`: `passes` counts every pass, and `passesWithoutCubeFrame`
+counts the passes that did not include a frame of the cube, so a repaint
+outside the frame clock, from any module, appears in that count. For the
+last 16 such passes, `window.offFrame.last` records the widgets painted in
+each (`painted`) and the events delivered by the application since the
+window's previous update request (`before`). These events are timers, queued
+calls, socket activity, and layout, move, resize, show, hide, style, font,
+palette and stacking changes; each appears as its kind and the name of its
+receiver, a record keeps up to `eventsPerRecord` of them, and `moreEvents`
+counts the rest. `window.offFrame.painters` counts how often each widget
+painted in such passes, and `window.offFrame.causes` counts how often each
+event came before one. A timer without a name appears with its interval,
+such as `timer: QTimer 1500 ms`.
+
+A scene provider (`addOwner`, `addGeometryOwner`) runs inside the cube's
+paint. When a provider shows, hides, moves, resizes, restyles or raises a
+widget there, Qt repaints the widget in a pass of its own, and
+`sceneDepth.providerWidgetChanges` counts each such change by the provider's
+owner and by the kind of change, and keeps the last 16. Modules therefore
+change their widgets in their frame step: the dance places its lens button
+there, and the scene shows and hides its own front layer there too.
+
+The desk's own work every 250 ms (its badges, the DJ's presence, the
+console's running rows, and the return to the end of the chat when it has
+been idle) runs on the same clock, in the stage's frame step. When the chat's
+reply changes the DJ's presence or the line above the transcript, as when it
+reports the chat's failure, the change shows with the next frame step too. A
+state read, a transport reply and a lyrics or playback command update the
+playback controls with the next frame (`controlsDue_`).
+
+The stage, the desk and the dance write a widget's style sheet, text, plain
+text, HTML and tooltip only when the new value differs from the current one
+(`showLook` in `booth/stage/widget_looks.h`): Qt restyles a widget on every
+`setStyleSheet` call, and the repaint and the layouts that run again after it
+repaint the window outside the frame clock. Qt's `toHtml()` returns its own
+rendering of a document, so `showLook` stores the HTML written to a widget in
+a property of that widget and compares new HTML with that copy; the desk
+writes the transcript this way. The desk's status counts the transcript's
+renders, the renders that produced unchanged HTML, and the writes
+(`transcript`: `renders`, `sameHtml`, `writes`). The three modules raise
+widgets only when the stacking order is wrong (`raiseInOrder`): raising the
+eight playback controls one by one would move each of them and repaint the
+overlay under them every time they are laid out.
+
+A focused text field's caret blinks on the same clock (`FrameCarets` in
+`booth/stage/widget_looks.h`). Qt blinks a caret on a timer of the field's
+input control, every half of the flash time, and each blink repaints the
+caret's rectangle in a pass of its own, even at a caret width of 0.
+`FrameCarets` holds each blink of the fields made through `FrameCarets::add`
+and hands it to the control in the desk's frame step, so Qt toggles and
+repaints its own caret inside the cube's frame, at most one frame late. The
+desk makes two such fields, the name field and the composer; the composer
+also serves as the dedication field and the search field. The flash time
+itself is a setting of the whole application (`QStyleHints`), and
+`FrameCarets` leaves it as it is. When no step has come for a whole flash
+time, the control blinks on its own timer again. The stage's status reports
+`carets`: for each field, the blinks handed over in a frame step (`blinks`),
+the blinks made by the control's own timer (`unheld`), whether a blink waits
+for the next step (`held`) and the field's `box` in the window, and for all
+fields the flash time (`flashMs`) and the age of the last step
+(`stepAgeMs`). `booth/tests/test_widget_looks.py` fails when a module makes
+an editable field outside `FrameCarets::add`, declares a `FrameCarets`
+without calling its `step()`, or changes the application's flash time.
 
 ### Easing
 
-How every change eases over time is one policy, `scene::Ease` in
-`include/demo/scene.h`, read by the stage, the dance, the board and the
-Qt animations of the stage's panels; how long a change takes stays with the
-change, and a fade takes `Fade`'s pace. A change that starts and ends at rest
-(every fade and crossfade, a queue card's passage, the lens's zoom and the
-board's rings growing and its lights and tours coming and going) eases in
-and out (`inOut`, smoothstep). A fade that runs along with a motion or a
-flash and ends with it (the confetti, the delivered record on the deck, the
-board's rings and flashes and the ripples on its floor) and the stadium
-card's fade change at a steady rate (`steady`). The board's docks approach their places
+Every change over time takes its curve from `scene::Ease` in
+`include/demo/scene.h`. The stage, the dance, the matrix act's board and the
+Qt animations of the stage's panels all read their curves there; the
+duration of a change is set where the change is made, and a fade takes its
+duration from `Fade`. A change that starts and ends at rest (every fade and
+crossfade, a queue card's passage, the lens's zoom, the board's rings growing
+and its lights and tours coming and going) eases in and out (`inOut`,
+smoothstep). A fade that runs along with a motion or a flash and ends with it
+(the confetti, the delivered record on the deck, the board's rings and
+flashes and the ripples on its floor) changes at a steady rate (`steady`),
+and so does the stadium card's fade. The board's docks approach their places
 exponentially (`approach`); a performer or a prop moving out of the way
-follows the motion rule (`scene::motion` in `include/demo/scene.h`). The Magic box's panel grows
-and its list scrolls to the chosen row as answers to the user's input,
-starting at full speed and settling (`settle`); its highlight springs past its
-row by about 4% of the move and back (`spring`); the panel fades with
-`responseFade` and the chat scrolls to new content with `scrollToNew`.
+follows the motion rule (`scene::motion` in `include/demo/scene.h`). The
+Magic box's panel grows, and its list scrolls to the chosen row, in response
+to the user's input, so both start at full speed and then settle (`settle`);
+its highlight springs past its row by about 4% of the move and comes back
+(`spring`); the panel fades with `responseFade`, and the chat scrolls to new
+content with `scrollToNew`.
 
-The scene composites with it. A sprite has an opacity, and an owner opens a
-fade group (`Frame::group`) around the actors that come and go together. The
-scene fades a group in when it starts to appear, and when it stops appearing
-it keeps the actors the group last had on screen, fading them out where they
-stood, until they have gone; actors outside every group appear and go at once.
+The scene fades actors by the same rule when it composites them. A sprite
+has an opacity, and an owner opens a fade group (`Frame::group`) around the
+actors that come and go together. The scene fades a group in when the group
+starts to appear. When the group stops appearing, the scene keeps showing the
+actors from the group's last frame in their last positions and fades them
+out until they are gone. Actors outside every group appear and go at once.
 The dance's acts are groups (`dance.act.<act>`), so an act change is a
-crossfade and the matrix act's board fades in and out with its act. The
+crossfade, and the matrix act's board fades in and out with its act. The
 stage's ambience (`stage.ambience.<mode>`) and its fleet (`stage.fleet`) are
 groups, so a change of scene mode fades them. Scene status lists each actor's
 `group` and `opacity`, and each group under `fades` with how far it is
 `shown`, whether it is `present`, and how many actors it keeps while leaving
 (`retained`).
 
-What the stage paints over the scene follows the same rule through
-`Fade::Level`: the panels an act covers (header, song card, request card and
-QR code) fade out under it and back after it, the song card fading out of its
-usual place and into the act's place for it, and the control buttons growing
-faint and coming back with the cover (stage status `covered`); the
-photograph; the delivery's speech bubble; captions; the count of the
-countdown, and the finale word's end; and a fleet robot leaving its mark for a
-delivery and coming back.
+Everything painted by the stage over the scene fades by the same rule,
+through `Fade::Level`:
+
+- the panels under an act's cover (the header, the song card, the request
+  card and the QR code) fade out under the act and come back after it; the
+  song card fades out of its usual place and into the place reserved for it
+  by the act, and the control buttons grow faint as the cover comes and
+  return as it goes (stage status `covered`);
+- the photograph;
+- the delivery's speech bubble;
+- captions;
+- the countdown's count as it comes in, and the finale word as it goes;
+- a fleet robot that leaves its mark for a delivery and comes back.
 
 ### Fleet marks
 
