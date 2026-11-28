@@ -189,6 +189,16 @@ class LiveDispatch(unittest.TestCase):
         self.assertIn("object.list", listed, "a command the agent answers itself is missing")
         self.assertIn("cube.state", listed, "a command the application registered is missing")
 
+    def test_help_lists_snippet_replace_and_a_request_reaches_its_handler(self) -> None:
+        """snippet.replace is registered with the core commands, so help lists
+        it from the host's start, and a request reaches replaceSnippets: an
+        empty list of pairs is refused with that function's own reason."""
+        listed = self.agent.ok("help")
+        self.assertIn("snippet.replace", listed, "help does not list snippet.replace")
+        answer = self.agent.ok("snippet.replace", pairs=[])
+        self.assertFalse(answer["ready"])
+        self.assertIn("nonempty outgoing/incoming ID pairs", answer["reason"])
+
     def test_a_non_string_event_prefix_is_refused(self) -> None:
         """A prefix that is not a string, or an empty prefix, is refused.
 
