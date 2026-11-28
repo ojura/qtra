@@ -103,8 +103,9 @@ class SilentGuard:
             write_flags = isinstance(flags, int) and flags & (
                 os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND)
             if write_mode or write_flags:
-                # The open audit event omits os.open's dir_fd. Only absolute
-                # names have the same destination for every directory handle.
+                # The open audit event does not include os.open's dir_fd, and
+                # only an absolute path resolves to the same file for every
+                # directory handle, so a relative write path is refused.
                 if not isinstance(name, int) and not Path(os.fsdecode(name)).is_absolute():
                     self.reject(event, "relative write paths are disabled")
                 self.private_path(event, name)
@@ -144,8 +145,10 @@ class SilentGuard:
         self.checks.append(name)
 
     def self_check(self):
-        # The sentinels prevent an actual child or HTTP request even if a guard
-        # regression makes either of these two real entry-path probes fail.
+        # These two probes go through the real entry points, subprocess.Popen
+        # and urlopen. The patched _fork_exec and _open stop a real child
+        # process or HTTP request even when a regression in the guard lets a
+        # probe through.
         with patch.object(subprocess, "_fork_exec",
                           side_effect=AssertionError("process sentinel reached")) as child:
             self.probe("process entry", "subprocess.Popen",
@@ -157,8 +160,9 @@ class SilentGuard:
             self.probe("HTTP entry", "urllib.Request",
                        lambda: urllib.request.urlopen("http://rehearsal.invalid/guard", timeout=1))
             network.assert_not_called()
-        # Alternate dispatch paths are checked without performing their
-        # underlying operation, including exec, which would replace this CLI.
+        # The other entry points are checked by raising their audit events
+        # directly, without performing their operations; an exec would replace
+        # this command-line process.
         for event, args in [
             ("os.system", ("unused rehearsal command",)),
             ("os.posix_spawn", (str(self.directory / "unused"), [], {})),
@@ -242,8 +246,9 @@ def run_rehearsal(selected, timeout):
                 with result_lock:
                     suite_errors.append(traceback.format_exc())
 
-        # A stuck test cannot keep the command alive through a non-daemon
-        # worker's interpreter shutdown. Denials remain active until exit.
+        # The worker is a daemon thread, so a stuck test does not keep the
+        # command alive at interpreter shutdown, as a non-daemon worker would.
+        # The denials stay active until the process exits.
         suite_thread = threading.Thread(target=exercise, name="silent-rehearsal-tests", daemon=True)
         with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
             suite_thread.start()
@@ -284,8 +289,9 @@ def run_rehearsal(selected, timeout):
 
 
 def main(argv=None):
-    # A timed-out unittest worker can still restore global sys.stdout/stderr.
-    # Keep the report attached to the streams supplied to this standalone CLI.
+    # A unittest worker that timed out can still put back the global
+    # sys.stdout and sys.stderr, so the report is written to the streams saved
+    # here when this standalone command starts.
     stdout, stderr = sys.stdout, sys.stderr
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--suite", choices=["all", *SUITES], default="all")

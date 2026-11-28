@@ -70,7 +70,8 @@ class RenderGuard(SilentGuard):
 
 
 def export_destination(value):
-    """Require a new directory under an existing parent; never overwrite it."""
+    """Check that the export directory does not exist yet and that its parent
+    does, so an export does not overwrite a directory, and return its path."""
     candidate = Path(value).expanduser().absolute()
     parent = candidate.parent.resolve(strict=True)
     if not parent.is_dir() or not candidate.name:
@@ -101,7 +102,9 @@ def export_files(files, destination, guard):
                 exported[name] = str(target)
             return exported
         except BaseException:
-            # Use absolute owned paths: rmtree uses relative dir_fd operations.
+            # Remove the files by their absolute paths: shutil.rmtree works
+            # through relative paths with dir_fd, and RenderGuard.private_path
+            # accepts a path in the export directory only when it is absolute.
             for name in ("voice", "mix"):
                 (destination / f"{name}.wav").unlink(missing_ok=True)
             destination.rmdir()

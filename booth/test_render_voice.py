@@ -1,4 +1,5 @@
-"""Private fixtures for the optional renderer CLI; never launch a child."""
+"""Tests of the optional renderer command line with private fixtures. The
+tests do not launch a child process."""
 from __future__ import annotations
 
 import contextlib
@@ -17,7 +18,7 @@ import render_voice
 
 class FixtureGuard(render_voice.RenderGuard):
     def install(self):
-        pass  # The standalone logic runner already installed its process-wide guard.
+        pass  # rehearsal.py has already installed its guard for the whole process.
 
     def self_check(self):
         self.checks.append("fixture guard")
