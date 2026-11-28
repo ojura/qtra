@@ -168,9 +168,8 @@ asm(".text\n"
     ret
 .size fixtureBranchesIntoItsPrologue, .-fixtureBranchesIntoItsPrologue
 
-# Loads a value into r11 among the bytes a jump would be written over, and reads
-# it back afterwards. Anything that uses r11 to get from the copy back to the
-# body returns a different answer, with nothing crashing to draw attention.
+# Puts a value in r11 within the bytes taken by the entry jump, and reads it
+# back afterwards (prologue_fixtures.h).
 .globl fixtureKeepsAValueInR11
 .type fixtureKeepsAValueInR11, @function
 fixtureKeepsAValueInR11:
@@ -187,12 +186,10 @@ fixtureKeepsAValueInR11:
     ret
 .size fixtureKeepsAValueInR11, .-fixtureKeepsAValueInR11
 
-# Calls through a register in the first bytes a jump would be written over.
-#
-# Planned and never run: the register holds nothing, so calling it would go
-# somewhere arbitrary. What is being tested is that the planner refuses it, and
-# setting the register up first would push the call past the bytes taken and
-# test nothing.
+# Calls through rax within the bytes taken by the entry jump. The test only
+# plans this function, because rax is not set up with an address to call, and
+# an instruction that set rax up would move the call past the bytes taken
+# (prologue_fixtures.h).
 .globl fixtureCallsThroughARegister
 .type fixtureCallsThroughARegister, @function
 fixtureCallsThroughARegister:

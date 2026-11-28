@@ -172,10 +172,10 @@ local_twin:
     ret
     .size local_twin, .-local_twin
 
-    # trap_many_count functions that answer their argument, each opening with
-    # a one-byte push, and the table of their addresses: more trap gateway
-    # sites than one block of the site table holds, and more than the 1024 the
-    # table once had room for.
+    # trap_many_count functions that return their argument, each opening with
+    # a one-byte push, and the table of their addresses. The 1100 functions
+    # need far more trap gateway sites than the 64 in one block of the site
+    # table, so binding them makes the table link many blocks.
     .set trap_many_count, 1100
     .macro trap_many_function
     .type trap_many_\@, @function
@@ -1166,8 +1166,8 @@ int main(int argc, char** argv)
         check(rest == RUNTIME_AGENT_PATCH_OK && branch_first(5) == 14 && localCalls.load() == 3
                   && listed.value(QStringLiteral("selectedBinding")).toString() == QString::number(middle.id)
                   && trap_many_table[3](1) == 1 + shift,
-              QStringLiteral("the jump binding and the selected trap binding go together, and the "
-                             "third module's binding is selected: %1")
+              QStringLiteral("the jump binding and the selected trap binding go together, and "
+                             "module 19's middle binding is selected: %1")
                   .arg(error));
         error.clear();
         const std::int32_t last = service.release({middle.id}, true, released, error);
