@@ -1,48 +1,54 @@
 #!/usr/bin/env python3
-"""The set a function the compiler inlined is patched as.
+"""Compute the set of functions that are patched together to change an
+inlined function.
 
-Redirecting a function's entry reaches the calls that arrive there. Where the
-compiler inlined the function, the caller holds its own copy of the body and
-never arrives, so a change to the function has to be compiled into every
-function holding a copy, and those are bound together with the function as one
-set. This works out the set from what the build recorded and what the binary
-contains:
+Redirecting a function's entry changes the calls that reach the entry. Where
+the compiler inlined the function, the caller holds its own copy of the body
+and does not call the entry. A change to the function therefore has to be
+compiled into every function that holds a copy, and these functions are bound
+together with the function as one set. The module computes the set from two
+sources:
 
-  - the inline graph the coverage analyzer keeps per build id
-    (analyze_coverage.inline_graph): which function holds a copy of which, in
-    which object, and which out-of-line bodies the compiler dropped;
-  - the running executable: its symbols, which functions are in its dynamic
-    symbol table, the direct calls between functions and every place a
+  - the inline graph written by the coverage analyzer for each build id
+    (analyze_coverage.inline_graph). For each function, it records the
+    functions that hold a copy of it and the object of each copy, and it
+    records the out-of-line bodies dropped by the compiler;
+  - the running executable: its symbols, the functions in its dynamic symbol
+    table, the direct calls between functions and every place where a
     function's address is taken.
 
 A member of the set takes one of two roles.
 
   entry    a function in the dynamic symbol table. The core redirects its entry
            to the replacement (PatchService::bind). The executable is compiled
-           with -fPIC, so every caller treats such a function as replaceable:
-           none of them relies on more than the calling convention.
-  rebuilt  a local function (static, in an anonymous namespace, or a clone the
-           compiler made: .part, .isra, .constprop). Its entry is left alone. It
-           is compiled afresh inside the replacements of its callers, and every
-           function that calls it becomes a member in turn, until each chain
-           ends at an entry member. Redirecting it at its entry instead would
-           break its callers: GCC's -fipa-ra lets a caller of a local function
-           keep values in registers the calling convention says the call may
-           change, because the compiler saw that this callee does not change
-           them, and a replacement compiled on its own does.
+           with -fPIC, so every caller treats such a function as replaceable
+           and relies only on the calling convention.
+  rebuilt  a local function (static, in an anonymous namespace, or a clone
+           made by the compiler: .part, .isra, .constprop). Its entry is not
+           redirected. It is compiled again inside the replacements of its
+           callers, and every function that calls it becomes a member in turn,
+           until each chain ends at an entry member. Redirecting it at its
+           entry instead would break its callers: GCC's -fipa-ra lets a caller
+           of a local function keep values in call-clobbered registers when the
+           compiler saw that this callee leaves them unchanged, and a
+           replacement compiled on its own can change them.
 
-A holder whose out-of-line body the compiler dropped has nothing to rebuild; the
-functions it was inlined into are followed instead.
+A holder whose out-of-line body was dropped by the compiler is not rebuilt
+itself; the set follows the functions that contain its inlined copies instead.
 
-The set is refused, with the member named, why, and what would make it
-reachable, when a local holder's address is taken (it is reached through a
-pointer, so rebuilding its callers misses those calls), or when the evidence
-is missing. Whether the core can redirect each entry member (a first
-instruction one byte long, opening instructions it cannot move) is the core's
-rule; entry_refusals asks a running host of the same build with patch.check.
+The set is refused in two cases: when the evidence is missing, and when a
+local holder's address is taken, because the holder is then reached through a
+pointer and rebuilding its callers misses those calls. Each refusal identifies
+the member, gives the reason, and says what would make the member reachable.
+Whether each entry member can be redirected is decided by the core, and this
+module does not repeat the core's rule: the core refuses, for example, an
+entry whose first instruction is one byte long, or an entry that starts with
+instructions outside the forms handled by its prologue relocation.
+entry_refusals asks a running host of the same build through patch.check.
 
 agentctl patch --inline <symbol> --dry-run prints the set for a running host,
-and agentctl patch --inline-survey the survey.
+and agentctl patch --inline-survey prints the survey of the targets that
+have inlined copies (survey()).
 """
 
 from __future__ import annotations
@@ -56,8 +62,9 @@ import sys
 from collections import defaultdict
 from typing import Any, Iterable
 
-# Run as a script, this file is also the module inline_set, so a module that
-# imports inline_set gets this one, with the same classes.
+# When this file runs as a script, it registers itself as the module
+# inline_set, so a module that imports inline_set gets this module and its
+# classes, not a second copy.
 if __name__ == "__main__":
     sys.modules.setdefault("inline_set", sys.modules[__name__])
 
@@ -86,9 +93,9 @@ class HostSymbol:
     local: bool          # internal linkage in its translation unit
     weak: bool
     dynamic: bool        # in the dynamic symbol table
-    hidden: bool         # external linkage with hidden visibility, which the
-                         # link turned into a local symbol of the executable
-    file: str | None     # the source a local symbol's object was compiled from
+    hidden: bool         # external linkage with hidden visibility; the linker
+                         # made it a local symbol of the executable
+    file: str | None     # for a local symbol, the source file of its object
 
     def describe(self) -> str:
         return f"{self.name} at {self.address:#x}"
@@ -96,23 +103,24 @@ class HostSymbol:
 
 @dataclasses.dataclass(frozen=True)
 class Use:
-    """A place a function is reached from: a direct call or jump, or a place
-    its address is taken."""
+    """A use of a function: a direct call or jump to it, or a place in code or
+    data that takes its address."""
     function: str | None   # the function containing the use, when in code
     site: int
     how: str               # "call", "jump" or "address"
-    where: str             # the section, for a use in data
+    where: str             # the section of a use in data; ".text" for every
+                           # use in code
 
 
 class HostImage:
     """An executable as the patch tooling reads it.
 
-    Symbols come from .symtab, so local functions and data are included, each
-    local one with the source its object was compiled from (the FILE symbol
-    the linker keeps ahead of every object's locals, in link order). Symbols
-    with hidden visibility follow an unnamed FILE symbol at the end. Uses come
-    from the disassembly of the code and from the dynamic relocations of the
-    data.
+    Symbols come from .symtab, so local functions and data are included. Each
+    local symbol records the source file of its object, taken from the FILE
+    symbol placed by the linker ahead of every object's local symbols, in link
+    order. Symbols with hidden visibility follow an unnamed FILE symbol at the
+    end. Uses come from the disassembly of the code and from the dynamic
+    relocations of the data.
     """
 
     def __init__(self, binary: pathlib.Path) -> None:
@@ -174,7 +182,8 @@ class HostImage:
                 self.functions_at[symbol.address] = symbol
 
     def lookup(self, name: str, file: str | None = None) -> list[HostSymbol]:
-        """Symbols of this name; for a local name, those of the given source."""
+        """Return the symbols with this name; when `file` is given, local
+        symbols only from that source file."""
         found = self.by_name.get(name, [])
         if file is not None:
             found = [s for s in found if not s.local or s.file == file]
@@ -203,7 +212,8 @@ class HostImage:
         return "?"
 
     def owner_of(self, name: str) -> str:
-        """The function a cold or split part belongs to, by name."""
+        """For a .cold part, return the name of its parent function; return
+        any other name unchanged."""
         return name[:-5] if name.endswith(".cold") else name
 
     def _scan(self) -> None:
@@ -277,7 +287,7 @@ def load_graph(coverage_dir: pathlib.Path, build: str) -> dict[str, Any]:
 class Member:
     name: str
     role: str            # "entry" or "rebuilt"
-    object: str          # the compile output it is rebuilt from
+    object: str          # the compile output (object file) of its unit
     symbol: HostSymbol
     reason: str          # how it came into the set
 
@@ -338,19 +348,22 @@ def compute_set(image: HostImage,
                 local_entries: bool = False,
                 climb: bool = True,
                 address_inside: Iterable[str] = ()) -> InlineSet:
-    """The functions that hold a copy of target, followed through callers that
-    were themselves inlined, down to functions with an entry of their own.
+    """Compute the set for `target`: the functions that hold a copy of it,
+    followed through callers that were themselves inlined, until each chain
+    reaches a function with an entry of its own.
 
-    local_entries and climb change the policy for local holders, for measuring
-    what each would reach: local_entries makes a local function an entry member
-    like a global one (which needs the core to redirect local entries and is
-    sound only for one reached solely through pointers), and climb=False
-    refuses a local holder instead of rebuilding its callers.
+    local_entries and climb choose how local holders are handled, and survey()
+    uses them to measure how many targets each choice reaches. local_entries
+    makes a local function an entry member like a global one. That choice
+    relies on the core's redirection of local entries through the object's
+    .symtab, and it is sound only for a local function reached solely through
+    pointers. climb=False refuses a local holder instead of rebuilding its
+    callers.
 
-    address_inside names functions that are themselves rebuilt with the set
-    (tools/deliver_units.py): a local member whose address is taken only in
-    their code is not refused, since their rebuilt code takes the module's
-    copy's address.
+    address_inside lists functions that are themselves rebuilt with the set
+    (tools/deliver_units.py). A local member whose address is taken only in
+    their code is not refused, because their rebuilt code takes the address of
+    the module's copy.
     """
     inside = set(address_inside)
     functions: dict[str, Any] = graph["functions"]
@@ -375,7 +388,8 @@ def compute_set(image: HostImage,
         if not defined:
             return hint
         # An inline function is emitted in every object that uses it out of
-        # line, and the linker keeps the copy of the first in link order.
+        # line, and the linker keeps the copy from the first object in link
+        # order.
         return min(defined, key=lambda index: order.get(sources[index], len(order)))
 
     work: list[tuple[str, int | None, str]] = [(target, None, "the target")]
@@ -385,7 +399,9 @@ def compute_set(image: HostImage,
             continue
         seen.add((name, hint))
         record = functions.get(name, {})
-        # What holds a copy of this function, wherever its own body ended up.
+        # Every function that holds a copy of this function, and every clone
+        # of it, joins the work list, wherever this function's own body ended
+        # up.
         for into, kind, index in record.get("copies", []):
             why = (f"holds an inlined copy of {name}" if kind == "inlining to"
                    else f"is a {kind} clone of {name}")
@@ -411,20 +427,21 @@ def compute_set(image: HostImage,
             if key in members:
                 continue
             if role == "entry":
-                # Whether the core can redirect this entry is the core's to
-                # say: entry_refusals asks it.
+                # The core decides whether it can redirect this entry, and
+                # entry_refusals asks it.
                 members[key] = Member(name, "entry", objects[index], symbol, reason)
                 continue
-            # A global function outside the dynamic symbol table: hidden
-            # visibility. Its callers may rely on -fipa-ra like a local's.
+            # A global function outside the dynamic symbol table has hidden
+            # visibility, and its callers may rely on -fipa-ra as the callers
+            # of a local function do.
             members[key] = Member(name, "rebuilt", objects[index], symbol, reason)
         else:
             index = hint if hint is not None else kept_object(name, None)
             file = sources[index] if index is not None else None
             matching = [s for s in candidates if s.file == file] if file else candidates
             if not matching and index in record.get("removed", []):
-                # This object's copy was dropped; another object's local of the
-                # same name is a different function.
+                # This object's copy was dropped. A local function with the
+                # same name in another object is a different function.
                 if name not in dropped:
                     dropped.append(name)
                 continue
@@ -477,8 +494,9 @@ def compute_set(image: HostImage,
 
 
 def entry_refusals(client: Any, members: Iterable[Member]) -> list[Refusal]:
-    """What a running host of the same build says about redirecting each entry
-    member, from patch.check, as refusals for the ones it would refuse."""
+    """Ask a running host of the same build, through patch.check, whether it
+    can redirect each entry member, and return a Refusal for each member
+    refused by the host."""
     names = sorted({m.name for m in members if m.role == "entry"})
     refusals = []
     for answer in client.request("patch.check", {"symbols": names}) if names else []:
@@ -489,7 +507,8 @@ def entry_refusals(client: Any, members: Iterable[Member]) -> list[Refusal]:
 
 
 def refusal_class(refusal: Refusal) -> str:
-    """A short name for a refusal, for counting refusals of one kind."""
+    """Return a short description of the refusal's kind, used to count the
+    refusals of each kind."""
     reason = refusal.reason
     if "address is taken" in reason:
         return "a local holder's address is taken"
@@ -506,15 +525,19 @@ def refusal_class(refusal: Refusal) -> str:
 
 def survey(image: HostImage, graph: dict[str, Any], manifest: dict[str, Any],
            client: Any = None) -> dict[str, Any]:
-    """For every target the manifest says replacing alone does not reach every
-    call because the compiler made copies of it: whether its set can be
-    patched under each policy for local holders, and why not.
+    """Count, for each way of handling local holders, the targets whose set
+    can be patched, and the refusals that block the others. The targets are
+    those reported in the manifest with incomplete coverage because the
+    compiler made copies of them.
 
     With a client of a running host of the same build, the core decides about
-    every entry member (patch.check); without one, only the set's own
-    refusals count. Local functions are not in the dynamic symbol table, so
-    under localEntries the core cannot answer for them and they are counted
-    as reachable: that policy is what reaching local entries would add."""
+    every entry member in the dynamic symbol table (patch.check); without a
+    client, only the set's own refusals count. The core is not asked about
+    local entry members, and under localEntries they are counted as
+    reachable, so that choice measures the most that redirecting local
+    entries could add. patch.check resolves local functions through the
+    object's .symtab as patch_bind does, so the core could also be asked about
+    them."""
     policies = {
         "dynamicEntriesOnly": {"climb": False},
         "rebuildLocalHolders": {},
