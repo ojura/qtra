@@ -306,19 +306,11 @@ deliberately.
 
 ## Prerequisites on Debian/Ubuntu-like systems
 
-The included dependency script installs the packages:
+[The dependency script](scripts/install_deps_debian.sh) lists and installs the
+required packages:
 
 ```bash
 sudo ./scripts/install_deps_debian.sh
-```
-
-It runs this package command:
-
-```bash
-apt-get install -y --no-install-recommends \
-  build-essential cmake ninja-build python3 python3-pyelftools \
-  qt6-base-dev qt6-base-dev-tools libqt6opengl6-dev \
-  libgl1-mesa-dri mesa-utils xvfb xauth
 ```
 
 The application needs these Qt 6 components: Core, Gui, Widgets, Network,
@@ -327,7 +319,7 @@ later.
 
 One snippet has a dependency of its own. `agent_snippet_audio_pulse` reads the
 system audio mix through PulseAudio, and on Debian-like systems that needs the
-`libpulse-dev` package. The package command above does not install it. The
+`libpulse-dev` package. The dependency script does not install it. The
 build looks for it with `pkg-config` and skips only that target when it is
 missing, so everything else configures and builds either way. Install it to
 get the beat visualizer:
@@ -1761,29 +1753,24 @@ types used by the module unchanged.
 
 #### Limits of the header digest
 
-The digest covers each header's text, so it shows whether a module was
-compiled against the host's declarations only as far as that text determines
-them. Three things change a header's declarations without changing its text:
-a macro defined before the include (by the source, or by a command-line `-D`
-that is not one of the layout options), such as one that selects a member or
-an `#if` branch, so that the same text gives another layout; a different
-header found under the same name through another search directory (the
-comparison catches this case, because the record identifies the header by its
-path); and a type completed differently through a forward declaration and
-another header. Of the three, the check misses only the first. Comparing the layouts
-of the types would close that gap: for every class read by a module through
-`-fno-access-control`, the record would hold the class's size, alignment and
-member offsets, taken from the DWARF of each translation unit (the build
-already writes it, split into `.dwo` files), and the host would compare them
-for the types used by both. `tools/deliver_units.py` already reads such
-layouts (`layouts_in`, with pyelftools), but only from an object compiled with
-`-gno-split-dwarf`, and it refuses split DWARF. So the record step would
-compile each unit again without split DWARF, or read the `.dwo` files with
-another reader such as `llvm-dwarfdump --debug-info`. It also needs
-a host record a few hundred kilobytes larger, and a comparison in
-`src/agent/module_interface.cpp` keyed by type name. The text digest would
-remain for inline functions and constants, because a layout comparison does
-not detect changes to them.
+The header digest depends on the header's text. If a macro selects different
+members in two compilations of the same header, its digest still matches. When
+the compiler finds a different file through an include directory, the common
+include spelling lets the host compare the two files' digests. If different
+headers complete a forward declaration, the text check compares those headers
+only when their paths or include spellings match.
+
+To check compiled layouts at module load, the interface record would need the
+size, alignment and member offsets of the types used by both the module and
+the host, including bit-field positions and widths. A missing alignment
+attribute in DWARF does not establish an alignment. The delivery planner
+reads layouts from objects with complete DWARF; `-gno-split-dwarf` requests
+that format when the build otherwise uses split DWARF. To use the build's
+existing split DWARF, the recorder would need to read each skeleton together
+with its `.dwo` file. The host would then need to compare the recorded
+layouts before loading the module. The text digest would still check inline
+functions and constants, since their values and behavior can change without
+a change in layout.
 
 ### Declaring a module's release
 
@@ -2135,13 +2122,13 @@ python3 tools/agentctl.py run --id <module> --request '{"action": "status"}'
 python3 tools/agentctl.py run --id <module> --request '{"action": "bind"}'
 ```
 
-`--dry-run` prints the plan without building anything; `--build-only` builds
-the module and does not load it, so that a procedure can load and bind it in
-separate steps; without either option, agentctl loads and binds the module
-immediately. An empty delivery without an explicit bind hook or precondition
-returns the plan without building or loading a module. The planner goes
-through these steps, and when a check fails, it explains what blocks the
-delivery and how to proceed (`tools/deliver_units.py`):
+`--dry-run` compiles the objects needed for comparison and prints the plan
+without linking a delivery module. `--build-only` also builds the module and
+leaves it available to load and bind in separate steps. Without either option,
+agentctl loads and binds the module immediately. An empty delivery without an
+explicit bind hook or precondition returns the plan without building or loading
+a module. The planner goes through these steps, and when a check fails, it
+explains what blocks the delivery and how to proceed (`tools/deliver_units.py`):
 
 1. The base: the revision and the exact unit blobs recorded in the running
    executable's interface record, read through `/proc/<pid>/exe`. If a
@@ -2180,22 +2167,32 @@ delivery and how to proceed (`tools/deliver_units.py`):
    earlier delivery, it refuses a plan that selects that delivery's units or
    needs its code or objects, and it leaves that delivery's bindings and state
    in place.
-7. Objects: an object that no longer exists in the tree may be read only by
-   functions in the set, or it must be left unreachable. For a file-backed
-   object, bind verifies the running executable's backing file and checks that
-   its bytes match the bytes from planning and those in memory. For a
-   zero-filled object, bind checks that its live bytes are zero. An
-   unavailable image or a mismatch leads to a refusal before any binding is
-   written. An object whose initial content was changed in the tree becomes
-   the module's own object when it is read-only, and the planner refuses when
-   it is writable.
-8. Layouts: every class whose objects pass between the delivered code and the
-   host's code is compared between base and tree from debug information, and
-   enums are compared by value. A layout change in an unnamed namespace is
-   admitted only when the planner can account for the objects of that type.
-   It checks static and local values, including containers, and refuses when
-   reachable code has an object of that type or when missing types or opaque
-   pointers leave the check unresolved.
+7. Objects: if the tree removes an object and only unchanged host code reads
+   it, the delivery leaves the object in use. If a replaced function read the
+   object, the planner checks that its readers will not use it after the
+   change. For a file-backed object, bind compares the running executable's
+   file bytes with the planned bytes and with the object's bytes in memory.
+   For a zero-filled object it checks that the live bytes are zero. If the
+   initial image is unavailable or the bytes differ, bind refuses before
+   writing. A module can take its own copy of changed read-only data when the
+   planner has accounted for its readers. The planner refuses a delivered read
+   of a writable object whose initial contents changed: the host's copy may
+   already hold a different value.
+8. Layouts: the planner reads DWARF for the base and tree versions of each
+   requested unit. It looks up types in the signatures of delivered functions
+   and host functions they call, and follows their member types. It compares
+   class sizes, recorded alignments, base and member offsets, bit-field widths
+   and positions, and enum values. A constant member offset can be encoded as
+   a number or a DWARF expression. A layout missing from either build does
+   not establish a match.
+
+   A type in an unnamed namespace belongs to its translation unit. A local
+   declaration belongs to its lexical scope. To admit a change to a private
+   type, the planner checks whether objects of the old layout can survive the
+   change or reach code outside the set. This includes variables with static
+   or thread storage, local values in reachable host functions, and types held
+   through pointers and containers. If the evidence leaves such a use
+   unresolved, the planner refuses the private layout change.
 9. Admission: the module's interface record covers the delivered units, and
    the load accepts exactly the headers that differ from the host's record.
 10. The build: the module is linked for an address near the host, and every
