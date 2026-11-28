@@ -1,8 +1,9 @@
 #include "agent/drawing_generation.h"
 #include "stage_draw.h"
-// A party display that follows booth/service's JSON file while qtra keeps
-// rendering and analysing the system audio. The fleet's colours and silhouettes
-// follow the LARICS Spomenar robots; their cargo tonight is a record.
+// The party stage: a display that follows the JSON state file of booth/service
+// while qtra keeps rendering and analysing the system audio. The fleet's
+// colours and silhouettes follow the LARICS Spomenar robots, and their cargo
+// is a record.
 #include "agent/agent_abi.h"
 #include "cube_widget.h"
 #include "agent/discrete_events.h"
@@ -145,8 +146,9 @@ QFont stageFont(double pixels, bool bold = false)
     result.setWeight(bold ? QFont::DemiBold : QFont::Normal);
     return result;
 }
-// One readable native text scale for controls and painted metadata. The stage
-// reference matches the free pane beside the 600px desk on the target laptop.
+// UiMetrics holds one readable text scale for the controls and the painted
+// metadata; `reference` is the stage's scale on the free pane beside the 600
+// px desk on the target laptop.
 struct UiMetrics {
     static constexpr int body = 29, secondary = 26, small = 24, icon = 34;
     static constexpr double reference = 1.5;
@@ -186,9 +188,9 @@ QString controlStyle(double scale, int pixels = UiMetrics::body)
     return QStringLiteral("QPushButton { font:600 %1px 'DejaVu Sans'; color:#ddfff4; background:#1b4a44; border:%4px solid #6bc6ab; border-radius:%2px; padding:%3px; } QPushButton:disabled { color:#aab5c5; background:#263141; border-color:#536174; } QPushButton:hover:enabled { background:#276258; } QPushButton:checked { color:#fff1d9; background:#654a29; border-color:#ffd089; }")
         .arg(uiFont(scale, pixels).pixelSize()).arg(std::max(B::smallestCorner, qRound(B::corner * scale))).arg(controlPadding(scale)).arg(B::border);
 }
-// The card of the song playing, in layout units (layoutUnit, or the smaller
-// unit of an act's place for it): where it stands at the pane's top left, how
-// wide it is at most, and where its cover, words and progress line go.
+// The card of the playing song, in layout units (layoutUnit, or the smaller
+// unit of an act's place for the card): its place at the pane's top left, its
+// largest width, and the places of its cover, words and progress line.
 struct SongCard {
     static constexpr double top = 89, height = 105, widthUnits = 690, widthShare = .53;
     static constexpr double coverInset = 10, coverTop = 11, coverSide = 82, coverRadius = 7, noteSize = 37;
@@ -196,8 +198,8 @@ struct SongCard {
                             titleSize = 25, artistTop = 71, artistBottom = 6;
     static constexpr double barInset = 17, barBottom = 5, barHeight = 3, barRadius = 1.5;
     static constexpr double coverEdgeAlpha = .35, noteAlpha = .8, barAlpha = .14;
-    // How wide the card is on a pane `w` wide, and its usual place, where an
-    // act keeps no other place for it.
+    // width() returns the card's width on a pane `w` wide, and usual() returns
+    // its usual place, used while an act does not keep another place for it.
     static double width(double w, double u) { return std::min(w * widthShare, widthUnits * u); }
     static QRectF usual(double w, double u) { return QRectF(StageLayout::margin * u, top * u, width(w, u), height * u); }
 };
@@ -227,61 +229,62 @@ struct QueueStrip {
     static constexpr double numberLeft = 8, numberWidth = 25, textLeft = 38, textRight = 8;
     static constexpr double titleTop = 5, titleHeight = 28, detailTop = 34, detailHeight = 23;
     static constexpr double moodBottom = 34, moodHeight = 24, nextShare = .68, moodFrom = .71, moodShare = 1 - moodFrom;
-    // How many cards fit on a pane `w` wide.
+    // Returns the number of cards that fit on a pane `w` wide.
     static int fitting(double w, double u) { return std::clamp(int(w / (cardWidth * u)), 1, mostCards); }
-    // The box of the card at `place` (0 for the first) while `shown` cards
-    // share the strip; a place before the first or past the last is where a
-    // card there would stand.
+    // Returns the box of the card at `place` (0 for the first) while `shown`
+    // cards share the strip; for a place before the first or past the last, it
+    // returns the box of a card at that place.
     static QRectF box(int place, int shown, double w, double h, double u)
     {
         const double margin = StageLayout::margin * u, space = gap * u, cell = (w - 2 * margin - space * (shown - 1)) / shown;
         return QRectF(margin + place * (cell + space), h - bottom * u, cell, height * u);
     }
 };
-// The playback button and its status line above the song card's right end,
-// and the row of shortcut buttons from beside them to the right margin, no
-// narrower than the request card. A shortcut's cell fits its key and label
-// in the buttons' font, frame and cellText more.
+// The playback button and its status line above the song card's right end, and
+// the row of shortcut buttons from beside them to the right margin, no
+// narrower than the request card. A shortcut's cell is wide enough for its key
+// and label in the buttons' font and frame, plus cellText.
 struct PlaybackControls {
     static constexpr double top = 27, height = 43, buttonWidth = 190, statusTop = 70, statusWidth = 240, statusHeight = 19;
     static constexpr double gap = 6, narrowestCell = 76, cellText = 10, rowGap = 14;
 };
-// A caption's card, centred over the bottom: its words at `pixels` in at
-// most `lines` lines, never smaller than smallestShare of that or
-// smallestPixels, padded by padX and padY; at least `narrowest` wide and at
-// most widthShare of the pane or `widest`, at most `tallest` high, its bottom
-// `bottom` above the pane's. Robots keep robotClearance above the tallest
-// caption (graphicsBottom).
+// A caption's card, centred over the bottom: its words at `pixels` in at most
+// `lines` lines, and not smaller than smallestShare of that or smallestPixels,
+// padded by padX and padY; at least `narrowest` wide and at most widthShare of
+// the pane or `widest`, at most `tallest` high, with its bottom `bottom` above
+// the pane's. Robots keep robotClearance above the tallest caption
+// (graphicsBottom).
 struct Caption {
     static constexpr int lines = 3;
     static constexpr double pixels = 24, smallestShare = .6, smallestPixels = 12;
     static constexpr double widthShare = .79, widest = 1000, narrowest = 360, tallest = 128, padX = 27, padY = 18, bottom = 134;
     static constexpr double opacity = .93, robotClearance = 14;
 };
-// The countdown's dial: a square `side` high at most, and at most widthShare
-// and heightShare of the pane, centred across and at centreY down, in an
-// area `aspect` times as wide. Its ring's radius is radiusShare of the area's
+// The countdown's dial: a square at most `side` high, and at most widthShare
+// and heightShare of the pane, centred across and at centreY down, in an area
+// `aspect` times as wide. Its ring's radius is radiusShare of the area's
 // height, on a backing `backing` times as large. The digits swell on each
-// second by beatGrowth, a swell beatSharpness makes short. At zero the
-// finale's card grows from finaleFrom of its size (PartyStage::finaleSeconds
-// and finalePopSeconds say for how long). The finale's sizes are shares of
-// the ring's radius.
+// second by beatGrowth, and beatSharpness makes each swell short. At zero the
+// finale's card grows from finaleFrom of its size, for
+// PartyStage::finaleSeconds and finalePopSeconds. The finale's sizes are
+// shares of the ring's radius.
 struct Countdown {
     static constexpr double side = 560, widthShare = .8, heightShare = .7, centreY = .47, aspect = 1.5;
     static constexpr double radiusShare = .40, backing = 1.08, ring = .07, ringInk = .25;
     static constexpr double digits = 1.05, beatGrowth = .18, beatSharpness = 6, digitsBox = .95, smallestDigits = .3;
     static constexpr int backingAlpha = 205, finaleAlpha = 215, finaleLines = 2;
     static constexpr double finaleFrom = .7, finaleCorner = .2;
-    // How long a countdown runs when it does not say, and at most.
+    // A countdown's length when the command does not give one, and its longest
+    // length, in seconds.
     static constexpr int defaultSeconds = 10, longestSeconds = 60;
     static constexpr double finalePad = .14, finaleWords = .62, finaleHalf = .55, finaleSmallest = 12;
 };
-// The lyrics card under the header's cards (contentTop), between the
-// margins: at most `tallest` high, and ending aboveRobots above the robots'
-// lowest place. A card lower than `lowest` or narrower than `narrowest`
-// shows nothing. Measures across are in the layout unit, and measures down
-// in the card's own unit, its height over `tallest`. The title takes
-// titleShare of the title row and the state the stateShare from stateFrom.
+// The lyrics card under the header's cards (contentTop), between the margins:
+// at most `tallest` high, and ending aboveRobots above the robots' lowest
+// place. A card less than `lowest` high or `narrowest` wide is not shown.
+// Measures across are in the layout unit, and measures down in the card's own
+// unit, its height over `tallest`. The title takes titleShare of the title
+// row, and the state takes stateShare, starting at stateFrom.
 struct LyricsCard {
     static constexpr double tallest = 390, aboveRobots = 310, lowest = 230, narrowest = 240, contentTop = 292, opacity = .95;
     static constexpr double inset = 28, titleInset = 24, titleTop = 18, titleBottom = 330, titleShare = .68, stateFrom = .70, stateShare = 1 - stateFrom;
@@ -290,10 +293,10 @@ struct LyricsCard {
     static constexpr double untimedTop = 78, untimedBottom = 42, untimedPixels = 38;
     static constexpr int reasonLines = 3, lineLines = 4, nextLines = 2;
     static constexpr double reasonPixels = 32, reasonSmallest = 14, linePixels = 58, nextPixels = 30;
-    // Both cards' current and next lines shrink no smaller than their
-    // smallest sizes, in layout units and in pixels, and keep `gap` between
-    // wrapped lines; the synced card's sung line keeps noteGap instead, room
-    // for the note that bounces over the syllable sung.
+    // Both cards' current and next lines shrink down to their smallest sizes,
+    // in layout units and in pixels, and not further, and keep `gap` between
+    // wrapped lines; the synced card's sung line keeps noteGap instead, to
+    // leave room for the note that bounces over the syllable sung.
     static constexpr double lineSmallest = 16, nextSmallest = 13, nextSmallestPixels = 14, gap = 4, noteGap = 30;
     static int lineFloor(double u) { return std::max(int(lineSmallest), qRound(lineSmallest * u)); }
     static int nextFloor(double u) { return std::max(int(nextSmallestPixels), qRound(nextSmallest * u)); }
@@ -301,20 +304,20 @@ struct LyricsCard {
     // and its box.
     static constexpr double noteBounce = 16, noteLift = 7, notePixels = 32, noteWidth = 50, noteHeight = 40;
 };
-// The book's photograph over the queue strip, at most widthShare of the
-// pane wide, on its caption band, whose bottom is `bottom` above the pane's.
-// The band holds the title and the source with its paddings, keeps
+// The book's photograph over the queue strip, at most widthShare of the pane
+// wide, on its caption band; the band's bottom is `bottom` above the pane's
+// bottom. The band holds the title and the source with its paddings, keeps
 // sideMargin from the pane's sides, and is at least as wide as the photo.
 struct BookPhoto {
     static constexpr double widthShare = .75, bottom = 80, imageGap = 6, padTop = 12, lineGap = 3, padBottom = 10, padX = 18, sideMargin = 16, opacity = .95;
 };
-// The request card at the top right, level with the song card: the width
-// beside the song card less the margins at both edges and between the two
-// cards, from narrowest to widest. A card at least wideFrom wide shows the
-// QR code at its right with the heading, the body text, the shortcut and the
-// guest page's address beside it; a narrower one shows the heading, the QR
-// code under it and the shortcut, centred. `inset` is a wide card's text
-// inset, narrowInset a narrow card's.
+// The request card at the top right, level with the song card. Its width is
+// the width beside the song card less the margins at both edges and between
+// the two cards, kept from narrowest to widest. A card at least wideFrom wide
+// shows the QR code at its right, with the heading, the body text, the
+// shortcut and the guest page's address beside it; a narrower one shows the
+// heading, the QR code under it and the shortcut, centred. `inset` is a wide
+// card's text inset, and narrowInset a narrow card's.
 struct RequestCard {
     static constexpr double narrowest = 120, widest = 400, height = 180, wideFrom = 300;
     static constexpr double inset = 16, narrowInset = 8, headingTop = 12, headingHeight = 27;
@@ -330,28 +333,32 @@ double requestCardWidth(double width, double u)
     return std::min(R::widest * u, std::max(R::narrowest * u, beside));
 }
 // A song's cover: its address is at most longestUrl characters, its file at
-// most largestBytes, its image at most largestSide pixels on a side. A
-// download gives up after downloadMs; a failed one is tried again after
-// retryMs. The stage's song card decodes it at cardSide pixels and keeps
-// the covers of the songs ahead with the one playing and the one before
-// (besidesAhead); the desk's search results at resultSide.
+// most largestBytes, and its image at most largestSide pixels on a side. A
+// download is abandoned after downloadMs, and a failed one is tried again
+// after retryMs. The stage's song card decodes a cover at cardSide pixels, and
+// the cache keeps the covers of the songs ahead together with the playing
+// song's and the previous song's (besidesAhead); the desk's search results
+// decode covers at resultSide.
 struct Cover {
     static constexpr int longestUrl = 2048, largestSide = 4096, downloadMs = 8000, retryMs = 30000, cardSide = 320, resultSide = 144;
-    // The covers the cache holds besides the songs ahead: the song playing's and the one before's.
+    // The number of covers kept besides the songs ahead: the playing song's
+    // and the previous song's.
     static constexpr int besidesAhead = 2;
     static constexpr qsizetype largestBytes = 2 * 1024 * 1024;
     static QString tooLarge() { return QStringLiteral("Cover exceeds %1 MiB").arg(largestBytes / (1024 * 1024)); }
 };
-// Reads what `reply` has, keeping `bytes` at most `limit` long; true once
-// the reply has more than that.
-// Every read of a network reply and every reply let go goes through these
-// three. A reply that was aborted, by its transfer timeout, by an overflow or
-// by its owner, is closed, and reading it is a fault that Qt reports on the
-// host's output ("QIODevice::read: device not open"): such a reply reads as
-// empty here, and its handler goes by its error. An owner that lets a reply
-// go cuts its handlers first (dropReply), so none runs for a reply it no
-// longer owns. booth/tests/test_reply_reads.py checks that this file reads
-// and drops a reply nowhere else.
+// replyBody reads what `reply` has, at most `limit` bytes when a limit is
+// given. readBounded appends what `reply` has to `bytes`, reading at most one
+// byte past `limit`, and returns true once `bytes` holds more than `limit`
+// bytes. dropReply cuts the owner's handlers from a reply and aborts it. Every
+// read of a network reply and every release of a reply goes through these
+// three. A reply aborted by its transfer timeout, by an overflow or by its
+// owner is closed, and Qt reports a read of a closed reply as a fault on the
+// host's output ("QIODevice::read: device not open"). Here such a reply reads
+// as empty, and its handler acts on its error. An owner that lets a reply go
+// cuts its handlers first (dropReply), so the handlers do not run for a
+// dropped reply. booth/tests/test_reply_reads.py checks that this file reads
+// and drops replies only through these functions.
 QByteArray replyBody(QNetworkReply* reply, qsizetype limit = -1)
 {
     if (!reply || !reply->isOpen()) return {};
@@ -368,8 +375,8 @@ void dropReply(QNetworkReply* reply, QObject* owner)
     QObject::disconnect(reply, nullptr, owner, nullptr);
     reply->abort(); reply->deleteLater();
 }
-// What a widget shows and how widgets stack change only through these
-// (booth/stage/widget_looks.h).
+// A widget's content and the stacking of widgets change only through these
+// helpers (booth/stage/widget_looks.h).
 using booth::Look;
 using booth::showLook;
 using booth::raiseInOrder;
@@ -400,8 +407,8 @@ QImage decodeCover(QByteArray& bytes, int side, QString& error)
 }
 // The DJ window's cursors, drawn on an image `side` pixels square: a dark
 // outline under a light stroke or fill. Each shape's path is its outline in
-// that image; a cursor points at the image's centre, except the hand and the
-// arrow, which point with their tips.
+// that image. A cursor's hot spot is the image's centre, except for the hand
+// and the arrow, where it is their tip (handTip, arrowTip).
 struct CursorDrawing {
     static constexpr int side = 48, centre = side / 2;
     static constexpr double outline = 7, stroke = 3, filledOutline = 3, hands = 4;
@@ -467,10 +474,11 @@ QCursor djCursor(Qt::CursorShape shape = Qt::ArrowCursor)
     p.setPen(QPen(C::dark(), C::filledOutline, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin)); p.setBrush(C::light()); p.drawPath(arrow);
     p.end(); return QCursor(image, C::arrowTip.x(), C::arrowTip.y());
 }
-// One cursor owner for the DJ window, including children created later and the
-// pop-up surfaces it owns. It changes no application-wide or desktop cursor.
-// The window's tooltips are its own children (StageToolTip), so they need no
-// surface of their own here.
+// DjCursorScope owns the cursors of the DJ window, of its children, including
+// those created later, and of the pop-up surfaces owned by the window. It does
+// not change the application's cursor or the desktop's. The window's tooltips
+// are its own children (StageToolTip), so the scope covers them as children
+// and does not handle a separate surface for them.
 class DjCursorScope final : public QObject {
 public:
     explicit DjCursorScope(QWidget* root, QObject* parent) : QObject(parent), root_(root)
@@ -533,13 +541,15 @@ private:
     }
     bool belongs(QWidget* widget) const { return widget && attached(widget); }
     // QTextBrowser chooses its viewport's cursor by comparing the current
-    // cursor's shape with PointingHandCursor. This scope's bitmaps never match,
-    // so the browser saves the enlarged hand as its cursor away from links and
-    // the hand stays everywhere once a link was hovered. For a browser viewport
-    // the scope therefore takes the role from what is under the pointer: the
-    // hand over a link the browser lists as clickable in its
-    // partyClickableLinkSchemes property (every link when it lists none), the
-    // text cursor over text it lets the mouse select, the arrow otherwise.
+    // cursor's shape with PointingHandCursor. This scope's bitmaps do not
+    // match, because their shape is Qt::BitmapCursor, so the browser saves the
+    // enlarged hand as its cursor away from links, and the hand stays
+    // everywhere once a link was hovered. For a browser viewport, the scope
+    // therefore takes the role from what is under the pointer: the hand over a
+    // link whose scheme appears in the browser's partyClickableLinkSchemes
+    // property (over every link when the property is not set), elsewhere the
+    // text cursor when the browser lets the mouse select its text, and the
+    // arrow otherwise.
     static QTextBrowser* browserOf(QWidget* widget)
     {
         auto* browser = widget ? qobject_cast<QTextBrowser*>(widget->parentWidget()) : nullptr;
@@ -587,12 +597,13 @@ private:
         const QCursor current = browser ? QCursor(browserRole(browser)) : widget->cursor();
         const auto existing = widgets_.find(widget);
         if (existing != widgets_.end() && sameBitmap(current, existing->applied)) return;
-        // A browser viewport keeps its cursor while its role is unchanged and it
-        // still shows the bitmap this scope applied for that role.
+        // A browser viewport keeps its cursor while its role is unchanged and
+        // it still shows the bitmap applied by this scope for that role.
         if (browser && existing != widgets_.end() && existing->cursor.shape() == current.shape()
             && sameBitmap(widget->cursor(), existing->applied)) return;
-        // An inherited bitmap belongs to its ancestor. Do not make it explicit
-        // or accidentally save our own cursor as this child's previous value.
+        // An inherited bitmap belongs to the widget's ancestor: it must not be
+        // made explicit, and the scope's own cursor must not be saved as this
+        // child's previous value.
         if (!widget->testAttribute(Qt::WA_SetCursor)) {
             for (const auto& installed : widgets_) if (sameBitmap(current, installed.applied)) return;
         }
@@ -705,7 +716,7 @@ struct Panel {
     static constexpr double edge = .30, corner = 16, opacity = .84;
     static QColor fill(double opacity) { return QColor(11, 15, 29, qRound(255 * opacity)); }
 };
-// Only PartyStage::drawPanel calls this, so every panel the stage draws is
+// Only PartyStage::drawPanel calls this, so every panel drawn by the stage is
 // also published (panelRegions).
 void panelShape(QPainter& p, const QRectF& r, const QColor& stroke, double opacity)
 {
@@ -786,12 +797,12 @@ const QStringList& commandJokes()
 }
 
 // The fleet: robots 0 to fleetSize - 1. Each has its name; its own colour,
-// which is its body here and its track and dock wherever the controller's
+// used for its body here and for its track and dock wherever the controller's
 // model is drawn; whether it flies; its mark in an act's formation, as an
 // index into the flyers' or the walkers' marks, or -1 for none (MORUS only
 // delivers); whether it carries on a fork; its scale on its mark and on the
-// delivery lane; the half span of its rotor arms if it flies; and how far
-// its resting row without marks lies from FleetRest::row.
+// delivery lane; the half span of its rotor arms if it flies; and the distance
+// of its resting row from FleetRest::row while the act does not have marks.
 struct FleetRobot {
     const char* name;
     const char* tint;
@@ -807,8 +818,8 @@ constexpr std::array<FleetRobot, 4> fleetRobots{{
     {"MORUS", "#ffbd70", true, -1, false, 1.15, 3.3, 43, .03},
 }};
 constexpr int fleetSize = int(fleetRobots.size());
-// A robot's facts by its kind; a kind outside the fleet reads as the last
-// robot, so the status names MORUS before the first delivery.
+// Returns a robot's facts by its kind. A kind outside the fleet gives the last
+// robot, so the status shows MORUS before the first delivery.
 const FleetRobot& fleetRobot(int kind) { return fleetRobots[std::size_t(kind >= 0 && kind < fleetSize ? kind : fleetSize - 1)]; }
 QString robotName(int kind) { return QString::fromLatin1(fleetRobot(kind).name); }
 QStringList fleetNames()
@@ -825,12 +836,12 @@ bool robotFlies(int kind) { return fleetRobot(kind).flies; }
 bool robotHasMark(int kind) { return fleetRobot(kind).mark >= 0; }
 QColor robotTint(int kind) { return QColor(fleetRobot(kind).tint); }
 
-// A robot's drawing, in its own units: x to the right, y down from its
-// body's reference point. A flyer bobs and tilts, its four rotors spin at
-// the ends of its arms, and a record it carries hangs on two ropes and
-// swings. A walker rolls on three wheels, bobs with the beat and waves a
-// two-link arm; the forklift carries a record on its fork, the others on
-// their roof. Every robot blinks.
+// A robot's drawing, in its own units: x to the right, y down from its body's
+// reference point. A flyer bobs and tilts, its four rotors spin at the ends of
+// its arms, and a carried record hangs on two ropes and swings. A walker rolls
+// on three wheels, bobs with the beat and waves a two-link arm; the forklift
+// carries a record on its fork, and the others carry it on their roof. Every
+// robot blinks.
 struct RobotDrawing {
     static QColor ink() { return QColor("#0a1728"); }
     static QColor steel() { return QColor("#647b95"); }
@@ -847,7 +858,7 @@ struct RobotDrawing {
     static constexpr QRectF flyerBody{-14, -15, 28, 29}, flyerVisor{-10, -10, 20, 12};
     static constexpr double flyerBodyCorner = 9, legWidth = 2;
     static constexpr QPointF legHip{8, 9}, legKnee{15, 24}, legFoot{23, 24};
-    // A record a flyer carries: its ropes, its swing and where it hangs.
+    // A record carried by a flyer: its ropes, its swing and its hanging point.
     static constexpr double swingSpeed = 2.1, swing = 7, ropeX = 7, ropeTop = 14, ropeBottom = 43, ropeWidth = 1.3;
     static constexpr double hangingRecord = 15, carriedRecord = 16, recordSpin = 30;
     static constexpr QPointF hanging{0, 54}, onFork{47, -12}, onRoof{0, -39};
@@ -864,10 +875,10 @@ struct RobotDrawing {
     // The eyes: their place, how far they look with the facing, and the blink.
     static constexpr double eyeX = 4, eyeLook = 1.1, flyerEyeY = -5, walkerEyeY = -13, eyeWidth = 2;
     static constexpr double blinkPeriod = 5.7, blinkPhase = 1.3, blinkLength = .13, closedEye = .6, openEye = 2.4;
-    // How far the body's reference point stands above the floor: the bottom
-    // of a walker's wheels.
+    // The height of the body's reference point above the floor: the distance
+    // down to the bottom of a walker's wheels.
     static constexpr double groundClearance = wheelY + wheelRadius;
-    // Where a robot carries a record, at rest.
+    // The place of a carried record on a robot at rest.
     static QPointF cargo(int kind)
     {
         const FleetRobot& robot = fleetRobot(kind);
@@ -938,8 +949,8 @@ void robot(QPainter& p, int kind, QPointF at, double scale, double time,
             p.setPen(Qt::NoPen); p.setBrush(light); p.drawEllipse(QPointF(D::antennaX, D::antennaTo), D::antennaTipWidth, D::antennaTipHeight);
         }
         if (carrying) disc(p, D::cargo(kind), D::carriedRecord, D::record(), time * D::recordSpin);
-        // A two-link waving arm. Its endpoint follows the beat without moving
-        // the body or its cargo, the same separation used by the book's fleet.
+        // A two-link waving arm. Its end follows the beat while the body and
+        // its cargo stay where they are.
         const QPointF hand = D::hand - QPointF(0, pulse * D::handLift);
         const QPointF elbow = D::elbow + QPointF(std::sin(time * D::elbowSpeed) * D::elbowSway, 0);
         line(p, D::shoulder, elbow, steel, D::upperArm); line(p, elbow, hand, light, D::forearm);
@@ -958,23 +969,25 @@ struct Cue {
     double seconds = 0;
     qint64 createdAt = 0;
 };
-// When captions show. How long each shows is one rule for every caption,
-// booth::captionSeconds (scene_defaults.h), which the party service applies
-// too. A caption from the state file counts only while it is younger than
-// freshMs. The stage's own asides start firstAside seconds in and follow each
-// other asideEvery seconds apart, plus asideStep for each of asideSteps in
-// turn, and wait until an external caption is quietAfter seconds old.
+// CaptionTime holds the timing of captions. Every caption's duration comes
+// from one rule, booth::captionSeconds (scene_defaults.h), and the party
+// service applies the same rule. A caption from the state file counts only
+// while it is younger than freshMs. The stage's own asides start firstAside
+// seconds in and follow each other asideEvery seconds apart, plus asideStep
+// for each of asideSteps in turn, and wait until an external caption is
+// quietAfter seconds old.
 struct CaptionTime {
     static constexpr qint64 freshMs = 180000;
     static constexpr double firstAside = 18, asideEvery = 48, asideStep = 11, quietAfter = 42;
     static constexpr int asideSteps = 4;
 };
 
-// The longest name a guest, a console run or a command line's sender keeps.
+// The longest name kept for a guest, a console run or a command line's sender.
 constexpr int longestSender = 48;
-// The Magic box popup. Command completions and song results are rows of one
-// list, drawn by one delegate from one palette. The panel around them hugs its
-// rows; its height, the highlight and its appearance move with easing.
+// The Magic box popup: command completions and song results are rows of one
+// list, drawn by one delegate from one palette (DeskPalette). The panel around
+// them fits its rows, and its height, the highlight and its appearance change
+// with easing.
 struct DeskPalette {
     QColor surface{19, 30, 50}, surfaceLow{12, 19, 33}, edge{125, 228, 237, 60};
     QColor text{240, 242, 247}, muted{133, 147, 166}, faint{96, 110, 132};
@@ -1019,8 +1032,8 @@ struct MagicRow {
     static constexpr double openTop = 12, titleLine = 32, titleGap = 2, artistLine = 28, matchGap = 8, openBottom = 12;
     static constexpr int titleLines = 2, artistLines = 2, matchLines = 14, helpLines = 8;
     // A command or choice row: its first line, the name's share, the value's
-    // smallest share and the room it leaves the name, the gaps after the
-    // value and after the name, the help's line and the gap below an open help.
+    // smallest share and the room left for the name, the gaps after the value
+    // and after the name, the help's line and the gap below an open help.
     static constexpr double commandLineTop = 8, lineHeight = 34, nameShare = .55, nowShare = .34, nowRoom = 24, nowGap = 16, usageGap = 12;
     static constexpr double helpHeight = 28, commandHelpTop = 42, choiceHelpTop = 46, helpBottom = 10;
     static QString tabKey() { return QStringLiteral("Tab ⇥"); }
@@ -1028,16 +1041,16 @@ struct MagicRow {
     static QColor coverBlank() { return QColor(43, 86, 109); }
     static QColor coverRim() { return QColor(255, 255, 255, 28); }
     static int closedHeight(int kind);
-    // Where a row's text column starts: past the cover on a song row, past
-    // the icon otherwise.
+    // Returns the start of a row's text column: past the cover on a song row,
+    // and past the icon otherwise.
     static double songText(const QRectF& row) { return row.left() + inset - coverOut + cover + coverGap; }
     static double commandText(const QRectF& row) { return row.left() + inset + iconColumn; }
     // A row's area inside its item rectangle.
     static QRectF area(const QRectF& item) { return item.adjusted(marginX, marginY, -marginX, -marginY); }
 };
 // The 3-D effects around the cube. The scene's "effect" holds one bit per
-// effect, in this order; each effect is a host action and a word in the
-// /efekt command, with the words it also understands.
+// effect, in this order, and each effect has a host action, a word in the
+// /efekt command and the aliases accepted for it by the command.
 struct SceneEffect { QString action, word; QStringList aliases; };
 const std::array<SceneEffect, 3>& sceneEffects()
 {
@@ -1070,9 +1083,9 @@ struct StageInk {
     static QColor bookSource() { return QColor("#a6b6ca"); }
     static QColor tag() { return QColor("#eaf6ff"); }                  // a robot's name tag
     static QColor bubble() { return QColor("#ffe4cc"); }               // a delivery robot's words
-    // The lyrics card: its state and attribution, a reason it shows nothing,
-    // the hint and the next line, the label over the next line, the rule
-    // above it, the line's base colour and its syllables not sung yet.
+    // The lyrics card: its state and attribution, the text explaining an empty
+    // card, the hint and the next line, the label over the next line, the rule
+    // above it, and the line's base colour and its syllables not sung yet.
     static QColor lyricsState() { return QColor("#b6c5dc"); }
     static QColor lyricsReason() { return QColor("#d5e0ee"); }
     static QColor lyricsNext() { return QColor("#aebcd0"); }
@@ -1106,13 +1119,13 @@ enum MagicRole {
     MagicUsageRole,                      // command arguments, a choice's command, or the artist
     MagicDetailRole,                     // command help, or how a song matched
     MagicGroupRole,                      // command group, which picks the row's icon
-    MagicMatchRole,                      // characters of the name that the typed text matched
+    MagicMatchRole,                      // characters of the name matched by the typed text
     MagicTimeRole,                       // song duration
     MagicNowRole,                        // a setting's current value, or "sada" on the active choice
     MagicTagRole,                        // "upravo svira" or "već u redu" on a song
     MagicLiveRole,                       // the tag belongs to the song playing now
-    MagicBlockedRole,                    // why the command cannot take effect in this state
-    MagicMoreRole,                       // what an open song row adds below its artist: how a description matched it
+    MagicBlockedRole,                    // the missing resource that blocks the command in this state
+    MagicMoreRole,                       // the extra line of an open song row below its artist: how a description matched the song
     MagicWholeRole                       // choosing the row leaves a whole command, with no more to pick or type
 };
 enum MagicKind { MagicSong = 1, MagicCommand, MagicChoice };
@@ -1169,11 +1182,11 @@ void paintGroupIcon(QPainter& p, const QString& group, const QPointF& centre, do
     p.restore();
 }
 
-// A label drawn by the shared fitting rule (include/demo/text_fit.h). Its
-// text shrinks from the label's font size down to its minimum, wraps at word
+// A label drawn by the shared fitting rule (include/demo/text_fit.h). Its text
+// shrinks from the label's font size down to its minimum, wraps at word
 // boundaries up to its line count, and is cut at a whole word with "…" when it
 // still does not fit. QLabel keeps the whole text, so the `text` property and
-// the tooltip stay complete; record() says how it is drawn.
+// the tooltip stay complete; record() reports how the text is drawn.
 class FitLabel : public QLabel {
 public:
     explicit FitLabel(QWidget* parent, int lines = 1, double minimumScale = .8)
@@ -1190,10 +1203,11 @@ public:
         const int pixels = base.pixelSize() > 0 ? base.pixelSize() : QFontInfo(base).pixelSize();
         return text_fit::fit(text(), base, QRectF(contentsRect()), int(alignment()), lines_, pixels * scale_, 0, formats_);
     }
-    // How the text fits now, for status; empty while hidden or empty.
+    // Returns how the text fits now, for status, or an empty object while the
+    // label is hidden or empty.
     QJsonObject record() const { return isVisible() && !text().isEmpty() ? text_fit::record(fitted()) : QJsonObject{}; }
     bool hasHeightForWidth() const override { return lines_ > 1; }
-    // The height the text takes at its own size, up to the line count.
+    // Returns the height of the text at its own size, up to the line count.
     int heightForWidth(int width) const override
     {
         if (text().isEmpty()) return height() - contentsRect().height();
@@ -1228,14 +1242,15 @@ private:
 
 // QWidget deletes a widget's children, and QListWidget its model, after the
 // subclass's members are destroyed, and that teardown emits signals: a dock
-// hides, a scroll range changes, a running animation stops, a model is cleared.
-// A destructor whose class has handlers that use its members calls this first,
-// so those signals no longer reach the half-destroyed object. It cuts only the
-// connections whose receiver is the object: its own signals' and its
-// children's. Other objects' connections to its signals stay, above all to
-// destroyed(), by which the command registry, the cursor scope, the tooltips
-// and qtra::join learn that it is gone; a wildcard disconnect() would cut them
-// and leave those objects holding it.
+// hides, a scroll range changes, a running animation stops, a model is
+// cleared. A destructor whose class has handlers that use its members calls
+// this first, so those signals do not reach the half-destroyed object. It cuts
+// only the connections whose receiver is the object, from its own signals and
+// its children's. Other objects' connections to its signals stay, above all
+// those to destroyed(): the command registry, the cursor scope, the tooltips
+// and qtra::join learn from destroyed() that the object is gone, and a
+// wildcard disconnect() would cut those connections and leave those objects
+// holding a pointer to it.
 inline void cutConnectionsInto(QObject* self)
 {
     QObject::disconnect(self, nullptr, self, nullptr);
@@ -1247,16 +1262,17 @@ inline void cutConnectionsInto(QObject* self)
 // the screen far from the widget it explains. This tooltip is a child of the
 // stage window instead: it opens next to the pointer and stays inside the
 // window. Every tooltip of a widget in the window comes here. The filter takes
-// each tooltip request (QEvent::ToolTip) for a widget in the window: a widget's
-// toolTip, an item view's row by its ToolTipRole, or what a source registered
-// for the widget says at the pointer, as the chat does for its work marks. Qt
-// does not open its own tooltip window for any of them; one that opens anyway,
-// from a widget that calls QToolTip itself, is closed and counted in status
-// (qtWindows).
+// each tooltip request (QEvent::ToolTip) for a widget in the window: a
+// widget's toolTip, an item view's row by its ToolTipRole, or the text given
+// at the pointer by a source registered for the widget, as the chat registers
+// for its work marks. Qt does not open its own tooltip window for any of them;
+// a Qt tooltip window that a widget opens by calling QToolTip itself is closed
+// and counted in status (qtWindows).
 class StageToolTip final : public QObject {
 public:
-    // What a widget's tooltip says at a point, and while the pointer stays
-    // where it keeps saying it; by default, while it stays on the widget.
+    // A widget's tooltip text at a point, and the test that keeps the tooltip
+    // up while the pointer moves; by default, it stays up while the pointer is
+    // on the widget.
     struct Tip { QString text; std::function<bool(QPoint)> keeps; };
     using Source = std::function<Tip(QPoint)>;
     StageToolTip(QWidget* window, QObject* parent) : QObject(parent), window_(window)
@@ -1272,7 +1288,7 @@ public:
         qApp->installEventFilter(this);
     }
     ~StageToolTip() override { qApp->removeEventFilter(this); delete label_.data(); }
-    // A widget whose tooltip depends on where the pointer is on it.
+    // Registers a widget whose tooltip depends on the pointer's place on it.
     void setSource(QWidget* widget, Source source)
     {
         sources_.insert(widget, std::move(source));
@@ -1283,7 +1299,8 @@ public:
         if (!label_ || !window_) return;
         owner_ = owner; keeps_ = tip.keeps ? std::move(tip.keeps) : [owner](QPoint at) { return owner->rect().contains(at); };
         showLook(label_, {.text = tip.text}); label_->ensurePolished();
-        // As wide as its widest line, up to a reading measure and the window.
+        // The tooltip is as wide as its widest line, up to a reading measure
+        // and the window.
         const QRect area = window_->rect().adjusted(margin, margin, -margin, -margin);
         const QFontMetricsF metrics(label_->font());
         double widest = 0;
@@ -1292,8 +1309,8 @@ public:
         const int frameX = label_->width() - label_->contentsRect().width();
         const int width = std::min({int(std::ceil(widest)) + frameX + 2, int(readingMeasure * metrics.height()), area.width()});
         const int height = std::min(label_->heightForWidth(width), area.height());
-        // Below the pointer's drawn cursor, or above the pointer when that runs
-        // out of the window; never outside it.
+        // It goes below the pointer's drawn cursor, or above the pointer when
+        // there is not enough room below, and it is kept inside the window.
         const QPoint at = window_->mapFromGlobal(global);
         const QCursor cursor = owner->cursor();
         const int below = cursor.shape() == Qt::BitmapCursor
@@ -1304,7 +1321,8 @@ public:
         y = std::clamp(y, area.top(), std::max(area.top(), area.bottom() + 1 - height));
         label_->setGeometry(x, y, width, height); raiseInOrder({label_}); label_->show();
         ++shown_;
-        // Qt keeps a tooltip up for ten seconds, and longer for long text.
+        // Like Qt's own tooltips, this one stays up for ten seconds, and
+        // longer for long text.
         expire_.start(shownMs + msPerExtraChar * std::max(0, int(tip.text.size()) - shortText));
     }
     void hide()
@@ -1337,7 +1355,8 @@ protected:
             asking_ = widget;
             auto* help = static_cast<QHelpEvent*>(event);
             Tip tip = tipAt(widget, help->pos());
-            // Nothing here: Qt passes the request on to the widget's parent.
+            // This widget does not have a tooltip here, so Qt passes the
+            // request on to the widget's parent.
             if (tip.text.isEmpty()) { if (owner_ == widget) hide(); return false; }
             show(widget, help->globalPos(), std::move(tip));
             return true;
@@ -1368,8 +1387,8 @@ protected:
     }
 private:
     // The tooltip keeps `margin` pixels inside the window, is at most
-    // readingMeasure line heights wide, and stands gapBelow pixels under the
-    // drawn cursor (cursorBelow pixels when the cursor is Qt's own) or
+    // readingMeasure line heights wide, and is placed gapBelow pixels under
+    // the drawn cursor (cursorBelow pixels when the cursor is Qt's own) or
     // gapAbove pixels over the pointer, a leftShare-th of its width left of
     // it. It stays shownMs, and msPerExtraChar more per character past
     // shortText. Its label is measured at measuringSize to find its frame.
@@ -1397,8 +1416,8 @@ private:
     qint64 shown_ = 0, qtWindows_ = 0;
 };
 
-// A key and what it does, set apart by weight and colour instead of a
-// separator: "Ctrl+Tab" in the accent, then the action in the label's colour.
+// A key and its action, set apart by weight and colour instead of a separator:
+// "Ctrl+Tab" in the accent, then the action in the label's colour.
 inline QList<QTextLayout::FormatRange> keyFormats(int keyLength, const QColor& key)
 {
     QTextLayout::FormatRange range; range.start = 0; range.length = keyLength;
@@ -1411,12 +1430,12 @@ inline QList<QTextLayout::FormatRange> keyFormats(int keyLength, const QColor& k
 // first row is the default target even before an arrow key picks one.
 class MagicList final : public QListWidget {
 public:
-    // The highlight springs to its row in slideMs (scene::Ease::spring)
-    // and pops in over popMs; the list scrolls to a row in
-    // scrollMs and keeps scrollMargin pixels around it; rows open and close
-    // one step per frame of the scene's frame clock, through the desk's
-    // frame step (stepFrame). The highlight is warm on the left and cool on
-    // the right, quieter (defaultStrength) on the default target.
+    // The highlight springs to its row in slideMs (scene::Ease::spring) and
+    // pops in over popMs; the list scrolls to a row in scrollMs and keeps
+    // scrollMargin pixels around it; rows open and close one step per frame of
+    // the scene's frame clock, through the desk's frame step (stepFrame). The
+    // highlight is warm on the left and cool on the right, and quieter
+    // (defaultStrength) on the default target.
     struct Motion {
         static constexpr int slideMs = 260, popMs = 420, scrollMs = 200, scrollMargin = 6;
         static constexpr double defaultStrength = .55, warm = .20, cool = .07, edge = .34;
@@ -1436,8 +1455,8 @@ public:
         connect(model(), &QAbstractItemModel::rowsRemoved, this, later);
         connect(model(), &QAbstractItemModel::modelReset, this, later);
         // New rows are painted afresh, and their fits replace the old ones. An
-        // open row is known by what it shows, not by its place, so a row that
-        // is still in the new list stays open and the rest starts again.
+        // open row is identified by its content and not by its place, so a row
+        // that is still in the new list stays open, and the rest starts again.
         const auto replaced = [this] { text_.clear(); restRow_ = -1; hover_ = -1; rest_.stop(); };
         connect(model(), &QAbstractItemModel::rowsRemoved, this, replaced);
         connect(model(), &QAbstractItemModel::modelReset, this, replaced);
@@ -1447,18 +1466,19 @@ public:
     }
     // ~QListWidget clears the model, whose signals reach the handlers above.
     ~MagicList() override { cutConnectionsInto(this); }
-    // How long the keyboard selection or the pointer rests on a row before the
-    // row opens to its whole description.
+    // The keyboard selection or the pointer must rest on a row this long before
+    // the row opens to its whole description.
     static constexpr int restMs = 650;
     // Called while rows open or close, so the panel follows the rows' height
     // in the same frame.
     std::function<void()> layoutChanged;
     void setCompletion(bool completion) { completion_ = completion; retarget(false); }
     int targetRow() const { return currentRow() >= 0 ? currentRow() : completion_ && count() > 0 ? 0 : -1; }
-    // The row meant to be open with its whole text, or -1. A list of one row
-    // keeps it open; otherwise it is the row the selection or the pointer
-    // rested on. A command or choice row opens to its whole help; a song row
-    // to its whole title and artist and how a description matched it.
+    // Returns the row meant to be open with its whole text, or -1. A list of
+    // one row keeps it open; otherwise it is the row where the selection or
+    // the pointer rested. A command or choice row opens to its whole help, and
+    // a song row to its whole title and artist and how a description matched
+    // it.
     int expandedRow() const
     {
         const QString wanted = wantedKey();
@@ -1466,15 +1486,16 @@ public:
             if (keyOf(row) == wanted) return row;
         return -1;
     }
-    // How far a row has opened, 0 closed to 1 open, eased. Rows open and close
-    // at the fade's pace (scene::Fade), the one that closes at the same
-    // time as the one that opens, so the list changes height in one motion.
+    // Returns how far a row has opened, eased, from 0 closed to 1 open. Rows
+    // open and close at the fade's pace (scene::Fade), and the row that closes
+    // moves at the same time as the row that opens, so the list changes height
+    // in one motion.
     double openLevel(int row) const
     {
         const auto it = row >= 0 && row < count() ? levels_.find(keyOf(row)) : levels_.end();
         return it == levels_.end() ? 0.0 : it->second.value();
     }
-    // Why that row is open: "single", "selection" or "pointer".
+    // Returns the reason the row is open: "single", "selection" or "pointer".
     QString expandedBy() const
     {
         if (expandedRow() < 0) return {};
@@ -1485,10 +1506,12 @@ public:
     // One frame of the rows opening and closing, from the desk's frame step,
     // so their repaint joins the cube's frame.
     void stepFrame() { if (pacing_) step(); }
-    // Between 0 and 1 while the highlight arrives at its row; 1 otherwise.
+    // Returns a value between 0 and 1 while the highlight arrives at its row,
+    // and 1 otherwise.
     double arrival(int row) const { return row == targetRow() && pop_.state() == QAbstractAnimation::Running ? pop_.currentValue().toDouble() : 1; }
-    // How the painted rows' texts fit, as "popup.<row>.<part>" in the list's
-    // viewport coordinates; the delegate notes each one as it paints it.
+    // Records how the painted rows' texts fit, as "popup.<row>.<part>" in the
+    // list's viewport coordinates; the delegate records each text as it paints
+    // it.
     void noteText(int row, const QString& part, const text_fit::Fit& fit) const
     {
         text_.insert(QStringLiteral("popup.%1.%2").arg(row + 1).arg(part), text_fit::record(fit));
@@ -1510,7 +1533,7 @@ protected:
     {
         if (!index.isValid()) return;
         if (hint != EnsureVisible) { QListWidget::scrollTo(index, hint); return; }
-        // Where the row will be once a running scroll reaches its end.
+        // The row's place once a running scroll reaches its end.
         const QRect rect = visualRect(index);
         auto* bar = verticalScrollBar(); int target = scroll_->state() == QAbstractAnimation::Running ? scroll_->endValue().toInt() : bar->value();
         const int top = rect.top() + bar->value() - target, bottom = rect.bottom() + bar->value() - target;
@@ -1523,10 +1546,10 @@ protected:
     void resizeEvent(QResizeEvent* event) override { QListWidget::resizeEvent(event); retarget(false); }
     // The pointer resting on a row opens it, as the keyboard selection does.
     // Only the pointer moving counts: when rows open, close or scroll under a
-    // pointer that stands still, Qt reports a move or a leave at the same
-    // place, and taking that for the user pointing elsewhere would close the
-    // row that just opened and open the one it pushed under the pointer, over
-    // and over.
+    // pointer that does not move, Qt reports a move or a leave at the same
+    // place. Taking that for the user pointing elsewhere would close the row
+    // that just opened and open the row pushed under the pointer, over and
+    // over.
     void mouseMoveEvent(QMouseEvent* event) override
     {
         QListWidget::mouseMoveEvent(event);
@@ -1578,7 +1601,7 @@ private:
         settle();
     }
     // Starts the rows moving when a row should be open and is not yet, or a
-    // row that should be closed is not, as after a new list of one row.
+    // row that should be closed is still open, as after a new list of one row.
     void settle()
     {
         const QString wanted = wantedKey();
@@ -1594,7 +1617,8 @@ private:
             slide_.stop(); slide_.setStartValue(highlight_); slide_.setEndValue(to); slide_.start();
         }
     }
-    // What a row shows, which names it across new lists of rows.
+    // Returns the content of a row; the content identifies the row across new
+    // lists of rows.
     QString keyOf(int row) const
     {
         const QListWidgetItem* entry = item(row);
@@ -1603,8 +1627,8 @@ private:
             + QLatin1Char('\n') + entry->data(MagicUsageRole).toString();
     }
     QString wantedKey() const { return count() == 1 ? keyOf(0) : openKey_; }
-    // Counts a rest on `row`. The open row stays open until the rest ends,
-    // and then closes while the rested row opens.
+    // Counts a rest on `row`. The open row stays open until the rest ends, and
+    // then it closes while the rested row opens.
     void rest(int row, const QString& by)
     {
         if (row == restRow_) return;
@@ -1620,8 +1644,8 @@ private:
         settle();
     }
     // One frame of rows opening and closing: each row's level moves towards
-    // open for the wanted row and closed for the rest, the rows are laid out
-    // at their new heights, and the row the user is looking at keeps its
+    // open for the wanted row and towards closed for the rest, the rows are
+    // laid out at their new heights, and the row watched by the user keeps its
     // place in the list while rows above it change.
     void step()
     {
@@ -1646,8 +1670,8 @@ private:
         if (layoutChanged) layoutChanged();
         if (moving) return;
         pacing_ = false;
-        // A row the selection opened is kept in view; one the pointer opened
-        // is where the pointer is.
+        // A row opened by the selection is kept in view; a row opened by the
+        // pointer stays under the pointer.
         if (const int shown = expandedRow(); shown >= 0 && expandedBy_ != QStringLiteral("pointer")) scrollTo(indexFromItem(item(shown)));
     }
     QVariantAnimation slide_, pop_;
@@ -1669,7 +1693,7 @@ private:
 class MagicDelegate final : public QStyledItemDelegate {
 public:
     using QStyledItemDelegate::QStyledItemDelegate;
-    // A closed row's height; an open row grows by the lines its help takes.
+    // A closed row's height; an open row grows by the lines of its help.
     static int closedHeight(int kind) { return MagicRow::closedHeight(kind); }
     QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override
     {
@@ -1682,7 +1706,8 @@ public:
         const QRectF row = M::area(QRectF(0, 0, list->viewport()->width(), closedHeight(kind)));
         double open = closedHeight(kind);
         if (kind == MagicSong) open = std::max(open, 2 * M::marginY + openSong(row, index).height);
-        // The row's margins, the help's top inside it, its lines and a gap below.
+        // The row's margins, the help's top inside the row, its lines and a
+        // gap below.
         else if (!detail.isEmpty()) open = std::max(open, 2 * M::marginY + helpTop(kind) + openHelp(detail, helpBox(row, kind)).bounds.height() + M::helpBottom);
         // A row that is opening or closing is as tall as it has opened.
         return {0, int(std::ceil(closedHeight(kind) + (open - closedHeight(kind)) * level))};
@@ -1695,8 +1720,8 @@ public:
         const auto* list = dynamic_cast<const MagicList*>(option.widget);
         const bool target = list && list->targetRow() == index.row();
         const double arrival = list ? list->arrival(index.row()) : 1;
-        // Stale rows wait for their replacement; blocked commands are outside
-        // what the current state allows.
+        // Stale rows wait for their replacement, and blocked commands lie
+        // outside the actions allowed by the current state.
         const QString blocked = index.data(MagicBlockedRole).toString();
         if (!(option.state & QStyle::State_Enabled) || !blocked.isEmpty()) p.setOpacity(M::blockedOpacity);
         const QRectF row = M::area(QRectF(option.rect));
@@ -1731,9 +1756,9 @@ public:
                            kind == MagicChoice ? M::choiceIcon : M::commandIcon, target ? palette.warm : palette.muted);
             left = M::commandText(row);
         }
-        // Each text of a row is cut at a whole word by the shared fitting rule,
-        // at its own size, so the rows of one list keep one size. The list
-        // keeps how each one fit for status.
+        // Each text of a row is cut at a whole word by the shared fitting
+        // rule, at its own size, so the rows of one list keep one size. The
+        // list keeps the fit of each text for status.
         const auto line = [&](const QString& part, const QString& words, const QFont& f, const QRectF& box, int alignment,
                               const QList<QTextLayout::FormatRange>& formats = {}) {
             const auto fit = text_fit::fit(words, f, box, alignment | Qt::AlignVCenter, 1, f.pixelSize(), 0, formats);
@@ -1742,11 +1767,11 @@ public:
             return fit;
         };
         const double right = row.right() - M::inset;
-        // An open song row shows its title and artist over up to two lines each
-        // and how a description matched it below them; the same layout gives
-        // the row its height (sizeHint).
-        // How far the row has opened: an opening or closing row shows its open
-        // and closed texts crossfaded, each inside the row's height.
+        // An open song row shows its title and artist over up to two lines
+        // each, with the way a description matched it below them; the same
+        // layout gives the row its height (sizeHint). An opening or closing
+        // row shows its open and closed texts crossfaded by how far it has
+        // opened, each inside the row's height.
         const double level = list ? list->openLevel(index.row()) : 0;
         const auto faded = [&](double share, const auto& draw) {
             if (share <= 0) return;
@@ -1768,8 +1793,9 @@ public:
         if (kind == MagicSong) {
             faded(1 - level, [&] {
             const QFont titleFont = font(M::titlePixels, true), artistFont = font(M::artistPixels), timeFont = font(M::timePixels);
-            // A song that plays now or already waits in the queue says so where
-            // its length would be; the length matters less once it is chosen.
+            // A song that is playing or already waiting in the queue shows
+            // that in the place of its length; the length matters less once
+            // the song is chosen.
             const QString tag = index.data(MagicTagRole).toString();
             const QString time = tag.isEmpty() ? index.data(MagicTimeRole).toString() : tag;
             double titleRight = right;
@@ -1782,8 +1808,8 @@ public:
             }
             p.setPen(palette.text);
             line(QStringLiteral("title"), name, titleFont, QRectF(left, row.top() + M::titleTop, titleRight - left, M::titleHeight), Qt::AlignLeft);
-            // The artist, then how a description matched, set apart by a gap and
-            // the accent colour.
+            // The artist, then the way a description matched, set apart by a
+            // gap and the accent colour.
             const double room = right - left;
             const double howWidth = detail.isEmpty() ? 0 : std::min(room * M::matchShare, QFontMetricsF(artistFont).horizontalAdvance(detail) + 1);
             p.setPen(palette.muted);
@@ -1798,9 +1824,10 @@ public:
             p.restore();
             return;
         }
-        // Commands and choices. The right side says what the row is now and what
-        // Tab will do. ⊗ names the resource a blocked command lacks, as the
-        // console does after LARICS's matrix-based discrete-event notation.
+        // Commands and choices. The right side shows the row's current value
+        // and the effect of Tab. For a blocked command, ⊗ precedes the missing
+        // resource, as in the console, after LARICS's matrix-based
+        // discrete-event notation.
         const QString now = blocked.isEmpty() ? index.data(MagicNowRole).toString() : QStringLiteral("⊗ ") + blocked;
         const QString key = target ? M::tabKey() : QString();
         const QFont nameFont = font(kind == MagicChoice ? M::choiceNamePixels : M::namePixels, true), nowFont = font(M::nowPixels), keyFont = font(M::keyPixels, true);
