@@ -1,5 +1,5 @@
-"""Reloading a Python HTTP service in place, on a minimal service that knows
-nothing but tools/pyhandover.py."""
+"""These tests reload a Python HTTP service in place, on a minimal service that
+uses only tools/pyhandover.py."""
 from __future__ import annotations
 
 import collections
@@ -177,9 +177,10 @@ class ReloadInPlace(unittest.TestCase):
         status, body = self.call("/count")
         self.assertEqual(body["status"]["pid"], self.process.pid)
         self.assertEqual(body["status"]["generation"], 2)
-        # Every request before and during the reload left its hit in the
-        # carried deque: the start-up probe, five, the slow one, the guests',
-        # the polls and this one.
+        # Every request before and during the reload left its hit in the deque
+        # passed to the new generation by the handover: the start-up probe,
+        # five requests, the slow one, the guests' requests, the polls and this
+        # one.
         self.assertEqual(body["hits"], 1 + 5 + 1 + len(answered) + polls + 1)
         self.assertFalse((self.root / "service-handover.pickle").exists())
 
@@ -211,17 +212,17 @@ class StatusHandler(BaseHTTPRequestHandler):
 
 
 class ExecReached(Exception):
-    """What the tests' os.execv raises, so a handover that gets that far does
-    not replace the test process."""
+    """The exception raised by the tests' os.execv, so a handover that gets
+    that far does not replace the test process."""
 
 
 class FailuresAfterThePreflight(unittest.TestCase):
     """Every failure between the preflight and the exec leaves the old
-    generation serving and reports the failure: resumed when it came before
-    release(), with the snapshot's files removed, and rebuilt from its state
-    when it came in release() or after it. The service is a Server in this
-    process, its handover running in a thread as Server.run does in a
-    service; os.execv never runs."""
+    generation serving and reports the failure. A failure before release()
+    resumes the old generation and removes the snapshot's files, and a failure
+    in release() or after it rebuilds the old generation from its state. The
+    service is a Server in this process, with its handover running in a thread
+    as Server.run does in a service, and the real os.execv is not called."""
 
     STATE = {"app": {"hits": 3}}
 
@@ -282,10 +283,11 @@ class FailuresAfterThePreflight(unittest.TestCase):
         return error
 
     def failing_write(self, step):
-        """Patches under which writing the final snapshot fails with ENOSPC at
-        `step`: creating the temporary file, writing it (to /dev/full, which
-        answers every write with ENOSPC), syncing it or renaming it over the
-        snapshot. The preflight's file is written as usual."""
+        """Return patches that make the write of the final snapshot fail with
+        ENOSPC at `step`: creating the temporary file, writing it, syncing it
+        or renaming it over the snapshot. The write goes to /dev/full, and
+        /dev/full answers every write with ENOSPC. The preflight's file is
+        written as usual."""
         temporary = str(self.snapshot) + ".tmp"
         full = OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
         real_open, real_fsync, real_replace = os.open, os.fsync, os.replace

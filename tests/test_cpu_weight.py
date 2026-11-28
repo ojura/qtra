@@ -1,13 +1,13 @@
-"""Live hosts and the work agents start share the CPU (tools/cpu_weight.py):
-a test process with everything it starts, and the build oracle's compiler
-runs, go into scopes in the user manager's background slice and run off the
-cores kept for live hosts; a host that `agentctl up` starts or attaches to goes
-into a scope of its own with the live weight, runs on those cores, and each of
-its threads asks for the live slice, unless the caller is background work
-itself.
+"""Live hosts share the CPU with the work started by agents
+(tools/cpu_weight.py). A test process, with everything it starts, and the build
+oracle's compiler runs go into scopes in the user manager's background slice
+and run off the cores kept for live hosts. When `agentctl up` starts a host or
+attaches to one, the host goes into a scope of its own with the live weight and
+runs on those cores, and each of its threads asks for the live slice, unless
+the caller is background work itself.
 
-The checks that place processes in scopes need the user's systemd manager;
-without one they are skipped, and what remains checks that commands run
+The checks that place processes in scopes need the user's systemd manager.
+Without one they are skipped, and the remaining checks verify that commands run
 unchanged."""
 
 from __future__ import annotations
@@ -37,9 +37,10 @@ PLACES = cpu_weight.user_manager() is None
 
 
 def ordinary(command: list[str]) -> list[str]:
-    """`command` run as one of the user's programs, as a terminal runs a
-    shell: in a scope of its own in app.slice. It sets no CPU property, so the
-    cpu controller stays off inside app.slice."""
+    """Return `command` wrapped to run as one of the user's programs, as a
+    terminal runs a shell: in a scope of its own in app.slice. The scope does
+    not set a CPU property, so the cpu controller stays off inside app.slice.
+    """
     return ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--slice=app.slice", "--", *command]
 
 
@@ -58,8 +59,9 @@ def stop(pid: int) -> None:
 @unittest.skipUnless(PLACES, f"the user manager cannot place processes: {cpu_weight.user_manager()}")
 class BackgroundWork(unittest.TestCase):
     def test_an_oracle_compile_runs_in_a_background_scope_while_its_caller_stays(self) -> None:
-        """A compile through the oracle, started by an ordinary caller: the
-        compiler runs in a background scope, and the caller stays where it was."""
+        """When an ordinary caller compiles through the oracle, the compiler
+        runs in a background scope, and the caller's own scope does not change.
+        """
         folder = tempfile.TemporaryDirectory(prefix="qtra-cpu-weight-")
         self.addCleanup(folder.cleanup)
         root = Path(folder.name)
@@ -125,8 +127,8 @@ class BackgroundWork(unittest.TestCase):
         self.assertEqual(cpu_weight.cgroup(host.pid), own["cgroup"])
         for pid in (display.server.pid, host.pid):
             self.assertEqual(sorted(os.sched_getaffinity(pid)), cpu_weight.background_cpus())
-        # A host the test process asks up to start, or one up attaches to,
-        # stays there.
+        # When the test process asks up to start a host or to attach to one,
+        # the host stays in the test's scope.
         self.assertEqual(cpu_weight.live_host_command(["true"]), ["true"])
         self.assertFalse(cpu_weight.place_live_host(host.pid)["moved"])
         self.assertEqual(cpu_weight.cgroup(host.pid), own["cgroup"])
@@ -137,9 +139,9 @@ class EndWithTheTest(unittest.TestCase):
     @unittest.skipUnless(HOST.is_file() and can_draw() and not private_display.on_host(),
                          "a host build and a private display are required")
     def test_a_killed_test_process_takes_its_host_and_display_with_it(self) -> None:
-        """A test process, itself started by this one, starts a display and a
-        host the way every test does and is killed with SIGKILL: both are gone
-        within a second."""
+        """A test process started by this one starts a display and a host, as
+        every test does, and is killed with SIGKILL. The display and the host
+        are gone within a second."""
         folder = tempfile.TemporaryDirectory(prefix="qtra-cpu-weight-")
         self.addCleanup(folder.cleanup)
         socket_path = Path(folder.name) / "agent.sock"
@@ -164,7 +166,8 @@ time.sleep(600)
         while not socket_path.exists():
             self.assertLess(time.monotonic(), deadline, "the host did not open its socket")
             time.sleep(.05)
-        # A scope of its own, though it was started inside this one's.
+        # The test process has a scope of its own, although it was started
+        # inside this process's scope.
         scope = cpu_weight.cgroup(test.pid)
         self.assertNotEqual(scope, cpu_weight.cgroup())
         self.assertEqual([cpu_weight.cgroup(pid) for pid in started], [scope, scope])
@@ -174,7 +177,7 @@ time.sleep(600)
         while any(Path(f"/proc/{pid}").exists() and cpu_weight.cgroup(pid) is not None for pid in started):
             self.assertLess(time.monotonic() - killed, 1.0, "the host or the display outlived its test process")
             time.sleep(.01)
-        # Nothing is left in the scope, the watcher included.
+        # Every process leaves the scope, the watcher included.
         deadline = time.monotonic() + 2
         while Path("/sys/fs/cgroup", scope.lstrip("/")).exists() and time.monotonic() < deadline:
             time.sleep(.02)
@@ -188,14 +191,14 @@ class LiveHosts(unittest.TestCase):
         self.assertEqual(placed["kind"], "live", placed)
         self.assertTrue(placed["unit"].startswith(f"{cpu_weight.UNIT_PREFIX}-host-"), placed)
         self.assertEqual(placed["weight"], cpu_weight.LIVE_HOST_CPU_WEIGHT)
-        # The scope is a direct child of the user manager, so its weight is
-        # the one it competes with app.slice and session.slice by.
+        # The scope is a direct child of the user manager, so it competes with
+        # app.slice and session.slice by its own weight.
         self.assertEqual(placed["topGroup"], {"name": placed["unit"], "weight": cpu_weight.LIVE_HOST_CPU_WEIGHT})
 
     def assert_live_threads(self, pid: int) -> None:
-        """Every thread of the process runs on the live cores with the live
-        slice, and so does a thread it starts afterwards (a process's first
-        thread is its creator)."""
+        """Check that every thread of the process runs on the live cores with
+        the live slice, including a thread started afterwards (the process's
+        first thread creates it)."""
         for tid in cpu_weight.threads(pid):
             with self.subTest(tid=tid):
                 if cpu_weight.live_cpus():
@@ -203,8 +206,8 @@ class LiveHosts(unittest.TestCase):
                 self.assertEqual(cpu_weight.thread_slice_us(tid), cpu_weight.LIVE_HOST_SLICE_US)
 
     def test_a_running_process_is_moved_into_a_live_scope_once(self) -> None:
-        # A process with a thread already running, and one it starts after
-        # the move.
+        # The process has a thread running before the move and starts another
+        # after it.
         process = subprocess.Popen(ordinary([sys.executable, "-c",
                                              "import threading, time; threading.Thread(target=time.sleep, "
                                              "args=(60,)).start(); time.sleep(2); threading.Thread(target=time.sleep, "

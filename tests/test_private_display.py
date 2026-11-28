@@ -1,9 +1,9 @@
 """A host started for a test yields to the live hosts on the same machine
-(tools/private_display.py): it and its display server run at TEST_NICENESS,
-and it draws with TEST_LLVMPIPE_THREADS software rasterizer threads. It runs
-from a copy of the build's executable taken once per test process
-(host_for_tests), so a relink during the run leaves it as it was, and every
-test file starts its hosts that way."""
+(tools/private_display.py). The host and its display server run at
+TEST_NICENESS, and the host draws with TEST_LLVMPIPE_THREADS software
+rasterizer threads. It runs from a copy of the build's executable taken once
+per test process (host_for_tests), so a relink during the run does not change
+the copy, and every test file starts its hosts that way."""
 
 from __future__ import annotations
 
@@ -79,8 +79,9 @@ HOST = BUILD / "qt_runtime_cube"
 
 class FakeBuild:
     """A build folder holding a copy of the build's host executable, its CMake
-    cache entry for the coverage folder and the coverage files of its build,
-    which a test relinks or leaves half written as a build would."""
+    cache entry for the coverage folder and the coverage files of its build. A
+    test relinks the folder's executable, or leaves it half written, as a build
+    would."""
 
     def __init__(self, case: unittest.TestCase) -> None:
         folder = tempfile.TemporaryDirectory(prefix="qtra-fake-build-")
@@ -102,8 +103,8 @@ class FakeBuild:
             shutil.copy2(path, self.coverage / path.name)
 
     def relink(self) -> None:
-        """A new file at the executable's path with another record, and the
-        coverage files of the old build pruned, as the build's next link,
+        """Replace the executable with a new file that has another record, and
+        prune the coverage files of the old build, as the build's next link,
         record step and coverage analysis leave them."""
         relinked = self.root / "relinked"
         subprocess.run(["objcopy", "--remove-section", module_interface.SECTION, str(self.binary), str(relinked)],
@@ -121,7 +122,8 @@ class TestHostsRunACopy(unittest.TestCase):
 
     def test_a_build_still_writing_the_host_is_waited_for_and_the_copy_named(self) -> None:
         build = FakeBuild(self)
-        # Linked, but neither its record nor its coverage files are written.
+        # The executable is linked, but neither its record nor its coverage
+        # files are written yet.
         unrecorded = build.root / "unrecorded"
         subprocess.run(["objcopy", "--remove-section", module_interface.SECTION, str(build.binary), str(unrecorded)],
                        check=True)
@@ -149,7 +151,7 @@ class TestHostsRunACopy(unittest.TestCase):
         output = said.getvalue()
         self.assertIn("waiting for the build to finish writing", output)
         self.assertIn(f"run {copy}, build ID {build.build_id}, built from {build.record['revision']['commit']}", output)
-        # Asked again, the process gets the same copy.
+        # When the process asks again, it gets the same copy.
         self.assertEqual(host_for_tests(build.binary), copy)
 
     @unittest.skipUnless(can_draw() and not private_display.on_host(), "a private display is required")
@@ -188,18 +190,20 @@ class TestHostsRunACopy(unittest.TestCase):
         self.assertEqual(after["builtFrom"], build.record["revision"])
         self.assertEqual(after["coverageManifest"], before["coverageManifest"])
         self.assertTrue(Path(after["coverageManifest"]).is_file(), after["coverageManifest"])
-        # The hosts the run starts later run the same copy.
+        # Hosts started later in the run use the same copy.
         self.assertEqual(host_for_tests(build.binary), copy)
         self.assertEqual(module_interface.read(copy), build.record)
 
 
 class CopiesOfEndedRuns(unittest.TestCase):
-    """A run killed before its end leaves its copy folder under
-    test_host_root; the next process's first call removes it, unless a
-    process still maps a file in it or its owner still runs, and says so."""
+    """A run killed before its end leaves its copy folder under test_host_root.
+    The next process's first call removes the folder and reports the removal,
+    unless a process still maps a file in the folder or the folder's owner
+    still runs."""
 
     def owner(self, *, ended: bool) -> str:
-        """The copy folder name of a process that has ended or still runs."""
+        """Return the copy folder name of a process that has ended or still
+        runs."""
         process = subprocess.Popen(["sleep", "60"])
         name = private_display.process_name(process.pid)
         self.assertIsNotNone(name)
@@ -223,7 +227,7 @@ class CopiesOfEndedRuns(unittest.TestCase):
         private_display.test_host_root().mkdir(mode=0o700, exist_ok=True)
         ended = self.copy_folder(self.owner(ended=True))
         (ended / HOST.name).write_bytes(b"a copy")
-        # An ended run whose copy a process still runs from.
+        # An ended run whose copy is still in use by a running process.
         held = self.copy_folder(self.owner(ended=True))
         shutil.copy2(shutil.which("sleep"), held / "sleep")
         runner = subprocess.Popen([str(held / "sleep"), "60"])
@@ -244,12 +248,14 @@ class CopiesOfEndedRuns(unittest.TestCase):
         self.assertIn(ended.parent.name, removed)
         self.assertNotIn(held.parent.name, removed)
         self.assertNotIn(live.parent.name, removed)
-        # The copy went into that process's own folder, which it removed when
-        # it ended, as no process maps it.
+        # The copy went into that process's own folder, and the process removed
+        # the folder when it ended, because the folder was not mapped by any
+        # other process.
         copy = Path(done.stdout.strip())
         self.assertEqual(copy.parent.parent.parent, private_display.test_host_root())
         self.assertFalse(copy.parent.parent.exists())
-        # Once the runner ends, the next run's first call removes that one too.
+        # Once the runner ends, the next run's first call removes the held
+        # folder too.
         runner.kill()
         runner.wait()
         self.assertIn(held.parent.name, private_display.remove_ended_copies())
@@ -257,9 +263,9 @@ class CopiesOfEndedRuns(unittest.TestCase):
 
 
 def host_starts(source: str, path: Path) -> list[str]:
-    """The places in a file's source that start a host, an argument list
-    holding "--agent-socket", from something other than host_for_tests: one
-    "file:line" each."""
+    """Return one "file:line" for each place in a file's source that starts a
+    host from something other than host_for_tests. A place that starts a host
+    is an argument list that holds "--agent-socket"."""
     found = []
     for node in ast.walk(ast.parse(source, str(path))):
         if not isinstance(node, ast.List) or not node.elts:

@@ -1,4 +1,5 @@
-"""Running a file inside a live Python process that has no agent of its own."""
+"""These tests run a file inside a live Python process that does not have an
+agent of its own."""
 from __future__ import annotations
 
 import json
@@ -15,9 +16,9 @@ TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
 import pyattach
 
-# A process with a busy main thread and state in __main__, the way a service
-# that predates the tooling looks. It lets this test's gdb trace it, which is
-# what --via with CAP_SYS_PTRACE does for any other process.
+# A process with a busy main thread and state in __main__, as a service written
+# before the tooling looks. The process lets this test's gdb trace it; for any
+# other process, --via with CAP_SYS_PTRACE gives that permission.
 TARGET = r"""
 import ctypes, sys, time
 if sys.argv[1] == 'traceable':

@@ -1,7 +1,7 @@
-"""The checks of a host before and after a change (tools/host_state.py), on
-readings written here, so every rule is tried without a host. The same checks
-on a private host, through agentctl's reload and up, are in
-tests/test_module_reload.py (HostChecks)."""
+"""These tests run the checks of a host before and after a change
+(tools/host_state.py) on readings written by the tests, so every rule is tried
+without a host. tests/test_module_reload.py (HostChecks) runs the same checks
+on a private host, through agentctl's reload and up."""
 
 from __future__ import annotations
 
@@ -37,8 +37,8 @@ def entry(address: str, *owners: str, **fields) -> dict:
 def reading(modules: list[dict], entries: list[dict], *, index: list[dict] | None = None,
             declared: dict | None = None, answers: dict | None = None, objects: dict | None = None,
             pid: int = 7) -> dict:
-    """A reading as Watch takes it. `answers` maps a descriptor name to the
-    answer its generation gave each request it declares, in order."""
+    """Return a reading as Watch takes it. `answers` maps a descriptor name to
+    the answers of its generation, one for each declared request, in order."""
     installed: dict[str, str] = {}
     for each in modules:
         installed[each["name"]] = each["id"]
@@ -136,8 +136,8 @@ class Readings(unittest.TestCase):
         found = outcomes(Comparison(self.before, after, coordinated, False, None))
         self.assertEqual(found["patch.entries"]["outcome"], "passed", found["patch.entries"])
         self.assertEqual(found["successor:a"]["outcome"], "passed", found["successor:a"])
-        # The successor was selected without running, so it binds nothing,
-        # and the runtime's binding stays its own.
+        # The successor was selected without running, so it does not bind
+        # anything, and the runtime keeps its own binding.
         moved = copy.deepcopy(after)
         moved["entries"][0] = entry("0x10", "3")
         found = outcomes(Comparison(self.before, moved, coordinated, False, None))
@@ -215,8 +215,9 @@ class Readings(unittest.TestCase):
         self.assertEqual(found["shared.index"]["outcome"], "passed", found["shared.index"])
 
     def test_a_module_that_supersedes_several_has_one_successor_check_and_takes_each_ones_bindings(self) -> None:
-        # A delivery that replaces two earlier ones (39 and 55) by releasing
-        # them: one check of the new module, and every binding of both moves.
+        # A delivery replaces two earlier ones (39 and 55) by releasing them.
+        # The comparison makes one check of the new module, and every binding
+        # of both moves to it.
         before = reading([module("39", "d1"), module("55", "d2")], [entry("0x10", "39"), entry("0x20", "55")])
         after = copy.deepcopy(before)
         after["modules"].append(module("60", "d3"))
@@ -243,8 +244,9 @@ class Readings(unittest.TestCase):
 
 
 class ApplicationFields(unittest.TestCase):
-    """What a module declares a change keeps of it (its record's "keep",
-    QTRA_KEEP), compared by each rule."""
+    """A module declares the parts of its state that must survive a change (its
+    record's "keep", QTRA_KEEP), and the comparison checks them by each rule.
+    """
 
     KEEP = module_interface.keep_declaration({"objects": ["port", "port/engine"], "requests": [
         {"request": {"status": True},
@@ -288,8 +290,8 @@ class ApplicationFields(unittest.TestCase):
         self.assertEqual(found["a#lens"]["after"], True)
 
     def test_a_generation_that_declared_nothing_was_sent_nothing_and_is_not_compared(self) -> None:
-        # The generation installed before the change predates the
-        # declaration: the reading sent it no request.
+        # The generation installed before the change predates the declaration,
+        # so the reading did not send it a request.
         before, after = self.readings({"lens": 1}, {"lens": 1})
         before["declared"], before["answers"] = {}, {}
         found = outcomes(Comparison(before, after, [], False, None))
@@ -297,8 +299,8 @@ class ApplicationFields(unittest.TestCase):
         self.assertIn("did not declare", found["a#lens"]["note"])
 
     def test_a_generation_that_was_not_asked_is_not_compared(self) -> None:
-        # A coordinated successor has not run; asking it would give it its
-        # first run record, so the reading did not.
+        # A coordinated successor has not run. Asking it would give it its
+        # first run record, so the reading did not ask it.
         before, after = self.readings({"lens": 1}, {"lens": 1})
         key = ("a", request_key({"status": True}))
         after["answers"][key] = {"module": "1", "notSent": "this generation has not run successfully"}
@@ -344,9 +346,10 @@ class ApplicationFields(unittest.TestCase):
 
 
 class TimedOut(unittest.TestCase):
-    """A request that timed out says the host does not answer within the
-    timeout: the readings stop there, the reading before a change stops the
-    change before it writes, and the one after reports it."""
+    """A request that times out means that the host does not answer within the
+    timeout. The readings stop there: the reading before a change stops the
+    change before it writes, and the reading after a change reports the
+    timeout."""
 
     class Client:
         def __init__(self) -> None:
@@ -393,7 +396,8 @@ class Declarations(unittest.TestCase):
 
     def test_every_built_module_declares_only_requests_that_change_nothing(self) -> None:
         # A module's run marks it installed and writes its handover
-        # (module_handover.h); the requests a reading sends must not.
+        # (module_handover.h), and the requests sent by a reading must not do
+        # either.
         from compile_snippet import preset_tree
         import os
         root = Path(__file__).resolve().parents[1]
