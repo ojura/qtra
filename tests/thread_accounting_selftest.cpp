@@ -1,10 +1,12 @@
-// Whether every thread was accounted for before bytes at an entry changed.
+// This test checks that every thread was accounted for before bytes at an
+// entry changed.
 //
-// The other policies assert that nothing else runs, or refuse. Neither can say
-// yes to a running multi-threaded process, so this one stops every thread and
-// asks each where it stands. The tests here are about that claim: that all of
-// them really stop, that where they stand is really read, and that a thread
-// inside the bytes is a refusal and not a footnote.
+// The other quiescence policies either assert that the caller's thread is the
+// only one running, or refuse. Neither of them admits a write in a running
+// multi-threaded process, so this policy stops every thread and reads each
+// thread's instruction pointer. The tests here check that claim: that all the
+// threads really stop, that their instruction pointers are really read, and
+// that a thread inside the bytes makes the policy refuse the write.
 
 #include "agent/stop_the_world.h"
 
@@ -43,19 +45,19 @@ void spin()
     }
 }
 
-// Waits for a count of started threads to arrive, or gives up and says so.
+// Waits for a count of started threads to arrive, or gives up and records a
+// failure.
 //
-// Every one of these waits was an unbounded yield loop. When a count never
-// arrived the process did not fail, it spun: one was found still running after
-// three hours, holding four cores and outliving the binary it had been built
-// from. A test that cannot proceed should say so and let the run go red, not
-// occupy the machine until somebody goes looking.
+// The wait is bounded because an unbounded yield loop would spin when a count
+// never arrives: the process would keep its cores busy and would not fail. A
+// test that cannot proceed records a failure, so the run fails and does not
+// occupy the machine.
 //
-// Giving up records a failure and returns, rather than exiting early, because
-// the shutdown after each of these clears the flag the workers watch. Leaving
-// by another route would skip that, so the flag would stay set, the workers
-// would keep spinning, and the join would never return: the same hang one frame
-// further out.
+// Giving up records a failure and returns, and does not exit early, because
+// the shutdown after each of these waits clears the flag watched by the
+// workers. Leaving by another route would skip that, so the flag would stay
+// set, the workers would keep spinning, and the join would not return: the
+// same hang one frame further out.
 bool started(const std::atomic<int>& counter, const int expected, const char* what)
 {
     constexpr std::chrono::seconds limit{30};
@@ -73,24 +75,27 @@ bool started(const std::atomic<int>& counter, const int expected, const char* wh
     return true;
 }
 
-// Somewhere in this process's text that no thread is executing, for the case
-// where the answer should be yes.
+// A function in this process's text that is not executed by any thread, for
+// the case where the answer should be yes.
 void quietCorner() {}
 
 std::atomic<bool> keepTight{true};
 std::atomic<int> tight{0};
 
-// A loop that calls nothing, so a thread in it is standing in these bytes.
+// A loop that does not call any function, so a thread in it is executing these
+// bytes.
 //
-// The other spinner yields, which means it is usually inside the C library and
-// not here at all. That is the policy's stated limitation showing up in its own
-// test: a thread that has called out of a range has its return address inside
-// it and its instruction pointer somewhere else, and this sees only the second.
+// The other spinner yields, so it is usually inside the C library and not here
+// at all. That shows the policy's stated limitation in its own test: a thread
+// that has called out of a range has its return address inside the range and
+// its instruction pointer somewhere else, and the policy sees only the
+// instruction pointer.
 __attribute__((noinline)) void tightSpin()
 {
     tight.fetch_add(1, std::memory_order_release);
     while (keepTight.load(std::memory_order_acquire)) {
-        // Nothing. A call here would put the thread in the callee.
+        // The loop body is empty: a call here would put the thread in the
+        // callee.
     }
 }
 
@@ -98,7 +103,8 @@ std::atomic<bool> keepBlocking{true};
 std::atomic<int> blocking{0};
 
 // Blocks the parking signal and then waits. A signal sent to this thread would
-// sit in its queue until it unblocks, which is what the policy refuses to do.
+// stay in its queue until the thread unblocks the signal, and the policy
+// refuses to send a signal that would wait like that.
 void blockAndWait()
 {
     sigset_t mask;
@@ -112,10 +118,10 @@ void blockAndWait()
     }
 }
 
-// The inode of a task's own directory under /proc.
+// Returns the inode of a task's own directory under /proc.
 //
-// The same number the policy pairs with a thread id. Read here separately, so
-// the test is asking the kernel and not believing the policy.
+// The policy pairs the same number with a thread id. The test reads it
+// separately, so it asks the kernel and does not rely on the policy.
 unsigned long long taskInodeOf(const int tid)
 {
     char path[64] = {};
@@ -127,10 +133,11 @@ unsigned long long taskInodeOf(const int tid)
     return static_cast<unsigned long long>(about.st_ino);
 }
 
-// Whether a signal is sitting in a thread's own queue, asked of the kernel.
+// Returns whether a signal is in a thread's own queue, as the kernel reports
+// it.
 //
-// The test asks this directly instead of believing the policy about it, since
-// what is being checked is whether the policy queued anything at all.
+// The test asks the kernel directly and does not rely on the policy, because
+// the check is whether the policy queued a signal at all.
 bool signalIsQueued(const int tid, const int signalNumber)
 {
     char path[64] = {};
@@ -153,12 +160,12 @@ bool signalIsQueued(const int tid, const int signalNumber)
     return queued;
 }
 
-// Whether any thread has the parking signal blocked or waiting for it.
+// Returns whether any thread has the parking signal blocked or pending.
 //
-// Reads both masks, because either one makes a later stop refuse: SigPnd is a
-// signal from an abandoned stop still queued, and SigBlk is a thread inside the
-// parking handler, which the kernel blocks the signal for until the handler
-// returns.
+// It reads both masks, because either one makes a later stop refuse. SigPnd
+// shows a signal from an abandoned stop that is still queued, and SigBlk shows
+// a thread inside the parking handler: the kernel blocks the signal for that
+// thread until the handler returns.
 bool anyThreadHoldsSignal(const int signalNumber)
 {
     std::vector<int> tids;
@@ -194,28 +201,21 @@ bool anyThreadHoldsSignal(const int signalNumber)
     return false;
 }
 
-// Waits until nothing is left over from the block before.
+// Waits until the previous block has left the signal state clean.
 //
-// Each block below assumes it starts from a process where no stop is in
-// progress and none has left anything behind. That is not automatic. A stop
-// that timed out leaves its signals queued, and the next acquire refuses while
-// they are there; a thread still inside the parking handler has the signal
-// blocked, and the next acquire refuses naming that thread. Both refusals are
-// the policy being right. A block that asserts on a different refusal, or on a
-// stop succeeding, then fails for a reason that has nothing to do with what it
-// is testing.
+// Each block below assumes that it starts in a process where a stop is not in
+// progress and earlier stops have not left signals behind. That does not hold
+// by itself. A stop that timed out leaves its signals queued, and the next
+// acquire refuses while they are queued; a thread still inside the parking
+// handler has the signal blocked, and the next acquire refuses and identifies
+// that thread. Both refusals are correct. A block that asserts on a different
+// refusal, or on a successful stop, would then fail for a reason unrelated to
+// its own subject.
 //
-// That was a real intermittent failure, about one run in thirty, in two
-// appearances: the block expecting a refusal about the parking handler getting
-// one about a blocked signal instead, and the block expecting a thread to park
-// finding the stop refused outright. The deadline block already had a loop like
-// this of its own, which is why it was the one block that never failed this way.
-// Bounded, and a failure when the bound is reached rather than a remark.
-//
-// Everything below this point is about to assert against a state that never
-// arrived, so the checks will fail anyway and say something misleading about
-// their own subject. Saying it here first, as a failure, is what makes the run
-// report the cause rather than the symptom.
+// The wait is bounded, and reaching the bound records a failure. When the
+// clean state does not arrive, the checks of the next block would fail with
+// misleading messages about their own subject, so settle() reports the failure
+// first, and the run reports the cause and not the symptom.
 void settle()
 {
     constexpr std::chrono::seconds limit{10};
@@ -239,8 +239,9 @@ int main()
     std::printf("a signal the application already uses\n");
     {
         settle();
-        // Taking it would disable what the application does with it, for the
-        // life of the process, with nothing to put back.
+        // The application already handles this signal. Taking it would disable
+        // the application's handler for the life of the process, because the
+        // stop's handler stays installed until the process ends.
         struct sigaction mine {};
         mine.sa_handler = [](int) {};
         ::sigemptyset(&mine.sa_mask);
@@ -263,7 +264,8 @@ int main()
         (void)::sigaction(chosen, &previous, nullptr);
     }
 
-    // Alone, so the count is the count.
+    // Only the main thread runs here, so the expected count of threads is
+    // exact.
     std::printf("with no other threads\n");
     {
         settle();
@@ -312,9 +314,10 @@ int main()
             }
             check(everyoneSomewhere, "with a real address and a real thread id each");
 
-            // A region covering where a parked thread stands has to be refused,
-            // which is the whole point of asking. Nothing is written here; the
-            // question is only whether the policy would allow it.
+            // A region that covers a parked thread's instruction pointer has
+            // to be refused; that refusal is the reason for asking. The test
+            // does not write anything here, and only asks whether the policy
+            // would allow the write.
             if (!quiescer.parked().empty()) {
                 const void* occupied = quiescer.parked().front().instructionPointer;
                 check(runtime_agent::WriteRegion{occupied, 1}.contains(occupied),
@@ -322,7 +325,7 @@ int main()
             }
         }
 
-        // The lease is gone, so they are running again.
+        // The lease is gone, so the parked threads are running again.
         std::string second;
         runtime_agent::StopTheWorldQuiescer again;
         auto secondLease = again.acquire(
@@ -342,10 +345,11 @@ int main()
     std::printf("a thread standing in the bytes about to change\n");
     {
         settle();
-        // The region is the whole function the thread is looping in, not the
-        // exact address it occupied once. A thread in a loop is at a different
-        // instruction from one moment to the next, so asking about the eight
-        // bytes it happened to be in is a test that passes when it is lucky.
+        // The region is the whole function that contains the thread's loop,
+        // not one address where the thread was once. A thread in a loop is at
+        // a different instruction from one moment to the next, so a test that
+        // asked about the eight bytes where the thread happened to be would
+        // pass only when it was lucky.
         keepTight.store(true, std::memory_order_release);
         tight.store(0, std::memory_order_release);
         std::thread worker(&tightSpin);
@@ -353,8 +357,9 @@ int main()
 
         const runtime_agent::WriteRegion body{reinterpret_cast<void*>(&tightSpin), 256};
 
-        // Established first, so the refusal below is known to be about a thread
-        // that really is in this range and not about an empty claim.
+        // The test first establishes that a thread really is in this range, so
+        // the refusal below is known to be about that thread and not about an
+        // empty claim.
         std::string error;
         runtime_agent::StopTheWorldQuiescer locating;
         auto found = locating.acquire(
@@ -383,10 +388,10 @@ int main()
     std::printf("a thread that has called out of the range is not seen in it\n");
     {
         settle();
-        // The limitation, tested so it is a known property and not a surprise.
-        // This thread's return address is inside the yielding spinner, and its
-        // instruction pointer is in the C library, so a region covering that
-        // function does not refuse.
+        // This case tests the policy's limitation. This thread's return
+        // address is inside the yielding spinner and its instruction pointer
+        // is in the C library, so a region that covers the spinner does not
+        // refuse.
         keepSpinning.store(true, std::memory_order_release);
         spinning.store(0, std::memory_order_release);
         std::thread worker(&spin);
@@ -407,15 +412,14 @@ int main()
     std::printf("what makes two readings of the thread list comparable\n");
     {
         settle();
-        // A thread id is a number the kernel reuses, so the list is compared by
-        // id and by the inode of the task's own directory. If that inode came
-        // back the same for every thread, the comparison would be looking at
-        // the ids alone and saying nothing.
+        // A thread id is a number reused by the kernel, so the list is
+        // compared by id and by the inode of the task's own directory. If that
+        // inode were the same for every thread, the comparison would look at
+        // the ids alone and could not tell a reused id from the same thread.
         //
-        // The moment a task started is the other obvious candidate and does not
-        // work: the kernel reports it in clock ticks, and threads created one
-        // after another here all report the same one. That is why the inode is
-        // the thing paired.
+        // The task's start time does not work as the second key: the kernel
+        // reports it in clock ticks, and threads created one after another
+        // here all report the same tick. So the inode is paired with the id.
         keepSpinning.store(true, std::memory_order_release);
         spinning.store(0, std::memory_order_release);
         std::thread first(&spin);
@@ -460,9 +464,10 @@ int main()
     std::printf("a thread that blocks the signal\n");
     {
         settle();
-        // Nothing is sent. A signal queued to a thread that blocks it waits
-        // there until that thread unblocks, and every attempt would add another
-        // against a limit this user's other processes share.
+        // The policy does not send a signal here. A signal queued to a thread
+        // that blocks it waits there until the thread unblocks it, and every
+        // attempt would add another queued signal against a limit shared by
+        // this user's other processes.
         keepBlocking.store(true, std::memory_order_release);
         blocking.store(0, std::memory_order_release);
         std::thread worker(&blockAndWait);
@@ -480,8 +485,8 @@ int main()
         check(refusal.find("has this signal blocked") != std::string::npos,
               refusal.empty() ? "with a reason" : refusal.c_str());
 
-        // And nothing was queued to anyone, which is the point of refusing
-        // before sending instead of timing out afterwards.
+        // The refusal also left every thread's signal queue empty, because the
+        // policy refuses before it sends and does not time out afterwards.
         bool anythingQueued = false;
         for (const int tid : tids) {
             if (signalIsQueued(tid, SIGRTMIN + 3)) {
@@ -497,9 +502,9 @@ int main()
     std::printf("a deadline that expires, and what it leaves behind\n");
     {
         settle();
-        // Threads that will arrive given any time at all, and a deadline that
-        // gives them none. What is tested is the giving up and the state it
-        // leaves, not the waiting.
+        // The threads would arrive given any time at all, and the deadline
+        // gives them zero time. The test checks the giving up and the state
+        // left after it, not the waiting.
         constexpr int workers = 8;
         keepSpinning.store(true, std::memory_order_release);
         spinning.store(0, std::memory_order_release);
@@ -510,10 +515,11 @@ int main()
         }
         (void)started(spinning, workers, "four spinning threads");
 
-        // Observed and not assumed. A deadline of nothing times out unless
-        // every thread arrives between the last signal being sent and the first
-        // look at the clock, which is a few microseconds; several attempts are
-        // allowed so a scheduler that manages it once does not fail this.
+        // The test observes the timeout and does not assume it. A zero
+        // deadline times out unless every thread arrives between the last
+        // signal being sent and the first look at the clock, a window of a few
+        // microseconds, so several attempts are allowed and a scheduler that
+        // manages it once does not fail this test.
         bool sawTimeout = false;
         std::string refusal;
         for (int attempt = 0; attempt < 50 && !sawTimeout; ++attempt) {
@@ -561,9 +567,10 @@ int main()
     std::printf("two stops at once\n");
     {
         settle();
-        // One at a time. A second would advance the generation and reset the
-        // counters under the first, and the first's handlers would then be
-        // counted by a stop they were never sent for.
+        // The policy runs one stop at a time. A second stop would advance the
+        // generation and reset the counters under the first, and the first
+        // stop's handlers would then be counted by a stop that did not send
+        // them.
         keepSpinning.store(true, std::memory_order_release);
         spinning.store(0, std::memory_order_release);
         std::thread worker(&spin);
@@ -585,8 +592,9 @@ int main()
 
         held.reset();
 
-        // The refusal was about the first still holding and not about anything
-        // it broke: once released, a stop works again.
+        // The refusal was caused by the first stop still holding, and the
+        // first stop did not break anything: once it is released, a stop works
+        // again.
         runtime_agent::StopTheWorldQuiescer third;
         std::string after;
         auto again = third.acquire(
@@ -604,9 +612,9 @@ int main()
     {
         settle();
         // One handler is installed for the life of the process, because a
-        // signal sent earlier can still arrive. A second instance naming
-        // another signal would send one nothing handles, and a real-time signal
-        // with no handler ends the process.
+        // signal sent earlier can still arrive. A second instance configured
+        // with another signal would send a signal that does not have a
+        // handler, and an unhandled real-time signal ends the process.
         runtime_agent::StopTheWorldQuiescer other(SIGRTMIN + 4);
         std::string refusal;
         auto denied = other.acquire(
@@ -628,9 +636,10 @@ int main()
     std::printf("something installed over the parking handler\n");
     {
         settle();
-        // Last, because this leaves the signal reaching somebody else's handler
-        // and the policy refusing from then on. That is the correct answer and
-        // there is nothing here that could put the parking handler back.
+        // This case runs last, because it leaves the signal going to somebody
+        // else's handler and the policy refusing from then on. That refusal is
+        // correct, and the test does not have a way to put the parking handler
+        // back.
         struct sigaction intruder {};
         intruder.sa_handler = [](int) {};
         ::sigemptyset(&intruder.sa_mask);

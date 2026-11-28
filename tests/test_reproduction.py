@@ -1,29 +1,29 @@
 """The reproduction check of tools/inline_patch.py: a unit compiled again with
-the build's own context compares equal, function by function, with the code
-the linked host has, where the two differ only in what linking does.
+the build's own context compares equal, function by function, with the code in
+the linked host, where the two differ only in the changes made by linking.
 
-Each case below is a difference that refused a set which does reproduce, seen
-in host 1298301's build (898ef1c):
+Each case below is a difference that must not make the check refuse a set that
+reproduces:
   - a function's cold part is in .text.unlikely.<name>, not .text.<name>.cold
     (trap_gateway.cpp's storeByte.cold);
-  - a load through the GOT of a symbol a library defines stays a load in the
-    host, where one the executable defines becomes lea (trapSite's read of
-    __libc_single_threaded);
-  - an instruction that reads a word of the executable's own GOT is named
-    _GLOBAL_OFFSET_TABLE_ in the host and by the relocation's symbol in the
-    object (trapSite's cmp against a _M_dispose address);
-  - a destructor's D1 alias has no section of its own (patch_service.cpp's
-    PatchingThreadBoundary);
-  - objdump names an address by the nearest symbol it knows, which for a
-    lambda's local typeinfo was libstdc++'s class_type_info vtable
-    (bindSlot's std::function manager);
-  - the padding between blocks depends on where the function starts, so a
-    nop in the host is a nopl in the object and later branch offsets move
+  - a load through the GOT of a symbol defined by a library stays a load in
+    the host, while a load of a symbol defined by the executable becomes lea
+    (trapSite's read of __libc_single_threaded);
+  - an instruction that reads a word of the executable's own GOT shows
+    _GLOBAL_OFFSET_TABLE_ in the host's disassembly and the relocation's
+    symbol in the object's (trapSite's cmp against a _M_dispose address);
+  - a destructor's D1 alias does not have a section of its own
+    (patch_service.cpp's PatchingThreadBoundary);
+  - objdump labels an address with the nearest known symbol, and for a
+    lambda's local typeinfo that symbol can be libstdc++'s class_type_info
+    vtable (bindSlot's std::function manager);
+  - the padding between blocks depends on where the function starts, so a nop
+    in the host is a nopl in the object and later branch offsets move
     (PatchService::removeGateway).
 
-The units of the build tree's own host are compiled again and every function
-of them that the host has must reproduce; a fault of the comparison shows as a
-function that does not.
+The units of the build tree's own host are compiled again, and every function
+of those units that is in the host must reproduce; a fault of the comparison
+shows as a function that does not.
 """
 
 from __future__ import annotations
@@ -95,8 +95,9 @@ class MappedImage(unittest.TestCase):
 
 
 class FakeImage:
-    """What compare_code reads of a host: its symbols by name, and its file
-    for the words of its own GOT (inline_patch.got_targets, filled in here)."""
+    """A fake host with the parts read by compare_code: its symbols by name,
+    and its file for the words of its own GOT (inline_patch.got_targets, filled
+    in here)."""
 
     def __init__(self, symbols: dict[str, int], got: dict[int, set[str]] | None = None) -> None:
         self.binary = Path(f"/nonexistent/host-{id(self)}")
@@ -122,7 +123,7 @@ def compare(host: list[str], built: list[str], got: dict[int, set[str]] | None =
 
 
 class Accepted(unittest.TestCase):
-    """What linking changes, which each fix accepts."""
+    """Each fix accepts one kind of change made by linking."""
 
     def test_padding_is_left_out_and_a_local_branch_is_compared_by_its_target(self) -> None:
         host = ["   10:\ttest   %rdi,%rdi", "   13:\tje     20 <f+0x10>", "   15:\tnop",
@@ -166,29 +167,31 @@ class StillDiffering(unittest.TestCase):
     """The boundary of each fix: a real difference is still reported."""
 
     def test_a_changed_immediate_or_displacement(self) -> None:
-        # Guards the padding fix and the masking of %rip displacements: other
-        # operands are compared as they are.
+        # This case checks the limits of the padding fix and of the masking of
+        # %rip displacements: other operands are compared as they are.
         self.assertIsNotNone(compare(["  100:\tadd    $0x5,%rax", "  104:\tret"],
                                      ["    0:\tadd    $0x6,%rax", "    4:\tret"]))
         self.assertIsNotNone(compare(["  100:\tmov    0x8(%rdi),%rax", "  104:\tret"],
                                      ["    0:\tmov    0x10(%rdi),%rax", "    4:\tret"]))
 
     def test_a_tail_call_at_the_end_reaches_its_function(self) -> None:
-        # The last instruction has no following one to measure its field
-        # against; a field with nothing after it ends the instruction.
+        # The last instruction does not have a following one to measure its
+        # field against, so a field at the end of the listing ends the
+        # instruction.
         self.assertIsNone(compare(["  100:\tjmp    401000 <f>"],
                                   ["    0:\tjmp    5 <g+0x5>\t1: R_X86_64_PLT32\tf-0x4"]))
 
     def test_a_call_to_another_function(self) -> None:
-        # Guards the address comparison: the host's call reaches f, the
+        # Checks the address comparison: the host's call reaches f, and the
         # object's relocation resolves to g.
         self.assertIsNotNone(compare(
             ["  100:\tcall   401000 <f>", "  105:\tret"],
             ["    0:\tcall   5 <f+0x5>\t1: R_X86_64_PLT32\tg-0x4", "    5:\tret"]))
 
     def test_a_local_branch_to_another_instruction(self) -> None:
-        # Guards the branch-by-instruction comparison: the padding around it is
-        # the same, the instruction reached is not.
+        # Checks the comparison of branches by their target instruction: the
+        # padding around the branch is the same, and the target instruction
+        # differs.
         host = ["   10:\ttest   %rdi,%rdi", "   13:\tje     20 <f+0x10>", "   15:\tnop",
                 "   16:\tmov    %rdi,%rax", "   19:\tret", "   20:\txor    %eax,%eax", "   22:\tret"]
         built = ["    0:\ttest   %rdi,%rdi", "    3:\tje     9 <f+0x9>", "    5:\tnop",
@@ -196,8 +199,9 @@ class StillDiffering(unittest.TestCase):
         self.assertIsNotNone(compare(host, built))
 
     def test_an_added_instruction_and_one_that_only_resembles_padding(self) -> None:
-        # Guards the padding fix: only nop forms are left out, and a prefix
-        # before a real instruction (the start of a thread-local access) is not.
+        # Checks the limit of the padding fix: only nop forms are left out, and
+        # a prefix before a real instruction (the start of a thread-local
+        # access) is kept.
         self.assertIsNotNone(compare(["  100:\tmov    %rdi,%rax", "  103:\tadd    $0x1,%rax", "  107:\tret"],
                                      ["    0:\tmov    %rdi,%rax", "    3:\tret"]))
         self.assertIsNotNone(compare(
@@ -205,22 +209,24 @@ class StillDiffering(unittest.TestCase):
             ["    0:\tret"]))
 
     def test_another_address_where_objdump_prints_the_same_nearby_symbol(self) -> None:
-        # Guards the address comparison: the host points at obj+0x10, the
-        # object's relocation at obj+0x8; the names alone would agree.
+        # Checks the address comparison: the host points at obj+0x10 and the
+        # object's relocation at obj+0x8, although the symbol names alone would
+        # agree.
         self.assertIsNotNone(compare(
             ["  100:\tlea    0x1000(%rip),%rax        # 402010 <obj+0x10>", "  107:\tret"],
             ["    0:\tlea    0x0(%rip),%rax        # 7 <f+0x7>\t3: R_X86_64_PC32\tobj+0x4", "    7:\tret"]))
 
     def test_a_got_load_of_a_symbol_the_host_defines_against_one_a_library_defines(self) -> None:
-        # Guards the library-symbol fix: the host's relaxed lea of obj is not
-        # the object's load of a library's lib_var.
+        # Checks the limit of the library-symbol fix: the host's relaxed lea of
+        # obj differs from the object's load of a library's lib_var.
         self.assertIsNotNone(compare(
             ["  100:\tlea    0x1000(%rip),%rax        # 402000 <obj>", "  107:\tret"],
             ["    0:\tmov    0x0(%rip),%rax        # 7 <f+0x7>\t3: R_X86_64_REX_GOTPCRELX\tlib_var-0x4",
              "    7:\tret"]))
 
     def test_a_read_of_a_got_word_that_holds_another_symbol(self) -> None:
-        # Guards the own-GOT-word fix: the word holds g, the object asked for f.
+        # Checks the limit of the fix for the executable's own GOT words: the
+        # word holds g, and the object asked for f.
         self.assertIsNotNone(compare(
             ["  100:\tcmp    0x1000(%rip),%rdx        # 403008 <_GLOBAL_OFFSET_TABLE_+0x8>", "  107:\tret"],
             ["    0:\tcmp    0x0(%rip),%rdx        # 7 <f+0x7>\t3: R_X86_64_REX_GOTPCRELX\tf-0x4", "    7:\tret"],
@@ -249,8 +255,9 @@ FUNCTIONS = {"greeting": "_Z8greetingi", "scaled": "_Z6scaledd", "dispatch": "_Z
 
 
 class Constants(unittest.TestCase):
-    """Strings, numbers and jump tables, compiled here: an object against a
-    library linked from another object, and two objects against each other."""
+    """These tests compile strings, numbers and jump tables, and compare an
+    object against a library linked from another object, and two objects
+    against each other."""
 
     def setUp(self) -> None:
         scratch = tempfile.TemporaryDirectory(prefix="qtra-constants-")
@@ -266,8 +273,8 @@ class Constants(unittest.TestCase):
         return obj
 
     def host(self, obj: Path) -> HostImage:
-        # Linked with a block of data ahead of the constants, so each lies at
-        # another address than its offset in the object.
+        # The library is linked with a block of data ahead of the constants, so
+        # each constant lies at another address than its offset in the object.
         padding = self.directory / "padding.cpp"
         padding.write_text('extern "C" const char ahead[4096] = {1};\n')
         library = self.directory / f"{obj.stem}.so"
@@ -342,9 +349,10 @@ int caller(int x) { return REACHED(x) + 1; }
 
 
 def jump_table(order: list[int], ahead: int = 0) -> str:
-    """A function whose instructions are the same whatever the table: four
-    cases and a default, reached through a table of entries relative to it in
-    the given order, with `ahead` words of other data before the table."""
+    """Return a function whose instructions are the same whatever the table:
+    four cases and a default, reached through a table of entries relative to
+    the table, in the given order, with `ahead` words of other data before the
+    table."""
     entries = "".join(f"    .long .Lcase{case}-.Ltable\n" for case in order)
     return f"""
     .section .text.jt,"ax",@progbits
@@ -437,7 +445,8 @@ class JumpTable(unittest.TestCase):
 
 @unittest.skipUnless((BUILD / "qt_runtime_cube").exists(), "this build tree has no host")
 class BuildReproducesItsHost(unittest.TestCase):
-    """Every function of the units that the build's own host has reproduces."""
+    """Every function of the units that is in the build's own host reproduces.
+    """
 
     def test_the_units_reproduce_every_function_the_host_has(self) -> None:
         image = HostImage(BUILD / "qt_runtime_cube")
