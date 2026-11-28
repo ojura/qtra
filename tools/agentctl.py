@@ -19,8 +19,9 @@ from collections import deque
 from pathlib import Path
 from typing import Any, Callable, Deque, Mapping
 
-# Run as a script, this file is also the module agentctl, so a module that
-# imports agentctl gets this one, with the same classes.
+# When this file runs as a script, it registers itself as the module agentctl,
+# so a module that imports agentctl gets this module and its classes, not a
+# second copy.
 if __name__ == "__main__":
     sys.modules.setdefault("agentctl", sys.modules[__name__])
 
@@ -31,12 +32,13 @@ EventHandler = Callable[[JsonObject], None]
 
 
 class ProtocolError(RuntimeError):
-    """The agent returned an error response or malformed protocol data.
+    """Raised when the agent returns an error response or malformed protocol
+    data.
 
-    The agent's error code is kept as an attribute, not just folded into the
-    message, because callers have to act differently on some of them: a module
-    declaring no release is an answer to work with, while a release that ran and
-    failed is a reason to stop.
+    The agent's error code is kept as an attribute, and not only in the
+    message, because callers have to act differently on some codes: a module
+    that does not declare a release gives an answer to work with, while a
+    release that ran and failed is a reason to stop.
     """
 
     def __init__(self, message: str, code: str | None = None) -> None:
@@ -56,18 +58,20 @@ class AgentClient:
         self._messages: Deque[JsonObject] = deque()
         # Events seen while waiting for a command response, kept for a later
         # wait_for_operation: an operation.finished can arrive during an
-        # unrelated request. Every one is kept. A dropped completion would show
-        # up as a wait that times out, which is a hang, and the client could not
-        # say which event it lost. What limits the buffer is the client's
-        # lifetime; a client that lives long and wants fewer events asks the host
-        # for fewer with event.subscribe.
+        # unrelated request. Every event is kept. A dropped completion would
+        # show up as a wait that times out (a hang), and the client could not
+        # tell which event it lost. The client's lifetime limits the buffer; a
+        # long-lived client that wants fewer events asks the host for fewer
+        # with event.subscribe.
         self._deferred_events: Deque[JsonObject] = deque()
         self._next_id = 1
-        # Requests whose exchange ended without their answer: one that timed
-        # out, or was interrupted, or failed on an answer to no request. The
-        # host still answers each, later, and that answer belongs to no request
-        # the client waits for; it is dropped when it arrives, instead of
-        # answering the request then waiting and every one after it.
+        # Requests whose exchange ended without their answer: a request that
+        # timed out, was interrupted, or failed on an answer that did not match
+        # it. The host still answers each of them later, and that answer does
+        # not belong to a request still awaited by the client. The answer is
+        # dropped when it arrives. Otherwise it would fail the request waiting
+        # at that moment, whose own answer would then arrive late and fail the
+        # next request, and so on.
         self._abandoned: set[int] = set()
         # The late answers dropped so far, for a caller that wants to see them.
         self.late_answers: list[JsonObject] = []
@@ -83,12 +87,12 @@ class AgentClient:
         if self._socket is not None:
             return
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        # Every failure below closes the socket, which is why this is one block
-        # rather than a close beside each raise. Two of these paths had none:
-        # connect() reports a socket that is not there yet as FileNotFoundError
-        # and not BlockingIOError, and passing the deadline raises out of
-        # _remaining. A caller that retries until the application comes up takes
-        # the first one every time around, and leaks a descriptor each time.
+        # Every failure below closes the socket, so this is one block and not a
+        # close beside each raise. connect() reports a socket that does not
+        # exist yet as FileNotFoundError, not BlockingIOError, and passing the
+        # deadline raises out of _remaining; a caller that retries until the
+        # application comes up would otherwise leak a descriptor on each
+        # attempt.
         try:
             sock.setblocking(False)
             try:
@@ -124,11 +128,11 @@ class AgentClient:
         timeout: float | None = None,
         on_event: EventHandler | None = None,
     ) -> JsonObject:
-        """The whole reply, a refusal included.
+        """Send a request and return the whole reply, a refusal included.
 
-        For callers whose subject is the refusal: which code came back and what
-        the message said. request() below is the same exchange for callers that
-        want the result and would rather a refusal raised.
+        This is for callers that need the refusal itself: its code and its
+        message. request() below makes the same exchange for callers that want
+        the result and prefer a refusal to raise ProtocolError.
         """
         request_id = self._next_id
         self._next_id += 1
@@ -146,8 +150,9 @@ class AgentClient:
                     return message
                 if self.dropped_late(message):
                     continue
-                # An answer to no request this client sent or still waits for
-                # is the host's fault, and fails this request alone.
+                # An answer that does not match a request sent and still awaited
+                # by this client is the host's fault, and it fails this request
+                # alone.
                 raise ProtocolError(
                     f"unexpected response id {message.get('id')!r}; expected {request_id!r}",
                     "unexpected_response",
@@ -157,8 +162,8 @@ class AgentClient:
             raise
 
     def dropped_late(self, message: Mapping[str, Any]) -> bool:
-        """Whether `message` is the late answer of a request this client gave
-        up on, which it then drops."""
+        """Return whether `message` is the late answer of a request abandoned by
+        this client. Such an answer is dropped and kept in late_answers."""
         answered = message.get("id")
         if not isinstance(answered, int) or answered not in self._abandoned:
             return False
@@ -205,9 +210,10 @@ class AgentClient:
         wanted = str(operation_id)
         deadline = time.monotonic() + (self.timeout if timeout is None else timeout)
 
-        # Anything already seen while awaiting an earlier response. These are not
+        # Events already seen while awaiting an earlier response. They are not
         # passed to on_event: a caller that had a handler in that request has
-        # seen them once already, and one that did not has no handler to miss.
+        # seen them once already, and a caller that did not have a handler then
+        # did not ask to see them.
         for index, message in enumerate(self._deferred_events):
             if message.get("event") != "operation.finished":
                 continue
@@ -219,7 +225,9 @@ class AgentClient:
         while True:
             message = self.receive(deadline=deadline)
             if "event" not in message:
-                # A late answer of a request given up on; no request waits.
+                # An answer here is the late answer of an abandoned request,
+                # because wait_for_operation does not wait for an answer; it is
+                # dropped.
                 self.dropped_late(message)
                 continue
             if on_event is not None:
@@ -229,10 +237,10 @@ class AgentClient:
             data = message.get("data") or {}
             if str(data.get("operationId")) == wanted:
                 return message
-            # Another operation's completion, read off the socket while waiting
-            # for this one. Retained for the same reason request() retains: a
-            # later wait for it would otherwise sit until its timeout for
-            # something that has already happened.
+            # Another operation's completion, read from the socket while waiting
+            # for this one. It is kept for the same reason as in exchange(): a
+            # later wait for it would otherwise run until its timeout for an
+            # event that has already happened.
             self._deferred_events.append(message)
 
     def send(self, message: Mapping[str, Any]) -> None:
@@ -270,8 +278,8 @@ class AgentClient:
             chunk = self._socket.recv(64 * 1024)
             if not chunk:
                 raise ConnectionError("runtime agent closed the socket")
-            # A message is a line of JSON, of any length; a peer that never ends
-            # its line is bounded by the deadline above.
+            # A message is a line of JSON of any length; the deadline above
+            # limits the wait for a peer that never ends its line.
             self._buffer.extend(chunk)
 
     def _extract_messages(self) -> None:
@@ -302,10 +310,10 @@ class AgentClient:
 
 
 def default_socket_path() -> str:
-    """The socket a host listens on when its application names none, as
-    RuntimeAgent::defaultSocketName (src/agent/runtime_agent.cpp) gives it:
+    """Return the socket path of a host whose application does not set one, as
+    given by RuntimeAgent::defaultSocketName (src/agent/runtime_agent.cpp):
     QT_RUNTIME_AGENT_SOCKET when set, else qtra-agent-<uid>.sock in the
-    temporary folder, which Qt reads from TMPDIR."""
+    temporary folder (Qt reads that folder from TMPDIR)."""
     configured = os.environ.get("QT_RUNTIME_AGENT_SOCKET")
     if configured:
         return configured
@@ -335,12 +343,13 @@ def print_json(value: Any, compact: bool = False, stream: Any | None = None) -> 
 
 
 def fresh_object_path(source: Path) -> Path:
-    """A path for `source`'s bytes that no dlopen() in the process has seen.
+    """Return a new path for `source`'s bytes, unique by content and time, so
+    dlopen() in the process has not seen it.
 
-    dlopen() keys loaded objects by pathname, so asking for one that is already
-    loaded returns the resident handle and the old code with it, whatever the
-    file on disk now contains. Copying under a name nothing has requested is
-    what makes a rebuilt object actually take effect.
+    dlopen() keys loaded objects by pathname, so asking for an already loaded
+    path returns the resident handle and its old code, whatever the file on
+    disk now contains. Copying the object under a new name makes a rebuilt
+    object take effect.
     """
     digest = hashlib.sha256(source.read_bytes() + str(time.time_ns()).encode("ascii"))
     directory = source.parent / "runtime-snippets"
@@ -352,20 +361,20 @@ SOURCE_SUFFIXES = (".cpp", ".cc", ".cxx", ".c++")
 
 
 def default_build_dir() -> Path:
-    """The tree the `release` preset writes in the checkout this tool belongs
-    to (compile_snippet.preset_tree): the host's tree for the commands that
-    start or patch the host this checkout built."""
+    """Return the tree written by the `release` preset in this tool's checkout
+    (compile_snippet.preset_tree): the host's tree, for the commands that start
+    or patch the host built from this checkout."""
     from compile_snippet import preset_tree
 
     return preset_tree(Path(__file__).resolve().parents[1])
 
 
 def source_tree(args: argparse.Namespace, source: Path) -> Path:
-    """The build tree a source is built with: the one named, or the one the
-    `release` preset writes in the checkout the source belongs to
-    (compile_snippet.tree_for). A source
-    outside any checkout takes its context's tree, which is named in this
-    checkout's tree when no tree is given."""
+    """Return the build tree for a source: the tree given on the command
+    line, or the tree written by the `release` preset in the checkout that
+    contains the source (compile_snippet.tree_for). A source outside any
+    checkout takes its context's tree; without a given tree, the context is
+    looked up in this checkout's tree."""
     from compile_snippet import tree_for
 
     if getattr(args, "compile_db", None):
@@ -376,8 +385,8 @@ def source_tree(args: argparse.Namespace, source: Path) -> Path:
 
 
 def compile_source(args: argparse.Namespace, source: Path, output: Path | None = None) -> JsonObject:
-    """agentctl compile: the build oracle (compile_snippet.compile_module) with
-    the compile database and link records of the source's build tree."""
+    """Run agentctl compile: the build oracle (compile_snippet.compile_module)
+    with the compile database and link records of the source's build tree."""
     from compile_snippet import compile_module
 
     build = source_tree(args, source)
@@ -391,7 +400,7 @@ def compile_source(args: argparse.Namespace, source: Path, output: Path | None =
 
 
 def deliver_command(client: AgentClient, args: argparse.Namespace) -> tuple[int, JsonObject]:
-    """agentctl patch --deliver (tools/deliver_units.py)."""
+    """Run agentctl patch --deliver (tools/deliver_units.py)."""
     import deliver_units
     import inline_patch
 
@@ -434,7 +443,7 @@ def deliver_command(client: AgentClient, args: argparse.Namespace) -> tuple[int,
 
 
 def inline_patch_command(client: AgentClient, args: argparse.Namespace) -> tuple[int, JsonObject]:
-    """agentctl patch --inline and --inline-survey (tools/inline_patch.py,
+    """Run agentctl patch --inline and --inline-survey (tools/inline_patch.py,
     tools/inline_set.py)."""
     import inline_patch
     import inline_set
@@ -472,10 +481,10 @@ def inline_patch_command(client: AgentClient, args: argparse.Namespace) -> tuple
 
 
 def module_from(args: argparse.Namespace, path: str) -> tuple[Path, bool]:
-    """The shared object `path` names, and whether it was compiled here. A
-    source is compiled first: one a module target builds goes to that target's
-    output; any other needs --context and goes to a fresh path beside the
-    build's copies."""
+    """Return the shared object given by `path`, and whether it was compiled
+    here. A source is compiled first: a source built by a module target goes
+    to that target's output, and any other source needs --context and goes to
+    a fresh path beside the build's copies."""
     candidate = Path(path).expanduser()
     if candidate.suffix not in SOURCE_SUFFIXES:
         return candidate.resolve(), False
@@ -492,9 +501,9 @@ def module_from(args: argparse.Namespace, path: str) -> tuple[Path, bool]:
 
 def load_module(client: "AgentClient", path: Path, accept: list[str] | None = None, *,
                 on_event: EventHandler | None = None) -> JsonObject:
-    """snippet.load of `path`, accepting the difference of the headers in
-    `accept` (tools/module_interface.py), which the host's own module check
-    reads from the request."""
+    """Send snippet.load for `path`, accepting the differences of the headers
+    in `accept` (tools/module_interface.py); the host's own module check reads
+    that list from the request."""
     params: JsonObject = {"path": str(path)}
     if accept:
         params["acceptHeaders"] = list(accept)
@@ -509,10 +518,11 @@ def loaded_snippet_modules(client: "AgentClient") -> list[JsonObject]:
 
 
 def admission_of(client: "AgentClient", module_id: str) -> JsonObject | None:
-    """How the host let a loaded module in, as module.list reports it, the one
-    source: by its interface record ("interface", or "accepted" with the headers
-    accepted by hand) or "unchecked" when loaded without a comparison; with the
-    number of headers compared. None when no such module is loaded."""
+    """Return how the host admitted a loaded module, as reported by
+    module.list, the single source of this fact: by its interface record
+    ("interface", or "accepted" with the headers accepted by hand) or
+    "unchecked" when it was loaded without a comparison, together with the
+    number of headers compared. Return None when the module is not loaded."""
     module = next((m for m in loaded_snippet_modules(client) if str(m.get("id")) == str(module_id)), None)
     if module is None:
         return None
@@ -529,10 +539,10 @@ def run_snippet(
     timeout: float,
     on_event: EventHandler | None = None,
 ) -> JsonObject:
-    """snippet.run, waited for. An executor of None leaves the key out, and the
-    host decides where the request runs: the executor its answer names
-    ("started"). The keys are sent in the order moduleId, executor, request,
-    target."""
+    """Send snippet.run and wait for the operation to finish. An executor of
+    None leaves the key out, and the host decides where the request runs; its
+    answer ("started") gives the executor it chose. The keys are sent in the
+    order moduleId, executor, request, target."""
     params: JsonObject = {"moduleId": module_id}
     if executor is not None:
         params["executor"] = executor
@@ -554,32 +564,33 @@ def release_snippet(
     timeout: float,
     on_event: EventHandler | None = None,
 ) -> tuple[str, JsonObject]:
-    """Ask a module to undo what it installed, through its declared entry point.
+    """Ask a module to undo its installation, through its declared release
+    entry point.
 
-    Returns the outcome as one of "released", "declared-none" or "failed", so a
-    caller can act on the difference. Sending a payload and reading "completed"
-    off it cannot make that distinction: a module that ignores the payload
-    reports success having done nothing.
+    Return the outcome as one of "released", "declared-none", "never-ran" or
+    "failed", so a caller can act on the difference. A payload request and its
+    "completed" outcome do not make that distinction: a module that ignores
+    the payload reports success without doing anything.
 
-    Executor and target are left out unless the caller insists on them, because
-    the agent knows how the module was last run successfully and that is where
-    its release belongs.
+    Executor and target are left out unless the caller gives them, because the
+    agent knows where the module last ran successfully, and its release
+    belongs there.
     """
     params: JsonObject = {"moduleId": module_id}
     if executor:
         params["executor"] = executor
     if target:
         params["target"] = target
-    # Only a release that ran and went wrong is a failure. A module that
-    # declares none, or that has never run and so cannot have installed
-    # anything, is answering the question, and treating either as a failure
-    # would stop a handover that had nothing to do in the first place.
+    # Only a release that ran and went wrong is a failure. A module that does
+    # not declare a release, or that has never run and so has not installed
+    # anything, gives a valid answer, and treating either as a failure would
+    # stop a handover that did not have any work to do.
     not_a_failure = {
         "no_release_declared": "declared-none",
-        # The agent answers this only when the module has never been run at
-        # all, so it cannot have installed anything and there is nothing for a
-        # handover to undo. A run that installed and then failed resolves to
-        # the executor that attempt used.
+        # The agent gives this answer only when the module has never been run,
+        # so the module has not installed anything, and a handover does not
+        # have anything to undo. A run that installed and then failed resolves
+        # to the executor used by that attempt.
         "no_recorded_executor": "never-ran",
     }
     try:
@@ -606,13 +617,15 @@ def hand_over(
     timeout: float,
     on_event: EventHandler | None = None,
 ) -> JsonObject:
-    """Get the outgoing generation to let go before the new one installs.
+    """Make the outgoing generation release its resources before the new one
+    installs.
 
-    The declared release is tried first because it is the only route that can
-    report whether anything happened. A module declaring none falls back to a
-    request payload if the caller supplied one, which is an application's own
-    convention, not a property of the mechanism, and is reported under a
-    different outcome so the two are never confused.
+    The declared release is tried first, because it is the only route that
+    reports whether anything happened. For a module that does not declare a
+    release, the request payload supplied by the caller is sent instead, if
+    there is one. That payload is an application's own convention, not a
+    property of the mechanism, so it is reported under a different route and
+    outcome, and the two are never confused.
     """
     outcome, detail = release_snippet(
         client, outgoing["id"], executor, target, timeout, on_event
@@ -641,8 +654,9 @@ def hand_over(
 
 
 def recorded_executor(module: JsonObject | None) -> str | None:
-    """The executor the agent recorded for a module: its last successful run,
-    or else its last attempted one, as snippet.release resolves it."""
+    """Return the executor recorded by the agent for a module: the executor of
+    its last successful run, or else of its last attempted run, as
+    snippet.release resolves it."""
     if module is None:
         return None
     if module.get("hadSuccessfulRun") and module.get("lastExecutor"):
@@ -662,11 +676,11 @@ def stash_entry(client: "AgentClient", key: str) -> JsonObject | None:
 
 
 def handed_over(client: "AgentClient", name: str) -> JsonObject | None:
-    """What a new generation of the module whose descriptor is `name` reads
-    as its predecessor's state: the stash entry "<name>/handover" that
-    include/agent/module_handover.h writes and reads. Returns its key, the id
-    of the module that wrote it, its size and its record (the JSON object, or
-    the text when it is not JSON), or None when there is no entry."""
+    """Return the predecessor's state as read by a new generation of the
+    module with descriptor `name`: the stash entry "<name>/handover", written
+    and read by include/agent/module_handover.h. Return its key, the id of the
+    module that wrote it, its size and its record (the JSON object, or the
+    text when it is not JSON), or None when the entry does not exist."""
     key = f"{name}/handover"
     entry = stash_entry(client, key)
     if entry is None:
@@ -682,20 +696,21 @@ def handed_over(client: "AgentClient", name: str) -> JsonObject | None:
 
 def current_generation(client: "AgentClient", name: str,
                        modules: list[JsonObject] | None = None) -> tuple[JsonObject | None, str]:
-    """The installed generation of the snippet whose descriptor is `name`, and
-    how it was found.
+    """Return the installed generation of the snippet with descriptor `name`,
+    and how it was found.
 
     A module records its installed generation in the host's stash under
-    "<name>/installed" (include/agent/module_handover.h), and the host stamps the
-    entry with the writer's module id, so the writer is the current generation
-    and every other generation of that name is superseded. A module that does
-    not follow that convention, as most sample snippets do not, writes no
-    entry; then the newest generation of that name whose run completed stands
-    in for it, and the second value says so. A generation that never ran
-    installed nothing, as the host says when asked to release one, so a copy
-    loaded and left unrun, such as one a reload loaded before it stopped, never
-    stands in; nor does one whose run failed, so that `up` replaces it again
-    instead of reusing it as if it were installed.
+    "<name>/installed" (include/agent/module_handover.h), and the host stamps
+    the entry with the writer's module id, so the writer is the current
+    generation and every other generation of that name is superseded. A
+    module that does not follow that convention, as most sample snippets do
+    not, does not write the entry. The newest generation of that name whose
+    run completed is then used in place of the entry, and the second value
+    reports this. A generation that never ran has not installed anything, as
+    the host says when asked to release one, so a copy loaded and left unrun
+    (such as a copy loaded by a reload that then stopped) is never used in its
+    place. Nor is a generation whose run failed, so that `up` replaces it
+    again instead of reusing it as if it were installed.
     """
     modules = loaded_snippet_modules(client) if modules is None else modules
     entry = stash_entry(client, f"{name}/installed")
@@ -716,15 +731,15 @@ def current_generation(client: "AgentClient", name: str,
 def run_generation(client: "AgentClient", module_id: str, outgoing: JsonObject | None, explicit: str | None,
                    target: JsonObject | None, request: Any, timeout: float,
                    on_event: EventHandler | None = None) -> JsonObject:
-    """Runs a newly loaded generation under the executor it needs.
+    """Run a newly loaded generation under the executor it needs.
 
-    That is the executor the caller names, else the one its descriptor
-    declares, which the host reports in module.list as declaredExecutor (and
-    then refuses any other), else the one the agent recorded for the
-    generation it replaces. When none of the three names one, the request names
-    no executor and the host decides; the result then reports the executor the
-    host started it under ("host"). The result's "executor" says which source
-    gave it.
+    That is the executor given by the caller, else the one declared in its
+    descriptor (the host reports it in module.list as declaredExecutor, and
+    then refuses any other), else the one recorded by the agent for the
+    generation it replaces. When these three sources do not give an executor,
+    the request does not include one and the host decides; the result then reports the
+    executor chosen by the host when it started the generation ("host"). The
+    result's "executor" also reports the source of the executor.
     """
     declared = next((m.get("declaredExecutor") for m in loaded_snippet_modules(client)
                      if str(m.get("id")) == str(module_id)), None)
@@ -763,39 +778,41 @@ def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[
                    allow_split: bool = False, shared: JsonObject | None = None, rebuild: Rebuild | None = None,
                    watch: Any = None,
                    on_event: EventHandler | None = None) -> tuple[int, list[JsonObject], JsonObject]:
-    """Replaces the installed generation of each module with a fresh copy of
-    its rebuilt object, and returns an exit code and one result per module.
+    """Replace the installed generation of each module with a fresh copy of
+    its rebuilt object. Return an exit code, one result per module, and the
+    shared closure.
 
-    Every new object is loaded first, then every outgoing generation is
-    handed over, in reverse order of `sources`, and the new generations then
-    run in order, so a change that spans modules is never half installed
-    beside the old generations. The order is part of what a caller can rely
-    on: a module that others depend on goes first in `sources`, so its
-    outgoing generation is released after theirs, while they still hold what
-    it gives them, and its new generation runs before theirs. Each
-    module takes its state from what its predecessor handed over through the
-    stash. `fallback_requests` holds the request a new generation gets when its
-    predecessor handed nothing over, as a generation with no predecessor does.
-    `defaults` holds, per module, configuration it gets either way: when the
-    predecessor handed its configuration over, each default field the handover
-    and the request lack is added to the request, so a field a manifest gained
-    since that generation came up reaches the new one, while what the handover
-    holds stays as it was.
-    Each result's `handedOver` is that entry as read just before the new
-    generation ran (handed_over), or None when there was none.
+    Every new object is loaded first; then every outgoing generation is
+    handed over, in reverse order of `sources`, and the new generations run
+    in order. A change that spans modules therefore does not stop half
+    installed because one of its objects failed to load. Callers can rely on
+    this order: a module that others depend on goes first in `sources`, so
+    its outgoing generation is released after theirs, while they still hold
+    the resources it gives them, and its new generation runs before theirs.
+    Each module takes its state from its predecessor's handover in the stash.
+    `fallback_requests` holds the request for a new generation whose
+    predecessor did not hand anything over, as for a generation without a
+    predecessor. `defaults` holds, per module, configuration that it gets in
+    either case: when the predecessor handed its configuration over, each
+    default field missing from both the handover and the request is added to
+    the request. A field added to a manifest after that generation started
+    therefore reaches the new generation, while the fields in the handover
+    stay as they were. Each result's `handedOver` is that entry as read just
+    before the new generation ran (handed_over), or None when the entry did
+    not exist.
 
-    `replace` names the generation each source replaces, or None for one that
-    replaces the installed generation of its descriptor's name. Once the new
-    objects are loaded, and so the generations they replace are known, and
-    before any generation is handed over, shared_closure adds every module that
-    stays in the host and shares an object with them at another identity,
-    rebuilt, unless the caller passes the closure it planned (`shared`); after a
-    refusal there no generation is handed over or run. The third value is that
-    closure.
+    `replace` gives the generation replaced by each source, or None for a
+    source that replaces the installed generation of its descriptor's name.
+    Once the new objects are loaded, the replaced generations are known.
+    Before any generation is handed over, shared_closure then adds, rebuilt,
+    every module that stays in the host and shares an object with them at
+    another identity, unless the caller passes its own planned closure
+    (`shared`). After a refusal by shared_closure, the reload stops before any
+    handover or run. The third value is that closure.
 
     `watch` (host_state.Watch) reads the host just before the first object is
-    loaded, the first write of a reload and of a bring-up that replaces
-    modules; its owner reads it again after its last write and compares.
+    loaded (the first write of a reload, and of a bring-up that replaces
+    modules); the caller reads it again after its last write and compares.
     """
     sources = [Path(source).resolve() for source in sources]
     for source in sources:
@@ -829,11 +846,11 @@ def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[
 
     def load_all(batch: list[JsonObject]) -> str | None:
         # Every new object is loaded before any outgoing generation is handed
-        # over, so an object the host refuses, built for another host or missing
-        # a symbol, leaves every outgoing generation installed. Without explicit
-        # ids the new objects' descriptor names also identify the generations
-        # they replace. A new generation that is loaded and never run installed
-        # nothing, and current_generation passes over it.
+        # over, so an object refused by the host (built for another host, or
+        # missing a symbol) leaves every outgoing generation installed. Without
+        # explicit ids, the new objects' descriptor names also identify the
+        # replaced generations. A new generation that is loaded and never run
+        # has not installed anything, and current_generation skips it.
         for entry in batch:
             try:
                 load(entry)
@@ -862,9 +879,9 @@ def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[
     failed = load_all(entries)
     if failed:
         return stop(entries, f"{failed}, so no generation was handed over or run")
-    # The generations the new ones replace are known now, so the modules that
-    # stay are too: every one of them that shares an object with the new ones
-    # at another identity is rebuilt and joins the reload.
+    # The replaced generations are known now, so the modules that stay are
+    # known too: each of them that shares an object with the new ones at
+    # another identity is rebuilt and joins the reload.
     if shared is None:
         shared = shared_closure(client, sources, [str(e["outgoing"]["id"]) if e.get("outgoing") else None
                                                   for e in entries],
@@ -872,8 +889,8 @@ def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[
     if shared.get("refused"):
         return stop(entries, f"the new files were loaded and none was run, and no generation was handed over: "
                              f"{shared['refused']}")
-    # A module added for a shared object comes up from what its predecessor
-    # hands over; the caller's request was written for the caller's own modules.
+    # A module added for a shared object starts from its predecessor's
+    # handover; the caller's request was written for the caller's own modules.
     added = [{"source": Path(extra["source"]).resolve(),
               "result": {"source": str(Path(extra["source"]).resolve()), "sharedObject": extra["reasons"],
                          "checkout": extra["checkout"]},
@@ -890,12 +907,14 @@ def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[
         entry["result"]["supersedes"] = entry["outgoing"]["id"] if entry.get("outgoing") else None
         entry["result"]["admission"] = admission_of(client, str(entry["loaded"]["moduleId"]))
 
-    # Admission and the shared-object planner have fixed the exact IDs. A
-    # drawing generation can keep its predecessor's runtime and change the
-    # callbacks together; it must not discard explicit installation requests.
-    # Older hosts load the descriptor prefix but do not report its suffix.
-    # The file's interface record still identifies an opt-in module. Do not
-    # silently tear it down because this host lacks the publication command.
+    # Admission and the shared-object planner have fixed the exact module ids.
+    # A drawing generation can keep its predecessor's runtime and change the
+    # callbacks together (a coordinated replacement, snippet.replace), and that
+    # path must not discard explicit installation requests. A host without
+    # snippet.replace loads the module's descriptor but does not report its
+    # retainedRuntime field, while the file's interface record still shows that
+    # the module opts in. The reload then stops with a refusal instead of
+    # tearing the module down without a warning.
     if not release_first:
         for e in entries:
             if e.get("outgoing") and "retainedRuntime" not in e["loaded"]:
@@ -942,8 +961,8 @@ def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[
         entry["result"]["handover"] = hand_over(client, entry["outgoing"], executor, target,
                                                 handover_request, timeout, on_event)
         if entry["result"]["handover"]["outcome"] == "failed" and not force:
-            # A module is never unloaded. What is still avoidable is running
-            # a new generation on top of state the old one still holds.
+            # A module is never unloaded, but a new generation must still not
+            # run on top of state held by the old one.
             for each in entries:
                 each["result"]["installed"] = False
                 each["result"]["note"] = (f"module {entry['outgoing']['id']} did not release, so no new "
@@ -955,8 +974,9 @@ def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[
         fallback = entry["fallback"]
         run_request = entry["request"] if entry["request"] is not None else {}
         name = entry["loaded"].get("name", "")
-        # Read once, just before the new generation runs: the report shows
-        # what it came up from, and the fallback applies when it is absent.
+        # The handover is read once, just before the new generation runs: the
+        # report shows the generation's starting state, and the fallback
+        # request applies when the handover is absent.
         entry["result"]["handedOver"] = handed = handed_over(client, name)
         if fallback is not None and handed is None:
             run_request = {**fallback, **(run_request or {})}
@@ -988,10 +1008,11 @@ def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[
 
 
 def code_comparison(plan: JsonObject) -> JsonObject:
-    """What up's report says about the comparison of an installed generation's
-    file with the build output: a module kept although its file differs says
-    in what (sameCodeDespite), and one replaced for its code says what made the
-    code differ (codeDiffers)."""
+    """Return the part of up's report about the comparison of an installed
+    generation's file with the build output: for a module kept although its
+    file differs, the differences (sameCodeDespite), and for a module replaced
+    because of its code, the differences that made the code differ
+    (codeDiffers)."""
     compared = plan.get("compared")
     if not compared or compared.get("identical"):
         return {}
@@ -1004,8 +1025,8 @@ def code_comparison(plan: JsonObject) -> JsonObject:
 
 
 def generations_of(source: Path, modules: list[JsonObject]) -> list[JsonObject]:
-    """The generations loaded from `source` itself or from a fresh copy of it
-    (fresh_object_path)."""
+    """Return the generations loaded from `source` itself or from a fresh copy
+    of it (fresh_object_path)."""
     copies = source.parent / "runtime-snippets"
     found = []
     for module in modules:
@@ -1016,23 +1037,23 @@ def generations_of(source: Path, modules: list[JsonObject]) -> list[JsonObject]:
     return found
 
 
-# Objects that several modules share (include/agent/shared_object.h). Every
-# module joins such an object at the identity of the code it compiled it from,
-# so a change to the class changes the identity of every module that joins it,
-# and the modules that stay in the host would keep the object of the old code.
-# A reload therefore takes every joiner of a changed object along, and every
-# installed module whose interface record lists the object, which joins it
-# when it acquires it later, as a module switched off does when it is switched
-# on: shared_closure plans the set before anything is loaded, rebuilding each
-# such module that stays from its interface record's sources in the checkout
-# the reload's own files were built from, and reload_modules and bring_up both
-# run it.
+# Objects shared by several modules (include/agent/shared_object.h). Every
+# module joins such an object at the identity of its compiled code, so a change
+# to the class changes the identity for every module that joins it, and the
+# modules that stay in the host would keep the object of the old code. A
+# reload therefore takes along every joiner of a changed object, and every
+# installed module whose interface record lists the object: such a module
+# joins the object when it acquires it later, as a module that is switched off
+# does when it is switched on. shared_closure plans the set before anything is
+# loaded, rebuilding each such module that stays from its interface record's
+# sources, in the checkout of the reload's own files; reload_modules and
+# bring_up both run it.
 
 def shared_index(client: "AgentClient") -> list[JsonObject]:
-    """The host's index of shared objects and their joins
+    """Return the host's index of shared objects and their joins
     (module_interface.index_joins), read with object.tree on the index alone.
-    Empty when the host holds no index: no module in it has joined a shared
-    object."""
+    Return an empty list when the host does not have an index, because its
+    modules have not joined a shared object."""
     import module_interface
     names = module_interface.index_names()
     try:
@@ -1045,9 +1066,9 @@ def shared_index(client: "AgentClient") -> list[JsonObject]:
 
 
 def record_of(module: JsonObject) -> JsonObject | None:
-    """The interface record of a loaded module, read from the file it was
-    loaded from (a fresh copy keeps its bytes), or None when the file is gone
-    or holds no record."""
+    """Return the interface record of a loaded module, read from the module's
+    file (a fresh copy keeps its bytes), or None when the file is gone or does
+    not contain a record."""
     import module_interface
     try:
         return module_interface.read(Path(module.get("path") or ""))
@@ -1057,12 +1078,13 @@ def record_of(module: JsonObject) -> JsonObject | None:
 
 def rebuild_joiner(client: "AgentClient", module: JsonObject, record: JsonObject, checkout: Path,
                    build_dir: Path) -> Path:
-    """Builds a module that stays in the host again, from its record's
-    translation unit, a unit of the source tree as `checkout` has it, against
-    the host's interface (compile --host on the client's socket), and returns
-    the file. A module target's unit goes to that target's output. A module the
-    build oracle built with a context goes to a fresh path beside the build's
-    copies, with that context and the oracle options its record lists."""
+    """Build a module that stays in the host again, and return the file. The
+    module is built from its record's translation unit, a unit of the source
+    tree as it is in `checkout`, against the host's interface (compile --host
+    on the client's socket). A module target's unit goes to that target's
+    output. A module built by the build oracle with a context goes to a fresh
+    path beside the build's copies, with that context and the oracle options
+    listed in its record."""
     from compile_snippet import compile_module
 
     def where(name: str) -> Path:
@@ -1092,43 +1114,45 @@ Rebuild = Callable[["AgentClient", JsonObject, JsonObject, Path, Path], Path]
 
 
 def shown_shared(shared: JsonObject) -> bool:
-    """Whether a shared_closure answer goes into the report of a reload or a
-    bring-up: when it found shared objects, a fault, a module without a record
-    or one whose record could not be read, or refused."""
+    """Return whether a shared_closure answer goes into the report of a reload
+    or a bring-up: it does when the closure found shared objects, a fault, a
+    module without a record or a module whose record could not be read, or
+    when it refused."""
     return any(shared.get(part) for part in ("objects", "faults", "unrecorded", "unread", "refused"))
 
 
 def shared_closure(client: "AgentClient", files: list[Path], replaced: list[str | None], *,
                    allow_split: bool = False, plan_only: bool = False,
                    rebuild: Rebuild | None = None) -> JsonObject:
-    """The modules that must change together with `files` because they share
-    an object with them, rebuilt and ready to load, or a refusal.
+    """Return the modules that must change together with `files` because they
+    share an object with them, rebuilt and ready to load, or a refusal.
 
     `replaced` holds, per file, the id of the generation it replaces, or None
-    for a module with no installed generation. The objects
-    the files join, at the identities their records list, are the target. An
-    installed module that stays in the host joins in the same step when the
+    for a module without an installed generation. The target is the set of
+    objects joined by the files, at the identities listed in their records.
+    An installed module that stays in the host joins in the same step when the
     host's index shows it joined to a target object at another identity, or
-    when its interface record's shares list a target object at another
-    identity: such a module has not acquired the object yet, as one switched
-    off, and joins it at that identity when it does. Each is rebuilt
-    (`rebuild`, by default
-    rebuild_joiner) in the checkout the files' build tree was configured for,
-    and the objects it joins in turn join the target, until the set is closed.
+    when the shares in its interface record list a target object at another
+    identity: such a module has not acquired the object yet (it is switched
+    off, for example) and joins it at that identity when it does. Each such
+    module is rebuilt (`rebuild`, by default rebuild_joiner) in the checkout
+    of the files' build tree, and the objects joined by it are added to the
+    target in turn, until the set is closed.
 
     The answer holds "objects" (the target identities), "added" (per rebuilt
-    module: the generation it replaces, the file, the checkout and the reasons),
-    "faults" (joins held by a generation that is not the installed one of its
-    name, or by a file that is not a loaded module: such a join is reported,
-    not rebuilt), "unrecorded" (joins whose module was built without the
-    record step), "unread" (installed modules that stay and whose file holds no
-    interface record that could be read, so only the joins they have made
-    count) and "splits" (module_interface.shared_splits over the set and the
-    modules that stay, by their joins and their records' shares). It holds "refused" with the reason, and the caller
-    hands over and runs nothing, when the files disagree on an object's
-    identity, come from build trees whose headers differ, when a joiner has no
-    record or does not rebuild, or when a split remains and `allow_split` is
-    false. With `plan_only` nothing is built, and "added" lists the modules that
+    module: the generation it replaces, the file, the checkout and the
+    reasons), "faults" (joins held by a generation that is not the installed
+    one of its name, or by a file that is not a loaded module: such a join is
+    reported, not rebuilt), "unrecorded" (joins whose module was built
+    without the record step), "unread" (installed modules that stay and whose
+    file does not contain a readable interface record, so only the joins they
+    have made count) and "splits" (module_interface.shared_splits over the set
+    and the modules that stay, by their joins and their records' shares). It
+    holds "refused" with the reason, and the caller does not hand over or run
+    anything, when the files disagree on an object's identity or come from
+    build trees whose headers differ, when a joiner does not have a record or
+    fails to rebuild, or when a split remains and `allow_split` is false. With
+    `plan_only`, the modules are not built, and "added" lists the modules that
     would be rebuilt in the first round."""
     import compile_snippet
     import module_interface
@@ -1200,9 +1224,10 @@ def shared_closure(client: "AgentClient", files: list[Path], replaced: list[str 
             else:
                 joins.setdefault(str(module["id"]), []).append(entry)
 
-    # What each module that stays joins, or will join: its joins in the index,
-    # and the shares its interface record lists, at which it joins once it
-    # acquires the object, as a module switched off does when it is switched on.
+    # The objects joined, or to be joined, by each module that stays: its joins
+    # in the index, and the shares listed in its interface record. The module
+    # joins at those identities once it acquires the object, as a module that
+    # is switched off does when it is switched on.
     held: dict[str, list[JsonObject]] = {}
     for module_id in staying:
         entries = [{"object": e["object"], "identity": e["identity"], "joined": True} for e in joins.get(module_id, [])]
@@ -1270,10 +1295,11 @@ def shared_closure(client: "AgentClient", files: list[Path], replaced: list[str 
 
 
 def ordered_with(entries: list[JsonObject], added: list[JsonObject]) -> list[JsonObject]:
-    """`entries` with the modules a shared object added, each placed before the
-    first entry whose outgoing generation was loaded after the one it replaces
-    ("orderId"), so the set comes up in the order the host first brought those
-    modules up, and the caller's own entries keep their order."""
+    """Return `entries` with the modules added for a shared object, each placed
+    before the first entry whose outgoing generation was loaded after the
+    generation replaced by the added module ("orderId"). The set then comes up
+    in the order of the host's first bring-up of those modules, and the
+    caller's own entries keep their order."""
     def loaded_at(entry: JsonObject) -> int | None:
         value = str(entry.get("orderId") or "")
         return int(value) if value.isdigit() else None
@@ -1292,9 +1318,10 @@ _UNSET = object()
 
 
 def substitute(value: Any, variables: Mapping[str, Any]) -> Any:
-    """A manifest value with every {"$var": NAME} replaced by that variable's
-    value, or by its "default" when the variable is not set. A field whose
-    variable is not set and has no default is left out of its object."""
+    """Return a manifest value with every {"$var": NAME} replaced by that
+    variable's value, or by its "default" when the variable is not set. A
+    field whose variable is not set and that does not have a default is left
+    out of its object."""
     if isinstance(value, dict):
         if "$var" in value:
             name = value["$var"]
@@ -1314,31 +1341,34 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
              reload: bool = True, force: bool = False, release_first: bool = False, timeout: float = 30.0, plan_only: bool = False,
              allow_split: bool = False, rebuild: Rebuild | None = None, watch: Any = None,
              on_event: EventHandler | None = None) -> tuple[int, JsonObject]:
-    """Brings a manifest's modules up in the host.
+    """Bring a manifest's modules up in the host.
 
-    A module with no installed generation is loaded from a fresh copy and run
-    with the manifest's defaults and request, the request's fields over the
-    defaults'. A module whose installed generation runs other code than the
-    build output (module_interface.same_code) is replaced through
-    reload_modules, all such modules in one call, and comes up with what its
-    predecessor handed over, plus each default field the handover lacks. The
-    rest are left as they are, also when their files differ only in where they
-    came from (the record's provenance, the build ID, debug information),
-    which the report says under sameCodeDespite; a replaced module's entry says
-    what made its code differ under codeDiffers. The file a generation was
-    loaded from is the record of what it holds: a fresh copy keeps those bytes,
-    while the build output's own path holds whatever was built last, so a
-    generation loaded from it counts as changed.
+    A module without an installed generation is loaded from a fresh copy and
+    run with the manifest's defaults and request, with the request's fields
+    taking precedence over the defaults. A module whose installed generation
+    runs other code than the build output (module_interface.same_code) is
+    replaced through reload_modules, all such modules in one call, and starts
+    from its predecessor's handover, plus each default field missing from the
+    handover. The other modules are left as they are, also when their files
+    differ only in their origin (the record's provenance, the build ID, debug
+    information); the report lists those differences under sameCodeDespite,
+    and a replaced module's entry lists the causes of its code difference
+    under codeDiffers. A generation's file is the record of the generation's
+    code: a fresh copy keeps those bytes, while the build output's own path
+    holds whatever was built last, so a generation loaded from that path
+    counts as changed.
 
-    The modules it loads or replaces bring the shared objects they join at
-    their identities, and shared_closure adds every module that stays and joins
-    one of them at another identity: a module of the manifest is replaced with
-    its rebuilt output, any other is added to the reload. The plan reports them,
-    and a refusal there loads nothing.
+    The modules loaded or replaced by this function bring the shared objects
+    they join at their identities, and shared_closure adds every module that
+    stays and joins one of those objects at another identity: a module of the
+    manifest is replaced with its rebuilt output, and any other module is
+    added to the reload. The plan reports them, and a refusal by
+    shared_closure stops the bring-up before any load.
 
     With `watch` (host_state.Watch), the host is read before the first write
-    and after the last, and the report's "checks" compares the two; a failed
-    check makes the exit code 1. The plan lists the checks instead.
+    and after the last, and the report's "checks" compares the two readings;
+    a failed check makes the exit code 1. With `plan_only`, the plan lists the
+    checks instead.
     """
     import module_interface
     modules = loaded_snippet_modules(client)
@@ -1349,8 +1379,9 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
         source = (build / spec["path"]).resolve()
         if not source.is_file():
             raise ValueError(f"build the module first: {source}")
-        # A module's defaults are configuration it gets at every bring-up; its
-        # request is what a generation with no predecessor starts from.
+        # A module's defaults are configuration given to it at every bring-up;
+        # its request is the starting point of a generation without a
+        # predecessor.
         defaults = substitute(spec.get("defaults", {}), variables)
         request = {**defaults, **substitute(spec.get("request", {}), variables)}
         generations = generations_of(source, modules)
@@ -1359,8 +1390,8 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
             name = max(generations, key=lambda m: int(m["id"])).get("name", "")
             current, found = current_generation(client, name, modules)
         # An installed generation is kept when the build output runs the same
-        # code (module_interface.same_code): a relink after a commit, or a
-        # unit compiled again after an edit that changed no code, differs
+        # code (module_interface.same_code): a relink after a commit, or a unit
+        # compiled again after an edit that did not change any code, differs
         # only in the record's provenance, the build ID and debug information.
         compared = None
         if current is None:
@@ -1412,19 +1443,21 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
             plan["predicted"] = module_interface.admits(module_interface.read(plan["source"]), host_record)
     shared = {**shared, "added": others}
 
-    # Every module the host would refuse is reported before anything is
-    # loaded, so a refusal leaves every installed generation as it was. A
-    # verdict the records do not settle is left to the host's own check.
+    # Every module refused by the host's rule (module_interface.admits) is
+    # reported before anything is loaded, so a refusal leaves every installed
+    # generation as it was. A verdict not settled by the records is left to the
+    # host's own check.
     refused = [plan for plan in plans if (plan.get("predicted") or {}).get("admitted") is False]
-    # What the files this would load declare a change keeps of them, before
-    # anything is written (host_state.Watch.prepare).
+    # Before anything is written, read the keep declarations of the files to
+    # be loaded (host_state.Watch.prepare).
     if watch is not None:
         watch.prepare([{"name": (plan["current"] or {}).get("name"), "file": plan["source"]}
                        for plan in plans if plan["action"] != "reuse"]
                       + [{"name": extra.get("name"), "file": extra["source"]}
                          for extra in shared.get("added", []) if extra.get("source")])
     if plan_only:
-        # What this call would do, from the same decisions, without acting.
+        # Report the actions of this call, from the same decisions, without
+        # performing them.
         report["plan"] = True
         report["hostRecord"] = host_found
         for plan in plans:
@@ -1487,8 +1520,8 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
         if watch is not None:
             watch.before()
         loaded = client.request("snippet.load", {"path": str(fresh)}, on_event=on_event)
-        # A host that up started restores the persisted stash first, so a
-        # module loaded after a crash may come up from a handover too.
+        # A host started by up restores the persisted stash first, so a module
+        # loaded after a crash may also start from a handover.
         handed = handed_over(client, loaded.get("name", ""))
         try:
             ran = run_generation(client, str(loaded["moduleId"]), None, None, None, plan["request"], timeout, on_event)
@@ -1538,16 +1571,17 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
 
 
 def persist_stash(client: "AgentClient", path: Path, *, restore: bool) -> JsonObject:
-    """Names the host's stash file (stash.persist). A host up has just started
-    takes the persisted entries the file holds back first, so its modules come
-    up with their handovers after a crash; a host that was running keeps its
-    own entries and writes them there. The answer names the entries that were
-    restored and those that could not be read."""
+    """Set the host's stash file (stash.persist). A host just started by up
+    first restores the persisted entries from the file, so its modules come up
+    with their handovers after a crash; a host that was already running keeps
+    its own entries and writes them to the file. The answer lists the restored
+    entries and the entries that could not be read."""
     return client.request("stash.persist", {"path": str(path), "restore": restore})
 
 
 def attach_host(socket_path: Path, timeout: float = 20.0) -> "AgentClient | None":
-    """A client of the host listening on `socket_path`, or None when nothing listens there."""
+    """Return a client of the host listening on `socket_path`, or None when
+    the socket is missing or refuses the connection."""
     if socket_path.exists():
         info = socket_path.stat()
         if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
@@ -1562,8 +1596,8 @@ def attach_host(socket_path: Path, timeout: float = 20.0) -> "AgentClient | None
 
 
 def verify_host(client: "AgentClient", name: str | None = None) -> JsonObject:
-    """The host's hello, after checking that it runs as this user and, when
-    `name` is given, that it is that application."""
+    """Return the host's hello, after checking that the host runs as this
+    user and, when `name` is given, that it is that application."""
     hello = client.request("hello", {})
     if hello.get("uid") != os.getuid() or (name is not None and hello.get("name") != name):
         raise ValueError(f"the socket does not identify this user's {name or 'agent'} host")
@@ -1571,7 +1605,8 @@ def verify_host(client: "AgentClient", name: str | None = None) -> JsonObject:
 
 
 def host_process(binary: Path, socket_path: Path) -> int | None:
-    """A same-user process running `binary` with this --agent-socket, if any."""
+    """Return the PID of a process of this user that runs `binary` with this
+    --agent-socket, or None."""
     for entry in Path("/proc").iterdir():
         if not entry.name.isdigit():
             continue
@@ -1590,9 +1625,9 @@ def host_process(binary: Path, socket_path: Path) -> int | None:
 
 
 def checks_after_error(watch: Any, error: BaseException) -> JsonObject:
-    """The checks of a change that stopped with an error after it had read
-    the host (host_state.Watch): what the host holds now, compared with that
-    reading, without the change's report of what it loaded."""
+    """Return the checks of a change that stopped with an error after it had
+    read the host (host_state.Watch): the host's current state compared with
+    that reading, without the change's report of the modules it loaded."""
     try:
         return watch.after([], unreported=f"the change stopped with an error and did not report what it loaded: "
                                           f"{error}")
@@ -1601,10 +1636,10 @@ def checks_after_error(watch: Any, error: BaseException) -> JsonObject:
 
 
 def stopped_with_checks(watch: Any, error: BaseException, compact: bool) -> bool:
-    """Prints the error of a change that stopped after reading the host,
-    with its checks (checks_after_error), and says whether it did. A change
-    that stopped before reading the host wrote nothing, and its error goes out
-    as any other."""
+    """Print the error of a change that stopped after reading the host, with
+    its checks (checks_after_error), and return True when it printed them. A
+    change that stopped before reading the host did not write anything, and
+    its error is reported as any other error."""
     if not watch.taken:
         return False
     print_json({"error": str(error), "checks": checks_after_error(watch, error)}, compact)
@@ -1613,16 +1648,17 @@ def stopped_with_checks(watch: Any, error: BaseException, compact: bool) -> bool
 
 
 def host_up(args: argparse.Namespace) -> int:
-    """agentctl up: attach to the host on the socket, or start one, and bring
-    the manifest's modules up in it. Run again after a crash, it starts a new
-    host and brings the same modules up with the manifest's requests.
+    """Run agentctl up: attach to the host on the socket, or start one, and
+    bring the manifest's modules up in it. Run again after a crash, the
+    command starts a new host and brings the same modules up with the
+    manifest's requests.
 
     The host runs as a live host (cpu_weight.live_host_command,
     cpu_weight.place_live_host): in a scope of its own with a high CPU weight,
-    on the cores kept for live hosts, each thread with a short slice. A host it
-    starts starts there, and a host it attaches to is moved there. A caller
-    that runs as background work, such as a test, leaves its host as it is.
-    The report's "cpu" says where the host runs."""
+    on the cores kept for live hosts, each thread with a short slice. A host
+    started by this command starts there, and an attached host is moved
+    there. A caller that runs as background work, such as a test, leaves its
+    host as it is. The report's "cpu" reports where the host runs."""
     import cpu_weight
     import file_lock
     import host_state
@@ -1645,8 +1681,8 @@ def host_up(args: argparse.Namespace) -> int:
             variables[name] = text
     socket_path.parent.mkdir(parents=True, exist_ok=True)
     process = None
-    # Starting a host and bringing its modules up belong to one invocation
-    # when two arrive together.
+    # When two invocations arrive together, this lock lets one of them start
+    # the host and bring its modules up before the other attaches.
     with file_lock.exclusive(Path(f"{socket_path}.launch.lock")):
         client = attach_host(socket_path)
         if client is None and args.plan:
@@ -1682,9 +1718,9 @@ def host_up(args: argparse.Namespace) -> int:
                     time.sleep(.1)
                     client = attach_host(socket_path)
             hello = verify_host(client, manifest.get("name"))
-            # A host this call started is in its scope on its cores already, and
-            # its threads get their slice here; one it attached to is moved there
-            # too, unless only a plan was asked for.
+            # A host started by this call is already in its scope on its cores,
+            # and its threads get their slice here; an attached host is moved
+            # there too, unless only a plan was asked for.
             cpu = (cpu_weight.placement(int(hello["pid"])) if args.plan
                    else cpu_weight.place_live_host(int(hello["pid"])))
             stash = None
@@ -1697,9 +1733,9 @@ def host_up(args: argparse.Namespace) -> int:
                                         force=args.force, release_first=args.release_first, timeout=args.timeout,
                                         plan_only=args.plan, allow_split=args.allow_layout_split, watch=watch)
             except (ProtocolError, TimeoutError, ValueError) as exc:
-                # A host this call started is ended after an error, as before;
-                # one it attached to keeps running, and the checks say what it
-                # holds now.
+                # A host started by this call is ended after an error; an
+                # attached host keeps running, and the checks report its current
+                # state.
                 if process is not None or not stopped_with_checks(watch, exc, args.compact):
                     raise
                 return 2
@@ -1719,10 +1755,11 @@ def host_up(args: argparse.Namespace) -> int:
 
 def finished_in_history(client: "AgentClient", operation_id: str | int, on_event: EventHandler | None = None,
                         page: int = 1024) -> JsonObject | None:
-    """The operation.finished event of an operation that the host's event
-    history retains, or None. The history answers oldest first, page by page
-    after a sequence number, so every page is read: an operation that finished
-    before the caller subscribed is found however many others came before."""
+    """Return the operation.finished event of an operation retained in the
+    host's event history, or None. The history answers oldest first, page by
+    page after a sequence number, so every page is read: an operation that
+    finished before the caller subscribed is found however many events came
+    before it."""
     after = 0
     while True:
         events = client.request("event.history",
@@ -1744,18 +1781,19 @@ def is_finished_operation(message: Mapping[str, Any], operation_id: str | int) -
 
 
 def connect_when_listening(socket_path: str, timeout: float, wait: float) -> AgentClient:
-    """A connected client, waiting up to `wait` seconds for the agent to listen.
+    """Return a connected client, waiting up to `wait` seconds for the agent
+    to listen.
 
     Starting the application and running agentctl straight after it is the
     ordinary way to use the two, and the application takes a moment to bind
     its socket. Until it does, connecting fails because the socket is not
-    there, or is refused when a socket file left by a process that was killed
-    is still in place. Both are retried until the wait runs out; any other
-    failure is reported at once, because waiting would not change it.
+    there, or is refused when a socket file left by a killed process is still
+    in place. Both are retried until the wait runs out; any other failure is
+    reported at once, because waiting would not change it.
 
-    The retrying is here and not in AgentClient, which connects once: a caller
-    that launched the application itself also knows when it has died, and
-    waits on that instead.
+    The retrying is here and not in AgentClient: AgentClient connects once,
+    because a caller that launched the application itself also knows when it
+    has died, and waits on that instead.
     """
     started = time.monotonic()
     deadline = started + max(wait, 0.0)
@@ -1906,8 +1944,9 @@ def build_parser() -> argparse.ArgumentParser:
     patch.add_argument("--inline-survey", action="store_true",
                        help="for every function the host's coverage manifest marks as inlined, whether its "
                             "set can be patched, and what blocks it")
-    # One way to replace a function: rewrite its entry. The application holds
-    # no pointer to swap.
+    # patch replaces a function by rewriting its entry, so a call that does
+    # not go through the entry, such as an inlined copy, keeps the original;
+    # --accept-incomplete activates the replacement anyway.
     patch.add_argument(
         "--accept-incomplete",
         action="store_true",
@@ -1957,10 +1996,11 @@ def build_parser() -> argparse.ArgumentParser:
                                  "rely on that order: list a module others depend on first, and its outgoing "
                                  "generation is released last and its new one runs first")
     build_options(reload_cmd)
-    # No default, so that leaving it out can mean something. Left out, both the
-    # handover and the new generation's run use the executor the agent
-    # recorded for the outgoing module, which is where its install actually
-    # ran (resolve_run_executor). Naming one here overrides both.
+    # No default, so that leaving the option out has a meaning: the handover
+    # then runs under the executor recorded by the agent for the outgoing
+    # module, where its install ran, and the new generation runs under the
+    # executor declared in its descriptor, else under the one recorded for the
+    # outgoing module (run_generation). Giving one here overrides both.
     reload_cmd.add_argument("--executor", choices=EXECUTORS, default=None)
     reload_target = reload_cmd.add_mutually_exclusive_group()
     reload_target.add_argument("--target-name")
@@ -1972,10 +2012,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="module id to hand over from, once per path in order, instead of the current generation "
              "of each snippet's name"
     )
-    # Only for modules that declare no release. What such a module has to be
-    # told in order to let go is its own business; nothing in the ABI or the
-    # protocol defines it, and the scene snippets here happen to use
-    # {"restore": true}. A module that declares a release needs none of this.
+    # Only for modules that do not declare a release. The request that makes
+    # such a module release its resources is the module's own convention, and
+    # neither the ABI nor the protocol defines it ({"restore": true}, for
+    # example). A module that declares a release does not need this option.
     reload_cmd.add_argument(
         "--handover-request",
         help="fallback request for an outgoing generation that declares no release; "
@@ -2083,9 +2123,9 @@ def main(argv: list[str] | None = None) -> int:
                     try:
                         message = client.receive(deadline=deadline)
                     except TimeoutError:
-                        # Event streaming may legitimately be quiet. A finite
+                        # An event stream may be quiet for a while. A finite
                         # --seconds window ends successfully; an unbounded stream
-                        # simply starts another receive interval.
+                        # starts another receive interval.
                         if stop_at is not None and time.monotonic() >= stop_at:
                             return 0
                         continue
@@ -2174,11 +2214,11 @@ def main(argv: list[str] | None = None) -> int:
                     path = fresh
                 resolved = str(path)
                 # Loading a path that is already loaded succeeds and returns the
-                # module id it already has, because dlopen() hands back the
-                # resident object and the registry its existing record, so a
-                # rebuilt file at that path runs its old code with nothing
-                # reporting a problem. Say so, instead of letting it look like
-                # a rebuild that did not take.
+                # module's existing id, because dlopen() returns the resident
+                # object and the registry returns its existing record. A rebuilt
+                # file at that path then runs its old code without any warning,
+                # so agentctl prints one instead of letting it look like a
+                # rebuild that did not take effect.
                 if any(m.get("path") == resolved for m in loaded_snippet_modules(client)):
                     print(
                         f"agentctl: {resolved} is already loaded; dlopen() will return the "
