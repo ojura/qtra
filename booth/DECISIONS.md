@@ -1319,7 +1319,7 @@ Origin: Gost; 17/11/2026, 06:49:21 Europe/Zagreb; event 530; requestId `0697aab8
 
 > dakle, zlatno pravilo: foldati sve a a vezano za se dogodilo u jedan glavni repozitorij:, dok subagenti/teammateovi mogu napraviti jedan centralno praćen worktree
 
-Outcome: Completed: the reusable operator tools, audience-led procedures, nonexclusive seed and implementation references are integrated and pushed in the main repository. See [decision](#post-party-consolidation).
+Outcome: Completed. The reusable operator tools, the procedures that follow the audience's signals, the nonexclusive seed and the implementation references are integrated into the main repository and pushed. See [Post-party consolidation](#post-party-consolidation).
 
 ### Chat 232
 
@@ -1329,7 +1329,7 @@ Origin: Gost; 17/11/2026, 06:50:21 Europe/Zagreb; event 531; requestId `ff1a3064
 >
 > možda bi ga trebali ponašati kao da jest za potrebe testiranja
 
-Outcome: Suggests testing the reported layout;233-235 and240 make the required geometry correction concrete. Verify it in private fixtures while live input/deployment remains held. See [decision](#post-party-interface-work).
+Outcome: The sender suggested testing the layout as reported. Chats 233 to 235 and 240 describe the needed geometry correction concretely. The correction was to be verified in private fixtures while live input and deployment were held; chat 233 records the deployed result. See [Post-party interface work](#post-party-interface-work).
 
 ### Chat 233
 
@@ -1337,7 +1337,7 @@ Origin: Gost; 17/11/2026, 06:51:31 Europe/Zagreb; event 533; requestId `a1aff8d8
 
 > zapravo ne magic box, nego gumb za slanje, a na dnu je status (jesu li njegove akcije utjecale na stvari)
 
-Outcome: Completed and deployed: reduced lower margin and compact status treatment, preserving stable composer geometry. See [decision](#post-party-interface-work).
+Outcome: Completed and deployed. The lower margin is smaller and the status takes less space, while the composer keeps its stable geometry. See [Post-party interface work](#post-party-interface-work).
 
 ### Chat 234
 
@@ -1345,7 +1345,7 @@ Origin: Gost; 17/11/2026, 06:51:44 Europe/Zagreb; event 534; requestId `33b2e96d
 
 > i taj status uzima malo previše praznog prostora
 
-Outcome: Completed and deployed: reduced lower margin and compact status treatment, preserving stable composer geometry. See [decision](#post-party-interface-work).
+Outcome: Completed and deployed. The lower margin is smaller and the status takes less space, while the composer keeps its stable geometry. See [Post-party interface work](#post-party-interface-work).
 
 ### Chat 235
 
@@ -1353,7 +1353,7 @@ Origin: Gost; 17/11/2026, 06:51:50 Europe/Zagreb; event 535; requestId `9a98b74a
 
 > to je moja zamjerka
 
-Outcome: Completed and deployed: reduced lower margin and compact status treatment, preserving stable composer geometry. See [decision](#post-party-interface-work).
+Outcome: Completed and deployed. The lower margin is smaller and the status takes less space, while the composer keeps its stable geometry. See [Post-party interface work](#post-party-interface-work).
 
 ### Chat 240
 
@@ -1363,7 +1363,7 @@ Origin: Gost; 17/11/2026, 06:53:13 Europe/Zagreb; event 540; requestId `e2b9df8a
 >
 > ne znam što misliš pod odvojen. samo ima malo prekomotnu donju marginu
 
-Outcome: Completed and deployed: reduced lower margin and compact status treatment, preserving stable composer geometry. See [decision](#post-party-interface-work).
+Outcome: Completed and deployed. The lower margin is smaller and the status takes less space, while the composer keeps its stable geometry. See [Post-party interface work](#post-party-interface-work).
 
 ### Chat 241
 
@@ -1371,7 +1371,7 @@ Origin: Gost; 17/11/2026, 06:53:27 Europe/Zagreb; event 541; requestId `117bc518
 
 > ono što se pojavljuje tamo, mogu biti neki bubbleovi ili speech
 
-Outcome: Completed and deployed: reduced lower margin and compact status treatment, preserving stable composer geometry. See [decision](#post-party-interface-work).
+Outcome: Completed and deployed. The lower margin is smaller and the status takes less space, while the composer keeps its stable geometry. See [Post-party interface work](#post-party-interface-work).
 
 ### Chat 243
 
@@ -1379,7 +1379,7 @@ Origin: Gost; 17/11/2026, 06:53:44 Europe/Zagreb; event 543; requestId `a29aa0aa
 
 > ili ako smisliš još nešto bolje, odlično
 
-Outcome: Completed and deployed: reduced lower margin and compact status treatment, preserving stable composer geometry. See [decision](#post-party-interface-work).
+Outcome: Completed and deployed. The lower margin is smaller and the status takes less space, while the composer keeps its stable geometry. See [Post-party interface work](#post-party-interface-work).
 
 ### Chat 245
 
@@ -1387,7 +1387,7 @@ Origin: Gost; 17/11/2026, 06:55:00 Europe/Zagreb; event 545; requestId `cc44eedd
 
 > dakle, idem spat. sortiraj, sačuvaj, generaliziraj, predvidi da budući ti može nabrijati.
 
-Outcome: Completed: the reusable operator tools, audience-led procedures, nonexclusive seed and implementation references are integrated and pushed in the main repository. See [decision](#post-party-consolidation).
+Outcome: Completed. The reusable operator tools, the procedures that follow the audience's signals, the nonexclusive seed and the implementation references are integrated into the main repository and pushed. See [Post-party consolidation](#post-party-consolidation).
 
 ### Chat 246
 
@@ -1395,7 +1395,7 @@ Origin: Gost; 17/11/2026, 06:55:20 Europe/Zagreb; event 546; requestId `008af4e3
 
 > i probaj temeljito ispitati karaoke sad na miru
 
-Outcome: Completed: quiet logic, rendering and integration checks passed, including actual file-only Croatian synthesis and offline mix measurement. Listening intelligibility on the intended speaker remains a separate observation. See [decision](#karaoke-and-spoken-dedications).
+Outcome: Completed. Quiet checks of the logic, the rendering and the integration passed, including a real Croatian synthesis written only to a file and an offline measurement of its mix. Whether the speech is intelligible on the intended speaker remains a separate observation, to be made by listening. See [Karaoke and spoken dedications](#karaoke-and-spoken-dedications).
 
 ### Chat 249
 
@@ -1403,7 +1403,7 @@ Origin: Gost; 17/11/2026, 06:59:18 Europe/Zagreb; event 549.
 
 > za ove neke malo jače semantičke matcheve koje napraviš, probaj napisati izvor matcha (sadržaj stihova; ritam stihova; neprijavljeno citiranje; privatna tužba, ganjanje
 
-Outcome: Completed and deployed: larger results, independent immediate exact search, descriptive candidates with track.match evidence, and the same explicit selection/dedication flow. The Bebek example was offered without enqueueing. See [decision](#post-party-interface-work).
+Outcome: Completed and deployed. The result area is larger, and exact search runs immediately and separately from descriptive search. A descriptive search offers candidates, and each candidate's track.match records the evidence for the match. A guest selects a candidate and adds an optional dedication in the same explicit steps as for an exact result. The Bebek example from chat 175 was offered without being added to the queue. See [Post-party interface work](#post-party-interface-work).
 
 ### Chat 250
 
@@ -1414,7 +1414,7 @@ Origin: Gost; 17/11/2026, 07:01:40 Europe/Zagreb; event 551.
 >
 > uhhhhh, što se ovo dogodilo na kraju pobogu? naslov pjesme, doslovni sadržaj stihova, semantički match
 
-Outcome: Completed and deployed: larger results, independent immediate exact search, descriptive candidates with track.match evidence, and the same explicit selection/dedication flow. The Bebek example was offered without enqueueing. See [decision](#post-party-interface-work).
+Outcome: Completed and deployed. The result area is larger, and exact search runs immediately and separately from descriptive search. A descriptive search offers candidates, and each candidate's track.match records the evidence for the match. A guest selects a candidate and adds an optional dedication in the same explicit steps as for an exact result. The Bebek example from chat 175 was offered without being added to the queue. See [Post-party interface work](#post-party-interface-work).
 
 ### Chat 251
 
@@ -1422,7 +1422,7 @@ Origin: Gost; 17/11/2026, 07:02:08 Europe/Zagreb; event 552.
 
 > možda ja samo bulaznim od umora
 
-Outcome: The user considers fatigue as a possible explanation of the odd wording. This is not a new technical request or an established source attribution; preserve the concrete correction 250. See [decision](#post-party-interface-work).
+Outcome: The user considered fatigue as a possible explanation of the odd wording. The message is not a new technical request, and it does not establish the source of the text; keep the concrete correction from chat 250. See [Post-party interface work](#post-party-interface-work).
 
 ### Chat 254
 
@@ -1430,7 +1430,7 @@ Origin: Gost; 17/11/2026, 07:03:29 Europe/Zagreb; event 555; requestId `a7be733e
 
 > zaključno s prostorom ispod, svakako ga malo stanjiti, a gdje će te poruke biti pokazane, prepuštam
 
-Outcome: Completed and deployed: reduced lower margin and compact status treatment, preserving stable composer geometry. See [decision](#post-party-interface-work).
+Outcome: Completed and deployed. The lower margin is smaller and the status takes less space, while the composer keeps its stable geometry. See [Post-party interface work](#post-party-interface-work).
 
 ### Chat 255
 
@@ -1438,7 +1438,7 @@ Origin: Gost; 17/11/2026, 07:04:49 Europe/Zagreb; event 556; requestId `bb8d22e3
 
 > zašto neke poruke gosta imaju narančaste točkice? što to znači?
 
-Outcome: Asked what orange dots mean. The initial explanation described active processing, but264-266 correctly exposed that the legacy manually renewed flags do not distinguish actual work phases. See [decision](#listener-and-queue-events).
+Outcome: The sender asked about the meaning of the orange dots. The first explanation said that they show active processing, but chats 264 to 266 correctly pointed out that the legacy flags, renewed by hand, do not distinguish the actual phases of the work. See [Listener and queue events](#listener-and-queue-events).
 
 ### Chat 256
 
@@ -1446,7 +1446,7 @@ Origin: Gost; 17/11/2026, 07:05:51 Europe/Zagreb; event 557; requestId `2daa9c0e
 
 > idem probati odabrati neku pjesmu čisto da vidim UX
 
-Outcome: Explicitly starts a user-driven song-selection UX test. The resulting Djurdjevdan request was confirmed queued as q142, observed playing, and later observed paused at 65719ms. The listener sent no transport command; retain this separate from the earlier unexplained resume. See [decision](#unexpected-post-party-playback).
+Outcome: The user explicitly started a test of song selection in the interface. The test's Djurdjevdan request was confirmed in the queue as q142, observed playing, and later observed paused at 65719 ms. The listener did not send a transport command. Keep this test separate from the earlier unexplained resume. See [Unexpected post-party playback](#unexpected-post-party-playback).
 
 ### Chat 257
 
@@ -1454,7 +1454,7 @@ Origin: Gost; 17/11/2026, 07:07:36 Europe/Zagreb; event 564; requestId `ad167fa1
 
 > fora. možeš tako nešto napraviti i kad pjesma bude semantički odabrana, ne samo izbornikom
 
-Outcome: Completed and deployed: larger results, independent immediate exact search, descriptive candidates with track.match evidence, and the same explicit selection/dedication flow. The Bebek example was offered without enqueueing. See [decision](#post-party-interface-work).
+Outcome: Completed and deployed. The result area is larger, and exact search runs immediately and separately from descriptive search. A descriptive search offers candidates, and each candidate's track.match records the evidence for the match. A guest selects a candidate and adds an optional dedication in the same explicit steps as for an exact result. The Bebek example from chat 175 was offered without being added to the queue. See [Post-party interface work](#post-party-interface-work).
 
 ### Chat 258
 
@@ -1462,7 +1462,7 @@ Origin: Gost; 17/11/2026, 07:07:51 Europe/Zagreb; event 565; requestId `a0c2b87f
 
 > makni cdot iz poruke na dnu pjesma je odabrana
 
-Outcome: Completed and deployed: the centered-dot separator was removed from the bottom request acknowledgement. See [decision](#post-party-interface-work).
+Outcome: Completed and deployed. The centered-dot separator was removed from the request acknowledgement at the bottom. See [Post-party interface work](#post-party-interface-work).
 
 ### Chat 260
 
@@ -1470,7 +1470,7 @@ Origin: Gost; 17/11/2026, 07:08:25 Europe/Zagreb; event 567; requestId `d4495e23
 
 > "na repertoaru" neka pokaže artwork iz spotifyja
 
-Outcome: Completed and deployed: Na repertoaru displays Spotify artwork for the actual recording. See [decision](#post-party-interface-work).
+Outcome: Completed and deployed. Na repertoaru shows Spotify's artwork for the actual recording. See [Post-party interface work](#post-party-interface-work).
 
 ### Chat 261
 
@@ -1478,7 +1478,7 @@ Origin: Gost; 17/11/2026, 07:08:57 Europe/Zagreb; event 568; requestId `0a7ec913
 
 > trebali bismo imati i neki globalni play/pauza indikator, koji se može kliknuti
 
-Outcome: Completed and deployed: the global play/pause indicator follows actual player state and uses explicit intent with occurrence/device guards. Stale, paused and buffering clocks hold the progress display; private tests passed. See [decision](#post-party-interface-work).
+Outcome: Completed and deployed. The global play/pause indicator follows the player's actual state. A click sends an explicit play or pause intent, and the command first checks the current occurrence and device. The progress display holds still while the clock is stale, paused or buffering. The private tests passed. See [Post-party interface work](#post-party-interface-work).
 
 ### Chat 263
 
@@ -1486,7 +1486,7 @@ Origin: Gost; 17/11/2026, 07:09:20 Europe/Zagreb; event 570; requestId `ef80ffe7
 
 > također, i preview više nadolazećih
 
-Outcome: Completed and deployed: the interface provides a longer upcoming-song preview with stable layout. See [decision](#post-party-interface-work).
+Outcome: Completed and deployed. The interface previews more of the upcoming songs, and its layout stays stable. See [Post-party interface work](#post-party-interface-work).
 
 ### Chat 264
 
@@ -1494,7 +1494,7 @@ Origin: Gost; 17/11/2026, 07:09:46 Europe/Zagreb; event 571; requestId `32f90d8a
 
 > što znače jako stare narančaste točkice?
 
-Outcome: Completed and deployed: durable active, waiting, blocked and terminal states, expiry to unconfirmed, and completion with outcome/evidence. All 25 migrated acceptance times remained unknown during reconciliation. See [decision](#post-party-interface-work).
+Outcome: Completed and deployed. Work records have durable active, waiting, blocked and terminal states. An active lease that expires turns the work unconfirmed, and completion requires an outcome and evidence. The acceptance times of all 25 migrated records remained unknown through the reconciliation. See [Post-party interface work](#post-party-interface-work).
 
 ### Chat 265
 
@@ -1502,7 +1502,7 @@ Origin: Gost; 17/11/2026, 07:09:53 Europe/Zagreb; event 572; requestId `e764b076
 
 > bome ih ima
 
-Outcome: Completed and deployed: durable active, waiting, blocked and terminal states, expiry to unconfirmed, and completion with outcome/evidence. All 25 migrated acceptance times remained unknown during reconciliation. See [decision](#post-party-interface-work).
+Outcome: Completed and deployed. Work records have durable active, waiting, blocked and terminal states. An active lease that expires turns the work unconfirmed, and completion requires an outcome and evidence. The acceptance times of all 25 migrated records remained unknown through the reconciliation. See [Post-party interface work](#post-party-interface-work).
 
 ### Chat 266
 
@@ -1510,7 +1510,7 @@ Origin: Gost; 17/11/2026, 07:10:15 Europe/Zagreb; event 573; requestId `f2650db2
 
 > to je strukturna pogreška, nemoj ih sad označiti kvačicama i reći to je to
 
-Outcome: Completed and deployed: durable active, waiting, blocked and terminal states, expiry to unconfirmed, and completion with outcome/evidence. All 25 migrated acceptance times remained unknown during reconciliation. See [decision](#post-party-interface-work).
+Outcome: Completed and deployed. Work records have durable active, waiting, blocked and terminal states. An active lease that expires turns the work unconfirmed, and completion requires an outcome and evidence. The acceptance times of all 25 migrated records remained unknown through the reconciliation. See [Post-party interface work](#post-party-interface-work).
 
 ### Chat 269
 
@@ -1528,7 +1528,7 @@ Origin: Gost; 17/11/2026, 09:38:21 Europe/Zagreb; event 632; requestId `e8bd484c
 >
 > gore desno: stavi indikator je li DJ (LLM) online
 
-Outcome: Completed and deployed: shared typography, larger queue/QR, stable play/pause with separate verification, the stationary-pointer repair, Ctrl+P, exact native search-intent cues and an explicit expiring LLM badge. Obsolete catalogue requests now cancel through the service and short transport polls. See the morning release above.
+Outcome: Completed and deployed. The release brought shared typography, a larger queue display and QR code, a stable play/pause label with the verification shown beside it, the repair of the stationary pointer, Ctrl+P, semantic search guidance bound to the exact native draft, and an explicit badge that shows whether the DJ (the LLM) is online and turns off when the DJ's presence lease expires. The service cancels obsolete catalogue requests, and catalogue waits are broken into short polls so that status reads can proceed. The section on the morning session above describes this release.
 
 ### Chat 271
 
@@ -1536,7 +1536,7 @@ Origin: Gost; 17/11/2026, 09:40:28 Europe/Zagreb; event 634; requestId `8ceaa69a
 
 > fali vizualni kontrast između boja music search pop upa, ne razlikuju se od razgovora
 
-Outcome: Recalled before acceptance and reposted as 272. The identical text is retained here; 272 owns the active contrast work.
+Outcome: The sender recalled this message before it was accepted and reposted it as 272. The identical text is kept here, and the contrast work is tracked under 272.
 
 ### Chat 272
 
@@ -1544,7 +1544,7 @@ Origin: Gost; 17/11/2026, 09:40:33 Europe/Zagreb; event 636; requestId `912d20ac
 
 > fali vizualni kontrast između boja music search pop upa, ne razlikuju se od razgovora
 
-Outcome: Completed and deployed: a blue popup, cyan border and distinct selected row separate catalogue results from conversation. Private visual and interaction checks passed.
+Outcome: Completed and deployed. A blue popup with a cyan border and a distinct selected row sets the catalogue results apart from the conversation. The private visual and interaction checks passed.
 
 ### Chat 274
 
@@ -1554,7 +1554,7 @@ Origin: Gost; 17/11/2026, 09:41:28 Europe/Zagreb; event 640; requestId `a793dd10
 >
 > x je malo sitan, isto neusklađen po DPI-ju. čini se da je ovo sistemski problem, trebalo bi biti unificirano da ti se ne zalome stalno sitni elementi
 
-Outcome: Completed and deployed: shared UiMetrics replace isolated small type settings. The recall icon has a larger padded target; queue, QR, labels and shortcuts use the same readable scale.
+Outcome: Completed and deployed. Shared UiMetrics replace the separate small type settings. The recall icon has a larger target with padding, and the queue, the QR code, the labels and the shortcuts use the same readable scale.
 
 ### Chat 276
 
@@ -1562,7 +1562,7 @@ Origin: Gost; 17/11/2026, 09:42:53 Europe/Zagreb; event 646; requestId `9fcd7e54
 
 > pokaži artwork izvođača/pjesama/albuma u search popupu
 
-Outcome: Completed and deployed: Spotify-supplied artwork appears beside search results with bounded downloads, decode limits, a small cache and stale-result cancellation. Private artwork checks passed.
+Outcome: Completed and deployed. Artwork supplied by Spotify appears beside the search results. The downloads are bounded, decoding has limits, the images go through a small cache, and the download for a stale result is cancelled. The private artwork checks passed.
 
 ### Chat 278
 
@@ -1570,7 +1570,7 @@ Origin: Gost; 17/11/2026, 09:45:39 Europe/Zagreb; event 650; requestId `54581b0f
 
 > sad je jutro, ubaci tu i tamo neku sliku u mix. kreni lagano i s nekim vizualima za hangover-fajrunt-zadnji dan
 
-Outcome: Applied: quiet low-energy morning visuals and occasional curated book photographs were enabled again. Request 291 later moved the programme to brighter breakfast visuals. The first shown morning photograph was the Lopud guitar scene; later sailing imagery and a coffee caption followed. Active music curation was corrected after 281/282.
+Outcome: Applied. Quiet, low-energy morning visuals and occasional curated book photographs were enabled again. Request 291 later moved the programme to brighter breakfast visuals. The first morning photograph shown was the guitar scene on Lopud, and sailing images and a caption about coffee followed later. After chats 281 and 282, the DJ went back to curating the music actively.
 
 ### Chat 280
 
