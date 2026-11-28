@@ -1,20 +1,23 @@
-// An object whose call to malloc is still unresolved.
+// An object whose call to malloc is still unresolved, for
+// tests/got_reach_selftest.cpp.
 //
-// The call goes through a procedure-linkage entry, which the loader fills in the
-// first time it is taken. Nothing here calls it, so the slot still holds the
-// resolver stub while other objects in this process have theirs bound.
+// The call goes through a procedure linkage table entry, and the loader fills
+// that entry's slot the first time the call is made. The test never makes the
+// call, so the slot still holds the address of this object's own stub that
+// jumps to the resolver, while the other objects in the process whose names end
+// in caller.so have their malloc slots bound at load.
 //
-// That mix is what a redirect across several callers has to refuse. Redirecting
-// the bound slots alone leaves this one reaching the original as soon as the
-// resolver runs, and nothing afterwards reports it.
+// A redirect across several callers has to refuse that mix. If it redirected
+// only the bound slots, this object would reach the original malloc as soon
+// as the resolver ran, and the redirect would still be reported as complete.
 
 #include <cstddef>
 #include <cstdlib>
 
 extern "C" {
 
-// Reached by a call, so this one goes through the lazy entry. Never called from
-// the test, which is what keeps it unresolved.
+// Reaches malloc through the lazily bound entry. The test never calls this
+// function, so the slot stays unresolved.
 void* mixedSlotCallsMalloc(const std::size_t bytes)
 {
     return std::malloc(bytes);

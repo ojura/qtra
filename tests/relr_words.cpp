@@ -1,7 +1,8 @@
-// A shared object whose relative relocations the linker packs (DT_RELR), for
-// tests/got_reach_selftest.cpp: a table of two words holding a local
-// function's address, which the loader relocates by adding the load bias to
-// what the file holds in each word.
+// A shared object linked with -z pack-relative-relocs, for
+// tests/got_reach_selftest.cpp. It has a table of two words that hold a local
+// function's address. The linker packs the relative relocations of those words
+// into DT_RELR, and the loader relocates each word by adding the load bias to
+// the value stored in the file at that word.
 
 namespace {
 
@@ -24,8 +25,11 @@ extern "C" __attribute__((visibility("default"))) int relrWordsCall(const int in
     return packedTable[index](x);
 }
 
-// This default-visible function is interposable in the shared object. The
-// loader installs its address through a relocation that names the symbol.
+// This function has default visibility, so another object can interpose it,
+// and the linker gives namedWord a relocation against the symbol
+// (R_X86_64_64), where the words of packedTable get relative relocations. The
+// loader writes the function's address into namedWord when it resolves that
+// relocation.
 extern "C" __attribute__((visibility("default"), noinline)) int namedWordTarget(const int x)
 {
     return x + 11;
