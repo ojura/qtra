@@ -1,7 +1,8 @@
 """The party stage follows atomic state updates and sends real widget requests.
 
-Uses a private X display, a private qtra process, and a local HTTP fixture. No
-Spotify account, desktop window, or party state file is changed by this test.
+The tests use a private X display, a private qtra process and a local HTTP
+fixture, and they do not change a Spotify account, a desktop window or a party
+state file.
 """
 
 from __future__ import annotations
@@ -30,24 +31,27 @@ from agentctl import AgentClient, ProtocolError, handed_over
 from private_display import OwnDisplay, can_draw, child_environment, host_for_tests
 
 from compile_snippet import preset_tree  # noqa: E402
-# What the service publishes in its state, from the service's own modules.
+# The guest input bounds and the admin token file come from the service's own
+# modules, as the service publishes them in its state.
 sys.path.insert(0, str(ROOT / "booth" / "service"))
 from limits import GUEST_INPUT  # noqa: E402
 from state_dir import admin_token_file  # noqa: E402
 BUILD = Path(os.environ.get("RUNTIME_AGENT_TEST_BUILD_DIR", preset_tree(ROOT)))
-# The stage module's compilation, whose flags a fixture built against the
-# stage takes (agentctl compile --context): its object's path, because other
-# targets compile booth/stage/stage.cpp too, such as the drawing-only
-# generation test_stage_draw.
+# STAGE_CONTEXT identifies the stage module's compilation, and a fixture built
+# against the stage takes that compilation's flags (agentctl compile
+# --context). It is the object's path, because other targets compile
+# booth/stage/stage.cpp too, such as the drawing-only generation
+# test_stage_draw.
 STAGE_CONTEXT = "agent_snippet_party_stage.dir/stage/stage.cpp.o"
-# The controller's endpoint module.
+# ENDPOINT is the controller's endpoint module.
 ENDPOINT = BUILD / "agent_snippet_des.so"
 WINDOW_CAPTURE = BUILD / "agent_snippet_window_capture.so"
-# Reads what qtra::drawingWidget() answers, the GL state beside it and the
-# controller's refusal, and shows or hides the cube's window
+# DRAWING_PROBE reads the answer of qtra::drawingWidget(), the GL state beside
+# it and the controller's refusal, and shows or hides the cube's window
 # (tests/drawing_probe_module.cpp).
 DRAWING_PROBE = BUILD / "test_drawing_probe.so"
-# The Möbius module's descriptor name, the prefix of its handover entry.
+# MOBIUS_NAME is the Möbius module's descriptor name and the prefix of its
+# handover entry.
 MOBIUS_NAME = "rotating translucent Mobius strip around the scene"
 
 
@@ -60,13 +64,15 @@ def cover_png(rgb, width=64, height=64):
 
 
 def des_problems(model, deliveries=None):
-    """What is wrong with the discrete-event controller, read from the stage's
-    desModel reply, as sentences; empty when it is consistent. Each resource is
-    taken as often as parts in jobs hold it, every release went through a part
-    that held the resource, no evaluation was cut short, the resources wait
-    for one another without a circuit, and the problem list is empty. Given the
-    stage's delivery lane, each robot on it also has exactly one part in its
-    arrive, tell or leave job."""
+    """Return the problems of the discrete-event controller as sentences, read
+    from the stage's desModel reply; the list is empty when the controller is
+    consistent. The controller is consistent when each resource is taken as
+    often as parts in jobs hold it, every release went through a part that
+    held the resource (strayReleases), every evaluation ran without reaching
+    the depth limit (depthLimited), the resources wait for one another without
+    a circuit, and the problem list is empty. Given the stage's delivery lane,
+    each robot must also have as many parts in its arrive, tell and leave jobs
+    as it has places on the lane, and at most one."""
     problems = [f"{key} is {model[key]}" for key in ("strayReleases", "depthLimited") if model[key]]
     if model["circularWaits"]:
         problems.append(f"circular waits {model['circularWaits']}")
@@ -214,8 +220,9 @@ class Service(BaseHTTPRequestHandler):
                 return self.reply({"error": "Observed target changed", "dispatched": False})
             before = {"currentUid": now["uid"], "uri": now.get("uri"), "deviceId": actual["device"]["id"],
                       "positionMs": now["progressMs"], "observedAt": stamp, "clockValid": True, "buffering": False}
-            # Model the next normal service observation after a rejected command;
-            # the native guard requires post-attempt freshness before reopening.
+            # Model the service's next normal observation after a rejected
+            # command: the stage's guard requires an observation newer than the
+            # attempt before it opens the control again.
             state["spotify"]["observedAt"] = stamp; now["observedAt"] = stamp
             self.server.state_snapshot = state
             direction = data["direction"]
@@ -238,7 +245,8 @@ class Service(BaseHTTPRequestHandler):
                 self.server.skip_reply_gate.wait(10)
             return self.reply(error if error else result)
         if self.path == "/api/admin/karaoke" and data.get("command") == "stage":
-            # The stage's report of its karaoke panel, as the service takes it.
+            # Record the stage's report of its karaoke panel and answer as the
+            # service does.
             self.server.karaoke_reports.append(data)
             if self.headers.get("Authorization") != "Bearer private-fixture-token":
                 return self.reply({"error": "DJ access required."}, 401)
@@ -268,7 +276,7 @@ class Service(BaseHTTPRequestHandler):
             return self.reply({"ok": True, "action": "setPaused", "paused": data["paused"], "changed": True,
                                "device": actual["device"], "status": observed})
         if self.path in ("/api/admin/cue", "/api/admin/speak", "/api/admin/scene", "/api/admin/configure", "/api/admin/book"):
-            # The Magic box's service actions, as the party service answers them.
+            # Answer the Magic box's service actions as the party service does.
             action = self.path.rsplit("/", 1)[-1]
             self.server.admin_actions.append({"action": action, "body": data, "operator": self.headers.get("X-DJ-Operator")})
             if self.headers.get("Authorization") != "Bearer private-fixture-token":
@@ -278,7 +286,7 @@ class Service(BaseHTTPRequestHandler):
                     self.server.speak_reply_gate.wait(10)
                 return self.reply({"queued": False, "error": "Croatian speech is unavailable; the text stays on screen."})
             if action == "configure":
-                # The service answers with the switches it keeps, as set now.
+                # The service answers with its switches as they are now set.
                 return self.reply({"speech": {"available": True, "enabled": bool(data.get("speechEnabled", False))},
                                    **{key: data[key] for key in ("autoJokes", "bookEnabled") if key in data}})
             if action == "book":
@@ -360,9 +368,11 @@ class PartyStage(unittest.TestCase):
         self.assertNotIn("WAYLAND_DISPLAY", environment)
         environment["XDG_CONFIG_HOME"] = str(self.folder / "config")
         if audio_stub:
-            # Only this owned qtra child sees the fake Pulse symbols. The stub
-            # rejects every device except its private token and never opens a
-            # server; an impossible server/config also blocks accidental bypass.
+            # Only this qtra child process sees the fake Pulse symbols
+            # (LD_PRELOAD). The stub rejects every device except its private
+            # token and does not connect to a server, and PULSE_SERVER points at
+            # a socket that does not exist, with a private client config, so a
+            # call that bypasses the stub does not reach a real server either.
             self.audio_device = "qtra-depth-fixture-" + self.folder.name
             pulse = self.folder / "pulse_stub.c"
             pulse.write_text(r"""#include <pulse/simple.h>
@@ -491,7 +501,8 @@ void pa_simple_free(pa_simple *stream) { free(stream); }
     def check_controller_after_test(self):
         if not self.check_controller or self.process.poll() is not None:
             return
-        # A run request would make a new stage where the test released it.
+        # When the test has released the stage, a run request would make a new
+        # stage, so the check is skipped.
         if "partyStage" not in {item.get("objectName") for item in self.client.request("object.list", {})}:
             return
         self.assert_des_consistent("at the end of the test")
@@ -506,7 +517,7 @@ void pa_simple_free(pa_simple *stream) { free(stream); }
         return status
 
     def fired(self):
-        """How often each of the controller's rules has fired."""
+        """Return how often each of the controller's rules has fired."""
         return {rule["key"]: rule["fired"] for rule in self.des_model()["rules"]}
 
     def stop(self):
@@ -530,8 +541,9 @@ void pa_simple_free(pa_simple *stream) { free(stream); }
         staged.replace(self.state_file)
 
     def run_stage(self, **request):
-        # The explicit private URL must reach the constructor before any
-        # visibility-triggered fetch, even when this test supplies invalid state.
+        # The explicit private URL must reach the constructor before the
+        # stage's first fetch on becoming visible, also when this test
+        # supplies an invalid state.
         request.setdefault("requestBaseUrl", getattr(self, "request_base_url", f"http://127.0.0.1:{self.server.server_port}"))
         started = self.client.request("snippet.run", {"moduleId": self.module, "executor": "gui", "request": request})
         finished = self.client.wait_for_operation(started["operationId"], timeout=10)["data"]
@@ -571,10 +583,11 @@ void pa_simple_free(pa_simple *stream) { free(stream); }
         subprocess.run(["xdotool", "key", "--clearmodifiers", combination], env=self.environment, check=True)
 
     def popup_point(self, y=30):
-        """A point `y` pixels below the top of the Magic box popup's list, at its
-        middle, in the main window's coordinates, once the popup stands still:
-        it unfolds upwards from the composer and follows its rows' height, so
-        the point is read until two readings a frame or more apart agree."""
+        """Return a point `y` pixels below the top of the Magic box popup's
+        list, at its middle, in the main window's coordinates, once the popup
+        has stopped moving. The popup unfolds upwards from the composer and
+        follows its rows' height, so the point is read until two readings a
+        frame or more apart agree."""
         objects = self.client.request("object.list", {})
         by_id = {item["id"]: item for item in objects}
         list_item = next(item for item in objects if item.get("objectName") == "partyResults")
@@ -631,8 +644,9 @@ void pa_simple_free(pa_simple *stream) { free(stream); }
             x11.XCloseDisplay(display)
 
     def test_shared_scene_crosses_real_gl_depth_and_preserves_screen_ui(self):
-        # This probe is a real opaque scene plane in the host camera/depth buffer.
-        # It is installed before the production compositor, on the owned display.
+        # This probe draws a real opaque scene plane into the host's camera and
+        # depth buffer. It is installed before the real compositor, on the
+        # private display.
         source = self.folder / "scene_depth_probe.cpp"
         source.write_text(r"""#include "agent/agent_abi.h"
 #include "cube_widget.h"
@@ -787,7 +801,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
             return result["result"]
 
         probe()
-        self.state["nowPlaying"] = None  # No mission crosses the fixed test region.
+        self.state["nowPlaying"] = None  # Without a song playing, a delivery does not cross the fixed test region.
         self.state["scene"]["graphicsScale"] = 1.5
         self.write_state(); self.run_stage(stateFile=str(self.state_file))
         window = subprocess.check_output(["xdotool", "search", "--pid", str(self.process.pid), "--name", "LARICS"],
@@ -878,8 +892,8 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.run_stage(stateFile=str(self.state_file))
         des = lambda: self.run_stage()["des"]
         model = self.des_model()
-        # Every rule the stage declared is in the matrices, and no resource
-        # waits for another in a circle.
+        # Every rule declared by the stage is in the matrices, and the
+        # resources do not wait for each other in a circle.
         self.assertEqual((model["circularWaits"], model["refusedRules"], des()["problems"]), ([], [], []))
         rules, jobs, resources = len(model["rules"]), len(model["jobs"]), len(model["resources"])
         matrices = model["matrices"]
@@ -891,7 +905,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         fleet = [r["key"].split(".", 1)[1] for r in model["resources"] if r["key"].startswith("robot.")]
         self.assertEqual(fleet, ["EagleRed", "VIV", "Navines", "MORUS"])
         self.assertEqual(sorted(map(tuple, model["waits"])), sorted((f"robot.{name}", "centre") for name in fleet))
-        # The inputs that Magic box commands post are labelled with the command.
+        # The inputs posted by Magic box commands are labelled with the command.
         labels = {i["key"]: i["label"] for i in model["inputs"]}
         self.assertEqual([labels[key] for key in ("delivery", "countdown", "say", "pause", "next", "previous", "call.VIV")],
                          ["/dostava", "/odbrojavanje", "/reci", "/pauza", "/dalje", "/natrag", "/robot VIV"])
@@ -915,8 +929,9 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.eventually(lambda: not lane(), "the lane did not clear", seconds=24)
         self.assertEqual(des()["held"], [])
 
-        # While the scene is quiet the stage shows nothing unprompted: the
-        # service's photograph and the new song's delivery wait.
+        # While the scene is quiet, the stage does not show anything
+        # unprompted: the service's photograph and the new song's delivery
+        # wait.
         photo = self.folder / "quiet.ppm"
         photo.write_bytes(b"P6\n8 8\n255\n" + bytes([90, 120, 160]) * 64)
         shown = lambda: self.run_stage()["bookCaptionBounds"][3] > 0
@@ -931,11 +946,11 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual(self.run_stage()["deliveries"], [], "the new song's delivery set off in the quiet scene")
         self.assertEqual(des()["waiting"], {"news": 1, "photo": 1})
         # Only showing a photograph is blocked: the menu marks iduća and
-        # prethodna, and leaves the switch and the status, which only ask the
-        # service, clear.
+        # prethodna, and it leaves the switch and the status unmarked, because
+        # those commands only ask the service.
         listed = self.magic("/slika ", enter=False)["commands"]
         self.assertEqual(listed["blocked"], {"/slika iduća": "živa scena", "/slika prethodna": "živa scena"}, listed)
-        # /foto names the missing condition and does not ask the service.
+        # /foto reports the missing condition and does not ask the service.
         before = len(self.server.admin_actions)
         self.magic("/foto")
         refused = self.console_job("/foto", "failed")
@@ -968,7 +983,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertTrue(any(e["kind"] == "askedToFinish" and e["key"] == "showing" for e in self.des_model()["events"]))
 
         # A newer countdown takes the dial: the one in progress is cut short
-        # and has no finale.
+        # and does not reach its finale.
         self.magic("/odbrojavanje 9")
         self.magic("/odbrojavanje 1 Kraj")
         self.assertIn({"kind": "warning", "text": "prekinuto novim odbrojavanjem"}, self.console_job("/odbrojavanje 9")["output"])
@@ -977,14 +992,14 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual((counts["count.begin"], counts["count.cut"], counts["count.zero"]), (2, 1, 1))
         self.assertFalse(self.run_stage()["countdown"]["active"])
         after = self.assert_des_consistent("after the countdowns")["desModel"]
-        # No module left, so every resource went back through a rule.
+        # Every module stayed, so every resource went back through a rule.
         self.assertEqual(after["returnedResources"], 0)
 
     def test_deliveries_queue_for_the_centre_and_follow_the_dispatcher(self):
         admin_token_file(self.folder).write_text("private-fixture-token")
         self.run_stage(stateFile=str(self.state_file))
-        # The fleet in the order the stage declares its robots; the dispatcher
-        # takes them in turn in that order.
+        # fleet lists the robots in the stage's declaration order, and the
+        # dispatcher takes them in turn in that order.
         fleet = [r["key"].split(".", 1)[1] for r in self.des_model()["resources"] if r["key"].startswith("robot.")]
         self.assertEqual(len(fleet), 4)
         first, second, third, fourth = fleet
@@ -992,9 +1007,9 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         told = []
 
         def watch(until, message, seconds):
-            """Follows the lane until the condition holds. The stage centre has
-            one robot at a time; told records each robot and its words in the
-            order the robots reach the centre."""
+            """Follow the lane until the condition holds. The stage centre has
+            one robot at a time, and told records each robot and its words as
+            the robots reach the centre, one after another."""
             deadline = time.monotonic() + seconds
             while time.monotonic() < deadline:
                 current = lane()
@@ -1008,10 +1023,11 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
             self.fail(message)
 
         # The first song's delivery takes the fourth robot, the first in turn.
-        # Three commands follow at once: /robot asks for the first robot,
-        # /dostava takes the next free robot after the fourth, which is the
-        # second since the first is out, and /posveta prefers the first but
-        # takes the next free one in turn while it is out, the third.
+        # Three commands follow at once: /robot asks for the first robot;
+        # /dostava takes the next free robot after the fourth, and that is the
+        # second, because the first is out; /posveta prefers the first but
+        # takes the next free one in turn while the first is out, and that is
+        # the third.
         self.eventually(lambda: [kind for kind, _, _ in lane()] == [fourth], "the first song did not send the fourth robot")
         for line in (f"/robot {first} Prva poruka", "/dostava Druga poruka", "/posveta Treća poruka"):
             self.run_stage(runCommand=line, sender="test")
@@ -1019,9 +1035,9 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual([(kind, words) for kind, _, words in lane()], sent, "the robots did not set off as the dispatcher chose")
         self.assertEqual(self.console_job("/dostava Druga poruka", "ok")["notice"], f"{second} dostavlja.")
 
-        # With every robot out, a delivery that names none waits for any of
-        # them, one that names its robot waits for that robot, and of a burst
-        # of song changes only the newest waits.
+        # With every robot out, a delivery that does not ask for a robot waits
+        # for any of them, one that asks for its robot waits for that robot,
+        # and of a burst of song changes only the newest waits.
         self.run_stage(runCommand="/dostava Četvrta poruka", sender="test")
         self.run_stage(runCommand=f"/robot {second} Peta poruka", sender="test")
         self.assertIn({"kind": "progress", "text": "čeka: " + " ili ".join(fleet)},
@@ -1036,11 +1052,11 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
                              "a song change did not replace the waiting one")
         self.assert_des_consistent("while three deliveries wait for robots")
 
-        # Each robot tells its own words at the centre, one at a time, in the
-        # order the robots set off. The fourth robot is back first and takes
-        # the waiting /dostava, which came before the song; the first then
-        # takes the song; the second, asked for by /robot, takes its own run
-        # although free robots came back before it.
+        # Each robot tells its own words at the centre, one at a time and in
+        # the order of their departure. The fourth robot is back first and
+        # takes the waiting /dostava, because that request came before the
+        # song; the first then takes the song; the second, asked for by
+        # /robot, takes its own run although free robots came back before it.
         watch(lambda current: not current and not self.run_stage()["des"]["waiting"], "the deliveries did not finish", 150)
         self.assertEqual(told, sent + [(fourth, "Četvrta poruka"), (first, "Posebna dostava: Pjesma 3"), (second, "Peta poruka")])
         self.assertEqual(self.console_job("/dostava Četvrta poruka", "ok")["notice"], f"{fourth} dostavlja.")
@@ -1075,8 +1091,9 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.eventually(lambda: caption() == "cue-1", "the first cue did not take the band")
         cue("cue-2", "Druga najava")
         self.eventually(lambda: self.run_stage()["pendingCaptions"] == 1, "the second cue did not wait for the band")
-        # An aside may not wait: while a cue has the band it is refused, and
-        # the answer says it lacks the band, held by a caption.
+        # An aside may not wait: while a cue has the band, the aside is
+        # refused, and the answer says that the aside lacks the band and that
+        # a caption holds it.
         refused = aside()
         self.assertEqual((refused["accepted"], refused["lacking"], refused["holders"]), (False, ["traka natpisa"], {"traka natpisa": ["natpis"]}))
         self.assertEqual(caption(), "cue-1")
@@ -1116,8 +1133,9 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.state["nowPlaying"].update(uid="fixture-current", uri="spotify:track:current", paused=False, playing=True, clockValid=True)
         self.write_state()
         self.run_stage(stateFile=str(self.state_file))
-        # While Spotify is not ready the command is refused, its run lists
-        # the resource it lacks, the reply says why, and no request is sent.
+        # While Spotify is not ready, the command is refused: its run lists the
+        # missing resource, the reply gives the reason, and the stage does not
+        # send a request.
         self.assertIn("spotify", self.run_stage()["des"]["outOfService"])
         self.magic("/dalje")
         refused = self.console_job("/dalje", "failed")
@@ -1135,17 +1153,17 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.write_state()
         self.eventually(lambda: self.run_stage()["playbackControl"]["enabled"], "fresh playback did not become ready")
         self.assertEqual(self.run_stage()["des"]["outOfService"], ["voice"])
-        # One command at a time: while the first is in flight, the others are
-        # refused, their runs list Spotify, the replies say which job holds
-        # it, and none of them sends a request.
+        # Spotify takes one command at a time: while the first command is in
+        # flight, the others are refused, their runs list Spotify, the replies
+        # say which job holds Spotify, and they do not send requests.
         self.server.skip_reply_gate = threading.Event()
         try:
             self.run_stage(runCommand="/dalje", sender="test")
             self.eventually(lambda: len(self.server.skip_requests) == 1 and "spotify" in self.run_stage()["des"]["held"],
                             "the first command was not dispatched")
             # A command's progress line is written once its request has been on
-            # its way longer than the wait threshold (scene::Fade::Wait), which
-            # the held reply makes it.
+            # its way longer than the wait threshold (scene::Fade::Wait), and
+            # the held reply keeps the request on its way that long.
             self.eventually(lambda: {"kind": "progress", "text": "Tražim sljedeću pjesmu…"}
                             in self.console_job("/dalje", "running")["output"],
                             "a request still on its way after the wait threshold wrote no progress line")
@@ -1161,20 +1179,21 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.eventually(lambda: "spotify" not in self.run_stage()["des"]["held"], "Spotify stayed held after the confirmed command")
         fired = self.fired()
         self.assertEqual([fired[key] for key in ("next.begin", "next.end", "pause.begin", "previous.begin")], [1, 1, 0, 0])
-        # /dalje while Spotify was not ready, and its alias /next while a request was in flight.
+        # The input was refused twice: /dalje while Spotify was not ready, and
+        # its alias /next while a request was in flight.
         self.assertEqual(next(i for i in self.des_model()["inputs"] if i["key"] == "next")["refused"], 2)
         self.assert_one_request_per_transport_job()
 
-        # Speech off: the voice is out of service, and a line goes on screen
-        # as a caption only, with the reason.
+        # With speech off, the voice is out of service, and a line goes on
+        # screen as a caption only, with the reason.
         self.magic("/reci Bez glasa")
         quiet = self.console_job("/reci Bez glasa", "ok")
         self.assertEqual(quiet["notice"], "Tekst je na ekranu, bez izgovora: govor nije dostupan.")
         self.assertIn({"kind": "missing", "text": "govor"}, quiet["output"])
         self.assertFalse([a for a in self.server.admin_actions if a["action"] == "speak"])
-        # Speech on: the voice takes one line at a time. While a line is with
-        # the mixer, another goes on screen as a caption only, and its run
-        # lists the voice, and the reply says which job holds it.
+        # With speech on, the voice takes one line at a time. While a line is
+        # with the mixer, another line goes on screen as a caption only; its
+        # run lists the voice, and the reply says which job holds the voice.
         self.state["speech"] = {"available": True, "enabled": True}
         self.state["revision"] += 1
         self.write_state()
@@ -1213,14 +1232,15 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.write_state()
         self.run_stage(stateFile=str(self.state_file), fullscreen=False)
         self.eventually(lambda: self.run_stage()["playbackControl"]["enabled"], "fresh playback did not become ready")
-        # A held next and a held resume are refused at once, with the missing
-        # condition named, and nothing goes to the service.
+        # A held next and a held resume are refused at once, the run lists the
+        # missing condition, and the stage does not send a request to the
+        # service.
         for line, condition in (("/dalje", "karaoke sljedeće pjesme spreman"), ("/pauza", "karaoke ove pjesme spreman")):
             self.run_stage(runCommand=line, sender="test")
             refused = self.console_job(line, "failed")
             self.assertIn({"kind": "missing", "text": condition}, refused["output"], line)
         self.assertEqual((self.server.skip_requests, self.server.playback_requests), ([], []))
-        # A pause is never held: while the song plays, /pauza pauses it.
+        # A pause is not held back: while the song plays, /pauza pauses it.
         self.state["playbackState"]["paused"] = False
         self.state["nowPlaying"].update(paused=False, playing=True)
         self.state["revision"] += 1
@@ -1229,7 +1249,8 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.run_stage(runCommand="/pauza", sender="test")
         self.console_job("/pauza", "ok")
         self.assertEqual([request["paused"] for request in self.server.playback_requests], [True])
-        # A service without the field holds nothing back.
+        # When the service's state does not have the field, the stage does not
+        # hold a command back.
         self.state = copy.deepcopy(self.server.state_snapshot)
         self.state.pop("externalKaraoke", None)
         self.state["revision"] += 1
@@ -1243,8 +1264,9 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual(len(self.server.skip_requests), 1)
         self.assert_one_request_per_transport_job()
 
-        # The report: active with the recording while the panel shows a
-        # prepared timing file, and inactive once it stops.
+        # The stage reports its panel as active, with the recording, while the
+        # panel shows a prepared timing file, and as inactive once the panel
+        # stops.
         self.assertEqual(self.server.karaoke_reports, [])
         self.state["karaoke"] = {"enabled": True, "source": "spotify", "trackUri": rasputin, "trackUid": "",
                                  "title": "Rasputin", "durationMs": 9000,
@@ -1304,7 +1326,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual(self.run_stage()["panelNotice"], "Pravila iz des-rules.json su na snazi.")
         self.run_stage(runCommand="/dostava Samo MORUS", sender="test")
         self.assertIn({"kind": "progress", "text": "čeka: MORUS"}, self.console_job("/dostava Samo MORUS", "running")["output"])
-        # A bad edit of the file is refused and said on the desk; the rules
+        # A bad edit of the file is refused and reported on the desk; the rules
         # in force stay, and the controller's problem list has the file's error.
         rules_file.write_text("{ not json")
         self.eventually(lambda: self.run_stage()["panelNotice"].startswith("Pravila iz des-rules.json nisu primijenjena: datoteka pravila nije JSON objekt"),
@@ -1325,8 +1347,8 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         tells = self.console_job("/pravila tells", "ok")
         self.assertEqual(tells["notice"], "Pravila koja sadrže „tells”: 4.")
         self.assertIn({"kind": "info", "text": "tells.VIV: arrive.VIV ⊗ centre → tell.VIV"}, tells["output"])
-        # The file mended, then emptied: its overlay goes, the carry rules come
-        # back, and the waiting /dostava takes a free robot.
+        # Once the file is mended and then emptied, its overlay goes, the carry
+        # rules come back, and the waiting /dostava takes a free robot.
         rules_file.write_text(json.dumps({"rules": {}}))
         self.eventually(lambda: rule("carry.VIV") is not None and des()["problems"] == [], "the emptied file did not take its overlay away")
         self.eventually(lambda: self.console_job("/dostava Samo MORUS")["state"] == "ok", "the waiting delivery did not take a free robot", seconds=12)
@@ -1335,9 +1357,10 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual(self.des_model()["overlays"], [])
 
     def capture_window(self, path):
-        """Writes the host's main window (src/main_window.cpp names it
-        "mainWindow") to an image file in the format of its suffix, through
-        the core's window capture module, loaded at the first capture."""
+        """Write the host's main window (src/main_window.cpp gives it the
+        objectName "mainWindow") to an image file in the format of its suffix,
+        through the core's window capture module, loaded at the first
+        capture."""
         self.assertTrue(WINDOW_CAPTURE.exists(), f"build the window capture module first: {WINDOW_CAPTURE}")
         if not getattr(self, "window_capture", None):
             self.window_capture = self.client.request("snippet.load", {"path": str(WINDOW_CAPTURE)})["moduleId"]
@@ -1451,8 +1474,8 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         before, part = ids(), next(j for j in self.des_model()["jobs"] if j["key"] == "arrive.VIV")["active"]
         engine = self.des_model()["engine"]
         installed = endpoint(install=True)
-        # The endpoint carries the engine version the controller runs, so it
-        # replaces that version with the same one.
+        # The endpoint contains the engine version run by the controller, so
+        # it replaces that version with the same one.
         self.assertEqual((installed["installed"], installed["replaced"], installed["status"]["problems"]), (engine, engine, []))
         after = ids()
         self.assertEqual(after["port"], before["port"])
@@ -1467,15 +1490,15 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.run_stage(stateFile=str(self.state_file))
         self.eventually(lambda: all(v > 0 for v in self.run_stage()["footprints"]["values"].values()), "the footprints were not measured")
         first, model = self.run_stage()["footprints"], self.des_model()
-        # A delivery, the fleet's walk and turns and the record it carries
-        # leave the footprints, the attributes and the structure alone.
+        # A delivery, the fleet's walk and turns and the robot's record do not
+        # change the footprints, the attributes or the structure.
         self.magic("/robot VIV Pozdrav iz C-11!")
         self.eventually(lambda: any(d["kind"] == "VIV" for d in self.run_stage()["deliveries"]), "the delivery did not start")
         self.eventually(lambda: not any(d["kind"] == "VIV" for d in self.run_stage()["deliveries"]), "the delivery did not end", seconds=40)
         after = self.des_model()
         self.assertEqual(self.run_stage()["footprints"], first)
         self.assertEqual((after["attrs"], after["structure"]), (model["attrs"], model["structure"]))
-        # The size setting changes them, once.
+        # The size setting changes the footprints, once.
         self.state["scene"]["graphicsScale"] = 1.5
         self.state["revision"] += 1
         self.write_state()
@@ -1494,7 +1517,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
 
         # The stage and the controller's endpoint declare the gui executor, so
         # the host refuses either under render at the request
-        # (src/agent/declared_executor.h); the stage is never built.
+        # (src/agent/declared_executor.h), and the stage is not built.
         for module in (self.module, endpoint):
             with self.assertRaises(ProtocolError) as refused:
                 run(module, "render", {"stateFile": str(self.state_file)})
@@ -1503,8 +1526,9 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         # The stage registers its guard. A call that reaches the controller
         # inside the cube's paint, as a render module's does (the drawing
         # probe's controller action under render), is served, but the engine
-        # evaluates nothing there: the reply says the delivery has not started
-        # and why, and it starts from the event loop right after.
+        # does not evaluate there: the reply says that the delivery has not
+        # started and why, and the delivery starts from the event loop right
+        # after.
         self.run_stage(stateFile=str(self.state_file))
         probe = self.drawing_probe()
         served = probe("render", {"action": "controller", "verb": "post",
@@ -1516,8 +1540,9 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.eventually(lambda: any(d["text"] == "Iz iscrtavanja" for d in self.run_stage()["deliveries"]), "the held-back delivery did not start")
         model = self.des_model()
         self.assertGreaterEqual(model["deferred"], 1)
-        # By now the guard lets evaluation through, so guardReason (what holds
-        # now) is empty and the refusal is kept as the last one, with its time.
+        # By now the guard lets evaluation through, so guardReason (the reason
+        # that applies now) is empty, and the refusal is kept as the last one,
+        # with its time.
         self.assertIn("inside the cube's paint", model["lastRefusal"]["reason"])
         self.assertIsNone(model["held"])
         self.assertIn("partyStage", [guard["owner"] for guard in model["guards"]])
@@ -1535,17 +1560,18 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         return run
 
     def hide_the_cube_window(self, probe):
-        """Hides the cube's window, so no paint arrives and queued render work
-        runs only in the frame the cube forces through grabFramebuffer(); shows
-        it again when the test ends."""
+        """Hide the cube's window, so paints stop arriving and queued render
+        work runs only in the frame forced by the cube through
+        grabFramebuffer(); the window is shown again when the test ends."""
         self.assertEqual(probe("gui", {"action": "window", "shown": False})["outcome"], "completed")
         self.addCleanup(lambda: self.process.poll() is not None or probe("gui", {"action": "window", "shown": True}))
 
     def test_a_render_run_in_a_forced_frame_leaves_the_controller_and_the_stage_working(self):
-        # The case that froze the controller: render work ran in the frame the
-        # cube forced while its window got no paints, grabFramebuffer() left the
-        # cube's context current with its framebuffer bound, and every later
-        # call on the GUI thread read as inside the cube's paint.
+        # This test covers a sequence that froze the controller: render work
+        # runs in the frame forced by the cube while its window does not get
+        # paints, grabFramebuffer() leaves the cube's context current with its
+        # framebuffer bound, and every later call on the GUI thread then reads
+        # as inside the cube's paint.
         self.run_stage(stateFile=str(self.state_file))
         probe = self.drawing_probe()
         self.hide_the_cube_window(probe)
@@ -1563,8 +1589,8 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual(after["result"]["controller"]["refusal"], "", after)
         self.assertEqual(self.des_model()["guardReason"], "")
         # A command to the stage under gui runs, and the host refuses the
-        # stage under the render executor, which its descriptor does not
-        # declare, before the module runs.
+        # stage under the render executor before the module runs, because the
+        # stage's descriptor declares gui.
         self.run_stage()
         with self.assertRaises(ProtocolError) as refused:
             self.client.request("snippet.run", {"moduleId": self.module, "executor": "render",
@@ -1574,19 +1600,21 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
 
     def test_the_stages_own_effect_change_in_a_forced_frame_leaves_the_controller_working(self):
         # The stage puts render work on the cube by itself: a change of the
-        # scene's effect triggers the Möbius module's action, whose handler
-        # queues the install for the cube's next frame (snippets/mobius_ring.cpp).
+        # scene's effect triggers the Möbius module's action, and that action's
+        # handler queues the install for the cube's next frame
+        # (snippets/mobius_ring.cpp).
         def handover():
-            # The stash answers an entry's bytes as base64; handed_over reads
-            # them as the module's record.
+            # The stash returns an entry's bytes as base64, and handed_over
+            # decodes them into the module's record.
             handed = handed_over(self.client, MOBIUS_NAME)
             return (handed or {}).get("record") or {}
 
         self.run_stage(stateFile=str(self.state_file))
         probe = self.drawing_probe()
         self.hide_the_cube_window(probe)
-        # The handler takes the queue only while the cube's context is not
-        # current on the GUI thread; with it current it installs at once.
+        # The handler uses the queue only while the cube's context is not
+        # current on the GUI thread; while the context is current, the handler
+        # installs at once.
         released = probe("gui", {"action": "releaseCurrentContext"})
         self.assertEqual(released["outcome"], "completed", released)
         before = probe("gui", {})["result"]
@@ -1596,8 +1624,8 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.state["revision"] += 1
         self.state["scene"]["effect"] = 2
         self.write_state()
-        # The ring is installed only by the queued callback, which with the
-        # window hidden runs in the frame the cube forces.
+        # Only the queued callback installs the ring, and with the window
+        # hidden the callback runs in the frame forced by the cube.
         self.eventually(lambda: handover().get("installed") is True, "the ring's queued install did not run")
 
         after = probe("gui", {})
@@ -1621,7 +1649,8 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         return self.run_stage()
 
     def console_job(self, line, state=None):
-        """The latest console run of a command line, once it reaches the state."""
+        """Return the latest console run of a command line once it reaches
+        `state`."""
         def find():
             jobs = [j for j in self.run_stage()["console"]["jobs"] if j["line"] == line]
             return jobs[-1] if jobs and (state is None or jobs[-1]["state"] == state) else None
@@ -1632,8 +1661,8 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         """/postavi lists every module's settings with their values, and
         key=value sets one through the same function as the command that
         changes it. Completion offers the keys, then the typed key's values,
-        each row saying what it does, and /pomoć completes the name of the
-        command it describes, with that command's help."""
+        each row with a description of its effect, and /pomoć completes the
+        name of the described command, with that command's help."""
         admin_token_file(self.folder).write_text("private-fixture-token")
         self.run_stage(stateFile=str(self.state_file))
 
@@ -1651,7 +1680,8 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual((settings()["vicevi"]["value"], settings()["slike"]["value"]), ("isključeno", "uključeno"))
         listing = self.magic("/postavi ", enter=False)["commands"]
         self.assertEqual(listing["suggestions"], [f"/postavi {key}=" for key in keys])
-        # Each key's row says what its setting does and its value now.
+        # Each key's row describes its setting and gives the setting's current
+        # value.
         for key in keys:
             setting = settings()[key]
             self.assertEqual(listing["details"][f"/postavi {key}="], f"{setting['help']}. Sada {setting['value']}.")
@@ -1660,7 +1690,8 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.eventually(lambda: self.composer_text() == "/postavi vicevi=", "Tab did not complete the key")
         values = self.run_stage()["commands"]
         self.assertEqual(values["suggestions"], ["/postavi vicevi=uključeno", "/postavi vicevi=isključeno"])
-        # A value row says what the setting does, and the value it has now says so.
+        # A value row describes the setting, and the row of the current value
+        # also says that the setting already has it.
         jokes = settings()["vicevi"]["help"]
         self.assertEqual(values["details"], {"/postavi vicevi=uključeno": jokes,
                                              "/postavi vicevi=isključeno": f"{jokes}. Već je isključeno."})
@@ -1685,14 +1716,16 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.magic("/postavi stihovi=isključeno")
         self.eventually(lambda: settings()["stihovi"]["value"] == "isključeno", "/postavi stihovi did not close the lyrics")
 
-        # A value outside the switch and an unknown key are refused and say why.
+        # A value outside the switch and an unknown key are refused, and the
+        # refusals give the reason.
         self.magic("/postavi vicevi=možda")
         self.assertEqual(self.console_job("/postavi vicevi=možda", "failed")["notice"], "vicevi: upiši uključeno ili isključeno.")
         self.magic("/postavi boja=plava")
         self.assertEqual(self.console_job("/postavi boja=plava", "failed")["notice"],
                          "Nema postavke boja. Postavke: " + ", ".join(keys) + ".")
         self.assertEqual(len([a for a in self.server.admin_actions if a["action"] == "configure"]), 4, "a refused setting reached the service")
-        # Without arguments it lists every setting, its value and its values.
+        # Without arguments, /postavi lists every setting with its current
+        # value and its possible values.
         self.magic("/postavi")
         listed = self.console_job("/postavi", "ok")
         self.assertEqual([o["text"].split(" = ")[0] for o in listed["output"] if o["kind"] == "info"], keys)
@@ -1701,7 +1734,8 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         words = self.run_stage()["commands"]["words"]
         described = self.magic("/pomoć pos", enter=False)["commands"]
         self.assertEqual(sorted(described["suggestions"]), sorted(f"/pomoć {word}" for word in words if word.startswith("pos")))
-        # Each word /pomoć offers shows the help of the command it names, not /pomoć's own.
+        # Each word offered by /pomoć shows its own command's help, and not
+        # the help of /pomoć.
         self.assertTrue(described["details"]["/pomoć postavi"].startswith("Postavke modula"), described["details"])
         self.assertIn("/pomoć postavi", self.magic("/pomoć pos", enter=False)["commands"]["suggestions"])
 
@@ -1753,7 +1787,8 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
 
         status = self.magic("/posveta Ova je za C-11")
         # Speech is off, so the voice is out of service: the controller refuses
-        # the speech job, the mixer hears nothing, and the words go on screen.
+        # the speech job, the mixer does not get a request, and the words go on
+        # screen.
         self.assertEqual(acted("cue", 2)["body"], {"text": "Posveta: Ova je za C-11"})
         self.assertFalse([a for a in self.server.admin_actions if a["action"] == "speak"], "a line reached the mixer while speech is off")
         self.assertIn("voice", status["des"]["outOfService"])
@@ -1761,7 +1796,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual(status["delivery"], {**status["delivery"], "kind": "EagleRed", "text": "Ova je za C-11"})
         dedication = self.console_job("/posveta Ova je za C-11", "ok")
         self.assertEqual(dedication["notice"], "Tekst je na ekranu, bez izgovora: govor nije dostupan.")
-        # The run names the resource it lacked.
+        # The run lists the missing resource.
         self.assertIn({"kind": "missing", "text": "govor"}, dedication["output"])
 
         self.magic("/scena laseri"); self.assertEqual(acted("scene")["body"], {"mode": "laser"})
@@ -1793,25 +1828,27 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual(status["panelNotice"], "Energija je broj od 0 do 100.")
         self.assertEqual(len(self.server.admin_actions), before, "a rejected command reached the service")
 
-        # A number in a range is the number itself or a step from the value now.
-        # The box offers a step each way and the range's two ends, each with
-        # the value it gives, and no list of sample values. The fixture's
-        # scene has an energy of .7 and no size, so the robots are at a scale
-        # of 1, which is 25 % of the largest.
+        # A number in a range is the number itself or a step from the current
+        # value. The box offers a step each way and the range's two ends, each
+        # with its resulting value, but it does not offer a list of sample
+        # values. The fixture's scene has an energy of .7 and does not set a
+        # size, so the robots are at a scale of 1, and that is 25 % of the
+        # largest.
         sizes = self.magic("/veličina ", enter=False)["commands"]
         self.assertEqual(sizes["suggestions"], ["/veličina +5", "/veličina -5", "/veličina 100", "/veličina 10"])
         self.assertEqual(sizes["details"], {"/veličina +5": "Veći roboti: 30 %", "/veličina -5": "Manji roboti: 20 %",
                                             "/veličina 100": "Najveći: 100 %", "/veličina 10": "Najmanji: 10 %"})
         self.assertEqual(self.magic("/veličina +", enter=False)["commands"]["suggestions"], ["/veličina +5"])
-        # The status lists each number command's range with its value now,
-        # without anything typed into the box.
+        # The status lists each number command's range with its current value,
+        # before anything is typed into the box.
         ranges = self.run_stage()["commands"]["ranges"]
         self.assertEqual(ranges["veličina"], {"smallest": 10, "largest": 100, "step": 5, "now": "25 %"})
         self.assertEqual(ranges["energija"], {"smallest": 0, "largest": 100, "step": 10, "now": "70"})
         self.assertEqual(self.magic("/energija ", enter=False)["commands"]["suggestions"],
                          ["/energija +10", "/energija -10", "/energija 100", "/energija 0"])
-        # The scene actions the size and energy commands send; earlier ones in
-        # this test (/scena, /motiv) carry words, which are left out.
+        # scenes() lists the scene actions sent by the size and energy
+        # commands. The earlier scene actions in this test (/scena, /motiv)
+        # contain words, and scenes() leaves them out.
         scenes = lambda: [{key: round(value, 6) for key, value in a["body"].items()}
                           for a in self.server.admin_actions if a["action"] == "scene"
                           and all(isinstance(value, (int, float)) for value in a["body"].values())]
@@ -1833,7 +1870,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual(status["delivery"], {**status["delivery"], "kind": "VIV", "text": "Pozdrav iz C-11!"})
         self.assertEqual(self.console_job("/robot VIV Pozdrav iz C-11!", "ok")["notice"], "VIV je krenuo.")
         # VIV is on the lane now, so a second message for VIV waits for VIV:
-        # the run stays open and says what it waits for.
+        # the run stays open, and its progress line reports the wait.
         self.set_text("partyMessage", "/robot VIV Opet ja"); self.key("Return")
         self.eventually(lambda: {"kind": "progress", "text": "čeka: VIV"} in self.console_job("/robot VIV Opet ja")["output"],
                         "a message for a busy robot did not say what it waits for")
@@ -1846,7 +1883,8 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual(status["countdown"], {"active": True, "seconds": 3, "finale": "REFREN!"})
         short = status["countdownCard"]["pixels"]
         # Long finale words shrink and wrap so that they stay inside their card,
-        # and the card inside the repainted countdown area: nothing is cut off.
+        # and the card stays inside the repainted countdown area, so the words
+        # are not cut off.
         status = self.magic("/odbrojavanje 1 SRETAN ROĐENDAN, STJEPANE!")
         card = status["countdownCard"]
 
@@ -1884,11 +1922,11 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertIn("admin smije", self.run_stage(commands=[{"name": "x", "steps": [{"admin": "skip"}]}])["commandsError"])
 
     def test_a_double_click_runs_a_row_that_leaves_a_whole_command(self):
-        # A row is whole when choosing it leaves no more to pick or type: a
-        # command that takes no argument, a choice that leads to no further
-        # choices, or a command typed with its argument. A double click on a
-        # whole row runs it; on any other row it stays two clicks. The steps
-        # show captions, which take the private local DJ connection.
+        # A row is whole when choosing it completes the command: a command
+        # without an argument, a choice without further choices, or a command
+        # typed with its argument. A double click on a whole row runs it; on
+        # any other row a double click acts as two clicks. The steps show
+        # captions, and captions go through the private local DJ connection.
         admin_token_file(self.folder).write_text("private-fixture-token")
         declared = self.folder / "magic-commands.json"
         declared.write_text(json.dumps({"commands": [
@@ -1921,11 +1959,12 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
             subprocess.run(["xdotool", "mousemove", "--sync", "--window", window, str(x), str(y)], env=self.environment, check=True)
             subprocess.run(["xdotool", "click", "--repeat", "2", "--delay", str(between), "1"], env=self.environment, check=True)
 
-        # A choice. The first click puts it into the box, which lists the one
-        # row left, and the popup shrinks down towards the box, out from under
-        # the pointer; the second press, 250 ms later and within Qt's 400 ms
-        # double-click interval, lands on the transcript above it, and the
-        # double click runs the row the first press was on.
+        # Double-click a choice. The first click puts the choice into the box,
+        # the box then lists the one row left, and the popup shrinks down
+        # towards the box, out from under the pointer. The second press, 250 ms
+        # later and within Qt's 400 ms double-click interval, lands on the
+        # transcript above the popup, and the double click runs the row under
+        # the first press.
         before = runs()
         self.assertEqual(commands("/biraj ")["suggestions"][0], "/biraj prvi")
         double_click_first_row(between=250)
@@ -1933,14 +1972,16 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual(self.run_stage()["commands"]["last"]["line"], "/biraj prvi")
         self.eventually(lambda: self.composer_text() == "", "the box kept a command that ran")
 
-        # A command that takes no argument, from part of its name.
+        # Double-click a command that takes no argument, typed as part of its
+        # name.
         before = runs()
         self.assertEqual(commands("/cij")["suggestions"], ["/cijela"])
         double_click_first_row()
         self.eventually(lambda: runs() == before + 1, "a double click on a command without an argument did not run it")
         self.assertEqual(self.run_stage()["commands"]["last"]["line"], "/cijela")
 
-        # A name that still takes a text: completed, and not run.
+        # A double click on a name that still takes a text completes the name
+        # and does not run the command.
         before = runs()
         self.assertEqual(commands("/upi")["suggestions"], ["/upiši "])
         double_click_first_row()
@@ -1949,13 +1990,13 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertTrue(self.composer_text().startswith("/upiši"), "the double click did not complete the name")
 
     def test_magic_box_rows_open_once_under_a_still_pointer(self):
-        # Two commands whose help takes several lines: opening one moves the
-        # rows under the pointer, which must not count as pointing at the other
-        # row. The popup opens the pointed row once, eases to it and stays.
-        # The pointer goes to the second row: the keyboard selection rests on
-        # the first, and a pointer resting on the selection's row leaves the
-        # selection's rest in charge (MagicList::rest), so only the second row
-        # opens by the pointer.
+        # The test declares two commands whose help takes several lines.
+        # Opening one moves the rows under the pointer, and that movement must
+        # not count as pointing at the other row. The popup opens the row under
+        # the pointer once, eases to it and stays. The pointer goes to the
+        # second row: the keyboard selection rests on the first, and a pointer
+        # resting on the selection's row leaves the selection's rest in charge
+        # (MagicList::rest), so only the second row opens by the pointer.
         long_help = ("Ova naredba ima dugačak opis koji se ne može smjestiti u jedan redak, pa se otvara na više "
                      "redaka kad se na nju zastane, i ostaje otvorena dok se pokazivač ne pomakne.")
         declared = self.folder / "magic-commands.json"
@@ -1972,11 +2013,11 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual(len(suggestions), 2)
         expanded = lambda: self.run_stage()["commands"].get("expanded") or {}
         # The selection's rest opens the first row and the panel unfolds
-        # upwards with it; the rows are pointed at once they stand still.
+        # upwards with it; the rows can be pointed at once they stop moving.
         self.eventually(lambda: expanded().get("row") == suggestions[0] and expanded().get("by") == "selection"
                         and not expanded().get("opening"), "the selected row did not open")
 
-        # The pointer on the second row, then held still.
+        # Move the pointer to the second row and hold it still.
         box = self.run_stage()["text"]["boxes"]["popup.2.name"]["box"]
         x, y = self.popup_point(int(box[1] + box[3] / 2))
         subprocess.run(["xdotool", "mousemove", "--sync", "--window", window, str(x), str(y)], env=self.environment, check=True)
@@ -1985,7 +2026,8 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
                         "the pointed row did not open")
         first = expanded()["row"]
         self.assertEqual(first, suggestions[1], "the pointer opened another row than the one it points at")
-        # Held still for longer than two rests and two eases: the open row stays.
+        # While the pointer is held still for longer than two rests and two
+        # eases, the open row stays.
         seen = set()
         deadline = time.monotonic() + 4
         while time.monotonic() < deadline:
@@ -2019,7 +2061,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         transcript = lambda: self.client.request("object.get", {"objectName": "partyChat", "property": "plainText"})
         self.assertTrue(console()["attached"])
 
-        # Runs and messages share one transcript, in the order they happened.
+        # Runs and messages share one transcript, in chronological order.
         self.magic("/natpis Bok")
         self.console_job("/natpis Bok", "ok")
         self.set_text("partyMessage", "Pozdrav, DJ!"); self.key("Return")
@@ -2031,8 +2073,9 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertLess(words.index("Pozdrav, DJ!"), words.index("Evo konfeta."))
         self.assertIn("Natpis je na ekranu.", words)
 
-        # A declared command reports each step; the command a step runs is
-        # nested under it, and the declared run answers after its last step.
+        # A declared command reports each step; the command run by a step is
+        # nested under the step, and the declared run answers after its last
+        # step.
         self.magic("/proba Ana")
         parent = self.console_job("/proba Ana", "ok")
         self.assertEqual(parent["notice"], "Svi koraci su gotovi (2).")
@@ -2063,7 +2106,8 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.key("Down"); self.eventually(lambda: self.composer_text() == "/ponovi", "Down did not return")
         self.key("Down"); self.eventually(lambda: self.composer_text() == "", "Down did not restore the empty draft")
 
-        # The console view hides the conversation and counts what it hides.
+        # The console view hides the conversation and counts the hidden
+        # messages.
         self.magic("/prikaz konzola")
         self.server.messages.append({"id": 78, "role": "assistant", "name": "DJ", "text": "Skrivena poruka", "createdAt": int(time.time() * 1000)})
         self.eventually(lambda: console()["unseenMessages"] == 1, "a hidden message was not counted")
@@ -2095,10 +2139,10 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual([j["id"] for j in console()["jobs"]], before)
 
     def test_cursor_scope_covers_tooltips_dynamic_roles_and_release(self):
-        # All pointer input stays on the fixture-owned Xvfb/PID; observe the
-        # native bitmap rather than a QCursor cache. A widget's tooltip opens
-        # inside the stage window (StageToolTip), next to the pointer, and Qt
-        # opens no tooltip window of its own.
+        # All pointer input stays on the fixture's Xvfb and host process;
+        # observe the native bitmap rather than a QCursor cache. A widget's
+        # tooltip opens inside the stage window (StageToolTip), next to the
+        # pointer, and Qt does not open a tooltip window of its own.
         windows = subprocess.check_output(["xdotool", "search", "--onlyvisible", "--pid", str(self.process.pid)],
                                           env=self.environment, text=True).splitlines()
         self.assertTrue(windows)
