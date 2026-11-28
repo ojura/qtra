@@ -1845,7 +1845,7 @@ public:
         // A choice row is one line: the key, then the self-loop on the current state.
         double nameRight = right;
         if (kind == MagicChoice && !key.isEmpty()) { drawKey(lineTop, lineHeight); nameRight -= keyWidth + M::gap; }
-        // The value takes what the name leaves, so a transition such as
+        // The value takes the room left by the name, so a transition such as
         // "zatvoreni → otvoreni" stays whole beside a short name.
         const double nameWidth = std::min(nameMetrics.horizontalAdvance(name), (nameRight - left) * M::nameShare);
         const double nowWidth = now.isEmpty() ? 0
@@ -1922,13 +1922,13 @@ private:
         song.height = std::max(double(closedHeight(MagicSong) - 2 * M::marginY), y + M::openBottom - row.top());
         return song;
     }
-    // Where the help starts below a row's top: the second line of a command
+    // Returns the help's top below a row's top: the second line of a command
     // row, or under the name of an open choice row.
     static double helpTop(int kind) { return kind == MagicChoice ? MagicRow::choiceHelpTop : MagicRow::commandHelpTop; }
-    // The help's box in a row: from the text column to the right edge, less
-    // the Tab key on a command row's second line. An open row keeps the key's
-    // room whether or not it is the target, so its height does not depend on
-    // where the selection is.
+    // Returns the help's box in a row: from the text column to the right edge,
+    // less the Tab key on a command row's second line. An open row keeps the
+    // key's room whether or not it is the target, so its height does not
+    // depend on the selection.
     static QRectF helpBox(const QRectF& row, int kind)
     {
         using M = MagicRow;
@@ -1936,8 +1936,8 @@ private:
         const double key = kind == MagicCommand ? QFontMetricsF(stageFont(M::keyPixels, true)).horizontalAdvance(M::tabKey()) + 1 + M::gap : 0;
         return {left, row.top() + helpTop(kind), std::max(1.0, right - key - left), text_fit::unbounded};
     }
-    // The whole help, at the size of a closed row's help, over up to eight
-    // lines; the shared fitting rule wraps it, preferring sentence ends.
+    // Returns the whole help, at the size of a closed row's help, over up to
+    // eight lines; the shared fitting rule wraps it, preferring sentence ends.
     static text_fit::Fit openHelp(const QString& detail, const QRectF& box)
     {
         const QFont f = stageFont(MagicRow::helpPixels);
@@ -1945,15 +1945,16 @@ private:
     }
 };
 
-// The surface behind the popup's content: a soft shadow, a rounded panel that
-// hugs its rows and unfolds upwards from the composer when it appears.
+// MagicPanel draws the panel behind the popup's content: a soft shadow and a
+// rounded panel that fits its rows and unfolds upwards from the composer when
+// it appears.
 class MagicPanel final : public QWidget {
 public:
-    // The panel's margin at the sides and below its surface, the content's
-    // inset, how long it takes to grow to its content, its corners, its
-    // shadow (shadowLayers layers, each shadowInk dark, shadowDrop lower)
-    // and the light line along its top (glossInset from the corners,
-    // glossDrop down).
+    // The panel's margin at the sides and below the rounded panel, the
+    // content's inset, the time it takes to grow to its content, its corners,
+    // its shadow (shadowLayers layers, each shadowInk dark, shadowDrop lower)
+    // and the light line along its top (glossInset from the corners, glossDrop
+    // down).
     static constexpr int side = 10, below = 9, inset = 6, growMs = 220, shadowLayers = 9;
     static constexpr double corner = 16, shadowDrop = 3, glossInset = 16, glossDrop = 1.5;
     static QColor shadowInk() { return QColor(0, 0, 0, 9); }
@@ -1963,17 +1964,17 @@ public:
         setAttribute(Qt::WA_NoSystemBackground); setAutoFillBackground(false);
         grow_.setDuration(growMs); grow_.setEasingCurve(Ease::settle());
         connect(&grow_, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) { apply(value.toDouble()); });
-        // The panel fades in and out through its "shown" share of its
-        // opacity (showOpacity), hidden once a fade out ends.
+        // The panel fades in and out through its "shown" share of its opacity
+        // (showOpacity), and it is hidden once a fade-out ends.
         fade_.setEasingCurve(Ease::responseFade());
         connect(&fade_, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) { showOpacity(this, QStringLiteral("shown"), value.toDouble()); });
         connect(&fade_, &QVariantAnimation::finished, this, [this] {
             if (hiding_) { grow_.stop(); setVisible(false); hiding_ = false; }
         });
     }
-    // The content area's natural height; the panel follows it up to the room
-    // it has, with its own ease, or in the same frame when the content is
-    // already easing (`following`, as rows that open and close are).
+    // Sets the content area's natural height. The panel follows it, up to its
+    // available room, with its own ease, or in the same frame when the content
+    // is already easing (`following`, as with rows that open and close).
     void setContentHeight(int content, bool following = false)
     {
         const double target = std::clamp(double(content + 2 * inset), smallest, std::max(smallest, double(height() - below - 1)));
@@ -2038,8 +2039,8 @@ private:
     }
     QVariantAnimation grow_;
     QVariantAnimation fade_;   // the panel's "shown" share of its opacity while it fades in or out
-    // The panel's smallest height and its height before it learns its
-    // content's. It unfolds from the share of its height that leaves it
+    // The panel's smallest height, and its height before the content's height
+    // is known. It unfolds from the share of its height that leaves
     // scene::Fade::unfoldShare of the way to travel.
     static constexpr double smallest = 56, firstHeight = 120, unfoldsFrom = 1 - scene::Fade::unfoldShare;
     double surface_ = 0, target_ = firstHeight;
@@ -2082,12 +2083,12 @@ struct DeskLayout {
     static constexpr double matchShrink = .7;
     static constexpr int noticeInset = 8, atEnd = 8;
 };
-// The request desk's pace: the search's wait after typing, how often it
-// polls a description search and the chat, how often its clocks tick, when
-// the transcript returns to its end after no input, how long its scrolls
-// take, and how many past scrolls its status keeps. A notice stays
+// The request desk's pace: the search's wait after typing, how often it polls
+// a description search and the chat, how often its clocks tick, when the
+// transcript returns to its end after a time without input, how long its
+// scrolls take, and how many past scrolls its status keeps. A notice stays
 // noticeBase plus noticePerChar per character, from noticeShortest to
-// noticeLongest. A request to the party service gives up after
+// noticeLongest. A request to the party service is abandoned after
 // requestTimeoutMs, and the cancellation of a search after cancelTimeoutMs.
 struct DeskPace {
     static constexpr int searchDelayMs = 330, descriptionPollMs = 1500, chatPollMs = 1500, tickMs = 250, idleReturnMs = 120000;
@@ -2095,35 +2096,35 @@ struct DeskPace {
     static constexpr int noticeBase = 4000, noticePerChar = 45, noticeShortest = 6000, noticeLongest = 14000;
     static constexpr int requestTimeoutMs = 12000, cancelTimeoutMs = 3000;
 };
-// What the request desk shows and keeps. What it sends is bounded by the
-// service, which publishes its bounds in its state (limits.guestInput, from
-// booth/service/limits.py) and enforces them; the desk reads them there
-// (RequestDesk::setGuestInput). A match's reasoning and its sources are the
-// service's too: it refuses a match whose words or sources exceed its bounds,
-// so the desk shows them as they come. The desk shows up to mostResults
-// songs, downloading resultDownloads covers at a time and keeping
-// cachedResultCovers of them, names at most mostSources of a match's sources,
-// and shows a failure's detail of at most longestDetail. The console keeps a command
-// line of at most longestLine characters, output lines of at most
-// longestOutput, mostNotes notes, mostHistory commands, the last keptJobs
-// runs in its handover and statusHistory of the history in status; its
-// history command shows shownHistory lines unless asked for another count.
-// A draft with conversationSpaces spaces or more reads as a message to the
-// DJ, not a song search.
+// The limits of the request desk. The service bounds the desk's requests: it
+// publishes its bounds in its state (limits.guestInput, from
+// booth/service/limits.py) and enforces them, and the desk reads them there
+// (RequestDesk::setGuestInput). The service bounds a match's reasoning and its
+// sources too: it refuses a match whose words or sources exceed its bounds, so
+// the desk shows them as they come. The desk shows up to mostResults songs,
+// downloads resultDownloads covers at a time and keeps cachedResultCovers of
+// them, lists at most mostSources of a match's sources, and shows a failure's
+// detail of at most longestDetail. The console keeps a command line of at most
+// longestLine characters, output lines of at most longestOutput, mostNotes
+// notes, mostHistory commands, the last keptJobs runs in its handover and
+// statusHistory of the history in status; its history command shows
+// shownHistory lines unless asked for another count. A draft with
+// conversationSpaces spaces or more is taken as a message to the DJ and not as
+// a song search.
 struct DeskLimits {
     static constexpr int mostResults = 20, resultDownloads = 2, cachedResultCovers = 24;
     static constexpr int mostSources = 4, longestDetail = 800;
     static constexpr int longestLine = 400, longestOutput = 600, mostNotes = 120, mostHistory = 200, keptJobs = 40, statusHistory = 20, shownHistory = 15;
     static constexpr int conversationSpaces = 8;
 };
-// The booth's wait texts, in one table: what the desk, the console and the
-// stage say while a command is being confirmed, a reply is awaited or
-// content is read. A wait text is shown only through a wait
-// (scene::Fade::Wait, ShownWait): once the wait has lasted, fading in, so a
-// short wait shows nothing and what the screen showed stays until the
-// outcome replaces it. Status lists the table (waits.words), and
-// booth/tests/test_stage.py checks that every wait text in this file is
-// one of these and is written nowhere else.
+// The booth's wait texts, in one table: the words shown by the desk, the
+// console and the stage while a command is being confirmed, a reply is awaited
+// or content is read. A wait text is shown only through a wait
+// (scene::Fade::Wait, ShownWait): the text fades in once the wait has lasted,
+// so a short wait leaves the screen as it was until the outcome replaces its
+// content. Status lists the table (waits.words), and booth/tests/test_stage.py
+// checks that every wait text in this file comes from this table and is
+// written only here.
 namespace WaitWords {
 inline const QString sendingRequest = QStringLiteral("Šaljem pjesmu i posvetu…");
 inline const QString sendingToSpotify = QStringLiteral("Šaljem Spotifyju…");
@@ -2155,8 +2156,9 @@ inline QStringList all()
 } // namespace WaitWords
 
 // One way to show a wait in a widget: the wait (scene::Fade::Wait) and its
-// words, kept while it fades out after it ends. advance says the words now,
-// empty when no wait is under way.
+// words, kept while the wait fades out after it ends. advance() takes the
+// current words, or an empty string between waits, and returns whether the
+// wait moved (scene::Fade::Wait::advance).
 class ShownWait {
 public:
     bool advance(const QString& words, double elapsed)
@@ -2178,8 +2180,8 @@ private:
     QString words_;
 };
 // Shows a wait's words in a label at the wait's strength, through an opacity
-// effect that is on only while the words are partly shown. True while the
-// wait shows anything.
+// effect that is on only while the words are partly shown. Returns true while
+// the wait shows its words.
 inline bool presentWait(QLabel* label, const ShownWait& wait)
 {
     if (!label) return false;
@@ -2190,28 +2192,30 @@ inline bool presentWait(QLabel* label, const ShownWait& wait)
     return strength > 0 && !words.isEmpty();
 }
 
-// The double click that runs the popup row its first press was on, when the
-// row leaves a whole command. That first press puts the row's command into the
-// box, which lists the rows again, and the popup shrinks or grows with them,
-// so the double click's second press may land on another row or outside the
-// popup. Qt delivers that press and the double click to the widget under the
-// pointer, so from the first press until the double click this filter watches
-// the whole application: a left press within Qt's double-click interval and
-// distance of the first (QStyleHints) is the double click's second press, and
-// the double click after it runs the pressed row; both are taken, wherever they
-// land. Any other press or double click ends the watch and goes on as usual.
+// PressedRow lets a double click run the popup row under its first press, when
+// that row leaves a whole command. The first press puts the row's command into
+// the box, the box lists the rows again, and the popup shrinks or grows with
+// them, so the double click's second press may land on another row or outside
+// the popup. Qt delivers that press and the double click to the widget under
+// the pointer, so from the first press until the double click this filter
+// watches the whole application. A left press within Qt's double-click
+// interval and distance of the first (QStyleHints) is the double click's
+// second press, and the double click after it runs the pressed row; the filter
+// takes both, wherever they land. Any other press or double click ends the
+// watch and is delivered as usual.
 class PressedRow final : public QObject {
 public:
     PressedRow(std::function<void(const QString&)> run, QObject* parent) : QObject(parent), run_(std::move(run)) {}
     ~PressedRow() override { qApp->removeEventFilter(this); }
-    // A left press in the popup on a row that leaves the whole command `line`,
-    // or on another row, with an empty line.
+    // Records a left press in the popup: on a row that leaves the whole
+    // command `line`, or on another row with an empty line.
     void press(const QString& line, const QMouseEvent* event)
     {
         line_ = line; at_ = event->globalPosition(); time_ = event->timestamp();
         if (line_.isEmpty()) qApp->removeEventFilter(this); else qApp->installEventFilter(this);
     }
-    // The whole command a double click would run now, or empty.
+    // Returns the whole command to be run by a double click now, or an empty
+    // string.
     QString line() const { return line_; }
 protected:
     bool eventFilter(QObject*, QEvent* event) override
@@ -2243,23 +2247,24 @@ class RequestDesk final : public QDockWidget {
 public:
     // The transcript's links that act when clicked. The click handler, the
     // cursor scope (through the chat's partyClickableLinkSchemes property) and
-    // chatLink read this list; a work mark only explains itself in a tooltip.
+    // chatLink read this list; a work mark's link only shows a tooltip.
     static const QStringList& clickableChatSchemes()
     {
         static const QStringList schemes{QStringLiteral("recall"), QStringLiteral("job"), QStringLiteral("insert")};
         return schemes;
     }
-    // Every link in the transcript. One that acts has no underline; one that
-    // only explains itself in a tooltip gets a dotted underline in its own
-    // colour, which Qt's HTML import reads from text-underline-style.
+    // Builds every link in the transcript. A link that acts when clicked is
+    // not underlined; a link that only shows a tooltip gets a dotted underline
+    // in its own colour, set through text-underline-style, the property read
+    // by Qt's HTML import.
     static QString chatLink(const QString& scheme, const QString& target, const QString& style, const QString& text)
     {
         const QString decoration = clickableChatSchemes().contains(scheme) ? QStringLiteral("text-decoration:none")
                                                                            : QStringLiteral("text-underline-style:dotted");
         return QStringLiteral("<a href='%1:%2' style='%3;%4'>%5</a>").arg(scheme, target, style, decoration, text);
     }
-    // `console` is the console the previous stage generation kept in its
-    // handover entry (consoleState()).
+    // `console` is the console state kept by the previous stage generation in
+    // its handover entry (consoleState()).
     RequestDesk(QMainWindow* window, const QString& baseUrl, party::Commands* commands, const QJsonObject& console)
         : QDockWidget(QStringLiteral("Pjesme i razgovor s DJ-em"), window), base_(baseUrl), commands_(commands)
     {
@@ -2329,7 +2334,7 @@ public:
         connect(chat_, &QTextBrowser::anchorClicked, this, [this](const QUrl& url) {
             if (!clickableChatSchemes().contains(url.scheme())) return;
             if (url.scheme() == QStringLiteral("recall") && url.path().toLongLong() == lastSentId_) recallMessage();
-            // A console job's line, or a command named in the console, goes
+            // A console job's line, or a command shown in the console, goes
             // back into the Magic box for editing.
             if (url.scheme() == QStringLiteral("job")) if (const auto* job = consoleJob(url.path().toULongLong())) putInComposer(job->line);
             if (url.scheme() == QStringLiteral("insert")) putInComposer(QUrl::fromPercentEncoding(url.path().toUtf8()));
@@ -2377,7 +2382,8 @@ public:
         results_->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
         results_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel); results_->verticalScrollBar()->setSingleStep(L::resultStep);
         results_->setMouseTracking(true);
-        // A row that opens changes the rows' height, which the panel follows.
+        // A row that opens changes the rows' height, and the panel follows
+        // that height.
         results_->layoutChanged = [this] { updateSuggestionOverlay(); };
         suggestions_->addWidget(results_);
         suggestionHint_ = new FitLabel(suggestions_, L::hintLines); suggestionHint_->setObjectName(QStringLiteral("partySuggestionHint"));
@@ -2397,7 +2403,8 @@ public:
         selectedMatch_ = new FitLabel(selectedPage_, L::matchLines, L::matchShrink); selectedMatch_->setObjectName(QStringLiteral("partySelectedMatch"));
         selectedMatch_->setAlignment(Qt::AlignLeft | Qt::AlignTop);
         selectedMatch_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored); selectedMatch_->hide();
-        // The match text takes any extra room; without it the spacer does.
+        // The match text takes any extra room; when the match text is hidden,
+        // the spacer takes it.
         selectedLayout->addWidget(selectedMatch_, 1);
         selectedLayout->addStretch();
         cancelSong_ = new QPushButton(QStringLiteral("Odustani od pjesme"), selectedPage_);
@@ -2415,8 +2422,9 @@ public:
         for (auto* button : {describe_, alternate_}) { button->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding); actionLayout->addWidget(button, 1); }
         layout->addWidget(actions);
         send_ = new QPushButton(QStringLiteral("Pošalji poruku (Enter)"), body); send_->setObjectName(QStringLiteral("partySendButton")); layout->addWidget(send_);
-        // The Magic box's keys, each with what it does, in two columns below
-        // the send button: the key in the accent, the action in the label colour.
+        // The Magic box's keys, each with its action, in two columns below the
+        // send button: the key in the accent, and the action in the label
+        // colour.
         magicHelp_ = new QWidget(body); magicHelp_->setObjectName(QStringLiteral("partyMagicHelp"));
         magicHelp_->setFixedHeight(L::keysHeight); magicHelp_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         auto* keyGrid = new QGridLayout(magicHelp_); keyGrid->setContentsMargins(0, 0, 0, 0);
@@ -2472,9 +2480,11 @@ public:
     }
     ~RequestDesk() override
     {
-        // The popup's list outlives this body; its layout callback reaches the desk.
+        // The popup's list outlives this destructor's body, and its layout
+        // callback refers to the desk, so the callback is cleared.
         results_->layoutChanged = nullptr;
-        // The double click's watch reaches the desk and filters the whole application.
+        // The double click's watch refers to the desk and filters the whole
+        // application, so it is deleted here.
         delete pressedRow_; pressedRow_ = nullptr;
         if (commands_) commands_->clearConsole(this);
         cancelSearch(); cancelResultArtwork();
@@ -2498,21 +2508,24 @@ public:
         stopChatScroll(QStringLiteral("reset")); followingBottom_ = false; showLook(chat_, {.html = QString()});
         if (isVisible()) fetchChat();
     }
-    // What the service takes from a guest, as its state publishes it
-    // (limits.guestInput, stated in booth/service/limits.py). The stage passes
-    // it here from every state it reads. Until a state has brought it, every
-    // bound reads as missing and the desk sends nothing that it bounds.
+    // Sets the service's bounds on a guest's input, as published in its state
+    // (limits.guestInput, defined in booth/service/limits.py). The stage
+    // passes them here from every state it reads. Until a state has provided
+    // them, every bound reads as missing, and the desk does not send the
+    // fields covered by the bounds.
     void setGuestInput(const QJsonObject& bounds)
     {
         if (bounds == guestInput_) return;
         guestInput_ = bounds;
         const int longestName = guestBound("name", "longest");
-        // QLineEdit's own default, which bounds nothing a guest types.
+        // QLineEdit's own default maximum length, in effect no limit for a
+        // guest's typing.
         constexpr int lineEditDefault = 32767;
         name_->setMaxLength(longestName > 0 ? longestName : lineEditDefault);
         updateComposerMode();
     }
-    // A bound of one field, or -1 when the service has not published it.
+    // Returns a bound of one field, or -1 when the service has not published
+    // it.
     int guestBound(const char* field, const char* bound) const
     {
         const auto value = guestInput_.value(QLatin1String(field)).toObject().value(QLatin1String(bound));
@@ -2585,8 +2598,9 @@ public:
                 {QStringLiteral("selectedTrack"), selectedTrack_}};
     }
     void showNotice(const QString& words) { setNotice(words); }
-    // How each desk text fits, by name, for the stage's status: the labels,
-    // the Magic box keys, the notice and the popup's rows. Hidden ones are left out.
+    // Returns the fit of each desk text, by name, for the stage's status: the
+    // labels, the Magic box keys, the notice and the popup's rows; hidden
+    // texts are left out.
     QJsonObject textRecords() const
     {
         QJsonObject result = results_->textRecords();
@@ -2613,9 +2627,10 @@ public:
         if (!description.isEmpty() && text(description, "text") == message_->toPlainText().trimmed() && selectedTrack_.isEmpty()) {
             descriptionRequestId_ = text(description, "requestId"); beginDescription(true);
         }
-        // A draft its predecessor handed over continues the same composer, so
-        // a cue the DJ's desk bound to it (setSearchIntent) before a reload
-        // still applies after it. Applying the draft above counted as edits.
+        // A draft handed over by the predecessor continues the same composer,
+        // so a cue bound to it by the DJ's desk (setSearchIntent) before a
+        // reload still applies after the reload. Applying the draft above
+        // counted as edits.
         if (const QString composer = text(draft, "composerId"); !composer.isEmpty() && draft.value(QStringLiteral("draftRevision")).isDouble()) {
             composerId_ = composer;
             draftRevision_ = static_cast<quint64>(draft.value(QStringLiteral("draftRevision")).toDouble());
@@ -2637,8 +2652,8 @@ public:
         if (intent == QStringLiteral("music")) { searchDelay_.stop(); search(); }
         return {{QStringLiteral("applied"), true}, {QStringLiteral("effectiveIntent"), searchIntent()}};
     }
-    // The chat's work marks say what the DJ's work is at, in the stage
-    // window's tooltip, while the pointer rests on the mark.
+    // The chat's work marks show the state of the DJ's work in the stage
+    // window's tooltip while the pointer rests on a mark.
     void useToolTip(StageToolTip* tips)
     {
         tips->setSource(chat_->viewport(), [this](QPoint at) -> StageToolTip::Tip {
@@ -2667,9 +2682,9 @@ protected:
         if ((watched == message_ || watched == chat_) && (event->type() == QEvent::Move || event->type() == QEvent::Resize))
             updateSuggestionOverlay();
         // A double click on a row that leaves a whole command runs that
-        // command, and the row is the one the first press was on (PressedRow,
-        // which takes the double click wherever it lands). A double click on
-        // any other row stays two clicks.
+        // command; the row is the one under the first press, and PressedRow
+        // takes the double click wherever it lands. A double click on any
+        // other row stays two clicks.
         if (watched == results_->viewport() && event->type() == QEvent::MouseButtonPress
             && static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton) {
             const auto* mouse = static_cast<QMouseEvent*>(event);
@@ -2739,9 +2754,12 @@ private:
                 presenceKnown_ = true; presenceActiveCount_ = count.toInt();
                 const double lease = std::clamp(std::min(remaining.toDouble(), expiry.toDouble() - now), 0.0, 120000.0);
                 presenceDeadline_ = presenceClock_.elapsed() + static_cast<qint64>(lease);
-                // Metadata or wall-clock changes cannot renew an unchanged lease.
-                // Keep this watermark through an intervening unavailable/offline
-                // payload; a new service gets a separate watermark in setBase.
+                // A state with the same expiry does not renew the lease, even
+                // when its other fields or the wall clock have changed: the
+                // deadline stays at most the one computed for that expiry. The
+                // watermark is kept through an offline or unavailable state in
+                // between, and a new service gets a watermark of its own in
+                // setBase.
                 if (expiry.toDouble() == presenceExpiryWatermark_)
                     presenceDeadline_ = std::min(presenceDeadline_, presenceWatermarkDeadline_);
                 presenceExpiryWatermark_ = expiry.toDouble(); presenceWatermarkDeadline_ = presenceDeadline_;
@@ -2768,8 +2786,10 @@ private:
         if (commandMode()) return QStringLiteral("command");
         if (!selectedTrack_.isEmpty() || words.size() < 2) return QStringLiteral("chat");
         if (words.startsWith(QStringLiteral("spotify:track:"))) return QStringLiteral("music");
-        // Fast local intent gating is deliberately cheap. Unknown concise titles
-        // still go straight to the catalogue; Ctrl+K can explicitly search any text.
+        // The draft's intent is classified here by a few regular expressions,
+        // without a request to the service. A short text outside these
+        // patterns is searched in the catalogue as music, and Ctrl+K searches
+        // any text explicitly.
         static const QRegularExpression controls(QStringLiteral("\\b(?:gumb\\p{L}*|font\\p{L}*|dpi|scroll\\p{L}*|cursor\\p{L}*|kursor\\p{L}*|pokaziva\\p{L}*|popup\\p{L}*|pop.?up|sučelj\\p{L}*|sucelj\\p{L}*|layout|margin\\p{L}*|tipk\\p{L}*|shortcut\\p{L}*|ctrl|panel\\p{L}*|qtra|interface|button\\p{L}*|slova|poruk\\p{L}*|llm)\\b"), QRegularExpression::UseUnicodePropertiesOption);
         if (controls.match(words).hasMatch()) return QStringLiteral("chat");
         static const QRegularExpression music(QStringLiteral("\\b(?:pjesm\\p{L}*|song\\p{L}*|izvođa\\p{L}*|izvodja\\p{L}*|artist\\p{L}*|album\\p{L}*|refren\\p{L}*|stih\\p{L}*|lyrics|pusti|sviraj|play|karaoke)\\b"), QRegularExpression::UseUnicodePropertiesOption);
@@ -2797,7 +2817,7 @@ private:
     }
     static QString uuid() { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
     QString name() const { return name_->text().trimmed().isEmpty() ? QStringLiteral("Gost") : name_->text().trimmed(); }
-    // `reason` says what asked for the scroll: new content to follow, a later
+    // `reason` gives the cause of the scroll: new content to follow, a later
     // layout of that content, or the return after two quiet minutes.
     void animateChatToBottom(int duration = DeskPace::followMs, const QString& reason = QStringLiteral("follow"))
     {
@@ -2834,10 +2854,11 @@ private:
     }
     void updateSuggestionOverlay()
     {
-        // This child floats over the transcript and never participates in its
-        // layout. Showing results or a selected song cannot move the composer.
+        // This child floats over the transcript and is not part of its layout,
+        // so showing results or a selected song does not move the composer.
         // Its panel lines up with the composer; the widget is wider and taller
-        // by the panel's shadow, which also fills most of the gap below it.
+        // than the panel by the panel's shadow, and the shadow also fills most
+        // of the gap below it.
         using L = DeskLayout;
         const QRect composer = message_->geometry();
         const QRect chat = chat_->geometry();
@@ -2856,7 +2877,7 @@ private:
         const bool selected = !selectedTrack_.isEmpty();
         const bool results = results_->count() > 0 && (suggestionState_ == QStringLiteral("results")
             || suggestionState_ == QStringLiteral("loading") || suggestionState_ == QStringLiteral("commands"));
-        // An unknown command says so in the popup instead of closing it.
+        // For an unknown command, the popup shows a hint and stays open.
         const bool commandHint = suggestionState_ == QStringLiteral("commands") && suggestions_->currentWidget() == suggestionHint_;
         const bool shown = selected || results || commandHint || descriptionActive_;
         suggestionArea_->setContentHeight(suggestionContentHeight(), suggestions_->currentWidget() == results_ && results_->opening());
@@ -2869,13 +2890,13 @@ private:
                              std::clamp(notice_->heightForWidth(noticeWidth), 1, std::max(1, chat.height() - 2 * L::noticeInset)));
         raiseInOrder({shown ? suggestionArea_ : nullptr, notice_->isVisible() ? notice_ : nullptr});
     }
-    // What plays now and what waits in the queue, for the song rows' markers.
+    // Sets the playing song and the queued songs, for the song rows' markers.
     void setPlaybackContext(const QString& playingUri, const QSet<QString>& queuedUris)
     {
         playingUri_ = playingUri; queuedUris_ = queuedUris;
     }
-    // The height the popup's current page needs: its rows, its hint text or
-    // the selected song with its Cancel button.
+    // Returns the height needed by the popup's current page: its rows, its
+    // hint text or the selected song with its Cancel button.
     int suggestionContentHeight() const
     {
         const int width = std::max(1, suggestions_->width());
@@ -2892,13 +2913,12 @@ private:
             ? selectedMatch_->heightForWidth(std::max(1, width - 2 * DeskLayout::pageX)) + DeskLayout::pageSpacing : 0;
         return selectedPage_->sizeHint().height() + match + searchActivity_->height();
     }
-    // The notice floats over the chat at the height its message takes there.
     // The desk's own work every DeskPace::tickMs (its badges, the DJ's
-    // presence, the console's running rows, the return to the chat's end
-    // when idle) runs on the scene's frame clock, through the stage's frame
-    // step, so what it changes is painted in the cube's frame; a timer of
-    // its own would make the window composite apart from the cube's frames
-    // four times a second.
+    // presence, the console's running rows, the return to the chat's end when
+    // idle) runs on the scene's frame clock, through the stage's frame step,
+    // so its changes are painted in the cube's frame; a timer of its own would
+    // make the window composite apart from the cube's frames four times a
+    // second.
     void stepFrame(double elapsed)
     {
         carets_->step();
@@ -2918,9 +2938,9 @@ private:
             animateChatToBottom(DeskPace::idleScrollMs, QStringLiteral("idle")); restartQuiet(QStringLiteral("idle return"));
         }
     }
-    // A notice says an outcome (setNotice) or a wait (waitNotice). A wait's
-    // words are shown only once it has lasted (ShownWait), and the outcome
-    // that ends it replaces them.
+    // A notice shows an outcome (setNotice) or a wait (waitNotice). A wait's
+    // words are shown only once the wait has lasted (ShownWait), and the
+    // outcome that ends the wait replaces them.
     void waitNotice(const QString& words) { noticeWaitWords_ = words; }
     void advanceWaits(double elapsed)
     {
@@ -3007,7 +3027,8 @@ private:
             suggestionHint(QStringLiteral("Poruku možeš odmah poslati DJ-u. %1 traži pjesmu.").arg(shortcutKey(GuestShortcut::Search)), QStringLiteral("empty"));
         } else {
             // Keep the current page and rows still while the query changes.
-            // Stale choices stay visible but cannot be selected until replaced.
+            // Stale choices stay visible but are disabled until they are
+            // replaced.
             results_->setEnabled(false); searchActivity_->setRange(0, 0);
             if (suggestions_->currentWidget() == selectedPage_) suggestions_->setCurrentWidget(results_);
             suggestionState_ = QStringLiteral("loading");
@@ -3059,8 +3080,8 @@ private:
     QJsonObject commandStatus() const
     {
         QJsonArray rows, names, words;
-        QJsonArray whole;      // the listed rows that leave a whole command, which a double click runs
-        QJsonObject blocked;   // each listed row marked with ⊗, and the resource it names
+        QJsonArray whole;      // the listed rows that leave a whole command; a double click runs such a row
+        QJsonObject blocked;   // each listed row marked with ⊗, with its missing resource
         QJsonObject details;   // each listed row's help, as the row shows it when it opens
         for (int i = 0; i < results_->count() && suggestionState_ == QStringLiteral("commands"); ++i) {
             const auto* item = results_->item(i);
@@ -3071,7 +3092,8 @@ private:
                 blocked.insert(item->data(commandRole).toString(), missing);
         }
         if (commands_) for (const auto* command : commands_->list()) names.append(command->name);
-        // Each number command's range, with its value now as the command shows it.
+        // Each number command's range, with its current value as shown by the
+        // command.
         QJsonObject ranges;
         if (commands_) for (const auto* command : commands_->list())
             if (command->range)
@@ -3080,15 +3102,16 @@ private:
                                                          {QStringLiteral("step"), command->range->step},
                                                          {QStringLiteral("now"), command->now ? command->now() : QString()}});
         if (commands_) for (const auto& word : commands_->words()) words.append(word.word);
-        // The modules' settings as /postavi lists them, with the values now.
+        // The modules' settings as listed by /postavi, with their current
+        // values.
         QJsonArray settings;
         if (commands_) for (const auto* setting : commands_->settings())
             settings.append(QJsonObject{{QStringLiteral("key"), setting->key}, {QStringLiteral("aliases"), QJsonArray::fromStringList(setting->aliases)},
                                         {QStringLiteral("values"), QJsonArray::fromStringList(setting->values)},
                                         {QStringLiteral("help"), setting->help},
                                         {QStringLiteral("value"), setting->now ? setting->now() : QString()}});
-        // The row drawn open with its whole help, and why: one row left, or the
-        // selection or the pointer rested on it.
+        // The row drawn open with its whole help, and the reason: it is the
+        // only row, or the selection or the pointer rested on it.
         QJsonObject expanded;
         if (const int open = results_->expandedRow(); open >= 0 && suggestionState_ == QStringLiteral("commands"))
             expanded = {{QStringLiteral("row"), results_->item(open)->data(commandRole).toString()},
@@ -3108,15 +3131,15 @@ private:
     {
         cancelResultArtwork();
         party::CommandCall call; party::parseCommand(message_->toPlainText(), call);
-        // A space after the name, as Tab leaves it, already asks for the choices.
+        // A space after the name, as left by Tab, already lists the choices.
         const QString typedText = message_->toPlainText();
         const bool naming = !typedText.mid(typedText.indexOf(QLatin1Char('/')) + 1).contains(QRegularExpression(QStringLiteral("\\s")));
-        // Each row keeps its plain label for status; the popup's delegate paints
-        // the name, arguments and help from the item roles. The help is not a
-        // tooltip: a row the selection or the pointer rests on opens to show
-        // all of it inside the popup (MagicList::expandedRow).
-        // `whole` says that choosing the row leaves a whole command, with no
-        // more to pick or type: a double click on such a row runs it.
+        // Each row keeps its plain label for status; the popup's delegate
+        // paints the name, arguments and help from the item roles. The help is
+        // not a tooltip: a row where the selection or the pointer rests opens
+        // to show all of it inside the popup (MagicList::expandedRow). `whole`
+        // is true when choosing the row leaves a whole command, with no more
+        // to pick or type, and a double click on such a row runs it.
         struct Row { QString label, completion; int kind; QString name, usage, detail, group; int matched; QString now = {}, blocked = {};
                      bool whole = false; };
         const auto takesArgument = [](const party::Command* command) {
@@ -3124,7 +3147,7 @@ private:
         };
         const auto value = [](const std::function<QString()>& read) { return read ? read() : QString(); };
         std::vector<Row> rows;
-        // "<tekst>" reads as "tekst", and "a|b|c" as "a, b ili c".
+        // "<tekst>" is written as "tekst", and "a|b|c" as "a, b ili c".
         const auto arguments = [](QString usage) {
             QStringList choices = usage.remove(QLatin1Char('<')).remove(QLatin1Char('>')).split(QLatin1Char('|'));
             if (choices.size() < 2) return choices.join(QString());
@@ -3134,14 +3157,16 @@ private:
         const party::Command* chosen = naming ? nullptr : commands_->find(call.word);
         if (chosen) {
             const QString typed = party::foldCommand(call.arguments);
-            // The choice that is already the state is a self-loop: picking it changes nothing.
+            // The choice that is already the state is a self-loop: picking it
+            // leaves the state as it is.
             const QString current = party::foldCommand(value(chosen->now));
             const auto offers = chosen->completions(call.arguments);
             QStringList offered;
             for (const auto& offer : offers) offered << party::foldCommand(offer.text);
-            // A choice leads on when the command, asked with the choice as the
-            // typed text, offers something longer that it did not offer beside
-            // it, as /postavi offers "govor=uključeno" after "govor=".
+            // A choice leads on when the command's completions for the choice
+            // include a longer text that starts with the choice and is not
+            // among the current offers, as /postavi offers "govor=uključeno"
+            // after "govor=".
             const auto leadsOn = [&](const QString& choice) {
                 if (!chosen->complete) return false;
                 const QString folded = party::foldCommand(choice);
@@ -3158,8 +3183,9 @@ private:
                                     int(typed.size()),
                                     !current.isEmpty() && party::foldCommand(choice) == current ? QStringLiteral("sada ↺") : QString(),
                                     chosen->blockedWith(choice), !leadsOn(choice)});
-            // The command as typed, when no choice matches: whole once it has
-            // the argument it takes.
+            // When the typed text does not match a choice, the row is the
+            // command as typed; it is whole once it has its argument, or when
+            // it does not take one.
             if (rows.empty())
                 rows.push_back({QStringLiteral("/%1 %2").arg(call.word, chosen->usage).simplified() + QStringLiteral(": ") + chosen->help,
                                 message_->toPlainText().trimmed(), MagicCommand, QStringLiteral("/") + call.word,
@@ -3204,10 +3230,9 @@ private:
         setComposerText(completion, int(completion.size()), int(completion.size()));
         composerChanged(); message_->setFocus();
     }
-    // Runs `line`, a whole command a row left: puts it into the box when the
-    // box holds something else, and sends it as Enter does. The keyboard's
-    // highlight may rest on another row, and the clicked row is the one that
-    // runs.
+    // Runs `line`, a whole command left by a row: puts it into the box when
+    // the box holds something else, and sends it as Enter does. The keyboard's
+    // highlight may rest on another row; the clicked row is the one that runs.
     void runWholeCommand(const QString& line)
     {
         if (requestBusy_ || messageBusy_ || recallBusy_ || commandBusy_) return;
@@ -3250,7 +3275,8 @@ private:
         if (generation == composerGeneration_) { setComposerText(QString(), 0, 0); composerChanged(); }
         updateComposerMode();
     }
-    // The desk's own commands: an explicit catalogue search and the list.
+    // Registers the desk's own commands: an explicit catalogue search and the
+    // list.
     void registerDeskCommands()
     {
         if (!commands_) return;
@@ -3277,9 +3303,9 @@ private:
                     return;
                 }
                 // Every command once, from the registry's list of every word
-                // (Commands::words, which gives a command's words together):
-                // its first word with its arguments and help, then the other
-                // words it answers to on the same row.
+                // (Commands::words lists a command's words together): its
+                // first word with its arguments and help, then its other words
+                // on the same row.
                 const auto words = commands_->words();
                 QString group; int commands = 0;
                 for (std::size_t i = 0; i < words.size();) {
@@ -3299,7 +3325,7 @@ private:
                 reply(true, QStringLiteral("%1 naredbi, %2 imena. Klik na naredbu stavlja je u Magic box; Tab dovršava, ↑ vraća prošle.")
                                 .arg(commands).arg(words.size()));
             }};
-        // /pomoć completes the name of the command it describes.
+        // /pomoć completes the name of the command to be described.
         help.complete = [this](const QString&) {
             QList<party::Completion> words;
             for (const auto& word : commands_->words()) words.push_back({word.word, word.command->help});
@@ -3327,13 +3353,14 @@ private:
                 const auto* setting = commands_->findSetting(parts.value(0));
                 if (!setting) { reply(false, QStringLiteral("Nema postavke %1. Postavke: %2.").arg(parts.value(0), keys.join(QStringLiteral(", ")))); return; }
                 if (parts.size() < 2) { reply(true, QStringLiteral("%1 = %2").arg(setting->key, setting->now ? setting->now() : QString())); return; }
-                // A copy: the setter may run after its owner has gone and the
-                // registry has dropped the entry.
+                // The setter is copied, because it may run after its owner has
+                // gone and the registry has dropped the entry.
                 const auto set = setting->set;
                 set(parts.mid(1).join(QLatin1Char(' ')), reply);
             }};
-        // Each offer says what it does: a key its setting's help and value
-        // now, a value its setting's help and whether it is already set.
+        // Each offer's help describes the offer: a key shows its setting's
+        // help and current value, and a value shows its setting's help and
+        // whether it is already set.
         settings.complete = [this](const QString& arguments) {
             QList<party::Completion> offers;
             const auto now = [](const party::Setting& setting) { return setting.now ? setting.now() : QString(); };
@@ -3357,7 +3384,8 @@ private:
         commands_->add(this, std::move(settings));
         registerConsoleCommands();
     }
-    // The console's own commands: its view, history, re-runs and housekeeping.
+    // Registers the console's own commands: its view, history, re-runs and
+    // housekeeping.
     void registerConsoleCommands()
     {
         using party::CommandCall; using party::CommandReply; using party::Output;
