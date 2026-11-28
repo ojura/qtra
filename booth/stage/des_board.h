@@ -785,8 +785,9 @@ public:
         static constexpr double ringDegreesPerSecond = 160;   // the arcs that turn round a job in progress
     };
 
-    // Opacities below which a sign is not drawn, and how far the lens must
-    // have risen to be drawn (lensUp) and to count as shown (lensShown).
+    // A sign is not drawn below these opacities (invisible, cellInvisible),
+    // and the lens must have risen lensUp to be drawn and lensShown to count
+    // as shown.
     static constexpr double invisible = .02, cellInvisible = .03, lensUp = .01, lensShown = .05;
     // A flow's corner radius, in board units, and half a device-independent
     // pixel, the offset of the matrices' grid lines and cells.
@@ -3163,7 +3164,7 @@ private:
     // and the rest largest first, each where it comes to lie highest. The
     // docked flow's columns end at dockedBottom; elsewhere the boxes end at
     // the region's bottom.
-    static constexpr double packTolerance = .01;   // pixels within which two edges count as equal when packing
+    static constexpr double packTolerance = .01;   // two edges closer than this many pixels count as equal when packing
     bool pack(const std::vector<QRectF>& boxes, std::vector<QPointF>& at, const QRectF& region, double dockedBottom, double gap, std::vector<int> order) const
     {
         struct Segment { double x0, x1, y; };
