@@ -28,9 +28,10 @@
 namespace runtime_agent {
 namespace {
 
-// The write happens on the patching thread, which is the only thread that
-// reaches the target according to the manifest. It stops nothing: holding this
-// thread is what the claim rests on, and the caller already holds it.
+// The write happens on the patching thread, and according to the coverage
+// manifest that thread is the only one that reaches the target. acquire does
+// not stop any thread: the write is safe because the caller is running on the
+// patching thread, and acquire only checks that it is.
 class PatchingThreadBoundary final : public Quiescer {
 public:
     explicit PatchingThreadBoundary(QThread* thread)
@@ -59,12 +60,13 @@ private:
 
 } // namespace
 
-// How one write at an entry is made safe, decided here for installing a
-// gateway, for checking an entry and for removing a gateway: at a request
-// boundary when the build's manifest declares or proves that every caller of
-// the target runs on the patching thread, which is then the only one that
-// could be inside the entry, and otherwise by spin-and-drain, which needs no
-// claim about callers and stops no thread.
+// EntryWrite decides how one write at an entry is made safe, for installing a
+// gateway, for checking an entry and for removing a gateway. When the build's
+// coverage manifest declares or proves that every caller of the target runs on
+// the patching thread, the write happens at a request boundary, because that
+// thread is then the only one that could be inside the entry. Otherwise the
+// write uses spin-and-drain: it does not need a claim about the callers, and
+// it does not stop any thread.
 class EntryWrite final {
 public:
     EntryWrite(QThread* thread, const CoverageDecision& decision)
@@ -75,7 +77,8 @@ public:
 
     [[nodiscard]] bool atBoundary() const noexcept { return m_atBoundary; }
 
-    // Whether writing `bytes` at `address` can be made safe this way.
+    // Returns whether a write of `bytes` bytes at `address` can be made safe in
+    // one of the two ways, and otherwise sets error to both refusals.
     [[nodiscard]] bool usableAt(void* address, const std::size_t bytes, const QString& name,
                                 QString& error) const
     {
@@ -94,7 +97,8 @@ public:
         return m_atBoundary ? static_cast<Quiescer&>(m_boundary) : static_cast<Quiescer&>(m_drain);
     }
 
-    // The writer to use, or none for the one the entry's manager keeps.
+    // Returns SpinAndDrain as the writer for a drained write, or null at a
+    // request boundary, where the entry's manager writes with its own writer.
     [[nodiscard]] TextWriter* writer() noexcept { return m_atBoundary ? nullptr : &m_drain; }
 
     [[nodiscard]] const SpinAndDrain& drain() const noexcept { return m_drain; }
@@ -198,8 +202,8 @@ QJsonObject PatchService::describeFunction(const void* address)
         described.insert(QStringLiteral("object"), QString::fromStdString(function.object->path));
         described.insert(QStringLiteral("objectBuildId"),
                          QString::fromStdString(function.object->buildId));
-        // How the file the .symtab was read from was opened: "map_files",
-        // "exe" or "path", or why it was not.
+        // How the file that provided the .symtab was opened ("map_files",
+        // "exe" or "path"), or why it could not be opened.
         described.insert(QStringLiteral("symbolsReadBy"),
                          function.object->openedBy.empty()
                              ? QJsonValue(QString::fromStdString(function.object->readError))
@@ -237,17 +241,19 @@ CoverageDecision PatchService::coverageFor(void* target)
     std::string ignored;
     const bool named = functionAt(target, function, ignored);
     const QString name = named ? QString::fromStdString(function.name) : addressText(target);
-    // The manifest of the object the target is in, found by that object's
-    // build id: a module's function is not decided by the host's manifest.
+    // The coverage decision comes from the manifest of the object that
+    // contains the target, found by that object's build id, so a module's
+    // function is decided by the module's manifest and not by the host's.
     const QString buildId = named && function.object != nullptr && !function.object->buildId.empty()
         ? QString::fromStdString(function.object->buildId)
         : hostBuildId();
     const QString manifest = coverageManifestPath(buildId);
     // A function found in .symtab can share its name with local functions of
-    // other translation units, so the manifest keeps it under its name and its
-    // value in the file (tools/analyze_coverage.py, local_key); that key is
-    // looked up first, and the bare name after it for a manifest written
-    // before local functions were reported.
+    // other translation units, so the manifest lists it under a key made of its
+    // name and its symbol value (local_key in tools/analyze_coverage.py). That
+    // key is looked up first. The bare name is looked up after it, for a
+    // manifest written before analyze_coverage.py reported local functions
+    // under such keys.
     QString key = name;
     CoverageDecision decision;
     if (named && function.table == ".symtab") {
@@ -339,7 +345,8 @@ QJsonObject PatchService::check(void* target)
     const QString name = symbol.isEmpty() ? addressText(target) : symbol;
     QJsonObject result = describeFunction(target);
     result.insert(QStringLiteral("entry"), addressText(target));
-    // Asked without making a manager for an entry nothing was bound at.
+    // PatchRegistry::forEntry would create a manager for a new entry, so check
+    // only asks the entries that already have a manager.
     PatchRegistry& registry = PatchRegistry::instance();
     for (void* entry : registry.entries()) {
         if (entry == target && registry.forEntry(entry).state() != PatchState::NoGateway) {
@@ -442,7 +449,7 @@ std::int32_t PatchService::bind(const std::vector<PatchRequest>& requests,
         return RUNTIME_AGENT_PATCH_BIND_REFUSED;
     }
 
-    // Every check that can refuse, before anything is written.
+    // Every check that can refuse runs before anything is written.
     std::unordered_set<void*> seen;
     std::vector<QString> symbols(requests.size());
     std::vector<CoverageDecision> decisions(requests.size());
@@ -468,8 +475,8 @@ std::int32_t PatchService::bind(const std::vector<PatchRequest>& requests,
         }
     }
 
-    // The entries: each target gets a gateway that selects its original, so
-    // these writes change what nothing runs.
+    // Each target gets a gateway that selects its original, so these writes do
+    // not change the code that runs.
     for (std::size_t index = 0; index < requests.size(); ++index) {
         failedIndex = index;
         const std::int32_t code = prepareEntry(requests[index].target, symbols[index],
@@ -480,7 +487,7 @@ std::int32_t PatchService::bind(const std::vector<PatchRequest>& requests,
         }
     }
 
-    // Every binding prepared and handed out before any is selected.
+    // Every binding is prepared and handed out before any of them is selected.
     for (std::size_t index = 0; index < requests.size(); ++index) {
         failedIndex = index;
         std::string nativeError;
@@ -587,8 +594,9 @@ std::int32_t PatchService::bindTrap(void* const target,
         error = QStringLiteral("a target and a replacement are required");
         return RUNTIME_AGENT_PATCH_BIND_REFUSED;
     }
-    // The same question as for any redirect of an entry: whether every call
-    // passes through it, or the compiler left copies it does not reach.
+    // The coverage question is the same as for any redirect of an entry:
+    // whether every call passes through the entry, or the compiler made copies
+    // of the function, and calls into those copies bypass the entry.
     const CoverageDecision decision = coverageFor(target);
     if (!admitsReplacementEffect(decision, (flags & RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE) != 0,
                                  error)) {
@@ -600,9 +608,9 @@ std::int32_t PatchService::bindTrap(void* const target,
         entry = std::make_shared<TrapEntry>();
     }
     // The threads that enter the function decide whether the INT3 may be
-    // written (trap_gateway.h). Once it is there, a later bind on the entry
-    // adds no hazard of its own, and the listing keeps what the install rested
-    // on.
+    // written (trap_gateway.h). Once the INT3 is there, a later bind on the
+    // entry does not add a hazard of its own, and the listing keeps the
+    // evidence used for the install.
     if (!entry->installed) {
         TrapEvidence evidence;
         evidence.onlyBindingThread = (flags & RUNTIME_AGENT_PATCH_ENTERED_ONLY_ON_BINDING_THREAD) != 0;
@@ -619,10 +627,10 @@ std::int32_t PatchService::bindTrap(void* const target,
         entry->installed = true;
     }
     // As for an entry's bindings (PatchManager::prepareBinding): original is
-    // the function's own code, the gateway's copy, and previous what this
-    // binding displaces, which a replacement that chains calls. Neither names
-    // a replacement a later release could take away from under it, so
-    // bindings on the entry may be released in any order.
+    // the function's own code in the gateway's copy, and previous is the
+    // destination displaced by this binding; a replacement that chains calls
+    // previous. A release does not unload the code that either of them points
+    // to, so the bindings on the entry may be released in any order.
     const TrapGeneration* displaced = entry->newestLive();
     out.id = PatchManager::takeBindingId();
     out.original = entry->gateway.original;
@@ -664,15 +672,16 @@ QJsonArray PatchService::trapEntries()
         item.insert(QStringLiteral("selectedBinding"),
                     selected != nullptr ? QString::number(selected->id) : QString());
         item.insert(QStringLiteral("bindings"), bindings);
-        // This site's traps, and whether they still reach the gateways'
-        // handler (trap_gateway.h).
+        // The number of traps taken at this site, and whether a trap still
+        // reaches the gateways' handler (trap_gateway.h).
         item.insert(QStringLiteral("trapsTaken"), static_cast<qint64>(trapsTakenAt(entry.gateway)));
         item.insert(QStringLiteral("sigtrapAction"), QString::fromStdString(handlerNow));
         if (!trapOutcome.empty()) {
             item.insert(QStringLiteral("callOutcome"), QString::fromStdString(trapOutcome));
         }
-        // What writing the INT3 rested on (trap_gateway.h): the evidence about
-        // the threads that enter the function, and who blocked SIGTRAP then.
+        // The evidence for writing the INT3 (trap_gateway.h): what was known
+        // about the threads that enter the function, and the threads that
+        // blocked SIGTRAP at the time.
         const TrapSiteRecord record = trapSiteRecord(entry.gateway);
         QJsonArray blocking;
         for (const ProcessThread& thread : record.blockingAtInstall) {
@@ -702,10 +711,11 @@ std::int32_t PatchService::bindSlot(const QString& caller,
     if (!onPatchingThread(error)) {
         return RUNTIME_AGENT_PATCH_BIND_REFUSED;
     }
-    // One slot of the global offset table: the word through which the object
-    // `caller` (a suffix of its path) calls `symbol` in another object. One
-    // aligned store redirects every call the caller makes through it, with no
-    // code written and no rule about the target's first instructions.
+    // One slot of the global offset table: the object `caller` (a suffix of
+    // its path) calls `symbol` in another object through this word. One
+    // aligned store redirects every call made by the caller through the slot,
+    // without writing code and without the rules about the target's first
+    // instructions.
     GotSite site;
     std::string why;
     if (!resolveGotSlot(CallerQuery::byName(caller.toStdString()), symbol.toStdString(), site,
@@ -713,24 +723,26 @@ std::int32_t PatchService::bindSlot(const QString& caller,
         error = QString::fromStdString(why);
         return RUNTIME_AGENT_PATCH_BIND_TARGET_UNPATCHABLE;
     }
-    // Ids from the counter entries take theirs from, so an id names one
-    // binding in the process whichever kind it is.
+    // The ids come from the counter shared with entries, so an id identifies
+    // one binding in the process, whatever its kind.
     m_slots.setIdSource(&PatchManager::takeBindingId);
     GotBinding binding;
     // The caller reaches the replacement by an indirect branch, as an entry's
-    // gateway reaches its replacement through its word, so the replacement is
-    // held to the rule an entry's is held to where it applies to a slot: a
-    // landing pad where the build turned on branch tracking
-    // (processRequiresLandingPads, entry_hotpatch.h). The entry path also asks
-    // for one when the target function begins with one, which a slot, whose
-    // displaced destination is not overwritten, has no reason to.
+    // gateway reaches its replacement through its word, so the replacement
+    // has to follow the entry's rule where that rule applies to a slot: it has
+    // to begin with a landing pad where the build turned on branch tracking
+    // (processRequiresLandingPads, entry_hotpatch.h). The entry path also
+    // requires one when the target function begins with one; a slot does not
+    // need that check, because its displaced destination is not overwritten.
     const LandingPadRule landingPad =
         processRequiresLandingPads() ? LandingPadRule::Required : LandingPadRule::NotChecked;
     if (!m_slots.bind(site, replacement, owner, landingPad,
                                       binding, why, [&](const GotBinding& prepared) {
-                                          // As every binding's: original is
-                                          // what the loader put in the slot,
-                                          // previous what this one displaced.
+                                          // As for every binding: original
+                                          // is the slot's initial value,
+                                          // written by the loader, and
+                                          // previous is the destination
+                                          // displaced by this binding.
                                           PatchBinding handed;
                                           handed.id = prepared.id;
                                           handed.original = prepared.original;
@@ -866,8 +878,9 @@ std::int32_t PatchService::releaseBindings(const std::vector<std::uint64_t>& bin
         }
     }
 
-    // Turning idle gateways back into their original text is cleanup, not part
-    // of selecting bindings. A refused cleanup leaves the gateway on original.
+    // Putting the original text back at gateways without live bindings is
+    // cleanup and not part of selecting bindings. When the cleanup is refused,
+    // the gateway stays installed and selects the original.
     QString cleanupErrors;
     if (removeGateways) {
         std::unordered_set<void*> checked;
@@ -923,8 +936,8 @@ std::int32_t PatchService::releaseEntry(void* entry,
         if (!live.empty()) {
             return release(live, removeGateways, released, error);
         }
-        // Every binding was released before: the byte still traps, into the
-        // original, until it is put back.
+        // Every binding was released earlier: the byte still traps, and the
+        // trap continues into the original, until the byte is put back.
         if (!removeGateways) {
             error = QStringLiteral("nothing is bound at %1").arg(addressText(entry));
             return RUNTIME_AGENT_PATCH_UNBIND_NOT_LIVE;
@@ -988,7 +1001,8 @@ bool PatchService::removeGateway(void* entry, std::string& why)
 
 static QJsonValue lastClearedJson(const LastCleared& cleared)
 {
-    // Which thread a write's hold was spent on, so a long hold explains itself.
+    // Reports the thread cleared last by the drain: a long hold was spent
+    // waiting for that thread.
     if (cleared.tid == 0) {
         return QJsonValue();
     }
@@ -1015,8 +1029,10 @@ void PatchService::recordWrite(void* entry, const EntryWrite& write)
 
 QJsonArray PatchService::slotEntries()
 {
-    // Each slot a module redirected (bindSlot), as one line beside the
-    // entries: whose call it is, to what, what it names now and who chose it.
+    // Lists each slot redirected by a module (bindSlot), as one item beside
+    // the entries: the caller, the symbol, the kind of call, the original
+    // destination, the selected destination, and the binding and owner that
+    // selected it.
     QJsonArray result;
     for (const GotSlotStatus& slot : m_slots.status()) {
         result.append(QJsonObject{
@@ -1046,7 +1062,8 @@ QJsonArray PatchService::entries()
         if (status.state == PatchState::NoGateway) {
             continue;
         }
-        // The function's name and where it came from, then the entry's state.
+        // The function's symbol and its origin (describeFunction), then the
+        // entry's state.
         QJsonObject item = describeFunction(entry);
         item.insert(QStringLiteral("entry"), addressText(entry));
         item.insert(QStringLiteral("state"), QString::fromLatin1(describe(status.state)));
