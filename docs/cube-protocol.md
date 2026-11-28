@@ -64,8 +64,8 @@ first.
 The cube's own patch commands replace `cube_step_builtin` through the core's
 `patch_bind` path ([protocol.md](protocol.md), "Replacing any function of the
 host"). The cube registers itself as the core's patch observer, so the window's
-label follows every binding of the step function, and `patch.status` reports a
-module that bound the function with `patch_bind`.
+label is updated on every binding of the step function, and `patch.status`
+reports a module that bound the function with `patch_bind`.
 
 - `patch.load {path}`
 - `patch.activate {moduleId, acceptIncompleteCoverage}` points the target's
@@ -81,7 +81,7 @@ module that bound the function with `patch_bind`.
   | field | meaning |
   |---|---|
   | `mode` | `entry` while a replacement is selected at the entry, otherwise `builtin` |
-  | `entryState` | `pristine` before a gateway is installed, then `original` or `replacement` for the destination the gateway selects |
+  | `entryState` | `pristine` before a gateway is installed, then `original` or `replacement` for the gateway's selected destination |
   | `gatewaySlot` | the address of the slot that holds the gateway's destination |
   | `quiescedBy` | the quiescence provider that made the write of the gateway's code safe, such as `spin-and-drain` |
   | `threadsAtInstall` | the number of threads seen at that write, or null if they could not be counted |
