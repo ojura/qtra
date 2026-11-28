@@ -306,7 +306,7 @@ Outcome: The user prohibited stopping music to take screenshots, ordered qtra re
 
 ## Complete guest request inventory
 
-Original spelling and punctuation are retained. The origin name is the app's recorded display name; it is not proof of individual authorship.
+Each quoted message keeps its original spelling and punctuation. The origin is the display name recorded by the app, and it does not prove who wrote the message.
 
 ### Chat 1
 
@@ -314,7 +314,7 @@ Origin: Interface QA; 17/11/2026, 00:35:49 Europe/Zagreb; event 4.
 
 > Interface QA: checking the live guest chat. DJ, please reply when you receive this.
 
-Outcome: Interface QA message, not an audience music preference. The original chat row was removed; event 4 retains the test text. See [decision](#context-and-coverage).
+Outcome: This message was an interface QA test, not a music preference from the audience. The original chat row was removed, and event 4 keeps the test text. See [Context and coverage](#context-and-coverage).
 
 ### Chat 5
 
@@ -322,7 +322,7 @@ Origin: Laptop; 17/11/2026, 01:26:13 Europe/Zagreb; event 46; requestId `3d55369
 
 > ne ovo, dalje
 
-Outcome: An early explicit request to move on. Routine transport later became subject to the fresh-state rule; the final user critique says active queue curation was still insufficient. See [decision](#music-and-audience-signals).
+Outcome: This early message explicitly asked to move on from the current song. Routine transport commands later became subject to the rule that a fresh observation of the player must come first, and the user's final critique in chat 170 says that the DJ still did not curate the queue actively enough. See [Music and audience signals](#music-and-audience-signals).
 
 ### Chat 6
 
@@ -330,7 +330,7 @@ Origin: Laptop; 17/11/2026, 01:27:17 Europe/Zagreb; event 48; requestId `f6d600e
 
 > imaš par za sample, ali nastavi mix domaće trash
 
-Outcome: Requested a domestic trash-pop direction; superseded by 11 and then15/17. See [decision](#music-and-audience-signals).
+Outcome: The sender asked for domestic trash-pop. Chat 11 and then chats 15 and 17 replaced this direction. See [Music and audience signals](#music-and-audience-signals).
 
 ### Chat 7
 
@@ -338,7 +338,7 @@ Origin: Laptop; 17/11/2026, 01:27:35 Europe/Zagreb; event 49; requestId `c421e51
 
 > povećaj te grafike
 
-Outcome: Graphics were enlarged; later159/160/165/166 required much larger song-specific objects. See [decision](#visuals-and-photographs).
+Outcome: The graphics were enlarged. Chats 159, 160, 165 and 166 later required much larger objects tied to each song. See [Visuals and photographs](#visuals-and-photographs).
 
 ### Chat 11
 
@@ -346,7 +346,7 @@ Origin: Laptop; 17/11/2026, 01:48:01 Europe/Zagreb; event 76; requestId `1dd3ff7
 
 > ok, malo manje trash, više psihomodo
 
-Outcome: Reduced the trash-pop emphasis and requested Psihomodo; superseded by 15/17. See [decision](#music-and-audience-signals).
+Outcome: The sender asked for less trash-pop and for Psihomodo. Chats 15 and 17 replaced this direction. See [Music and audience signals](#music-and-audience-signals).
 
 ### Chat 12
 
@@ -354,7 +354,7 @@ Origin: Laptop; 17/11/2026, 01:48:38 Europe/Zagreb; event 80; requestId `fb80764
 
 > malo povećaj font ovog za dopisivanje
 
-Outcome: Native chat text and multiline composition were enlarged, ultimately to 29 px in the permanent 600 px panel. The later search-space request remains separate. See [decision](#native-interface).
+Outcome: The native chat text and the multiline composer were enlarged, in the end to 29 px in the 600 px panel that stays open. The later request for a larger search area (chat 175) is a separate entry. See [Native interface](#native-interface).
 
 ### Chat 15
 
@@ -362,7 +362,7 @@ Origin: Laptop; 17/11/2026, 01:59:48 Europe/Zagreb; event 95; requestId `a4326a8
 
 > daj malo prljavce i parni valjak
 
-Outcome: Requested Prljavo Kazalište and Parni Valjak, with no more Psihomodo. A matching block followed; later directions replaced this block. See [decision](#music-and-audience-signals).
+Outcome: The sender asked for Prljavo Kazalište and Parni Valjak and for an end to Psihomodo. A block of their songs followed, and later directions replaced it. See [Music and audience signals](#music-and-audience-signals).
 
 ### Chat 17
 
@@ -370,7 +370,7 @@ Origin: Laptop; 17/11/2026, 02:00:39 Europe/Zagreb; event 98; requestId `77f8895
 
 > prljavo kazaliste i parni valjak. dosta psihomoda
 
-Outcome: Requested Prljavo Kazalište and Parni Valjak, with no more Psihomodo. A matching block followed; later directions replaced this block. See [decision](#music-and-audience-signals).
+Outcome: The sender asked for Prljavo Kazalište and Parni Valjak and for an end to Psihomodo. A block of their songs followed, and later directions replaced it. See [Music and audience signals](#music-and-audience-signals).
 
 ### Chat 19
 
@@ -378,7 +378,7 @@ Origin: Laptop; 17/11/2026, 02:01:15 Europe/Zagreb; event 108; requestId `c1d37e
 
 > još veća slova, prostor za poruku više redova
 
-Outcome: Native chat text and multiline composition were enlarged, ultimately to 29 px in the permanent 600 px panel. The later search-space request remains separate. See [decision](#native-interface).
+Outcome: The native chat text and the multiline composer were enlarged, in the end to 29 px in the 600 px panel that stays open. The later request for a larger search area (chat 175) is a separate entry. See [Native interface](#native-interface).
 
 ### Chat 21
 
@@ -386,7 +386,7 @@ Origin: Laptop; 17/11/2026, 02:02:38 Europe/Zagreb; event 115; requestId `591159
 
 > što s ovim posveta? jel ide TTS interlude? stavi da bude seamless
 
-Outcome: Cancelled by 141 after unsuccessful live karaoke/dedication delivery. See [decision](#karaoke-and-spoken-dedications).
+Outcome: Chat 141 cancelled this request after the live karaoke and dedication attempts had failed. See [Karaoke and spoken dedications](#karaoke-and-spoken-dedications).
 
 ### Chat 23
 
@@ -394,7 +394,7 @@ Origin: Laptop; 17/11/2026, 02:03:24 Europe/Zagreb; event 117; requestId `c3b595
 
 > pomakni ono gore za traženje pjesama niže, unificiraj s ovim za slanje poruke. kad su browseri spojili search i navigation, zvali su to magic bar. go.
 
-Outcome: A bottom Magic box now combines message entry and song suggestions, with optional dedication after song selection. Draft restoration and fixed geometry were tested and deployed. See [decision](#native-interface).
+Outcome: A Magic box at the bottom combines message entry with song suggestions, and after a song is selected, the box accepts an optional dedication. Draft restoration and the fixed geometry of the layout were tested and deployed. See [Native interface](#native-interface).
 
 ### Chat 24
 
@@ -402,7 +402,7 @@ Origin: Laptop; 17/11/2026, 02:04:04 Europe/Zagreb; event 118; requestId `ad7905
 
 > iako sugeriraj da može posveta u magic boxu ako bude odabrana pjesma
 
-Outcome: A bottom Magic box now combines message entry and song suggestions, with optional dedication after song selection. Draft restoration and fixed geometry were tested and deployed. See [decision](#native-interface).
+Outcome: A Magic box at the bottom combines message entry with song suggestions, and after a song is selected, the box accepts an optional dedication. Draft restoration and the fixed geometry of the layout were tested and deployed. See [Native interface](#native-interface).
 
 ### Chat 25
 
@@ -410,7 +410,7 @@ Origin: Laptop; 17/11/2026, 02:04:14 Europe/Zagreb; event 119; requestId `a5fd25
 
 > pazina stabilnost layouta, horizontalnu i vertikalnu
 
-Outcome: A bottom Magic box now combines message entry and song suggestions, with optional dedication after song selection. Draft restoration and fixed geometry were tested and deployed. See [decision](#native-interface).
+Outcome: A Magic box at the bottom combines message entry with song suggestions, and after a song is selected, the box accepts an optional dedication. Draft restoration and the fixed geometry of the layout were tested and deployed. See [Native interface](#native-interface).
 
 ### Chat 27
 
@@ -418,7 +418,7 @@ Origin: Laptop; 17/11/2026, 02:07:17 Europe/Zagreb; event 124; requestId `f2ea1f
 
 > evidentiraj spotifzju onu prošlu, to nije bio parni valjak, neka random obrada
 
-Outcome: The exact wrong-audio recording was reported to Spotify Support, which confirmed recording the report. URI spotify:track:1U6Rt8JJ9gKcrLBmhNJZyp was excluded; no ticket number was supplied. See [decision](#spotify-observation-and-transport).
+Outcome: The exact recording with the wrong audio was reported to Spotify Support, and Support confirmed that it had recorded the report. URI spotify:track:1U6Rt8JJ9gKcrLBmhNJZyp was excluded from later selections. Support did not supply a ticket number. See [Spotify observation and transport](#spotify-observation-and-transport).
 
 ### Chat 29
 
@@ -426,7 +426,7 @@ Origin: Laptop; 17/11/2026, 02:09:34 Europe/Zagreb; event 132; requestId `f93bd3
 
 > probaj smanjiti latenciju dok odgovaraš na poruke, probaj koristiti subagenta s blokirajućim waitom koji će odmah biti probuđen. ako već nisi.
 
-Outcome: A dedicated listener on the existing blocking events endpoint was established. Later MCP timeouts delayed delivery; retained output and stable reply IDs recovered messages. See [decision](#listener-and-queue-events).
+Outcome: A dedicated listener was set up to wait on the existing blocking events endpoint. MCP timeouts later delayed delivery; the messages were recovered from the retained output, and the stable reply IDs made sure that a retried reply was posted once. See [Listener and queue events](#listener-and-queue-events).
 
 ### Chat 30
 
@@ -434,7 +434,7 @@ Origin: Laptop; 17/11/2026, 02:10:33 Europe/Zagreb; event 133; requestId `5caa20
 
 > titlovi rade vertikalni shift jer smanje/povećaju sliku. daj to malo ispeglaj
 
-Outcome: Photo/caption bounds were fixed and compared with caption-on/off frames. Later photo-size changes followed63/82/88/101;153 then disabled all photos. See [decision](#visuals-and-photographs).
+Outcome: The bounds of the photo and of its caption were fixed, and frames with the caption on and off were compared to check the fix. The photo size changed again after chats 63, 82, 88 and 101, and chat 153 then disabled all photos. See [Visuals and photographs](#visuals-and-photographs).
 
 ### Chat 31
 
@@ -442,7 +442,7 @@ Origin: Laptop; 17/11/2026, 02:11:16 Europe/Zagreb; event 134; requestId `6e578f
 
 > a mogao si malo i mijenjati vizuale. daj ih malo osvježi svakih pola sata-sat, ova kugla je već malo dosadna
 
-Outcome: The repeated sphere/Möbius act did not satisfy the requested variety promptly. City/waterfall replaced it, then151 shortened the act interval to 10 minutes and 153 requested party-only visuals. See [decision](#visuals-and-photographs).
+Outcome: The repeated sphere and Möbius act did not give the requested variety soon enough. City and waterfall visuals replaced it, then chat 151 shortened the act interval to 10 minutes and chat 153 asked for party visuals without photographs. See [Visuals and photographs](#visuals-and-photographs).
 
 ### Chat 40
 
@@ -450,7 +450,7 @@ Origin: Laptop; 17/11/2026, 02:37:43 Europe/Zagreb; event 161; requestId `72e397
 
 > složi karaoke (ono da nota ide slog po slog) za pjesmu koju ćeš dobiti za čas. zasad kreni pisati karaoke modul
 
-Outcome: Cancelled by 141 after unsuccessful live karaoke/dedication delivery. See [decision](#karaoke-and-spoken-dedications).
+Outcome: Chat 141 cancelled this request after the live karaoke and dedication attempts had failed. See [Karaoke and spoken dedications](#karaoke-and-spoken-dedications).
 
 ### Chat 41
 
@@ -458,7 +458,7 @@ Origin: Laptop; 17/11/2026, 02:38:00 Europe/Zagreb; event 162; requestId `f0c163
 
 > stavi da je enter slanje, ne ctrl+enter
 
-Outcome: Enter sends; Shift+Enter inserts a newline. Search-state geometry was stabilized. These behaviours were tested and deployed. See [decision](#native-interface).
+Outcome: Enter sends the message, and Shift+Enter inserts a newline. The layout keeps its geometry when the search state changes. These behaviours were tested and deployed. See [Native interface](#native-interface).
 
 ### Chat 44
 
@@ -468,7 +468,7 @@ Origin: Laptop; 17/11/2026, 02:39:36 Europe/Zagreb; event 165; requestId `78884c
 >
 > ovo je dosta useless poruka. daj samo stavi sivu seen kvačicu na laptopovu poruku
 
-Outcome: The generic delivery paragraph was replaced by a grey seen check. Later93 added a separate processing indicator. See [decision](#listener-and-queue-events).
+Outcome: A grey seen check mark replaced the generic delivery paragraph. Chat 93 later added a separate processing indicator. See [Listener and queue events](#listener-and-queue-events).
 
 ### Chat 46
 
@@ -478,7 +478,7 @@ Origin: Laptop; 17/11/2026, 02:40:29 Europe/Zagreb; event 168; requestId `b703a0
 >
 > dok se tipka, polje za search dosta flickera strukurno između "tražim pjesme" i ovog drugog
 
-Outcome: Enter sends; Shift+Enter inserts a newline. Search-state geometry was stabilized. These behaviours were tested and deployed. See [decision](#native-interface).
+Outcome: Enter sends the message, and Shift+Enter inserts a newline. The layout keeps its geometry when the search state changes. These behaviours were tested and deployed. See [Native interface](#native-interface).
 
 ### Chat 47
 
@@ -486,7 +486,7 @@ Origin: Laptop; 17/11/2026, 02:41:05 Europe/Zagreb; event 169; requestId `e0b4ee
 
 > ruzinavi brod, daleka obala je izbor za karaoke
 
-Outcome: Cancelled by 141 after unsuccessful live karaoke/dedication delivery. See [decision](#karaoke-and-spoken-dedications).
+Outcome: Chat 141 cancelled this request after the live karaoke and dedication attempts had failed. See [Karaoke and spoken dedications](#karaoke-and-spoken-dedications).
 
 ### Chat 48
 
@@ -494,7 +494,7 @@ Origin: Laptop; 17/11/2026, 02:41:22 Europe/Zagreb; event 170; requestId `3c4ebe
 
 > "tražim pjesme" ux je malo sranje, daj neki highlight, glađi scroll
 
-Outcome: Search highlighting and stable pending states were improved; the later expanded search and semantic lookup requests 175/186 remain under implementation at this inventory checkpoint. See [decision](#native-interface).
+Outcome: The search highlighting was improved, and the pending states were made stable. The later requests 175 and 186, for a larger search area, descriptive search and an exact search without a reasoning delay, have their own entries, and both were completed and deployed. See [Native interface](#native-interface).
 
 ### Chat 51
 
@@ -502,7 +502,7 @@ Origin: Laptop; 17/11/2026, 02:41:56 Europe/Zagreb; event 173; requestId `3f0b42
 
 > posveta ruzinavog broda je za antonija. reci mu da zgrabi mikrofon kad kreće.
 
-Outcome: Cancelled by 141 after unsuccessful live karaoke/dedication delivery. See [decision](#karaoke-and-spoken-dedications).
+Outcome: Chat 141 cancelled this request after the live karaoke and dedication attempts had failed. See [Karaoke and spoken dedications](#karaoke-and-spoken-dedications).
 
 ### Chat 54
 
@@ -510,7 +510,7 @@ Origin: Laptop; 17/11/2026, 02:43:15 Europe/Zagreb; event 176; requestId `3c5e37
 
 > još veći DPI scale ovog panela desno molim
 
-Outcome: Native chat text and multiline composition were enlarged, ultimately to 29 px in the permanent 600 px panel. The later search-space request remains separate. See [decision](#native-interface).
+Outcome: The native chat text and the multiline composer were enlarged, in the end to 29 px in the 600 px panel that stays open. The later request for a larger search area (chat 175) is a separate entry. See [Native interface](#native-interface).
 
 ### Chat 55
 
@@ -518,7 +518,7 @@ Origin: Laptop; 17/11/2026, 02:43:57 Europe/Zagreb; event 180; requestId `cf1ffc
 
 > plus prije nekih pola sata sam zatražio veću frekvenciju osvježavanja vizuala, a ti samo tučeš ovog mobiusa cijelo vrijeme i dalje
 
-Outcome: The repeated sphere/Möbius act did not satisfy the requested variety promptly. City/waterfall replaced it, then151 shortened the act interval to 10 minutes and 153 requested party-only visuals. See [decision](#visuals-and-photographs).
+Outcome: The repeated sphere and Möbius act did not give the requested variety soon enough. City and waterfall visuals replaced it, then chat 151 shortened the act interval to 10 minutes and chat 153 asked for party visuals without photographs. See [Visuals and photographs](#visuals-and-photographs).
 
 ### Chat 58
 
@@ -526,7 +526,7 @@ Origin: Laptop; 17/11/2026, 02:46:59 Europe/Zagreb; event 184; requestId `ad31a2
 
 > ps mikrofon ide direktno na bluetooth speaker, nemoj čačkati po zvuku na laptopu
 
-Outcome: The microphone goes directly to the Bluetooth speaker. Laptop microphone/output routing must be preserved; this constraint remains applicable during silent tests. See [decision](#karaoke-and-spoken-dedications).
+Outcome: The microphone goes directly to the Bluetooth speaker. The laptop's microphone and output routing must be left as they are, and this also applies during silent tests. See [Karaoke and spoken dedications](#karaoke-and-spoken-dedications).
 
 ### Chat 61
 
@@ -534,7 +534,7 @@ Origin: Laptop; 17/11/2026, 02:50:30 Europe/Zagreb; event 188; requestId `a3dea2
 
 > panel je cijelo vrijeme otvoren. nema escape
 
-Outcome: The panel remains open and Escape no longer hides it. Later176 assigns Escape a different, limited role: recall an unprocessed message. See [decision](#native-interface).
+Outcome: The panel stays open, and Escape does not hide it. Chat 176 later gave Escape a different, limited role: it recalls a message that has not been processed yet. See [Native interface](#native-interface).
 
 ### Chat 62
 
@@ -542,7 +542,7 @@ Origin: Laptop; 17/11/2026, 02:50:43 Europe/Zagreb; event 189; requestId `d278cf
 
 > spotify je novi proces, morat ćeš se ponovno nakačiti na njega
 
-Outcome: A reusable reconnect helper and active-device observation were implemented. Stale metadata is cleared on disconnect. Post-party unexpected playback209 is a separate unresolved report. See [decision](#spotify-observation-and-transport).
+Outcome: A reusable reconnect helper was implemented, and the service observes the active device. Stale metadata is cleared on disconnect. The unexpected playback after the party (chat 209) is a separate, unresolved report. See [Spotify observation and transport](#spotify-observation-and-transport).
 
 ### Chat 63
 
@@ -550,7 +550,7 @@ Origin: Laptop; 17/11/2026, 02:51:20 Europe/Zagreb; event 190; requestId `57a1ca
 
 > proširi slike koje se pojavljuju do dna. titlovi tvojih solilokvija neka idu preko njih
 
-Outcome: Photo treatment evolved to 75% of the free pane, centered, with captions over the image and the visualizer visible around it. These revisions were deployed;153 later turned photos off. See [decision](#visuals-and-photographs).
+Outcome: After several revisions, a photo took 75% of the free pane, centered, with its caption over the image and the visualizer visible around it. These revisions were deployed, and chat 153 later turned photos off. See [Visuals and photographs](#visuals-and-photographs).
 
 ### Chat 65
 
