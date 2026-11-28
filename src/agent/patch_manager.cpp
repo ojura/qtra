@@ -25,12 +25,14 @@ const char* describe(const PatchState state) noexcept
 
 PatchManager::~PatchManager()
 {
-    // The gateway is permanent and carries this record's slot address as an
-    // immediate, so the storage has to outlive whatever installed it. Freeing it
-    // here would leave every later call loading a destination out of released
-    // memory, and the manager going away is not a reason for the entry to stop
-    // working. So the record is released deliberately: it is unreachable
-    // afterwards and that is the intent, since nothing may ever reclaim it.
+    // A gateway in a prepared area contains this record's slot address as an
+    // immediate, and a thread can be between loading the destination and
+    // jumping at any moment, so the record has to outlive whatever installed
+    // it. Freeing it here would leave every later call loading a destination
+    // from released memory, and the manager going away is not a reason for the
+    // entry to stop working. So the unique_ptr lets go of the record without
+    // deleting it: the record is unreachable afterwards, on purpose, because it
+    // must stay allocated for the life of the process.
     (void)m_record.release();
 }
 
@@ -50,9 +52,9 @@ bool PatchManager::installGateway(const PatchSite& site,
                 "needs no further write";
         return false;
     }
-    // Before anything is written, because a record that cannot be attributed is
-    // worth nothing to whoever finds it later, and by then the bytes have
-    // changed.
+    // Checked before anything is written: a later reader of a record that
+    // cannot be attributed cannot tell what admitted the write, and by then the
+    // bytes have changed.
     if (!attributable(admission, error)) {
         return false;
     }
@@ -64,9 +66,9 @@ bool PatchManager::installGateway(const PatchSite& site,
     record->site = site;
     record->continuation = GatewayLayout::continuationAddress(site.patchAddress);
 
-    // Published before the gateway exists, so the first instruction that reads
-    // it already finds the original. An install that changes bytes and then
-    // fails still runs the original function.
+    // Stored before the gateway exists, so the first gateway instruction that
+    // reads the slot already finds the original. An install that changes bytes
+    // and then fails still runs the original function.
     record->slot.store(record->continuation, std::memory_order_release);
 
     const std::vector<std::uint8_t> gateway = encodeGateway(&record->slot, site.availableBytes);
@@ -75,24 +77,24 @@ bool PatchManager::installGateway(const PatchSite& site,
         return false;
     }
 
-    // Recorded before acquiring, so a refusal reports what it was judged
-    // against as well as a success.
+    // Recorded before acquire, so a refusal, like a success, reports the thread
+    // count at the time of the decision.
     m_threadsAtInstall = observedThreadCount();
 
-    // The bytes about to change, so a policy able to account for threads can
-    // check that none of them is standing inside them.
+    // The quiescer is given the bytes about to change, so a quiescer that
+    // accounts for threads can check that every thread is outside them.
     std::unique_ptr<QuiescenceLease> lease =
         quiescer.acquire(WriteRegion{site.patchAddress, gateway.size()}, error);
     if (lease == nullptr) {
         return false;
     }
 
-    // Everything between here and releasing is the write and what it needs,
-    // and none of it allocates. The site is checked again because everything
-    // above happened while the target was still running, and it is checked with
-    // the form that answers without saying why: a parked thread may hold the
-    // allocator's lock, so composing a sentence here would be waiting for a
-    // thread that is waiting for this one.
+    // Between here and releasing the lease, the code only checks the site
+    // again and makes the write, and it does not allocate. The site is checked
+    // again because everything above happened while the target was still
+    // running, and the check uses the form of siteAcceptsGateway that does not
+    // say why: a parked thread may hold the allocator's lock, so composing a
+    // sentence here would wait for a thread that is waiting for this one.
     const bool stillAcceptsGateway = siteAcceptsGateway(site);
     const TextWriteResult write = stillAcceptsGateway
         ? (writer != nullptr ? *writer : *m_write)
@@ -102,14 +104,15 @@ bool PatchManager::installGateway(const PatchSite& site,
     lease.reset();
 
     if (!stillAcceptsGateway) {
-        // Asked again now that everything is running, for the reason.
+        // Asked again, now that the threads are running, to get the reason.
         //
-        // The two forms ask the same questions in the same order, so this
-        // normally fills in why. It can still come back saying the site is fine:
-        // the threads are running again by now, and whatever made the site
-        // unacceptable can have been undone in between. Refusing with an empty
-        // error would leave a caller with a failure and nothing to print, so
-        // that case says what happened instead.
+        // The two forms of siteAcceptsGateway ask the same questions in the
+        // same order, so this call normally fills in the reason. It can still
+        // report that the site is acceptable: the threads are running again by
+        // now, and whatever made the site unacceptable can have been undone in
+        // between. Refusing with an empty error would leave the caller with a
+        // failure and no message, so in that case the error says what
+        // happened.
         if (siteAcceptsGateway(site, error)) {
             error = "the prepared area was not usable at the moment the write would have "
                     "happened, and it is usable again now, so nothing was written and there "
@@ -118,8 +121,8 @@ bool PatchManager::installGateway(const PatchSite& site,
         return false;
     }
 
-    // From here the bytes have changed, whatever the outcome, so what admitted
-    // that write is what describes the entry from now on.
+    // Once the write has changed the bytes, the admission of this write
+    // describes the entry from then on, whether or not the write completed.
     if (write.complete()) {
         m_installedUnder = admission;
         m_record = std::move(record);
@@ -132,16 +135,15 @@ bool PatchManager::installGateway(const PatchSite& site,
         return false;
     }
 
-    // The whole gateway was copied and the mapping could not be made executable
-    // again. There is no outcome here that copies part of an instruction
-    // stream, so the entry holds a complete, working gateway: its slot names
+    // The whole gateway was copied, and the mapping could not be made
+    // executable again. The writer does not copy part of an instruction
+    // stream, so the entry holds a complete, working gateway: its slot holds
     // the continuation, so the original function runs, and choosing a
     // replacement afterwards is a store like any other.
     //
-    // So this is an installed gateway with one thing wrong with it, and what is
-    // wrong is a page that should not be writable. Calling it a state needing
-    // the entry's bytes put back would say the bytes are wrong, which they are
-    // not.
+    // So this is an installed gateway with one fault: its page is still
+    // writable. A state that required putting the entry's bytes back would
+    // claim that the bytes are wrong, and they are correct.
     m_record = std::move(record);
     m_installedUnder = admission;
     m_mappingLeftWritable = true;
@@ -200,10 +202,11 @@ bool PatchManager::installRelocatedGateway(const ProloguePlan& plan,
 
     m_threadsAtInstall = observedThreadCount();
 
-    // The copy is what runs when nothing is selected, so it is what the word
-    // holds to begin with. Installing with the copy as the destination means
-    // the entry reaches the original function from the first instruction after
-    // the write, and binding a replacement afterwards is a store.
+    // The copy runs while the entry selects the original, so the word holds the
+    // copy's address from the start. Installing with the copy as the
+    // destination means that the entry reaches the original function from the
+    // first instruction after the write, and binding a replacement afterwards
+    // is a store.
     RelocatedPrologue installed;
     const bool wrote = installRelocatedPrologue(plan, nullptr, quiescer,
                                                 writer != nullptr ? *writer : *m_write,
@@ -217,15 +220,17 @@ bool PatchManager::installRelocatedGateway(const ProloguePlan& plan,
     record->site.entry = plan.entry;
     record->site.patchAddress = plan.patchAddress;
     record->site.availableBytes = plan.takenBytes;
-    // The jump written here reads its destination from a word, which is an
-    // indirect branch, so where the build asks for landing pads whatever it
-    // reaches has to begin with one. The plan keeping the function's own pad is
-    // what says this build asks for them, and bind checks each replacement
-    // against this.
+    // The jump at the entry reads its destination from a word, so it is an
+    // indirect branch, and where the build asks for landing pads, every
+    // destination of the jump has to begin with one. plan.keepsLandingPad is
+    // set when the plan keeps the function's own landing pad, and that shows
+    // that this build asks for landing pads; bind checks each replacement
+    // against requiresEndbr64.
     record->site.requiresEndbr64 = plan.keepsLandingPad;
     record->continuation = installed.original;
-    // Installing already left the word naming the copy, so nothing is stored
-    // here. Writing it again would give one fact two owners that could drift.
+    // The install already left the copy's address in the word, so the word is
+    // not stored again here: storing it here as well would make two places
+    // responsible for the word's value.
     record->selection = installed.selection;
 
     m_record = std::move(record);
@@ -234,8 +239,9 @@ bool PatchManager::installRelocatedGateway(const ProloguePlan& plan,
     m_state = PatchState::GatewayOriginal;
 
     if (!wrote) {
-        // The bytes changed and the mapping could not be put back. The entry
-        // works and reaches the original; a permission needs restoring.
+        // The bytes changed, and the mapping's permissions could not be put
+        // back. The entry works and reaches the original; only a permission
+        // needs restoring.
         m_mappingLeftWritable = true;
     }
     return true;
@@ -243,8 +249,8 @@ bool PatchManager::installRelocatedGateway(const ProloguePlan& plan,
 
 namespace {
 
-// One counter for every entry, so an id names one binding in the whole process
-// and a release needs nothing else to find it.
+// One counter for every entry, so an id identifies one binding in the whole
+// process, and a release finds the binding from the id alone.
 std::atomic<std::uint64_t> nextBinding{1};
 
 std::uint64_t nextBindingId() noexcept
@@ -275,13 +281,13 @@ bool PatchManager::prepareBinding(void* replacement,
         return false;
     }
 
-    // Against the site the gateway was installed at, which is the one the jump
-    // will actually be taken from.
+    // Checked against the site where the gateway was installed, because the
+    // jump is taken from that site.
     if (!replacementIsReachable(m_record->site, replacement, error)) {
         return false;
     }
 
-    // What this binding displaces, which is what a replacement chains to.
+    // The destination displaced by this binding; a replacement chains to it.
     const Generation* displaced = newestLive();
     binding.previous = displaced != nullptr ? displaced->replacement : m_record->continuation;
     binding.original = m_record->continuation;
@@ -422,9 +428,10 @@ PatchUnbindResult PatchManager::unbindWithResult(const std::uint64_t id,
             return PatchUnbindResult::NotLive;
         }
         generation.released = true;
-        // Recomputed from what is still live, so releasing something that was
-        // not selected leaves the slot alone and releasing the selected one
-        // falls back to the newest predecessor, not to the original.
+        // The selection is recomputed from the bindings that are still live, so
+        // releasing a binding that was not selected leaves the slot alone, and
+        // releasing the selected one falls back to the newest predecessor and
+        // not to the original.
         publishSelection();
         return PatchUnbindResult::Released;
     }

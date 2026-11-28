@@ -1,20 +1,23 @@
 #pragma once
 
-// Who owns the state behind a patched entry, and for how long.
+// PatchRegistry owns the state behind every patched entry, for the life of the
+// process.
 //
-// A gateway written into a function's entry loads its destination from a slot,
-// and that instruction stays in the text for as long as the process runs. The
-// storage the slot lives in can therefore never be reclaimed, and the same
-// holds for the bytes saved from an install that could not finish and for the
-// lease that install is still holding.
+// A gateway written into a function's entry loads its destination from a slot
+// in the entry's GatewayRecord, and a thread can be between that load and the
+// jump at any moment, also after a relocated gateway has been removed. So the
+// code does not free a record: freeing it would need proof that every thread
+// that loaded the slot has also taken the jump, and the code does not
+// establish that.
 //
-// So the owner has to outlive every caller that asks for a patch. A registry
-// that does makes that ownership instead of a leak: nothing has to remember not
-// to destroy a manager, because nothing holds one to destroy.
+// The owner of this state therefore has to outlive every caller that asks for
+// a patch. The registry is that owner. It holds each manager for the life of
+// the process and hands out references, so a caller does not have to remember
+// not to destroy a manager.
 //
-// This owns entry state and nothing else. Loaded modules have their own
-// lifetime, decided by who may still call into them, and putting the two in one
-// object would tie each to the other's rules.
+// The registry holds the state of patched entries only. The lifetime of a
+// loaded module depends on what may still call into it, and keeping modules
+// and entries in one object would tie each to the other's rules.
 
 #include "agent/entry_hotpatch.h"
 #include "agent/patch_manager.h"
@@ -30,8 +33,9 @@ namespace runtime_agent {
 
 class PatchRegistry final {
 public:
-    // Refused here as well as in PatchManager, so a registry cannot be built
-    // that will fail later on whichever entry is asked for first.
+    // A null writer is refused here as well as in PatchManager, so a registry
+    // with a null writer is refused when it is built and does not fail later,
+    // on the first entry asked for.
     explicit PatchRegistry(std::shared_ptr<TextWriter> writer = processTextWriter())
         : m_write(std::move(writer))
     {
@@ -43,43 +47,45 @@ public:
     PatchRegistry(const PatchRegistry&) = delete;
     PatchRegistry& operator=(const PatchRegistry&) = delete;
 
-    // The one registry the application uses, allocated once and never
-    // destroyed.
-    //
-    // Never destroyed on purpose. Running the destructor at exit would take
-    // the managers with it, and a manager still holding a recovery lease would
-    // release it, which is the one thing that state exists to prevent. Nothing
-    // else in the process is still running by then to benefit from the memory.
+    // The registry the process uses, allocated on first use and never
+    // destroyed, so every reference that forEntry hands out stays valid until
+    // the process ends, also while it exits. The memory is released with the
+    // rest of the process when it ends.
     [[nodiscard]] static PatchRegistry& instance();
 
-    // The manager for this entry, made on the first ask and kept afterwards.
+    // Returns the manager for this entry, created on the first call for the
+    // entry and kept afterwards.
     //
-    // Keyed by the entry, so two callers naming the same function get the same
-    // manager and cannot install two gateways over each other. A caller holds
-    // the reference for as long as it likes; it belongs to the registry.
+    // The map is keyed by the entry, so two callers that ask for the same
+    // function get the same manager, and they cannot install two gateways over
+    // each other. A caller may keep the reference for as long as it likes; the
+    // manager belongs to the registry.
     //
-    // Safe to call from any thread: the map is locked, and the reference stays
-    // valid however the map grows afterwards, because managers are separate
-    // allocations.
+    // The function is safe to call from any thread: the map is locked, and the
+    // reference stays valid however the map grows afterwards, because each
+    // manager is a separate allocation.
     //
-    // The lock covers finding and making a manager and nothing more. What a
-    // manager does once handed out, and what its status reports, are not
-    // guarded here, so one thread drives patching. That is a requirement and
-    // not an oversight: a write into an entry has to happen on a thread allowed
-    // to write it, which no lock in this class could establish.
+    // The lock only covers finding and creating a manager. A manager's
+    // operations after it is handed out, and its status, are not guarded here,
+    // so patching has to run on one thread. The requirement comes from
+    // the write: a write into an entry has to happen on a thread that is
+    // allowed to write it, and a lock in this class does not establish that,
+    // because it only orders the callers of the registry.
     [[nodiscard]] PatchManager& forEntry(void* entry);
 
-    // Whether anything is known about this entry yet, which is a question about
-    // the registry and not about the entry's condition.
+    // Returns whether the registry has created a manager for this entry. That
+    // is a question about the registry and not about the entry's condition: a
+    // manager can exist for an entry without a gateway.
     [[nodiscard]] bool knows(void* entry) const;
 
-    // Every entry a manager has been made for, for reporting.
+    // Returns every entry that has a manager, for reporting.
     [[nodiscard]] std::vector<void*> entries() const;
 
 private:
-    // Guards the map only. What a manager does once handed out is the caller's
-    // to order: a write into an entry has to happen on a thread that may write
-    // it, which is a stronger requirement than any lock here could express.
+    // Guards the map only. The caller orders a manager's operations after the
+    // manager is handed out: a write into an entry has to happen on a thread
+    // that may write it, and that requirement is stronger than a lock here
+    // could express.
     mutable std::mutex m_mutex;
     std::shared_ptr<TextWriter> m_write;
     std::unordered_map<void*, std::unique_ptr<PatchManager>> m_managers;

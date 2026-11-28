@@ -4,9 +4,8 @@ namespace runtime_agent {
 
 PatchRegistry& PatchRegistry::instance()
 {
-    // Allocated once and never deleted. See the note in the header: the text
-    // of this process refers to storage this owns, and a destructor at exit
-    // would release a recovery lease that is deliberately still held.
+    // Allocated once and never deleted, so the managers stay valid until the
+    // process ends (instance() in patch_registry.h).
     static PatchRegistry* const registry = new PatchRegistry();
     return *registry;
 }

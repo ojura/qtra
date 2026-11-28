@@ -1,8 +1,10 @@
 #pragma once
 
-// Owns what is installed at an entry and which replacement it currently names.
-// Knows nothing about the application it patches: it is handed a resolved site,
-// an untyped replacement address, and something that can stop execution.
+// PatchManager owns the gateway installed at one entry and the bindings made
+// through it, and it selects the entry's destination from those bindings. Its
+// code does not depend on the application being patched: it is given a
+// resolved site, an untyped replacement address, and a quiescer that can stop
+// execution.
 
 #include "agent/entry_hotpatch.h"
 #include "agent/gateway_record.h"
@@ -22,13 +24,16 @@
 
 namespace runtime_agent {
 
-// The entry's own condition, which is separate from what is driving the
-// application. A gateway naming its continuation runs the original function, so
-// an entry can be rewritten and the original still be what executes.
+// The state of one entry's bytes and of its selection. A gateway that selects
+// its continuation runs the original function (GatewayOriginal), so an entry
+// can be rewritten while the original function is still what executes.
 //
-// There is no way back to NoGateway once a gateway is installed. Removing it
-// would need another code write with all the same hazards, and a caller asking
-// to stop a replacement is not asking for that.
+// Releasing every binding returns the entry to GatewayOriginal and leaves the
+// gateway installed: removing it would need another code write with the same
+// hazards as the install, and a caller that asks to stop a replacement is not
+// asking for that. removeGateway takes a relocated gateway out on request and
+// returns the entry to NoGateway; a gateway in a prepared area stays (see
+// removeGateway).
 enum class PatchState {
     NoGateway,
     GatewayOriginal,
@@ -37,16 +42,18 @@ enum class PatchState {
 
 [[nodiscard]] const char* describe(PatchState state) noexcept;
 
-// What a caller gets back when it binds a replacement.
+// The result of binding a replacement.
 struct PatchBinding {
     std::uint64_t id = 0;
 
-    // Reaches the original function without going through the gateway again, so
-    // a replacement can call it. Under CET it is a valid landing pad.
+    // The address that reaches the original function without going through
+    // the gateway again, so a replacement can call it. Under CET it begins with
+    // ENDBR64, so it is a valid target of an indirect branch.
     void* original = nullptr;
 
-    // What this binding displaced, which is the original when nothing else was
-    // selected. A replacement that wants to chain calls this.
+    // The destination this binding displaced: the original function when no
+    // other replacement was selected. A replacement that chains to the one
+    // before it calls this.
     void* previous = nullptr;
 };
 
@@ -56,8 +63,8 @@ enum class PatchUnbindResult {
     WrongOwner,
 };
 
-// What releasing a binding would do, asked without releasing it, so a caller
-// can check a whole set before changing any of it.
+// The answer to whether a binding can be released, given without releasing it,
+// so a caller can check a whole set before changing any member of it.
 enum class PatchUnbindCheck {
     Releasable,
     NotLive,
@@ -70,23 +77,26 @@ struct PatchStatus {
     void* replacement = nullptr;
     void* slotAddress = nullptr;
 
-    // What the write that installed the gateway was admitted under, from the
-    // moment it happened. Absent before anything is written.
+    // The admission of the write that installed the gateway, as recorded when
+    // the write happened. Empty until a gateway is installed, and again after
+    // removeGateway.
     std::optional<LiveTextWriteAdmission> installedUnder;
-    // Absent when the count could not be read, which is a different thing from
-    // a process with no threads.
+    // The process's thread count when the gateway was installed. Absent when
+    // the count could not be read, and that is different from a count of zero:
+    // a live process always has at least one thread.
     std::optional<std::size_t> threadsAtInstall;
 
-    // Whether the page the gateway is on is still writable, because making it
-    // executable again failed after the bytes were copied.
+    // Whether the page that holds the gateway is still writable, because
+    // making it executable again failed after the bytes were copied.
     //
-    // The gateway itself is complete and correct: the write that changed the
-    // bytes either copies all of them or none. So this is an entry that works
-    // and a permission that should be put back, which needs no code write and
-    // nothing stopped.
+    // The gateway itself is complete and correct, because the write copies
+    // either all of its bytes or none of them. So the entry works, and only a
+    // permission has to be put back; that needs neither a code write nor a
+    // stop.
     bool mappingLeftWritable = false;
 
-    // Whose replacement is selected. Zero when the original is running.
+    // The binding whose replacement is selected, and the module that owns it.
+    // Zero when the entry selects the original.
     std::uint64_t selectedBinding = 0;
     std::uint64_t selectedOwner = 0;
     std::size_t liveBindings = 0;
@@ -94,15 +104,17 @@ struct PatchStatus {
 
 class PatchManager final {
 public:
-    // What does the writing is given, so a test can reach the state where the
-    // copy has happened and the mapping has not been put back without the
-    // product carrying a way to ask for that.
-    // Shares ownership of its writer, so the writer cannot go before the
-    // manager does. What a gateway leaves behind outlasts everything that asked
-    // for the install.
-    // Refuses a null writer in every build. An assert would leave the release
-    // build dereferencing it on the first write, which is the build where a
-    // failed install matters most.
+    // The writer is passed in, so a test can reach the state where the bytes
+    // were copied and the mapping was not made executable again, and the
+    // product does not need a way to request that state.
+    //
+    // The manager shares ownership of its writer, so the writer is not
+    // destroyed before the manager. The state left behind by a gateway outlasts
+    // every caller that asked for the install.
+    //
+    // A null writer is refused with an exception in every build. An assert
+    // would let a release build dereference the null writer on the first
+    // write, and the release build is where a failed install matters most.
     explicit PatchManager(std::shared_ptr<TextWriter> writer = processTextWriter())
         : m_write(std::move(writer))
     {
@@ -114,30 +126,31 @@ public:
     PatchManager(const PatchManager&) = delete;
     PatchManager& operator=(const PatchManager&) = delete;
 
-    // Writes nothing, and does not free the gateway's record. A manager holding
-    // a lease because an install could not be finished would otherwise resume
-    // execution by being destroyed, which is the one thing that state exists to
-    // prevent, and freeing the record would leave the installed gateway loading
-    // from released storage.
+    // Does not write, and does not free the gateway's record: the installed
+    // gateway keeps loading its destination from the record after the manager
+    // is gone, so freeing the record would leave every later call loading from
+    // released storage.
     ~PatchManager();
 
-    // Writes the gateway into the entry. The one operation here that changes
-    // bytes, so it is the only one that takes what admitted a write and the
-    // only one that needs execution stopped.
+    // Writes the gateway into the entry. installGateway,
+    // installRelocatedGateway and removeGateway are the operations here that
+    // change bytes, so they are the ones that take a quiescer, and the two
+    // install methods also take the admission of the write.
     //
-    // Valid only with no gateway. A replacement is not required: installing
-    // early, before anything wants to replace the function, is a write and
-    // nothing else, and there is no coverage question to ask yet.
+    // Valid only while the entry has no gateway. A replacement is not
+    // required: installing early, before anything wants to replace the
+    // function, is only a write, and the coverage question does not arise yet.
     //
-    // A write that changes the bytes and cannot make the mapping executable
-    // again leaves a complete, working gateway on a page that is still
-    // writable. That is reported and is not a failure: nothing here copies part
-    // of an instruction stream, so there is no half-written entry to recover
-    // from, and putting the permissions back needs no code write and no stop.
+    // A write that changes the bytes and then fails to make the mapping
+    // executable again leaves a complete, working gateway on a page that is
+    // still writable. That is reported and is not a failure: the writer copies
+    // either the whole gateway or none of it, so the entry is not left
+    // half-written, and putting the permissions back needs neither a code
+    // write nor a stop.
     //
-    // writer, when given, does this one write in place of the manager's own,
-    // for a caller whose way of keeping threads out of the bytes is the write
-    // itself (SpinAndDrain).
+    // writer, when given, makes this one write in place of the manager's own
+    // writer, for a caller whose way of keeping threads out of the bytes is the
+    // write itself (SpinAndDrain).
     [[nodiscard]] bool installGateway(const PatchSite& site,
                                       const LiveTextWriteAdmission& admission,
                                       Quiescer& quiescer,
@@ -146,43 +159,49 @@ public:
 
     // Installs at an entry that reserved no space, by moving its opening
     // instructions and writing a jump that reads its destination from a word
-    // placed near it.
+    // placed near the entry.
     //
-    // The same arrangement installGateway leaves behind, reached a different
-    // way. Afterwards nothing here can tell them apart: choosing what runs is
-    // one aligned store into a word, releasing falls back to what ran before,
-    // and a replacement chains by calling what the word held. So bind, unbind
-    // and the generation rules are shared and not repeated.
+    // The result works like the arrangement left behind by installGateway,
+    // and the code after the install treats the two alike: choosing the code
+    // that runs is one aligned store into a word, releasing falls back to the
+    // destination selected before, and a replacement chains by calling the
+    // word's previous destination. So bind, unbind and the generation rules
+    // are shared and not repeated.
     //
-    // What differs is what the original is. A prepared entry continues into the
-    // rest of its own function; this one continues into a copy of the
-    // instructions that were moved, which then continues into the rest.
+    // The two differ in the original. A prepared entry's continuation runs the
+    // rest of its own function; a relocated entry's continuation is a copy of
+    // the moved instructions, and the copy then jumps into the rest of the
+    // function.
     [[nodiscard]] bool installRelocatedGateway(const ProloguePlan& plan,
                                                const LiveTextWriteAdmission& admission,
                                                Quiescer& quiescer,
                                                std::string& error,
                                                TextWriter* writer = nullptr);
 
-    // Selects which code the entry reaches, and records who asked.
+    // Selects the destination of the entry's jump, and records the owner of
+    // the binding.
     //
-    // Requires a gateway, and writes no bytes: one aligned store into the slot,
-    // where every call reads the old destination or the new one. So it takes no
-    // admission and no quiescer. A caller reading this line knows no text is at
-    // stake, which is what separating it from installation is for.
+    // Requires a gateway, and does not write code: it makes one aligned store
+    // into the slot, and every call reads either the old destination or the
+    // new one. So it takes neither an admission nor a quiescer. A reader of a
+    // call to bind knows that the function's text does not change, and that is
+    // the reason binding is separate from installation.
     //
-    // owner identifies the module the binding belongs to, so a release can be
-    // checked against it and so nothing can unbind somebody else's work.
+    // owner identifies the module that owns the binding, so a release can be
+    // checked against it: unbind refuses a caller that does not own the
+    // binding.
     [[nodiscard]] bool bind(void* replacement,
                             std::uint64_t owner,
                             PatchBinding& binding,
                             std::string& error);
 
-    // bind in two steps, for a caller that has to hand the original and the
-    // previous destination to the replacement before any call can reach it,
-    // or that selects several entries together. prepare checks and fills
-    // binding and changes nothing; commit selects. Nothing else may bind or
-    // release this entry in between, which holds because one thread drives
-    // patching (patch_registry.h).
+    // prepareBinding and commitBinding do what bind does in two steps, for a
+    // caller that has to give the original and the previous destination to the
+    // replacement before any call can reach it, or that selects several
+    // entries together. prepareBinding checks and fills binding and does not
+    // change any state; commitBinding selects. The entry must not be bound or
+    // released by anything else in between, and that holds because patching
+    // runs on one thread (patch_registry.h).
     [[nodiscard]] bool prepareBinding(void* replacement,
                                       PatchBinding& binding,
                                       std::string& error) const;
@@ -191,37 +210,43 @@ public:
     [[nodiscard]] PatchUnbindCheck checkUnbind(std::uint64_t id,
                                                std::uint64_t owner) const noexcept;
 
-    // The bindings still live, oldest first, with the module that owns each.
+    // The bindings that are still live, oldest first, each with the module that
+    // owns it.
     [[nodiscard]] std::vector<std::pair<std::uint64_t, std::uint64_t>> liveBindings() const;
 
-    // Takes a relocated gateway out again, putting the function's own opening
-    // bytes back, when nothing is bound through it. The copy and the word stay
-    // mapped, since a thread can still be inside them; the entry is then
-    // pristine, and a later bind installs afresh. A prepared entry's gateway
-    // stays: its area is NOPs, which no write that keeps threads out can cover.
+    // Takes a relocated gateway out again, when every binding through it has
+    // been released, and puts the function's own opening bytes back. The copy
+    // and the word stay mapped, because a thread can still be inside them; the
+    // entry is then in its original state (NoGateway), and a later bind
+    // installs a new gateway. A gateway in a prepared area stays, and every
+    // later bind there is a store. Taking it out would put the area's
+    // one-byte NOPs back, and SpinAndDrain refuses to write over a one-byte
+    // first instruction, so the next bind there would need a write at a
+    // request boundary.
     [[nodiscard]] bool removeGateway(Quiescer& quiescer, TextWriter* writer, std::string& error);
 
-    // Whether this binding id was handed out here. Ids are unique across every
-    // entry in the process, so the id alone finds its entry.
+    // Returns whether this manager handed out the binding id. Ids are unique
+    // across every entry in the process, so the id alone finds its entry.
     [[nodiscard]] bool holds(std::uint64_t id) const noexcept;
 
-    // The next id from the one counter every binding takes its id from, an
-    // entry's or a slot's (GotRegistry, through PatchService), so an id names
-    // one binding in the whole process.
+    // Returns the next id from the counter shared by every binding, whether
+    // of an entry or of a slot (GotRegistry, through PatchService), so an id
+    // identifies one binding in the whole process.
     [[nodiscard]] static std::uint64_t takeBindingId() noexcept;
 
     // Releases one binding.
     //
-    // Bindings form a stack, and releasing out of order is safe: a binding that
-    // is not the selected one leaves the slot alone, and one that is selects the
-    // nearest predecessor still live. Without that, an old module letting go
-    // would overwrite a replacement chosen after it.
+    // Bindings form a stack, and releasing them out of order is safe: releasing
+    // a binding that is not selected leaves the slot alone, and releasing the
+    // selected one selects the nearest predecessor that is still live.
+    // Otherwise an old module that releases its binding would overwrite a
+    // replacement chosen after it.
     [[nodiscard]] PatchUnbindResult unbindWithResult(std::uint64_t id,
                                                      std::uint64_t owner,
                                                      std::string& error);
 
-    // Convenience for callers that only distinguish success from failure. The
-    // adapter uses unbindWithResult so ABI results do not depend on error prose.
+    // For callers that only distinguish success from failure; unbindWithResult
+    // returns the reason as a PatchUnbindResult.
     [[nodiscard]] bool unbind(std::uint64_t id, std::uint64_t owner, std::string& error);
 
     [[nodiscard]] PatchStatus status() const;
@@ -232,23 +257,24 @@ public:
         return m_state == PatchState::GatewayReplacement;
     }
 
-    // Where a replacement reaches the original without re-entering the gateway.
+    // The address where a replacement reaches the original without entering
+    // the gateway again.
     [[nodiscard]] void* continuation() const noexcept;
 
 private:
     friend class PatchService;
 
-    // PatchService prepares capacity and final destinations before publishing
-    // a set, then commits only the metadata here. It publishes the selection
-    // words together, at the service level.
+    // PatchService reserves capacity and computes the final destinations
+    // before it publishes a set, and then records only the bookkeeping here.
+    // PatchService publishes the selection words of the set together.
     void reserveBinding();
     void recordBinding(const PatchBinding& binding, void* replacement, std::uint64_t owner) noexcept;
     void recordRelease(const std::unordered_set<std::uint64_t>& ids) noexcept;
     [[nodiscard]] std::atomic<void*>* selectionWord() noexcept;
     [[nodiscard]] void* destinationWithout(const std::unordered_set<std::uint64_t>& ids) const noexcept;
 
-    // One replacement somebody bound. Kept for the life of the process: the code
-    // it names is in a module that is never unloaded, and a thread can be
+    // One bound replacement. Kept for the life of the process: the
+    // replacement's code is in a module that stays loaded, and a thread can be
     // between the slot load and the jump at any instant.
     struct Generation {
         std::uint64_t id = 0;
@@ -257,7 +283,8 @@ private:
         bool released = false;
     };
 
-    // The newest binding still live, or nothing when they have all gone.
+    // The newest binding that is still live, or null when every binding has
+    // been released.
     [[nodiscard]] const Generation* newestLive(
         const std::unordered_set<std::uint64_t>* excluded = nullptr) const noexcept;
     void publishSelection() noexcept;
@@ -265,17 +292,19 @@ private:
     PatchState m_state = PatchState::NoGateway;
     std::shared_ptr<TextWriter> m_write;
 
-    // What the gateway was written under, kept for reporting.
+    // The admission of the write that installed the gateway, kept for
+    // reporting.
     std::optional<LiveTextWriteAdmission> m_installedUnder;
 
-    // What a relocated install left behind, when the entry was reached that
-    // way. Kept because the copy stays mapped and its address is what a
-    // replacement chains to.
+    // The result of a relocated install, when the entry was redirected that
+    // way. It is kept because the copy stays mapped and a replacement chains
+    // to the copy's address.
     std::optional<RelocatedPrologue> m_relocated;
 
-    // Whether the page the gateway sits on is still writable, because putting
-    // its permissions back failed after the bytes were copied. The gateway
-    // itself is complete: nothing here copies part of one.
+    // Whether the page that holds the gateway is still writable, because
+    // putting its permissions back failed after the bytes were copied. The
+    // gateway itself is complete, because the writer copies either all of it
+    // or none of it.
     bool m_mappingLeftWritable = false;
 
     std::unique_ptr<GatewayRecord> m_record;
