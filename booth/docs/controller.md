@@ -319,57 +319,66 @@ fires and the finale shows, and the model lists `confetti` among the rule's
 
 ## On the stage
 
-- Each robot is a resource of its own. A delivery takes its robot when it sets
-  off and keeps it until the robot is off stage again, so a new delivery waits
-  instead of replacing the one in progress, and the robot is gone from its mark
-  meanwhile. `/robot <ime>` waits for the robot it names, and its run says so,
-  for example `čeka: VIV`; `/dostava` and the playlist's news take the next free
-  robot in turn, and `/posveta` prefers EagleRed.
-- A robot that has arrived waits at the left of the centre, lined up in the
-  order the robots set off, until the centre is free; it then moves in, tells
-  its message for 6.5 seconds, hands the centre on and leaves. A photograph
-  takes the centre before a waiting robot and keeps it for its whole time.
-- A service cue waits for the caption on screen to finish, an aside included.
-  The stage offers an aside only while the band is free and the scene is awake,
-  at least 42 seconds after the last service cue.
-- In the quiet scene, commands that name what they want, such as `/robot`,
-  `/dostava`, `/posveta`, `/natpis` and `/odbrojavanje`, work as before.
+- Each robot is a resource of its own. A delivery takes its robot when the
+  robot sets off and keeps it until the robot is off stage again, so a new
+  delivery that needs a busy robot waits and does not replace the delivery in
+  progress, and the robot is away from its mark meanwhile. `/robot <ime>` waits
+  for the robot given as `<ime>`, and its run says so, for example `čeka: VIV`.
+  `/dostava` and the playlist's news take the next free robot in turn, and
+  `/posveta` takes EagleRed when it is free, and otherwise the next free robot.
+- A robot that has arrived waits at the left of the centre until the centre is
+  free, lined up with the other waiting robots in the order of their departures.
+  It then moves in, tells its message for 6.5 seconds, hands the centre on and
+  leaves. A photograph takes the centre before a waiting robot and keeps it for
+  the photograph's whole time.
+- A service cue waits until the caption on screen, an aside included, has
+  finished. The stage offers an aside only while the band is free and the scene
+  is awake, at least 42 seconds after the last service cue.
+- In the quiet scene, `/robot`, `/dostava`, `/posveta`, `/natpis` and
+  `/odbrojavanje` work as they do in the awake scene, because their rules do not
+  read `awake`.
 - A newer `/odbrojavanje` cuts the running countdown short without a finale,
   and the old run writes `prekinuto novim odbrojavanjem` on its console.
-- While Spotify is out of service, the playback button and the playback
-  shortcuts are disabled, and `/pauza`, `/dalje` and `/natrag` are refused with
-  ⊗ Spotify; while one playback command waits for its confirmation, the others
-  are refused with the job that holds Spotify named.
+- While Spotify is out of service, the playback shortcuts are disabled, and the
+  playback button and the shortcut buttons look disabled once the wait has
+  lasted long enough to show (`scene::Fade::Wait`); a press before then does not
+  send a request. `/pauza`, `/dalje` and `/natrag` are refused with ⊗ Spotify.
+  While one playback command waits for its confirmation, the others are
+  refused, and the refusal gives the job that holds Spotify.
 - While speech is off, a line for `/reci` or `/posveta` goes on screen as a
-  caption and is not sent to the mixer, and its run names ⊗ govor.
-- The cannons fire one volley at a time, and the dance draws one volley at a
-  time: the cannons stay busy until a volley's pieces have fallen (4.6 s on
-  the act's clock, `Burst::life` in `booth/stage/dance.cpp`), and a `/konfeti`
-  during a volley waits for them instead of cutting them off in the air.
+  caption and is not sent to the mixer, and its run writes ⊗ govor.
+- The cannons fire one volley at a time, because the dance draws one volley at
+  a time: the cannons stay busy until a volley's pieces have fallen (4.6 s on
+  the act's clock, `Burst::life` in `booth/stage/dance.cpp`), so a `/konfeti`
+  during a volley waits for the pieces to land and does not cut them off in the
+  air.
 
 ## Waits in the party's model
 
 With the stage's and the dance's rules, the controller's wait relation has four
-arcs, one from each robot to the stage centre: a robot holds itself from the
-moment it sets off, and when it has arrived it waits for the centre. The
-centre's holders, a robot telling its message and a photograph, need only their
-own completion to release it, so the relation is acyclic, `circularWaits` is
-empty and every rule stays in the rule base. `G_W` is all zeros, because the
-rules that release a resource do not take one. A live edit can change both, so
-read `waits`, `circularWaits` and `matrices.Gw` from the running stage. How the
-party's net stands to the paper's class RFL1 is in [the
-reference](../../docs/discrete-events.md#avoidance-by-limiting-work-in-progress).
+arcs, one from each robot to the stage centre: a delivery holds its robot from
+the moment the robot sets off, and once the robot has arrived, the delivery
+waits for the centre while it still holds the robot. The centre's holders, a
+robot telling its message and a photograph, need only their own completion to
+release it, so the relation is acyclic, `circularWaits` is empty and every rule
+stays in the rule base. `G_W` is all zeros, because the rules that release a
+resource do not take one. A live edit can change both the relation and `G_W`,
+so read `waits`, `circularWaits` and `matrices.Gw` from the running stage. The
+party's net is outside the paper's class RFL1, because its scene and transport
+conditions are read arcs and a delivery holds its robot across the arrive, tell
+and leave jobs ([the
+reference](../../docs/discrete-events.md#avoidance-by-limiting-work-in-progress)).
 
-## Reading it from the running stage
+## Reading the controller from the running stage
 
-The stage reports a summary of the controller in every run's result as `des`:
-the `port` and the `engineObject` by address, the engine's version, `structure`,
-`steps`, the number of jobs, resources, inputs and rules, the jobs with parts in
-progress or complete (`active`), the inputs with waiting events (`waiting`), the
-resources that are held (`held`) and out of service (`outOfService`), the
-conditions that are off (`conditionsOff`), the controller's `problems`, the
-`ruleFile` and the `overlays`. A run request with `"desModel": true` adds the
-whole status as `desModel` ([Reading a running
+Every run's result includes a summary of the controller as `des`: the addresses
+of the `port` and the `engineObject`, the engine's version (`engine`), the
+counters `structure` and `steps`, the numbers of jobs, resources, inputs and
+rules, the jobs with parts in progress or complete (`active`), the inputs with
+waiting events (`waiting`), the resources that are held (`held`) and out of
+service (`outOfService`), the conditions that are off (`conditionsOff`), the
+controller's `problems`, the `ruleFile` and the `overlays`. A run request with
+`"desModel": true` adds the whole status as `desModel` ([Reading a running
 controller](../../docs/discrete-events.md#reading-a-running-controller)):
 
 ```sh
@@ -377,29 +386,34 @@ python3 tools/agentctl.py --socket /run/user/1000/larics-dj-qtra.sock \
   run --name 'LARICS / LYRICS party stage' --request '{"desModel": true}'
 ```
 
-In the Magic box, `/pravila` counts the rules in force, those an overlay set and
-those left out (`Pravila na snazi: …, uživo izmijenjena: …, izostavljena: …`),
-and writes each of the controller's problems as a warning. `/pravila <tekst>`
-lists every rule whose key or text contains the text, as `key: text`. The
-endpoint gives the same model to a program on the agent socket ([The agent's
-endpoint](../../docs/discrete-events.md#the-agents-endpoint)), and the seventh
-dance act draws it ([The board](#the-board)).
+In the Magic box, `/pravila` counts the rules in force, the rules set by an
+overlay and the rules left out
+(`Pravila na snazi: …, uživo izmijenjena: …, izostavljena: …`), and writes each
+of the controller's problems as a warning.
+`/pravila <tekst>` lists every rule whose key or text contains the text, as
+`key: text`. The agent's endpoint gives the same model to a program on the agent
+socket ([The agent's endpoint](../../docs/discrete-events.md#the-agents-endpoint)),
+and the seventh dance act draws the model ([The board](#the-board)).
 
-## Changing the party's rules while it runs
+## Changing the party's rules while the stage runs
 
-The stage names the controller's rule file: the run request's `rulesFile`, or
-`des-rules.json` beside the commands file, which the launcher makes
-`booth/plugins/des-rules.json`. The engine reads it as the overlay of the source
-`file`, and the desk says what each reading did: `Pravila iz des-rules.json su
-na snazi.`, the same with the engine's notes after it, or `Pravila iz
-des-rules.json nisu primijenjena:` with the errors, in Croatian. A run request
-with `rules`, and `sets` in the file's format, sets the overlay of the source
-`agent` and returns the engine's answer as `rulesEdit`; the endpoint's `overlay`
-verb sets the same overlay when the request leaves out `source`. The mechanism's
-rules for edits are in [The rule base as
-data](../../docs/discrete-events.md#the-rule-base-as-data). A set has to be
-defined in the document that uses it: the stage's set `R` belongs to the stage's
-own block of rules.
+The stage tells the engine which rule file to watch: the file given as the run
+request's `rulesFile`, or else `des-rules.json` beside the commands file. With
+the launcher's commands file, `booth/plugins/magic-commands.json`, the rule file
+is `booth/plugins/des-rules.json`. The engine reads the rule file as the overlay
+of the source `file`, and after each reading the desk reports the result in
+Croatian: `Pravila iz des-rules.json su na snazi.`, the same words with the
+engine's notes after a semicolon, or
+`Pravila iz des-rules.json nisu primijenjena:` followed by the errors. A run request with `rules`, and
+optionally `sets`, in the file's format sets the overlay of the source `agent`,
+and the run's result includes the engine's answer as `rulesEdit`. The
+endpoint's `overlay` verb sets the same overlay when its request leaves out
+`source`. [The rule base as
+data](../../docs/discrete-events.md#the-rule-base-as-data) describes how the
+engine applies an edit. A set applies only in the block or the overlay document
+that defines it. The stage's set `R` is defined in the stage's own block of
+rules, so an overlay that uses `{R}` defines `R` again in its `sets`, as the
+example below does.
 
 To fire the confetti cannons whenever a robot is home from a delivery, save this
 in `booth/plugins/des-rules.json`:
@@ -410,17 +424,18 @@ in `booth/plugins/des-rules.json`:
 ```
 
 The overlay replaces the stage's four `home` rules by key with rules that also
-feed the dance's `confetti` input. A moment after the save the desk says
+feed the dance's `confetti` input. A moment after the save, the desk shows
 `Pravila iz des-rules.json su na snazi.`, and `/pravila home` lists the four
-rules with their new text; their `source` is `file`, and they keep their family
-`home.{R}` and their bindings. The robots on the lane go on where they are; the
-next robot to come home is released by its new rule, which feeds an event to
-`confetti`, and the dance's `fire` rule takes it with the cannons. Sent as a run
-request instead, with the same `rules` and `sets`, the edit answers
+rules with their new text. Their `source` is `file`, and they keep their family
+`home.{R}` and their bindings. Robots already on the lane continue their
+deliveries. The next robot to come home is released by its new rule; that rule
+feeds an event to `confetti`, and the dance's `fire` rule takes the event
+together with the cannons. When the same `rules` and `sets` are sent in a run
+request, the run's result includes
 `"rulesEdit": {"applied": true, "errors": [], "notes": []}`. Saving `{"rules":
-{}}` takes the edit back, and the stage's own `home` rules return. An edit with
-an error in any rule is refused whole, and the overlay the file had before
-stays in force. A rule set to `null` is switched off.
+{}}` removes the file's overlay, and the stage's own `home` rules apply again.
+An edit with an error in any rule is refused whole, and the file's previous
+overlay stays in force. A rule set to `null` is switched off.
 
 ## The board
 
