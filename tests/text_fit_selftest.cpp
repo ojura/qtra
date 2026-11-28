@@ -1,11 +1,11 @@
-// Checks the shared text-fitting rule of include/demo/text_fit.h: text shrinks
-// to its minimum size before it is cut, a cut ends on a whole word with "…",
-// a word longer than a line is cut inside, formatted parts are measured as
-// drawn and keep their characters through a cut, wrapped lines break where a
-// sentence ends and then in a slight comb or inverse comb at the same size and
-// line count, and the drawn
-// lines stay inside the box whenever one line at the minimum size is not taller
-// than the box.
+// This test checks the shared text-fitting rule of include/demo/text_fit.h:
+// text shrinks, down to its minimum size, before it is cut; a cut ends on a
+// whole word with "…"; a word longer than a line is cut inside the word;
+// formatted parts are measured as drawn and keep their characters through a
+// cut; wrapped lines break where a sentence ends, and then in a slight comb or
+// inverse comb, at the same size and line count; and the drawn lines stay
+// inside the box whenever the box is at least as high as one line at the
+// minimum size and at least as wide as a wide glyph with the ellipsis.
 #include "demo/text_fit.h"
 
 #include <QGuiApplication>
@@ -24,7 +24,9 @@ void check(bool condition, const char* what, const QString& detail = {})
 }
 QFont font(int pixels) { QFont result(QStringLiteral("DejaVu Sans")); result.setPixelSize(pixels); return result; }
 
-// Every laid-out line stays inside the box and the block inside its bounds.
+// checkInside() checks that the layout and the fit agree on the line count,
+// that every laid-out line stays inside the box, and that the box contains the
+// fit's bounds.
 void checkInside(const text_fit::Fit& fit, const QString& label)
 {
     const auto laid = text_fit::layout(fit);
@@ -79,8 +81,11 @@ int main(int argc, char** argv)
     check(broken.lines == 2 && !broken.shortened, "line breaks are kept", QString::number(broken.lines));
     check(text_fit::lines(broken) == QStringLiteral("Prvi red\nDrugi red"), "lines() returns the laid-out lines", text_fit::lines(broken));
 
-    // Where a sentence ends: a full stop, "!", "?" or "…" before closing quotes,
-    // followed by a capital; not an ordinal, an initial or a comma.
+    // endsSentence() tells whether a sentence ends between two words: the
+    // first word ends in a full stop, "!", "?" or "…", before any closing
+    // quotes, and the next word starts with a capital. A full stop after an
+    // ordinal or an initial does not end a sentence, and a comma does not
+    // either.
     using text_fit::detail::endsSentence;
     check(endsSentence(u"došao.", u"Koreografija:"), "a full stop before a capital ends a sentence");
     check(endsSentence(u"kraj!", u"Sad"), "an exclamation mark ends a sentence");
@@ -90,8 +95,8 @@ int main(int argc, char** argv)
     check(!endsSentence(u"riječ,", u"Dalje"), "a comma does not end a sentence");
     check(!endsSentence(u"došao.", u"koreografija"), "a sentence ends only before a capital");
 
-    // Two sentences that wrap to two lines break between the sentences, at the
-    // size and line count the text fits at anyway.
+    // Two sentences that wrap to two lines break between the sentences, and
+    // the size and line count stay as the fit chose them.
     const QString first = QStringLiteral("Dress code: ono u čemu si došao.");
     const QString second = QStringLiteral("Koreografija: ono što se upravo dogodilo.");
     const QFontMetricsF caption(font(40));
@@ -104,9 +109,10 @@ int main(int argc, char** argv)
     check(sentences.sentenceBreaks == 1, "the fit counts its sentence break", QString::number(sentences.sentenceBreaks));
     checkInside(sentences, QStringLiteral("sentences"));
 
-    // Without a sentence end, wrapped lines come out in a slight comb or inverse
-    // comb: their widths step by part of combSpread of the box, and the last
-    // line does not hold one word left over from a full first line.
+    // Without a sentence end, wrapped lines come out in a slight comb or
+    // inverse comb: the widths of the two lines differ by more than a quarter
+    // of combSpread times the box width, and the last line holds more than one
+    // word, so a full first line does not leave a single word over.
     const auto lineWidths = [](const text_fit::Fit& fit) {
         QList<double> widths;
         const auto laid = text_fit::layout(fit);
@@ -130,15 +136,16 @@ int main(int argc, char** argv)
     const QFontMetricsF plainMetrics(font(30));
     const double countingBox = plainMetrics.horizontalAdvance(counting.left(counting.lastIndexOf(QLatin1Char(' ')))) + 2;
     checkComb(text_fit::fit(counting, font(30), QRectF(0, 0, countingBox, 200), flags, 2, 30), QStringLiteral("counting"));
-    // The caption that wrapped to two lines of one length on the stage.
+    // Without the comb, this caption from the stage wraps to two lines of the
+    // same length.
     const QString refrain = QStringLiteral("Refren je jedino mjesto na kojem se cijela ekipa složi bez zapisnika i sastanka za usuglašavanje.");
     const QFontMetricsF captionMetrics(font(40));
     checkComb(text_fit::fit(refrain, font(40), QRectF(0, 0, captionMetrics.horizontalAdvance(refrain) * .58, 200), flags, 2, 40),
               QStringLiteral("refrain"));
 
-    // Formats take part in the measuring: a bold key makes the text wider, and
-    // a cut keeps the spacing between groups, so the formats still cover the
-    // same characters and the ellipsis belongs to the group that was cut.
+    // Formats take part in the measuring: a bold key makes the text wider. A
+    // cut keeps the spacing between groups, so the formats still cover the
+    // same characters, and the ellipsis belongs to the group that was cut.
     QTextLayout::FormatRange key; key.start = 0; key.length = 8; key.format.setFontWeight(QFont::Bold);
     const QString hint = QStringLiteral("Ctrl+Tab  qtra ↔ Spotify");
     const double regularWidth = text_fit::fit(hint, font(24), QRectF(0, 0, 2000, 40), Qt::AlignLeft, 1, 24).bounds.width();
@@ -152,12 +159,14 @@ int main(int argc, char** argv)
           "formats are kept within the cut text");
     checkInside(tight, QStringLiteral("formats"));
 
-    // A box lower than one line at the minimum size cannot hold the text.
+    // A box lower than one line at the minimum size does not hold the text,
+    // and the fit reports that.
     const auto tiny = text_fit::fit(QStringLiteral("Nema mjesta"), font(30), QRectF(0, 0, 300, 6), flags, 1, 20);
     check(!tiny.fits, "a box lower than one line reports that the text does not fit");
 
-    // Random texts and boxes: the lines stay inside whenever one line at the
-    // minimum size fits the box's height.
+    // With random texts and boxes, the lines stay inside the box whenever the
+    // box holds one line at the minimum size (the comment before the check
+    // gives the exact condition).
     QRandomGenerator random(20261120);
     const QStringList vocabulary{QStringLiteral("robot"), QStringLiteral("refren"), QStringLiteral("Ž"), QStringLiteral("LARICS"),
         QStringLiteral("dobrodošli,"), QStringLiteral("ples"), QStringLiteral("Navines"), QStringLiteral("—"),
@@ -173,8 +182,9 @@ int main(int argc, char** argv)
         const int lines = 1 + random.bounded(4);
         const auto result = text_fit::fit(text, font(design), box, alignment, lines, minimum, random.bounded(2) ? 0 : 4);
         const QString label = QStringLiteral("round %1: %2 in %3x%4").arg(round).arg(text.left(40)).arg(box.width()).arg(box.height());
-        // The box has to hold one line at the minimum size, at least as wide as
-        // a wide glyph and the ellipsis: lines cannot break inside a glyph.
+        // The box has to hold one line at the minimum size and be at least as
+        // wide as a wide glyph with the ellipsis, because a line cannot break
+        // inside a glyph.
         const QFontMetricsF least(font(minimum));
         if (least.height() <= box.height() && least.horizontalAdvance(QStringLiteral("W…")) <= box.width()) {
             check(result.fits, "a box that holds one minimum line holds the fit", label);
@@ -183,7 +193,8 @@ int main(int argc, char** argv)
         }
         check(result.lines <= lines || !result.fits, "never more lines than allowed", label);
         if (!result.shortened) {
-            // Whole, apart from spaces made line breaks.
+            // The text is whole, apart from spaces that became line
+            // separators.
             QString whole = result.text;
             for (qsizetype i = 0; i < whole.size() && i < text.size(); ++i)
                 if (whole[i] == QChar::LineSeparator && text[i] == QLatin1Char(' ')) whole[i] = QLatin1Char(' ');

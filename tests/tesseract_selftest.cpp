@@ -1,9 +1,11 @@
-// Checks the tesseract's maths without Qt or a display: that its rotations
-// stay rotations, that its projections land where they should, and above all
-// that its slices are the solids they should be. A slice is a convex
-// polyhedron built face by face from the cells it cuts, so every one is
-// checked to be closed, convex, outward-facing and made of faces that each
-// lie in one cell, at the canonical cuts and at two thousand random ones.
+// This test checks the tesseract's maths (snippets/tesseract_math.h) without
+// Qt or a display: that its rotations stay rotations, that its projections
+// send known points to the expected places, and above all that its slices are
+// the expected solids. A slice is a convex polyhedron built face by face, with
+// one face from each cell cut by the hyperplane, so every slice is checked to
+// be closed, convex, outward-facing and made of faces that each lie in one
+// cell. The test checks the ten cuts listed in canonicalSlices() (cell, face,
+// edge or corner first) and two thousand random ones.
 
 #include "tesseract_math.h"
 
@@ -49,7 +51,8 @@ struct Rng {
 
 double determinant(const tesseract::M4& r)
 {
-    // Laplace expansion along the first row, with 3x3 minors.
+    // determinant() uses the Laplace expansion along the first row, with 3x3
+    // minors.
     const auto minor3 = [&](const int skipColumn) {
         std::array<std::array<double, 3>, 3> m{};
         for (int i = 1; i < 4; ++i) {
@@ -92,8 +95,9 @@ void rotationsStayRotations()
     check(worstOrthogonality < 1e-12, format("500 rotations stay orthonormal (worst %.1e)", worstOrthogonality));
     check(worstDeterminant < 1e-12, format("and keep orientation, determinant 1 (worst %.1e)", worstDeterminant));
 
-    // A Clifford double rotation moves every point: none of the vertices
-    // stays where it was.
+    // A Clifford double rotation, by equal angles in two orthogonal planes,
+    // moves every point except the centre, so each vertex moves away from
+    // where it was.
     std::array<double, tesseract::planeCount> clifford{};
     clifford[tesseract::XW] = 0.7;
     clifford[tesseract::YZ] = 0.7;
@@ -150,7 +154,10 @@ void projections()
           "an arc's midpoint stays on the sphere, equally far from both ends");
 }
 
-// Everything a slice must be, whatever it is.
+// Soundness records each property that every slice must have, whatever solid
+// it is: closed, with an Euler characteristic of 2, convex, with
+// outward-facing faces, with each face's corners in its cell, and with one
+// face per cell.
 struct Soundness {
     bool closed = true;
     bool euler = true;
@@ -180,7 +187,7 @@ Soundness sound(const tesseract::Slice& s)
     for (const tesseract::SliceFace& face : s.faces) {
         r.oneFacePerCell = r.oneFacePerCell && cells.insert(face.cell).second;
         const int axis = tesseract::cellAxis(face.cell);
-        // Every corner of a face lies in the cell it is listed for.
+        // Every corner of a face must lie in the face's cell.
         const double sign = tesseract::cellSign(face.cell);
         const std::size_t n = face.corners.size();
         for (std::size_t k = 0; k < n; ++k) {
@@ -189,8 +196,8 @@ Soundness sound(const tesseract::Slice& s)
             edgeUses[{std::min(a, b), std::max(a, b)}] += 1;
             r.inCells = r.inCells && std::fabs(s.points4[a][axis] - sign) < 1e-9;
         }
-        // The face's own normal from its winding, and every point of the
-        // solid on its inner side.
+        // The face's normal comes from its winding, and every point of the
+        // solid must lie on the face's inner side.
         V3 normal{};
         for (std::size_t k = 0; k < n; ++k) {
             const V3 p = s.points[face.corners[k]];
@@ -218,7 +225,8 @@ bool allSound(const Soundness& r)
     return r.closed && r.euler && r.convex && r.outward && r.inCells && r.oneFacePerCell;
 }
 
-// The lengths of a slice's edges: their spread says whether it is regular.
+// edgeRange() returns the shortest and the longest edge length of a slice; the
+// two are equal for a regular solid.
 std::pair<double, double> edgeRange(const tesseract::Slice& s)
 {
     double lo = 1e9;
@@ -275,9 +283,10 @@ void canonicalSlices()
               std::string(c.what) + ": " + name + (c.regular ? format(", edges %.4f to %.4f", lo, hi) : ""));
     }
 
-    // Halfway from the middle to the four-corner cut, the truncated
-    // tetrahedron is the Archimedean one, with every edge the same length: the
-    // cut trims a third off each edge of the tetrahedron it would otherwise be.
+    // Halfway from the middle to the four-corner cut, the slice is the
+    // Archimedean truncated tetrahedron, with every edge the same length: a
+    // tetrahedron with each corner cut off a third of the way along every
+    // edge.
     const tesseract::Slice quarter = cut(corner, 0.25);
     const auto [lo, hi] = edgeRange(quarter);
     check(hi - lo < 1e-9, format("and there every edge is the same length, the Archimedean one (%.4f to %.4f)", lo, hi));
@@ -285,8 +294,9 @@ void canonicalSlices()
     const tesseract::Slice middle = cut(corner, 0.0);
     check(tesseract::usedPoints(middle) == 6,
           "the octahedron's six corners are six of the tesseract's own vertices, each counted once");
-    // Through the middle face first, the hyperplane holds two of the
-    // tesseract's squares whole, and each is one face of the solid, not two.
+    // A face-first cut through the middle contains two of the tesseract's
+    // squares whole, and each square becomes one face of the solid, although
+    // two cells share it.
     const tesseract::Slice prism = cut(face, 0.0);
     check(prism.faces.size() == 6 && tesseract::usedPoints(prism) == 8,
           format("a cut containing whole squares counts each once: %.0f faces, %.0f corners",
