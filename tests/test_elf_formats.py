@@ -263,14 +263,17 @@ tls: .quad 0
 
     def test_section_index_selects_each_same_named_relocation_target(self):
         obj = self.assemble(''' .section data_words,"aw",@progbits,unique,1
-.quad first
+.quad first, later
 .section data_words,"aw",@progbits,unique,2
 .quad second
 ''')
         image = elf.Image(obj.read_bytes())
         first, second = [s for s in image.sections if s.name == 'data_words']
         self.assertEqual([(r.applies_to, r.offset, r.symbol_name) for r in image.relocations()],
-                         [(first.index, 0, 'first'), (second.index, 0, 'second')])
+                         [(first.index, 0, 'first'), (first.index, 8, 'later'), (second.index, 0, 'second')])
+        self.assertEqual([(r.offset, r.symbol_name) for r in image.relocations_at(first.index, {8, 16})],
+                         [(8, 'later')])
+        self.assertEqual([r.symbol_name for r in image.relocations_at(second.index, {0})], ['second'])
 
     def test_extended_program_count_comes_from_section_zero(self):
         obj = self.assemble('.text\nf: ret\n')

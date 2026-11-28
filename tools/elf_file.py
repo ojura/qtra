@@ -276,10 +276,15 @@ class Image:
                                      s['sh_flags'], s['sh_addr'], s['sh_offset'], s['sh_size'], s['sh_link'],
                                      s['sh_entsize'], s['sh_info'], s['sh_addralign']))
         for s in found:
-            if s.type not in (SHT_NULL, SHT_NOBITS):
+            if s.size and s.type not in (SHT_NULL, SHT_NOBITS):
                 _range(s.offset, s.size, len(self.data), s.name or f"section {s.index}")
-            if s.link >= len(found) or s.type in (SHT_RELA, SHT_REL) and s.info >= len(found):
+            if s.link >= len(found):
                 raise ElfError(f"{s.name} refers outside the section table")
+            if s.type in (SHT_RELA, SHT_REL) and s.size:
+                if s.info >= len(found) or self._elf['e_type'] == 'ET_REL' and not s.info:
+                    raise ElfError(f"{s.name} does not identify its target section")
+                if found[s.link].type not in (SHT_SYMTAB, SHT_DYNSYM):
+                    raise ElfError(f"{s.name} does not identify its symbol table")
         return found
 
     @cached_property
@@ -287,7 +292,8 @@ class Image:
         with _parsing("the ELF program headers"):
             result = list(self._elf.iter_segments())
         for seg in result:
-            _range(seg['p_offset'], seg['p_filesz'], len(self.data), str(seg['p_type']))
+            if seg['p_filesz']:
+                _range(seg['p_offset'], seg['p_filesz'], len(self.data), str(seg['p_type']))
             if seg['p_type'] == 'PT_LOAD' and seg['p_filesz'] > seg['p_memsz']:
                 raise ElfError("a PT_LOAD file extent is larger than its memory extent")
         return result
@@ -450,20 +456,47 @@ class Image:
                     raise ElfError(f"{table}: the word at {address:#x} does not fit in PT_LOAD memory")
                 yield Relocation(table, 0, address, R_X86_64_RELATIVE, None, '', int.from_bytes(raw, 'little'))
 
+    def _section_rela(self, table: Section, offsets: set[int] | None = None) -> Iterator[Relocation]:
+        syms = self._symbol_table(table.link)
+        def symbol_at(i: int) -> Symbol:
+            return self._resolve(syms, i)
+        for at, info, add in self._rela(table.offset, table.size, table.entry_size, table.name):
+            if offsets is None or at in offsets:
+                yield self._resolve_rela(at, info, add, table.name, table.info, symbol_at)
+
+    def relocations_at(self, section_index: int, offsets: set[int]) -> list[Relocation]:
+        """Read relocations of the requested fields in one ET_REL section.
+        r_offset counts uncompressed bytes, including in compressed DWARF.
+        Filtering before creating records bounds storage by the number of hits."""
+        self._require_x64()
+        if self._elf['e_type'] != 'ET_REL' or not 0 < section_index < len(self.sections):
+            raise ElfError("section-relative relocation offsets need a target section of a relocatable object")
+        result = []
+        for table in self.sections:
+            if table.info != section_index or not offsets:
+                continue
+            if table.type == SHT_RELA:
+                result.extend(self._section_rela(table, offsets))
+            elif table.type == SHT_REL and table.size:
+                raise ElfError(f"{table.name}: implicit-addend REL relocations are not implemented for x86-64 objects")
+        return result
+
     def relocations(self) -> list[Relocation]:
         """Read relocation sections in file order, including link-time records."""
         self._require_x64()
         found = []
         for s in self.sections:
             if s.type == SHT_RELA:
-                entries = self._symbol_table(s.link)
-                found.extend(self._resolve_rela(at, info, add, s.name, s.info, lambda i: self._resolve(entries, i))
-                             for at, info, add in self._rela(s.offset, s.size, s.entry_size, s.name))
+                found.extend(self._section_rela(s))
             elif s.type == SHT_RELR:
                 found.extend(self._packed(s.offset, s.size, s.entry_size, s.name))
             elif s.type == SHT_REL and s.size:
                 raise ElfError(f"{s.name}: implicit-addend REL relocations are not implemented for x86-64 objects")
         return found
+
+    def debug_info(self):
+        """DWARF from these bytes, with references resolved using this image's symbols."""
+        return _debug_info(self)
 
     def loader_relocations(self) -> list[Relocation]:
         """Read just the tables listed by PT_DYNAMIC. Retained relocations
@@ -634,35 +667,25 @@ def _apply_debug_table(image: Image, table: Section, target: Section, dest, size
         value = addend + (image._resolve(syms, idx).value if idx else 0)
         if name in ('R_X86_64_PC32', 'R_X86_64_PC64'):
             value -= target.address + at
+        bits = value % (1 << 64)
+        if name == 'R_X86_64_32' and bits >= (1 << 32):
+            raise ElfError(f"{table.name}: {value} does not fit an unsigned 32-bit field")
+        if name in ('R_X86_64_32S', 'R_X86_64_PC32') and (1 << 31) <= bits < (1 << 64) - (1 << 31):
+            raise ElfError(f"{table.name}: {value} does not fit a signed 32-bit field")
         struct.pack_into('<Q' if width == 8 else '<I', dest, at, value % (1 << (8 * width)))
 
 
-def relocated_debug_sections(data: bytes) -> bytes:
-    """Apply section relocations to the file bytes of an uncompressed object."""
-    image = Image(data)
-    _check_debug_format(image)
-    if image._elf['e_type'] != 'ET_REL':
-        return data  # the linker already applied even the relocations retained by --emit-relocs
-    patched = bytearray(data)
-    for t in image.sections:
-        if t.type in (SHT_RELA, SHT_REL):
-            target = image.sections[t.info]
-            if target.name.startswith('.debug_'):
-                if target.flags & SH_FLAGS.SHF_COMPRESSED:
-                    raise ElfError(f"{target.name} is compressed; use the uncompressed DWARF section stream")
-                _apply_debug_table(image, t, target, memoryview(patched)[target.offset:target.offset + target.size],
-                                   target.size)
-    return bytes(patched)
-
-
 def debug_info(data: bytes):
+    return Image(data).debug_info()
+
+
+def _debug_info(image: Image):
     """Return self-contained DWARF with its section references resolved.
 
     pyelftools decodes ELF compression and supplies a stream for each logical
     DWARF section. Relocation offsets refer to that stream, not to offsets in
     the compressed file. sh_info selects the exact target section.
     """
-    image = Image(data)
     _check_debug_format(image)
     with _parsing('DWARF section data'):
         dwarf = image._elf.get_dwarf_info(relocate_dwarf_sections=False, follow_links=False)
