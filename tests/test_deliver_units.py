@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
 import deliver_units  # noqa: E402
+from inline_set import Use  # noqa: E402
 
 BASE = r"""
 struct Shape { int side; int depth; };
@@ -552,7 +553,7 @@ class RefusedEntries(unittest.TestCase):
 
     @staticmethod
     def use(how: str, function: str | None) -> object:
-        return deliver_units.Use(function, 0, how, ".data.rel.ro")
+        return Use(function, 0, how, ".data.rel.ro")
 
     def test_every_outcome(self) -> None:
         outcome = deliver_units.refused_entry_outcome

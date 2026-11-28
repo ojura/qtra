@@ -40,7 +40,6 @@ import json
 import os
 import pathlib
 import re
-import shlex
 import struct
 import subprocess
 import sys
@@ -86,11 +85,10 @@ from inline_patch import (  # noqa: E402
     run_module,
     split_scope,
     split_signature,
-    text_section,
     object_constant,
     object_file,
 )
-from inline_set import HostImage, HostSymbol, Use, compute_set, entry_refusals, host_evidence  # noqa: E402
+from inline_set import HostImage, HostSymbol, compute_set, entry_refusals, host_evidence  # noqa: E402
 
 ANALYSIS_OPTIONS = ["-ffunction-sections", "-fdata-sections", "-g0"]
 # Options without optimization, for deciding what changed in source (step 3).
