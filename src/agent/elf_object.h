@@ -1,31 +1,35 @@
 #pragma once
 
-// ELF files and the functions of loaded objects.
+// This file reads ELF files and finds the functions of loaded objects.
 //
-// One reader for every ELF file the agent opens: the interface record of a
-// module (module_interface.cpp) is one of its sections, and the functions the
-// planner relocates are found in its symbol tables. One resolver from a name
-// to a function, with one rule: the dynamic symbol table first, then the
-// object's .symtab, which also holds local functions (static ones, those in
-// an anonymous namespace, and those a version script hides).
+// ElfFile is the one reader for every ELF file the agent opens: a module's
+// interface record (module_interface.cpp) is one of the module's sections, and
+// the functions relocated by the planner are found in the symbol tables.
+// resolveFunction is the one resolver from a name to a function, and it
+// applies one rule: the dynamic symbol table first, then the object's .symtab.
+// The .symtab also holds local functions: static functions, functions in an
+// anonymous namespace, and functions hidden by a version script.
 //
-// The .symtab is not mapped by the loader, so it is read from the file the
-// object was mapped from. That file is found from the mapping that contains
-// the address (/proc/self/maps), opened through /proc/self/map_files where
-// the process may (an unprivileged process lacks CAP_CHECKPOINT_RESTORE, and
-// the kernel then refuses with EPERM), through /proc/self/exe for the main
-// program, and otherwise by the path on the maps line. What was opened is
-// used only when its device and inode are the mapping's and its build-id note
-// is the one in the loaded image's memory, so a file replaced by a rebuild,
-// by copy and rename or by a write in place is refused, never read for the
-// symbols of another build. If the verified file lacks .symtab, GNU build-ID
-// and debuglink paths are searched for a companion with the loaded build ID.
-// When the runtime ELF gives a debuglink CRC, the companion must match it too.
+// The loader does not map the .symtab, so it is read from the file behind the
+// object's mapping. The mapping that contains the address (/proc/self/maps)
+// identifies that file. The file is opened through /proc/self/map_files when
+// the process is allowed to (opening a map_files link needs
+// CAP_CHECKPOINT_RESTORE, and an unprivileged process lacks it, so the kernel
+// refuses with EPERM), through /proc/self/exe for the main program, and
+// otherwise by the path on the maps line. The opened file is used only when
+// its device and inode match the mapping's and its build-id note matches the
+// one in the loaded image's memory. So a file replaced by a rebuild, by copy
+// and rename or by a write in place is refused, and the symbols of one build
+// are not read from the file of another. When the verified file lacks a
+// .symtab, the GNU build-id path and the debuglink paths are searched for a
+// separate debug file with the loaded build id. When the runtime ELF has a
+// .gnu_debuglink section, the debug file must also match its CRC.
 //
-// Plain C++ and libc, so a module compiles it in to resolve a function the
-// host's find_symbol does not answer (a local function of another object, or
-// one of several of the same name). Reading a request's JSON into a
-// FunctionRequest is in function_json.h, which uses Qt Core.
+// The code uses only C++ and libc, so a module can compile it in to resolve a
+// function when the host's find_symbol does not find it (a local function of
+// another object, or one of several functions with the same name).
+// function_json.h reads a request's JSON into a FunctionRequest, and it uses
+// Qt Core.
 
 #include <cstddef>
 #include <cstdint>
@@ -39,8 +43,8 @@ namespace runtime_agent {
 
 struct ElfSymbol {
     std::string name;
-    // The value in the file: for a function, its virtual address in the file,
-    // to which the object's load bias is added.
+    // The value in the file: for a function, its virtual address in the file.
+    // Adding the object's load bias gives its address in the process.
     std::uint64_t value = 0;
     std::uint64_t size = 0;
     unsigned char type = 0;     // STT_*
@@ -50,7 +54,7 @@ struct ElfSymbol {
 
 class ElfFile {
 public:
-    // The whole file, read from an open descriptor; name is for messages.
+    // Reads the whole file from an open descriptor; name is used in messages.
     [[nodiscard]] static ElfFile fromDescriptor(int descriptor, const std::string& name);
     [[nodiscard]] static ElfFile fromPath(const std::string& path);
 
@@ -58,18 +62,22 @@ public:
     [[nodiscard]] const std::string& error() const noexcept { return m_error; }
     [[nodiscard]] const std::string& name() const noexcept { return m_name; }
 
-    // The bytes of the first section of this name, or false when there is none.
+    // Copies the bytes of the first section with this name, and returns false
+    // when the file lacks such a section.
     [[nodiscard]] bool section(const char* name, std::string& bytes) const;
     [[nodiscard]] bool hasSection(const char* name) const;
 
-    // Every symbol of the symbol table section of this name (".symtab" or
-    // ".dynsym"), empty when there is none.
+    // Returns every symbol of the symbol table section with this name
+    // (".symtab" or ".dynsym"), or an empty list when the file lacks that
+    // section.
     [[nodiscard]] std::vector<ElfSymbol> symbols(const char* table) const;
 
-    // The GNU build-id note as lowercase hex, empty when the file has none.
+    // Returns the GNU build-id note as lowercase hex, or an empty string when
+    // the file lacks one.
     [[nodiscard]] std::string buildId() const;
 
-    // The GNU debuglink CRC-32 of the exact bytes read from the file.
+    // Returns the CRC-32 of the bytes read from the file, computed as for a
+    // GNU debuglink.
     [[nodiscard]] std::uint32_t debugLinkCrc() const;
 
 private:
@@ -92,7 +100,7 @@ private:
     std::size_t m_names = 0;
 };
 
-// A loaded object, and what was read from the file it is mapped from.
+// A loaded object, and the data read from its file.
 struct LoadedObject {
     // The path on the maps line, or the main program's file.
     std::string path;
@@ -101,8 +109,9 @@ struct LoadedObject {
     std::uintptr_t bias = 0;
     // The build id in the loaded image's memory, as hex.
     std::string buildId;
-    // Where symbols were read: "map_files", "exe", "path", or the debug
-    // companion's discovery method and path. Empty on failure; see readError.
+    // How the file with the symbols was opened: "map_files", "exe" or "path",
+    // or, for a separate debug file, how it was found and its path. Empty on
+    // failure; readError gives the reason.
     std::string openedBy;
     std::string readError;
     bool hasSymtab = false;
@@ -110,24 +119,27 @@ struct LoadedObject {
     std::vector<ElfSymbol> functions;
 };
 
-// The loaded object an address is in, with its .symtab read once and kept
-// (objects are never unloaded). Null with error set when the address is in
-// no loaded object. A file that could not be read gives an object whose
-// readError says why; that object is not kept, so the next lookup reads again.
+// Returns the loaded object that contains an address, with its .symtab read
+// once and kept (the host does not unload objects). Returns null with error
+// set when the address is outside every loaded object. When the file cannot
+// be read, the returned object's readError holds the reason; that object is
+// not kept, so the next lookup reads the file again.
 [[nodiscard]] std::shared_ptr<const LoadedObject> loadedObjectAt(const void* address,
                                                                 std::string& error);
 
-// The 8-byte words the file of the loaded object holding `object` has at each
-// of `addresses` (addresses in this process, inside that object), as the
-// linker wrote them, before the loader relocated anything: what a relative
-// relocation packed without an addend (DT_RELR) adds the load bias to. The
-// file is the one the object was mapped from, opened and checked as for its
-// symbols. False with error set when the file cannot be read or an address is
-// not in a part of a loadable segment the file holds.
+// Reads the 8-byte words at each of `addresses` (addresses in this process,
+// inside the loaded object that holds `object`) from that object's file, as
+// the linker wrote them, before the loader relocated anything. A packed
+// relative relocation (DT_RELR) stores only the word's position, and the
+// loader adds the load bias to the word's value in the file. The file is
+// opened and checked as for its symbols. Returns false with error set when
+// the file cannot be read, or when an address is outside the part of a
+// loadable segment stored in the file.
 [[nodiscard]] bool fileWordsAt(const void* object, const std::vector<std::uintptr_t>& addresses,
                                std::vector<std::uint64_t>& words, std::string& error);
 
-// Read exactly size bytes from the verified backing file at a loaded address.
+// Reads exactly size bytes at a loaded address from the object's verified
+// file.
 [[nodiscard]] bool fileBytesAt(std::uintptr_t address, std::size_t size,
                                std::vector<unsigned char>& bytes, std::string& error);
 
@@ -136,70 +148,80 @@ struct FunctionSymbol {
     const void* entry = nullptr;
     std::size_t size = 0;
     std::string name;
-    // ".dynsym" or ".symtab": where the name and extent came from.
+    // ".dynsym" or ".symtab": the table that gave the name and the size.
     std::string table;
-    // The symbol's value in the file, which is how a request names one of
-    // several local functions of the same name.
+    // The symbol's value in the file. A request gives this offset to select
+    // one of several local functions with the same name.
     std::uint64_t offset = 0;
     std::shared_ptr<const LoadedObject> object;
-    // Other functions of the object's .symtab that are copies of this one
+    // Other functions in the object's .symtab that are copies of this one
     // made by the compiler (name.constprop.N, name.isra.N, name.part.N,
-    // name.lto_priv.N, or the function this one is a copy of). Calls into
-    // them do not pass through this entry.
+    // name.lto_priv.N), or the original function when this one is itself such
+    // a copy. Calls into them do not pass through this entry.
     std::vector<std::string> clones;
 };
 
-// The function whose entry is at address: from the dynamic symbol table when
-// it names a function there, and otherwise from the .symtab of the object
-// the address is mapped from. False with error saying why there is none: the
-// address is inside a function and not at its entry, in no function, in a
-// function of size 0, in a compiler-made fragment (.cold) that is not an
-// entry, or in an object whose .symtab is missing or could not be read.
+// Finds the function whose entry is at address: from the dynamic symbol table
+// when a dynamic function symbol starts there, and otherwise from the .symtab
+// of the object that contains the address. Returns false with error set to
+// the reason when the address is not a function's entry: it is at a dynamic
+// symbol that is not a function, inside a function and not at its entry,
+// outside every function, in a function of size 0, in a part that the
+// compiler moved out of line (.cold) and that is not an entry, or in an object
+// whose .symtab is missing or could not be read.
 [[nodiscard]] bool functionAt(const void* address, FunctionSymbol& function, std::string& error);
 
 // A request for a function by name.
 struct FunctionQuery {
     std::string name;
-    // The object to look in, by an address inside it, a dlopen handle or the
-    // path it was loaded from; none of them means the dynamic symbols of the
-    // whole process and then the main program's .symtab.
+    // The object to look in, given by an address inside it, a dlopen handle,
+    // or its load path. When all three are empty, the lookup
+    // searches the dynamic symbols of the whole process and then the main
+    // program's .symtab.
     const void* inObject = nullptr;
     void* handle = nullptr;
     std::string path;
-    // Which of several functions of this name, by offset (FunctionSymbol::offset).
+    // Selects one of several functions with this name by its offset
+    // (FunctionSymbol::offset).
     std::optional<std::uint64_t> offset;
 };
 
-// The function a query names, by one rule: a dynamic symbol of that name
-// first, then the .symtab of the object. Several .symtab functions of one
-// name are refused with each candidate's offset and size, and a query with
-// an offset takes the one at that offset.
+// Finds the function requested by a query, by one rule: a dynamic symbol with
+// that name first, then the .symtab of the object. A query that gives an
+// offset skips the dynamic symbols and takes the .symtab function at that
+// offset. When several .symtab functions have the name and the query does not
+// give an offset, the query is refused with each candidate's offset and
+// size.
 [[nodiscard]] bool resolveFunction(const FunctionQuery& query, FunctionSymbol& function,
                                    std::string& error);
 
-// The object's name for messages: its path, or "the main program".
+// The object's name for messages: its path, or "the main program" followed
+// by the path in parentheses.
 [[nodiscard]] std::string objectName(const LoadedObject& object);
 
-// How a request names a function, by one rule for every reader of a request:
-// the protocol's patch.check, patch.release and symbol.resolve, and modules
-// such as the test tracer.
-//   symbol  "0x<hex>" is the function's address, taken as it is (object and
+// How a request identifies a function, by one rule for every reader of a
+// request: the protocol's patch.check, patch.release and symbol.resolve, and
+// modules such as the test tracer.
+//   symbol  "0x<hex>" is the function's address, used as it is (object and
 //           offset are then not read); any other text is a name;
 //   object  where the name is looked up: "0x<hex>" is an address inside the
-//           object, other text the path it was loaded from, and empty the
-//           process's dynamic symbols and then the main program's .symtab;
-//   offset  which of several local functions of that name, as a status
-//           reports it ("0x<hex>"), or decimal; empty for none.
+//           object, other text is the object's load path, and an empty
+//           object means the process's dynamic symbols and then the main
+//           program's .symtab;
+//   offset  selects one of several local functions with that name, written
+//           as a status reports it ("0x<hex>") or in decimal; it may be
+//           empty.
 struct FunctionRequest {
     // Set when symbol is an address.
     const void* address = nullptr;
-    // Otherwise the query resolveFunction answers.
+    // Otherwise the query, for resolveFunction.
     FunctionQuery query;
 };
 
-// The request the three fields make, as text. False with error set when the
-// symbol is empty, or an address, an object address or an offset is not a
-// number. function_json.h reads the fields from a request's JSON.
+// Parses the three fields of a request, given as text. Returns false with
+// error set when the symbol is empty, or when an address, an object address
+// or an offset is not a number. function_json.h reads the fields from a
+// request's JSON.
 [[nodiscard]] bool parseFunctionRequest(std::string_view symbol, std::string_view object,
                                         std::string_view offset, FunctionRequest& request,
                                         std::string& error);

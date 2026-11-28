@@ -41,7 +41,8 @@ std::string hexNumber(const std::uint64_t value)
     return text;
 }
 
-// The GNU build id in a run of note records, as hex, or empty.
+// Returns the GNU build id in a run of note records, as hex, or an empty
+// string.
 std::string buildIdInNotes(const char* cursor, const char* const end)
 {
     const unsigned char* id = nullptr;
@@ -54,7 +55,8 @@ bool isHexText(const std::string_view text)
     return text.size() >= 2 && text[0] == '0' && (text[1] == 'x' || text[1] == 'X');
 }
 
-// "0x<hex>" or decimal, every character read.
+// Parses "0x<hex>" or decimal, and fails unless every character is part of
+// the number.
 bool parseNumber(std::string_view text, std::uint64_t& value)
 {
     int base = 10;
@@ -290,7 +292,7 @@ std::uint32_t ElfFile::debugLinkCrc() const
 
 namespace {
 
-// The object the loader has mapped an address in: its bias, its name, and the
+// The loaded object that contains an address: its bias, its name, and the
 // build id in its memory.
 struct ImageSearch {
     std::uintptr_t address = 0;
@@ -380,8 +382,8 @@ Mapping mappingAt(const std::uintptr_t address)
     return mapping;
 }
 
-// Opens the file a mapping was made from, and checks it is that file.
-// Returns the descriptor, or -1 with why set.
+// Opens the file of a mapping and checks that it is the mapped file (the same
+// device and inode). Returns the descriptor, or -1 with why set.
 int openMappedFile(const Mapping& mapping, const bool mainProgram, std::string& openedBy,
                    std::string& why)
 {
@@ -586,8 +588,8 @@ bool isColdPart(const std::string& name)
                                          || name.find(".cold.") != std::string::npos);
 }
 
-// The function a compiler-made copy was made from: the name up to the first
-// suffix GCC gives a copy.
+// Returns the original function's name for a copy made by the compiler: the
+// name up to the first of GCC's copy suffixes.
 std::string cloneBase(const std::string& name)
 {
     std::size_t cut = name.size();
@@ -623,7 +625,8 @@ std::string describeSymbol(const ElfSymbol& symbol)
         + " bytes";
 }
 
-// Prefers an exported name, then one that is not a copy's.
+// Ranks the symbols at one address, lower first: global before weak before
+// local, and within each, a function's own name before a copy's.
 int preference(const ElfSymbol& symbol)
 {
     int rank = symbol.binding == STB_GLOBAL ? 0 : symbol.binding == STB_WEAK ? 1 : 2;
@@ -653,9 +656,9 @@ bool readImageRanges(const void* object, const std::vector<ImageRange>& ranges, 
         error = "the address " + hexNumber(search.address) + " is in no object the loader mapped";
         return false;
     }
-    // Where each address is in the file: the loadable segment holding it,
-    // within the part the file holds (a segment's tail past p_filesz is zeroed
-    // memory with no bytes in the file).
+    // Find each address in the file: the loadable segment holding it, within
+    // the part stored in the file (a segment's tail past p_filesz is zeroed
+    // memory, and the file does not contain it).
     struct Segment {
         std::uintptr_t from = 0;
         std::uintptr_t fileEnd = 0;
@@ -701,7 +704,7 @@ bool readImageRanges(const void* object, const std::vector<ImageRange>& ranges, 
         return false;
     }
     // The file has to be the one loaded, as for its symbols: a file rewritten
-    // in place since it was mapped has another build id.
+    // in place since it was mapped has a different build id.
     const ElfFile file = ElfFile::fromDescriptor(descriptor, mapping.path);
     if (!file.valid() || search.buildId.empty() || file.buildId() != search.buildId) {
         error = !file.valid() ? file.error()
@@ -800,9 +803,10 @@ bool functionAt(const void* address, FunctionSymbol& function, std::string& erro
     std::string objectError;
     function.object = loadedObjectAt(address, objectError);
 
-    // The dynamic symbol table, as the loader answers it. dladdr names the
-    // nearest dynamic symbol at or before the address, which is the function
-    // containing it only when the address is within that symbol's size.
+    // First the dynamic symbol table, through the loader. dladdr returns the
+    // nearest dynamic symbol at or before the address, and that symbol is the
+    // function containing the address only when the address is within the
+    // symbol's size.
     Dl_info info{};
     void* symbolPointer = nullptr;
     if (::dladdr1(address, &info, &symbolPointer, RTLD_DL_SYMENT) != 0 && symbolPointer != nullptr
@@ -836,7 +840,7 @@ bool functionAt(const void* address, FunctionSymbol& function, std::string& erro
         }
     }
 
-    // The .symtab of the file the object was mapped from.
+    // Then the .symtab of the object's file.
     if (function.object == nullptr) {
         error = objectError;
         return false;
@@ -904,7 +908,7 @@ bool resolveFunction(const FunctionQuery& query, FunctionSymbol& function, std::
         error = "a function name is required";
         return false;
     }
-    // The object, as a handle the loader knows it by.
+    // The object, as a dlopen handle.
     void* handle = query.handle;
     bool opened = false;
     if (handle == nullptr && !query.path.empty()) {
@@ -929,7 +933,8 @@ bool resolveFunction(const FunctionQuery& query, FunctionSymbol& function, std::
     }
     const bool wholeProcess = inObject == nullptr;
     if (wholeProcess) {
-        // The main program's own dynamic section is inside it.
+        // Look in the main program: dl_iterate_phdr reports it first, and the
+        // callback takes the address of its first loadable segment.
         ::dl_iterate_phdr(
             [](dl_phdr_info* info, std::size_t, void* data) {
                 for (int index = 0; index < info->dlpi_phnum; ++index) {
@@ -946,7 +951,8 @@ bool resolveFunction(const FunctionQuery& query, FunctionSymbol& function, std::
     std::string objectError;
     std::shared_ptr<const LoadedObject> object = loadedObjectAt(inObject, objectError);
 
-    // A dynamic symbol of that name, unless the query picks by offset.
+    // First a dynamic symbol with that name, unless the query selects by
+    // offset.
     if (!query.offset.has_value()) {
         void* found = ::dlsym(wholeProcess ? RTLD_DEFAULT : handle, query.name.c_str());
         std::string ignored;

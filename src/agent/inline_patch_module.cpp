@@ -1,77 +1,88 @@
-// The module that rebinds a set of a running host's functions to code rebuilt
-// for it: a change put into a function the compiler inlined
+// This module redirects a set of a running host's functions to code rebuilt
+// for that host: either a change put into a function inlined by the compiler
 // (tools/inline_patch.py), or a translation unit brought to the tree's version
-// in a host built before it (tools/deliver_units.py).
+// in a host built before that version (tools/deliver_units.py).
 //
 // For a change, every function of the set that holds a copy of the target is
-// compiled again from the host's own translation unit with the change in the
-// target's body, and linked here. For a delivery, the functions that differ
-// between the unit as the host was built and the unit as the tree has it are
-// compiled from the tree and linked here, with adapters for base functions the
-// tree no longer has. This file is the part every such module shares, and the
-// table it is compiled with (-include, generated) says what this one holds:
+// compiled again from the host's own translation unit, with the change in the
+// target's body, and linked into this module. For a delivery, the functions
+// that differ between the unit as the host was built from it and the unit in
+// the tree are compiled from the tree and linked into this module, with
+// adapters for functions of the host's version that were removed in the tree.
+// This file is the code shared by every such module. A generated table, given
+// to the compiler with -include, lists the contents of each module:
 //
-//   QTRA_INLINE_TARGET          the function the change is in
-//   QTRA_INLINE_MODULE_BASE     where the module was linked to be loaded, which
-//                               is near the host, so the rebuilt code reaches
-//                               the host's own functions and data at the
-//                               addresses the link wrote into it
+//   QTRA_INLINE_TARGET          the function that contains the change
+//   QTRA_INLINE_MODULE_BASE     the load address chosen when the module was
+//                               linked, near the host's executable, so that
+//                               the rebuilt code reaches the host's own
+//                               functions and data at the addresses written
+//                               into it by the linker
 //   QTRA_INLINE_MEMBERS(X)      X(name, host address, entry, replacement): every
 //                               member; entry members are redirected at their
 //                               entry, the others are reached only through them
-//   QTRA_INLINE_PROBES(X)       X(kind, message): what the change does
-//                               (printf, counter, timer); none for a delivery
-//   QTRA_INLINE_RANGE_COUNT     how many code ranges the rebuilt functions have
+//   QTRA_INLINE_PROBES(X)       X(kind, message): the probes of the change
+//                               (printf, counter, timer); empty for a delivery
+//   QTRA_INLINE_RANGE_COUNT     the number of code ranges in the rebuilt
+//                               functions
 //
-// and for a delivery, each optional:
+// and for a delivery, these optional entries:
 //
 //   QTRA_DELIVERY_WORDS(X)      X(caller, member, dynamic symbol or "",
 //                               replacement, object base, word offset,
-//                               function address): data words that
-//                               hold the address of a member whose entry cannot
-//                               be redirected, bound after the set through
-//                               patch_bind_slot (src/agent/got_site.h).
-//                               On bind failure, the
-//                               shell asks the host to release the full set.
+//                               function address): data words that hold the
+//                               address of a member when the patch service
+//                               refuses to redirect the member's entry. They
+//                               are bound after the set through
+//                               patch_bind_slot (src/agent/got_site.h). When
+//                               binding a word fails, the module asks the host
+//                               to release everything it bound.
 //   QTRA_DELIVERY_RETIRED(X)    X(name, host address, size, initial hex): host
-//                               objects the tree no longer has. nullptr means
-//                               zero-filled. For stored bytes, bind verifies
-//                               the backing file and the planned and live bytes.
+//                               objects that were removed in the tree. An
+//                               initial hex of nullptr means zero-filled. For
+//                               stored bytes, bind checks that the planned
+//                               bytes, the bytes in the backing file and the
+//                               live bytes are equal.
 //   QTRA_DELIVERY_OWN(X)        X(name, symbol, size, blocksRelease): this
-//                               module's own objects; taken as they are when the
-//                               module is loaded. Release refuses while one that
-//                               blocks release differs, because the host's own
-//                               code cannot read the state it holds; one that
-//                               only functions the tree alone has use (a cache
-//                               of something read from the process) does not
-//                               block it (tools/deliver_units.py,
-//                               own_blocks_release)
-//   QTRA_DELIVERY_PRECONDITION  an extern "C" const char* (void) of the
-//                               delivery's inputs: null when the host is in the
-//                               state the delivery starts from, else why not
+//                               module's own objects. Their bytes are recorded
+//                               when the module is loaded. Release is refused
+//                               while an object marked blocksRelease differs
+//                               from its recorded bytes, because the host's own
+//                               code does not read the object's state. An
+//                               object used only by functions that exist only
+//                               in the tree (a cache of something read from the
+//                               process) does not block release
+//                               (tools/deliver_units.py, own_blocks_release).
+//   QTRA_DELIVERY_PRECONDITION  an extern "C" const char* (void) function from
+//                               the delivery's inputs. It returns null when the
+//                               host is in the delivery's starting state, and
+//                               otherwise the reason it is not.
 //   QTRA_DELIVERY_AT_BIND       an extern "C" const char* (const RuntimeAgentHost*)
-//                               of the delivery's inputs, run once after the set
-//                               and its words are bound: it does again, for the
-//                               tree's version, what a function that ran only at
-//                               the host's start did (registers a command,
-//                               rebuilds a table); null when done, else why not,
-//                               and then the set and its words are unbound again
-//                               (undoing its own partial work is the input's)
-//   QTRA_DELIVERY_IDENTITY      a JSON text: what each member is in the base
-//                               and in the tree, for status
+//                               function from the delivery's inputs, run once
+//                               after the set and its words are bound. It
+//                               repeats, for the tree's version, the work of a
+//                               function that ran only when the host started
+//                               (it registers a command, or rebuilds a table).
+//                               It returns null when done, and otherwise the
+//                               reason; the set and its words are then unbound
+//                               again, and the function itself undoes its
+//                               partial work.
+//   QTRA_DELIVERY_IDENTITY      a JSON text that identifies each member in the
+//                               base and in the tree, for status
 //
-// Requests: {"action": "bind" | "unbind" | "status"}. bind refuses unless the
-// module sits at QTRA_INLINE_MODULE_BASE and the host's entries are where the
-// table says, because the rebuilt code reaches the host through addresses
-// fixed at link time; it binds the entry members as one set through
-// patch_bind_set. release unbinds.
+// Requests are {"action": "bind" | "unbind" | "status"}. bind is refused
+// unless the module is loaded at QTRA_INLINE_MODULE_BASE and the host's entries
+// are at the addresses in the table, because the rebuilt code reaches the host
+// through addresses fixed at link time; bind binds the entry members as one set
+// through patch_bind_set. The module's release unbinds the set.
 //
-// It follows the module conventions (include/agent/module_handover.h): its
-// descriptor declares the gui executor, since it binds through the host's
-// patch service on the agent's thread, and the generation whose set is bound writes the installed
-// entry "inline patch: <target>/installed", which unbind and release drop. It
-// hands nothing over: the change is compiled into each generation, and the
-// set is bound by a request, not by configuration a successor would take.
+// The module follows the module conventions (include/agent/module_handover.h).
+// Its descriptor declares the gui executor, because it binds through the
+// host's patch service on the agent's thread. The generation whose set is
+// bound writes the installed entry "inline patch: <target>/installed", and
+// unbind and release drop it. The module does not hand state to its next
+// generation: the change is compiled into each generation, and the set is
+// bound by a request, and not by configuration passed on to a successor.
 
 #include "agent/address_text.h"
 #include "agent/agent_abi.h"
@@ -99,13 +110,14 @@
 #include <unistd.h>
 
 extern "C" {
-// The ELF header of this module, which the linker puts at the address the
-// module was linked for.
+// The ELF header of this module. The linker puts it at the start of the
+// module's image, so its address is the module's load address.
 extern char __ehdr_start[] __attribute__((visibility("hidden")));
 
-// One entry per run of rebuilt code: where it starts and ends, and the host
-// function it was compiled from. The rebuilt translation units put them in this
-// section, and the linker names its bounds.
+// One entry per run of rebuilt code: where it starts and ends, and the name of
+// the host function compiled into the run. The rebuilt translation units put
+// the entries in this section, and the linker defines __start_qtra_ranges and
+// __stop_qtra_ranges at its bounds.
 struct QtraRange {
     const char* start;
     const char* end;
@@ -143,13 +155,14 @@ struct Probe {
 #define QTRA_INLINE_PROBES(X)
 #endif
 #define QTRA_PROBE(kind, message) Probe{kind, message},
-// The last element ends the table, so a delivery with no probe has one.
+// The last element ends the table, so the table has an element even for a
+// delivery without probes.
 const Probe probes[] = {QTRA_INLINE_PROBES(QTRA_PROBE) Probe{nullptr, nullptr}};
 #undef QTRA_PROBE
 constexpr std::size_t probeCount = sizeof probes / sizeof probes[0] - 1;
 
-// Counted per probe and per run of rebuilt code the probe was reached from,
-// the last slot for a call site outside every run.
+// The probes' counts, kept per probe and per run of rebuilt code that reached
+// the probe; the last slot counts calls from outside every run.
 constexpr std::size_t slotCount = QTRA_INLINE_RANGE_COUNT + 1;
 std::atomic<unsigned long long> hits[probeCount + 1][slotCount];
 std::atomic<unsigned long long> totalNs[probeCount + 1];
@@ -228,8 +241,8 @@ const Own owned[] = {QTRA_DELIVERY_OWN(QTRA_OWN) Own{nullptr, nullptr, 0, false}
 constexpr std::size_t ownCount = sizeof owned / sizeof owned[0] - 1;
 
 // Each own object as it was when the loader finished with this module, before
-// anything in it ran: what it holds while nothing of the set has stored
-// state the host's code cannot read.
+// any of its code ran. These are the object's bytes before any function of the
+// set stored state in it; the host's code does not read such state.
 struct OwnImage {
     OwnImage()
     {
@@ -244,11 +257,11 @@ const OwnImage& ownImage()
     static const OwnImage taken;
     return taken;
 }
-// Taken when the module is loaded.
+// Recorded when the module is loaded.
 [[maybe_unused]] const OwnImage& ownImageAtLoad = ownImage();
 
-// The own objects that differ from their image now, by name: every one, or
-// only those that block release.
+// Lists the names of the own objects whose bytes now differ from their
+// recorded image: all of them, or only those that block release.
 QStringList ownChanged(const bool blockingOnly = false)
 {
     QStringList changed;
@@ -271,7 +284,8 @@ QString retiredProblem(const Retired& object)
         return std::all_of(bytes, bytes + object.size, [](unsigned char byte) { return byte == 0; })
             ? QString{} : QStringLiteral("live bytes differ from their zero-filled image");
     }
-    // Inline-only builds have no retired table and do not link the file reader.
+    // A build for an inline change has an empty retired table and does not
+    // link the file reader.
     if constexpr (retiredCount != 0) {
         std::vector<unsigned char> file;
         std::string why;
@@ -337,12 +351,13 @@ void say(const char* text, std::size_t length) noexcept
 
 bool placed(const RuntimeAgentHost* host, QString& error);
 
-// The status reports each check that bind makes before it writes, so that a
-// procedure can read them before it asks for the bind: whether the module is
-// loaded at the address it was linked for and the entry members are at the
-// host addresses in the table (placed), whether each retired object's bytes
-// equal its initial bytes (equalsInitialBytes), and the delivery's
-// precondition.
+// statusOf reports each check that bind makes before it writes, so that a
+// procedure can read the checks before it asks for the bind: whether the
+// module is at its link-time address and the entry members are at the host
+// addresses in the table (placed), whether each retired object's bytes equal
+// its initial bytes (equalsInitialBytes), whether the host has the checked
+// mixed release that a delivery with words needs (mixedReleaseSupported), and
+// the delivery's precondition.
 bool mixedReleaseSupported(const RuntimeAgentHost* host)
 {
     return host->struct_size >= offsetof(RuntimeAgentHost, patch_unbind_set_report)
@@ -405,8 +420,8 @@ QJsonObject statusOf(const RuntimeAgentHost* host)
     QJsonArray wordStates;
     for (std::size_t index = 0; index < wordCount; ++index) {
         const Word& word = words[index];
-        // What the word holds now and the protection of its page, read here
-        // in the process: what a procedure checks before the bind and after.
+        // The word's current value and its page's protection, read here in
+        // the process. A procedure checks them before the bind and after it.
         auto** const at = reinterpret_cast<void**>(word.address());
         void* const holds = std::atomic_ref<void*>(*at)
                                 .load(std::memory_order_acquire);
@@ -463,7 +478,7 @@ QJsonObject statusOf(const RuntimeAgentHost* host)
         {QStringLiteral("placement"), isPlaced ? QJsonValue() : QJsonValue(placement)},
     };
 #ifdef QTRA_DELIVERY_PRECONDITION
-    // Null when the host is in the state the delivery starts from.
+    // Null when the host is in the delivery's starting state.
     const char* why = QTRA_DELIVERY_PRECONDITION();
     status.insert(QStringLiteral("precondition"), why != nullptr ? QJsonValue(QString::fromUtf8(why)) : QJsonValue());
 #endif
@@ -476,9 +491,9 @@ void finish(const RuntimeAgentHost* host, const QJsonObject& result)
                         QJsonDocument(result).toJson(QJsonDocument::Compact).constData());
 }
 
-// Whether the code linked into this module reaches the host where it expects
-// to: the module at the address it was linked for, and the host's entries at
-// the addresses written into it.
+// Checks that the code linked into this module reaches the host at the
+// expected addresses: the module is at its link-time address, and the host's
+// entries are at the addresses written into the module.
 bool placed(const RuntimeAgentHost* host, QString& error)
 {
     const auto base = reinterpret_cast<std::uintptr_t>(__ehdr_start);
@@ -538,7 +553,8 @@ void bindSet(const RuntimeAgentHost* host)
         return;
     }
 #ifdef QTRA_DELIVERY_PRECONDITION
-    // The state the delivery starts from, by its own inputs.
+    // Check the delivery's starting state with the delivery's own
+    // precondition.
     if (const char* why = QTRA_DELIVERY_PRECONDITION(); why != nullptr) {
         host->fail(host->invocation_context,
                    (std::string("the host is not in the state this delivery starts from: ") + why).c_str());
@@ -562,9 +578,10 @@ void bindSet(const RuntimeAgentHost* host)
                                                          member.replacement};
         }
     }
-    // The set as a whole holds every copy of the target the build recorded, so
-    // each member's own record of being inlined elsewhere is answered by the
-    // other members, which the per-target check does not see.
+    // The set as a whole holds every copy of the target recorded by the build.
+    // Each member's record of being inlined elsewhere is covered by the other
+    // members of the set, and the per-target check does not see them, so the
+    // set is bound with RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE.
     std::uint32_t failed = 0;
     const std::int32_t code = host->patch_bind_set(host->agent_context, requests, count,
                                                    RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE, bound, &failed);
@@ -581,7 +598,8 @@ void bindSet(const RuntimeAgentHost* host)
         boundIds[index] = bound[index].id;
     }
     boundCount = count;
-    // Then each word. On refusal release what was installed in one request.
+    // Then bind each word. When one is refused, release everything bound so
+    // far in one request.
     for (std::size_t index = 0; index < wordCount; ++index) {
         const Word& word = words[index];
         RuntimeAgentPatchBinding binding{};
@@ -626,8 +644,9 @@ ReleaseResult unbindSet(const RuntimeAgentHost* host)
         if (wordCount != 0) {
             return {RUNTIME_AGENT_PATCH_UNBIND_REFUSED, QString::fromLatin1(mixedReleaseRequired)};
         }
-        // Old hosts check the whole entry-only set before releasing it. Their
-        // callback does not provide that guarantee for sets containing words.
+        // A host without patch_unbind_set_report checks a whole set of entries
+        // before it releases any of them, but its patch_unbind_set does not
+        // give that guarantee for a set that contains words.
         result.code = host->patch_unbind_set(host->agent_context, boundIds, boundCount);
         if (result.code == RUNTIME_AGENT_PATCH_OK) {
             boundCount = 0;
@@ -665,8 +684,8 @@ ReleaseResult unbindSet(const RuntimeAgentHost* host)
 
 extern const RuntimeAgentSnippet descriptor;
 
-// Why the set stays bound: the host's own code would run again against state
-// that only this module's code reads.
+// Builds the refusal that keeps the set bound: unbinding would make the
+// host's own code run again beside state that only this module's code reads.
 QByteArray refusalToRelease(const QStringList& changed)
 {
     return ("the set stays bound: this module's own objects " + changed.join(QStringLiteral(", "))
@@ -733,8 +752,8 @@ const RuntimeAgentSnippet descriptor{
 
 } // namespace
 
-// What the change in the target's body calls. Called from rebuilt code on any
-// thread, so they only count and write.
+// The functions called by the change in the target's body. Rebuilt code calls
+// them on any thread, so they only count and write to stderr.
 extern "C" {
 
 __attribute__((visibility("hidden"))) void __qtra_probe_printf(unsigned probe,
