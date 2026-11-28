@@ -1,13 +1,14 @@
-# What a push has to survive.
+# The checks that every push must pass.
 #
-# The same script a developer runs locally, so a green run here means the same
-# thing as a green run there rather than something CI-shaped. It builds the
-# three presets, runs their tests, rebuilds the wobble patch through the build
-# oracle against each one, and drives the application under a private display.
+# The job runs scripts/validate.sh, the script used for validation on a
+# developer's machine, so a passing run here means the same as a passing run
+# there. The script builds the three presets, runs their tests, rebuilds the
+# wobble patch through the build oracle against each preset's build, and runs
+# the end-to-end GUI test (tools/smoke_test.py) on a private display.
 #
-# The GUI half is not optional. The cube is a QOpenGLWidget and several tests
-# load modules into a running application, so a configuration that skips it
-# reports success for the paths most likely to break.
+# The GUI test is required. The cube is a QOpenGLWidget, and several tests load
+# modules into a running application, so a configuration that skipped the GUI
+# test would report success without testing the paths most likely to break.
 
 name: validate
 
@@ -18,14 +19,16 @@ on:
 
 jobs:
   validate:
-    # Two distributions, because what this project asks of the toolchain is
-    # unusual enough that "it builds on mine" is weak evidence. 24.04 carries
-    # Qt 6.4, which is the floor the README claims, and 26.04 carries whatever
-    # is current. A patcher that reads its own build's DWARF and rewrites entry
-    # bytes is exactly the kind of thing a compiler change breaks quietly.
+    # The job runs on two distributions, because this project's demands on the
+    # toolchain are unusual enough that a successful build on one machine is
+    # weak evidence. Ubuntu 24.04 has Qt 6.4, the oldest version supported
+    # according to the README, and 26.04 has the current version. A compiler
+    # change can silently break a patcher that reads its own build's DWARF and
+    # rewrites entry bytes.
     #
-    # 26.04 is a preview image. It can change under us or go away, and if it
-    # does the failure is about the image rather than about this tree.
+    # The 26.04 runner image is a preview. GitHub can change or remove it, and a
+    # failure caused by such a change is a problem of the image, not of this
+    # tree.
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -45,17 +48,19 @@ jobs:
           cmake --version | head -1
           qmake6 --version 2>/dev/null | tail -1 || dpkg -s qt6-base-dev | grep ^Version
 
-      # Software rendering, because the runner has no GPU. The private display
-      # comes from the test harness itself rather than from a wrapper here, so
-      # it starts and stops the server it owns.
+      # LIBGL_ALWAYS_SOFTWARE selects software rendering, because the runner
+      # does not have a GPU. The test harness starts the private display itself,
+      # instead of a wrapper in this file, so the harness both starts and stops
+      # its own display server.
       - name: Validate
         env:
           LIBGL_ALWAYS_SOFTWARE: "1"
         run: ./scripts/validate.sh --with-gui
 
-      # The two presets are only distinct if one of them actually has no branch
-      # protection. A silent regression there leaves the suite green while the
-      # release column stops being a control for the CET one.
+      # The release and release-cet builds are distinct only when the release
+      # build is compiled without branch protection. If that changed, every test
+      # would still pass, but the release build would no longer serve as the
+      # control for the CET build.
       - name: Check the presets still differ
         run: |
           release_notes=$(readelf -n build/release/qt_runtime_cube | grep -c IBT || true)
