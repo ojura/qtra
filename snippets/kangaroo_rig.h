@@ -1,10 +1,10 @@
 #pragma once
 
-// A kangaroo built from rounded cones.
+// This header builds a kangaroo from rounded cones.
 //
-// The body is never a mesh. A handful of numbers describe the pose (how far
-// the legs are compressed, where the feet are swung, how the torso and tail
-// are pitched, what the head is doing) and buildRig() turns them into about
+// The body is not a mesh. A handful of numbers describe the pose (how far the
+// legs are compressed, where the feet are swung, how the torso and tail are
+// pitched, and the head's motion), and buildRig() turns them into about
 // thirty-five rounded cones in the kangaroo's own frame. The renderer blends
 // those into one smooth surface by ray marching their signed distance, so a
 // thigh flows into the hip and the tail into the rump without any skinning.
@@ -13,11 +13,11 @@
 // ground is y = 0 and the unit is one standing kangaroo, ear tips at about
 // 1.05. The simulation scales it to the planet.
 //
-// Anatomy the proportions follow: a long hind foot that the animal stands on
-// at rest and rises onto its toes to hop from; a knee that sits forward near
-// the belly, so thigh and shin make a Z with the foot; a heavy pelvis and a
-// narrow chest; short forearms; a thick tail that reaches the ground behind
-// and works as a fifth leg at slow speed. Standard library only.
+// The proportions follow the anatomy: a long hind foot, flat on the ground at
+// rest and raised onto the toes for a hop; a knee that sits forward near the
+// belly, so thigh and shin make a Z with the foot; a heavy pelvis and a narrow
+// chest; short forearms; a thick tail that reaches the ground behind and works
+// as a fifth leg at slow speed. The header uses only the standard library.
 
 #include "kangaroo_math.h"
 
@@ -41,8 +41,9 @@ struct Primitive {
     V3 b;
     float rb = 0.0F;
     int material = MaterialFur;
-    // The smoothing radius used when this is merged with everything before it.
-    // Zero is a hard union, which eyes and the nose want so they stay crisp.
+    // The smoothing radius used when this cone is merged with everything
+    // before it. Zero gives a hard union; the eyes and the nose use it, so they
+    // stay crisp.
     float blend = 0.0F;
 };
 
@@ -68,10 +69,10 @@ struct Pose {
     float joeyPeek = 0.0F;    // 0 hidden in the pouch, 1 head out
     float pouchFull = 0.0F;   // 0 flat, 1 a joey inside
     float juvenile = 0.0F;    // 0 adult proportions, 1 a young joey's
-    // Which way is up as the animal feels it, in this frame. On a slope the
+    // The up direction felt by the animal, in this frame. On a slope the
     // ground's normal is +y but gravity is not straight down, and the torso
-    // leans to stay over its feet the way a person on a hillside stands
-    // vertical rather than square to the ground.
+    // leans to stay over its feet, the way a person on a hillside stands
+    // vertical and not square to the ground.
     V3 feltUp{0.0F, 1.0F, 0.0F};
 };
 
@@ -113,8 +114,8 @@ inline P2 add(const P2& a, const P2& b) { return {a.x + b.x, a.y + b.y}; }
 inline P2 sub(const P2& a, const P2& b) { return {a.x - b.x, a.y - b.y}; }
 inline P2 mul(const P2& a, const float s) { return {a.x * s, a.y * s}; }
 inline float len(const P2& a) { return std::sqrt(a.x * a.x + a.y * a.y); }
-// Counter-clockwise in the x-y plane with x forward and y up, so a positive
-// angle swings a downward-pointing limb forward.
+// Rotates v counter-clockwise in the x-y plane, with x forward and y up, so a
+// positive angle swings a downward-pointing limb forward.
 inline P2 rot(const P2& v, const float angle)
 {
     const float c = std::cos(angle);
@@ -132,8 +133,8 @@ inline P2 lerp2(const P2& a, const P2& b, const float t)
 inline V3 at(const P2& p, const float z) { return {p.x, p.y, z}; }
 
 // Two-bone inverse kinematics in the sagittal plane. Returns the middle joint
-// for a chain of lengths l1, l2 from root to target, bending to the side
-// `bend` points to. A target out of reach is pulled in along the line, so the
+// for a chain of lengths l1, l2 from root to target, bending toward the side
+// given by `bend`. A target out of reach is pulled in along the line, so the
 // chain straightens instead of failing.
 inline P2 twoBone(const P2& root, P2& target, const float l1, const float l2, const float bend)
 {
@@ -180,16 +181,16 @@ inline Rig buildRig(const Pose& pose)
     const float paws = std::clamp(pose.forepawsDown, 0.0F, 1.0F);
 
     // Limb lengths. A joey's legs are shorter for its height and its head is
-    // larger, which is most of what reads as "young".
+    // larger, and those two proportions are most of what makes it look young.
     const float thighLength = 0.205F * (1.0F - 0.08F * young);
     const float shinLength = 0.255F * (1.0F - 0.1F * young);
     const float footLength = 0.27F * (1.0F - 0.06F * young);
     const float headScale = 1.0F + 0.32F * young;
 
     // ---- pelvis ---------------------------------------------------------
-    // Rest height 0.34. Landing compresses it, push-off and rearing raise it.
-    // Rearing onto the tail lifts the hips high enough that the feet can come
-    // off the ground for a kick, which is what the tail is for.
+    // The pelvis rests at a height of 0.34. Landing compresses it, and
+    // push-off and rearing raise it. Rearing onto the tail lifts the hips high
+    // enough for the feet to leave the ground in a kick.
     const P2 hip{-0.02F + 0.035F * extend - 0.04F * rear,
                  0.34F - 0.09F * crouch + 0.07F * extend + 0.17F * rear};
 
@@ -226,14 +227,16 @@ inline Rig buildRig(const Pose& pose)
     P2 reachedHock = hock;
     const P2 knee = twoBone(hip, reachedHock, thighLength, shinLength, 1.0F);
     if (reachedHock.x != hock.x || reachedHock.y != hock.y) {
-        // Out of reach: the foot comes with the hock, as a heel lifting would.
+        // When the toe is out of reach, the foot moves with the hock, as it
+        // would when the heel lifts.
         const P2 shift = sub(reachedHock, hock);
         hock = reachedHock;
         toe = add(toe, shift);
     }
 
     // ---- torso, from the pelvis up ---------------------------------------
-    // Rest is about 30 degrees off vertical. Rearing brings it upright.
+    // At rest the torso is about 30 degrees off vertical, and rearing brings
+    // it upright.
     const float torsoAngle = 0.52F + pose.bodyPitch - 0.62F * rear;
     const P2 pelvis = add(hip, P2{-0.03F, 0.025F});
     const P2 chest = add(pelvis, mul(P2{std::sin(torsoAngle), std::cos(torsoAngle)}, 0.31F));
@@ -247,8 +250,8 @@ inline Rig buildRig(const Pose& pose)
     const float snoutAngle = -0.32F - 0.85F * headDown + 0.15F * rear;
 
     // ---- the upper body in 3D, before the lean -----------------------------
-    // Everything above the hip turns about it toward feltUp. Built in a
-    // lambda so the lean is applied in one place.
+    // Everything above the hip turns about the hip toward feltUp. The lean is
+    // a lambda, so it is applied in one place.
     const V3 up = normalize(pose.feltUp);
     float leanPitch = std::atan2(up.x, std::max(up.y, 0.2F));
     float leanRoll = std::atan2(up.z, std::max(up.y, 0.2F));
@@ -277,7 +280,7 @@ inline Rig buildRig(const Pose& pose)
     };
 
     // Torso: a heavy pelvis tapering to a narrow chest, and a paler belly set
-    // forward of it so the front reads lighter.
+    // forward of it so the front looks lighter.
     rig.add(lean(at(pelvis, 0.0F)), 0.158F, lean(at(chest, 0.0F)), 0.098F, MaterialFur, 0.0F);
     rig.add(lean(at(onTorso(0.02F, 0.072F), 0.0F)), 0.115F, lean(at(onTorso(0.27F, 0.045F), 0.0F)), 0.07F,
             MaterialPale, 0.03F);
@@ -294,8 +297,8 @@ inline Rig buildRig(const Pose& pose)
     rig.add(lean(at(chest, 0.0F)), 0.072F, lean(at(neckTop, 0.0F)), 0.05F * headScale, MaterialFur,
             bodyBlend);
     const V3 headPivot = lean(at(neckTop, 0.0F));
-    // The head turns about the top of the neck: yaw about the felt up, pitch
-    // already in snoutAngle.
+    // The head turns about the top of the neck: the yaw is about the felt up
+    // direction, and the pitch is already in snoutAngle.
     const auto head = [&](const P2& offset, const float z) {
         const P2 p = mul(rot(offset, snoutAngle + 0.32F), headScale);
         V3 q{p.x, p.y, z * headScale};
@@ -332,9 +335,10 @@ inline Rig buildRig(const Pose& pose)
         rig.add(tipDark, 0.016F, tip, 0.006F, MaterialDark, 0.012F);
     }
 
-    // Forearms. Rest is folded in front of the chest; a reach is a jab, paws
-    // down plants them on the ground for the slow five-legged gait, and lick
-    // brings one up to the mouth, which is how kangaroos cool themselves.
+    // Forearms. At rest they are folded in front of the chest; a reach is a
+    // jab, forepawsDown plants the paws on the ground for the slow five-legged
+    // gait, and lick brings one forearm up to the mouth: kangaroos cool
+    // themselves by licking their forearms.
     const float upperArm = 0.12F;
     const float forearm = 0.115F;
     rig.pawLeft = V3{};
@@ -345,8 +349,8 @@ inline Rig buildRig(const Pose& pose)
         P2 paw = add(shoulder, P2{0.075F, -0.15F});
         paw = lerp2(paw, add(shoulder, P2{0.225F, 0.015F}), reach);
         // Paws to the ground: the target is on y = 0 ahead of the chest. The
-        // chain reaches as far as it can, and the body pitch that comes with
-        // this gait is what lets it get there.
+        // chain reaches as far as it can, and the body pitch of this gait
+        // brings the target within reach.
         const P2 ground{chest.x + 0.1F, 0.012F};
         paw = lerp2(paw, ground, paws);
         if (side > 0.0F) {
@@ -362,8 +366,8 @@ inline Rig buildRig(const Pose& pose)
         (side < 0.0F ? rig.pawLeft : rig.pawRight) = pawPoint;
     }
 
-    // Hind legs: thigh, shin, foot. These are not leaned; the feet are on the
-    // ground and the hip is where the lean pivots.
+    // Hind legs: thigh, shin, foot. The lean does not apply to them; the feet
+    // are on the ground, and the lean pivots at the hip.
     for (const float side : {-1.0F, 1.0F}) {
         const float z = 0.085F * side;
         const V3 hip3d = at(hip, z);
@@ -425,11 +429,11 @@ inline Rig buildRig(const Pose& pose)
         }
     }
 
-    // In the air the legs hang below the hip and the frame's origin is the
-    // point the simulation flies, which leaves and meets the ground at the
-    // toes. Raising the body by however far the lowest foot hangs below that
-    // origin puts the toes on the ground at push-off and touchdown, and lets
-    // the body ride above the trajectory in between.
+    // In the air the legs hang below the hip, and the frame's origin is the
+    // point flown by the simulation; that point leaves the ground and meets it
+    // again at the toes. Raising the body by the distance of the lowest foot
+    // below that origin puts the toes on the ground at push-off and at
+    // touchdown, and lets the body ride above the trajectory in between.
     if (airborne > 0.0F) {
         const float lowest = std::min({rig.toeLeft.y, rig.toeRight.y, rig.heelLeft.y, rig.heelRight.y});
         const float raise = std::max(0.014F - lowest, 0.0F) * airborne;
