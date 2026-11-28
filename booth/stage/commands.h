@@ -237,7 +237,7 @@ public:
     {
         QStringList names{foldCommand(command.name)};
         for (const auto& alias : std::as_const(command.aliases)) names << foldCommand(alias);
-        // A newer registration takes over every name it uses.
+        // A newer registration takes over all of its names.
         for (auto& entry : entries_) {
             entry.names.removeIf([&](const QString& name) { return names.contains(name); });
         }

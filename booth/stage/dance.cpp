@@ -250,7 +250,7 @@ struct KoloAct {
     static QColor floor() { return QColor(8, 20, 34, 70); }
     static QColor shadow() { return QColor(0, 0, 0, 65); }
     static constexpr QRectF shadowBox{-36, -2, 72, 12};
-    // The arms from each dancer to the hands it shares with its neighbours, in
+    // The arms from each dancer to the hands shared with its neighbours, in
     // layout units, and the dancer's drawing, in its own units.
     static constexpr double armInk = .95, armWidth = 6, shoulderX = 23, elbowSag = 8, hand = 5;
     static constexpr double limbWidth = 5, bodyEdgeWidth = 3.5, bodyCorner = 8, headCorner = 10, antennaTip = 5, chestLight = .45, chest = 15;
@@ -1780,7 +1780,7 @@ private:
                 p.restore();
             });
             frame.stand(QStringLiteral("dance.kolo.dancer.%1").arg(d.id), d.foot.y() / h, [&](QPainter& p) {
-                // Each dancer's arms end at the hands it shares with its two
+                // Each dancer's arms end at the hands shared with its two
                 // neighbours.
                 p.setPen(QPen(opacity(color(d.id), K::armInk), K::armWidth * u, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
                 for (const auto& hand : {hands[(d.id + K::dancers - 1) % K::dancers], hands[d.id]}) {

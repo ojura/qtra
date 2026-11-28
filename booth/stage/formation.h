@@ -138,7 +138,7 @@ inline QPointF clearOffset(const QRectF& box, const std::vector<QRectF>& regions
 }
 
 // Returns the push that moves `box` out of every region by a potential field,
-// as an offset: the distance the box still has to go along the field to be
+// as an offset: the remaining way for the box along the field until it is
 // clear. Each region is grown by `gap`, and by `approach` more pixels on each
 // side, and repels the box along the gradient of a smooth distance between the
 // two rectangles: the 8-norm of their centre offset divided by their summed

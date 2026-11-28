@@ -886,7 +886,7 @@ private:
     // The layouts and the enlarged flows' images under way on worker threads.
     // A future from std::async waits for its task when it is destroyed, so a
     // board that is destroyed waits for its workers. The workers own copies of
-    // the data they read and do not hold a pointer into the board.
+    // their input data and do not hold a pointer into the board.
     struct Work {
         std::future<std::shared_ptr<DesBoard>> layout;
         Wanted wanted;                                                      // the inputs of the layout in progress
@@ -898,8 +898,8 @@ private:
         ~Work() { ++*latest; }
     };
     struct TourStep { int kind = TourRule, rule = -1, flow = -1, term = -1; };
-    // These constants give the time the lens takes to open and to close; the
-    // time the lens holds still on a rule before its dots run, after opening
+    // These constants give the opening and closing times of the lens; the time
+    // for the lens to hold still on a rule before its dots run, after opening
     // (braceMs) or when the lens is already open (hintMs), while a soft glow
     // shows where the change will happen; the shortest time an entry stays;
     // how far the queue may fall behind a firing; how long the lens stays up
@@ -2402,7 +2402,7 @@ private:
         std::map<int, int> namesWidened;   // per lamp holding names: how often its rule's layer widened for them
         std::map<int, int> lampsSpread;    // per rule: how often its lamps spread its track's sub-lanes
 
-        // Layers and lanes, and the room each needs before labels.
+        // Layers and lanes, and the room needed by each before labels.
         int minLayer = INT_MAX, maxLayer = INT_MIN, minLane = INT_MAX, maxLane = INT_MIN;
         for (const int i : flow.nodes) {
             const Node& node = nodes_[std::size_t(i)];
@@ -3354,7 +3354,7 @@ private:
                     p.setPen(Qt::NoPen); p.setBrush(ink); p.drawEllipse(pointAt(arc, at), N::stubDot * m.u, N::stubDot * m.u); p.setBrush(Qt::NoBrush);
                 }
             } else p.drawPolyline(arc.path);
-            // Arrowheads where an arc reaches a place it marks.
+            // Arrowheads where an arc reaches a place marked by its rule.
             if (!arc.into) {
                 const Node& target = nodes_[std::size_t(arc.place)];
                 const QPointF tip = arc.path.last(), before = arc.path[arc.path.size() - 2];

@@ -104,7 +104,7 @@ public:
     {
         return offer.lacking.join(offer.anyOf ? QStringLiteral(" ili ") : QStringLiteral(", "));
     }
-    // Writes a Missing line for each element that the answer lists as lacking.
+    // Writes a Missing line for each element listed as lacking in the answer.
     static void missing(const CommandCall& call, const qtra::DesOffer& offer)
     {
         for (const auto& label : offer.lacking) call.say(label, Output::Missing);

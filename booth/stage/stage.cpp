@@ -1260,15 +1260,15 @@ inline void cutConnectionsInto(QObject* self)
 
 // The stage window's one tooltip. Qt shows a tooltip as a window of its own,
 // and a Wayland compositor may place that window anywhere, even in a corner of
-// the screen far from the widget it explains. This tooltip is a child of the
-// stage window instead: it opens next to the pointer and stays inside the
-// window. Every tooltip of a widget in the window comes here. The filter takes
-// each tooltip request (QEvent::ToolTip) for a widget in the window: a
-// widget's toolTip, an item view's row by its ToolTipRole, or the text given
-// at the pointer by a source registered for the widget, as the chat registers
-// for its work marks. Qt does not open its own tooltip window for any of them;
-// a Qt tooltip window that a widget opens by calling QToolTip itself is closed
-// and counted in status (qtWindows).
+// the screen far from the widget explained by the tooltip. This tooltip is a
+// child of the stage window instead: it opens next to the pointer and stays
+// inside the window. Every tooltip of a widget in the window comes here. The
+// filter takes each tooltip request (QEvent::ToolTip) for a widget in the
+// window: a widget's toolTip, an item view's row by its ToolTipRole, or the
+// text given at the pointer by a source registered for the widget, as the chat
+// registers for its work marks. Qt does not open its own tooltip window for
+// any of them; a Qt tooltip window opened by a widget that calls QToolTip
+// itself is closed and counted in status (qtWindows).
 class StageToolTip final : public QObject {
 public:
     // A widget's tooltip text at a point, and the test that keeps the tooltip
@@ -1769,10 +1769,10 @@ public:
         };
         const double right = row.right() - M::inset;
         // An open song row shows its title and artist over up to two lines
-        // each, with the way a description matched it below them; the same
-        // layout gives the row its height (sizeHint). An opening or closing
-        // row shows its open and closed texts crossfaded by how far it has
-        // opened, each inside the row's height.
+        // each, and how a description matched it below them; the same layout
+        // gives the row its height (sizeHint). An opening or closing row shows
+        // its open and closed texts crossfaded by how far it has opened, each
+        // inside the row's height.
         const double level = list ? list->openLevel(index.row()) : 0;
         const auto faded = [&](double share, const auto& draw) {
             if (share <= 0) return;
@@ -1809,8 +1809,8 @@ public:
             }
             p.setPen(palette.text);
             line(QStringLiteral("title"), name, titleFont, QRectF(left, row.top() + M::titleTop, titleRight - left, M::titleHeight), Qt::AlignLeft);
-            // The artist, then the way a description matched, set apart by a
-            // gap and the accent colour.
+            // The artist, then how a description matched, set apart by a gap
+            // and the accent colour.
             const double room = right - left;
             const double howWidth = detail.isEmpty() ? 0 : std::min(room * M::matchShare, QFontMetricsF(artistFont).horizontalAdvance(detail) + 1);
             p.setPen(palette.muted);
@@ -1952,7 +1952,7 @@ private:
 class MagicPanel final : public QWidget {
 public:
     // The panel's margin at the sides and below the rounded panel, the
-    // content's inset, the time it takes to grow to its content, its corners,
+    // content's inset, the time needed to grow to its content, its corners,
     // its shadow (shadowLayers layers, each shadowInk dark, shadowDrop lower)
     // and the light line along its top (glossInset from the corners, glossDrop
     // down).
@@ -2511,7 +2511,7 @@ public:
     }
     // Sets the service's bounds on a guest's input, as published in its state
     // (limits.guestInput, defined in booth/service/limits.py). The stage
-    // passes them here from every state it reads. Until a state has provided
+    // passes them here from every state read by it. Until a state has provided
     // them, every bound reads as missing, and the desk does not send the
     // fields covered by the bounds.
     void setGuestInput(const QJsonObject& bounds)
@@ -3671,8 +3671,9 @@ private:
                                       "<span style='color:%6;font-size:%7px'>&nbsp;&nbsp;%8</span></p>")
             .arg(QString::number(depth ? C::nestedGap : C::headingTop), QString::number(depth ? C::left(depth) - C::markWidth : 0), QString::number(UiMetrics::secondary),
                  link, arguments, ConsoleStyle::muted, QString::number(UiMetrics::small), meta);
-        // Output lines and the runs this run started, in the order they happened;
-        // a step's announcement comes before the run it starts.
+        // Output lines and the runs started by this run, in chronological
+        // order; a step's announcement comes before the run started by the
+        // step.
         struct Item { quint64 seq; const ConsoleLine* line; const ConsoleJob* child; };
         std::vector<Item> items;
         for (const auto& line : job.output) items.push_back({line.seq, &line, nullptr});
@@ -4148,8 +4149,8 @@ private:
         renderTimeline(followBottom);
     }
     // The transcript is one timeline: guest and DJ messages, and the console's
-    // command runs and notes, in the order they happened. The view can show
-    // all of it, only the conversation or only the console.
+    // command runs and notes, in chronological order. The view can show all of
+    // it, only the conversation or only the console.
     void renderTimeline(bool followBottom = false)
     {
         auto* scroll = chat_->verticalScrollBar();
@@ -5347,8 +5348,9 @@ protected:
     {
         if (!box.isEmpty() && opacity > 0) panelPass_->push_back({name, box, true, QStringLiteral("panel")});
     }
-    // A widget the stage shows over the set, such as its playback button and
-    // shortcut buttons, published while visible as the panels are.
+    // Registers a widget shown by the stage over the set, such as its playback
+    // button and shortcut buttons; it is published as the panels are while it
+    // is visible.
     template <class W> W* overSet(W* widget) { overSet_.emplace_back(widget); return widget; }
     // Draws the parts of the overlay that change with the state: the header,
     // the playing song, the request card, the book photograph and the queue.
@@ -5475,11 +5477,11 @@ protected:
             if (const auto track = queue[i].toObject(); !was.contains(queueKey(track))) result.moves.push_back({track, -1, i});
         return result;
     }
-    // Where a queue card is drawn on its move: the box it leaves and its
-    // current box (empty where it is not on the strip), whether it stays where
-    // it was, and where its move starts and ends: its old place, or the place
-    // to the right of its new one, and its new place, the place past the
-    // strip's end, or the place to the left of its old one.
+    // Where a queue card is drawn on its move: its old box and its current box
+    // (empty where it is not on the strip), whether it stays where it was, and
+    // where its move starts and ends: its old place, or the place to the right
+    // of its new one, and its new place, the place past the strip's end, or
+    // the place to the left of its old one.
     struct QueueCardMove { QRectF from, to; QPointF origin, destination; bool still = false; };
     static QueueCardMove queueCardMove(const QueueMove& move, const QueuePassage& passage, double w, double h, double u)
     {
@@ -5527,14 +5529,14 @@ protected:
     // draws it from images rendered once for the move, and `settle` drops
     // those images once the element is at rest. Every element goes through
     // this one list, in three places: each time the layer is drawn, it records
-    // the elements it left out (paintLayer); the tick draws the layer again
-    // when an element starts or ends a move; and the frame draws an element
-    // exactly while the last layer left it out, regardless of the clock's
-    // value at that paint (paintAnimated). The layer is drawn again only at
-    // the next tick, so an element whose move ended between two ticks stays
-    // drawn by the frame at its end until the layer takes it over, and in
-    // every paint exactly one of the two draws it. Status reports the elements
-    // under movers, with each element's drawer.
+    // the elements left out (paintLayer); the tick draws the layer again when
+    // an element starts or ends a move; and the frame draws an element exactly
+    // while the last layer left it out, regardless of the clock's value at
+    // that paint (paintAnimated). The layer is drawn again only at the next
+    // tick, so an element whose move ended between two ticks stays drawn by
+    // the frame at its end until the layer takes it over, and in every paint
+    // exactly one of the two draws it. Status reports the elements under
+    // movers, with each element's drawer.
     struct Mover {
         QString name;
         std::function<bool()> leaves;
@@ -6744,8 +6746,8 @@ private:
     }
 
     // The lyrics card comes and goes as the screen opens and closes
-    // (lyricsCard_), and the content it showed before a change fades out
-    // over the new from an image of it (lyricsLeavingImage_).
+    // (lyricsCard_), and the content shown before a change fades out over the
+    // new from an image of it (lyricsLeavingImage_).
     void drawKaraoke(QPainter& p, double w, double h, double u, QColor orange)
     {
         karaokeGeometry_ = {};
@@ -7211,10 +7213,10 @@ private:
             const double handed = t - handoverAt(delivery);
             if (handed >= 0 && handed < S::recordFlight) {
                 // The delivered record flies from the robot to the deck. When
-                // the deck lies on the act's text, the record lands next to it,
-                // on the side it comes from, so its flight does not cross it.
-                // On the way it steps out of the act's text like any performer
-                // (clearShift).
+                // the deck lies on the act's text, the record lands next to
+                // it, on the side of its approach, so its flight does not
+                // cross the text. On the way it steps out of the act's text
+                // like any performer (clearShift).
                 const double fade = Ease::steady((S::recordFlight - handed) / S::recordFade), delivered = Ease::inOut(handed / S::recordLands);
                 const double radius = S::record * u * graphicsScale(), turn = t * S::recordSpin;
                 const QPointF pickup = pose.at + RobotDrawing::cargo(delivery.kind) * pose.scale;
@@ -7389,8 +7391,8 @@ private:
         static constexpr double shortestMove = .9, smallestMove = .05, queueSpacing = .30, nearestPlace = .08, queueSpeed = 4.5;
         static constexpr double tellSpeed = 4.0, tellLead = .5, atCentre = .02, leaveSeconds = 5.5, sameTarget = 1e-6;
         // Its size and place: the heights of a flyer and a walker in robot
-        // units, the pixels it keeps free, how far off stage it starts, a
-        // flyer's hop in layout units, the rows used for flying or driving
+        // units, the pixels kept free around it, how far off stage it starts,
+        // a flyer's hop in layout units, the rows used for flying or driving
         // without the act's lane, and its distances from the header and the
         // bottom.
         static constexpr double flyerHeight = 112, walkerHeight = 90, slack = 36, offstage = 78, hop = 32;
@@ -7732,10 +7734,10 @@ private:
         const QPointF side = prefer.isNull() ? from : prefer;
         // The spring draws the performer back toward its mark for the duration
         // of this step, the same distance a second at any frame rate, and the
-        // field then moves that place out of the regions it reaches. So where
-        // a region holds the performer off its mark, the performer rests at
-        // the field's edge, outside the gap, however far the spring drew it in
-        // this step.
+        // field then moves that place out of the regions within its reach. So
+        // where a region holds the performer off its mark, the performer rests
+        // at the field's edge, outside the gap, however far the spring drew it
+        // in this step.
         const QPointF pulled = from + scene::motion::springBack(from, keepClearSpring, keepClearDrift,
                                                                 scene::motion::stepSeconds(state.motion, now));
         QPointF target = pulled + party::clearPush(cover(pulled), early, gap, approach, side);
@@ -8871,10 +8873,10 @@ private:
         };
         const auto& [pause, resume, next, previous] = transports();
         Q_UNUSED(resume); // the /pauza row posts the one input both jobs share
-        // Playback rows show the transition they cause, and the missing
-        // element when Spotify cannot take the command now. The blocked hook
-        // reads Spotify's state as the controller has it, and the stage
-        // reports that state first.
+        // Playback rows show the transition caused by the command, and the
+        // missing element when Spotify cannot take the command now. The
+        // blocked hook reads Spotify's state as the controller has it, and the
+        // stage reports that state first.
         const auto playbackBlocked = [this](const party::DesCommand& command) {
             return [this, hook = command.blockedHook(des_)](const QString& argument) { reportSpotify(); return hook(argument); };
         };
@@ -9122,8 +9124,8 @@ private:
     // rate per second of drawing a performer's offset back toward its mark
     // (scene::motion::springBack), at most keepClearDrift pixels per second
     // sideways and up or down; the field then moves the drawn-back place out
-    // of every region it reaches, so a performer held off a region rests just
-    // outside it at any frame rate.
+    // of every region within its reach, so a performer held off a region rests
+    // just outside it at any frame rate.
     static constexpr double keepClearGap = 6, keepClearKept = 4, keepClearSpring = 3;
     static constexpr QPointF keepClearDrift{144, 360};
     // The delivery robot is not drawn smaller than this scale.
