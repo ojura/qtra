@@ -63,7 +63,7 @@ class ApplicationChildren(unittest.TestCase):
         self.assertNotIn("error", call("declare", "lights", kind="resource", key="spot", label="spot", attrs={"level": 0}))
         self.assertEqual(call("attrs", "lights", key="spot", attrs={"level": 7}), {})
         refused = call("attrs", "sound", key="spot", attrs={"level": 1})
-        self.assertIn("Only the owner of", refused.get("error", ""), refused)
+        self.assertEqual(refused, {"error": "An attribute update needs an owner."})
         self.assertNotIn("sound", self.host.run(module, {})["clients"], "a refused call made the client an owner")
         spot = next(r for r in call("model", "lights")["resources"] if r["key"] == "spot")
         self.assertEqual(spot["attrs"], {"level": 7})

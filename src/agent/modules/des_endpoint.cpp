@@ -25,8 +25,10 @@
 // Every call passes that object as its owner, so a verb that checks the owner
 // of an element sees the client; attrs is such a verb, because only the
 // element's owner may send it. The object is created by the client's first
-// call of declare, rule, rules, listen or attrs; the other verbs pass the
-// existing object, or a null owner for a client without an object. The
+// call of declare, rule, rules or listen, the verbs that register something.
+// The other verbs, attrs among them, pass the existing object, or a null owner
+// for a client without an object, so a refused call from a client that has
+// registered nothing does not make it a client. The
 // callbacks held by the registrations are code of the endpoint generation
 // that registered them, and that code stays loaded because the host does not
 // unload modules.
@@ -182,7 +184,7 @@ public:
                                        "send the calls together as {\"calls\": [...]}."));
         if (verb == QLatin1String("forget")) { forget(as); return {}; }
         if (verb == QLatin1String("declare")) return declare(as, arguments);
-        if (verb == QLatin1String("rule") || verb == QLatin1String("rules") || verb == QLatin1String("attrs")) {
+        if (verb == QLatin1String("rule") || verb == QLatin1String("rules")) {
             DesHooks hooks; hooks.owner = owner(as);
             return des_->call(verb, arguments, &hooks);
         }
