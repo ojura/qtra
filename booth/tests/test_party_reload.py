@@ -147,7 +147,7 @@ class PartyReload(unittest.TestCase):
                         panel=True)
         draft = self.run_module(stage, "gui", getComposerDraft=True)["composerDraft"]
         self.run_module(stage, "gui", runCommand="/pomoć", sender="test")
-        self.stage.eventually(lambda: self.run_module(stage, "gui")["console"]["jobs"], "the command made no console row")
+        self.stage.eventually(lambda: self.run_module(stage, "gui")["console"]["jobs"], "the command did not make a console row")
         rows = [job["line"] for job in self.run_module(stage, "gui")["console"]["jobs"]]
         self.run_module(audio, "render", style="city")
         self.run_module(dance, "gui", act="tram")
@@ -495,11 +495,11 @@ class PartyReload(unittest.TestCase):
         stage = self.up()["agent_snippet_party_stage.so"]["id"]
         self.run_module(stage, "gui", composerDraft={"text": "Pusti nešto veselo", "cursor": 4, "anchor": 4}, panel=True)
         self.run_module(stage, "gui", runCommand="/pomoć", sender="test")
-        self.stage.eventually(lambda: self.run_module(stage, "gui")["console"]["jobs"], "the command made no console row")
+        self.stage.eventually(lambda: self.run_module(stage, "gui")["console"]["jobs"], "the command did not make a console row")
         before = self.run_module(stage, "gui", handover=True)
         draft = self.run_module(stage, "gui", getComposerDraft=True)["composerDraft"]
         report = self.reload("agent_snippet_party_stage.so")
-        self.assertEqual(report["handedOver"]["record"], before, "the stash did not hold what the stage handed over")
+        self.assertEqual(report["handedOver"]["record"], before, "the stash did not hold the state handed over by the stage")
         new = str(report["loaded"]["moduleId"])
         self.assertEqual(self.run_module(new, "gui", handover=True), before)
         binding = {key: draft[key] for key in ("guestId", "composerId", "draftRevision", "text", "editorMode")}

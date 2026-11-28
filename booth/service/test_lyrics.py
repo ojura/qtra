@@ -81,7 +81,7 @@ class LyricsReaderTests(unittest.TestCase):
         self.client.result = {**ready(), 'target': recording}
         result = self.reader.read_recording(TARGET['uri'], {'uri': TARGET['uri'], 'artUrl': RECORDING['artUrl'],
                                                             'durationMs': RECORDING['durationMs']})
-        self.assertEqual(result['target'], recording, 'a read ahead named an occurrence')
+        self.assertEqual(result['target'], recording, 'a read ahead identified an occurrence')
         begun = json.loads(next(call for call in self.client.calls if call.startswith('window.__laricsLyrics.begin(...'))
                            .removeprefix('window.__laricsLyrics.begin(...')[:-1])
         self.assertEqual(begun[1], recording)

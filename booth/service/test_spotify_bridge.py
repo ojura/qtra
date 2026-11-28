@@ -909,7 +909,7 @@ assert.deepEqual(native.calls, [{action: 'wrapperPause'}]);
 assert.equal(result.status.nowPlaying.progressMs, 24000);
 assert.equal(result.status.nowPlaying.paused, true);
 const web = await fixture({withHarmony: false});
-await assert.rejects(() => web.bridge.control('pause'), /no targeted transport/);
+await assert.rejects(() => web.bridge.control('pause'), /does not have a targeted transport/);
 assert.equal(web.calls.length, 0);
 await web.bridge.control('next');
 assert.deepEqual(web.calls, [{action: 'next'}]);
@@ -956,7 +956,7 @@ for (const [options, expectedUid, expectedDevice, pattern] of [
 }
 const web = await fixture({withHarmony: false});
 const refused = await web.bridge.setPaused(true, 'occurrence-a', 'standalone');
-assert.match(refused.error, /no targeted, occurrence-checked playback/);
+assert.match(refused.error, /does not have a targeted, occurrence-checked playback/);
 assert.equal(refused.dispatched, false); assert.equal(web.calls.length, 0);
 const cancelled = await fixture({hostname: 'xpui.app.spotify.com', withHarmony: false, observedDevice: local});
 cancelled.api.pause = async () => { cancelled.calls.push({action: 'cancelledPause'}); };

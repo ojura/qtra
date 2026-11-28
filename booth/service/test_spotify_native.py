@@ -26,7 +26,7 @@ class FakeDaemon:
         body = json.loads(request.data) if request.data else None
         self.calls.append((address.path, body))
         if address.port == 9224:
-            raise URLError('No native debugging endpoint in this test')
+            raise URLError('This test does not have a native debugging endpoint')
         if address.path == '/eval':
             if not self.failed:
                 self.failed = True
@@ -65,7 +65,7 @@ class DiscoveryDaemon:
         body = json.loads(request.data) if request.data else None
         self.calls.append((address.path, body))
         if address.port == 9224:
-            raise URLError('No native endpoint in this fixture')
+            raise URLError('This fixture does not have a native endpoint')
         if address.path == '/targets':
             value = self.pages
         elif address.path == '/attach':
@@ -128,7 +128,7 @@ class SpotifyTransportTests(unittest.TestCase):
         client = native.SpotifyClient()
         client.created_web_target = 'no-longer-listed-controller'
         with patch.object(native.urllib.request, 'urlopen', daemon.urlopen), \
-                patch.object(native.websocket, 'create_connection', side_effect=AssertionError('No real socket')):
+                patch.object(native.websocket, 'create_connection', side_effect=AssertionError('The test must not open a real socket')):
             for name, arguments in (
                     ('status', ()), ('search', ('fixture song',)),
                     ('enqueue', ('spotify:track:' + 'a' * 22, 'fixture-request')),
@@ -148,7 +148,7 @@ class SpotifyTransportTests(unittest.TestCase):
         daemon = DiscoveryDaemon()
         client = native.SpotifyClient()
         with patch.object(native.urllib.request, 'urlopen', daemon.urlopen), \
-                patch.object(native.websocket, 'create_connection', side_effect=AssertionError('No real socket')):
+                patch.object(native.websocket, 'create_connection', side_effect=AssertionError('The test must not open a real socket')):
             with self.assertRaises(native.SpotifyTransportError):
                 client.status()
             daemon.pages = [{'type': 'page', 'url': 'https://open.spotify.com/', 'targetId': 'already-existing'}]
@@ -426,7 +426,7 @@ class CatalogueFixture:
         if method == 'beginSearch':
             query, identifier, expires_at = arguments
             if not time.time() * 1000 - 1000 <= expires_at <= time.time() * 1000 + 17000:
-                raise AssertionError('Search admission has no bounded absolute deadline.')
+                raise AssertionError('Search admission does not have a bounded absolute deadline.')
             self.active = (query, identifier)
             self.started.set()
             result = {'searchId': identifier, 'state': 'pending'}
@@ -458,7 +458,7 @@ class CatalogueFixture:
 class SpotifyCatalogueTests(unittest.TestCase):
     def setUp(self):
         for target, attribute in ((native.urllib.request, 'urlopen'), (native.websocket, 'create_connection')):
-            guard = patch.object(target, attribute, side_effect=AssertionError('No real connection in catalogue fixtures'))
+            guard = patch.object(target, attribute, side_effect=AssertionError('Catalogue fixtures must not open a real connection'))
             guard.start()
             self.addCleanup(guard.stop)
         for name, value in (('SEARCH_POLL_INTERVAL', .01), ('SEARCH_LOCK_INTERVAL', .01)):

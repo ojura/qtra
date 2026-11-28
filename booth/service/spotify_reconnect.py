@@ -138,7 +138,7 @@ def desktop_environment(processes):
                 environment.pop(key, None)
             environment.update(fields)
             return environment, source
-    raise ReconnectError('desktop_unavailable', 'No live desktop display was found. Sign into the desktop and rerun the helper.')
+    raise ReconnectError('desktop_unavailable', 'The helper did not find a live desktop display. Sign into the desktop and rerun the helper.')
 
 
 def daemon_diagnostics(status):
@@ -298,7 +298,7 @@ def inspect(system):
     processes = system.processes()
     daemon = system.probe(DAEMON + '/status')
     if daemon is not None and (not isinstance(daemon, dict) or 'connected' not in daemon or 'state' not in daemon):
-        raise ReconnectError('unexpected_daemon', 'Port 7799 answered with an unexpected service; no replacement was started.')
+        raise ReconnectError('unexpected_daemon', 'Port 7799 answered with an unexpected service; the helper did not start a replacement.')
     return {'nativeAvailable': native, 'browserPids': [p['pid'] for p in browser_processes(processes)],
             'daemonPids': [p['pid'] for p in daemon_processes(processes)],
             'daemon': daemon_diagnostics(daemon)}, daemon
@@ -309,7 +309,7 @@ def ensure(system, timeout=180, emit=lambda phase, detail: None):
     initial, daemon = inspect(system)
     emit('inspected', initial)
     if system.clock() >= deadline:
-        raise ReconnectError('connection_timeout', 'The inspection consumed the wait budget; no recovery process was started.', initial)
+        raise ReconnectError('connection_timeout', 'The inspection used up the wait budget, so the helper did not start a recovery process.', initial)
     if initial['nativeAvailable']:
         try:
             verified = system.verify(True, min(deadline, system.clock() + 15), emit)

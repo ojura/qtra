@@ -63,7 +63,7 @@ def manifest_stem(part: str) -> str:
         stem = Path(module['path']).stem
         if stem.endswith(part):
             return stem
-    raise SystemExit(f'{MANIFEST} names no module ending in {part}')
+    raise SystemExit(f'{MANIFEST} does not list a module ending in {part}')
 
 
 class Stage:

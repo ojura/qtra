@@ -2040,7 +2040,7 @@ void run(const RuntimeAgentHost* host)
         }
     }
     if (request.contains(QStringLiteral("startAct")) && !danceActs().contains(request.value(QStringLiteral("startAct")).toString())) {
-        host->fail(host->invocation_context, "startAct must name a supported dance act"); return;
+        host->fail(host->invocation_context, "startAct must give a supported dance act"); return;
     }
     if (request.contains(QStringLiteral("clockSeconds"))) {
         const auto value = request.value(QStringLiteral("clockSeconds"));

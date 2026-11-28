@@ -24,7 +24,7 @@ class WaitWordsTest(unittest.TestCase):
     def test_every_wait_text_is_in_the_table_and_written_only_there(self):
         source = STAGE.read_text(encoding="utf-8")
         start, end, table = wait_table(source)
-        self.assertTrue(table, "the stage has no table of wait texts")
+        self.assertTrue(table, "the stage does not have a table of wait texts")
         self.assertEqual(len(table), len(set(table)), "a wait text is in the table twice")
         strays = []
         for match in LITERAL.finditer(source):
@@ -33,7 +33,7 @@ class WaitWordsTest(unittest.TestCase):
             text = match.group(1)
             if text in table or text.startswith(WAIT_VERBS):
                 strays.append((source.count("\n", 0, match.start()) + 1, text))
-        self.assertEqual(strays, [], "wait texts written outside WaitWords, which then bypass its wait")
+        self.assertEqual(strays, [], "wait texts written outside WaitWords bypass its wait")
 
 
 if __name__ == "__main__":

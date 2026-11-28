@@ -207,7 +207,7 @@ class LyricsReader:
         its queued item, with its cover and duration."""
         target = _recording({'uri': uri})
         if not isinstance(recording, dict) or recording.get('uri') != target['uri']:
-            raise LyricsReadError('The queued recording is not the one named.', status=409, code='stale_target')
+            raise LyricsReadError('The queued recording is not the requested one.', status=409, code='stale_target')
         return self._read(target, recording)
 
     def read(self, target, recording):

@@ -407,7 +407,7 @@ class DedicationTests(SilentTestCase):
                 self.audio.observe(current, [])
                 self.assertFalse(self.audio.submit('trial-' + name, 'Pozdrav ekipi.')['queued'])
                 self.assertEqual(self.audio.last['status'], 'missed')
-                self.assertIn('no verified UID', self.audio.last['error'])
+                self.assertIn('does not have a verified UID', self.audio.last['error'])
                 self.assertEqual(list(self.audio.jobs), [])
                 self.assertEqual(self.mixer.calls, [])
                 self.assertTrue(self.voice.prepared[-1].closed)

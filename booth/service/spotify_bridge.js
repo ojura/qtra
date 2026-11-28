@@ -2,7 +2,7 @@
   // A page that already has a bridge of this version keeps it, so a change to
   // this file reaches a page that is already bridged when bridgeVersion
   // changes or when the page loads again.
-  const bridgeVersion = 18;
+  const bridgeVersion = 19;
   if (window.__laricsDJ?.version === bridgeVersion) return {ready: true};
   if (!/spotify\.com$/.test(location.hostname) && !location.hostname.includes('xpui')) {
     return {ready: false, error: 'Waiting for the Spotify client.'};
@@ -167,7 +167,7 @@
       const manager = queueApi?._queueManager;
       if (typeof queueApi?.getInternalQueue !== 'function' || typeof manager?.setInternalPlayerQueue !== 'function'
           || typeof harmony?.getCurrentState !== 'function') {
-        throw new Error('Spotify has no revision-checked, targeted queue change connection.');
+        throw new Error('Spotify does not have a revision-checked, targeted queue change connection.');
       }
       const identity = item => [item?.uid, item?.uri];
       const signature = items => items.map(item => [item.uid, item.uri, item.provider, item.type,
@@ -178,7 +178,7 @@
         if (!value || value.revision === undefined || value.revision === null
             || !Array.isArray(value.next_items) || !Array.isArray(value.previous_items)
             || !validUid(value.current_track?.uid) || !value.current_track?.uri) {
-          throw new Error('Spotify has no complete revision and current occurrence for a queue change.');
+          throw new Error('Spotify does not have a complete revision and current occurrence for a queue change.');
         }
         return value;
       };
@@ -198,7 +198,7 @@
       const originalNext = signature(next);
       const originalPrevious = signature(previous);
       const checkStatus = status => {
-        if (status.playbackState.source !== 'harmony') throw new Error('The active Spotify device has no complete playback clock.');
+        if (status.playbackState.source !== 'harmony') throw new Error('The active Spotify device does not have a complete playback clock.');
         if (status.playbackState.device && status.playbackState.device.id !== target.id) {
           throw new Error('The observed Spotify device changed during the queue change.');
         }
@@ -474,7 +474,7 @@
           ensureActualState();
           if (typeof manager?.addToQueue !== 'function' || typeof queueApi?.getInternalQueue !== 'function'
               || typeof harmony?.getCurrentState !== 'function' || !manager._currentPlayerState) {
-            throw new Error('Spotify has no awaitable, targeted queue-addition connection.');
+            throw new Error('Spotify does not have an awaitable, targeted queue-addition connection.');
           }
           target = deviceInfo(await activeTarget());
           if (browserController && target.isLocal) throw new Error('Queue additions require the active standalone Spotify device.');
@@ -565,7 +565,7 @@
         if (desktop ? typeof player[action] !== 'function' || typeof player.getState !== 'function'
             : typeof harmony?.[action] !== 'function' || typeof harmony?.getCurrentState !== 'function'
               || typeof player._queue?.getInternalQueue !== 'function') {
-          throw new Error('Spotify has no targeted, occurrence-checked playback connection.');
+          throw new Error('Spotify does not have a targeted, occurrence-checked playback connection.');
         }
         const readTarget = desktop ? localTarget : activeTarget;
         const target = deviceInfo(await readTarget());
@@ -576,7 +576,7 @@
           const playback = status?.playbackState, current = status?.nowPlaying;
           if (playback?.source !== source || typeof playback.paused !== 'boolean'
               || typeof current?.paused !== 'boolean' || playback.paused !== current.paused) {
-            throw new Error('The active Spotify device has no explicit actual pause state.');
+            throw new Error('The active Spotify device does not have an explicit actual pause state.');
           }
           if (playback.device?.id !== expectedDeviceId) throw new Error('The observed Spotify device changed during playback control.');
           if (current.uid !== expectedCurrentUid || !current.uri || (uri && current.uri !== uri)) {
@@ -585,7 +585,7 @@
           uri = current.uri;
           if (admission && (playback.buffering || current.buffering
               || playback.clockValid !== true || current.clockValid !== true)) {
-            throw new Error('The actual Spotify playback state is buffering or has no valid clock; observe it again before controlling it.');
+            throw new Error('The actual Spotify playback state is buffering or does not have a valid clock; observe it again before controlling it.');
           }
           return playback;
         };
@@ -653,7 +653,7 @@
         if (desktop ? typeof player[method] !== 'function' || typeof player.getState !== 'function'
             : typeof harmony?.[method] !== 'function' || typeof harmony?.getCurrentState !== 'function'
               || typeof player._queue?.getInternalQueue !== 'function') {
-          throw new Error('Spotify has no targeted, occurrence-checked skip connection.');
+          throw new Error('Spotify does not have a targeted, occurrence-checked skip connection.');
         }
         const readTarget = desktop ? localTarget : activeTarget;
         const liveCurrent = () => desktop ? player.getState()?.item : player._queue.getInternalQueue()?.current_track;
@@ -666,7 +666,7 @@
           if (playback?.source !== source || typeof playback.paused !== 'boolean'
               || typeof current?.paused !== 'boolean' || playback.paused !== current.paused
               || !validId(current.uid) || !validId(current.uri)) {
-            throw new Error('The active Spotify device has no complete actual playback state.');
+            throw new Error('The active Spotify device does not have a complete actual playback state.');
           }
           if (playback.device?.id !== expectedDeviceId) throw new Error('The observed Spotify device changed during skip.');
           if (admission && (current.uid !== expectedCurrentUid || (uri && current.uri !== uri))) {
@@ -677,11 +677,11 @@
           }
           if (admission && (current.buffering || playback.buffering || current.clockValid !== true
               || playback.clockValid !== true)) {
-            throw new Error('Spotify is buffering or has no valid actual clock; observe it again before skipping.');
+            throw new Error('Spotify is buffering or does not have a valid actual clock; observe it again before skipping.');
           }
           if (!Number.isFinite(status.observedAt) || status.observedAt > Date.now() + 1000
               || status.observedAt < Date.now() - 10000 || !Number.isFinite(current.progressMs) || current.progressMs < 0) {
-            throw new Error('Spotify has no fresh position observation for skip.');
+            throw new Error('Spotify does not have a fresh position observation for skip.');
           }
           return current;
         };
@@ -758,7 +758,7 @@
           }
           await new Promise(resolve => setTimeout(resolve, 250));
         }
-        throw new Error(`Spotify ${direction} was sent, but no occurrence change or restart was confirmed.`);
+        throw new Error(`Spotify ${direction} was sent, but the bridge did not confirm an occurrence change or a restart.`);
       } catch (error) {
         return {error: String(error?.message || error), dispatched};
       }
@@ -779,7 +779,7 @@
       if (typeof harmony?.[action] === 'function' && typeof harmony?.getCurrentState === 'function') {
         target = deviceInfo(await activeTarget());
         const before = await bridge.status();
-        if (before.playbackState.source !== 'harmony') throw new Error('The active Spotify device has no complete playback clock.');
+        if (before.playbackState.source !== 'harmony') throw new Error('The active Spotify device does not have a complete playback clock.');
         if (before.playbackState.device && before.playbackState.device.id !== target.id) {
           throw new Error('The observed Spotify device changed before transport dispatch.');
         }
@@ -791,7 +791,7 @@
         const accepted = await harmony[action](target.id, {forceRemoteAction: true});
         if (accepted === false) throw new Error(`Spotify did not accept ${action} for the active device.`);
       } else {
-        if (browserController) throw new Error('The Spotify web controller has no targeted transport connection.');
+        if (browserController) throw new Error('The Spotify web controller does not have a targeted transport connection.');
         await player[action]();
       }
       const deadline = Date.now() + 8000;

@@ -130,7 +130,7 @@ class ServiceReload(unittest.TestCase):
         # its queue behind it.
         deadline = time.monotonic() + 10
         while (before := service.call('/api/state')[1])['caption'] is None:
-            self.assertLess(time.monotonic(), deadline, 'no caption showed')
+            self.assertLess(time.monotonic(), deadline, 'a caption did not show')
             time.sleep(.1)
         events_after = service.call('/api/admin/events?after=-1', admin=True)[1]['lastId']
         self.assertTrue(service.call('/')[2]['Server'].startswith('LaricsDJ/1.0 '))
@@ -164,7 +164,7 @@ class ServiceReload(unittest.TestCase):
         self.assertEqual(accepted['generation'], 1)
         deadline = time.monotonic() + 60
         while (service.health() or {}).get('service', {}).get('generation') != 2:
-            self.assertLess(time.monotonic(), deadline, 'no second generation:\n' + service.output())
+            self.assertLess(time.monotonic(), deadline, 'the second generation did not start:\n' + service.output())
             time.sleep(.05)
         time.sleep(.5)
         stop.set()
@@ -204,7 +204,7 @@ class ServiceReload(unittest.TestCase):
         self.assertEqual(service.call('/api/admin/reload', {}, admin=True, timeout=150)[0], 202)
         deadline = time.monotonic() + 60
         while (service.health() or {}).get('service', {}).get('generation') != 3:
-            self.assertLess(time.monotonic(), deadline, 'no third generation:\n' + service.output())
+            self.assertLess(time.monotonic(), deadline, 'the third generation did not start:\n' + service.output())
             time.sleep(.05)
         self.assertEqual(service.health()['service']['pid'], service.process.pid)
 
@@ -277,7 +277,7 @@ class HandoverState(unittest.TestCase):
         for value in (threading.Event(), Path('/tmp'), SimpleNamespace()):
             with self.subTest(value=type(value).__name__):
                 old.mood_votes = {'guest': value}
-                with self.assertRaisesRegex(ValueError, 'cannot carry'):
+                with self.assertRaisesRegex(ValueError, 'is not plain data'):
                     server.pyhandover.encode(old.handover_state())
 
     def test_attributes_on_one_side_only_are_reported(self):

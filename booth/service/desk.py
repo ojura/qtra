@@ -98,7 +98,7 @@ def actual_queue(sync):
     stamp = observed.get('observedAt')
     if (type(stamp) not in (int, float) or not math.isfinite(stamp)
             or not -1000 <= now_ms() - stamp <= 10000):
-        raise DeskError('The Spotify observation is stale or has no valid read time.')
+        raise DeskError('The Spotify observation is stale or does not have a valid read time.')
     if observed.get('explicitQueueComplete') is not True:
         raise DeskError('Spotify has not supplied its complete explicit queue.')
     current = observed.get('nowPlaying') or {}
@@ -109,7 +109,7 @@ def actual_queue(sync):
             or not isinstance(device.get('id'), str) or not device['id']):
         raise DeskError('The current occurrence and active device must both be known.')
     if current.get('clockValid') is False or playback.get('clockValid') is False:
-        raise DeskError('Spotify has no valid current playback clock; wait for a fresh observation.')
+        raise DeskError('Spotify does not have a valid current playback clock; wait for a fresh observation.')
     raw_queue = observed.get('queue')
     if not isinstance(raw_queue, list) or any(not isinstance(item, dict) or item.get('source') not in ('queue', 'context') for item in raw_queue):
         raise DeskError('Spotify has not returned a valid complete queue list.')

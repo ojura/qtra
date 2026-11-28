@@ -109,7 +109,7 @@ class SpotifyClient:
         targets = self._http(self.daemon + '/targets')
         candidates = [x for x in targets if x.get('type') == 'page' and x.get('url', '').startswith('https://open.spotify.com/')]
         if not candidates:
-            raise SpotifyTransportError('No existing Spotify browser controller is available. '
+            raise SpotifyTransportError('An existing Spotify browser controller is not available. '
                 'Run spotify_reconnect.py ensure explicitly to prepare the connection.')
         target = candidates[0]['targetId']
         self.session = self._http(self.daemon + '/attach', {'targetId': target})['sessionId']

@@ -650,7 +650,7 @@ class ServiceWorkflows(unittest.TestCase):
             recording['fixtureMetadata']['values'].append(2)
             return reply
         with patch.object(self.party.lyrics_reader, 'read', side_effect=read) as provider, \
-             patch.object(self.client, 'status', side_effect=AssertionError('No status fallback.')):
+             patch.object(self.client, 'status', side_effect=AssertionError('The status fallback must not run.')):
             self.assertEqual(self.http(self.lyrics_path())[0], 401)
             provider.assert_not_called()
             status, result = self.http(self.lyrics_path(), authorized=True)
@@ -685,7 +685,7 @@ class ServiceWorkflows(unittest.TestCase):
             ('expectedUri', 'https://open.spotify.com/track/example'),
             ('expectedUri', TRACK_A + ' '), ('readThrough', sent['id']), ('source', 'native'))]
         with patch.object(self.party.lyrics_reader, 'read') as provider, \
-             patch.object(self.client, 'status', side_effect=AssertionError('No status fallback.')):
+             patch.object(self.client, 'status', side_effect=AssertionError('The status fallback must not run.')):
             for value in variants:
                 with self.subTest(query=value):
                     self.assertEqual(self.http('/api/admin/lyrics?' + value, authorized=True)[0], 400)
@@ -935,7 +935,7 @@ class ServiceWorkflows(unittest.TestCase):
                 target = target[key]
             target[path[-1]] = value
             outcomes.append(changed)
-        with patch.object(self.client, 'status', side_effect=AssertionError('No status fallback.')), \
+        with patch.object(self.client, 'status', side_effect=AssertionError('The status fallback must not run.')), \
              patch.object(server, 'print', create=True) as logger:
             for outcome in outcomes:
                 options = {'side_effect': outcome} if isinstance(outcome, Exception) else {'return_value': outcome}
@@ -1197,7 +1197,7 @@ class ServiceWorkflows(unittest.TestCase):
 
     def test_sync_failure_publishes_disconnection_instead_of_old_track(self):
         self.party.admin('sync', {})
-        with patch.object(self.client, 'status', side_effect=SpotifyError('No actual player')):
+        with patch.object(self.client, 'status', side_effect=SpotifyError('The actual player is missing')):
             with self.assertRaises(SpotifyError) as caught:
                 self.party.admin('sync', {})
         self.assertFalse(caught.exception.dispatched)

@@ -60,7 +60,7 @@ class WidgetLooksTest(unittest.TestCase):
         look = function_body(header, "bool showLook(const Shown& shown, const Look& look)")
         compared = re.findall(r"->(styleSheet|text|toPlainText|toolTip)\(\) != \*look\.(sheet|text|plainText|tip)\)", look)
         self.assertEqual(sorted(compared), [("styleSheet", "sheet"), ("text", "text"), ("toPlainText", "plainText"), ("toolTip", "tip")],
-                         "showLook compares each field with what the widget holds before writing it")
+                         "showLook compares each field with the widget's current value before writing it")
         # toHtml() returns Qt's own rendering of the document and not the HTML
         # that was written, so showLook keeps the written HTML beside the
         # widget and compares the new HTML with it.
@@ -126,7 +126,7 @@ class WidgetLooksTest(unittest.TestCase):
                     self.assertTrue(re.search(rf"\b{name}->step\(\)", source), f"{path.name} never steps {name}")
                 # The cursor flash time is a setting of the whole application.
                 self.assertNotIn("setCursorFlashTime", source, f"{path.name} changes the application's flash time")
-        self.assertGreater(made, 0, "the modules make no editable field, so this test checks nothing")
+        self.assertGreater(made, 0, "the modules do not make an editable field, so the test does not have a field to check")
 
 
 if __name__ == "__main__":

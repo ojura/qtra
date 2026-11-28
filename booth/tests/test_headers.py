@@ -32,7 +32,7 @@ class SharedHeadersTest(unittest.TestCase):
         if not database.exists():
             self.skipTest(f"{database} does not exist; configure the build first")
         entry = select_entry(load_database(database), STAGE_CONTEXT)
-        self.assertTrue(HEADERS, "found no headers to check")
+        self.assertTrue(HEADERS, "did not find headers to check")
         with tempfile.TemporaryDirectory() as folder:
             for header in HEADERS:
                 with self.subTest(header=str(header.relative_to(ROOT))):

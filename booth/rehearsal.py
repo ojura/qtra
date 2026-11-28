@@ -241,7 +241,7 @@ def run_rehearsal(selected, timeout):
                     with result_lock:
                         suite_results.append(item)
                         if not result.testsRun:
-                            suite_errors.append(f"Selected suite {name} contained no tests.")
+                            suite_errors.append(f"Selected suite {name} did not contain any tests.")
             except BaseException:
                 with result_lock:
                     suite_errors.append(traceback.format_exc())

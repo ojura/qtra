@@ -586,7 +586,7 @@ class PartyDance(unittest.TestCase):
         footprints = {r["key"]: r["attrs"]["footprint"] for r in model["resources"] if r["attrs"].get("mark")}
         self.stage.eventually(lambda: board()["docks"] and all(
             b["x"] - a["x"] + 1 >= self.run_dance()["width"] * (footprints[a["key"]] + footprints[b["key"]]) / 2
-            for a, b in zip(board()["docks"], board()["docks"][1:])), "the docks stand closer than the robots' footprints")
+            for a, b in zip(board()["docks"], board()["docks"][1:])), "the docks are closer together than the robots' footprints")
         centre = next(r for r in model["resources"] if r["attrs"].get("floor") == "centre")
         self.assertEqual(board()["centreX"], centre["attrs"]["x"])
         self.stage.eventually(lambda: not self.stage.run_stage()["deliveries"], "the first delivery did not finish", seconds=30)
@@ -612,7 +612,7 @@ class PartyDance(unittest.TestCase):
         self.stage.eventually(lambda: board()["focus"]["kind"] != "fired" and board()["focus"]["queued"] == 0,
                               "the board did not finish showing the delivery's firings", seconds=40)
         self.stage.magic("/konfeti")
-        self.stage.eventually(lambda: board()["flying"] > 0, "no dots ran along the fired rule's arcs", seconds=2)
+        self.stage.eventually(lambda: board()["flying"] > 0, "dots did not run along the fired rule's arcs", seconds=2)
         self.stage.eventually(lambda: board()["readingRule"] == "fire", "the fired rule was not read out")
         # The lens holds still on the fired rule before its dots run: 1.1 s
         # after it opened on the rule's flow (openedMs after the rule's entry
@@ -1001,11 +1001,11 @@ class PartyDance(unittest.TestCase):
         # When the client leaves, its elements leave the board.
         built = board()["builds"]
         des("forget")
-        self.stage.eventually(settled, "the board kept what the client took away", seconds=6)
+        self.stage.eventually(settled, "the board kept the element removed by the client", seconds=6)
         self.assertNotIn("input:toast", board()["positions"])
         self.assertGreater(board()["builds"], built)
         self.assertEqual(self.stage.run_stage(rules={})["rulesEdit"]["applied"], True)
-        self.stage.eventually(settled, "the board kept the rule the overlay took away", seconds=6)
+        self.stage.eventually(settled, "the board kept the rule removed by the overlay", seconds=6)
         self.assertNotIn("rule:brings.quiet.MORUS", board()["positions"])
         self.stage.release_endpoint(endpoint)
         self.run_dance(restore=True)
@@ -1063,15 +1063,15 @@ class PartyDance(unittest.TestCase):
         self.assertGreaterEqual(sum(i["admit"] == "condition" for i in model["inputs"]), 12)
         # The client's conditions start off and are listed by name with the
         # stage's conditions that are off.
-        self.stage.eventually(lambda: set(board()["conditionsNamed"]) == off(), "the top line did not name the conditions that are off")
+        self.stage.eventually(lambda: set(board()["conditionsNamed"]) == off(), "the top line did not list the conditions that are off")
         self.assertTrue({key for key, _ in lights} <= set(board()["conditionsNamed"]))
         # A condition just switched on is listed first for a few seconds, and
         # then shows as its lit lamp only.
         switched = {"lights.hall", "lights.stage", "fog"}
         for key in switched:
             des("level", key=key, on=True)
-        self.stage.eventually(lambda: set(board()["conditionsNamed"][:3]) == switched, "the conditions just switched on were not named first", seconds=3)
-        self.stage.eventually(lambda: not switched & set(board()["conditionsNamed"]), "the conditions switched on stayed named", seconds=8)
+        self.stage.eventually(lambda: set(board()["conditionsNamed"][:3]) == switched, "the conditions just switched on were not listed first", seconds=3)
+        self.stage.eventually(lambda: not switched & set(board()["conditionsNamed"]), "the conditions switched on stayed in the list", seconds=8)
         self.assertTrue({"input:lights.hall", "input:lights.stage", "input:fog"} <= set(board()["lit"]))
         self.assertIn("laser", board()["conditionsNamed"])
         self.assertNotIn("input:laser", board()["lit"])
@@ -1351,10 +1351,10 @@ class PartyDance(unittest.TestCase):
                             # A worn prop goes where the head goes, so anything that
                             # crosses it crosses the head; it is judged by its fit.
                             self.assertTrue(prop["fits"], label)
-                            self.assertLess(box[0], head[0], f"{label}: no cup over the head's left side")
-                            self.assertGreater(box[0] + box[2], head[0] + head[2], f"{label}: no cup over the head's right side")
+                            self.assertLess(box[0], head[0], f"{label}: the cups do not cover the head's left side")
+                            self.assertGreater(box[0] + box[2], head[0] + head[2], f"{label}: the cups do not cover the head's right side")
                             self.assertLess(box[1], head[1], f"{label}: the band is not above the head")
-                            self.assertLess(box[2], 2 * head[2], f"{label}: wider than the head it is worn on")
+                            self.assertLess(box[2], 2 * head[2], f"{label}: wider than the head that wears it")
                             still.add(prop["carrier"])
                             continue
                         if prop["moving"] or prop["resizing"]:
@@ -1372,7 +1372,7 @@ class PartyDance(unittest.TestCase):
                             if other["carrier"] != prop["carrier"] and other["carry"] == "held":
                                 self.assertFalse(overlap(box, other["box"]), f"{label}: {box} covers the prop of {other['carrier']}")
                     time.sleep(.15)
-                self.assertEqual(still, expected, f"{act} {theme}: a carrier's prop was never seen standing still")
+                self.assertEqual(still, expected, f"{act} {theme}: a carrier's prop was not seen at rest")
         self.stage.state["scene"].pop("songVisual")
         self.stage.write_state()
         self.run_dance(restore=True)
@@ -1473,7 +1473,7 @@ class PartyDance(unittest.TestCase):
                         if sampled - before[0] < .3:
                             self.assertTrue(prop["moving"], f"{act}: {carrier}'s prop jumped to its {prop['side']} hand")
                     previous[carrier] = (sampled, prop)
-        self.assertGreater(changes, 0, "no held prop changed hand or height in any act, so nothing was checked")
+        self.assertGreater(changes, 0, "a held prop did not change hand or height in any act, so the check did not run")
         self.run_dance(restore=True)
 
     def test_performers_keep_clear_of_the_acts_text(self):
@@ -1560,7 +1560,7 @@ class PartyDance(unittest.TestCase):
                     size = abs(dx) + abs(dy)
                     if not text_announced and time.monotonic() - start > 2:
                         self.assertLessEqual(size, last.get(key, size) + 1,
-                                             f"{act}: {key} was moved {dx:.0f}, {dy:.0f} with no text in its way")
+                                             f"{act}: {key} was moved {dx:.0f}, {dy:.0f} without text in its way")
                     last[key] = size
                 time.sleep(.08)
             if act in ("tram", "stadium"):
@@ -1664,15 +1664,15 @@ class PartyDance(unittest.TestCase):
             compared, seen, walked, sides = sample(act, seconds)
             walkers |= walked
             if act == "conga":
-                self.assertTrue(compared, "conga: the drone never overlapped an actor of the line, so nothing was compared")
+                self.assertTrue(compared, "conga: the drone did not overlap an actor of the line, so the comparison did not run")
                 shadows = {a["name"] for a in self.stage.run_stage()["sceneDepth"]["actors"] if a["name"].endswith("-shadow")}
                 drone = next((f for f in seen if f + "-shadow" in shadows), None)
-                self.assertIsNotNone(drone, "conga: no flyer was drawn")
+                self.assertIsNotNone(drone, "conga: a flyer was not drawn")
                 self.assertGreater(refused(sides, drone), refused(before, drone),
                                    f"conga: {drone}'s floor point never asked to swap sides while over the line: {sides.get(drone)}")
         # Somewhere in the acts, a walker took the floor points' side of a
         # standing actor on its way: a dancer, a fan or the tram.
-        self.assertTrue(walkers, "no walker ever overlapped a standing actor, so the floor order was not seen at work")
+        self.assertTrue(walkers, "a walker did not overlap a standing actor, so the floor order was not exercised")
         # A flying delivery and its record go through the same rule.
         flying = next(a["name"].removeprefix("fleet-").removesuffix("-shadow") for a in self.stage.run_stage()["sceneDepth"]["actors"]
                       if a["name"].endswith("-shadow") and not a["name"].startswith("fleet-delivery-"))
@@ -2193,7 +2193,7 @@ class PartyDance(unittest.TestCase):
             again = drawn()
         self.assertEqual(set(again[1]), set(reference[1]), "the new generation drew another cast")
         self.assertLessEqual(moved(reference[1], again[1]), speed * (again[0] - reference[0]) + 2,
-                             f"at the act's clock {reference[0]:.3f} s the dancers stood elsewhere after the reload")
+                             f"at the act's clock {reference[0]:.3f} s the dancers were elsewhere after the reload")
         self.run_dance(restore=True)
 
     def test_stage_fleet_follows_the_marks_of_a_replaced_dance(self):

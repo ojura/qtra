@@ -59,7 +59,7 @@ def _failure(error):
     if isinstance(stderr, bytes):
         stderr = stderr.decode('utf-8', errors='replace')
     if isinstance(error, subprocess.TimeoutExpired):
-        detail = f'no answer within {error.timeout:g} s'
+        detail = f'the request was not answered within {error.timeout:g} s'
     elif isinstance(error, subprocess.CalledProcessError):
         detail = f'exit status {error.returncode}'
     else:
@@ -578,7 +578,7 @@ class DedicationAudio:
                     ready = self.ready.get(rid)
                     reason = None
                     if self.occurrence_uid(self.current) is None:
-                        reason = 'The requested occurrence has no verified UID.'
+                        reason = 'The requested occurrence does not have a verified UID.'
                     elif progress > 12000:
                         reason = 'The opening of the requested song has passed.'
                     elif ready is None or target is None or target['text'] != short_text(text):
@@ -705,7 +705,7 @@ class DedicationAudio:
                 evidence = self.mixer.play(ready, lambda: self._valid(job), self.stop, on_started=on_started)
                 if (not isinstance(evidence, dict) or evidence.get('kind') != 'process_exit'
                         or type(evidence.get('returnCode')) is not int or evidence['returnCode'] != 0):
-                    raise SpeechError('The speech mixer returned no successful process completion evidence.')
+                    raise SpeechError('The speech mixer did not report a successful completion of the process.')
                 evidence = {**evidence, 'audibleVerification': 'unperformed'}
                 status, error = 'completed', None
             except SpeechCancelled as failure:

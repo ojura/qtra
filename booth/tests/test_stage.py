@@ -608,7 +608,7 @@ void pa_simple_free(pa_simple *stream) { free(stream); }
             if point == previous:
                 return point
             previous = point
-        self.fail(f"the popup did not stand still; last at {previous}")
+        self.fail(f"the popup kept moving; last at {previous}")
 
     def cursor_image(self):
         # Read the server's actual displayed ARGB cursor, not QWidget's cached
@@ -1167,7 +1167,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
             # the held reply keeps the request on its way that long.
             self.eventually(lambda: {"kind": "progress", "text": "Tražim sljedeću pjesmu…"}
                             in self.console_job("/dalje", "running")["output"],
-                            "a request still on its way after the wait threshold wrote no progress line")
+                            "a request still in progress after the wait threshold did not write a progress line")
             for line in ("/next", "/pauza", "/natrag"):
                 self.run_stage(runCommand=line, sender="test")
                 busy = self.console_job(line, "failed")
@@ -1259,7 +1259,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.server.state_snapshot = copy.deepcopy(self.state)
         self.eventually(lambda: "spotify" not in self.run_stage()["des"]["held"]
                         and "karaoke.next" not in self.run_stage()["des"]["conditionsOff"],
-                        "the state without the gate did not reach the controller")
+                        "the state without the external karaoke check did not reach the controller")
         self.run_stage(runCommand="/dalje", sender="test")
         self.console_job("/dalje", "ok")
         self.assertEqual(len(self.server.skip_requests), 1)
@@ -1874,7 +1874,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         # the run stays open, and its progress line reports the wait.
         self.set_text("partyMessage", "/robot VIV Opet ja"); self.key("Return")
         self.eventually(lambda: {"kind": "progress", "text": "čeka: VIV"} in self.console_job("/robot VIV Opet ja")["output"],
-                        "a message for a busy robot did not say what it waits for")
+                        "a message for a busy robot did not give the reason for its wait")
         waiting = self.run_stage()
         self.assertEqual(self.console_job("/robot VIV Opet ja")["state"], "running")
         self.assertEqual(waiting["des"]["waiting"], {"call.VIV": 1})
@@ -2340,7 +2340,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
             if stage["playbackControl"]["enabled"] and stage["playbackControl"]["paused"]:
                 break
         self.assertTrue(samples[-1][0]["paused"], "the pause was not confirmed")
-        self.assertTrue(any(sample["busy"] for sample, unused in samples), "no sample saw the command in flight")
+        self.assertTrue(any(sample["busy"] for sample, unused in samples), "the samples did not see the command in progress")
         for sample, shortcuts in samples:
             if sample["wait"]["lastedSeconds"] >= sample["wait"]["thresholdSeconds"]:
                 continue  # the fixture took longer than a short wait, so this reading does not test a short wait
@@ -2490,7 +2490,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
             self.assertEqual(self.server.skip_requests[0], {"direction": "next", "expectedCurrentUid": "fixture-current",
                              "expectedDeviceId": "fixture-device", "source": "native"})
             self.assertEqual(self.server.skip_operators, ["qtra-native"])
-            self.assertEqual(self.run_stage()["trackTitle"], "Atomic Song", "next optimistically replaced canonical current metadata")
+            self.assertEqual(self.run_stage()["trackTitle"], "Atomic Song", "next optimistically replaced the service's current metadata")
             self.key("ctrl+b"); self.key("ctrl+p")
             self.client.request("widget.click", {"objectName": "partyNextShortcutButton"})
             self.assertEqual(len(self.server.skip_requests), 1, "pending navigation admitted another next/previous")
@@ -2501,7 +2501,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         finally:
             self.server.skip_reply_gate.set()
         self.eventually(lambda: control()["enabled"] and self.server.state_reads == 1 and self.run_stage()["trackTitle"] == "Original next recording",
-                        "next did not refresh verified canonical state")
+                        "next did not refresh the verified state from the service")
         self.assertIn("sljedeću", self.run_stage()["panelNotice"])
         self.key("ctrl+b")
         self.eventually(lambda: control()["enabled"] and self.server.state_reads == 2 and self.run_stage()["trackTitle"] == "Original previous recording",
@@ -2527,7 +2527,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         control = lambda: self.run_stage()["playbackControl"]
         self.server.skip_reply_mutator = lambda result: result["before"].update(positionMs=result["status"]["nowPlaying"]["progressMs"])
         self.key("ctrl+b")
-        self.eventually(lambda: control()["enabled"] and self.server.state_reads == 1, "unproved restart did not finish canonical refresh")
+        self.eventually(lambda: control()["enabled"] and self.server.state_reads == 1, "unproved restart did not finish the state refresh")
         self.assertIn("Ishod provjeravam", self.run_stage()["panelNotice"])
         self.assertNotIn("početak", self.run_stage()["panelNotice"], "ok:true alone claimed a restart without a clock rewind")
         self.assertEqual(len(self.server.skip_requests), 1)
@@ -2539,7 +2539,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertIn("Ishod provjeravam", self.run_stage()["panelNotice"])
         self.assertEqual(len(self.server.skip_requests), 2, "uncertain navigation was retried")
         # A long service error stays complete: the bubble grows to its wrapped text.
-        refusal = "Spotify has no targeted, occurrence-checked skip connection on this player right now."
+        refusal = "Spotify does not have a targeted, occurrence-checked skip connection on this player right now."
         self.server.skip_error = {"error": refusal, "dispatched": False}
         self.key("ctrl+b")
         self.eventually(lambda: control()["enabled"] and self.server.state_reads == 3, "undispatched restriction did not finish refresh")
@@ -2807,7 +2807,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         time.sleep(3)
         second = self.run_stage()["sceneDepth"]
         before, after = first["window"], second["window"]
-        self.assertGreater(after["passes"] - before["passes"], 30, "the scene saw no passes of the window")
+        self.assertGreater(after["passes"] - before["passes"], 30, "the scene did not see passes of the window")
         # Each update request is one pass, counted once: the passes keep pace
         # with the frames and do not double them.
         self.assertLessEqual(after["passes"] - before["passes"], 1.3 * (second["frameSteps"] - first["frameSteps"]) + 5,
@@ -2893,7 +2893,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
             self.client.request("object.invoke", {"objectName": "mainWindow", "method": "update"})
             time.sleep(.05)
             return [record for record in window()["offFrame"]["last"] if "mainWindow" in record["painted"] and record["before"]]
-        self.eventually(repainted_alone, "an update of the main window between frames made no record of a pass without a cube frame")
+        self.eventually(repainted_alone, "an update of the main window between frames did not record a pass without a cube frame")
         offFrame = window()["offFrame"]
         for record in offFrame["last"]:
             self.assertLessEqual(len(record["before"]), offFrame["eventsPerRecord"], record)
@@ -3113,7 +3113,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.key("Return")
         self.eventually(lambda: len(self.server.posts) == 1, "composer did not send the guest message")
         self.assertEqual(self.server.posts[0]["text"], message, "multiline text was changed during submission")
-        self.assertEqual(self.server.posts[0]["source"], "native", "the native chat surface was not declared")
+        self.assertEqual(self.server.posts[0]["source"], "native", "the native chat source was not declared")
         self.assertEqual(self.server.message_attempts[0]["requestId"], self.server.message_attempts[1]["requestId"])
         self.eventually(lambda: self.composer_text() == "", "successful message did not clear the composer")
         self.assertEqual(self.run_stage()["panelNotice"], "", "successful send left a verbose status message")
@@ -3158,7 +3158,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
 
         original = "An original pending message."
         first_id = send(original, 1)
-        self.assertIn(f"recall:{first_id}", html(), "pending own message has no clickable recall affordance")
+        self.assertIn(f"recall:{first_id}", html(), "the pending own message does not have a clickable recall link")
         self.server.messages[-1]["status"] = "read"
         self.server.messages[-1]["readAt"] = int(time.time() * 1000)
         self.eventually(lambda: "✓" in self.client.request("object.get", {"objectName": "partyChat", "property": "plainText"}),
@@ -3532,7 +3532,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         work("waiting")
         self.eventually(lambda: "◷" in plain() and "●" not in plain(), "waiting kept the active dot")
         self.assertIn("✓", plain(), "waiting removed the independent read receipt")
-        self.assertNotIn(f"recall:{identifier}", html(), "work with no acceptedAt left the message recallable")
+        self.assertNotIn(f"recall:{identifier}", html(), "work without acceptedAt left the message recallable")
         before_attempts = len(self.server.recall_attempts)
         self.run_stage(composerDraft={"text": "Keep this work draft.", "cursor": 8, "anchor": 3})
         draft = self.editor_draft(); self.key("Escape")
@@ -3593,7 +3593,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertNotIn("/cover/2.png", [path for path, unused in self.server.cover_requests[requests:]], "the started song's cover was read again")
         # The song newly published as ahead by the service is read ahead in
         # turn.
-        self.eventually(lambda: "/cover/5.png" in read(), "the newly named song's cover was not read ahead")
+        self.eventually(lambda: "/cover/5.png" in read(), "the cover of the newly listed song was not read ahead")
 
     def test_artwork_cache_stale_reply_and_four_upcoming_cards(self):
         base = f"http://127.0.0.1:{self.server.server_port}"
@@ -3683,7 +3683,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.state["queue"] = [{"uid": f"mover-{i}", "title": f"Mover song {i}", "artist": "Fixture band", "status": "queued"} for i in range(4)]
         self.write_state()
         self.run_stage(stateFile=str(self.state_file), fullscreen=False)
-        self.eventually(lambda: {"queue", "cover", "book"} <= set(self.movers()), "the stage reports no moving elements")
+        self.eventually(lambda: {"queue", "cover", "book"} <= set(self.movers()), "the stage does not report the moving elements")
         time.sleep(1)
 
         def watch(name, start):
@@ -3748,7 +3748,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
             self.eventually(lambda: self.run_stage()["revision"] == self.state["revision"], "the state change did not arrive")
         time.sleep(.5)
         after = self.run_stage()["sceneDepth"]["window"]
-        self.assertGreater(after["passes"] - before["passes"], 10, "the scene saw no passes of the window")
+        self.assertGreater(after["passes"] - before["passes"], 10, "the scene did not see passes of the window")
         self.assertEqual(after["passesWithoutCubeFrame"] - before["passesWithoutCubeFrame"], 0,
                          "a state read made the window composite outside a frame")
 
@@ -3804,7 +3804,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
                 seconds = 4
                 time.sleep(seconds)
                 after, later = self.run_stage()["sceneDepth"]["window"], field(name)
-                self.assertGreater(after["passes"] - window["passes"], 10, "the scene saw no passes of the window")
+                self.assertGreater(after["passes"] - window["passes"], 10, "the scene did not see passes of the window")
                 self.assertEqual(after["passesWithoutCubeFrame"] - window["passesWithoutCubeFrame"], 0,
                                  f"the focused {name} made the window composite outside a frame: "
                                  + json.dumps(after["offFrame"]["last"][-3:], ensure_ascii=False))
@@ -3835,7 +3835,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         the window does not composite a pass of its own for them, and the
         driver runs meanwhile."""
         self.run_stage(stateFile=str(self.state_file), fullscreen=False)
-        self.eventually(lambda: self.run_stage()["sceneDepth"]["animationDriver"]["present"], "the scene installed no animation driver")
+        self.eventually(lambda: self.run_stage()["sceneDepth"]["animationDriver"]["present"], "the scene did not install an animation driver")
         time.sleep(1)
 
         def window():
@@ -3856,9 +3856,9 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         # they ran on the driver.
         steps = lambda: self.run_stage()["sceneDepth"]["animationDriver"]["steps"]
         before_steps = steps()
-        self.assertTrue(self.magic("/", enter=False)["commands"]["suggestions"], "the Magic box popup offered nothing")
+        self.assertTrue(self.magic("/", enter=False)["commands"]["suggestions"], "the Magic box popup did not offer suggestions")
         passes_while("opened", lambda: time.sleep(1))
-        self.assertGreater(steps(), before_steps, "no animation ran on the scene's driver while the popup opened")
+        self.assertGreater(steps(), before_steps, "an animation did not run on the scene's driver while the popup opened")
         self.magic("", enter=False)
         passes_while("closed", lambda: time.sleep(1))
 
@@ -3975,7 +3975,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         finally:
             self.server.playback_reply_gate.set()
         self.eventually(lambda: control()["enabled"] and not control()["paused"] and self.server.state_reads == 1,
-                        "confirmed playback did not refresh canonical state")
+                        "confirmed playback did not refresh the service's state")
         self.assertEqual(self.editor_draft(), draft)
         self.assertNotIn("private-fixture-token", json.dumps(self.run_stage()), "private authentication leaked in native status")
 
@@ -3989,7 +3989,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.server.playback_error = None
         self.server.state_reply_gate = threading.Event(); click()
         try:
-            self.eventually(lambda: self.server.state_reads == 3, "canonical refresh did not start")
+            self.eventually(lambda: self.server.state_reads == 3, "the state refresh did not start")
             self.state = copy.deepcopy(self.server.state_snapshot)
             self.state["revision"] += 1
             self.state["spotify"]["observedAt"] = int(time.time() * 1000) + 1
@@ -3999,10 +3999,10 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
             self.eventually(lambda: self.run_stage()["trackTitle"] == "Newer canonical observation", "newer file observation did not arrive")
         finally:
             self.server.state_reply_gate.set()
-        self.eventually(lambda: not control()["busy"], "canonical HTTP refresh did not finish")
+        self.eventually(lambda: not control()["busy"], "the HTTP state refresh did not finish")
         self.assertEqual(self.run_stage()["trackTitle"], "Newer canonical observation", "older HTTP data overwrote a newer file observation")
         self.eventually(lambda: self.run_stage()["queuePreview"] and self.run_stage()["queuePreview"][0]["uid"] == "canonical-next",
-                        "raw command queue replaced canonical request metadata")
+                        "the raw command queue replaced the request metadata from the service")
         self.assertEqual(self.editor_draft(), draft)
         self.assertEqual(self.magic_bounds(), bounds)
 
@@ -4288,7 +4288,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         # such as a message.
         del self.state["limits"]
         self.state["revision"] += 1; self.write_state()
-        self.eventually(lambda: self.run_stage()["guestInput"] == {}, "the desk kept bounds the state no longer has")
+        self.eventually(lambda: self.run_stage()["guestInput"] == {}, "the desk kept bounds removed from the state")
         self.set_text("partyMessage", "Pozdrav, DJ!"); self.key("Return")
         self.eventually(lambda: "nije javio" in self.run_stage()["panelNotice"], "the desk sent without the service's bounds")
         self.assertEqual(len(self.server.messages), sent)

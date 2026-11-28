@@ -38,7 +38,7 @@ class FakeExecutor:
             self.probe(argv, options)
         renderer = self.renderer
         if not renderer.allow_spawn(argv[0], argv, options['cwd'], options['env']):
-            raise AssertionError('Fake spawn was not admitted through the exact pending gate.')
+            raise AssertionError('The fake spawn was not admitted by the exact pending check.')
         if renderer.allow_spawn(argv[0], argv, options['cwd'], options['env']):
             raise AssertionError('One pending command admitted a second spawn.')
         if self.failure:
@@ -321,7 +321,7 @@ class VoiceRenderTests(unittest.TestCase):
         def ungated(argv, **options):
             return subprocess.CompletedProcess(argv, 0)
         renderer = VoiceRenderer(self.root, run=ungated, voice_factory=self.voice_factory)
-        with self.assertRaisesRegex(RenderError, 'process audit gate'):
+        with self.assertRaisesRegex(RenderError, 'audit hook.s process check'):
             renderer.render()
         self.assertFalse(renderer.active_launch_on_thread())
         self.assertEqual(list(self.root.glob('voice-*')), [])

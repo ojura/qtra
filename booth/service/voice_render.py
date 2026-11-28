@@ -337,7 +337,7 @@ class VoiceRenderer:
         try:
             result = self._executor(safe, **actual)
             if not pending['consumed']:
-                raise RenderError('The executor did not pass the process audit gate.', stage=stage)
+                raise RenderError('The executor was not admitted by the audit hook\'s process check.', stage=stage)
             if type(getattr(result, 'returncode', None)) is not int or result.returncode != 0:
                 raise RenderError('The rendering process did not report a successful exit.', stage=stage,
                                   return_code=getattr(result, 'returncode', None),

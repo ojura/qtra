@@ -215,7 +215,7 @@ def prepare_matches(body, uris):
             if (parsed.scheme not in ('http', 'https') or not parsed.hostname
                     or parsed.username is not None or parsed.password is not None
                     or any(c.isspace() or ord(c) < 32 for c in url)):
-                raise ValueError('Source links must be HTTP(S) URLs with a host and no credentials.')
+                raise ValueError('Source links must be HTTP(S) URLs with a host and without credentials.')
             # Accessing port validates a supplied port without opening the link.
             parsed.port
             evidence['sources'].append({'url': url,

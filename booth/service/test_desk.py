@@ -96,7 +96,7 @@ class DeskTests(unittest.TestCase):
         def request(command, params=None, **_):
             if command == 'stash.get':
                 if installed is None:
-                    raise desk.ProtocolError('no stash entry under that key', 'stash_key_not_found')
+                    raise desk.ProtocolError('there is no stash entry under that key', 'stash_key_not_found')
                 return {'key': params['key'], 'moduleId': installed}
             return copy.deepcopy(responses[command])
         client.request.side_effect = request
