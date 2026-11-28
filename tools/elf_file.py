@@ -239,6 +239,8 @@ class Image:
         self.data = bytes(data)
         with _parsing("the ELF header"):
             self._elf = ELFFile(BytesIO(self.data))
+            if not self._elf['e_shoff'] and (self._elf['e_shnum'] or self._elf['e_shstrndx']):
+                raise ElfError("the file header refers to sections but does not locate their table")
             for label, count, offset, stride, record in (
                     ("section", self._elf.num_sections(), self._elf['e_shoff'], self._elf['e_shentsize'],
                      self._elf.structs.Elf_Shdr),
@@ -259,11 +261,20 @@ class Image:
     @cached_property
     def sections(self) -> list[Section]:
         with _parsing("the ELF section headers"):
-            named = self._elf.get_shstrndx() != SHN_UNDEF
-            found = [Section(i, s.name if named else '', _number(s['sh_type'], _SECTION_TYPES),
-                             s['sh_flags'], s['sh_addr'], s['sh_offset'], s['sh_size'], s['sh_link'],
-                             s['sh_entsize'], s['sh_info'], s['sh_addralign'])
-                     for i, s in enumerate(self._elf.iter_sections())]
+            strings_index = self._elf.get_shstrndx()
+            if strings_index:
+                strings = self._elf.get_section(strings_index)
+                if strings['sh_type'] != 'SHT_STRTAB':
+                    raise ElfError("the section names must refer to a string table")
+                string_at, string_size = strings['sh_offset'], strings['sh_size']
+                _range(string_at, string_size, len(self.data), "the section-name string table")
+            found = []
+            for i, s in enumerate(self._elf.iter_sections()):
+                if strings_index:
+                    self._check_string(s['sh_name'], string_at, string_size, "section name")
+                found.append(Section(i, s.name if strings_index else '', _number(s['sh_type'], _SECTION_TYPES),
+                                     s['sh_flags'], s['sh_addr'], s['sh_offset'], s['sh_size'], s['sh_link'],
+                                     s['sh_entsize'], s['sh_info'], s['sh_addralign']))
         for s in found:
             if s.type not in (SHT_NULL, SHT_NOBITS):
                 _range(s.offset, s.size, len(self.data), s.name or f"section {s.index}")
@@ -347,11 +358,12 @@ class Image:
                         return note['n_descdata'].hex()
         return None
 
+    def _check_string(self, index: int, start: int, size: int, what: str) -> None:
+        if index >= size or self.data.find(b'\0', start + index, start + size) == -1:
+            raise ElfError(f"{what} is outside its string table or is not terminated")
+
     def _symbol(self, raw, table: str, number: int, string_offset: int, string_size: int, extended=None) -> Symbol:
-        name_offset = raw['st_name']
-        if name_offset >= string_size or self.data.find(b'\0', string_offset + name_offset,
-                                                        string_offset + string_size) == -1:
-            raise ElfError(f"{table} symbol {number} does not have a name within its string table")
+        self._check_string(raw['st_name'], string_offset, string_size, f"{table} symbol {number}")
         idx = _number(raw['st_shndx'], enums.ENUM_ST_SHNDX)
         in_section = 0 < idx < SHN_INDICES.SHN_LORESERVE
         if idx == SHN_INDICES.SHN_XINDEX:
@@ -367,7 +379,8 @@ class Image:
         # GNU ELF uses the OS-specific type and binding for IFUNC and UNIQUE.
         kind = str(info['type']).removeprefix('STT_'); binding = str(info['bind']).removeprefix('STB_')
         return Symbol(raw.name, raw['st_value'], raw['st_size'], idx, table,
-                      'IFUNC' if kind == 'LOOS' else kind, 'UNIQUE' if binding == 'LOOS' else binding, in_section)
+                      'IFUNC' if kind in ('LOOS', 'GNU_IFUNC') else kind,
+                      'UNIQUE' if binding in ('LOOS', 'GNU_UNIQUE') else binding, in_section)
 
     def _symbol_table(self, index: int) -> list[Symbol | None]:
         if index not in self._symbol_tables:
@@ -428,7 +441,7 @@ class Image:
             raise ElfError(f"{table} contains a partial or incorrectly sized RELR entry")
         _range(offset, size, len(self.data), table)
         # PT_DYNAMIC identifies the table even if its section header was stripped.
-        header = dict(sh_type='SHT_RELR', sh_offset=offset, sh_size=size, sh_addralign=word, sh_flags=0)
+        header = dict(sh_type='SHT_RELR', sh_offset=offset, sh_size=size, sh_entsize=word, sh_addralign=word, sh_flags=0)
         with _parsing(table):
             for record in RelrRelocationSection(header, table, self._elf).iter_relocations():
                 address = record['r_offset']
@@ -502,6 +515,8 @@ class Image:
             symbol_cache[index] = symbol
             return symbol
 
+        with _parsing("the loader's relocation tables"):
+            dynamic_tables = dynamic.get_relocation_tables()
         found = []
         seen: set[int] = set()
         for table, size_tag, entry_tag in (('DT_RELA', 'DT_RELASZ', 'DT_RELAENT'),
@@ -519,11 +534,14 @@ class Image:
                 # A JMPREL-only image need not publish DT_RELAENT. DT_PLTREL
                 # specifies the encoding. Part of DT_RELA may also be in JMPREL.
                 stride = tags.get(entry_tag, _RELA64.size if table == 'DT_JMPREL' else 0)
-                for i, (at, info, add) in enumerate(self._rela(offset, size, stride, table)):
-                    pos = offset + i * stride
-                    if pos not in seen:
-                        found.append(self._resolve_rela(at, info, add, table, 0, symbol_at))
-                        seen.add(pos)
+                if stride != _RELA64.size or size % stride:
+                    raise ElfError(f"{table} contains a partial or incorrectly sized ELF64 RELA entry")
+                with _parsing(table):
+                    for i, r in enumerate(dynamic_tables[table.removeprefix('DT_')].iter_relocations()):
+                        pos = offset + i * stride
+                        if pos not in seen:
+                            found.append(self._resolve_rela(r['r_offset'], r['r_info'], r['r_addend'], table, 0, symbol_at))
+                            seen.add(pos)
         return found
 
 
@@ -648,8 +666,6 @@ def debug_info(data: bytes):
     _check_debug_format(image)
     with _parsing('DWARF section data'):
         dwarf = image._elf.get_dwarf_info(relocate_dwarf_sections=False, follow_links=False)
-        if image._elf['e_type'] != 'ET_REL':
-            return dwarf
         seen = set()
         for s in image.sections:
             if getattr(dwarf, s.name[1:] + '_sec', None) is not None and s.name.startswith(('.debug_', '.eh_frame')):
@@ -657,8 +673,8 @@ def debug_info(data: bytes):
                     raise ElfError(f"several sections named {s.name} need section-group resolution")
                 seen.add(s.name)
         for t in image.sections:
-            if t.type not in (SHT_RELA, SHT_REL):
-                continue
+            if image._elf['e_type'] != 'ET_REL' or t.type not in (SHT_RELA, SHT_REL):
+                continue  # retained relocations in a linked file were already applied
             target = image.sections[t.info]
             if target.name not in seen:
                 continue  # this section is not part of the returned DWARFInfo
@@ -674,6 +690,14 @@ def debug_info(data: bytes):
                 stream.seek(0)
                 stream.write(buf)
             stream.seek(0)
+        for unit in dwarf.iter_CUs():
+            # A linked .debug_info can contain several units in one section,
+            # including DWARF 5 types referenced by signature.
+            form = unit.header.get('unit_type')
+            if form in ('DW_UT_type', 'DW_UT_split_type'):
+                raise ElfError("DWARF type units need signature resolution; compile with -fno-debug-types-section")
+            if form == 'DW_UT_split_compile':
+                raise ElfError("split DWARF compilation unit: provide its complete non-split object")
         return dwarf
 
 
