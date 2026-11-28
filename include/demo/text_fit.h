@@ -1,21 +1,25 @@
 #pragma once
 
-// One rule for every text box that the scene and the booth's stage draw. Text
-// takes the largest size, from its design size down to a minimum, at which it
-// fits its box in at most a given number of lines. Text that does not fit even
-// at the minimum size is cut at a whole word and ends with "…"; a single word
-// longer than a line is cut inside the word. Text that wraps keeps the size and
-// the line count it fits at, and its lines break at the end of a sentence
-// wherever that keeps them, then in a slight comb: each line a little longer
-// than the next, or a little shorter (an inverse comb), whichever the words
-// come closer to, so the lines are neither cut to one length nor left with one
-// word on the last. The same layout measures the text and draws it, so what is
-// drawn is what was measured, and a Fit says whether it stayed inside its box.
-// Formats can set parts of the text apart, such as a key in bold and colour
-// before what it does; they take part in the measuring as well.
+// Every text box drawn by the scene and by the booth's stage follows the one
+// rule implemented here. Text takes the largest size, between its design size
+// and a minimum, that lets it fit its box in at most a given number of lines.
+// Text that does not fit even at the minimum size is cut at a whole word and
+// ends with "…"; a single word longer than a line is cut inside the word.
+// Text that wraps keeps the size and the line count of its fit. Its lines
+// break at the ends of sentences wherever that keeps the size and the line
+// count, and otherwise in a slight comb: each line a little longer than the
+// next or, when the words come closer to that, a little shorter (an inverse
+// comb), so the lines are neither cut to one length nor left with one word on
+// the last. The same layout measures the text and draws it, so the drawn text
+// matches the measured one, and a Fit records whether the text stayed inside
+// its box. Formats can set parts of the text apart, such as a key in bold and
+// colour before the description of its action, and the formats are measured
+// as well.
 //
-// Used by the stage overlay, the desk's labels and Magic box rows, the scene's
-// name tags and the dance's signs. All of them run on the GUI thread.
+// The stage overlay, the desk's labels and Magic box rows, the scene's name
+// tags, the dance's signs and the board of a discrete-event controller
+// (booth/stage/des_board.h) use it. Most of them run on the GUI thread; the
+// board also fits text on worker threads, where it paints images.
 #include <QFont>
 #include <QFontMetricsF>
 #include <QHash>
@@ -34,8 +38,8 @@
 
 namespace text_fit {
 
-// A box as the modules report it in their status: [x, y, width, height], and
-// back.
+// Converts a box to the [x, y, width, height] array used in the modules'
+// status, and back.
 inline QJsonArray rectJson(const QRectF& r) { return QJsonArray{r.x(), r.y(), r.width(), r.height()}; }
 inline QRectF rectFromJson(const QJsonArray& a)
 {
@@ -46,21 +50,21 @@ struct Fit {
     QString text;                    // as drawn: the whole text, or cut and ending in "…"; a space
                                      // where a line was made to break is a line separator
     QFont font;                      // at the size chosen
-    QRectF box;                      // the box the text was fitted to
+    QRectF box;                      // the box given to fit()
     QRectF bounds;                   // the laid-out lines' extent
     int alignment = Qt::AlignCenter;
     double gap = 0;                  // extra space between lines
     int lines = 0;
     int sentenceBreaks = 0;          // lines that end where a sentence ends
     int comb = 0;                    // the lines' shape: 1 a comb (each line longer than the next),
-                                     // -1 an inverse comb, 0 even (one line, or no room to step)
+                                     // -1 an inverse comb, 0 even (one line, or too little room to step)
     bool shortened = false;          // words were cut
     bool fits = true;                // the lines stay inside the box
     QList<QTextLayout::FormatRange> formats;  // over `text`, cut to its length
 };
 
-// A width or height no text reaches: a box this large does not limit a fit,
-// and a line laid out without a width limit gets it.
+// A width or height beyond the reach of any text: a box this large does not
+// limit a fit, and a line laid out without a width limit gets this width.
 inline constexpr double unbounded = 1e7;
 
 namespace detail {
@@ -69,10 +73,12 @@ namespace detail {
 // raggedness scores this close are equal.
 inline constexpr double slack = .5, tiny = 1e-9;
 
-// How much longer a wrapped text's first line aims to be than its last, or
-// shorter, as a share of the box width, spread evenly over the lines between:
-// a slight comb, so a block of lines does not read as one cut to equal length.
-// Less when the lines are too full to step by that much.
+// The target difference in length between a wrapped text's first line and
+// its last, as a share of the box width and spread evenly over the lines
+// between them. The first line aims to be longer than the last by this much,
+// or shorter: a slight comb, so a block of lines does not look cut to equal
+// length. The step is smaller when the lines are too full to step by that
+// much.
 inline constexpr double combSpread = .12;
 
 inline QTextOption option(int alignment)
@@ -84,8 +90,9 @@ inline QTextOption option(int alignment)
 
 struct Extent { int lines = 0; double width = 0, height = 0; };
 
-// Formats limited to a text's length. A range that runs past a cut covers the
-// "…" that ends it, so the ellipsis belongs to the part that was cut.
+// Returns the formats limited to a text's length. A range that runs past a
+// cut covers the "…" at the end, so the ellipsis gets the format of the part
+// that was cut.
 inline QList<QTextLayout::FormatRange> within(const QList<QTextLayout::FormatRange>& formats, qsizetype length)
 {
     QList<QTextLayout::FormatRange> result;
@@ -125,11 +132,12 @@ inline QString ended(QString text)
 }
 
 
-// Whether a sentence ends at the gap between `before` (the word ending there)
-// and `after` (the word starting after it): the word ends in ".", "!", "?" or
-// "…", before any closing quotes or brackets, and the next word starts with a
-// capital, after any opening quotes or brackets. A full stop after a number or
-// a single letter ends an ordinal ("21. studenoga") or an initial, not a sentence.
+// Returns whether a sentence ends at the gap between `before` (the word ending
+// there) and `after` (the word starting after it): the word ends in ".", "!",
+// "?" or "…", before any closing quotes or brackets, and the next word starts
+// with a capital, after any opening quotes or brackets. A full stop after a
+// number or a single letter ends an ordinal ("21. studenoga") or an initial,
+// not a sentence.
 inline bool endsSentence(QStringView before, QStringView after)
 {
     const QString closers = QStringLiteral(")]}»\"'”’"), openers = QStringLiteral("([{«\"'„“‘");
@@ -151,8 +159,9 @@ inline bool endsSentence(QStringView before, QStringView after)
 // down by combSpread of the box over all the lines), or to an inverse comb when
 // the words come closer to that; a comb when both are as close. Returns the text
 // with each chosen space made a line separator, the count of sentence breaks and
-// the shape, or an empty text when no such layout is found. Line breaks already
-// in the text stay; a text with an empty line keeps the layout it has.
+// the shape, or an empty text when a layout with that line count is not found.
+// Line breaks already in the text stay; a text with an empty line keeps its
+// layout.
 struct Breaks { QString text; int sentences = 0; int comb = 0; };
 inline Breaks rebreak(const QString& text, const QFont& font, double width, const QList<QTextLayout::FormatRange>& formats,
                       int lines)
@@ -175,8 +184,9 @@ inline Breaks rebreak(const QString& text, const QFont& font, double width, cons
     const int count = int(words.size());
     if (count < 2 || lines < 2 || lines > count) return {};
 
-    // Where each character starts, from the text laid out as one line with its
-    // formats, so a line's width is the distance from its first to its last word.
+    // The start position of each character, from the text laid out as one line
+    // with its formats, so a line's width is the distance from its first word
+    // to its last.
     QString flat = text; flat.replace(QChar::LineSeparator, QLatin1Char(' '));
     QTextLayout layout(flat, font);
     QTextOption one; one.setWrapMode(QTextOption::NoWrap); layout.setTextOption(one);
@@ -193,9 +203,10 @@ inline Breaks rebreak(const QString& text, const QFont& font, double width, cons
         sentence[k] = endsSentence(QStringView(text).mid(words[k].start, words[k].end - words[k].start),
                                    QStringView(text).mid(words[k + 1].start, words[k + 1].end - words[k + 1].start));
 
-    // The widths the lines aim for: their mean, from the text's width without
-    // the spaces the breaks take, and a step from line to line that spreads
-    // combSpread of the box over them, less when the first line would not fit.
+    // The target widths of the lines: their mean, from the text's width without
+    // the spaces taken by the breaks, and a step from line to line that spreads
+    // combSpread of the box over them, smaller when the first line would not
+    // fit.
     const double total = x(words[count - 1].end) - x(words[0].start);
     double inWords = 0;
     for (const Word& word : words) inWords += x(word.end) - x(word.start);
@@ -218,8 +229,8 @@ inline Breaks rebreak(const QString& text, const QFont& font, double width, cons
         for (int l = 1; l <= lines; ++l) {
             for (int k = l - 1; k < count; ++k) {
                 if (k + 1 < count && l == lines) continue;      // the last line ends the text
-                // This line holds words j..k. It may not run past a line break the
-                // text forces, so every forced break ends a line.
+                // This line holds words j..k. It may not run past a line break
+                // forced by the text, so every forced break ends a line.
                 for (int j = k; j >= l - 1; --j) {
                     if (j < k && forced[j]) break;
                     const double used = x(words[k].end) - x(words[j].start);
@@ -268,9 +279,9 @@ inline Fit fit(const QString& source, const QFont& base, const QRectF& box, int 
                double gap = 0, const QList<QTextLayout::FormatRange>& formats = {})
 {
     // Measuring costs a few layouts, and the overlay repaints the same boxes,
-    // so recent fits are kept. The key holds everything a fit depends on. Each
-    // thread keeps its own, so text can be fitted on a worker thread that
-    // paints an image while the GUI thread fits its own.
+    // so recent fits are kept. The key contains every input of the fit. Each
+    // thread keeps its own cache, so text can be fitted on a worker thread that
+    // paints an image while the GUI thread fits its own text.
     static thread_local QHash<QString, Fit> recent;
     QString key = source + QChar(0) + base.toString() + QStringLiteral("|%1|%2|%3|%4|%5|%6|%7|%8|%9")
         .arg(base.pixelSize()).arg(box.x()).arg(box.y()).arg(box.width()).arg(box.height())
@@ -292,8 +303,8 @@ inline Fit fit(const QString& source, const QFont& base, const QRectF& box, int 
         return extent.lines <= maxLines && extent.height <= box.height() + detail::slack;
     };
 
-    // The largest size that fits. Fitting is monotonic in the size, so the
-    // search halves the range between the minimum and the design size.
+    // Find the largest size that fits. Fitting is monotonic in the size, so a
+    // binary search halves the range between the minimum and the design size.
     int best = -1;
     if (fitsAt(top, text)) best = top;
     else for (int low = bottom, high = top - 1; low <= high;) {
@@ -319,7 +330,7 @@ inline Fit fit(const QString& source, const QFont& base, const QRectF& box, int 
         }
         if (kept > 0) result.text = prefix(kept);
         else {
-            // Not even the first word fits: cut inside it.
+            // When even the first word does not fit, cut inside it.
             int characters = 0;
             for (int low = 1, high = int(text.size()) - 1; low <= high;) {
                 const int middle = (low + high) / 2;
@@ -354,16 +365,17 @@ inline Fit fit(const QString& source, const QFont& base, const QRectF& box, int 
         : (alignment & Qt::AlignRight) ? box.right() - extent.width : box.left();
     result.bounds = QRectF(x, y, extent.width, extent.height);
     result.fits = extent.lines <= maxLines && extent.height <= box.height() + detail::slack && extent.width <= box.width() + detail::slack;
-    constexpr int recentSize = 512;   // fits kept; a full list is emptied and fills again
+    constexpr int recentSize = 512;   // the number of fits kept; a full cache is emptied and fills again
     if (recent.size() > recentSize) recent.clear();
     recent.insert(key, result);
     return result;
 }
 
-// The fitted text laid out at its place in the box, for drawing it or asking
-// where a character is. Drawing uses the painter's pen where the formats set no
-// colour. `formats` replace the fit's own, for colours that change while the
-// text stays, such as sung syllables.
+// Returns the fitted text laid out at its place in the box, for drawing it or
+// for finding the position of a character. Drawing uses the painter's pen
+// where the formats do not set a colour. `formats` replace the fit's own
+// formats, for colours that change while the text stays the same, such as sung
+// syllables.
 inline std::unique_ptr<QTextLayout> layout(const Fit& fit, const QList<QTextLayout::FormatRange>& formats = {})
 {
     auto result = std::make_unique<QTextLayout>(fit.text, fit.font);
@@ -382,7 +394,8 @@ inline std::unique_ptr<QTextLayout> layout(const Fit& fit, const QList<QTextLayo
 
 inline void draw(QPainter& painter, const Fit& fit) { layout(fit)->draw(&painter, QPointF()); }
 
-// The fitted lines joined by line breaks, for a widget that wraps text itself.
+// Returns the fitted lines joined by line breaks, for a widget that wraps text
+// itself.
 inline QString lines(const Fit& fit)
 {
     QStringList result;
@@ -394,10 +407,10 @@ inline QString lines(const Fit& fit)
     return result.join(QLatin1Char('\n'));
 }
 
-// How a fit came out, for a module's status: the box, the lines' extent, the
-// size chosen, the line count, how many lines end where a sentence ends, the
-// lines' shape ("comb", "inverse comb" or "even"), whether words were cut and
-// whether it fits.
+// Returns the result of a fit for a module's status: the box, the lines'
+// extent, the size chosen, the line count, the number of lines that end where
+// a sentence ends, the lines' shape ("comb", "inverse comb" or "even"),
+// whether words were cut and whether the text fits.
 inline QJsonObject record(const Fit& fit)
 {
     return {{QStringLiteral("box"), rectJson(fit.box)}, {QStringLiteral("bounds"), rectJson(fit.bounds)},
