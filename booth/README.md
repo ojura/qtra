@@ -44,10 +44,10 @@ command: **Pošalji poruku (Enter)**, **Pošalji pjesmu (Enter)** or **Izvrši
 naredbu (Enter)**. **Escape**, or the small × shown on your latest message,
 takes that message back while the DJ has not yet accepted it, and puts its text
 into the box; the draft that was in the box is kept, and **Vrati skicu** brings
-it back. **F11** switches fullscreen on and off. The name and the dedication are optional. A message shows
-two things separately: whether the DJ has read it, and the state of the DJ's
-work on it. Active, waiting, blocked, completed and cancelled work each have
-their own mark.
+it back. **F11** switches fullscreen on and off. The name and the dedication are
+optional. A message shows two things separately: whether the DJ has read it, and
+the state of the DJ's work on it. Active, waiting, blocked, completed and
+cancelled work each have their own mark.
 
 ### Magic box commands
 
@@ -65,7 +65,7 @@ take commands.
 
 | Group | Commands |
 | --- | --- |
-| Govor | `/posveta <tekst>`: a robot brings the dedication and the DJ speaks it over the song. `/reci <tekst>` (`/say`): the DJ speaks the text. `/govor uključi\|isključi\|stanje` turns speech on or off, or reports whether it is on. `/vic` shows a lab joke and speaks it when speech is on; `/vic uključeno\|isključeno` turns on or off the jokes that the stage tells by itself after it has been quiet for a while (the service's `autoJokes`) |
+| Govor | `/posveta <tekst>`: a robot brings the dedication and the DJ speaks it over the song. `/reci <tekst>` (`/say`): the DJ speaks the text. `/govor uključi\|isključi\|stanje` turns speech on or off, or reports whether it is on. `/vic` shows a lab joke and speaks it when speech is on; `/vic uključeno\|isključeno` turns on or off the jokes told by the stage itself after it has been quiet for a while (the service's `autoJokes`) |
 | Prizor | `/natpis <tekst>`, `/robot <ime> [poruka]`, `/dostava [poruka]`, `/odbrojavanje [sekunde] [završni tekst]` (with confetti at zero), `/slika [iduća\|prethodna\|uključi\|isključi\|stanje]` (`/foto`) and `/stihovi`. `/pravila [tekst]` lists the controller's rules, or the rules that contain the text |
 | Izgled | `/scena roboti\|laseri\|orbita\|tiho\|auto`, `/stil grad\|slap\|prsten`, `/motiv <rekvizit>\|auto` (for the current song), `/energija 0–100`, `/paleta narančasta\|led`, `/veličina 10–100` (the robots' size as a percentage of their largest size; like `/energija`, it also takes a step from the current value, such as `+5` or `-`), `/efekt ništa\|sfera\|möbius\|mreža` |
 | Ples | `/ples <ples>\|auto\|zadrži` switches to a dance, lets the dances take turns again, or holds the current dance. `/disko`, `/trake`, `/konga`, `/stadion`, `/kolo`, `/tramvaj` and `/matrica` each switch straight to one dance, and the turns continue from it. `/matrica zumiraj uključeno\|isključeno` turns on or off the enlarging of the matrix board's active part. `/konfeti` fires the confetti cannons from both bottom corners |
@@ -107,7 +107,7 @@ Microsoft's neural Croatian voice `hr-HR-GabrijelaNeural` speaks the lines,
 through the `edge_tts` package in the voice dependency folder. **Every
 spoken text, guest dedications and `/reci` lines included, is sent to
 Microsoft's online text-to-speech service.** edge_tts reaches that service
-through the endpoint that Edge's Read Aloud uses. Microsoft does not offer that
+through the endpoint used by Edge's Read Aloud. Microsoft does not offer that
 endpoint as an official API, so Microsoft can change or close it at any time.
 When edge_tts is missing, the network is down or the service fails, `espeak-ng`
 speaks the line instead. Each line in `speech-history.json` and each
@@ -134,7 +134,7 @@ starts is not spoken. [REHEARSAL.md](REHEARSAL.md) describes the logic tests
 and the measurements of synthesis and mixing. The logic tests run on fake
 playback while a guard blocks side effects, and the measurements are made on
 files without playing them. A process that exits successfully, a good waveform
-and a performance that someone has heard are three separate results.
+and a performance confirmed by a listener are three separate results.
 
 ### Status, reload and stop
 
@@ -150,16 +150,16 @@ python3 booth/service/launch.py stop
 The new code is first run once in a separate process, where it builds the
 service from a copy of the current state. If that fails, the service keeps
 running its current code, and the command prints the reason. Otherwise the
-service finishes the requests it is serving and hands its in-memory state to the
-new code: the guests, the rate limits, the searches, the DJ's presence, the
+service finishes serving the requests in progress and hands its in-memory state
+to the new code: the guests, the rate limits, the searches, the DJ's presence, the
 captions and the identity of the Spotify connection. It then executes the new
 code in the same process, on the same listening socket. The handover takes
 about a third of a second, and a guest's request that arrives meanwhile waits in
-the socket's queue. While speech has work in progress (a dedication that is queued or
-being spoken, or one that is being prepared or ready for a coming song), the
-service refuses the reload; run it again when that work has finished. `/health`
-reports the process ID and the generation, and `service.reloadError` describes
-the last reload that failed after the service had accepted it.
+the socket's queue. While speech has work in progress (a dedication that is
+queued or being spoken, or one that is being prepared or ready for a coming
+song), the service refuses the reload; run it again when that work has finished.
+`/health` reports the process ID and the generation, and `service.reloadError`
+describes the last reload that failed after the service had accepted it.
 
 `reload` then does the same for the window switcher that handles the stage's
 Ctrl+Tab (`window_toggle.py reload`). The switcher keeps its PID, its lock and
@@ -210,8 +210,8 @@ python3 -m pip install --target build/party-voice-deps -r booth/service/voice-re
 ```
 
 The second folder holds `edge_tts` for the neural voice, together with its
-dependencies. Only the edge_tts process has that folder on its import path, so its
-packages do not replace the system's packages or the service's own.
+dependencies. Only the edge_tts process has that folder on its import path, so
+its packages do not replace the system's packages or the service's own.
 
 `booth/service/deps.py` defines where both folders are, and every worktree of
 the clone uses the folders of the main checkout. `launch.py` puts
@@ -230,8 +230,9 @@ complete queue. `front`, `order` and `apply` reorder the queue, and the service
 refuses the change when the queue, the current occurrence or the device has
 changed since the plan was made. `add` requests a track, and `watch` and
 `listen` follow the service's events. `booth/service/djctl.py` sends one
-request to one of the service's endpoints. Both tools read the local admin token and call the running service.
-The guest page receives only the public state and the chat.
+request to one of the service's endpoints. Both tools read the local admin token
+and call the running service. The guest page receives only the public state and
+the chat.
 
 In the state, `dj.llm` reports the live agent's presence. The agent declares
 its presence explicitly with `dj.py presence`; each declaration is a lease of 30
@@ -255,9 +256,9 @@ python3 booth/service/djctl.py scene --json '{"mode":"auto","effect":3,"energy":
 python3 booth/service/djctl.py book --json '{"filename":"p0319-robot-drummer-photo.jpg","seconds":35}'
 ```
 
-After each read of the events, pass its `lastId` as the next `--after`. The
-events include guest messages, requests, confirmed queue additions, mood votes
-and track changes. A reply, like any other admin request, can include
+After each read of the events, pass the returned `lastId` as the next
+`--after`. The events include guest messages, requests, confirmed queue
+additions, mood votes and track changes. A reply, like any other admin request, can include
 `readThrough` with the ID of a guest's chat message; the service then marks the
 guests' messages up to that ID as read. The reply's `requestId` makes a
 repeated submission return the same message. `caption:true` also queues the
@@ -291,11 +292,10 @@ guest ID or the peer, and the separate `acceptedAt` and `readAt` timestamps.
 message declared as a test by its caller is stored with the role `test`, and
 the service records a `test_message` event for it. A message stored before the
 service recorded its origin, or one whose caller did not declare a source, has
-the source `unknown`. The
-`command` events record each control command when it is sent and when it
-returns or fails, with the operator's label and the occurrence and device
-observed at each step. Pass `--operator` (or set `QTRA_DJ_OPERATOR`) so the
-events record who sent the command.
+the source `unknown`. The `command` events record each control command when it
+is sent and when it returns or fails, with the operator's label and the
+occurrence and device observed at each step. Pass `--operator` (or set
+`QTRA_DJ_OPERATOR`) so the events record who sent the command.
 
 To request a track as the DJ, search for it first, and then request it by the
 exact URI in the search result:
@@ -554,10 +554,10 @@ with `release`.
 `previous` give the track that would start after a next, a resume and a
 previous command, each with `external`, `ready` and `missing`. `tracks` lists
 the external karaoke tracks with their held requests, and `stage` gives the
-stage's last report and whether it still counts. While the stage shows a timing file, it reports
-`{"command":"stage","active":true,"trackUri":…}` at least every 10 seconds, and
-it reports `active:false` when it stops. A report older than 30 seconds does not
-count.
+stage's last report and whether it still counts. While the stage shows a timing
+file, it reports `{"command":"stage","active":true,"trackUri":…}` at least
+every 10 seconds, and it reports `active:false` when it stops. A report older
+than 30 seconds does not count.
 
 ## State and recovery
 
@@ -565,7 +565,7 @@ The service and the stage keep their data in `~/.local/state/larics-dj/`:
 
 | File | Purpose |
 | --- | --- |
-| `state.json` | The state that the stage reads; the service replaces the file atomically each time it publishes the state |
+| `state.json` | The state read by the stage; the service replaces the file atomically each time it publishes the state |
 | `party.sqlite3` | The requests, the chat, the events, the settings, the work records and the song descriptions |
 | `speech-history.json`, `speech/` | The history of spoken occurrences, and the prepared voice files |
 | `admin-token` | The DJ's local admin token; `booth/service/state_dir.py` defines the file's name, and `state.json` gives its path as `adminTokenFile` |
