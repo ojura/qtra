@@ -1,8 +1,9 @@
-"""The analyzer has to refuse what it cannot establish.
+"""The analyzer makes a claim only when its evidence establishes the claim.
 
-Every case here produced, or could produce, a report that says a function may be
-replaced when nothing has shown that. A permissive answer from an admission
-oracle is worse than no oracle, because it is acted on.
+Each case here produced, or could produce, a report that says a function may be
+replaced although the evidence does not show that. A permissive answer from an
+admission oracle is worse than not having an oracle, because the answer is
+acted on.
 """
 
 import json
@@ -20,13 +21,14 @@ def build(sources: dict[str, str],
           directory: pathlib.Path,
           target: str = "t",
           per_file_flags: dict[str, list[str]] | None = None) -> pathlib.Path:
-    """Compile like CMake does, one object per source under CMakeFiles/<target>.dir.
+    """Compile as CMake does, one object per source under
+    CMakeFiles/<target>.dir.
 
-    The layout matters. The analyzer finds the object a binary was built from by
-    looking for that directory in the compile database, and a fixture that runs
-    gcc straight from a temporary directory has no database at all, so every
-    modality comes back unanswered and a test passes without exercising anything
-    it names.
+    The layout matters. The analyzer finds a binary's source object by looking
+    for that directory in the compile database. A fixture that runs gcc
+    straight from a temporary directory does not have a database, so every
+    modality comes back unanswered, and a test would pass without exercising
+    the case in its name.
     """
     objects = []
     entries = []
@@ -64,8 +66,8 @@ PREPARED = ["-fpatchable-function-entry=20,0", "-fno-lto", "-fno-ipa-icf",
 
 class CoverageAnalyzer(unittest.TestCase):
     def test_missing_target_is_refused(self):
-        """A name absent from the binary has no aliases and no clones, which
-        once read as every question answered."""
+        """A name absent from the binary has neither aliases nor clones, and
+        the report must not read that as every question answered."""
         with tempfile.TemporaryDirectory() as raw:
             directory = pathlib.Path(raw)
             binary = build({"t.c": "int f(int x){return x+1;}\nint main(void){return f(1);}"},
@@ -75,9 +77,9 @@ class CoverageAnalyzer(unittest.TestCase):
             self.assertIn("target symbol", report["unknown"])
 
     def test_unprepared_target_is_refused_on_its_own_ground(self):
-        """One function having a reserved area says nothing about another. The
-        prepared flag is applied to one file only, so the other really is
-        unprepared and has to be refused for that reason and not another."""
+        """A reserved area in one function does not count for another. The
+        prepared flag is applied to one file only, so the other function really
+        is unprepared and has to be refused for that reason and not another."""
         with tempfile.TemporaryDirectory() as raw:
             directory = pathlib.Path(raw)
             binary = build(
@@ -105,7 +107,7 @@ class CoverageAnalyzer(unittest.TestCase):
             self.assertEqual(report["decision"], "allow", report["unknown"])
 
     def test_alias_is_refused(self):
-        """Two names at one address means replacing one replaces both."""
+        """Two names at one address mean that replacing one replaces both."""
         with tempfile.TemporaryDirectory() as raw:
             directory = pathlib.Path(raw)
             binary = build(
@@ -137,7 +139,7 @@ class CoverageAnalyzer(unittest.TestCase):
             self.assertIn("IPA clone dumps for the owning object", after["unknown"])
 
     def test_observed_domain_does_not_authorize(self):
-        """Having seen one thread is not proof another never arrives."""
+        """Seeing one thread does not prove that other threads stay away."""
         with tempfile.TemporaryDirectory() as raw:
             directory = pathlib.Path(raw)
             binary = build({"t.c": "__attribute__((noinline)) int f(int x){return x+1;}\n"
@@ -153,12 +155,14 @@ class CoverageAnalyzer(unittest.TestCase):
 
 
     def test_local_functions_of_one_name_are_reported_apart(self):
-        """Two translation units each define a static function of one name.
+        """Two translation units each define a static function with the same
+        name.
 
-        The runtime reaches either through .symtab and names it by its value in
-        the file (PatchService::coverageFor), so the manifest has to hold one
-        report per function under "<name>@0x<offset>", each with its own
-        offset, and neither under the bare name, which would answer for both.
+        The runtime reaches either function through .symtab and identifies it
+        by its value in the file (PatchService::coverageFor), so the manifest
+        has to hold one report per function under "<name>@0x<offset>", each
+        with its own offset. Neither report may be under the bare name, because
+        a report there would answer for both functions.
         """
         with tempfile.TemporaryDirectory() as raw:
             directory = pathlib.Path(raw)
@@ -191,9 +195,10 @@ class CoverageAnalyzer(unittest.TestCase):
 
 
 class CoverageFolder(unittest.TestCase):
-    """The folder beside an executable that holds its coverage manifests has one
-    statement, RUNTIME_AGENT_COVERAGE_FOLDER in CMakeLists.txt, which the build
-    writes into and passes to coverage_manifest.cpp."""
+    """The name of the folder beside an executable that holds its coverage
+    manifests is stated once, as RUNTIME_AGENT_COVERAGE_FOLDER in
+    CMakeLists.txt. The build writes the manifests into that folder and passes
+    its name to coverage_manifest.cpp."""
 
     def test_the_build_passes_its_folder_to_the_reader(self):
         import sys

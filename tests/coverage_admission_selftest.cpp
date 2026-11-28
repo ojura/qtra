@@ -1,18 +1,21 @@
-// What the build's decision answers, and to whom.
+// The build's coverage decision answers two questions.
 //
-// It answers two questions. Whether this replacement may be the thing that runs
-// is about coverage, and acceptIncompleteCoverage takes a replacement that some
+// Whether this replacement may be the function that runs is a question of
+// coverage, and acceptIncompleteCoverage accepts a replacement that some
 // callers do not reach. Whether the entry's bytes may be rewritten while the
-// process runs is about the recorded claim on which threads reach the function,
-// and nothing accepts past it. Both refuse first on a manifest that is about
-// another build or another function, which the flag cannot reach either.
+// process runs depends on the recorded claim about the threads that reach the
+// function, and the code does not offer a flag that overrides a refusal of the
+// write. Both questions are refused first when the manifest is about another
+// build or another function, and the flag does not override that refusal
+// either.
 //
-// The two come apart: a manifest with complete coverage and a domain that was
-// only observed admits the replacement and refuses the write.
+// The two answers can differ: a manifest with complete coverage and a domain
+// that was only observed admits the replacement and refuses the write.
 //
-// These read manifests written into a temporary directory, so no build artifact
-// is touched and being killed leaves nothing behind. Neither function needs
-// anything but the file, which is why they are separate from PatchService.
+// These cases read manifests written into a temporary directory, so they do
+// not touch a build artifact, and a test process that is killed leaves the
+// build as it was. Neither function needs more than the file, so both are
+// separate from PatchService.
 
 #include "agent/coverage_manifest.h"
 
@@ -41,7 +44,7 @@ void check(const bool condition, const char* what)
 const QString kBuildId = QStringLiteral("abcdef0123456789");
 const QString kTarget = QStringLiteral("cube_step_builtin");
 
-// A manifest that would be admitted, for the cases to spoil one field at a time.
+// Return a manifest that would be admitted; each case spoils one field of it.
 QJsonObject admissible()
 {
     QJsonObject domain;
@@ -65,7 +68,8 @@ QString write(const QDir& directory, const QString& name, const QJsonObject& rep
         ++failures;
         return path;
     }
-    // A manifest holds one report per target under the build id they describe.
+    // A manifest holds one report per target, under the build id described by
+    // the reports.
     QJsonObject targets;
     QJsonObject entry = report;
     const QString target = entry.value(QStringLiteral("target")).toString();
@@ -79,7 +83,8 @@ QString write(const QDir& directory, const QString& name, const QJsonObject& rep
     return path;
 }
 
-// Both questions asked of one manifest, the first of them both ways.
+// The answers to both questions for one manifest. The coverage question is
+// asked twice, without and with acceptIncompleteCoverage.
 struct Answer {
     bool effect = false;
     bool effectAccepting = false;
@@ -195,15 +200,16 @@ int main()
         check(!answer.write, "the entry may not be written");
         check(answer.writeError.contains(QStringLiteral("which threads reach this function")),
               "and it says which question failed");
-        // Coverage is complete, so there is nothing wrong with the replacement
-        // itself. On a process whose gateway is already installed, choosing it
-        // writes no bytes and this is the whole question.
+        // Coverage is complete, so the replacement itself is admissible. On a
+        // process whose gateway is already installed, choosing the replacement
+        // does not write any bytes, so this answer is the only one that
+        // matters there.
         check(answer.effect, "and the replacement is still admitted");
     }
 
-    // Both questions fail, each for its own reason. The flag reaches the
-    // coverage one and cannot reach the other, which is the whole distinction
-    // between them.
+    // Both questions fail, each for its own reason. The flag overrides the
+    // coverage refusal and does not override the write refusal, and that is
+    // the difference between the two questions.
     std::printf("an unauthorized domain and incomplete coverage together\n");
     {
         const QJsonObject report = withCoverage(
@@ -237,9 +243,10 @@ int main()
         check(answer.effectAccepting, "admitted with it, the same as incomplete");
     }
 
-    // What answers a later request once a manifest has been read. These write
-    // into the temporary directory too, so no build artifact is touched and
-    // being killed leaves nothing behind.
+    // CoverageEvidence answers a later request once a manifest has been read.
+    // These cases also write into the temporary directory, so they do not
+    // touch a build artifact, and a killed test process leaves the build as it
+    // was.
     std::printf("evidence held for a target, refreshed by readings about it\n");
     {
         runtime_agent::CoverageEvidence& evidence = runtime_agent::CoverageEvidence::instance();
@@ -254,8 +261,9 @@ int main()
                                                  admissible())));
         check(good.allow, "a reading about this build is what stands");
 
-        // A rebuild leaves a manifest describing some other binary. That says
-        // nothing about this one, so what was established stays established.
+        // A rebuild leaves a manifest that describes some other binary. That
+        // manifest is about another binary, so the verdict held for this one
+        // stays.
         QJsonObject elsewhere = admissible();
         elsewhere.insert(QStringLiteral("buildId"), QStringLiteral("0000000000000000"));
         const runtime_agent::CoverageDecision afterRebuild =
@@ -267,8 +275,8 @@ int main()
             evidence.refresh(kTarget, read(directory.filePath(QStringLiteral("gone.json"))));
         check(afterMissing.allow, "and neither does a missing one");
 
-        // A rerun against this build is the same binary speaking again, in
-        // whichever direction it goes.
+        // A rerun of the analysis against this build is new evidence about the
+        // same binary, and it replaces the held verdict in either direction.
         const runtime_agent::CoverageDecision withdrawn =
             evidence.refresh(kTarget, read(write(directory, QStringLiteral("withdrawn.json"),
                                                  withCoverage(admissible(),

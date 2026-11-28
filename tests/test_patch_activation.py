@@ -1,17 +1,17 @@
-"""Replacing the step function over the socket, on a real build.
+"""These tests replace the step function over the socket, on a real build.
 
-This is about the wiring: that patch.load, patch.activate, patch.status and
-patch.rollback reach the machinery, that a build carrying its own manifest
-admits the write, and that the window and the socket give one answer about what
-the entry reaches.
+They check that patch.load, patch.activate, patch.status and patch.rollback
+reach the patching code, that a build containing its own manifest admits the
+write, and that the window and the socket give the same answer about the
+function reached by the entry.
 
-What the admission rule decides for a given manifest, and what stands once one
-has been read, are settled by coverage_admission_selftest, which writes its
+coverage_admission_selftest checks the admission rule's decision for a given
+manifest and the state that holds after a manifest has been read. It writes its
 inputs into a temporary directory and needs neither a display nor a build
 artifact.
 
-Nothing here edits the build's manifest. The one this reads is the one the
-build wrote, so being killed leaves nothing to put back.
+These tests do not edit the build's manifest. They read the manifest written by
+the build, so a test process that is killed leaves the manifest as it was.
 """
 
 from __future__ import annotations
@@ -27,50 +27,52 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
-# The same client agentctl.py drives the application with. Talking to the socket
-# from here as well meant two answers to how a reply is framed, and the copy
-# here was the worse one: it dropped events on the floor rather than holding
-# them, and it read a closed socket as an empty read forever.
+# The tests talk to the application through agentctl.py's client, so one
+# implementation frames the replies. That client keeps the events that arrive
+# during a request and reports a closed socket as an error.
 from agentctl import AgentClient, ProtocolError
 from private_display import OwnDisplay, can_draw, child_environment, coverage_folder, host_for_tests
 from read_build_id import read_build_id
 
-# Which build to drive. ctest sets this to the configuration it is running, so
-# release-lto and release-cet exercise their own binaries and not another
-# configuration's. Direct invocation gets build/release.
+# The build under test. ctest sets RUNTIME_AGENT_TEST_BUILD_DIR to the
+# configuration it is running, so release-lto and release-cet run their own
+# binaries and not another configuration's. A direct invocation uses
+# build/release.
 #
-# This chooses which binary the test launches and decides nothing the product
-# does. The host runs the test process's copy of it (private_display.
-# host_for_tests), which has the manifest its build wrote for it beside it.
+# The variable only chooses the binary launched by the test, and the product's
+# behavior does not depend on it. The host runs the test process's copy of the
+# binary (private_display.host_for_tests), and the copy has its build's
+# manifest beside it.
 from compile_snippet import preset_tree  # noqa: E402
 BUILD = Path(os.environ.get("RUNTIME_AGENT_TEST_BUILD_DIR", preset_tree(ROOT)))
 BINARY = BUILD / "qt_runtime_cube"
-# The build analyses every function and writes one manifest per build id,
-# into the folder whose name CMakeLists.txt states once as
+# The build analyses every function and writes one manifest per build id into a
+# folder. CMakeLists.txt states the folder's name once, as
 # RUNTIME_AGENT_COVERAGE_FOLDER (private_display.coverage_folder).
 MANIFEST = BUILD / (coverage_folder(BUILD) or "") / "last-build-id"
 PATCH_MODULE = BUILD / "cube_patch_wobble.so"
 BINDER = BUILD / "agent_snippet_bind_probe.so"
 
-# Asked at import, before the display exists, so this is whether one can be had.
+# Evaluated at import, before the display exists, so it tells whether a display
+# can be started.
 CAN_DRAW = can_draw()
 
 
 def missingArtifacts() -> list[str]:
-    """The build outputs these tests drive, and which of them are absent.
+    """Return the build outputs needed by these tests that are missing.
 
-    Kept apart from CAN_DRAW because the two deserve opposite answers. A machine
-    with no Xvfb cannot run these and skipping is honest. A build that did not
-    produce its own binary is a broken build, and skipping there reports success
-    for a run that exercised no application at all, which is what a validation
-    is for.
+    This is kept apart from CAN_DRAW because the two cases need opposite
+    answers. On a machine without Xvfb these tests do not get a private
+    display, so they are skipped. A build that did not produce its own binary
+    is broken, and a skip there would report success for a run that did not
+    exercise any application, so the tests fail instead.
     """
     return [str(path) for path in (BINARY, MANIFEST, PATCH_MODULE, BINDER)
             if not path.exists()]
 
 
 def requireArtifacts() -> None:
-    """Fails when the build did not produce what these tests drive."""
+    """Fail when the build did not produce an output needed by these tests."""
     absent = missingArtifacts()
     if absent:
         raise AssertionError(
@@ -83,11 +85,10 @@ DISPLAY_FOR_TESTS = OwnDisplay()
 
 
 def setUpModule() -> None:
-    """Starts a display of this module's own, or skips.
+    """Start a display of this module's own, or skip.
 
-    Falling through to whatever display is around would put windows on
-    somebody's screen at the moment something has gone wrong, which is the
-    worst time for it.
+    Using whatever display is around would put windows on somebody's screen
+    just when something has gone wrong.
     """
     if os.environ.get("RUNTIME_AGENT_TEST_DISPLAY") == "host":
         return
@@ -103,17 +104,19 @@ def tearDownModule() -> None:
 
 
 class Agent:
-    """The demo, talking on a private socket."""
+    """The demo application, listening on a private socket."""
 
     def __init__(self, socket_path: Path) -> None:
         self.socket_path = socket_path
-        # A real display, because the cube is a QOpenGLWidget and Qt's offscreen
-        # platform has no support for one: it reports that, fails to compile the
-        # shaders, and dies before the socket is useful.
+        # The demo needs a real display, because the cube is a QOpenGLWidget
+        # and Qt's offscreen platform does not support one: the platform
+        # reports that, fails to compile the shaders, and the demo exits before
+        # the socket is useful.
         #
-        # setUpModule has already skipped if there is no private display. This
-        # raises rather than falling back, so a caller that goes around
-        # setUpModule gets an error and not a window on somebody's screen.
+        # setUpModule has already skipped when the private display could not be
+        # started. This raises instead of falling back, so a caller that goes
+        # around setUpModule gets an error and not a window on somebody's
+        # screen.
         environment = child_environment(DISPLAY_FOR_TESTS)
         self.process = subprocess.Popen(
             [str(host_for_tests(BINARY)), "--agent-socket", str(socket_path)],
@@ -125,15 +128,15 @@ class Agent:
             self.connection = self._connect()
         except BaseException:
             # The demo is already running. Failing out of the constructor
-            # without this leaves it running, because nothing has been
-            # registered to stop it yet.
+            # without this call would leave it running, because a stop has not
+            # been registered yet.
             self.close()
             raise
 
     def _connect(self) -> AgentClient:
-        # The client connects once. Retrying is this test's business, because
-        # the demo is still starting and has not bound the socket yet, and only
-        # the caller that launched it knows to give up when it dies instead.
+        # The client connects once, so the test retries: the demo is still
+        # starting and has not bound the socket yet, and the caller that
+        # launched the demo can give up when the demo exits.
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
             if self.process.poll() is not None:
@@ -141,7 +144,7 @@ class Agent:
             client = AgentClient(str(self.socket_path), timeout=20)
             try:
                 client.connect()
-            # ConnectionError and TimeoutError are both OSError.
+            # Catching OSError covers both ConnectionError and TimeoutError.
             except OSError:
                 client.close()
                 time.sleep(0.05)
@@ -150,7 +153,7 @@ class Agent:
         raise RuntimeError("the demo never accepted a connection")
 
     def call(self, command: str, **params: object) -> dict:
-        """The whole reply, for a test whose subject is the refusal."""
+        """Return the whole reply, for a test that checks the refusal."""
         return self.connection.exchange(command, params)
 
     def ok(self, command: str, **params: object) -> dict:
@@ -160,11 +163,11 @@ class Agent:
             raise AssertionError(f"{command} refused: {refusal}") from refusal
 
     def close(self) -> None:
-        """Stops the demo, and is safe to call more than once.
+        """Stop the demo; calling this more than once is safe.
 
-        Asking politely and waiting is not enough on its own: a demo that has
-        wedged stays running, and the next thing to notice is somebody finding
-        it hours later.
+        A polite request alone is not enough, because a demo that hangs would
+        stay running, so this terminates the process, waits ten seconds, and
+        then kills it.
         """
         connection = getattr(self, "connection", None)
         if connection is not None:
@@ -185,9 +188,10 @@ class Agent:
 @unittest.skipUnless(CAN_DRAW, "no display can be had on this machine")
 class PatchActivation(unittest.TestCase):
     def setUp(self) -> None:
-        # Named so a log says which binary ran. ctest hides this on a pass, so
-        # it shows under -V or on failure; what makes each configuration drive
-        # its own binary is RUNTIME_AGENT_TEST_BUILD_DIR above, not this line.
+        # Printed so a log shows which binary ran. ctest hides the output of a
+        # passing test, so it shows under -V or on failure.
+        # RUNTIME_AGENT_TEST_BUILD_DIR above makes each configuration run its
+        # own binary, and this line only reports it.
         requireArtifacts()
         print(f"driving {host_for_tests(BINARY)}, a copy of {BINARY.resolve()}", flush=True)
 
@@ -205,8 +209,8 @@ class PatchActivation(unittest.TestCase):
         self.assertTrue(folder, "the build's cache names no RUNTIME_AGENT_COVERAGE_FOLDER")
         path = Path(self.agent.ok("hello")["coverageManifest"])
         self.assertEqual(path.parent.name, folder)
-        # Beside the executable the host runs, a copy of the build's
-        # (private_display.host_for_tests) with the manifest of its build.
+        # The manifest of the build is beside the host's executable, and that
+        # executable is a copy of the build's (private_display.host_for_tests).
         self.assertEqual(path.parent.parent.resolve(), host_for_tests(BINARY).parent.resolve())
         self.assertTrue(path.is_file(), f"no manifest at {path}")
         self.assertEqual(path.stem, read_build_id(host_for_tests(BINARY)))
@@ -229,23 +233,21 @@ class PatchActivation(unittest.TestCase):
         self.agent.ok("patch.rollback")
 
         # The gateway stays once installed. Rolling back selects the original
-        # through it, which is a store, and does not put the entry back.
+        # function through the gateway with a single store, and does not
+        # restore the entry's original bytes.
         after = self.agent.ok("patch.status")
         self.assertEqual(after["entryState"], "original")
         self.assertEqual(after["gatewaySlot"], active["gatewaySlot"])
 
 
     def test_status_names_the_module_that_bound_through_the_host(self) -> None:
-        """A module binding through patch_bind is what status reports.
+        """patch.status reports a module's binding made through patch_bind, so
+        a snippet that replaces the step function through the host ABI is not
+        reported as the built-in one.
 
-        Reporting once read the adapter's own record of the protocol binding,
-        which the host ABI path never wrote, so a snippet could replace the step
-        function and leave status saying the built-in one was running.
-
-        The bind probe binds through the host and needs nothing else. The beat
-        visualizer, used here before, also needs an audio server to bind, so on
-        a machine with the PulseAudio headers but no server running, such as a
-        container, it never bound and this failed.
+        The bind probe binds through the host and does not need anything else,
+        so the test also runs on a machine without an audio server, such as a
+        container.
         """
         module = self.agent.ok("snippet.load", path=str(BINDER))["moduleId"]
         self.agent.ok("snippet.run", moduleId=module, executor="gui", request={})
@@ -265,15 +267,17 @@ class PatchActivation(unittest.TestCase):
 
 @unittest.skipUnless(CAN_DRAW, "no display can be had on this machine")
 class ModalDialogOverTheSocket(unittest.TestCase):
-    """A request that opens a modal dialog, with its client gone by the time the dialog closes.
+    """A request opens a modal dialog, and its client is gone by the time the
+    dialog closes.
 
-    action.trigger on the About action opens a QMessageBox, which runs a
-    nested event loop inside the request handler, so the reply waits for the
-    dialog. A client that gave up meanwhile disconnected inside that loop,
-    Qt ran the socket's deferred delete in it, and the reply sent once the
-    dialog closed went through the freed pointer: the application crashed,
-    in the middle of a demo. Other clients connecting while the dialog is open
-    also inserted into the table the outer handler held an iterator into.
+    action.trigger on the About action opens a QMessageBox, and the message box
+    runs a nested event loop inside the request handler, so the reply waits for
+    the dialog. A client that gives up meanwhile disconnects inside that loop,
+    and Qt runs the socket's deferred delete there, so a reply sent through a
+    raw pointer once the dialog closes would use freed memory and crash the
+    application. Other clients that connect while the dialog is open insert
+    into the client table, and the outer handler holds an iterator into that
+    table.
     """
 
     def setUp(self) -> None:
@@ -307,7 +311,8 @@ class ModalDialogOverTheSocket(unittest.TestCase):
 
 @unittest.skipUnless(CAN_DRAW, "no display can be had on this machine")
 class JackTuning(unittest.TestCase):
-    """Retuning the jack's spring while it runs, and the overshoot it then measures."""
+    """These tests retune the jack's spring while it runs and check the
+    overshoot measured afterwards."""
 
     def setUp(self) -> None:
         requireArtifacts()
@@ -328,7 +333,8 @@ class JackTuning(unittest.TestCase):
         return finished["result"]["tuning"]
 
     def next_peak(self) -> dict:
-        """The first swing of the first pass that started after the last tune()."""
+        """Return the first swing of the first pass that started after the last
+        tune()."""
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
             for event in self.agent.ok("event.history", afterSequence="0", prefixes=["jack.peaked"]):
@@ -355,8 +361,8 @@ class JackTuning(unittest.TestCase):
         self.assertEqual(critical["stepOvershootPercent"], 0.0)
         self.assertEqual(critical["poles"], [[-7.874, 0.0], [-7.874, 0.0]])
 
-        # Held inside the limits that keep the integrator stable at its
-        # longest step.
+        # The values are held inside the limits that keep the integrator stable
+        # at its longest step.
         limited = self.tune(stiffness=1000, damping=99, smoothing=9)
         self.assertEqual((limited["stiffness"], limited["damping"], limited["smoothingSeconds"]), (200.0, 30.0, 2.0))
 
@@ -387,10 +393,10 @@ class JackTuning(unittest.TestCase):
         eventually(lambda: not charted(), "taking the jack off takes its charts with it")
 
     def test_the_measured_first_swing_follows_the_damping(self) -> None:
-        # Faster, so pops come every 2.4 seconds. A faster sweep is still a
-        # monotone rise of the target, and the response of this linear system
-        # to any monotone rise peaks no higher than its response to a step, so
-        # the bounds below hold at any speed.
+        # The cube turns faster, so pops come every 2.4 seconds. A faster sweep
+        # is still a monotone rise of the target, and the response of this
+        # linear system to a monotone rise peaks at most as high as its
+        # response to a step, so the bounds below hold at any speed.
         self.agent.ok("object.set", objectName="cubeView", property="angularVelocity", value=150)
         started = time.monotonic()
         self.tune(side="front")
@@ -406,8 +412,8 @@ class JackTuning(unittest.TestCase):
 
         self.tune(zeta=1.0)
         critical = self.next_peak()
-        # On a cube this fast the side turns away before a critically damped
-        # head is fully out, so this pass may also have no pop.
+        # On a cube this fast, the side turns away before a critically damped
+        # head is fully out, so this pass may also end without a pop.
         self.assertLess(critical["overshootPercent"], 0.5, "critical damping does not overshoot")
 
         self.tune(zeta=0.05)
@@ -415,8 +421,8 @@ class JackTuning(unittest.TestCase):
         self.assertGreater(light["overshootPercent"], default["overshootPercent"])
         self.assertAlmostEqual(light["zeta"], 0.05, places=3)
 
-        # Ringing carries the head back below fully out and up again several
-        # times at this damping; each pass is still at most one pop.
+        # At this damping, ringing moves the head back below fully out and up
+        # again several times, and each pass still counts at most one pop.
         pops = self.pops_reported()
         self.assertEqual(pops, list(range(1, len(pops) + 1)))
         turns = (time.monotonic() - started) * 150.0 / 360.0
@@ -426,7 +432,8 @@ class JackTuning(unittest.TestCase):
 
 @unittest.skipUnless(CAN_DRAW, "no display can be had on this machine")
 class SoliloquyIntermission(unittest.TestCase):
-    """Captions over the cube, the menu entries they drive, and putting it all back."""
+    """These tests show captions over the cube, use the menu entries that
+    control them, and restore everything afterwards."""
 
     def setUp(self) -> None:
         requireArtifacts()
@@ -445,8 +452,9 @@ class SoliloquyIntermission(unittest.TestCase):
         return self.agent.ok("object.get", objectName=name, property=prop)
 
     def eventually(self, check, what: str, seconds: float = 6.0) -> None:
-        # A widget that is not there yet is asked about again, not reported:
-        # the curtain's words, for one, appear only once it has closed.
+        # The wait asks again about a widget that is not there yet, and does
+        # not report it as missing: the curtain's words, for example, appear
+        # only once the curtain has closed.
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             try:
@@ -503,8 +511,8 @@ class SoliloquyIntermission(unittest.TestCase):
         self.assertLessEqual(self.get("soliloquyCaption", "width"), widest + 1)
 
     def test_a_long_card_after_another_is_not_squeezed(self) -> None:
-        # The first card leaves its width set on the caption, which the
-        # second must not take as the narrowest it can measure.
+        # The first card leaves its width set on the caption, and the second
+        # card must not take that width as the narrowest width it can measure.
         first = " ".join(["overlong"] * 30)
         second = " ".join(["different"] * 28)
         self.cue(cards=[{"text": first, "ms": 1500}, {"text": second, "ms": 4000}])
@@ -543,15 +551,16 @@ class SoliloquyIntermission(unittest.TestCase):
 
 @unittest.skipUnless(CAN_DRAW, "no display can be had on this machine")
 class MixedGenerations(unittest.TestCase):
-    """What the entry reaches, said twice, through a stack bound both ways.
+    """The window's label and patch.status report the function reached by the
+    entry, through a stack bound both ways.
 
-    The window's label and patch.status answer one question. They were written
-    from separate places, so releasing a host generation could leave the window
-    naming the module that had just let go, and a protocol rollback left it
-    naming a module that no longer ran.
+    The two answer one question, so both must change together: when a host
+    generation is released, the label must stop showing the module that let go,
+    and after a protocol rollback it must not show a module that has stopped
+    running.
 
-    The binder is always built and needs nothing beyond the host ABI, so these
-    run wherever the demo does.
+    The binder is always built and needs only the host ABI, so these tests run
+    wherever the demo runs.
     """
 
     def setUp(self) -> None:
@@ -571,10 +580,11 @@ class MixedGenerations(unittest.TestCase):
         return {m["id"]: m["name"] for m in self.agent.ok("module.list")}
 
     def assert_agrees(self, where: str) -> dict:
-        """The label names exactly the module status says is running.
+        """The label shows exactly the module reported as running by
+        patch.status.
 
-        Checking only that it is not "builtin" would pass while the label named
-        a module that had just let go, which is the defect.
+        A check that the label is not "builtin" would also pass while the label
+        showed a module that had just let go.
         """
         status = self.agent.ok("patch.status")
         label = self.label()
@@ -611,8 +621,9 @@ class MixedGenerations(unittest.TestCase):
         host = self.bind_through_host()
         self.assertEqual(self.assert_agrees("with both bound")["moduleId"], host)
 
-        # Releasing the selected host generation reveals the protocol one, which
-        # is where the label used to keep naming the module that let go.
+        # Releasing the selected host generation reveals the protocol
+        # generation, and the label must then show the protocol generation's
+        # module.
         self.agent.ok("snippet.run", moduleId=host, executor="gui",
                       request={"release": True})
         self.wait_for(protocol)
@@ -626,11 +637,11 @@ class MixedGenerations(unittest.TestCase):
         self.assertEqual(final["entryState"], "original")
 
     def test_host_then_protocol_then_roll_the_protocol_one_back(self) -> None:
-        """The other order, where rollback reveals a host binding underneath.
+        """In the other order, a rollback reveals a host binding underneath.
 
-        This is the one the protocol's own rollback never relabelled for: it
-        zeroed its fields and returned, so the window named a module that had
-        stopped running.
+        The protocol's own rollback must relabel the window in this case too;
+        if it only cleared its fields and returned, the window would show a
+        module that had stopped running.
         """
         host = self.bind_through_host()
         self.assertEqual(self.assert_agrees("after the host bind")["moduleId"], host)
@@ -649,8 +660,9 @@ class MixedGenerations(unittest.TestCase):
         protocol = self.activate_protocol()
         self.assertEqual(self.assert_agrees("with both bound")["moduleId"], protocol)
 
-        # The host binding is underneath, so letting it go leaves the selection
-        # alone. Releasing out of order is safe, and nothing should move.
+        # The host binding is underneath, so releasing it leaves the selection
+        # as it is. Releasing out of order is safe, and the selection must stay
+        # the same.
         self.agent.ok("snippet.run", moduleId=host, executor="gui",
                       request={"release": True})
         after = self.assert_agrees("after releasing the buried binding")
