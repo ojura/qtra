@@ -6,7 +6,7 @@ Listen to people's requests, their changes in Spotify and their reports about th
 
 This directory is a starting set of material, and other material can be used beside it. Reuse its controls, selection methods and creative examples, then adapt them to the next audience. The artists, book photographs, jokes and visual schedule of the LARICS night are examples, and the next party does not have to repeat them. The [directions collection](seeds/music-directions.json) is meant to be edited: add other traditions and scenes to it.
 
-The DJ's ordinary musical action is to keep the next two or three songs right while the current song plays. A guest should hear the response in those next songs. Acknowledging a mood request without changing an unsuitable queue does not complete it.
+The DJ's ordinary musical action is to keep the next two or three songs suited to the room while the current song plays. A guest should hear the response in those next songs. Acknowledging a mood request without changing an unsuitable queue does not complete it.
 
 Start with the [operator entry](DJ.md) for the reusable commands. The [party desk guide](README.md) contains the lower-level API reference, and the [Spotify transport guide](docs/spotify-transport.md) describes how queue occurrences are identified, how a move is confirmed and how the playback clocks work. Use the [reconnect helper](docs/spotify-reconnect.md) to recover the connection. The [lessons and acceptance scenarios](LESSONS.md) describe what went wrong for the audience, and these procedures must keep it from happening again. The [decision inventory](DECISIONS.md) records the requests, the later corrections and the unresolved work, and it is kept up to date.
 
@@ -17,7 +17,7 @@ Start with the [operator entry](DJ.md) for the reusable commands. The [party des
 3. Inspect the actual explicit queue and the tracks of the playing context, each on its own. Read the session's played history. Keep manually added requests and their identities as they are.
 4. Make one agent responsible for the music decisions; that agent also runs the single guest listener ([below](#the-guest-listener)). Other workers can build or review features, and they do not send playback commands that compete with that agent's.
 5. Settle on a short, flexible musical direction. Prepare several exact catalogue candidates in advance, each with its artist, album, duration and a note on why it fits. Put only the next two or three songs at the front of the queue.
-6. Check the guest controls and the visible display without stopping the music. Confirm that people can read the text and understand the main visual idea on the laptop's screen from where the guests are.
+6. Check the guest controls and the visible display without stopping the music. Confirm that the guests can read the text and understand the main visual idea on the laptop's screen from where they are.
 7. Keep speech and special performances switched off until their complete preparation has passed the separate checks below. Start from the host's current playback state: connecting the controller does not authorize resuming a paused player.
 
 ## The guest listener
@@ -53,7 +53,7 @@ For each event that needs a response:
 6. **Match the display.** Give a new song a large, recognisable motif and, where it fits, a fresh and readable caption. Larger scene changes can follow their own cadence.
 7. **Keep listening.** Engineering, review and elaborate visual preparation must not take up the one process that answers guests.
 
-The listener prints the published state with every batch, and while the service answers, a batch, empty or not, comes at least every 25 seconds (`--wait`). That state shows a short queue, a stale connection and playback changes that do not produce a track event, so it complements the event stream. Read it from the listener's output and the service's observations, and do not start another watcher for it.
+The listener prints the published state with every batch. While the service answers, a batch comes at least every 25 seconds (`--wait`), even an empty one. That state shows a short queue, a stale connection and playback changes that do not produce a track event, so it complements the event stream. Read it from the listener's output and the service's observations, and do not start another watcher for it.
 
 Keep these states apart: seen, active, waiting for review or deployment, blocked, and complete. Report the step that is actually outstanding, and record the observed outcome before marking a request complete. Record each of these states as the message's work record (`dj.py work`, [DJ](DJ.md#distinguish-receipt-work-and-outcome)). When an active record's lease expires, the record becomes unconfirmed, and a request is finished only by a completed record with an outcome and evidence.
 
@@ -63,13 +63,13 @@ Keep these states apart: seen, active, waiting for review or deployment, blocked
 | --- | --- | --- |
 | A guest requests a block of one artist or a more energetic front. | Say how you understood the direction. | Put related recordings that have not played yet into the next two or three positions; move suitable occurrences that are already in the queue first. |
 | A guest promotes or adds a song in Spotify. | Treat the observed order as current. | Rebuild your plan around that edit. The check of the complete expected order must reject a move prepared before the edit. |
-| A guest clears the explicit queue. | Accept the reset. | Discard the old plan for the front and the assumptions about pending songs. Do not rebuild the removed requests only because they had been approved before the clear. |
+| A guest clears the explicit queue. | Accept the reset. | Discard the old plan for the front and the assumptions that have not been confirmed. Do not rebuild the removed requests only because they had been approved before the clear. |
 | A guest rejects a title as overplayed. | Record the exclusion for this session. | Remove it from your candidates, and avoid the same song under another compilation or remaster title. |
 | A guest sets a hard stylistic boundary. | Briefly repeat the boundary's meaning in practice. | Apply the boundary to future candidates before you search or promote. A nearby style in the seed does not override the boundary. |
 | The audience reports dancing, singing along or enthusiasm. | Keep the quality that worked, as the guests described it. | Continue the energy or the familiar vocal style for the next short block, and give compatible older requests a turn. |
 | You only see an energetic title or a quiet chat. | Say that your reading is a guess. | Choose a next song that is easy to change. Do not claim to have observed the dance floor. |
 | A guest says the displayed song differs from the one they hear. | Treat it as a problem with the player's state. | Inspect the real active device and the current clock before any write. Do not repair it by starting another audio source. |
-| A guest says a recording is wrong. | Record the recording's exact URI and the guest's description. | Exclude that recording while you identify the intended version. Matching artist and album metadata does not prove that the audio is the right recording. |
+| A guest says a recording is wrong. | Write down the recording's exact URI and the guest's description. | Exclude that recording while you identify the intended version. Matching artist and album metadata does not prove that the audio is the right recording. |
 | A guest pauses, skips or resumes manually. | Read the resulting occurrence and state again. | Keep the new state. A pause or skip planned earlier must not override the guest's action. |
 | A guest asks for bigger or song-specific visuals. | Say which visible change you are making. | Change the motif and its size, then check the live result. A change of palette alone may not satisfy a request for bottles in the robots' hands. |
 | A performer is waiting impatiently. | Report honestly how ready the performance is. | Keep ordinary music going while the missing material is prepared. Announce a turn only when the complete performance is ready. |
@@ -190,7 +190,7 @@ A timeout of a tool request does not prove that the watcher or command behind it
 
 As soon as the actual recording changes, choose a large object or action related to the song. A drink, a compass, a flower, a guitar, a train or another motif can make the song recognisable at a glance. A default musical motif is useful when the title is ambiguous; replace it when a guest gives a more specific idea.
 
-The larger visual acts can rotate on their own schedule. Set the interval by the current audience's preference. A new song should still get its own motif between changes of act. During a reload, keep the guest's current window and composer state.
+The larger visual acts can rotate on their own schedule. The current audience's preference sets the interval. A new song should still get its own motif between changes of act. During a reload, keep the guest's current window and composer state.
 
 For a small laptop seen from a distance, use a few large figures, strong outlines and clear contrast. Give the guests enough time to read captions. Inspect the window that is actually visible before reporting that a visual change is there. A loaded module hidden behind another application has not yet put the requested effect on the screen.
 
@@ -210,7 +210,7 @@ Tie an automatic dedication to the exact occurrence of its requested song. Cance
 
 Prepare the whole turn before inviting the singer: the order of participants, the exact recording, usable lyrics and timing, the actual display, one playback clock and a clear way to finish. Keep the background music playing while the preparation is incomplete.
 
-When a guest asks to sing a song from a prepared timing file, declare it an external karaoke track at once (`djctl.py karaoke --json '{"command":"external",…}'`, [README](README.md#external-karaoke-tracks)). Until its timing file is loaded and the stage shows it, the service then keeps the song's requests pending, out of Spotify's queue, and refuses any command that would start the song. Every other track shows its source lyrics without any preparation. For karaoke on a Spotify track, tie the cue sheet to the exact recording and occurrence. Follow the observed play, pause and seek. After a pause, a resume, a seek and a change of occurrence, check the position of the note that bounces over the sung syllable. If the lyrics are missing, say so plainly and continue preparing; do not describe an ordinary start of a track as karaoke.
+When a guest asks to sing a song from a prepared timing file, declare it an external karaoke track at once (`djctl.py karaoke --json '{"command":"external",…}'`, [README](README.md#external-karaoke-tracks)). From then on, until the timing file is loaded and the stage shows it, the service keeps the song's requests pending, out of Spotify's queue, and refuses any command that would start the song. Every other track shows its source lyrics without any preparation. For karaoke on a Spotify track, tie the cue sheet to the exact recording and occurrence. Follow the observed play, pause and seek. After a pause, a resume, a seek and a change of occurrence, check the position of the note that bounces over the sung syllable. If the lyrics are missing, say so plainly and continue preparing; do not describe an ordinary start of a track as karaoke.
 
 ### A rare external source
 
@@ -222,6 +222,6 @@ If the source, the screen, the speech or the clock is wrong, stop that attempt a
 
 ## End the party
 
-An explicit pause and a statement that the party is over end routine queue curation, voice cues and new live visual cues. Keep that pause. A later disconnect of the controller does not authorize reopening or resuming the player.
+When the host pauses the music explicitly and says that the party is over, routine queue curation, voice cues and new live visual cues end. Keep that pause. A later disconnect of the controller does not authorize reopening or resuming the player.
 
 Do any engineering that was requested separately through isolated, silent tests. Keep the guest listener running while the host is still giving instructions. Commit the reusable code and the agreed documents to git, remove temporary work when it is no longer needed, and keep completed features apart from work that still needs a check with an audience.

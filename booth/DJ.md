@@ -59,7 +59,7 @@ commands. A button in the header, beside the playback indicator, shows each of
 these shortcuts. The buttons' labels and the key bindings come from one shortcut
 table in the stage (`guestShortcuts`). Play/pause, next and previous share one
 guard for a pending command: while one of them waits for Spotify, the stage
-refuses the others. Each of them reports success only after a fresh observation
+refuses another. Each of them reports success only after a fresh observation
 confirms the change.
 
 **Stihovi** shows a cue sheet written for the current recording when one
@@ -73,10 +73,11 @@ panel credits the lyrics provider in both cases.
 
 The source lyrics on the screen belong to the current recording, occurrence and
 device: when any of the three changes, the stage discards the reply for the old
-one. The screen shows unavailable lyrics differently from a failed read. A wait for the lines or for their clock appears only after it has lasted
-a second. Opening the screen after a failed read starts the read again. While
-playback is paused or buffering, and after the observation's deadline has
-passed, the highlight on timed lines stays at the last trusted position. [The
+one. The screen shows unavailable lyrics differently from a failed read. A wait
+for the lines or for their clock appears only after it has lasted a second.
+Opening the screen after a failed read starts the read again. While playback is
+paused or buffering, and after the observation's deadline has passed, the
+highlight on timed lines stays at the last trusted position. [The
 native lyrics reference](docs/stage.md#karaoke) describes how the lyrics are
 read, how their clock works and how they are rehearsed, and
 [DECISIONS.md](DECISIONS.md) records the outcome of the feature's live
@@ -119,9 +120,10 @@ python3 booth/dj.py front 'ACTUAL_QUEUE_UID_1' --save /tmp/dj-front.json
 python3 booth/dj.py apply /tmp/dj-front.json
 ```
 
-Immediately before the write, the bridge compares the full queue, the current
-occurrence and the device with the plan. It sends the queue's revision from that
-read with one write, and Spotify applies the write only at that revision.
+Immediately before the write, the bridge reads the queue again and compares the
+full queue, the current occurrence and the device with the plan. It sends one
+write together with the queue's revision from that read, and Spotify applies the
+write only at that revision.
 When the observation has changed, the plan is rejected; read the new queue and
 decide again. When the response to a write is lost, the write's outcome stays
 uncertain, and the desk does not send it again. The output includes the result
