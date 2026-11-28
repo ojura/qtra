@@ -1056,7 +1056,7 @@ Origin: Laptop; 17/11/2026, 06:02:54 Europe/Zagreb; event 458; requestId `920836
 
 > zanemari duplikat (evo npr sad bih ga poništio)
 
-Outcome: Completed: the specified duplicate and accidental messages were ignored as requested, with their exact withdrawal reasons retained. See [decision](#withdrawn-and-disputed-input).
+Outcome: Completed. The duplicate and accidental messages specified by the sender were ignored as requested, and the inventory keeps the exact reason for each withdrawal. See [Withdrawn and disputed input](#withdrawn-and-disputed-input).
 
 ### Chat 179
 
@@ -1064,7 +1064,7 @@ Origin: Laptop; 17/11/2026, 06:03:34 Europe/Zagreb; event 459; requestId `a1c9e9
 
 > ikona miša je dosta sitna, dok je ovaj UI dosta high dpi-ast. probaj reći desktop environmentu da bismo trebali imati veći miš
 
-Outcome: The initial global cursor enlargement was corrected by 200: GNOME is restored to 24 and the scoped DJ cursor treatment is now deployed. See [decision](#post-party-interface-work).
+Outcome: The cursor was first enlarged globally, and chat 200 corrected that: GNOME is back at size 24, and the deployed enlargement applies only to the DJ controls. See [Post-party interface work](#post-party-interface-work).
 
 ### Chat 182
 
@@ -1072,7 +1072,7 @@ Origin: Laptop; 17/11/2026, 06:04:14 Europe/Zagreb; event 462; requestId `e1f4b1
 
 > sitan scrollbar je ok; jedini problem je nedostatak kontrasta između dark slidera i dark pozadine trake
 
-Outcome: Completed and deployed: stronger scrollbar thumb/track contrast, retaining the thin scrollbar. See [decision](#post-party-interface-work).
+Outcome: Completed and deployed. The scrollbar stays thin and has a stronger contrast between its thumb and its track. See [Post-party interface work](#post-party-interface-work).
 
 ### Chat 185
 
@@ -1080,7 +1080,7 @@ Origin: Laptop; 17/11/2026, 06:05:17 Europe/Zagreb; event 465; requestId `331113
 
 > probaj s ovim skrolanjem na dno ne mora biti naporan korisniku (automatski skrolaj na dno tek nakon npr 2 minute bez odgovora korisnika ili agenta)
 
-Outcome: Completed and deployed: smooth return after approximately two minutes without interaction or a user/DJ reply, superseding the earlier 20-second behaviour. See [decision](#post-party-interface-work).
+Outcome: Completed and deployed. The conversation scrolls smoothly back to the bottom after about two minutes without interaction and without a reply from the user or the DJ. The two-minute interval replaced the 20 seconds from chat 107. See [Post-party interface work](#post-party-interface-work).
 
 ### Chat 186
 
@@ -1088,7 +1088,7 @@ Origin: Laptop; 17/11/2026, 06:06:25 Europe/Zagreb; event 466; requestId `8cf4c1
 
 > egzaktna pretraga, s druge strane, ne bi trebala imati reasoning delay.
 
-Outcome: Completed and deployed: larger results, independent immediate exact search, descriptive candidates with track.match evidence, and the same explicit selection/dedication flow. The Bebek example was offered without enqueueing. See [decision](#post-party-interface-work).
+Outcome: Completed and deployed. The result area is larger, and exact search runs immediately and separately from descriptive search. A descriptive search offers candidates, and each candidate's track.match records the evidence for the match. A guest selects a candidate and adds an optional dedication in the same explicit steps as for an exact result. The Bebek example from chat 175 was offered without being added to the queue. See [Post-party interface work](#post-party-interface-work).
 
 ### Chat 187
 
@@ -1096,7 +1096,7 @@ Origin: Laptop; 17/11/2026, 06:07:10 Europe/Zagreb; event 467; requestId `f07683
 
 > napravi inventar svih korisničkih upita od početka ovog razgovora i arhiviraj u DESIGN.md ili nešto prikladno
 
-Outcome: Completed: the maintained inventory includes all 157 archived guest texts through 291, the initial main asks and both private asks, with corrections and outcomes. Exact-text and link checks passed. See [decision](#post-party-consolidation).
+Outcome: When this request was completed, the maintained inventory held all 157 archived guest texts through chat 291, the initial main requests and both private requests, with their corrections and outcomes; [Context and coverage](#context-and-coverage) gives the current coverage. Two checks passed: each text matches its source exactly, and each link resolves. See [Post-party consolidation](#post-party-consolidation).
 
 ### Chat 188
 
@@ -1104,7 +1104,7 @@ Origin: Laptop; 17/11/2026, 06:07:24 Europe/Zagreb; event 468; requestId `4ec290
 
 > zapravo, bolje u DECISIONS.md.
 
-Outcome: Completed: the maintained inventory includes all 157 archived guest texts through 291, the initial main asks and both private asks, with corrections and outcomes. Exact-text and link checks passed. See [decision](#post-party-consolidation).
+Outcome: When this request was completed, the maintained inventory held all 157 archived guest texts through chat 291, the initial main requests and both private requests, with their corrections and outcomes; [Context and coverage](#context-and-coverage) gives the current coverage. Two checks passed: each text matches its source exactly, and each link resolves. See [Post-party consolidation](#post-party-consolidation).
 
 ### Chat 189
 
@@ -1112,7 +1112,7 @@ Origin: Laptop; 17/11/2026, 06:07:53 Europe/Zagreb; event 469; requestId `521e55
 
 > pokreni roj subagenata da reviewaju. kad su gotovi, implementiraj, pa ponovi još runda toga
 
-Outcome: Completed: both requested review/fix waves are recorded. The focused queue, backend, native and final acceptance-history checks passed before release. See [decision](#review-and-fix-rounds).
+Outcome: Completed. Both requested rounds of review and fixes are recorded. The focused checks of the queue, the backend, the native interface and the final acceptance history passed before the release. See [Review and fix rounds](#review-and-fix-rounds).
 
 ### Chat 192
 
@@ -1120,7 +1120,7 @@ Origin: Laptop; 17/11/2026, 06:09:11 Europe/Zagreb; event 472; requestId `8fa28f
 
 > zdenkov link je  y
 
-Outcome: Cancelled: 194 explicitly withdrew both 192 and 193. They did not create a separate task. See [decision](#withdrawn-and-disputed-input).
+Outcome: Cancelled. Chat 194 explicitly withdrew both 192 and 193, so they did not become separate tasks. See [Withdrawn and disputed input](#withdrawn-and-disputed-input).
 
 ### Chat 193
 
@@ -1128,7 +1128,7 @@ Origin: Laptop; 17/11/2026, 06:09:14 Europe/Zagreb; event 473; requestId `7bacba
 
 > y
 
-Outcome: Cancelled: 194 explicitly withdrew both 192 and 193. They did not create a separate task. See [decision](#withdrawn-and-disputed-input).
+Outcome: Cancelled. Chat 194 explicitly withdrew both 192 and 193, so they did not become separate tasks. See [Withdrawn and disputed input](#withdrawn-and-disputed-input).
 
 ### Chat 194
 
@@ -1136,7 +1136,7 @@ Origin: Laptop; 17/11/2026, 06:09:20 Europe/Zagreb; event 475; requestId `3128a2
 
 > ups, zanemari dvije zadnje
 
-Outcome: Completed: the specified duplicate and accidental messages were ignored as requested, with their exact withdrawal reasons retained. See [decision](#withdrawn-and-disputed-input).
+Outcome: Completed. The duplicate and accidental messages specified by the sender were ignored as requested, and the inventory keeps the exact reason for each withdrawal. See [Withdrawn and disputed input](#withdrawn-and-disputed-input).
 
 ### Chat 195
 
@@ -1144,7 +1144,7 @@ Origin: Laptop; 17/11/2026, 06:09:50 Europe/Zagreb; event 476; requestId `3a55a5
 
 > možda dodaj i maleni x dok su pending, tako da se mogu i upaljačem
 
-Outcome: Completed and deployed: Escape and × recall the latest own unaccepted message while preserving drafts. Read-only receipts remain eligible; accepted or durably owned work is protected. Private race/draft checks passed. See [decision](#post-party-interface-work).
+Outcome: Completed and deployed. Escape and the × button recall the latest message sent from the composer as long as it has not been accepted, and another draft is kept. A message that only has a read receipt can still be recalled; a recall is refused once the message has been accepted or has a durable work record. The private race and draft checks passed. See [Post-party interface work](#post-party-interface-work).
 
 ### Chat 196
 
@@ -1152,7 +1152,7 @@ Origin: Laptop; 17/11/2026, 06:10:47 Europe/Zagreb; event 477; requestId `aba9d7
 
 > nakon što pomergeaš sve što se dogodilo i na rootu i na steffy i s antoniom, napišti onu smislenu dokumentaciju koja bi trebala biti dosta od pomoći
 
-Outcome: Completed: the reusable operator tools, audience-led procedures, nonexclusive seed and implementation references are integrated and pushed in the main repository. See [decision](#post-party-consolidation).
+Outcome: Completed. The reusable operator tools, the procedures that follow the audience's signals, the nonexclusive seed and the implementation references are integrated into the main repository and pushed. See [Post-party consolidation](#post-party-consolidation).
 
 ### Chat 199
 
@@ -1162,7 +1162,7 @@ Origin: Laptop; 17/11/2026, 06:16:34 Europe/Zagreb; event 480; requestId `b67514
 >
 > hmm, što je ovo?
 
-Outcome: Blocked: the historical sender remains unidentified because the old records lack source/peer/guest attribution. Deployed attribution and test labels address future input without resolving the older authorship question. See [decision](#withdrawn-and-disputed-input).
+Outcome: Blocked. The senders of the old messages are still unknown, because the old records do not store a guest ID, an IP address or an input source for a message. The deployed attribution and test labels identify the source of new input, but they do not answer the authorship question for the older records. See [Withdrawn and disputed input](#withdrawn-and-disputed-input).
 
 ### Chat 200
 
@@ -1172,7 +1172,7 @@ Origin: Laptop; 17/11/2026, 06:17:32 Europe/Zagreb; event 481; requestId `b64d59
 >
 > trebao bi biti samo unutar ovog dj moda
 
-Outcome: Completed: the global GNOME cursor is restored to 24; the larger pointer is scoped to deployed DJ controls. See [decision](#post-party-interface-work).
+Outcome: Completed. The global GNOME cursor is back at size 24, and the deployed larger pointer appears only over the DJ controls. See [Post-party interface work](#post-party-interface-work).
 
 ### Chat 201
 
@@ -1182,7 +1182,7 @@ Origin: Laptop; 17/11/2026, 06:20:17 Europe/Zagreb; event 483; requestId `278a3a
 >
 > tj nemoj se držati "starije" kao pijanplota jer nećeš moći pristup; zdrava doza za sve je 3 kom uzastopno, ali neka tvoj reviewer pobire unknown signature na svom krevetu
 
-Outcome: Blocked: intended meaning and source remain unresolved. No redesign or three-consecutive-song rule has been inferred from this text. See [decision](#withdrawn-and-disputed-input).
+Outcome: Blocked. The intended meaning and the source of the text are still unresolved. The text has not been read as a request for a redesign or for a rule of three consecutive songs. See [Withdrawn and disputed input](#withdrawn-and-disputed-input).
 
 ### Chat 202
 
@@ -1190,7 +1190,7 @@ Origin: Laptop; 17/11/2026, 06:20:41 Europe/Zagreb; event 484; requestId `88ddb6
 
 > f11 radi samo u qtra, ne radi u spotifyju
 
-Outcome: Completed and deployed: F11 support is scoped to Spotify/qtra through the helper. Private helper checks and installed-version verification passed. See [decision](#post-party-interface-work).
+Outcome: Completed and deployed. Through the helper, F11 works in Spotify and in qtra, and only there. The private checks of the helper and the verification of the installed version passed. See [Post-party interface work](#post-party-interface-work).
 
 ### Chat 203
 
@@ -1202,7 +1202,7 @@ Origin: Laptop; 17/11/2026, 06:22:12 Europe/Zagreb; event 485; requestId `e8d3f9
 >
 > too much jer tad prešan, već ima obnotljen repertoar
 
-Outcome: Blocked: intended meaning and source remain unresolved. No redesign or three-consecutive-song rule has been inferred from this text. See [decision](#withdrawn-and-disputed-input).
+Outcome: Blocked. The intended meaning and the source of the text are still unresolved. The text has not been read as a request for a redesign or for a rule of three consecutive songs. See [Withdrawn and disputed input](#withdrawn-and-disputed-input).
 
 ### Chat 204
 
@@ -1210,7 +1210,7 @@ Origin: Laptop; 17/11/2026, 06:22:24 Europe/Zagreb; event 486; requestId `5a1f5b
 
 > obnovljen *
 
-Outcome: Blocked: intended meaning and source remain unresolved. No redesign or three-consecutive-song rule has been inferred from this text. See [decision](#withdrawn-and-disputed-input).
+Outcome: Blocked. The intended meaning and the source of the text are still unresolved. The text has not been read as a request for a redesign or for a rule of three consecutive songs. See [Withdrawn and disputed input](#withdrawn-and-disputed-input).
 
 ### Chat 209
 
@@ -1218,7 +1218,7 @@ Origin: Gost; 17/11/2026, 06:27:58 Europe/Zagreb; event 492; requestId `9181b299
 
 > tko je pustio sad dalje spotify, svira bajagu? namjerno?
 
-Outcome: Blocked: the intended pause was restored and preserved, but the caller behind the earlier unexpected resume remains unidentified. The later declared q142 selection test is recorded separately. See [decision](#unexpected-post-party-playback).
+Outcome: Blocked. The intended pause was restored and kept, but the caller of the earlier unexpected resume is still unknown. The later selection test declared in chat 256 (q142) is recorded separately. See [Unexpected post-party playback](#unexpected-post-party-playback).
 
 ### Chat 210
 
@@ -1228,7 +1228,7 @@ Origin: Gost; 17/11/2026, 06:28:35 Europe/Zagreb; event 493; requestId `3a63a460
 >
 > što znači ovo?
 
-Outcome: Asked which messages the DJ said were ignored. Reply 219 identified192/193 and their explicit withdrawal194. See [decision](#withdrawn-and-disputed-input).
+Outcome: The sender asked the DJ to identify the two ignored messages. Reply 219 identified chats 192 and 193 and their explicit withdrawal in chat 194. See [Withdrawn and disputed input](#withdrawn-and-disputed-input).
 
 ### Chat 211
 
@@ -1236,7 +1236,7 @@ Origin: Gost; 17/11/2026, 06:28:41 Europe/Zagreb; event 494; requestId `5771ebb5
 
 > točno*
 
-Outcome: Asked which messages the DJ said were ignored. Reply 219 identified192/193 and their explicit withdrawal194. See [decision](#withdrawn-and-disputed-input).
+Outcome: The sender asked the DJ to identify the two ignored messages. Reply 219 identified chats 192 and 193 and their explicit withdrawal in chat 194. See [Withdrawn and disputed input](#withdrawn-and-disputed-input).
 
 ### Chat 212
 
@@ -1250,7 +1250,7 @@ Origin: Gost; 17/11/2026, 06:30:00 Europe/Zagreb; event 495; requestId `855b2b47
 >
 > ovo isto, to sam ja pitao? hmmm.
 
-Outcome: Blocked: the historical sender remains unidentified because the old records lack source/peer/guest attribution. Deployed attribution and test labels address future input without resolving the older authorship question. See [decision](#withdrawn-and-disputed-input).
+Outcome: Blocked. The senders of the old messages are still unknown, because the old records do not store a guest ID, an IP address or an input source for a message. The deployed attribution and test labels identify the source of new input, but they do not answer the authorship question for the older records. See [Withdrawn and disputed input](#withdrawn-and-disputed-input).
 
 ### Chat 217
 
@@ -1258,7 +1258,7 @@ Origin: Gost; 17/11/2026, 06:31:07 Europe/Zagreb; event 502.
 
 > zašto F11 radi samo hrabaru? standby funkcija frižidera također
 
-Outcome: Chat 229 clarified the intended F11 feature, which is now deployed for Spotify and qtra. The unexplained original wording remains part of the historical source question. See [decision](#withdrawn-and-disputed-input).
+Outcome: Chat 229 clarified the intended F11 feature, and F11 is deployed for Spotify and qtra. The unexplained original wording remains part of the open question about the source of the old messages. See [Withdrawn and disputed input](#withdrawn-and-disputed-input).
 
 ### Chat 221
 
@@ -1269,7 +1269,7 @@ Origin: Gost; 17/11/2026, 06:37:20 Europe/Zagreb; event 512.
 >
 > niti jedno, samo da se ne moram misliti na to a kad ono ipak radi po ps-u ekstrahiranom s weba
 
-Outcome: Rejected the suggested UI-problem categories. Keep the already requested repairs and predictable behaviour; do not infer a broader redesign from the ambiguous earlier message. See [decision](#withdrawn-and-disputed-input).
+Outcome: The sender rejected all three kinds of UI problem suggested by the DJ. Keep the repairs already requested and the predictable behaviour, and do not infer a broader redesign from the ambiguous earlier message. See [Withdrawn and disputed input](#withdrawn-and-disputed-input).
 
 ### Chat 222
 
@@ -1277,7 +1277,7 @@ Origin: Gost; 17/11/2026, 06:38:59 Europe/Zagreb; event 515.
 
 > ovaj delay kad ti se pošalje poruka je predug. možda dodaj debug sitebarove i brinem se da na još višoj  sve rade.
 
-Outcome: Waiting: the dedicated listener and retrying cursor workflow are in place. Twelve later real samples range from 5.684 to 343.116 seconds, so the original 108.829-second baseline has no sustained improvement claim. Engineering bookkeeping is now separate from the listener; observed delivery delays and the transport repair remain part of the follow-up. See [actual reply latency](#actual-reply-latency).
+Outcome: Waiting. The dedicated listener is in place, and it retries a failed read from the same cursor. The later real samples in [Actual reply latency](#actual-reply-latency) range from 5.684 to 343.116 seconds, so a sustained improvement over the original baseline of 108.829 seconds is not claimed. Root has taken over the engineering bookkeeping from the listener, and the observed delivery delays and the transport repair remain part of the follow-up.
 
 ### Chat 226
 
@@ -1285,7 +1285,7 @@ Origin: Gost; 17/11/2026, 06:44:43 Europe/Zagreb; event 525.
 
 > ok, tko šalje poruke kao ja? netko tko testira? je li iskomunicirano u pozadini jasno koje su testne poruke od LLM-a, a koje su prave?
 
-Outcome: Blocked: the historical sender remains unidentified because the old records lack source/peer/guest attribution. Deployed attribution and test labels address future input without resolving the older authorship question. See [decision](#withdrawn-and-disputed-input).
+Outcome: Blocked. The senders of the old messages are still unknown, because the old records do not store a guest ID, an IP address or an input source for a message. The deployed attribution and test labels identify the source of new input, but they do not answer the authorship question for the older records. See [Withdrawn and disputed input](#withdrawn-and-disputed-input).
 
 ### Chat 228
 
@@ -1295,7 +1295,7 @@ Origin: Gost; 17/11/2026, 06:46:10 Europe/Zagreb; event 527; requestId `add03f14
 >
 > mega fascinantno, ali ipak samo AI
 
-Outcome: Comments on the odd wording in217; preserve the source question.229 immediately clarifies the intended F11 request. See [decision](#withdrawn-and-disputed-input).
+Outcome: The sender commented on the odd wording of chat 217; keep the question about its source open. Chat 229 immediately clarified the intended F11 request. See [Withdrawn and disputed input](#withdrawn-and-disputed-input).
 
 ### Chat 229
 
@@ -1303,7 +1303,7 @@ Origin: Gost; 17/11/2026, 06:46:49 Europe/Zagreb; event 528; requestId `817b9cde
 
 > ili nije?! uglavnom, htjedoh upitati zašto F11 radi samo u qtra, a ne i u spotifyju
 
-Outcome: Completed and deployed: F11 support is scoped to Spotify/qtra through the helper. Private helper checks and installed-version verification passed. See [decision](#post-party-interface-work).
+Outcome: Completed and deployed. Through the helper, F11 works in Spotify and in qtra, and only there. The private checks of the helper and the verification of the installed version passed. See [Post-party interface work](#post-party-interface-work).
 
 ### Chat 230
 
@@ -1311,7 +1311,7 @@ Origin: Gost; 17/11/2026, 06:48:02 Europe/Zagreb; event 529; requestId `64ff3cac
 
 > zašto "magic box" koji je "pošalji poruku" strši u zraku?
 
-Outcome: Completed and deployed: reduced lower margin and compact status treatment, preserving stable composer geometry. See [decision](#post-party-interface-work).
+Outcome: Completed and deployed. The lower margin is smaller and the status takes less space, while the composer keeps its stable geometry. See [Post-party interface work](#post-party-interface-work).
 
 ### Chat 231
 
