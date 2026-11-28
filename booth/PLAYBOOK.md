@@ -143,11 +143,11 @@ For the description about Bebek, a kafana, love and being unable to sleep, the v
 
 ## Maintain the next two or three songs
 
-Use the actual explicit queue as the starting point. The context preview, service requests that are still pending and confirmed queue occurrences have different meanings.
+Start from the actual explicit queue. The preview of the context tracks, the service's pending requests and the confirmed queue occurrences mean different things.
 
-### Add a searched recording
+### Add a recording found by a search
 
-Read fresh state and history, then confirm that the short front needs the track. Use the exact searched URI and a stable request ID for that intended request:
+Read the fresh state and the history, then confirm that the short front needs the track. Use the exact URI from the search and a stable request ID for the request:
 
 ```sh
 python3 booth/dj.py status
@@ -156,11 +156,11 @@ python3 booth/dj.py search 'artist title'
 python3 booth/dj.py add 'spotify:track:EXACT_SEARCH_RESULT_ID' --request-id 'set-next-001'
 ```
 
-The desk's `status` and `history` commands read the actual player. `status --cached` and the lower-level `djctl.py state` inspect published state and cannot substitute for that fresh read. The add command checks observed history by URI and normalized artist/title; use `--allow-repeat` only for an intentional repeat. Keep an empty dedication for an ordinary music request. Wait for the confirmed `queued` event and its occurrence UID before treating the track as part of the actual front. A saved request or lost response is inspected under the same request ID rather than submitted as a new intention.
+The desk's `status` and `history` commands read the actual player. `status --cached` and the lower-level `djctl.py state` read the published state, and they do not replace that fresh read. `add` checks the observed history by URI and by normalized artist and title; use `--allow-repeat` only for an intentional repeat. Leave the dedication empty for an ordinary music request. Wait for the confirmed `queued` event and its occurrence UID before treating the track as part of the actual front. Inspect a saved request or a lost response under the same request ID; do not submit it again as a new request.
 
 ### Promote an existing occurrence
 
-Read the full current explicit UID order, including artist and album metadata. Select the next two or three existing occurrences, then preview their promotion:
+Read the full current order of the explicit queue's UIDs, with the artist and album metadata. Choose the next two or three existing occurrences, then preview moving them to the front:
 
 ```sh
 python3 booth/dj.py queue
@@ -168,60 +168,60 @@ python3 booth/dj.py front 'ACTUAL_QUEUE_UID_1' 'ACTUAL_QUEUE_UID_2' --save /tmp/
 python3 booth/dj.py apply /tmp/dj-front.json
 ```
 
-Replace the illustrative UIDs with actual fresh occurrences. The saved plan includes the complete expected order, current occurrence and active device. Apply compares those conditions immediately before one write and preserves the order of unselected entries. A changed queue or player requires a new decision. Use the confirmed returned state or a new observation before another change. The lower-level `move` operation remains available for one exact occurrence and anchor in the [service reference](README.md).
+Replace the example UIDs with fresh, actual occurrences. The saved plan contains the complete expected order, the current occurrence and the active device. `apply` compares them with Spotify immediately before one write, and the entries that were not selected keep their order. A changed queue or player requires a new decision. Base another change on the confirmed state returned by the command or on a new observation. The lower-level `move` operation moves one exact occurrence before an anchor occurrence; the [service reference](README.md) documents it.
 
-If an order or move is refused with `dispatched:false`, refresh and reconsider the plan. If dispatch may have occurred, inspect the real queue and report uncertainty; do not send the same musical action again automatically. See the [confirmed-move details](docs/spotify-transport.md#moving-an-existing-queue-occurrence).
+If an order or a move is refused with `dispatched:false`, refresh the state and reconsider the plan. If the command may have been sent, inspect the real queue and report the uncertainty; do not send the same musical action again automatically. The transport guide gives the [details of a confirmed move](docs/spotify-transport.md#moving-an-existing-queue-occurrence).
 
 ### React to a manual edit
 
-Rebuild the plan from the new observed order. Do not interpret every difference as an error to undo. A manually chosen next song can be an immediate audience signal, while a full clear usually invalidates the previous front. Preserve older compatible requests in a visible near-term plan instead of leaving them behind repeated automatic promotions.
+Rebuild the plan from the newly observed order. Do not treat every difference as an error to undo. A next song chosen by hand can be an immediate signal from the audience, while clearing the whole queue usually makes the previous plan for the front invalid. Keep older compatible requests in a visible plan for the next songs, so that repeated automatic promotions do not leave them behind.
 
 ## Keep Spotify observations current
 
-Use the actual active device and distinguish playback, pause and buffering. The same song URI can appear twice with different queue UIDs. Its previous occurrence's clock must not be reused.
+Use the actual active device, and tell playback, pause and buffering apart. The same song URI can appear twice with different queue UIDs; do not reuse the clock of its earlier occurrence.
 
-A successful command and a successful audience outcome are different observations. The [transport implementation](docs/spotify-transport.md) confirms pause/resume against the active player and publishes fresh state. A `next` acknowledgement by itself is not proof that the intended next occurrence is playing. Verify that occurrence after a skip.
+A successful command and a successful outcome for the audience are different observations. The [transport implementation](docs/spotify-transport.md) confirms a pause or a resume against the active player and publishes the fresh state. An acknowledgement of `next` alone does not prove that the intended next occurrence is playing; check that occurrence after a skip.
 
-On disconnect, show that the current track is unavailable until a fresh observation arrives. Retain guest requests for reconciliation. Use the [existing recovery script](docs/spotify-reconnect.md) rather than recreating browser setup during the party. Its successful recovery requires fresh player observations; it preserves playback.
+When the connection drops, show that the current track is unavailable until a fresh observation arrives. Keep the guests' requests for reconciliation. During the party, use the [existing recovery script](docs/spotify-reconnect.md), and do not set the browser up again by hand. The script reports a successful recovery only after fresh observations of the player, and it leaves playback as it is.
 
-A tool request timeout is not proof that the underlying watcher or command stopped. Retain the event cursor and output offset. Recover the existing session's unread output, deduplicate event IDs and stable reply IDs, and inspect the real result before repeating a write. Report tool delivery failures separately from a Spotify connection failure.
+A timeout of a tool request does not prove that the watcher or command behind it stopped. Keep the event cursor and the output offset. Recover the unread output of the existing session, remove duplicate event IDs and stable reply IDs, and inspect the real result before repeating a write. Report a failure to deliver a tool's output separately from a failure of the Spotify connection.
 
 ## Keep the display responsive
 
-Choose a large song-related object or action as soon as the actual recording changes. A drink, compass, flower, guitar, train or other motif can make the song recognisable at a glance. A default musical motif is useful when the title is ambiguous; replace it when a guest gives a more specific idea.
+As soon as the actual recording changes, choose a large object or action related to the song. A drink, a compass, a flower, a guitar, a train or another motif can make the song recognisable at a glance. A default musical motif is useful when the title is ambiguous; replace it when a guest gives a more specific idea.
 
-Larger visual acts can rotate independently. The interval belongs to the current audience's preference. A new song should still get its own motif between act changes. Preserve the guest's current window and composer state during a reload.
+The larger visual acts can rotate on their own schedule. Set the interval by the current audience's preference. A new song should still get its own motif between changes of act. During a reload, keep the guest's current window and composer state.
 
-Use fewer large figures, strong outlines and clear contrast for a small laptop seen from a distance. Allow enough time to read captions. Inspect the real visible window before reporting a visual change as present. A loaded module that is hidden behind another application has not yet delivered the requested screen effect.
+For a small laptop seen from a distance, use a few large figures, strong outlines and clear contrast. Give the guests enough time to read captions. Inspect the window that is actually visible before reporting that a visual change is there. A loaded module hidden behind another application has not yet put the requested effect on the screen.
 
-The [native stage](docs/stage.md), [audio acts](../docs/audio-acts.md), [party dance module](stage/dance.cpp), [caption bank](service/captions.json) and [Spomenar guide](BOOK.md) provide reusable material. Their stories and aesthetic choices can be replaced. Honour an explicit request to stop photos, speech or a visual style in both manual controls and automatic rotation.
+The [native stage](docs/stage.md), [audio acts](../docs/audio-acts.md), [party dance module](stage/dance.cpp), [caption bank](service/captions.json) and [Spomenar guide](BOOK.md) contain reusable material. Their stories and aesthetic choices can be replaced. Honour an explicit request to stop photos, speech or a visual style, both in the manual controls and in the automatic rotation.
 
 ## Exceptional playback changes and performances
 
-Routine DJ work changes the upcoming queue. A seek, skip, pause or source switch needs a concrete reason from the current task or audience. Before acting, re-read the active device, exact occurrence and playback state. If the guest has already changed them, reconsider the action. Use one owner and one intended command, then observe the actual result.
+Routine DJ work changes the upcoming queue. A seek, a skip, a pause or a switch of source needs a concrete reason from the current task or the audience. Before acting, read the active device, the exact occurrence and the playback state again. If a guest has already changed them, reconsider the action. Let one agent send one intended command, then observe the actual result.
 
 ### Spoken dedications
 
-Prepare the exact name and wording in advance. Use the [guarded rehearsal command](REHEARSAL.md) for scheduling, identity, clock, cancellation and mixer logic. Check the actual pronunciation, voice, duration and intended speech/music balance through separate silent file or private-output observations. A rendered file or a successful process exit cannot establish whether the audience can understand it on the actual speaker.
+Prepare the exact name and wording in advance. Test the scheduling, identity, clock, cancellation and mixer logic with the [guarded rehearsal command](REHEARSAL.md). Check the actual pronunciation, voice, duration and the intended balance between speech and music separately, by listening to a file rendered silently or to a private output. A rendered file or a process that exits successfully does not show whether the audience can understand the dedication on the actual speaker.
 
-Bind an automatic dedication to the selected requested occurrence. Cancel it if the request is removed, the turn is cancelled, another recording starts or the host changes the plan. Keep ordinary tracks silent. Do not replay an announcement merely because a status response was lost.
+Tie an automatic dedication to the exact occurrence of its requested song. Cancel it if the request is removed, the turn is cancelled, another recording starts or the host changes the plan. Ordinary tracks play without speech. Do not replay an announcement only because a status response was lost.
 
 ### Karaoke
 
-Prepare a complete turn before inviting the singer: participant order, exact recording, usable lyric/timing material, actual display, one playback clock and a clear finish action. Keep background music flowing while preparation is incomplete.
+Prepare the whole turn before inviting the singer: the order of participants, the exact recording, usable lyrics and timing, the actual display, one playback clock and a clear way to finish. Keep the background music playing while the preparation is incomplete.
 
-When a guest asks to sing a song from a prepared timing file, declare it an external karaoke track at once (`djctl.py karaoke --json '{"command":"external",…}'`, [README](README.md#external-karaoke-tracks)); the service then keeps it out of the queue and refuses to start it until its timing file is loaded and the stage shows it. Every other track keeps its source lyrics and needs nothing. For Spotify karaoke, bind the cue sheet to the exact recording and occurrence. Follow actual play, pause and seek observations. Check the note position after a pause, resumed playback, a seek and an occurrence change. If the lyric material is missing, state that plainly and continue preparing; do not describe an ordinary track start as karaoke.
+When a guest asks to sing a song from a prepared timing file, declare it an external karaoke track at once (`djctl.py karaoke --json '{"command":"external",…}'`, [README](README.md#external-karaoke-tracks)). Until its timing file is loaded and the stage shows it, the service then keeps the song's requests pending, out of Spotify's queue, and refuses any command that would start the song. Every other track shows its source lyrics without any preparation. For karaoke on a Spotify track, tie the cue sheet to the exact recording and occurrence. Follow the observed play, pause and seek. After a pause, a resume, a seek and a change of occurrence, check the position of the note that bounces over the sung syllable. If the lyrics are missing, say so plainly and continue preparing; do not describe an ordinary start of a track as karaoke.
 
 ### A rare external source
 
-Spotify remains the primary player. A YouTube or other provider performance is an exceptional, explicitly coordinated choice when it serves a real need. Merely finding a video is not sufficient.
+Spotify is the primary player. A performance from YouTube or another provider is an exception: choose it explicitly, coordinate it, and use it only for a real need. Finding a video is not enough.
 
-Prepare the exact source, participant order, usable picture/lyrics, timing and end behaviour before the handoff. Keep rehearsal audio isolated from the party output. At the agreed cue, a single owner verifies Spotify's current state, pauses it once if needed, verifies the pause, and starts the prepared source. Verify the actual foreground display and audio ownership. Stop the provider and verify it has ended before the agreed return to Spotify. Do not infer that a browser video is visible because its DOM says fullscreen.
+Before the handoff, prepare the exact source, the order of participants, a usable picture and lyrics, the timing and how the performance ends. Keep rehearsal audio away from the party's output. At the agreed cue, one agent checks Spotify's current state, pauses it once if needed, checks that it paused, and starts the prepared source. Check the display that is actually in the foreground, and check that only the prepared source is playing audio. Stop the provider and check that it has ended before the agreed return to Spotify. Do not conclude that a browser video is visible because its DOM reports fullscreen.
 
-If the source, screen, speech or clock is wrong, stop that attempt and follow the host's current instruction. Preserve the ordinary music plan; do not create competing audio or repeatedly announce a performer while debugging.
+If the source, the screen, the speech or the clock is wrong, stop that attempt and follow the host's current instruction. Keep the ordinary music plan; do not start competing audio, and do not announce a performer again and again while debugging.
 
 ## End the party
 
-An explicit pause and a statement that the party is over end routine queue curation, voice cues and new live visual cues. Preserve that pause. A later controller disconnect does not authorize reopening or resuming the player.
+An explicit pause and a statement that the party is over end routine queue curation, voice cues and new live visual cues. Keep that pause. A later disconnect of the controller does not authorize reopening or resuming the player.
 
-Continue any separately requested engineering through isolated, silent tests. Keep the guest listener if the host is still giving instructions. Preserve reusable code and the agreed documents in git, remove temporary work when it is no longer needed, and distinguish completed features from work that still needs an audience check.
+Do any engineering that was requested separately through isolated, silent tests. Keep the guest listener running while the host is still giving instructions. Commit the reusable code and the agreed documents to git, remove temporary work when it is no longer needed, and keep completed features apart from work that still needs a check with an audience.
