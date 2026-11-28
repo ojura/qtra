@@ -1,14 +1,15 @@
 # Qt Runtime Agent / Hotpatch Cube
 
-A Linux/GCC/Qt 6 prototype for giving an external agent semantic and native
-control over a running optimized C++ application. The demo is a `QMainWindow`
-with a rotating OpenGL cube; an in-process agent listens on a user-only Unix
-socket and lets you inspect the object tree, drive widgets, load compiled C++
-into the process, and replace a function in the running binary.
+This is a Linux/GCC/Qt 6 prototype that gives an external agent semantic and
+native control over a running optimized C++ application. The demo is a
+`QMainWindow` with a rotating OpenGL cube. An agent inside the process listens
+on a Unix socket that only the user can open, and through it you can inspect
+the object tree, operate widgets, load compiled C++ into the process, and
+replace a function in the running binary.
 
-The [DJ booth](booth/README.md) uses this runtime for a Spotify request
-desk, reactive stage, queue tools and silent karaoke/dedication rehearsals. The
-DJ's own guide is [Virtual DJ](booth/DJ.md).
+The [DJ booth](booth/README.md) uses this runtime for a Spotify request desk, a
+reactive stage, queue tools and silent rehearsals of karaoke and dedications.
+The DJ's own guide is [Virtual DJ](booth/DJ.md).
 
 This is not a production debugger or a security boundary. Its operating
 principle is: **correct native code can do almost anything; incorrect native
@@ -16,8 +17,8 @@ code may corrupt or crash the process.**
 
 ## Quick start
 
-Two terminals and about five minutes. On Debian or Ubuntu, install the
-dependencies first:
+You need two terminals and about five minutes. On Debian or Ubuntu, install
+the dependencies first:
 
 ```bash
 sudo ./scripts/install_deps_debian.sh
@@ -30,22 +31,23 @@ export CMAKE_PREFIX_PATH=/path/to/Qt/6.9.3/gcc_64   # only if cmake cannot find 
 ./scripts/build.sh release
 ```
 
-In the first terminal, start the demo. A window appears with a rotating cube:
+In the first terminal, start the demo. A window with a rotating cube appears:
 
 ```bash
 ./build/release/qt_runtime_cube
 ```
 
-In the second, talk to it. `hello` reports the process, the Qt version, the
-build id, and what the target function's entry currently holds:
+In the second terminal, send requests to the demo. `hello` reports the process,
+the Qt version, the build id, and the current contents of the target function's
+entry:
 
 ```bash
 python3 tools/agentctl.py call hello
 python3 tools/agentctl.py call cube.state
 ```
 
-Now replace the function that drives the cube's motion, in the running process,
-and put it back:
+Now replace the function that computes the cube's motion in the running
+process, and then restore the original:
 
 ```bash
 python3 tools/agentctl.py patch build/release/cube_patch_wobble.so
@@ -53,153 +55,172 @@ python3 tools/agentctl.py call patch.status
 python3 tools/agentctl.py call patch.rollback
 ```
 
-Between the first command and the last the cube pulses in size, cycles through
-colours, and turns at about half its usual rate, which is what
-`patches/wobble_patch.cpp` computes. Stop the application with Ctrl-C in the
-first terminal when you are done.
+Between the first command and the last, the cube pulses in size, cycles
+through colours, and turns at about half its usual rate, as computed by
+`patches/wobble_patch.cpp`. Stop the application with Ctrl-C in the first
+terminal when you are done.
 
-What those three commands did:
+The three commands did the following:
 
-- `patch` loaded a shared object and pointed the entry of `cube_step_builtin` at
-  the replacement it carries. `entryState` went from `pristine` to
-  `replacement`.
-- `patch.status` reported `quiescedBy` as `same-thread-request-boundary`, which
-  is the claim that made writing into live code safe, and `threadsAtInstall`,
-  which is how many threads that claim had to answer for.
+- `patch` loaded a shared object and pointed the entry of `cube_step_builtin`
+  at the replacement function in that object. `entryState` went from
+  `pristine` to `replacement`.
+- `patch.status` reported `quiescedBy` as `same-thread-request-boundary`. This
+  is the claim that made the write into live code safe: according to the
+  coverage manifest, the thread that handles the request is the only thread
+  that reaches the target, and that thread was busy writing the entry, so the
+  target was not running. The status also reported `threadsAtInstall`, the
+  number of threads that the claim had to account for.
 - `patch.rollback` pointed the entry back at the original. `entryState` is now
-  `original` and not `pristine`, because the gateway the first command installed
-  stays for the life of the process.
+  `original` and not `pristine`, because the gateway installed by the first
+  command stays for the life of the process.
 
 ## The two mechanisms
 
-Everything here is one of two things. They compose, and one module can use both.
+The agent runs native code in the process by one of two mechanisms. They can
+be combined, and one module can use both.
 
-**A snippet** is an ordinary shared object loaded into the running process and
-run on a chosen event loop. It sees the application's real C++ types, because it
-is compiled against the same headers with the same flags, and it is free to
-connect signals, install event filters, add menu entries, or draw into the
-current OpenGL context. Its life is compile, `snippet.load`, `snippet.run`, and
-optionally `snippet.release`. Nothing is ever unloaded, because a snippet may
-have left a callback whose machine code lives in the module.
+**A snippet** is an ordinary shared object that is loaded into the running
+process and run on a chosen event loop. It uses the application's real C++
+types, because it is compiled against the same headers with the same flags, and
+it may connect signals, install event filters, add menu entries, or draw into
+the current OpenGL context. A snippet's life cycle is compile, `snippet.load`,
+`snippet.run`, and optionally `snippet.release`. The host does not unload a
+snippet, because the snippet may have left a callback whose machine code is in
+the module.
 
-**A function replacement** changes what an existing call reaches, with no
-cooperation from the application. The first replacement writes a gateway into
-the target's reserved entry space; every later choice is one aligned store into
-that gateway's slot. Its life is `patch.load`, `patch.activate`, and
-`patch.rollback`. The gateway is never removed, because a thread can be between
-the slot load and the jump at any instant.
+**A function replacement** redirects the calls to an existing function to other
+code, without cooperation from the application. The first replacement writes a
+gateway into the target's reserved entry space, and every later switch between
+implementations is one aligned store into the gateway's slot. Its life cycle is
+`patch.load`, `patch.activate`, and `patch.rollback`. The gateway is not
+removed: at any moment a thread may be between the slot load and the jump, and
+removing the gateway then would change the instructions being executed by that
+thread.
 
-Two things guard the second mechanism, and both are worth knowing before you
-read further.
+Two checks can refuse a function replacement.
 
-The build decides whether replacing a function reaches every call, and writes
-that down. Inlined copies, specialised clones and bodies folded together with an
-identical one keep running the original code, and the entry never sees them.
-None of that survives into an optimized binary, so `tools/analyze_coverage.py`
-works it out at build time and the runtime refuses to act against what it
-recorded.
+The build determines whether replacing a function reaches every call, and
+records the result. Inlined copies, specialised clones and bodies merged with
+an identical function keep running the original code, because calls to them do
+not go through the function's entry. An optimized binary does not keep enough
+information to find all of these copies afterwards, so
+`tools/analyze_coverage.py` finds them at build time, and the runtime refuses
+any operation that contradicts the recorded result.
 
-The write itself needs a claim about which threads can reach the target.
-Changing several bytes of code another thread may be executing is worse than
-declining to, so a policy that cannot account for every thread refuses.
+The write itself needs a claim about which threads can reach the target. A
+thread that executes code while several of its bytes change can crash, so a
+quiescence policy that cannot account for every thread refuses the write.
 
 ## Choosing a workflow
 
 | you want to | use | where |
 |---|---|---|
 | read or change a property, click something, trigger an action | `agentctl.py call` | [Basic control](#basic-control) |
-| watch what the process is doing | `agentctl.py events` and `history` | [Basic control](#basic-control) |
+| watch the process's activity | `agentctl.py events` and `history` | [Basic control](#basic-control) |
 | take a screenshot of the cube | `cube.capture` | [Basic control](#basic-control) |
 | run your own C++ inside the process | a snippet | [Runtime-native snippets](#runtime-native-snippets) |
-| change what the cube looks like | one of the prebuilt scene snippets | [Ready-made scene modifications](#ready-made-scene-modifications) |
+| change the cube's appearance | one of the prebuilt scene snippets | [Ready-made scene modifications](#ready-made-scene-modifications) |
 | compile a source file and run it in one step | `agentctl.py snippet SOURCE` | [Project-aware on-demand compilation](#project-aware-on-demand-compilation) |
-| get an edited snippet live without restarting | `agentctl.py reload` | [Editing a loaded snippet without restarting](#editing-a-loaded-snippet-without-restarting) |
-| change what an existing function does | a patch module | [Replacing a function](#replacing-a-function) |
+| load an edited snippet into the running process without restarting it | `agentctl.py reload` | [Editing a loaded snippet without restarting](#editing-a-loaded-snippet-without-restarting) |
+| change the behavior of an existing function | a patch module | [Replacing a function](#replacing-a-function) |
 | do that from inside a snippet | `patch_bind` on the host ABI | [What a snippet does](#what-a-snippet-does) |
 | read or write arbitrary process memory | `--unsafe-agent` | [Unsafe memory and symbols](#unsafe-memory-and-symbols) |
 
 ## Assumptions and limits
 
-What the tooling takes for granted:
+The tooling assumes the following:
 
-- Linux on x86-64, GCC, and Qt 6.4 or later. The entry patcher is written for
-  that combination and nothing else.
+- Linux on x86-64, GCC, and Qt 6.4 or later. The entry patcher is written only
+  for that combination.
 - The target function was built with a reserved entry area. The build supplies
   `-fpatchable-function-entry=20,0`, `-fno-lto` and `-fno-ipa-icf` for
-  `src/cube_step.cpp`, and the source itself carries no attributes. Preparing a
-  function you own is a build change, so the tooling asks nothing of the
-  application's logic.
-- The build directory is still there. The coverage manifest is read from a path
-  compiled into the binary, and an executable moved away from its build tree
-  finds no manifest and refuses every activation.
+  `src/cube_step.cpp`, and the source file does not contain any attributes for
+  this. Preparing one of your own functions is a change to the build, so the
+  application's logic does not have to change.
+- The build directory still exists. The coverage manifest is read from a path
+  compiled into the binary, so an executable moved away from its build tree
+  does not find its manifest and refuses every activation.
 - A module reads application types at offsets fixed when it was compiled, so it
-  records the host headers it was compiled against and is refused by a host
-  built from other declarations (see "Refusing a module built against a
-  different host interface").
+  records the host headers used to compile it, and a host built from other
+  declarations refuses it (see "Refusing a module built against a different
+  host interface").
 
-What it does not do:
+The tooling has these limits:
 
-- Relocate arbitrary prologues. It patches prepared all-NOP entries only.
-- Make installing the gateway atomic. That write covers the whole reserved area.
-  Choosing a replacement afterwards is one aligned pointer store and is atomic.
-  A general multi-threaded target needs every thread accounted for before that
-  one write, which is why a policy that cannot do so refuses.
-- Drain calls in flight. A selection store affects the next call that loads the
-  slot, and a call already running continues in the code it entered.
-- Unload anything. Only successful loads are retained, and a failed load is
-  closed.
-- Reflect non-QObject domain state. The semantic registry covers the main-window
-  QObject tree and explicitly registered objects; anything else needs a
-  generated or hand-written adapter.
-- Invoke methods with arguments. `object.invoke` handles zero-argument methods.
-- Reach worker-thread-affine objects from the socket handler. QObject property
-  operations run on the GUI thread, so use a queued native snippet targeting
-  that object.
-- Recover an optimized-away variable. The agent can read DWARF and assembly
-  where possible, or hot-install a rebuilt probe that materializes the value on
-  the next execution.
-- Say whether a module is correct. An agreeing interface record says the
-  offsets it holds describe the types this process has. What it does through
-  them is its own business.
+- It does not relocate an arbitrary prologue. A function without a prepared
+  entry area is redirected only when the decoder recognises each of its opening
+  instructions and no branch in its body jumps into the bytes occupied by those
+  instructions (`src/agent/prologue_relocation.h`); otherwise the bind is
+  refused.
+- It does not make installing the gateway atomic, because the install writes
+  the whole reserved area. Choosing a replacement afterwards is one aligned
+  pointer store, and that store is atomic. When several threads may run the
+  target, every one of them must be accounted for before the install, so a
+  quiescence policy that cannot account for every thread refuses it.
+- It does not drain calls in flight. A store into the slot affects the next
+  call that loads the slot, and a call already in progress continues in its
+  current code.
+- It does not unload modules. The host keeps every module that loaded
+  successfully and closes a module whose load failed.
+- It does not reflect application state that is held outside QObjects. The
+  semantic registry covers the main window's QObject tree and explicitly
+  registered objects; other state needs a generated or hand-written adapter.
+- It does not invoke methods with arguments. `object.invoke` handles methods
+  without arguments.
+- It does not reach objects with affinity to a worker thread from the socket
+  handler. QObject property operations run on the GUI thread, so for such an
+  object, queue a native snippet on the `object` executor with that object as
+  its target.
+- It does not recover a variable removed by the optimizer. The agent can read
+  DWARF and assembly where they still show the value, or install a rebuilt
+  probe in the running process that computes the value the next time the code
+  runs.
+- It does not tell whether a module is correct. When the module's interface
+  record agrees with the host's, the offsets compiled into the module describe
+  the types in this process. The module's use of those offsets is not checked.
 
 ## Cleanup and troubleshooting
 
-The application leaves nothing behind but its socket, which it removes on a
-clean exit. A process killed with `SIGKILL` leaves a stale
-`/tmp/qtra-agent-<uid>.sock`; delete it and start again.
+The only file the application leaves behind is its socket, and it removes the
+socket on a clean exit. A process killed with `SIGKILL` leaves a stale
+`/tmp/qtra-agent-<uid>.sock`. The next start tries to connect to it and removes
+the file when the connection is refused or finds no server. When the attempt
+fails in another way, the start reports that it could not prove the existing
+socket stale; delete the file and start again.
 
 | symptom | cause |
 |---|---|
-| `patch.activate` refused with "no coverage manifest" | the build did not record whether replacing the function reaches every call. Use a preset with `PATCH_READY` on, which the three GUI presets are. |
-| `patch.activate` refused naming two build ids | the manifest beside the binary describes a different build. Rebuild, or run the binary its manifest describes. |
-| a module refused naming headers that differ | the module was compiled against declarations the running host was not built from. Rebuild it from the headers the host was built from; it then loads into the running host. |
-| `snippet.run` succeeded and nothing changed | the value you wrote is recomputed every tick by its owner. See [Writing through the seam that owns the value](#writing-through-the-seam-that-owns-the-value). |
-| a rebuilt snippet runs its old code | `dlopen()` keys objects by pathname and returned the resident handle. Use `agentctl.py reload`. |
-| queued `render` work never runs | the window is hidden and the compositor has stopped sending frame callbacks. A 100 ms watchdog drains the queue through `grabFramebuffer()`, so this resolves itself. |
-| `unknown_parameter` | the command does not read that parameter, and the error names what it does read. |
-| `agentctl.py` cannot connect | it waits up to 10 seconds (`--wait`) for an application that is still starting, so running it straight after starting the application is fine; after that it names the path it tried. The application prints the path it is listening on. Both sides default to `/tmp/qtra-agent-<uid>.sock` (`RuntimeAgent::defaultSocketName`, read from `TMPDIR`'s folder when it is set); a custom one has to be given to both with `--agent-socket`. |
+| `patch.activate` refused with "no coverage manifest" | the build did not record whether replacing the function reaches every call. Use a preset with `PATCH_READY` on; all three presets in `CMakePresets.json` have it on. |
+| `patch.activate` refused with two build ids in the error | the manifest beside the binary describes a different build. Rebuild, or run the binary described by the manifest. |
+| a module refused with a list of headers that differ | the module was compiled against declarations that differ from those used to build the running host. Rebuild it from the headers used to build the host; it then loads into the running host. |
+| `snippet.run` succeeded but the change does not show | the code that owns the written value recomputes it every tick. See [Changing a value recomputed every frame](#changing-a-value-recomputed-every-frame). |
+| a rebuilt snippet runs its old code | `dlopen()` keys objects by pathname and returned the handle of the object already loaded from that path. Use `agentctl.py reload`. |
+| queued `render` work waits while the window is hidden | the compositor has stopped sending frame callbacks to the hidden window. A 100 ms watchdog then drains the queue through `grabFramebuffer()`, so the work runs anyway. |
+| `unknown_parameter` | the command does not read that parameter, and the error lists the parameters it reads. |
+| `agentctl.py` cannot connect | it waits up to 10 seconds (`--wait`) for an application that is still starting, so it can be run immediately after starting the application; after that, its error contains the socket path that was tried. The application prints the path of its socket. Both default to `/tmp/qtra-agent-<uid>.sock` (`RuntimeAgent::defaultSocketName`), in the directory given by `TMPDIR` when it is set. `QT_RUNTIME_AGENT_SOCKET` replaces the default path for both; otherwise give a custom path to the application with `--agent-socket` and to `agentctl.py` with `--socket`. |
 | cmake cannot find Qt | install the distribution's Qt 6 development packages, or point `CMAKE_PREFIX_PATH` at another installation. |
-| no display, or no OpenGL context | `./scripts/run_xvfb.sh` starts one with software rendering. `scripts/install_deps_debian.sh` installs Xvfb and Mesa. |
-| the build oracle calls a context ambiguous | the application and the self-test both compile `src/cube_step.cpp`, so name the object the error lists, such as `qt_runtime_cube.dir/src/cube_step.cpp.o`. |
-| a snippet refuses and names an executor | Qt widget work belongs on `gui`, work on a thread-affine object on `object`, and OpenGL work on `render`. |
-| `agent_snippet_audio_pulse` is missing | PulseAudio development files were absent when cmake ran. Install `libpulse-dev` and build again; only that one target is skipped. |
+| no display, or no OpenGL context | `./scripts/run_xvfb.sh` starts the application with software rendering, on a virtual X display when `DISPLAY` is unset. `scripts/install_deps_debian.sh` installs Xvfb and Mesa. |
+| the build oracle reports an ambiguous compilation context | the application and the self-test both compile `src/cube_step.cpp`. Give `--context` enough of the output path of one object listed in the error, such as `qt_runtime_cube.dir/src/cube_step.cpp.o`, to make the match unique. |
+| a snippet run is refused, and the error mentions an executor | Qt widget work belongs on `gui`, work on an object with affinity to another thread on `object`, and OpenGL work on `render`. |
+| `agent_snippet_audio_pulse` is missing | the PulseAudio development files were not installed when cmake ran. Install `libpulse-dev` and build again; cmake skips only that target. |
 
 ## Terms
 
 | term | meaning |
 |---|---|
-| client | `agentctl.py`, another local program, or anything speaking the JSON-lines protocol |
-| host | the running application, and what it offers a native module |
+| client | any local program that speaks the JSON-lines protocol, such as `agentctl.py` |
+| host | the running application, and its interface for native modules |
 | snippet | a shared object exporting `runtime_agent_snippet_init` |
-| executor | the Qt context a snippet runs in: `gui`, `object` or `render` |
+| executor | the Qt context used to run a snippet: `gui`, `object` or `render` |
 | patch module | a shared object exporting a replacement for the step function |
 | patch site | a resolved function entry and the area prepared at it |
-| gateway | the code written at an entry, which jumps through a slot |
-| continuation | the address that carries on into the original function |
-| binding | one module's claim on what the entry reaches |
-| generation | a retained replacement and its owner. Released ones stay mapped, because a thread can be between reading the slot and jumping |
+| gateway | the code written at an entry; it jumps through a slot |
+| continuation | the address of the code that continues into the original function |
+| binding | one module's claim that the entry should reach its replacement |
+| generation | a retained replacement and its owner. Released generations stay mapped, because a thread can be between reading the slot and jumping |
 | build oracle | the tooling that derives a module's compiler command from `compile_commands.json` |
-| coverage manifest | what the build recorded about aliases, clones, preparation, identity, and which threads reach the target |
+| coverage manifest | the build's record of aliases, clones, preparation, identity, and the threads that reach the target |
 
 ## Validation
 
@@ -207,34 +228,42 @@ clean exit. A process killed with `SIGKILL` leaves a stale
 ./scripts/validate.sh
 ```
 
-Three Release configurations, twelve tests each: ordinary `-O3` with branch
-protection off, `-O3` with GCC LTO, and `-O3` with Intel CET/IBT. Against its
-own binary, each configuration runs the two raw hotpatch tests, the
-admission-order checks, thread accounting, what a second adapter finds after the
-first one is gone, a redirect through the GOT of a function the loader already
-resolved, what an entry holds when its page cannot be made executable again,
-what destroying the agent does to module code still running, what a module
-with an interface record meets in a host without one, the kangaroo planet's
-physics, the tesseract's maths, and the Python tests, which
-cover
-compilation-command transformation, retained-event replay, quiet event streams,
-socket protocol behavior, and activation over the socket. For
-each configuration the build oracle then derives a fresh `-O3` shared-object
-command from that build's `compile_commands.json`, compiles
+The script builds three Release configurations and runs the whole CTest suite
+in each one (`scripts/build.sh` ends with `ctest --preset <preset>`): ordinary
+`-O3` with branch protection off, `-O3` with GCC LTO, and `-O3` with Intel
+CET/IBT. `ctest --preset release -N` lists the tests. Each configuration runs
+them against its own binary, and among them are:
+
+- the two raw hotpatch tests;
+- the admission-order checks;
+- thread accounting;
+- the state found by a second adapter after the first one is gone;
+- a redirect through the GOT of a function already resolved by the loader;
+- the contents of an entry when its page cannot be made executable again;
+- the effect of destroying the agent on module code that is still running;
+- how a host without an interface record treats a module that has one;
+- the kangaroo planet's physics and the tesseract's maths;
+- the Python tests. They cover, among other things, the transformation of
+  compilation commands, the replay of retained events, quiet event streams,
+  the behavior of the socket protocol, and activation over the socket.
+
+For each configuration, the build oracle then derives a fresh `-O3`
+shared-object command from that build's `compile_commands.json`, compiles
 `patches/wobble_patch.cpp` with it, and puts the result through the same
 redirect and rollback.
 
 Every run calls the optimized built-in function, installs an x86-64 entry
-redirect, checks the replacement behavior, rolls the original bytes back, and
-checks the original behavior again. The CET configuration also checks that
-`ENDBR64` survives, that the jump lands in the NOP area after it, and that a
-replacement entry point without `ENDBR64` is rejected.
+redirect, checks the replacement behavior, rolls back by storing the
+continuation's address into the gateway's slot, and checks the original
+behavior again. The CET configuration also checks that `ENDBR64` is kept, that
+the gateway is written into the NOP area after it, and that a replacement
+entry point without `ENDBR64` is rejected.
 
-`./scripts/validate.sh --with-gui` adds a smoke session that drives the running
-application.
+`./scripts/validate.sh --with-gui` adds a smoke test (`tools/smoke_test.py`)
+that operates the running application through the agent.
 
-[`docs/validation.md`](docs/validation.md) has the individual commands, the
-expected test names, and how to inspect a prepared entry by hand.
+[`docs/validation.md`](docs/validation.md) lists the individual commands and
+the expected test names, and shows how to inspect a prepared entry by hand.
 
 ## Architecture
 
