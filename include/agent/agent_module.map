@@ -1,8 +1,11 @@
-/* The dynamic symbols a module the agent loads exports: the entry point
-   agent_abi.h declares, and nothing else. Every other symbol of the module is
-   local to it, so the module's code and data bind to its own definitions and
-   no other module or generation can be handed them. Linked into every module
-   by limit_module_exports in CMakeLists.txt and by the build oracle (agentctl.py compile). */
+/* This version script limits a module's exports to its entry point,
+   runtime_agent_snippet_init, as declared in agent_abi.h. Every other symbol
+   of the module is local, so the module's references to its own code and data
+   bind to its own definitions, and the dynamic linker does not bind another
+   module or another generation of the same module to them.
+   limit_module_exports in CMakeLists.txt links the script into every module
+   set up by agent_module(), and the build oracle (agentctl.py compile) links
+   it into every module built by the oracle. */
 {
   global:
     runtime_agent_snippet_init;
