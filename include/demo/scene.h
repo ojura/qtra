@@ -1,10 +1,11 @@
 #pragma once
 
-// Shared by the separately loaded modules that draw into the cube's scene: the
-// cube demo's audio pulse, orbit and Möbius ring, and the booth's stage and
-// dance. The registry lives in the cube's QObject tree, once per identity of
-// its code (registries.h), not in a DSO-local static. The host retains loaded
-// DSOs, so the creating owner's inline vtable remains valid across independent
+// This header is shared by the separately loaded modules that draw into the
+// cube's scene: the cube demo's audio pulse, orbit and Möbius ring, and the
+// booth's stage and dance. The registry is a child in the cube's QObject tree,
+// one object per identity of its code (registries.h), and not a static local
+// to one module. The host keeps loaded modules mapped, so the inline vtable of
+// the module that created the registry remains valid across independent
 // reloads.
 #include "cube_widget.h"
 #include "demo/registries.h"
@@ -64,18 +65,19 @@ inline constexpr int arcUnits = 16;
 // milliseconds or nanoseconds.
 inline constexpr int msPerSecond = 1000;
 inline constexpr double nsPerMs = 1e6;
-// Seconds since the clock's last lap, starting it on the first; restarts it.
+// Returns the seconds since the clock's last lap and restarts the clock; the
+// first call starts it and returns 0.
 inline double lapSeconds(QElapsedTimer& clock) { return clock.isValid() ? clock.restart() / double(msPerSecond) : (clock.start(), 0.0); }
 
-// How things change over time, in three parts that every module drawing on
-// this screen reads: Ease, the curve each kind of change takes; Fade, how
-// things come onto the screen, leave it, pass to another place and wait;
-// and motion, how a performer or a prop moves out of the way.
+// This header defines how things change over time, in three parts used by
+// every module that draws on this screen: Ease, the curve of each kind of
+// change; Fade, how things come onto the screen, leave it, pass to another
+// place and wait; and motion, how a performer or a prop moves out of the way.
 //
-// How a change eases over time: one policy for the booth stage's, the
-// dance's and the board's painting and for the Qt animations of the stage's
-// panels. Each kind of change reads its curve here; how long it takes stays
-// with the change, and a fade takes Fade's pace.
+// Ease is the one rule for how a change eases over time, in the painting of
+// the booth stage, the dance and the board and in the Qt animations of the
+// stage's panels. Each kind of change takes its curve from here; its duration
+// stays with the change, and a fade takes Fade's pace.
 //
 // Painted changes:
 //  - inOut: a change that starts and ends at rest, such as every fade and
@@ -86,16 +88,16 @@ inline double lapSeconds(QElapsedTimer& clock) { return clock.isValid() ? clock.
 //    motion or a flash and ends with it: the confetti pieces, the delivered
 //    record on the deck, the board's rings and flashes and the ripples on
 //    its floor; and the stadium card's fade.
-//  - approach: a place that chases a target which may change at any time,
+//  - approach: a position that chases a target that may change at any time,
 //    covering the same share of the remaining way in the same time
 //    (exponential), as the board's docks do. A performer or a prop moving out
-//    of the way goes through motion (below) instead, which limits its speed
-//    and eases it at both ends.
+//    of the way uses motion (below) instead; motion limits its speed and
+//    eases it at both ends.
 // Qt animations:
-//  - settle: a change that answers the user's own input, such as the Magic
-//    box panel growing to its content or its list scrolling to the chosen
-//    row. It starts at full speed, so the answer is not held back, and slows
-//    down to a stop (cubic, out).
+//  - settle: a change that responds to the user's own input, such as the
+//    Magic box panel growing to its content or its list scrolling to the
+//    chosen row. It starts at full speed, so the response is not held back,
+//    and slows down to a stop (cubic, out).
 //  - spring: the Magic box's highlight moving to its row. It passes the row
 //    and comes back; springOvershoot is the curve's overshoot parameter, and
 //    1.05 passes the row by about 4% of the move (back, out).
@@ -106,8 +108,8 @@ inline double lapSeconds(QElapsedTimer& clock) { return clock.isValid() ? clock.
 struct Ease {
     static double inOut(double x) { x = std::clamp(x, 0.0, 1.0); return x * x * (3 - 2 * x); }
     static double steady(double x) { return std::clamp(x, 0.0, 1.0); }
-    // The share of the remaining way an approach covers in `elapsed` seconds,
-    // when it covers most of it (1 - 1/e) in `seconds`.
+    // Returns the share of the remaining way covered by an approach in
+    // `elapsed` seconds, when it covers most of it (1 - 1/e) in `seconds`.
     static double approach(double elapsed, double seconds) { return 1 - std::exp(-std::max(0.0, elapsed) / seconds); }
     static constexpr double springOvershoot = 1.05;
     static QEasingCurve settle() { return QEasingCurve::OutCubic; }
@@ -121,32 +123,34 @@ struct Ease {
     static QEasingCurve scrollToNew() { return QEasingCurve::InOutCubic; }
 };
 
-// How things come onto the screen and leave it: one rule for every fade
-// there, whether the scene composites it (a fade group, Frame::group) or the
+// Fade is the one rule for how things come onto the screen and leave it,
+// whether the scene composites the fade (a fade group, Frame::group) or the
 // stage paints it over the scene (Fade::Level). A fade takes `seconds` from
 // hidden to shown and back, eased at both ends (Ease::inOut).
 struct Fade {
     static constexpr double seconds = .8;
-    // The pace of an element that answers the user's own input, such as a
-    // panel opening as they type: shorter, so the answer is not held back.
+    // The pace of an element that responds to the user's own input, such as a
+    // panel opening as the user types: shorter, so the response is not held
+    // back.
     static constexpr double responseSeconds = .17;
-    // An element that moves to another place goes there in one continuous
-    // move that the eye can follow from where it leaves to where it lands,
-    // eased at both ends. A move along the screen is a large motion for
-    // someone watching it, so on its way the element dims to passStrength at
-    // the middle and comes back: where it went stays plain without the full
-    // weight of the motion. An element that comes onto the screen as it moves
-    // fades in on its way (Way::Arrives), and one that leaves it fades out
-    // (Way::Leaves). An element that changes as it moves, such as a numbered
-    // card, crossfades its two looks on the way (Passage::before, after).
+    // An element that moves to another place goes there in one continuous move,
+    // eased at both ends, so the eye can follow it from where it leaves to
+    // where it lands. A move along the screen is a large motion for someone
+    // watching it, so on its way the element dims to passStrength at the middle
+    // and comes back: the viewer still sees where the element went, and the
+    // motion draws less attention. An element that comes onto the screen as it
+    // moves fades in on its way (Way::Arrives), and one that leaves it fades
+    // out (Way::Leaves). An element that changes as it moves, such as a
+    // numbered card, crossfades its two looks on the way (Passage::before,
+    // after).
     static constexpr double passStrength = .35;
     // A panel that unfolds as it comes in, such as the Magic box's, grows
     // from 1 - unfoldShare of its size.
     static constexpr double unfoldShare = .4;
     enum class Way { Moves, Arrives, Leaves };
-    // Where an element moving from `from` to `to` is at `progress` (0 to 1)
-    // of a fade, how strongly it shows, and how much of that strength its
-    // look before the move and its look after it take.
+    // Passage holds the position of an element moving from `from` to `to` at
+    // `progress` (0 to 1) of a fade, its strength, and the shares of that
+    // strength taken by its look before the move and by its look after it.
     struct Passage {
         QPointF at; double strength;
         double before, after;
@@ -158,16 +162,16 @@ struct Fade {
             : 1 - (1 - passStrength) * std::sin(std::numbers::pi * e);
         return {from + (to - from) * e, strength, strength * (1 - e), strength * e};
     }
-    // A level that moves towards shown or hidden at the fade's pace, from
-    // where it stands, so a change of mind halfway never jumps.
+    // A level that moves towards shown or hidden at the fade's pace, from its
+    // current value, so a change of mind halfway does not jump.
     class Level {
     public:
         explicit Level(bool shown = false) : level_(shown ? 1 : 0) {}
-        // Moves the level by `elapsed` seconds towards `shown`; true while it
-        // is still moving: until it has reached `shown`'s end, and in the
-        // step that reaches it. A step with no time elapsed, as the first one
-        // after a frame clock starts, leaves a level that has yet to move
-        // moving.
+        // Moves the level by `elapsed` seconds towards `shown`. Returns true
+        // while the level is still moving: until it has reached `shown`'s
+        // end, and in the step that reaches it. A step of zero elapsed time,
+        // such as the first one after a frame clock starts, leaves a level
+        // that has yet to move in the moving state.
         bool advance(bool shown, double elapsed)
         {
             const double before = level_, step = std::max(0.0, elapsed) / seconds, end = shown ? 1 : 0;
@@ -180,8 +184,8 @@ struct Fade {
     private:
         double level_;
     };
-    // The last transition's timing, including the first frame that drew it
-    // at intermediate opacity. Keep the evidence after the fade finishes.
+    // The timing of the last transition, including the first frame that drew
+    // it at intermediate opacity. The record is kept after the fade finishes.
     struct Transition {
         bool target = false;
         qint64 start = 0, partialAt = 0, end = 0;
@@ -206,19 +210,19 @@ struct Fade {
                     {QStringLiteral("end"), end}, {QStringLiteral("retained"), retained}};
         }
     };
-    // A wait the screen passes through: a command being confirmed, content
-    // being read, a fresh state being awaited. A wait that ends within
-    // waitSeconds is not shown at all: what the screen showed stays until the
-    // outcome replaces it, and a control keeps its look. A wait that lasts
-    // longer comes onto the screen and leaves it like anything else, as a
-    // Level at the fade's pace, so the outcome that ends it crossfades with
-    // it. Content that a screen will show is read before anyone asks for it
-    // wherever it can be, so that a wait is the exception.
+    // Wait describes a waiting period of the screen: a command being
+    // confirmed, content being read, a fresh state being awaited. A wait that
+    // ends within waitSeconds is not shown at all: the screen keeps its
+    // content until the outcome replaces it, and a control keeps its look. A
+    // wait that lasts longer comes onto the screen and leaves it like anything
+    // else, as a Level at the fade's pace, so the outcome that ends it
+    // crossfades with it. Content for a screen is read before anyone asks for
+    // it wherever possible, so a wait is the exception.
     static constexpr double waitSeconds = 1;
     class Wait {
     public:
-        // Moves the wait by `elapsed` seconds, `waiting` saying whether it is
-        // under way now; true while what it shows moves.
+        // Moves the wait by `elapsed` seconds; `waiting` is true while the wait
+        // is under way. Returns true while the shown level is moving.
         bool advance(bool waiting, double elapsed)
         {
             lasted_ = waiting ? lasted_ + std::max(0.0, elapsed) : 0;
@@ -227,28 +231,28 @@ struct Fade {
         double value() const { return level_.value(); } // eased, 0 hidden to 1 shown
         bool shown() const { return lasted_ > waitSeconds; } // under way, and for longer than waitSeconds
         bool hidden() const { return level_.hidden(); }
-        double lasted() const { return lasted_; } // seconds it has been under way, 0 when none is
+        double lasted() const { return lasted_; } // seconds since the wait began, 0 outside a wait
     private:
         double lasted_ = 0;
         Level level_;
     };
 };
 
-// How a performer or a prop moves out of the way, or changes its size: the
-// third part of the policy, beside Ease and Fade. Every such move goes
-// through these functions, so its speed is set here once, and each module
-// that moves something reports it in its status (report).
+// motion is the third part, beside Ease and Fade: how a performer or a prop
+// moves out of the way, or changes its size. Every such move goes through
+// these functions, so the speed is set here once, and each module that moves
+// something reports the rule in its status (report).
 //
-// A move follows its target, which may change every frame, at no more than
-// `speed` pixels per second on a pane `referenceWidth` pixels wide, and
-// proportionally faster or slower on a wider or narrower pane. It speeds up
+// A move follows its target at no more than `speed` pixels per second on a
+// pane `referenceWidth` pixels wide, and proportionally faster or slower on a
+// wider or narrower pane; the target may change every frame. It speeds up
 // over `rampSeconds` and slows down so that it stops at the target, so it
 // eases at both ends; a 100-pixel step takes about 0.8 s. A size follows the
 // same law on a logarithmic scale, changing by no more than `scaleRate` of
 // itself per second. A long pause between frames moves a step of at most
 // `longestStep` seconds, so a pane that was hidden does not jump either.
 //
-// The one instant move left is the caller's guard for text: a performer that
+// The only instant move is the caller's guard for text: a performer that
 // would cover text that is shown already, as when an act changes and its
 // text appears shown, is placed clear of it at once (`place`).
 namespace motion {
@@ -266,8 +270,8 @@ struct Follower {
     bool placed() const { return time >= 0; }
 };
 
-// The fastest a position may move on a pane `paneWidth` pixels wide, in the
-// caller's coordinates, which have `unitPixels` pane pixels per unit.
+// Returns the top speed of a position on a pane `paneWidth` pixels wide, in
+// the caller's coordinates, with `unitPixels` pane pixels per unit.
 inline double topSpeed(double paneWidth, double unitPixels = 1)
 {
     return speed * paneWidth / referenceWidth / std::max(1e-6, unitPixels);
@@ -290,12 +294,13 @@ inline QPointF step(Follower& follower, QPointF target, double now, double top)
     follower.time = now;
     const QPointF offset = target - follower.at;
     const double distance = std::hypot(offset.x(), offset.y()), accel = top / rampSeconds;
-    // A step that reaches the target, at once or by moving, moves there at
-    // the speed that took it there, so a target that moves on a little each
-    // frame, as a drift back to a mark does down to its last pixels, keeps the
-    // follower's speed above zero while it follows; a target that stands
-    // still leaves it at zero. Two steps a moment apart do not make that speed
-    // exceed `top`.
+    // A step that reaches the target, at once or by moving, sets the
+    // follower's velocity to the offset covered in that step divided by the
+    // step's time, so a target that moves on a little each frame, as a drift
+    // back to a mark does down to its last pixels, keeps the follower's speed
+    // above zero while it follows; a target that stays still leaves the speed
+    // at zero. The velocity is capped at `top`, so two steps a moment apart do
+    // not make the speed exceed it.
     const auto reach = [&] {
         follower.at = target; follower.velocity = dt > 0 ? offset / dt : QPointF();
         if (const double speed = std::hypot(follower.velocity.x(), follower.velocity.y()); speed > top)
@@ -303,7 +308,8 @@ inline QPointF step(Follower& follower, QPointF target, double now, double top)
         return target;
     };
     if (distance < 1e-3 * top) return reach();
-    // The speed it may have here and still stop at the target, at most top.
+    // The largest speed that still lets the follower stop at the target, at
+    // most top.
     const QPointF wanted = offset / distance * std::min(top, std::sqrt(2 * accel * distance));
     QPointF change = wanted - follower.velocity;
     const double length = std::hypot(change.x(), change.y());
@@ -315,27 +321,28 @@ inline QPointF step(Follower& follower, QPointF target, double now, double top)
     return follower.at;
 }
 
-// A position on a pane `paneWidth` pixels wide, in coordinates with
-// `unitPixels` pane pixels per unit.
+// Steps a follower on a pane `paneWidth` pixels wide, in coordinates with
+// `unitPixels` pane pixels per unit, at that pane's top speed.
 inline QPointF follow(Follower& follower, QPointF target, double now, double paneWidth, double unitPixels = 1)
 {
     return step(follower, target, now, topSpeed(paneWidth, unitPixels));
 }
 
-// How long a step of `follower` at `now` lasts: the time since its last step,
-// at most longestStep, and none for its first.
+// Returns the duration of a step of `follower` at `now`: the time since its
+// last step, at most longestStep, and 0 for its first step.
 inline double stepSeconds(const Follower& follower, double now)
 {
     return follower.placed() ? std::clamp(now - follower.time, 0.0, longestStep) : 0.0;
 }
 
-// A spring that draws `offset` back toward zero: how far it moves it in
-// `seconds`. The offset shrinks by the share 1 - exp(-rate * seconds), so a
-// second of steps draws it back as far at any step rate, and by no more than
-// `most` pixels per second on each axis, so far from zero it drifts at that
-// constant speed. An offset that would be left within springRest of zero on
-// both axes is drawn all the way, so the drift ends and a follower of it
-// stops, instead of following an exponential tail that never reaches zero.
+// A spring that draws `offset` back toward zero; springBack returns how far it
+// moves the offset in `seconds`. The offset shrinks by the share 1 - exp(-rate
+// * seconds), so a second of steps draws it back as far at any step rate, and
+// by no more than `most` pixels per second on each axis, so far from zero it
+// drifts at that constant speed. An offset that would be left within springRest
+// of zero on both axes is drawn all the way, so the drift ends and a follower
+// of it stops, instead of following an exponential tail that never reaches
+// zero.
 inline constexpr double springRest = .01;   // pixels
 inline QPointF springBack(QPointF offset, double rate, QPointF most, double seconds)
 {
@@ -346,8 +353,8 @@ inline QPointF springBack(QPointF offset, double rate, QPointF most, double seco
     return std::abs(left.x()) < springRest && std::abs(left.y()) < springRest ? -offset : moved;
 }
 
-// The current speed of a follower, in pane pixels per second: the speed of
-// its last step, zero once it has arrived.
+// Returns the current speed of a follower, in pane pixels per second: the
+// speed of its last step, zero once it has arrived.
 inline double pixelsPerSecond(const Follower& follower, double unitPixels = 1)
 {
     return std::hypot(follower.velocity.x(), follower.velocity.y()) * unitPixels;
@@ -375,8 +382,8 @@ inline double follow(Scale& scale, double target, double now)
     return scale.value = std::exp(scale.log.at.x());
 }
 
-// The rule as each module reports it in its status, with the top speed on a
-// pane `paneWidth` pixels wide.
+// Returns the rule in the form used in each module's status, with the top
+// speed on a pane `paneWidth` pixels wide.
 inline QJsonObject report(double paneWidth)
 {
     return {{QStringLiteral("speed"), speed}, {QStringLiteral("referenceWidth"), referenceWidth},
@@ -386,18 +393,20 @@ inline QJsonObject report(double paneWidth)
 
 } // namespace motion
 
-// One tilted ground plane under the host's perspective camera. Its reciprocal
-// view depth is affine in screen y (a fraction of the height): at cubeRow it
-// is the cube's depth, it grows by slope per height, and it stays between
-// farthest and nearest. The fragment shaders' sceneGroundDepth()
-// (withDepthSlice) and the scene's ground rows read these values too.
+// GroundPlane describes one tilted ground plane under the host's perspective
+// camera. Its reciprocal view depth is affine in screen y (a fraction of the
+// height): at cubeRow it is the cube's depth, it grows by slope per height, and
+// it stays between farthest and nearest. The fragment shaders'
+// sceneGroundDepth() (withDepthSlice) and the scene's ground rows read these
+// values too.
 struct GroundPlane { static constexpr double cubeRow = .65, slope = .40, farthest = 18, nearest = 2.5; };
 inline float groundDepth(double y)
 {
     using G = GroundPlane;
     return static_cast<float>(1.0 / std::clamp(1.0 / cubeViewDistance + (y - G::cubeRow) * G::slope, 1.0 / G::farthest, 1.0 / G::nearest));
 }
-// The row, as a fraction of the height, where the ground plane is at `depth`.
+// Returns the row, as a fraction of the height, where the ground plane is at
+// `depth`.
 inline double groundRow(double depth) { return GroundPlane::cubeRow + (1.0 / depth - 1.0 / cubeViewDistance) / GroundPlane::slope; }
 // The depths a scene actor may have: nearer or farther is refused.
 inline constexpr float nearestActorDepth = .1F, farthestActorDepth = 100.F;
@@ -466,8 +475,9 @@ bool sceneOutsideDepthSlice() {
 }
 
 struct GeometryPasses {
-    // Preparation advances the provider once per real frame. Draw callbacks
-    // reuse that prepared state, and may not advance clocks or emit events.
+    // The prepare pass advances the provider once per real frame. The draw
+    // callbacks reuse that prepared state and must not advance clocks or emit
+    // events.
     std::function<void()> prepare, background, opaque;
     std::function<bool()> translucentActive;
     std::function<void(const DepthSlice&)> translucent;
@@ -477,7 +487,8 @@ namespace detail {
 
 // Records one actor's QPainter commands in memory, with shared copies of their
 // paths, pens and fonts, and measures their device bounds as it goes, text
-// included. Replaying needs no decoding, and the bounds need no second pass.
+// included. Replaying does not need decoding, and the bounds do not need a
+// second pass.
 class Recording {
 public:
     void replay(QPainter& painter, const QTransform& base, const QRect& slot) const;
@@ -631,9 +642,9 @@ private:
     QPen pen_;
 };
 
-// A paint device for recording. Its metrics match QPicture's, whose logical
-// DPI is the application default that QOpenGLPaintDevice also uses, so text
-// keeps its size when replayed.
+// A paint device for recording. Its metrics match QPicture's, and QPicture's
+// logical DPI is the application default, the same DPI as
+// QOpenGLPaintDevice's, so text keeps its size when replayed.
 inline constexpr double millimetresPerInch = 25.4;
 class RecordingDevice final : public QPaintDevice {
 public:
@@ -662,7 +673,8 @@ private:
     QSize size_;
 };
 
-// What `draw` covers on `device`, in device coordinates, text included.
+// Returns the area covered by `draw` on `device`, in device coordinates, text
+// included.
 inline QRectF measureOn(RecordingDevice& device, const std::function<void(QPainter&)>& draw)
 {
     Recording drawing;
@@ -675,8 +687,8 @@ inline QRectF measureOn(RecordingDevice& device, const std::function<void(QPaint
 
 // Qt's glyph caches place a text run on whole device pixels, while the shapes
 // around it move by fractions of a pixel, so a title on the swaying tram or a
-// tag on a walking robot stepped against its own shapes. A run is drawn instead
-// from a cached image of its text, at its exact position with bilinear
+// tag on a walking robot would step against its own shapes. A run is therefore
+// drawn from a cached image of its text, at its exact position with bilinear
 // filtering. The paint engine keeps that image's texture between frames.
 struct TextImage { QImage image; QPointF baseline; };   // baseline: the run's origin in image pixels
 // Each module has its own cache: modules export only the agent's entry points
@@ -688,7 +700,7 @@ inline const TextImage* textImage(const QString& text, const QFont& font, const 
     const QString key = font.key() + QLatin1Char('\x1f') + QString::number(color.rgba(), 16) + QLatin1Char('\x1f')
         + QString::number(scaleX, 'g', 6) + QLatin1Char('\x1f') + QString::number(scaleY, 'g', 6) + QLatin1Char('\x1f') + text;
     if (const auto found = cache.constFind(key); found != cache.constEnd()) return &found.value();
-    constexpr int cacheSize = 256;   // images kept; a full cache is emptied and fills again
+    constexpr int cacheSize = 256;   // the number of images kept; a full cache is emptied and fills again
     if (cache.size() >= cacheSize) cache.clear();
     // Measure and paint at the recording device's DPI, so point-sized fonts
     // keep the size they were recorded with.
@@ -792,8 +804,9 @@ inline void Recording::replay(QPainter& painter, const QTransform& base, const Q
 }
 
 // Paints into the atlas page's multisampled framebuffer. The page is bound
-// through QOpenGLFramebufferObject, which also records it as the context's
-// current framebuffer: Qt's glyph cache copies through a framebuffer of its own
+// through QOpenGLFramebufferObject, and QOpenGLFramebufferObject also records
+// it as the context's current framebuffer: Qt's glyph cache copies through a
+// framebuffer of its own
 // and then rebinds that recorded one, so a raw glBindFramebuffer would send all
 // following text and shapes to the cube's framebuffer.
 class PageDevice final : public QOpenGLPaintDevice {
@@ -806,8 +819,8 @@ private:
 
 } // namespace detail
 
-// What `draw` covers on a pane of `size`, measured as a frame's measure() and
-// add() measure it, outside any frame.
+// Returns the area covered by `draw` on a pane of `size`, measured the same
+// way as a frame's measure() and add() measure it, outside any frame.
 inline QRectF measureDrawing(QSize size, const std::function<void(QPainter&)>& draw)
 {
     detail::RecordingDevice device(size);
@@ -822,22 +835,22 @@ struct Sprite {
     bool ground = false;
     bool front = false;     // drawn above every widget of the stage pane, not in scene depth
     bool stands = false;    // drawn above its own floor point, whose row gives its depth (Frame::stand)
-    QString group;          // the fade group it was added in (Frame::group), or empty
+    QString group;          // the fade group open when it was added (Frame::group), or empty
     float opacity = 1;      // multiplies the drawing's alpha when the scene composites it
     int page = -1;          // atlas page and its device-pixel rectangle
     QRect slot;
 };
 
 enum class TagSide { Above, Below };
-// Where a name tag was placed this frame, against which owner, for stage status
-// and tests.
+// TagPlacement records where a name tag was placed this frame and against
+// which owner, for the stage's status and for tests.
 struct TagPlacement {
     QString name, owner;
     QRectF box, ownerBounds;
     TagSide side = TagSide::Below;
     bool overlaps = false;
-    // What the kept side covers when it overlaps: the tags placed before it
-    // and the avoided regions.
+    // When the kept side overlaps, the tags placed before it and the avoided
+    // regions under it.
     QStringList coveredTags;
     std::vector<QRectF> coveredRegions;
 };
@@ -854,23 +867,23 @@ public:
     { record(name, depth, draw, ground, false); }
     void ground(const QString& name, const std::function<void(QPainter&)>& draw)
     { record(name, cubeViewDistance, draw, true, false); }
-    // An actor that stands on the floor, drawn above its floor point at
-    // `footRow` (a fraction of the height), which gives its depth. Where two
-    // standing drawings overlap, their floor points are their order
-    // (OverlapSides).
+    // Adds an actor that stands on the floor, drawn above its floor point at
+    // `footRow` (a fraction of the height); the floor point gives its depth.
+    // Where two standing drawings overlap, their floor points decide their
+    // order (OverlapSides).
     void stand(const QString& name, double footRow, const std::function<void(QPainter&)>& draw)
     { record(name, groundDepth(footRow), draw, false, false, true); }
     // A front actor is drawn above the whole stage pane, over the scene and over
     // every widget on it: photographs, captions, panels and buttons. Front
-    // actors keep their submission order and take no part in scene depth.
+    // actors keep their submission order and do not take part in scene depth.
     void front(const QString& name, const std::function<void(QPainter&)>& draw)
     { record(name, cubeViewDistance, draw, false, true); }
     // Actors added while a group is open belong to it, until the returned
     // guard closes it. The scene fades a group in when it starts to appear and
-    // fades the actors it last had out when it stops appearing (Fade), so an
-    // owner that stops submitting a group, such as a dance changing its act,
-    // has it leave gradually without drawing it any longer. Actors outside
-    // every group appear and go at once.
+    // fades out the group's last actors when it stops appearing (Fade), so
+    // when an owner stops submitting a group, such as a dance changing its
+    // act, the group leaves gradually, and the owner does not have to draw it
+    // any more. Actors outside every group appear and go at once.
     class [[nodiscard]] Group {
     public:
         Group(Frame& frame, QString name) : frame_(frame), previous_(std::exchange(frame.group_, std::move(name))) {}
@@ -883,10 +896,11 @@ public:
     };
     Group group(const QString& name) { return Group(*this, name); }
     QSize size() const { return size_; }
-    // What `draw` would cover, measured as add() records it, without adding an
-    // actor. A cast measures a performer this way before it places it.
+    // Returns the area covered by `draw`, measured as add() records it,
+    // without adding an actor. A cast measures a performer this way before it
+    // places the performer.
     QRectF measure(const std::function<void(QPainter&)>& draw) { return detail::measureOn(device_, draw); }
-    // The newest actor submitted under this name, or null.
+    // Returns the newest actor submitted under this name, or null.
     const Sprite* sprite(const QString& name) const
     {
         for (auto i = sprites.rbegin(); i != sprites.rend(); ++i) if (i->name == name) return &*i;
@@ -926,16 +940,17 @@ namespace detail {
 // where the scene rasterized it, in atlas texture coordinates.
 struct FrontQuad { QRectF target; QRectF source; float opacity = 1; };
 
-// The stage pane's top layer. The stage's widgets live in Qt's backing store,
-// which Qt composites above the cube's OpenGL frame, so nothing drawn inside
-// that frame can cover them. An always-on-top OpenGL widget is composited after
-// the backing store; this one copies the scene's front actors out of the
-// scene's atlas, where they were rasterized and antialiased with the other
-// actors, and lets every mouse event through. Its own framebuffer is single
-// sampled and has no depth or stencil buffer, so a frame costs one clear and
-// one draw call. It is a child of the window, kept over the cube's rectangle,
-// not a widget nested in the cube. Qt shares the OpenGL contexts of the widgets
-// in one window, which is what lets this layer sample the cube's atlas texture.
+// FrontLayer is the stage pane's top layer. The stage's widgets are in Qt's
+// backing store, and Qt composites the backing store above the cube's OpenGL
+// frame, so drawings inside that frame stay below the widgets. An
+// always-on-top OpenGL widget is composited after the backing store; this one
+// copies the scene's front actors out of the scene's atlas, where they were
+// rasterized and antialiased with the other actors, and lets every mouse
+// event through. Its own framebuffer is single sampled, without a depth or
+// stencil buffer, so a frame costs one clear and one draw call. It is a child
+// of the window, kept over the cube's rectangle, and not a widget nested in
+// the cube. Qt shares the OpenGL contexts of the widgets in one window, and
+// that sharing lets this layer sample the cube's atlas texture.
 class FrontLayer final : public QOpenGLWidget {
 public:
     // Floats per vertex: position, atlas coordinates, opacity.
@@ -951,21 +966,22 @@ public:
         hide();
     }
     ~FrontLayer() override { releaseGl(); }
-    // Shows the layer while it has quads; hidden, Qt does not composite it.
-    // Called while the cube paints, right after the atlas was written. The
-    // atlas is written in the cube's context and read in this one, so the
-    // layer waits on the fence the scene set after writing it before sampling.
-    // The scene owns the fence and replaces it only together with this call.
-    // A QOpenGLWidget first shown inside another widget's paint never joins the
-    // window's composition, so the visibility change runs from the event loop
-    // after that paint.
+    // Shows the layer while it has quads; while the layer is hidden, Qt does
+    // not composite it. present() is called while the cube paints, right after
+    // the atlas was written. The atlas is written in the cube's context and
+    // read in this one, so before sampling, the layer waits on the fence set
+    // by the scene after the write. The scene owns the fence and replaces it
+    // only together with this call. A QOpenGLWidget first shown inside another
+    // widget's paint does not join the window's composition, so the visibility
+    // change runs from the event loop after that paint.
     void present(std::vector<FrontQuad> quads, GLuint atlas, QOpenGLContext* atlasContext, GLsync written)
     {
         quads_ = std::move(quads); atlas_ = atlas; atlasContext_ = atlasContext; written_ = written; ++frames_;
     }
-    // Shown while it has quads. present runs inside the cube's paint, where
-    // a widget shown or hidden is repainted in a pass of its own, so the
-    // scene's frame step applies it (Scene::stepFrame).
+    // Shows the layer while it has quads. present() runs inside the cube's
+    // paint, where a widget that is shown or hidden is repainted in a pass of
+    // its own, so the scene's frame step applies the visibility
+    // (Scene::stepFrame).
     void applyVisibility()
     {
         if (!quads_.empty() && isHidden()) { show(); raise(); update(); }
@@ -1060,7 +1076,7 @@ void main() {
         return true;
     }
     // Frees this layer's own objects in its own context. The atlas belongs to
-    // the scene and is never freed here.
+    // the scene and is not freed here.
     void releaseGl()
     {
         disconnect(contextGone_);
@@ -1087,13 +1103,13 @@ void main() {
 
 } // namespace detail
 
-// A name tag: text on its own dark rounded backing, so it stays readable over
-// any scene content. Its text follows the shared fitting rule
+// A name tag is text on its own dark rounded backing, so it stays readable
+// over any scene content. Its text follows the shared fitting rule
 // (include/demo/text_fit.h), in one line no wider than maxWidth; the tag is
 // as wide as its fitted text.
 // A tag is tagHeight of its font's height tall; its text shrinks to at least
-// tagSmallestShare of the font's size, never below tagSmallestPixels; the
-// text stands tagInset of the tag's height inside each end; its edge is
+// tagSmallestShare of the font's size, and not below tagSmallestPixels; the
+// text sits tagInset of the tag's height inside each end; its edge is
 // tagEdge of its height wide, at least one pixel.
 inline constexpr double tagHeight = 1.32, tagSmallestShare = .75, tagSmallestPixels = 10, tagInset = .35, tagEdge = .05, tagUnbounded = text_fit::unbounded;
 inline QColor tagBacking() { return QColor(7, 12, 24, 216); }
@@ -1105,16 +1121,17 @@ inline QSizeF tagSize(const QFont& font, const QString& text, double maxWidth = 
     return {words.bounds.width() + metrics.height(), metrics.height() * tagHeight};
 }
 
-// Places a tag against the bounds its owner drew this frame, as the recorder
-// measured them, `gap` pixels away on the given side and centred on `anchorX`.
-// A prop the owner carries, a pose or a change to its drawing therefore cannot
-// separate the tag from its owner. The other side is used when the preferred
-// one leaves `limit`, covers a tag placed earlier in the frame or covers one of
-// the `avoid` regions (an act's text, see booth/stage/formation.h); when both do,
-// the preferred side is kept and the placement is reported as overlapping, as
-// long as that box still reaches into `limit`. Returns the placement, with an
-// empty box, not recorded in the frame, when the owner drew nothing or when
-// neither side reaches into `limit`, so nothing is drawn for it.
+// Places a tag against the bounds of its owner's drawing in this frame, as
+// measured by the recorder, `gap` pixels away on the given side and centred on
+// `anchorX`. A prop carried by the owner, a pose or a change to its drawing
+// therefore cannot separate the tag from its owner. The other side is used when
+// the preferred one leaves `limit`, covers a tag placed earlier in the frame or
+// covers one of the `avoid` regions (an act's text, see
+// booth/stage/formation.h); when both do, the preferred side is kept and the
+// placement is reported as overlapping, as long as that box still reaches into
+// `limit`. Returns the placement with an empty box, not recorded in the frame,
+// when the owner's drawing is empty or when neither side reaches into `limit`,
+// and the tag is then not drawn.
 inline TagPlacement placeTag(Frame& frame, const QString& name, const QString& owner, double anchorX, QSizeF size,
                              TagSide preferred, double gap, const QRectF& limit, const std::vector<QRectF>& avoid = {})
 {
@@ -1124,7 +1141,7 @@ inline TagPlacement placeTag(Frame& frame, const QString& name, const QString& o
     placement.ownerBounds = actor->drawing->bounds;
     // Across, the tag stays inside `limit`: when its owner is partly past the
     // left or right edge, the tag sits at that edge, against the part still
-    // drawn, instead of outside the frame where nothing would show it.
+    // drawn, instead of outside the frame, where it would not be visible.
     const auto box = [&](TagSide side) {
         const double top = side == TagSide::Above ? placement.ownerBounds.top() - gap - size.height()
                                                   : placement.ownerBounds.bottom() + gap;
@@ -1163,25 +1180,26 @@ inline void addTag(Frame& frame, const QString& name, float depth, QPointF topCe
         p.drawRoundedRect(box, size.height() / 2, size.height() / 2);
         p.setPen(ink); text_fit::draw(p, words);
     });
-    // A tag outside the frame records no sprite, and its text is not reported.
+    // A tag outside the frame does not record a sprite, and its text is not
+    // reported.
     if (frame.sprites.size() > recorded) frame.text.insert(name, text_fit::record(words));
 }
 
-// The rule for a performer that moves among other actors, flying or on the
-// floor. Draw order comes from depth, and a performer's depth from its floor
-// point. Where the performer and an actor it overlaps both stand on the floor,
-// each drawn above its own floor point (a robot on its wheels, an actor added
-// with Frame::stand), their floor points are their true order: the performer
-// takes that side in every frame, and the side changes only as one walks past
-// the other. Where one of the two does not stand on its floor point (a flyer
-// above its shadow, a record in the air, scenery hung over the stage or set
-// behind it), its depth does not say which of the two is in front where they
-// overlap, and following the floor points would make one jump through the
-// other as they move. For such a pair the performer holds a side for as long
-// as they overlap, and changes it only beside the actor, never while drawn
-// over it. A hold starts on the side the floor points give, unless the sides
-// the performer already keeps rule that side out; then it starts on the side
-// they allow.
+// OverlapSides is the rule for a performer that moves among other actors,
+// flying or on the floor. The draw order comes from depth, and a performer's
+// depth from its floor point. Where the performer and an overlapped actor both
+// stand on the floor, each drawn above its own floor point (a robot on its
+// wheels, an actor added with Frame::stand), their floor points give their
+// true order: the performer takes that side in every frame, and the side
+// changes only as one walks past the other. Where one of the two does not
+// stand on its floor point (a flyer above its shadow, a record in the air,
+// scenery hung over the stage or set behind it), its depth does not determine
+// which of the two is in front where they overlap, and following the floor
+// points would make one jump through the other as they move. For such a pair
+// the performer holds a side for as long as they overlap, and changes it only
+// beside the actor, not while it is drawn over the actor. A hold starts on
+// the side given by the floor points, unless the sides already kept by the
+// performer rule that side out; then it starts on the allowed side.
 //
 // An owner passes every performer's depth through hold() once per frame, in the
 // same order every frame, with the scene's actors of the frame before
@@ -1193,23 +1211,23 @@ inline void addTag(Frame& frame, const QString& name, float depth, QPointF topCe
 //   its depth of this frame when it went through hold() earlier in this frame,
 //   else at its depth of the frame before, with `margin` alone. The one that
 //   goes through hold() later in the frame keeps the side of the pair, and a
-//   held side between two fellows is one record both read, so neither moves
-//   for the other's depth of a frame before and two fellows cannot push each
-//   other back and forth.
-// Its own depth stands where no bound constrains it. A change of side its floor
-// point asks for while it holds a side counts once as refused, until the floor
-// point agrees again.
+//   held side between two fellows is one record read by both, so neither
+//   moves for the other's depth of a frame before and two fellows cannot push
+//   each other back and forth.
+// Where the bounds do not constrain it, the performer keeps its own depth. A
+// change of side requested by its floor point while it holds a side counts
+// once as refused, until the floor point agrees again.
 // Bounds that cannot all be kept count as a conflict in that frame. The
 // performer then keeps those that can still be kept together: as many floor
 // orders as it can, then as many holds of the act's actors, then of fellows,
 // and of the sets that keep as many, the one that leaves its depth nearest to
-// where it was drawn. It passes the actors whose side it gives up in that
-// frame, and a held side it gives up becomes the side it is drawn on, so its
-// holds agree again. It stands at its own depth only when it can keep none. The
-// outcome follows from the frame's depths and the held sides alone, so a cycle
-// of held sides between fellows resolves the same way in every frame. The
-// performer's own parts (names that start with `own`), ground actors and front
-// actors take no part.
+// its drawn depth. It passes the actors whose side it gives up in that frame,
+// and when it gives up a held side, its drawn side becomes the held side, so
+// its holds agree again. It takes its own depth only when it cannot keep any
+// bound. The outcome follows from the frame's depths and the held sides
+// alone, so a cycle of held sides between fellows resolves the same way in
+// every frame. The performer's own parts (names that start with `own`),
+// ground actors and front actors do not take part.
 class OverlapSides {
 public:
     static constexpr float margin = .002F;
@@ -1220,8 +1238,9 @@ public:
         ++frame_;
         for (auto it = pairs_.begin(); it != pairs_.end();) it = it->second.lastFrame + 1 < frame_ ? pairs_.erase(it) : std::next(it);
     }
-    // The depth to draw `performer` at this frame: `depth` is its floor
-    // point's, and `stands` says whether it is drawn above that floor point.
+    // Returns the drawing depth of `performer` in this frame: `depth` is its
+    // floor point's depth, and `stands` is true when it is drawn above that
+    // floor point.
     float hold(const QString& performer, float depth, bool stands, const QRectF& bounds, const std::vector<Sprite>& others, const QString& own)
     {
         auto& state = performers_[performer];
@@ -1229,14 +1248,14 @@ public:
         if (!continuing) state.holds.clear();
         state.lastFrame = frame_;
         state.stands = stands; state.floor = depth;
-        // Where it was drawn in the frame before, which the actors in
-        // `others` were drawn against; a performer that begins afresh starts
-        // from its own depth.
+        // Its depth in the frame before; the actors in `others` were drawn
+        // against it. A performer that begins afresh starts from its own
+        // depth.
         const float drawn = continuing ? state.drawn : depth;
         state.before = drawn;
-        // What it overlaps: where each actor stands now, the depth of its
-        // floor point, whether it is a fellow and has gone through hold() in
-        // this frame, and whether the floor points give the side.
+        // The overlapped actors: each actor's current position, the depth of
+        // its floor point, whether it is a fellow and has gone through hold()
+        // in this frame, and whether the floor points give the side.
         struct Overlap { const Sprite* other; float at, floor; bool fellow, placed, floorOrder; };
         std::vector<Overlap> overlaps;
         for (const auto& other : others) {
@@ -1278,8 +1297,8 @@ public:
             held.emplace(name, side);
             if (enforced) keep(overlap, side.nearer, overlap.fellow ? 0.F : overlap.at - before->second.depth, overlap.fellow ? Kind::Fellow : Kind::Actor);
         }
-        // A hold starts on the side the floor points give, unless the bounds
-        // kept so far rule it out and allow the other side.
+        // A hold starts on the side given by the floor points, unless the
+        // bounds kept so far rule it out and allow the other side.
         for (const Overlap* overlap : starting) {
             const QString& name = overlap->other->name;
             const bool frontFits = lowest < overlap->at - margin, behindFits = highest > overlap->at + margin;
@@ -1306,8 +1325,8 @@ public:
         if (state.conflicting) {
             ++state.conflicts;
             state.lastConflict = {choice.gaveUp, choice.lowest, choice.highest};
-            // A held side it gave up is now the side it is drawn on; a floor
-            // order is taken afresh in every frame.
+            // When the performer gave up a held side, its drawn side becomes
+            // the held side; a floor order is taken afresh in every frame.
             for (const auto& given : choice.gaveUp) {
                 if (given.kind == Kind::Floor) continue;
                 auto& side = held[given.bound.actor];
@@ -1318,11 +1337,11 @@ public:
         state.holds = std::move(held);
         return state.drawn = choice.depth;
     }
-    // Per performer: whether it stands on the floor and its floor point's
-    // depth, the actors whose side it keeps now, on which side and whether
-    // the floor points give it (`floor`) or it is held, how many changes of
-    // side it refused and in how many frames its bounds conflicted since the
-    // owner came up.
+    // Returns, per performer: whether it stands on the floor and its floor
+    // point's depth, the actors whose side it keeps now, on which side and
+    // whether the floor points give it (`floor`) or it is held, the number of
+    // side changes it refused, and the number of frames with conflicting
+    // bounds since the owner came up.
     QJsonObject status() const
     {
         QJsonObject result;
@@ -1336,10 +1355,10 @@ public:
                               {QStringLiteral("holds"), holds}, {QStringLiteral("refused"), state.refused},
                               {QStringLiteral("conflicts"), state.conflicts}, {QStringLiteral("conflicting"), state.conflicting},
                               {QStringLiteral("current"), state.lastFrame == frame_}};
-            // The last conflict: each actor whose side it gave up, with the
-            // side it had kept, whether the floor points gave it, the actor's
-            // depth, how far it moved in depth in the frame before and whether
-            // it is a fellow, and the bounds of the sides it kept.
+            // The last conflict: each actor whose side the performer gave up,
+            // with the previously kept side, whether the floor points gave it,
+            // the actor's depth, its movement in depth in the frame before and
+            // whether it is a fellow, and the bounds of the kept sides.
             if (state.conflicts > 0) {
                 QJsonArray gaveUp;
                 for (const auto& given : state.lastConflict.gaveUp)
@@ -1357,16 +1376,16 @@ public:
         return result;
     }
 private:
-    // A side kept of an actor: nearer or not, whether the floor points give
-    // it (`floor`, taken afresh every frame) or it is held, and where the
-    // actor stood.
+    // A kept side of an actor: nearer or not, whether the floor points give
+    // it (`floor`, taken afresh every frame) or it is held, and the actor's
+    // depth.
     struct Hold { bool nearer = false, refusing = false, floor = false; float depth = 0; };
-    // What a bound comes from, in the order the chooser keeps them: the floor
+    // The source of a bound, in the chooser's order of preference: the floor
     // points' order of two standing drawings, a hold of an act's actor, a hold
     // of a fellow.
     enum class Kind { Floor, Actor, Fellow };
-    // An actor that limits the depth, where it was taken to be, and whether
-    // it is a fellow.
+    // An actor that limits the depth, its assumed depth and movement, and
+    // whether it is a fellow.
     struct Bound { QString actor; float depth = 0, moved = 0; bool fellow = false; };
     // A side as a bound on the depth: behind the actor (`above`) the depth
     // must exceed `value`, in front of it stay below it.
@@ -1374,13 +1393,13 @@ private:
     // The depth chosen, the bounds of the holds kept, and the holds given up.
     struct Choice { float depth = 0, lowest = nearestActorDepth, highest = farthestActorDepth; std::vector<Limit> gaveUp; };
     struct Conflict { std::vector<Limit> gaveUp; float lowest = 0, highest = 0; };
-    // The depth for a performer that asks for `depth` and was drawn at
-    // `drawn`. When every bound can be kept, its depth is moved just inside
+    // Returns the depth for a performer that asks for `depth` and was drawn
+    // at `drawn`. When every bound can be kept, its depth is moved just inside
     // them. Otherwise each stretch of depth between two neighbouring bounds
-    // keeps the bounds it lies on the right side of; the stretch chosen keeps
-    // the most floor orders, then the most holds of the act's actors, then of
-    // fellows, and then leaves the depth nearest to `drawn`, and the bounds it
-    // does not keep are given up.
+    // keeps each bound when it lies on that bound's correct side; the stretch
+    // chosen keeps the most floor orders, then the most holds of the act's
+    // actors, then of fellows, and then leaves the depth nearest to `drawn`,
+    // and the bounds outside the chosen stretch are given up.
     static Choice choose(const std::vector<Limit>& limits, float depth, float drawn)
     {
         // Strictly inside the bounds, as Frame::add accepts.
@@ -1423,8 +1442,9 @@ private:
         }
         return best;
     }
-    // `drawn` is the depth hold() gave it last, `before` the one of the
-    // frame before that call, and `floor` its floor point's depth then.
+    // `drawn` is the depth that hold() returned for it last, `before` the
+    // depth of the frame before that call, and `floor` its floor point's depth
+    // then.
     struct Performer {
         std::map<QString, Hold> holds;
         int refused = 0, conflicts = 0;
@@ -1434,56 +1454,57 @@ private:
         Conflict lastConflict;
     };
     std::map<QString, Performer> performers_;
-    // The side two overlapping fellows keep between them: which one is
-    // nearer, and the last frame they overlapped in.
+    // The side kept between two overlapping fellows: the nearer one, and the
+    // last frame of their overlap.
     struct Pair { QString nearer; quint64 lastFrame = 0; };
     std::map<std::pair<QString, QString>, Pair> pairs_;
     quint64 frame_ = 1;
 };
 
-// The compositor of one registry layout. While scenes of two layouts exist,
-// each draws its own owners in every frame the cube renders, in the order the
-// scenes were created, with its own timer, front layer, atlas, fence and GL
-// objects, and each restores the GL state it changed. Each scene's front layer
-// copies only that scene's front actors out of that scene's atlas, after that
-// scene's fence; the layer shown last lies above the other. Each scene's Frame
-// has its own budget of actors and front actors, so one cube frame can hold
-// twice as many and rasterize two atlases. Each scene sorts only its own
-// actors and slices only its own geometry owners' translucent passes, so the
-// depth buffer alone orders the two scenes' pixels. Opaque pixels are ordered
-// correctly. Translucent pixels do not write depth, so a pixel of the later
-// scene is drawn over a translucent pixel of the earlier one even where it
-// lies behind it, and a geometry owner's background pass draws after every
-// actor of the earlier scene (the audio module draws its linear acts there
-// with depth testing off). That holds from the first to the last module of a
-// rolling reload in which a layout changed.
+// Scene is the compositor of one registry layout. While scenes of two layouts
+// exist, each draws its own owners in every frame rendered by the cube, in the
+// order the scenes were created, with its own timer, front layer, atlas, fence
+// and GL objects, and each restores any GL state after changing it. Each
+// scene's front layer copies only that scene's front actors out of that scene's
+// atlas, after that scene's fence; the layer shown last lies above the other.
+// Each scene's Frame has its own budget of actors and front actors, so one cube
+// frame can hold twice as many and rasterize two atlases. Each scene sorts only
+// its own actors and slices only its own geometry owners' translucent passes,
+// so the depth buffer alone orders the two scenes' pixels. Opaque pixels are
+// ordered correctly. Translucent pixels do not write depth, so a pixel of the
+// later scene is drawn over a translucent pixel of the earlier one even where
+// it lies behind it, and a geometry owner's background pass draws after every
+// actor of the earlier scene (the audio module draws its linear acts there with
+// depth testing off). That holds from the first to the last module of a rolling
+// reload that changes a layout.
 class Scene final : public QObject {
-    // The scene is one object that the modules drawing into it share
+    // The scene is one object shared by the modules that draw into it
     // (include/agent/shared_object.h).
     QTRA_SHARED_OBJECT("sceneDepth");
 public:
     using Provider = std::function<void(Frame&)>;
-    // The cube's scene made from this module's code, created when there is
-    // none; `keeper` is the joining module's object that lives as long as its
-    // join (qtra::join). The scene deletes itself when its last owner leaves;
-    // add first removes the owner without that check, so a module that has
-    // acquired the scene keeps it until its own first registration.
+    // Returns the cube's scene made from this module's code, and creates it
+    // when it does not exist yet; `keeper` is the joining module's object that
+    // exists as long as its join (qtra::join). The scene deletes itself when
+    // its last owner leaves; add first removes the owner without that check,
+    // so a module that has acquired the scene keeps it until its own first
+    // registration.
     static Scene* acquire(CubeWidget* cube, QObject* keeper)
     {
         return qtra::join<Scene>(cube, keeper, [cube](const QList<QObject*>&) { return new Scene(cube); });
     }
     void addOwner(QObject* owner, Provider provider) { add(owner, std::move(provider), {}); }
     // The scene's frame clock. Whatever changes on the screen from frame to
-    // frame outside the cube's paint, an overlay painted over the scene as
-    // much as the scene's own front layer, steps here: on the cube's
-    // animation timer, right after the cube asks for its next frame, so Qt
-    // paints those changes and the cube's frame in one pass and composites
-    // the window once per frame. A step taken anywhere else, as after the
-    // cube's paint, asks Qt for a pass of its own between two of the cube's
-    // frames, and the window composites twice. While the cube's timer is
-    // stopped, the scene's idle timer steps. A step is the owner's and ends
-    // with it, or with removeOwner. Qt's own animations step here as well
-    // (see joinAnimationDriver), and the scene counts the window's passes
+    // frame outside the cube's paint, an overlay painted over the scene as well
+    // as the scene's own front layer, steps here: on the cube's animation
+    // timer, right after the cube asks for its next frame, so Qt paints those
+    // changes and the cube's frame in one pass and composites the window once
+    // per frame. A step taken anywhere else, as after the cube's paint, asks Qt
+    // for a pass of its own between two of the cube's frames, and the window
+    // composites twice. While the cube's timer is stopped, the scene's idle
+    // timer steps. A step belongs to its owner and ends when the owner is
+    // destroyed or removed with removeOwner. Qt's own animations step here as
+    // well (see joinAnimationDriver), and the scene counts the window's passes
     // against its frames, so a repaint that bypasses the clock shows in its
     // status (`window`).
     void onFrame(QObject* owner, std::function<void()> step)
@@ -1515,7 +1536,7 @@ public:
     void invalidate() { forceRecord_ = true; if (cube_) cube_->update(); }
     // The actors of the last recorded frame in scene depth, front actors not
     // included. While owners record a frame they still hold the frame before,
-    // which an owner orders its performers against (OverlapSides).
+    // and an owner orders its performers against that frame (OverlapSides).
     const std::vector<Sprite>& composed() const { return sprites_; }
     QJsonObject status() const
     {
@@ -1587,14 +1608,16 @@ protected:
     {
         if (object == cube_ && (event->type() == QEvent::Resize || event->type() == QEvent::Move)) placeFront();
         // Each update request to the window is one pass of its repaint
-        // manager, which composites what is dirty. A pass in which the cube
-        // did not paint composited the window apart from the cube's frames:
-        // something repainted outside the frame clock. A request that finds
-        // nothing dirty composites nothing and is counted all the same.
-        // The widgets each pass paints, and the events that came before it,
-        // so a pass without a cube frame names what painted in it and what
-        // made it (offFrame). The scene watches the application's events for
-        // that; it looks at nothing but the event's type for any other.
+        // manager, and the repaint manager composites the dirty regions. A
+        // pass without a paint of the cube composited the window apart from
+        // the cube's frames: something repainted outside the frame clock. A
+        // request that finds every region clean does not composite anything
+        // and is counted all the same. The scene records the widgets painted
+        // in each pass and the events before it, so the record of a pass
+        // without a cube frame identifies the widgets that painted in it and
+        // the events that caused it (offFrame). The scene watches the
+        // application's events for that, and for any other event it reads
+        // only the event's type.
         if (providerOwner_ && object->isWidgetType())
             if (const char* change = widgetChange(event->type())) noteProviderChange(change, object);
         if (event->type() == QEvent::MetaCall) noteAnimationTimer(object);
@@ -1626,10 +1649,10 @@ private:
     static constexpr int packAttempts = 16;       // when the actors do not fit the atlas, they are drawn smaller this often,
     static constexpr double packShrink = .85;     // by this factor each time
     static constexpr double timingWeight = .1;    // the weight of a new sample in the scene's averaged timings
-    static constexpr int idleFrameMs = 16;        // frames while the cube's own timer is stopped
+    static constexpr int idleFrameMs = 16;        // the frame interval while the cube's own timer is stopped
     // Qt's animations step on the frame clock through one driver for the
-    // application, named so that a scene of any identity finds it, and marked
-    // with one child per scene that uses it.
+    // application. The driver has an object name, so a scene of any identity
+    // finds it, and it has one child per scene that uses it.
     static constexpr const char* driverName = "sceneFrameAnimationDriver";
     static constexpr const char* driverUserName = "sceneFrameAnimationDriverUser";
     // Two cube updates closer than this reuse the recorded actors.
@@ -1644,8 +1667,8 @@ private:
     explicit Scene(CubeWidget* cube) : QObject(cube), cube_(cube)
     {
         recordClock_.start();
-        // The cube's own animation timer drives frames. This timer keeps actors
-        // moving only while that timer is stopped.
+        // The cube's own animation timer starts the frames. This timer keeps
+        // the actors moving only while the cube's timer is stopped.
         timer_.setInterval(idleFrameMs); timer_.setTimerType(Qt::PreciseTimer);
         connect(&timer_, &QTimer::timeout, this, [this] {
             if (cube_ && !cube_->m_timer.isActive()) { cube_->update(); stepFrame(); }
@@ -1677,8 +1700,9 @@ private:
             if (atlasWritten_) gl_->glDeleteSync(atlasWritten_);
         } else {
             // Qt's paint engine and framebuffer object free GL objects in their
-            // destructors. Without their context current that would call into
-            // GL, so they are left behind.
+            // destructors. Without their context current those calls would
+            // reach GL without a context, so the objects are released from
+            // their owners without being destroyed.
             (void)device_.release(); (void)page_.release();
         }
         atlasTexture_ = atlasFramebuffer_ = vbo_ = vao_ = 0; atlasWritten_ = nullptr;
@@ -1877,7 +1901,8 @@ void main() {
         }
         return true;
     }
-    // The scene's actors and then the front actors: everything the atlas holds.
+    // Returns the scene's actors and then the front actors: the atlas's full
+    // contents.
     std::vector<Sprite*> rastered()
     {
         std::vector<Sprite*> all;
@@ -1888,7 +1913,7 @@ void main() {
     }
     // Replays every actor, front actors included, through Qt's OpenGL paint
     // engine into a multisampled page and resolves the page into the atlas.
-    // Nothing is rasterized on the CPU and nothing is uploaded.
+    // Rasterization stays on the GPU, and the CPU does not upload any pixels.
     bool rasterize(QSize size)
     {
         const double ratio = std::max(1.0, cube_->devicePixelRatioF());
@@ -1956,8 +1981,8 @@ void main() {
         QElapsedTimer phase; phase.start();
         const auto lap = [&phase] { const double ms = double(phase.nsecsElapsed()) / nsPerMs; phase.restart(); return ms; };
         const auto average = [](double& value, double sample) { value = value * (1 - timingWeight) + sample * timingWeight; };
-        // All providers participate in the same ordered passes, independently
-        // of which retained module connected/was reloaded first.
+        // All providers take part in the same ordered passes, whatever the
+        // order of connection or reload of the modules.
         for (const auto& owner : owners_) if (owner.object) isolated(owner, owner.geometry.prepare);
         // Actors are recorded and drawn for every rendered frame, so their motion
         // follows the cube's frame rate.
@@ -2016,8 +2041,8 @@ void main() {
                 if (first >= last) return;
             }
             // A geometry owner's translucent pass may bind a different
-            // program/VAO or blend mode.
-            // Establish actor state explicitly as well as isolating each call.
+            // program, vertex array object or blend mode. Set the actor state
+            // explicitly, as well as isolating each call.
             gl_->glActiveTexture(GL_TEXTURE0); gl_->glBindSampler(0, 0);
             gl_->glEnable(GL_DEPTH_TEST); gl_->glDepthFunc(GL_LEQUAL); gl_->glDepthMask(translucent ? GL_FALSE : GL_TRUE);
             gl_->glDisable(GL_CULL_FACE); gl_->glDisable(GL_SCISSOR_TEST);
@@ -2033,8 +2058,9 @@ void main() {
             if (clip) clip->apply(*program_); else DepthSlice::disable(*program_);
             gl_->glBindVertexArray(vao_); gl_->glBindBuffer(GL_ARRAY_BUFFER, vbo_);
             gl_->glBindTexture(GL_TEXTURE_2D, atlasTexture_);
-            // Reciprocal depth is affine between the ground clamp breakpoints.
-            // Subdivision keeps the rasterized plane equal to shader G(y).
+            // The reciprocal depth is affine between the breakpoints of the
+            // ground clamp. The subdivision keeps the rasterized plane equal to
+            // the shader's G(y).
             std::vector<double> ys{first, last};
             if (sprite.ground) for (const double breakpoint : {GroundPlane::farthest, GroundPlane::nearest}) {
                 const double y = floorRow(breakpoint);
@@ -2056,7 +2082,8 @@ void main() {
             }
             gl_->glBufferSubData(GL_ARRAY_BUFFER, 0, offset * sizeof(float), vertices); gl_->glDrawArrays(GL_TRIANGLES, 0, offset / vertexFloats);
         };
-        // Finish opaque depth first. Transparent padding never writes it.
+        // Finish the opaque depth first. Transparent padding does not write
+        // depth.
         for (std::size_t index = 0; index < sprites_.size(); ++index) drawSprite(index, false, nullptr);
         std::vector<const Owner*> transparent;
         for (const auto& owner : owners_) {
@@ -2104,16 +2131,13 @@ void main() {
         average(compositeMs_, lap());
         ++frames_;
     }
-    // Hands the front actors' atlas rectangles to the front layer. The layer is
-    // created when the first front actor arrives, not with the scene. Created
-    // while the stage builds its window, any child widget made the window's
-    // later fullscreen relayout paint the cube without a current OpenGL context.
     // A fade group's level, whether it appeared in the last frame, and the
-    // actors it had then, which it shows fading out once it stops appearing.
+    // actors it had then; the group shows those actors fading out once it
+    // stops appearing.
     struct FadeGroup { Fade::Level level; Fade::Transition transition; bool present = false; std::vector<Sprite> last; };
-    // Fades each group of `sprites` in from where it stands, and adds the last
-    // actors of each group that stopped appearing, fading out, until it has
-    // gone. The groups' pace is the scene's own record clock.
+    // Fades each group of `sprites` in from its current level, and adds the
+    // last actors of each group that stopped appearing, fading out, until the
+    // group has gone. The groups' pace is the scene's own record clock.
     void fadeGroups(std::vector<Sprite>& sprites)
     {
         const double elapsed = lapSeconds(fadeClock_);
@@ -2137,6 +2161,11 @@ void main() {
         }
         sprites.insert(sprites.end(), std::make_move_iterator(leaving.begin()), std::make_move_iterator(leaving.end()));
     }
+    // Hands the front actors' atlas rectangles to the front layer. The layer is
+    // created when the first front actor arrives, not with the scene: a child
+    // widget created while the stage builds its window would make the window's
+    // later fullscreen relayout paint the cube without a current OpenGL
+    // context.
     void presentFront()
     {
         if (!front_ && frontSprites_.empty()) return;
@@ -2178,11 +2207,11 @@ void main() {
         // an animation. Qt runs both later from the event loop: the layouts
         // that follow a change are posted, and an animation is taken into
         // Qt's running animations by a queued call to its animation timer,
-        // whose first step sets the animated value. From there their repaint
-        // would make a pass of the window apart from the cube's frame, so the
-        // frame step runs them itself: the layouts, the animations those
-        // layouts started, and the layouts that their first step changes,
-        // each of which can post the next (a dock's new size posts its main
+        // whose first step sets the animated value. A repaint from there would
+        // make a pass of the window apart from the cube's frame, so the frame
+        // step runs them itself: the layouts, the animations started by those
+        // layouts, and the layouts changed by the animations' first step, and
+        // each of them can post the next (a dock's new size posts its main
         // window's layout). postedRounds bounds the chain.
         for (int round = 0; round < postedRounds; ++round) {
             QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
@@ -2197,15 +2226,15 @@ void main() {
     // a popup's slide or a list's highlight) on the installed animation
     // driver. Its default driver ticks on a timer of its own, so every
     // animation asks for passes of the window between two of the cube's
-    // frames. The scene installs a plain QAnimationDriver, which has no timer
-    // and advances only when called, and every scene's frame step advances
-    // it, so Qt's animations change on the frame clock and are painted in
-    // the frame's pass. The driver is Qt's own class and holds no code of a
-    // module: a scene of any identity uses the one the first scene made. Each
-    // scene marks its use with a child of the driver, and the scene that
-    // leaves last uninstalls it, so Qt's default driver takes over again
-    // while no scene steps. During a reload of the scene's identity two
-    // scenes step the driver, each in its frame step.
+    // frames. The scene installs a plain QAnimationDriver; that driver does
+    // not have a timer and advances only when called, and every scene's frame
+    // step advances it, so Qt's animations change on the frame clock and are
+    // painted in the frame's pass. The driver is Qt's own class and does not
+    // contain code of any module: a scene of any identity uses the driver made
+    // by the first scene. Each scene marks its use with a child of the driver,
+    // and the scene that leaves last uninstalls it, so Qt's default driver
+    // takes over again when the last scene is gone. During a reload of the
+    // scene's identity two scenes step the driver, each in its frame step.
     void joinAnimationDriver()
     {
         QCoreApplication* app = QCoreApplication::instance();
@@ -2221,7 +2250,7 @@ void main() {
     }
     // Qt's per-thread animation timers (QAnimationTimer, QUnifiedTimer) are
     // not reachable through Qt's public API, so the scene learns each one from
-    // the first queued call the application delivers to it.
+    // the first queued call delivered to it by the application.
     void noteAnimationTimer(QObject* object)
     {
         const char* name = object->metaObject()->className();
@@ -2243,19 +2272,20 @@ void main() {
         }
     }
     QPointer<QAnimationDriver> driver_;
-    // The frame steps in which this scene advanced Qt's running animations.
+    // The number of this scene's frame steps that advanced Qt's running
+    // animations.
     quint64 driverSteps_ = 0;
     QPointer<QObject> driverUse_;
     QPointer<QWidget> window_;
     quint64 windowPasses_ = 0, passesWithoutCubeFrame_ = 0;
     bool cubePaintedSincePass_ = false;
-    // What painted in the passes without a cube frame and what came before
+    // The record of the passes without a cube frame and of the events before
     // them: the last offFrameRecords such passes, each with the widgets it
     // painted and the events since the window's previous update request, and
-    // a count per widget and per event since the scene began. At the four
-    // such passes a second the party showed, 16 records span about four
-    // seconds, enough to show a source that repeats each second or faster
-    // while keeping the status small. The counts keep at most offFrameNames
+    // a count per widget and per event since the scene began. At the rate of
+    // four such passes a second measured in the party, 16 records span about
+    // four seconds, enough to show a source that repeats each second or
+    // faster, and the status stays small. The counts keep at most offFrameNames
     // names each, the rest counted under "other", since a window holds a
     // bounded set of widgets and timers.
     //
@@ -2263,7 +2293,7 @@ void main() {
     // receiver, each pair once) and counts the rest (moreEvents). The time
     // between two update requests is a frame or two. In it the host delivers
     // the cube's and the scene's timer ticks, the other timers that are due,
-    // socket activity, and whatever made the pass; a layout that runs through
+    // socket activity, and the cause of the pass; a layout that runs through
     // a dock's widgets sends each of them a layout request, and a move and a
     // resize to each that changes place. 24 pairs hold that with room, and
     // the 16 records then hold at most 384 names.
@@ -2271,9 +2301,10 @@ void main() {
     struct OffFramePass { qint64 atMs; QStringList painted, before; int moreEvents; };
     QSet<QString> passPainted_;
     // The events since the window's last update request (sinceRequest_), and
-    // those that came before the pass now painting (passCauses_). A receiver
-    // is named when its event arrives: a network reply or a queued call's
-    // target may be gone by the time its pass is known to lack a cube frame.
+    // those that came before the pass now painting (passCauses_). A
+    // receiver's label is recorded when its event arrives: a network reply or
+    // a queued call's target may be gone by the time its pass is known to lack
+    // a cube frame.
     struct CauseKey { QEvent::Type type; const QObject* object; };
     std::vector<CauseKey> sinceRequestKeys_;
     QStringList sinceRequest_, passCauses_;
@@ -2281,9 +2312,10 @@ void main() {
     std::vector<OffFramePass> offFramePasses_;
     QHash<QString, quint64> offFramePainters_, offFrameCauses_;
     QElapsedTimer passClock_;
-    // A widget or object by its name, or else by its class inside the
-    // nearest named ancestor; a QTimer also by its interval, since a member
-    // timer usually has neither a name nor a parent.
+    // Returns a label for a widget or object: its object name, or else its
+    // class inside the nearest ancestor with an object name; a QTimer also
+    // gets its interval, because a member timer usually has neither an object
+    // name nor a parent.
     static QString objectLabel(const QObject* object)
     {
         if (!object->objectName().isEmpty()) return object->objectName();
@@ -2307,8 +2339,9 @@ void main() {
         default: return widgetChange(type);
         }
     }
-    // The events Qt sends a widget as it is shown, hidden, moved, resized,
-    // restyled or restacked, each of which marks its region for repainting.
+    // Classifies the events sent by Qt to a widget as it is shown, hidden,
+    // moved, resized, restyled or restacked; each of these events marks the
+    // widget's region for repainting.
     static const char* widgetChange(QEvent::Type type)
     {
         switch (type) {
@@ -2330,14 +2363,15 @@ void main() {
         sinceRequestKeys_.push_back({type, object});
         sinceRequest_.append(QString::fromLatin1(kind) + QStringLiteral(": ") + objectLabel(object));
     }
-    // A provider runs inside the cube's paint. A widget it shows, hides,
-    // moves, resizes, restyles or raises there is repainted in a pass of the
-    // window of its own, after the frame's: a module changes its widgets in
-    // its frame step (onFrame) instead. Each such change is counted by the
+    // A provider runs inside the cube's paint. A widget shown, hidden, moved,
+    // resized, restyled or raised by it there is repainted in a pass of the
+    // window of its own, after the frame's pass: a module changes its widgets
+    // in its frame step (onFrame) instead. Each such change is counted by the
     // provider's owner and by the change, with the last providerChangeRecords
-    // of them, so the fault shows in status (providerWidgetChanges) without
-    // reading the module's code. Providers in a correct party do not change
-    // widgets, and the record is bounded like offFrame's for one that does.
+    // of them, so the fault is visible in the status (providerWidgetChanges)
+    // without reading the module's code. In a correct party, providers do not
+    // change widgets; for a party that does, the record is bounded like
+    // offFrame's.
     struct ProviderScope {
         Scene* scene; const QObject* previous;
         ProviderScope(Scene* running, const QObject* owner) : scene(running), previous(running->providerOwner_) { running->providerOwner_ = owner; }

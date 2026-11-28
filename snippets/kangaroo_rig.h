@@ -7,7 +7,8 @@
 // pitched, and the head's motion), and buildRig() turns them into about
 // thirty-five rounded cones in the kangaroo's own frame. The renderer blends
 // those into one smooth surface by ray marching their signed distance, so a
-// thigh flows into the hip and the tail into the rump without any skinning.
+// thigh merges smoothly into the hip and the tail into the rump without any
+// skinning.
 //
 // Frame: x forward, y up away from the ground, z to the kangaroo's right. The
 // ground is y = 0 and the unit is one standing kangaroo, ear tips at about

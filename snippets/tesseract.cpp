@@ -30,7 +30,7 @@
 // the cube, and dragging the cube orbits the camera; see projection_camera.h.
 //
 // Requests:
-//   {}                          install, or report what it is showing
+//   {}                          install, or report the current view
 //   {"restore": true}           take it off and put the cube back
 //   {"toggle": true}            switch it on or off
 //   {"status": true}            the view, the slice, the rotation

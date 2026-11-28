@@ -29,7 +29,7 @@
 // (kangaroo::RateMeter).
 //
 // Requests:
-//   {}                       install, or report what the mob is doing
+//   {}                       install, or report the mob's activity
 //   {"restore": true}        take it all off and put the cube back
 //   {"recall": true}         drop everyone lost in space back onto the planet
 //   {"syncCamera": true}     the camera rides with the planet, so the planet

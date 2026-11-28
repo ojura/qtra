@@ -2233,7 +2233,7 @@ private:
             k.arrived = false;
             return;
         }
-        // At her side, clear of her body: behind her is her tail, which
+        // At her side, clear of her body: behind her is her tail, and it
         // reaches most of her height back along the ground.
         const SurfacePoint beside =
             walk(SurfacePoint{mum.p, cross(mum.heading, faceNormal(mum.face)), mum.face}, 0.6F * mum.size);
