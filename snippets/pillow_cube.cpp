@@ -1,10 +1,11 @@
 // Turns each side of the cube into a stuffed pillow panel, in the live process.
 //
-// Like the Catmull-Clark snippet, this replaces the geometry instead of
-// deforming it: paintGL() draws with a hardcoded glDrawArrays(GL_TRIANGLES, 0,
-// 36), so a denser mesh cannot go through the widget's own buffer. The 36
-// original vertices are saved, overwritten with zeros so that draw rasterizes
-// only degenerate triangles, and put back on restore.
+// Like the Catmull-Clark snippet, this snippet replaces the geometry instead
+// of deforming it: paintGL() draws with glDrawArrays(GL_TRIANGLES, 0, 36), and
+// the vertex count is compiled into that call, so a denser mesh does not fit
+// through the widget's own buffer without replacing paintGL(). The 36 original
+// vertices are saved, overwritten with zeros so that the draw rasterizes only
+// degenerate triangles, and put back on restore.
 //
 // Each of the six panels is a grid over (u, v) in [-1, 1]^2, displaced by three
 // terms:
@@ -19,14 +20,16 @@
 // Rounding and tuck are functions of the cube point alone and are symmetric
 // under the cube's own symmetries, and the bulge vanishes at the border, so two
 // panels sharing a seam evaluate to the same curve there and the surface stays
-// closed. Their normals differ, which is what makes the seam read as a crease.
+// closed. Their normals differ, and that makes the seam look like a crease.
 //
 // Loading the snippet also adds a checkable "Pillow mode" entry to the Cube
-// menu, so the effect can be switched from the GUI as well as over the socket.
+// menu, so the effect can be switched on and off from the GUI as well as
+// through the agent's socket.
 //
-// Request: {"puff", "roundness", "tuck", "resolution", "seam", "stitches",
-// "fabric"} to (re)build, {"toggle": true} to flip it, {"restore": true} to put
-// the original cube back.
+// A request with any of {"puff", "roundness", "tuck", "resolution", "seam",
+// "stitches", "fabric"} builds the pillow, or rebuilds it with those values;
+// {"toggle": true} switches it, and {"restore": true} puts the original cube
+// back.
 
 #include "agent/agent_abi.h"
 #include "cube_widget.h"
@@ -82,9 +85,9 @@ void main()
 }
 )glsl";
 
-// The widget's own shader is unlit, which reads fine on a cube and tells you
-// nothing about a curved surface. The light direction matches the other scene
-// snippets so all of them agree on where the light is.
+// The widget's own shader is unlit. That looks fine on a cube but does not
+// show the form of a curved surface. The light direction matches the other
+// scene snippets, so all of them are lit from the same side.
 constexpr auto pillowFragmentShader = R"glsl(
 #version 330 core
 in vec3 shadingNormal;
@@ -147,9 +150,9 @@ void main()
 }
 )glsl";
 
-// The defaults keep the cube readable as a cube. Pushing puff much past the
-// corner radius makes the panels meet at the same distance from the centre as
-// the corners do, and the silhouette turns into a ball.
+// The defaults keep the cube recognizable as a cube. With puff much larger
+// than the corner radius, the panels reach as far from the centre as the
+// corners do, and the silhouette turns into a ball.
 struct Shape {
     float puff = 0.19F;
     float roundness = 0.10F;
@@ -160,12 +163,13 @@ struct Shape {
     int resolution = 56;
 };
 
-// A pillow is flatter across the middle of a panel than a cosine dome and turns
-// into the seam more sharply, which is what an exponent below one does to the
-// profile.
+// A pillow is flatter across the middle of a panel than a cosine dome and
+// turns into the seam more sharply; an exponent below one gives the profile
+// that form.
 constexpr float bulgeFlatness = 0.8F;
-// |x * y * z| is 0 at a panel centre and along every edge midline, and 1 only at
-// a corner. Raising it concentrates the gather into the corners themselves.
+// |x * y * z| is 0 at a panel centre and along every edge midline, and 1 only
+// at a corner. Raising it to this power concentrates the gather into the
+// corners themselves.
 constexpr float tuckSharpness = 1.6F;
 
 struct Panel {
@@ -176,8 +180,9 @@ struct Panel {
 };
 
 // tangent x bitangent == normal on every panel, so a grid quad wound
-// (u, v) -> (u+1, v) -> (u+1, v+1) -> (u, v+1) faces outward and survives the
-// widget's GL_BACK culling. The colours are the widget's own six, in its order.
+// (u, v) -> (u+1, v) -> (u+1, v+1) -> (u, v+1) faces outward and is kept by the
+// widget's GL_BACK culling. The colours are the widget's own six, in the
+// widget's order.
 const std::array<Panel, 6> panels{
     Panel{{0, 0, 1}, {1, 0, 0}, {0, 1, 0}, {1, 0, 0}},   // front, +z
     Panel{{0, 0, -1}, {-1, 0, 0}, {0, 1, 0}, {0, 1, 1}}, // back, -z
@@ -188,8 +193,8 @@ const std::array<Panel, 6> panels{
 };
 
 struct PillowState {
-    // The context the GL objects below belong to. They exist in no other, so a
-    // frame drawn by a different context must be left alone.
+    // The GL objects below exist only in this context, so a frame drawn by
+    // another context must be left alone.
     QOpenGLContext* owner = nullptr;
     QOpenGLShaderProgram program;
     QOpenGLBuffer vertexBuffer{QOpenGLBuffer::VertexBuffer};
@@ -209,8 +214,9 @@ PillowState* pillow = nullptr;
 QMetaObject::Connection drawConnection;
 QAction* toggleAction = nullptr;
 
-// Survives an off/on cycle, so switching the effect back on from the menu
-// returns the panels the way they were last tuned and does not reset them.
+// The shape survives an off/on cycle, so switching the effect back on from
+// the menu brings the panels back as they were last tuned, without resetting
+// them.
 Shape rememberedShape;
 
 QVector3D pillowPoint(const Panel& panel, const float u, const float v, const Shape& shape)
@@ -231,9 +237,10 @@ QVector3D pillowPoint(const Panel& panel, const float u, const float v, const Sh
     return point;
 }
 
-// Finite differences over the same function, with the sample points clamped to
-// the panel. At a border that degrades to a one-sided difference, which is what
-// picks up how steeply the surface turns into the seam.
+// Returns the normal from finite differences of the same function, with the
+// sample points clamped to the panel. At a border the difference becomes
+// one-sided, and the one-sided difference measures how steeply the surface
+// turns into the seam.
 QVector3D pillowNormal(const Panel& panel, const float u, const float v, const Shape& shape)
 {
     constexpr float step = 1.0F / 512.0F;
@@ -253,9 +260,10 @@ QVector3D pillowNormal(const Panel& panel, const float u, const float v, const S
     return normal.isNull() ? panel.normal : normal.normalized();
 }
 
-// Interleaved position + normal + colour + panel coordinates. Each panel keeps
-// its own vertices even where they coincide with a neighbour's, so the seam
-// gets two normals and shades as a crease, not a smooth roll.
+// Each vertex interleaves a position, a normal, a colour and the panel
+// coordinates. Each panel keeps its own vertices even where they coincide with
+// a neighbour's, so the seam gets two normals and shades as a crease, not as a
+// smooth roll.
 void buildPillow(const Shape& shape,
                  std::vector<float>& vertices,
                  std::vector<unsigned int>& indices)
@@ -405,15 +413,16 @@ QJsonObject describe(const PillowState* state)
     };
 }
 
-// Needs the widget's OpenGL context to be current.
+// The widget's OpenGL context must be current.
 bool installPillow(CubeWidget* cube, const RuntimeAgentHost* host, QString& error)
 {
-    // No list of sibling snippets to switch off first. Whether this region is
-    // already taken is a question about records, asked below, and it is
-    // answerable about a module this one has never heard of. Naming the other
-    // mesh replacements by their menu action would mean every snippet knowing
-    // every other one, growing as the square of their number, and still not
-    // accounting for a snippet written later.
+    // The install does not switch other snippets off first. Whether this
+    // region is already taken is a question about the records, asked below,
+    // and the records answer it for any module, including modules unknown to
+    // this snippet. Referring to the other mesh replacements by their menu
+    // actions would make every snippet know every other one, so the number of
+    // references would grow as the square of the number of snippets, and a
+    // snippet written later would still be missed.
 
     auto* state = new PillowState();
     state->owner = QOpenGLContext::currentContext();
@@ -438,16 +447,17 @@ bool installPillow(CubeWidget* cube, const RuntimeAgentHost* host, QString& erro
     state->indexBuffer.create();
     uploadShape(state, rememberedShape);
 
-    // Keep the widget's own vertices so the original cube can come back, then
-    // collapse them to a point: paintGL()'s 36-vertex draw then rasterizes
-    // nothing and the pillow is the only thing in the frame.
+    // Keep a copy of the widget's own vertices so the original cube can come
+    // back, then collapse them to a point: paintGL()'s 36-vertex draw then
+    // produces only degenerate triangles, and the pillow takes the cube's
+    // place in the frame.
     state->savedCubeVertices.resize(cubeVertexFloats);
     cube->m_vertexBuffer.bind();
     const bool readBack = cube->m_vertexBuffer.read(
         0, state->savedCubeVertices.data(), cubeVertexFloats * static_cast<int>(sizeof(float)));
-    // All zeros means some other mesh replacement already collapsed them and
-    // holds the only copy of the originals. Saving these would lose the cube on
-    // restore, so refuse; do not nest.
+    // When the buffer could not be read, refuse: overwriting it without a copy
+    // would lose the originals. The check for a buffer that is already
+    // collapsed follows below.
     if (!readBack) {
         cube->m_vertexBuffer.release();
         state->vertexArray.destroy();
@@ -459,10 +469,10 @@ bool installPillow(CubeWidget* cube, const RuntimeAgentHost* host, QString& erro
         return false;
     }
 
-    // Ask the records, not the vertex values. This replacement covers
-    // the whole mesh, so it overlaps any displacement at all, including a
-    // single-face one that reading the buffer would have to inspect at exactly
-    // the right granularity to notice.
+    // Ask the records and not the vertex values. This replacement covers the
+    // whole mesh, so it overlaps every other displacement, including a
+    // single-face one, and a check of the buffer would notice that one only by
+    // inspecting it at exactly the right granularity.
     cube_mesh::Claim claim;
     if (cube_mesh::overlappingClaim(host, 0, cubeVertexFloats, claim)) {
         cube->m_vertexBuffer.release();
@@ -479,12 +489,12 @@ bool installPillow(CubeWidget* cube, const RuntimeAgentHost* host, QString& erro
     }
 
 
-    // Backstop behind the claim query, answering a different question. The
-    // claim says who owns the region; the values say whether it is displaced
-    // right now. Install needs both, because a claim can be absent while the
-    // region is still collapsed: a release that could not recover the
-    // originals leaves exactly that state, and saving those zeros as the
-    // originals is how the face is lost for good.
+    // This check backs up the claim query and answers a different question.
+    // The claim tells who owns the region, and the values tell whether it is
+    // displaced right now. The install needs both, because a claim can be
+    // absent while the region is still collapsed: a release that could not
+    // recover the originals leaves exactly that state, and saving those zeros
+    // as the originals would lose the face for good.
     if (cube_mesh::anyFaceCollapsed(state->savedCubeVertices)) {
         cube->m_vertexBuffer.release();
         state->vertexArray.destroy();
@@ -496,12 +506,14 @@ bool installPillow(CubeWidget* cube, const RuntimeAgentHost* host, QString& erro
                                "zeros would record the loss as the originals");
         return false;
     }
-    // Bytes and claim: the originals so code written later could put them back,
-    // and a claim that exists only while this displacement does.
+    // Record the bytes and the claim: the originals, so that code written later
+    // can put them back, and a claim that exists only while this displacement
+    // does.
     state->stashKey = cube_mesh::regionKey(0, cubeVertexFloats);
     state->claimKey = cube_mesh::claimKey(0, cubeVertexFloats);
-    // A refused deposit is a refused install: see the jack for why carrying on
-    // would leave a record describing a displacement that never happened.
+    // When the host refuses the deposit, the install is refused too;
+    // jack_in_the_box.cpp explains why going on would leave a record of a
+    // displacement that never happened.
     if (host->stash_put(host->agent_context, state->stashKey.constData(),
                         state->savedCubeVertices.data(),
                         cubeVertexFloats * static_cast<std::int64_t>(sizeof(float)), 1) < 0) {
@@ -534,16 +546,15 @@ bool installPillow(CubeWidget* cube, const RuntimeAgentHost* host, QString& erro
     return true;
 }
 
-// Needs the widget's OpenGL context to be current.
+// The widget's OpenGL context must be current.
 void removePillow(CubeWidget* cube, const RuntimeAgentHost* host)
 {
     QObject::disconnect(drawConnection);
 
-    // Replay only onto this module's own displacement. If the buffer no longer
-    // holds the zeros this one wrote, something else has changed it since and
-    // writing the saved copy back would revert that change instead of undoing
-    // ours. The jack has always done this; the two mesh replacements wrote
-    // back unconditionally, which the record work claimed they did not.
+    // Write the originals back only onto this module's own displacement. If
+    // the buffer no longer holds the zeros written by this module, something
+    // else has changed it since, and writing the saved copy back would revert
+    // that change instead of undoing this module's.
     std::vector<float> current(cubeVertexFloats);
     cube->m_vertexBuffer.bind();
     const bool readBack = cube->m_vertexBuffer.read(
@@ -556,9 +567,10 @@ void removePillow(CubeWidget* cube, const RuntimeAgentHost* host)
     }
     cube->m_vertexBuffer.release();
 
-    // The claim goes only when the displacement is actually over: restored, or
-    // the region no longer ours. Keeping it otherwise is what stops the next
-    // module recording a collapsed region's zeros as its originals.
+    // The claim is dropped when the restore wrote the originals back and when
+    // the buffer could not be read back. When the buffer was read and holds
+    // other values than this module's zeros, another module has changed the
+    // region, and the claim is kept.
     if (stillOurs || !readBack) {
         host->stash_drop(host->agent_context, pillow->claimKey.constData());
     }
@@ -611,15 +623,15 @@ void ensureToggleAction(CubeWidget* cube, const RuntimeAgentHost* host)
         QStringLiteral("Ctrl+Shift+P"),
         [cube, menuHost](const bool enabled) {
             QString ignored;
-            // A menu click arrives on the GUI thread with no current context and
-            // has to wait for a frame. Being switched off by the Catmull-Clark
-            // snippet arrives from inside its render callback, where the context
-            // is current and the removal has to finish before that install reads
-            // the vertices.
+            // A menu click arrives on the GUI thread without a current
+            // context, so the change waits for a frame. A caller that toggles
+            // the entry with the cube's context current, such as code in a
+            // render callback, gets the change at once, so a removal has
+            // finished before that caller reads the vertices.
             if (scene_toggle::ownContextIsCurrent(cube)) {
                 if (!setPillowEnabled(cube, enabled, &menuHost, ignored)) {
-                    // Otherwise a refused install is only a checkbox snapping
-                    // back, with the reason discarded.
+                    // Without the log entry, a refused install would only show
+                    // as a checkbox snapping back, and the reason would be lost.
                     menuHost.log(menuHost.agent_context, RUNTIME_AGENT_LOG_WARNING,
                                  ignored.toLocal8Bit().constData());
                 }
@@ -636,16 +648,17 @@ void ensureToggleAction(CubeWidget* cube, const RuntimeAgentHost* host)
     syncToggleAction();
 }
 
-// Undo whatever run() installed. Declared in the descriptor so a caller can ask
-// whether this module can be released and get an answer, instead of sending a
-// payload and hoping something acted on it.
+// release() undoes whatever run() installed. The descriptor declares it, so a
+// caller can ask whether this module can be released and get an answer,
+// instead of sending a request and hoping that something acted on it.
 //
-// Tearing the GL objects down needs this widget's context current, which the
-// render executor runs it under, inside the cube's paint (when the context is
-// current is scene_toggle.h's to say). Deferring to the next frame would report
-// completion before the scene is actually back, and a handover sequenced on
-// that completion would hand the next generation state this one still owns. So
-// this refuses; it does not defer.
+// Destroying the GL objects needs this widget's context current. The render
+// executor runs release() inside the cube's paint, where the context is
+// current (ownContextIsCurrent in scene_toggle.h tells when it is). Deferring
+// the work to the next frame would report completion before the scene is
+// back, and a handover ordered after that completion would hand the next
+// generation state still owned by this one. So release() refuses when the
+// context is not current, and it does not defer.
 void release(const RuntimeAgentHost* host)
 {
     if (host == nullptr || host->abi_version != RUNTIME_AGENT_ABI) {
@@ -703,7 +716,8 @@ void run(const RuntimeAgentHost* host)
                             QJsonDocument(result).toJson(QJsonDocument::Compact).constData());
     };
 
-    // restore always takes it off; toggle flips whichever way it currently is.
+    // restore always removes the pillow, and toggle switches it to the other
+    // state.
     const bool takeOff = request.value(QStringLiteral("restore")).toBool()
         || (request.value(QStringLiteral("toggle")).toBool() && pillow != nullptr);
     if (takeOff) {
@@ -723,11 +737,12 @@ void run(const RuntimeAgentHost* host)
         return;
     }
 
-    // Parameters the request leaves out keep the value they last had, on a
+    // Parameters missing from the request keep their last values, on a
     // rebuild and across an off/on cycle alike.
     rememberedShape = readShape(request, rememberedShape);
 
-    // Already running: rebuild with the requested changes and keep the hook.
+    // When the pillow is already running, rebuild it with the requested
+    // changes and keep the hook.
     if (pillow != nullptr) {
         if (rememberedShape.resolution != pillow->shape.resolution
             || rememberedShape.puff != pillow->shape.puff
