@@ -7080,7 +7080,7 @@ private:
         using A = Ambience;
         const double energy = unit(number(state_.value(QStringLiteral("scene")).toObject(), "energy", booth::sceneDefaults().energy));
         // The host's audio module sets the cube's scale and tint, and the
-        // fleet reads those values instead of opening a second audio stream.
+        // fleet reads those values and does not open a second audio stream.
         const double pulse = unit((cube_->m_tint.y() - A::tintRest) * A::tintGain), reaction = A::calm + energy * (1 - A::calm);
         // The ambient marks are drawn on one far plane. The robots' bodies are
         // separate submissions, so foreground dancers and the scene's 3-D
@@ -8062,12 +8062,13 @@ private:
 
         // The fleet. A robot is held from the moment it sets off until it is
         // off stage again. A delivery comes from a command (/dostava,
-        // /posveta), from a command that names its robot (/robot), or from the
-        // playlist: a new song or a new request, of which only the newest waits.
+        // /posveta), from a command that asks for its robot (/robot), or from
+        // the playlist: a new song or a new request, and only the newest of
+        // those waits.
         const QString fleet = u"flota"_s;
-        // What a view needs to know about an element and the model does not
-        // say is declared with it: a tint, the kind of mark a fleet robot
-        // stands on, and which resource is the stage centre on the floor.
+        // The facts needed by a view about an element, beyond those in the
+        // model, are declared with the element: a tint, the kind of mark for a
+        // fleet robot, and which resource is the stage centre on the floor.
         des_->addResource(this, {u"centre"_s, u"sredina pozornice"_s, fleet, 1, {{u"floor"_s, u"centre"_s}, {u"x"_s, centreX}}});
         deliveryCommand_.declare(des_, this, fleet, DesInput::Queue);
         des_->addInput(this, {u"news"_s, u"nova pjesma ili želja"_s, fleet, DesInput::Latest});
@@ -8082,8 +8083,9 @@ private:
         }
         footprintKey_ = {};
         measureFootprints();
-        // Which robot takes a delivery that names none: the one the part
-        // prefers when it is free, otherwise the next free one in turn.
+        // The robot for a delivery that does not ask for one: the part's
+        // preferred robot when it is free, and otherwise the next free robot
+        // in turn.
         const auto carrier = [this](const DesToken& part, const std::vector<qtra::DesChoice>& choices) { return chooseCarrier(part, choices); };
         des_->setPolicy(this, deliveryCommand_.input(), carrier);
         des_->setPolicy(this, u"news"_s, carrier);
@@ -8100,7 +8102,7 @@ private:
         des_->addOutput(this, {u"photos"_s, u"pokazano"_s, photos, {}});
 
         // The countdown has the dial to itself and gives way to a newer one;
-        // the inputs zero and cut say how it ended.
+        // the inputs zero and cut record how it ended.
         const QString counting = u"odbrojavanje"_s;
         des_->addResource(this, {u"dial"_s, u"brojčanik"_s, counting, 1});
         countdownCommand_.declare(des_, this, counting, DesInput::Queue);
@@ -8116,8 +8118,8 @@ private:
         const QString transport = u"reprodukcija"_s;
         des_->addResource(this, {u"spotify"_s, u"Spotify"_s, transport, 1});
         des_->addOutput(this, {u"transport"_s, u"potvrđeno"_s, transport, {}});
-        // Buttons supply an explicit intent. The Magic box /pauza input
-        // remains a toggle, but an in-progress gesture never posts to it.
+        // Buttons supply an explicit intent. The Magic box's /pauza input
+        // remains a toggle, but a gesture in progress does not post to it.
         des_->addInput(this, {u"pause.intent"_s, u"pauziraj"_s, transport, DesInput::Now});
         des_->addInput(this, {u"resume.intent"_s, u"nastavi"_s, transport, DesInput::Now});
         QSet<QString> declared;
@@ -8126,11 +8128,12 @@ private:
             declared.insert(each.command.input());
             des_->addJob(this, {each.job, each.label, transport, [this, &each](const DesToken& part) { sendTransport(each, part); }, {}});
         }
-        // What a transport command may start. The service decides whether an
-        // external karaoke track is ready (state.externalKaraoke); a service
-        // without that field holds nothing back. playing and paused come from
-        // its playback state, and both drop while it is unknown, when Spotify
-        // itself is out of service.
+        // The elements a transport command may start. The service decides
+        // whether an external karaoke track is ready (state.externalKaraoke),
+        // and while the service does not publish that field, every karaoke
+        // condition is true. playing and paused come from its playback state,
+        // and both are cleared while the state is unknown, when Spotify itself
+        // is out of service.
         des_->addInput(this, {u"playing"_s, u"svira"_s, transport, DesInput::Condition});
         des_->addInput(this, {u"paused"_s, u"pauzirano"_s, transport, DesInput::Condition});
         des_->addInput(this, {u"karaoke.next"_s, u"karaoke sljedeće pjesme spreman"_s, transport, DesInput::Condition});
@@ -8139,7 +8142,8 @@ private:
         reportTransport();
         reportSpotify();
 
-        // The voice is out of service until the service says speech is on.
+        // The voice is out of service until the service reports that speech is
+        // on.
         const QString speech = voiceLabel();
         des_->addResource(this, {u"voice"_s, voiceLabel(), speech, 1});
         sayCommand_.declare(des_, this, speech, DesInput::Now);
@@ -8151,10 +8155,11 @@ private:
         // resource that must be idle or an input that must be present; a name
         // on the right is a job to start, a resource to release, an output to
         // produce or an input to feed. A cue from the service comes before the
-        // stage's own aside, a named robot before one the dispatcher picks,
-        // and a photograph takes the centre before a waiting robot does. The
-        // finale feeds the confetti's input, which the dance module owns.
-        // What is wrong with them is in the controller's problems.
+        // stage's own aside, a requested robot before one picked by the
+        // dispatcher, and a photograph takes the centre before a waiting robot
+        // does. The finale feeds the confetti's input, an input of the dance
+        // module. The controller lists any problem with these rules among its
+        // problems.
         des_->addRules(this, u"R = "_s + fleetNames().join(QLatin1Char(' ')) + uR"(
             caption.cue:    cue ⊗ band → caption [1]
             caption.aside:  aside ⊗ awake ⊗ band → caption
@@ -8190,16 +8195,18 @@ private:
             say.end:        speaking → voice, speeches
         )"_s, u"pozornica"_s);
 
-        // The overlay's file stands beside the commands' file, unless the
-        // request names another. What a reading of it did is said on the desk.
+        // The overlay's file is beside the commands' file, unless the request
+        // gives another. The desk shows the outcome of each reading of the
+        // file.
         des_->onRuleFile(this, [this](const qtra::DesEdit& edit) {
             const QString file = QFileInfo(ruleFile()).fileName();
             reportRuleEdit(file.isEmpty() ? ruleFileName() : file, edit);
         });
     }
-    // What a view needs to know about a robot and the model does not say: its
-    // tint, the kind of mark it stands on (MORUS only delivers and has none),
-    // and its footprint, the fraction of the pane's width it takes as drawn.
+    // Returns the facts needed by a view about a robot, beyond those in the
+    // model: its tint, the kind of mark for it (MORUS only delivers and does
+    // not have one), and its footprint, the fraction of the pane's width
+    // covered by its drawing.
     QJsonObject robotAttrs(int kind) const
     {
         QJsonObject about{{QStringLiteral("tint"), robotTint(kind).name()}};
@@ -8207,19 +8214,19 @@ private:
         if (footprints_[std::size_t(kind)] > 0) about.insert(QStringLiteral("footprint"), footprints_[std::size_t(kind)]);
         return about;
     }
-    // A robot's scale on its mark, and on the delivery lane before the lane
-    // and the bubble cap it.
+    // Returns a robot's scale on its mark, and on the delivery lane before the
+    // lane and the bubble limit it.
     double fleetScale(int kind, double u) const { return fleetRobot(kind).markScale * u * graphicsScale(); }
     double deliveryScale(int kind, double u) const { return fleetRobot(kind).deliveryScale * u * graphicsScale(); }
     // A robot's footprint is its size on the floor: the fraction of the pane's
-    // width it takes as drawn at rest, on its mark at its mark's scale (MORUS,
-    // which has no mark, at its delivery scale), facing the same way, carrying
-    // nothing, at one fixed moment of its animation. Its walk, hops, turns and
-    // deliveries do not change it; the pane's size and graphicsScale do. It is
-    // measured when one of those changed while the stage is shown, never from
-    // a frame, and
-    // footprints.publications in the status counts each change it published.
-    // Footprints are published to three decimals.
+    // width covered by its drawing at rest, on its mark at its mark's scale
+    // (for MORUS, without a mark, at its delivery scale), facing the same way,
+    // without a carried record, at one fixed moment of its animation. Its
+    // walk, hops, turns and deliveries do not change it; the pane's size and
+    // graphicsScale do. It is measured when one of those has changed while the
+    // stage is shown, and not from every frame, and footprints.publications in
+    // the status counts each published change. Footprints are published to
+    // three decimals.
     static constexpr double footprintPrecision = 1000;
     void measureFootprints()
     {
@@ -8249,13 +8256,14 @@ private:
         for (int kind = 0; kind < fleetSize; ++kind) values.insert(robotName(kind), footprints_[std::size_t(kind)]);
         return {{QStringLiteral("values"), values}, {QStringLiteral("publications"), qint64(footprintPublications_)}};
     }
-    // The scene's condition, the voice and Spotify as the controller sees
-    // them, from the service's state.
+    // The scene's condition, the voice and Spotify as seen by the controller,
+    // from the service's state.
     void reportScene() { if (des_) des_->setLevel(QStringLiteral("awake"), sceneMode() != QStringLiteral("quiet")); }
-    // The stage's panels over the set as its last paint drew them, every one
-    // that went through drawPanel or recordPanel (the cards, the karaoke
-    // card, the caption, the bubble, the book, the QR code and the queue
-    // preview), and the widgets it shows over the set while they are visible.
+    // Returns the stage's panels over the set as drawn by its last paint:
+    // every panel that went through drawPanel or recordPanel (the cards, the
+    // karaoke card, the caption, the bubble, the book, the QR code and the
+    // queue preview), and the widgets shown over the set while they are
+    // visible.
     std::vector<party::KeepClear> panelRegions() const
     {
         std::vector<party::KeepClear> regions(layerPanels_);
@@ -8279,9 +8287,9 @@ private:
     }
     // The stage tells the service whether its karaoke panel shows a prepared
     // timing file and for which recording: at once when that changes, and
-    // every 10 s while it shows one, because the service counts a report for
-    // 30 s. The report is a fact the stage owns, so it is a plain timer and
-    // not a job; it does not hold Spotify.
+    // every 10 s while it shows one, because the service treats a report as
+    // valid for 30 s. The report describes the stage's own state, so it runs
+    // on a plain timer and is not a job; it does not hold Spotify.
     QString shownKaraokeTrack() const
     {
         const auto sheet = state_.value(QStringLiteral("karaoke")).toObject();
@@ -8323,26 +8331,27 @@ private:
                     voiceLabel() + (available ? QStringLiteral(" je isključen.") : QStringLiteral(" nije dostupan.")));
     }
     static QString voiceLabel() { return QStringLiteral("govor"); }
-    // Whether a line asked for now would be spoken, as the controller answers
-    // for /reci's input: the voice is in service and free.
+    // Returns whether a line asked for now would be spoken, as the controller
+    // answers for /reci's input: the voice is in service and free.
     bool voiceTakesLine() { return des_ && !party::DesCommand::blocks(des_->lack(sayCommand_.input())); }
-    // The overlay's file name when the request names none.
+    // The overlay's file name when the request does not give one.
     static QString ruleFileName() { return QStringLiteral("des-rules.json"); }
-    // The Magic box commands whose runs are events for the controller, each
+    // The Magic box commands whose runs post events to the controller, each
     // with its input. registerDes() declares the inputs and registerCommands()
     // the commands, both from these bindings.
     const party::DesCommand deliveryCommand_{QStringLiteral("dostava"), QStringLiteral("delivery")};
     const party::DesCommand countdownCommand_{QStringLiteral("odbrojavanje"), QStringLiteral("countdown")};
     const party::DesCommand sayCommand_{QStringLiteral("reci"), QStringLiteral("say")};
-    // /slika asks the service for a photograph, which comes back as a cue on
-    // this input like the ones the service's own rotation chooses.
+    // /slika asks the service for a photograph, and the photograph comes back
+    // as a cue on this input, like the photographs chosen by the service's own
+    // rotation.
     const party::DesCommand photoCommand_{QStringLiteral("slika"), QStringLiteral("photo")};
     // /robot with one input per robot.
     static party::DesCommand robotCommand(int kind)
     {
         return {QStringLiteral("robot"), QStringLiteral("call.") + robotName(kind), robotName(kind)};
     }
-    // The file the engine reads its overlay from: the request's rulesFile, or
+    // Returns the file of the engine's overlay: the request's rulesFile, or
     // des-rules.json beside the commands file. Empty while neither is known.
     QString ruleFile() const
     {
@@ -8365,8 +8374,8 @@ private:
             : QStringLiteral("Pravila iz %1 nisu primijenjena: ").arg(source) + errors.join(QStringLiteral("; "));
         if (desk_) desk_->showNotice(said);
     }
-    // A problem of the controller, as the desk and the console say it. The
-    // engine gives a code and the names involved (qtra::DesProblem).
+    // Returns a problem of the controller as the desk and the console show it.
+    // The engine gives a code and the names involved (qtra::DesProblem).
     static QString croatian(const qtra::DesProblem& problem)
     {
         const QStringList& n = problem.names;
@@ -8397,14 +8406,15 @@ private:
         // A code this stage does not know yet: the engine's own sentence.
         return problem.text;
     }
-    // The agent's overlay, from the stage's run request. The agent gets the
-    // engine's answer as it is, codes and English sentences.
+    // Sets the agent's overlay, from the stage's run request. The agent gets
+    // the engine's answer as it is, codes and English sentences.
     QJsonObject setAgentRules(const QJsonObject& document)
     {
         if (!des_) return {{QStringLiteral("error"), QStringLiteral("The discrete-event controller is unavailable.")}};
         return des_->call(QStringLiteral("overlay"), {{QStringLiteral("source"), QStringLiteral("agent")}, {QStringLiteral("document"), document}});
     }
-    // What the controller holds now, briefly; the whole model on request.
+    // Returns a short summary of the controller's state, and the whole model
+    // on request.
     QJsonObject desStatus() const
     {
         if (!des_) return {{QStringLiteral("error"), QStringLiteral("The discrete-event controller is unavailable.")}};
@@ -8440,8 +8450,8 @@ private:
     }
     QJsonObject desModel() const { return des_ ? des_->status() : desStatus(); }
     // Runs a command line for another program, such as the DJ agent. The
-    // console shows the run under the given sender, and its outcome lands
-    // there. Returns the run's console number, or 0 without a console.
+    // console shows the run under the given sender, together with its outcome.
+    // Returns the run's console number, or 0 without a console.
     qint64 runCommandLine(const QString& line, const QString& sender)
     {
         if (!commands_) return -1;
@@ -8490,12 +8500,14 @@ private:
                 const QString words = call.arguments.simplified();
                 if (words.isEmpty()) { reply(false, QStringLiteral("Napiši posvetu: /posveta Ova je za ekipu iz C-11!")); return; }
                 const bool named = !call.sender.isEmpty() && call.sender != QStringLiteral("Gost") && call.sender != QStringLiteral("Laptop");
-                // Any free robot brings it, EagleRed for preference; the speech answers the run.
+                // Any free robot brings it, EagleRed preferably; the speech
+                // answers the run.
                 if (des_) des_->post(deliveryCommand_.input(), {{QStringLiteral("text"), words}, {QStringLiteral("holdsText"), true}, {QStringLiteral("prefer"), 0}});
                 speakLine((named ? call.sender + QStringLiteral(" šalje posvetu: ") : QStringLiteral("Posveta: ")) + words, reply, &call);
             }, aloud);
-        // A line the voice cannot take still goes on screen, so /reci is never
-        // blocked; aloud says which of the two it will do.
+        // A line that the voice cannot take still goes on screen, so /reci
+        // does not have a blocked hook, and its value (aloud) shows which of
+        // the two it will do.
         add(sayCommand_.name(), {QStringLiteral("say"), QStringLiteral("kazi")}, QStringLiteral("<tekst>"),
             QStringLiteral("DJ izgovara tekst preko pjesme"), speech, {},
             [this](const CommandCall& call, CommandReply reply) {
@@ -8540,8 +8552,8 @@ private:
                 return speech.value(QStringLiteral("enabled")).toBool() ? QStringLiteral("priča") : QStringLiteral("šuti");
             });
         // /vic tells a joke now; /vic uključeno and isključeno switch the
-        // stage's own jokes when it has been quiet for a while. The switch is
-        // the service's autoJokes, read back from its state.
+        // stage's own jokes, told when the stage has been quiet for a while.
+        // The switch is the service's autoJokes, read back from its state.
         const QList<QPair<QStringList, QString>> jokeChoices{{{QString()}, QStringLiteral("tell")},
             {{QStringLiteral("uključeno"), QStringLiteral("uključi"), QStringLiteral("on"), QStringLiteral("da")}, QStringLiteral("on")},
             {{QStringLiteral("isključeno"), QStringLiteral("isključi"), QStringLiteral("off"), QStringLiteral("ne")}, QStringLiteral("off")}};
@@ -8600,7 +8612,8 @@ private:
                     reply(false, QStringLiteral("Odbrojavanje traje od 1 do %1 sekundi.").arg(Countdown::longestSeconds)); return;
                 }
                 const QString finale = (number ? call.arguments.section(QLatin1Char(' '), 1) : call.arguments).simplified();
-                // The run answers when the countdown has the dial; a countdown in progress gives way.
+                // The run answers when the countdown has the dial; a countdown
+                // in progress gives way.
                 const qint64 run = keepRun({call, reply, {}});
                 const auto offer = countdownCommand_.post(des_, call, {{QStringLiteral("run"), run}, {QStringLiteral("seconds"), secondsLeft},
                     {QStringLiteral("finale"), finale.isEmpty() ? QStringLiteral("SADA!") : finale}});
@@ -8609,14 +8622,15 @@ private:
                 reply(false, QStringLiteral("Odbrojavanje nije počelo: ") + party::DesCommand::refusal(offer) + QLatin1Char('.'));
             });
         // /slika shows a photograph from the book: any other than the one on
-        // screen, or the next or previous in the book's order. It also switches
-        // the photographs on and off and tells which. The switch is the
-        // service's bookEnabled, read back from its state.
-        // A photograph whose cue would only wait for what will not come by
-        // itself, such as the scene's condition, is not asked of the service.
-        // A busy stage centre does not block it: the photograph waits for it.
-        // The switch and the status are the service's and never post to the
-        // photo input, so a blocked input does not mark them.
+        // screen, or the next or previous in the book's order. It also
+        // switches the photographs on and off and reports the switch's state.
+        // The switch is the service's bookEnabled, read back from its state. A
+        // photograph whose cue would only wait for elements that will not
+        // become available on their own, such as the scene's condition, is not
+        // requested from the service. A busy stage centre does not block it:
+        // the photograph waits for the centre. The switch and the status are
+        // the service's and do not post to the photo input, so a blocked input
+        // does not mark them.
         const QList<QPair<QStringList, QString>> photoChoices{{{QString()}, QStringLiteral("show")},
             {{QStringLiteral("iduća"), QStringLiteral("sljedeća"), QStringLiteral("next")}, QStringLiteral("next")},
             {{QStringLiteral("prethodna"), QStringLiteral("prošla"), QStringLiteral("previous")}, QStringLiteral("previous")},
@@ -8718,7 +8732,8 @@ private:
                 return named(sceneValue("audioStyle").toString(), {{QStringLiteral("city"), QStringLiteral("grad")},
                     {QStringLiteral("waterfall"), QStringLiteral("slap")}, {QStringLiteral("ring"), QStringLiteral("prsten")}});
             });
-        // The song props and their Croatian names come from booth/plugins/song-themes.json.
+        // The song props and their Croatian names come from
+        // booth/plugins/song-themes.json.
         QList<QPair<QStringList, QString>> motifs;
         for (const auto& theme : booth::songThemes()) motifs.append({{theme.name, theme.id}, theme.id});
         motifs.append({{QStringLiteral("auto")}, QStringLiteral("auto")});
@@ -8739,18 +8754,19 @@ private:
                           {QStringLiteral("trackUid"), uid}, {QStringLiteral("theme"), theme}})}},
                       QStringLiteral("Motiv do kraja pjesme: ") + call.arguments.simplified(), reply);
             }, [this, sceneValue, motifs] {
-                // A chosen motif lasts until the song ends; otherwise the song picks.
+                // A chosen motif lasts until the song ends; otherwise the
+                // song's title picks the motif.
                 const auto cue = sceneValue("songVisual").toObject();
                 if (text(cue, "trackUid") != text(state_.value(QStringLiteral("nowPlaying")).toObject(), "uid")) return QStringLiteral("auto");
                 for (const auto& [names, value] : motifs) if (value == text(cue, "theme")) return names.first();
                 return QStringLiteral("auto");
             }, [this](const QString&) {
-                // Every choice, auto too, binds to the song playing.
+                // Every choice, auto included, binds to the playing song.
                 return text(state_.value(QStringLiteral("nowPlaying")).toObject(), "uid").isEmpty() ? QStringLiteral("pjesma koja svira") : QString();
             });
-        // The scene's energy and the robots' size are numbers in a range, which
-        // the commands take in percent: the number itself, or a step from the
-        // value now (party::NumberRange).
+        // The scene's energy and the robots' size are numbers in a range, and
+        // the commands take them in percent: the number itself, or a step from
+        // the current value (party::NumberRange).
         constexpr int percent = 100;
         const party::NumberRange energies{0, percent, 10};
         const auto energyNow = [this] {
@@ -8778,9 +8794,9 @@ private:
                 if (palette.isEmpty()) { reply(false, QStringLiteral("Odaberi: narančasta ili led.")); return; }
                 scene({{QStringLiteral("palette"), palette}}, QStringLiteral("Paleta: ") + call.arguments.simplified(), reply);
             }, [this] { return palette() == QStringLiteral("ice") ? QStringLiteral("led") : QStringLiteral("narančasta"); });
-        // The robots' size in percent is their share of the largest size the
-        // stage draws them at (GraphicsScale), so 100 is the largest, and the
-        // size they have without a setting is that share of a scale of 1.
+        // The robots' size in percent is their share of their largest drawing
+        // size (GraphicsScale), so 100 is the largest, and their size without
+        // a setting is that share of a scale of 1.
         const party::NumberRange sizes{qRound(GraphicsScale::smallest / GraphicsScale::largest * percent), percent, 5};
         const auto sizeNow = [this] { return qRound(graphicsScale() / GraphicsScale::largest * percent); };
         const auto asPercent = [](int value) { return QStringLiteral("%1 %").arg(value); };
@@ -8796,7 +8812,7 @@ private:
                 return sizes.completions(sizeNow(), asPercent,
                     {QStringLiteral("Veći roboti"), QStringLiteral("Manji roboti"), QStringLiteral("Najveći"), QStringLiteral("Najmanji")});
             }, sizes});
-        // The effects' words, from sceneEffects(), and the word for none.
+        // The effects' words, from sceneEffects(), and the word for no effect.
         const QString noEffect = QStringLiteral("ništa");
         QStringList effectWords{noEffect};
         QList<QPair<QStringList, QString>> effectTable;
@@ -8832,14 +8848,16 @@ private:
                 return shown.isEmpty() ? last : shown.join(QStringLiteral(", ")) + QStringLiteral(" i ") + last;
             });
 
-        // The same guarded dispatch as the shortcuts; the run stays open in the
-        // console until Spotify has confirmed or refused.
-        // The run's console lists what Spotify's rule lacked, and the reply says why.
+        // The same guarded dispatch as the shortcuts; the run stays open in
+        // the console until Spotify has confirmed or refused. The run's
+        // console lists the elements missing for Spotify's rule, and the reply
+        // gives the reason.
         const auto playbackCommand = [this](const Transport& transport, QString started) {
             return [this, &transport, started](const CommandCall& call, CommandReply reply) {
-                // A request still on its way once the wait has lasted says so
-                // (WaitWords); a quick one shows only its outcome, and one
-                // that failed before sending has replied.
+                // A request still on its way once the wait has lasted shows
+                // its wait words (WaitWords); a quick request shows only its
+                // outcome, and a request that failed before sending has
+                // already replied.
                 if (dispatchPlayback(transport, [reply](bool ok, const QString& notice) { reply(ok, notice); }, &call) && transportBusy()) {
                     const quint64 token = transportToken_;
                     QTimer::singleShot(int(scene::Fade::waitSeconds * 1000), this, [this, call, started, token] {
@@ -8850,9 +8868,10 @@ private:
         };
         const auto& [pause, resume, next, previous] = transports();
         Q_UNUSED(resume); // the /pauza row posts the one input both jobs share
-        // Playback rows name the transition they cause, and say why when
-        // Spotify cannot take it now. The blocked hook reads Spotify's state
-        // as the controller has it; the stage reports it first.
+        // Playback rows show the transition they cause, and the missing
+        // element when Spotify cannot take the command now. The blocked hook
+        // reads Spotify's state as the controller has it, and the stage
+        // reports that state first.
         const auto playbackBlocked = [this](const party::DesCommand& command) {
             return [this, hook = command.blockedHook(des_)](const QString& argument) { reportSpotify(); return hook(argument); };
         };
@@ -8916,8 +8935,8 @@ private:
         return problems.join(QStringLiteral("; "));
     }
     // Runs a declared command's steps. Each step announces itself in the
-    // console when it starts, commands it runs appear nested under this run,
-    // and this run answers once its last step has answered.
+    // console when it starts, the commands run by a step appear nested under
+    // this run, and this run answers once its last step has answered.
     void runSteps(const QJsonArray& steps, const party::CommandCall& call, party::CommandReply reply)
     {
         const auto fill = [call](QString words) {
