@@ -558,7 +558,7 @@ Origin: Laptop; 17/11/2026, 02:51:31 Europe/Zagreb; event 192; requestId `3b8d35
 
 > escape ništa, nema tog da nije otvoren
 
-Outcome: The panel remains open and Escape no longer hides it. Later176 assigns Escape a different, limited role: recall an unprocessed message. See [decision](#native-interface).
+Outcome: The panel stays open, and Escape does not hide it. Chat 176 later gave Escape a different, limited role: it recalls a message that has not been processed yet. See [Native interface](#native-interface).
 
 ### Chat 66
 
@@ -566,7 +566,7 @@ Origin: Laptop; 17/11/2026, 02:52:16 Europe/Zagreb; event 193; requestId `b266de
 
 > pošalji poruku (enter)ž
 
-Outcome: The send button was changed to the explicit Croatian label “Pošalji poruku (Enter)”. See [decision](#native-interface).
+Outcome: The send button shows the explicit Croatian label “Pošalji poruku (Enter)”. See [Native interface](#native-interface).
 
 ### Chat 67
 
@@ -574,7 +574,7 @@ Origin: Laptop; 17/11/2026, 02:52:26 Europe/Zagreb; event 194; requestId `cd51b9
 
 > nit za tekst gumba za slanje
 
-Outcome: The send button was changed to the explicit Croatian label “Pošalji poruku (Enter)”. See [decision](#native-interface).
+Outcome: The send button shows the explicit Croatian label “Pošalji poruku (Enter)”. See [Native interface](#native-interface).
 
 ### Chat 71
 
@@ -582,7 +582,7 @@ Origin: Laptop; 17/11/2026, 02:52:34 Europe/Zagreb; event 198; requestId `1f9523
 
 > nego ajmoooo antonio čeka
 
-Outcome: The audience was waiting and did not receive the promised lyrics/note performance. These are failure reports, not successful karaoke turns. See [decision](#karaoke-and-spoken-dedications).
+Outcome: Chats 71, 81, 96, 97 and 98 report that the audience waited for the promised performance with lyrics and notes and did not get it. The inventory records each of them as a report of a failed karaoke turn. See [Karaoke and spoken dedications](#karaoke-and-spoken-dedications).
 
 ### Chat 74
 
@@ -590,7 +590,7 @@ Origin: Laptop; 17/11/2026, 02:55:18 Europe/Zagreb; event 201; requestId `d9582b
 
 > nisi se još spojio na spotify kako treba, svira denis & denis a gore piše balašević. napravi da taj spajanje & setup dio bude gotova skripta, ne da to mora riješavati aktivno LLM.
 
-Outcome: A reusable reconnect helper and active-device observation were implemented. Stale metadata is cleared on disconnect. Post-party unexpected playback209 is a separate unresolved report. See [decision](#spotify-observation-and-transport).
+Outcome: A reusable reconnect helper was implemented, and the service observes the active device. Stale metadata is cleared on disconnect. The unexpected playback after the party (chat 209) is a separate, unresolved report. See [Spotify observation and transport](#spotify-observation-and-transport).
 
 ### Chat 76
 
@@ -598,7 +598,7 @@ Origin: Laptop; 17/11/2026, 02:56:32 Europe/Zagreb; event 204; requestId `f04d60
 
 > "ovdje se pojavljuju pjesme" bi trebalo hoverati preko razgovora (naglasak na stabilnosti vertikaln, ne konstantno uzimati prostor ako poruka nije ime pjesme
 
-Outcome: Song suggestions became a floating popup over the transcript rather than permanently consuming its height. A larger result area is requested later in175. See [decision](#native-interface).
+Outcome: Song suggestions became a popup that floats over the conversation, so the conversation keeps its full height. Chat 175 later asked for a larger result area. See [Native interface](#native-interface).
 
 ### Chat 81
 
@@ -608,7 +608,7 @@ Origin: Laptop; 17/11/2026, 03:01:39 Europe/Zagreb; event 217; requestId `b532c2
 >
 > LAŽI I OBMANE!!
 
-Outcome: The audience was waiting and did not receive the promised lyrics/note performance. These are failure reports, not successful karaoke turns. See [decision](#karaoke-and-spoken-dedications).
+Outcome: Chats 71, 81, 96, 97 and 98 report that the audience waited for the promised performance with lyrics and notes and did not get it. The inventory records each of them as a report of a failed karaoke turn. See [Karaoke and spoken dedications](#karaoke-and-spoken-dedications).
 
 ### Chat 82
 
@@ -616,7 +616,7 @@ Origin: Laptop; 17/11/2026, 03:02:06 Europe/Zagreb; event 218; requestId `ac0912
 
 > i rekao sam da fotke budu u punom planu, ne ovako sprešane
 
-Outcome: Photo treatment evolved to 75% of the free pane, centered, with captions over the image and the visualizer visible around it. These revisions were deployed;153 later turned photos off. See [decision](#visuals-and-photographs).
+Outcome: After several revisions, a photo took 75% of the free pane, centered, with its caption over the image and the visualizer visible around it. These revisions were deployed, and chat 153 later turned photos off. See [Visuals and photographs](#visuals-and-photographs).
 
 ### Chat 83
 
@@ -624,7 +624,7 @@ Origin: Laptop; 17/11/2026, 03:02:17 Europe/Zagreb; event 219; requestId `5a44b7
 
 > neka se visualizer vidi kad nema fotke, fotke imaju prioritet
 
-Outcome: Photo treatment evolved to 75% of the free pane, centered, with captions over the image and the visualizer visible around it. These revisions were deployed;153 later turned photos off. See [decision](#visuals-and-photographs).
+Outcome: After several revisions, a photo took 75% of the free pane, centered, with its caption over the image and the visualizer visible around it. These revisions were deployed, and chat 153 later turned photos off. See [Visuals and photographs](#visuals-and-photographs).
 
 ### Chat 86
 
@@ -632,7 +632,7 @@ Origin: Laptop; 17/11/2026, 03:03:32 Europe/Zagreb; event 222; requestId `b4262c
 
 > gdje su nestali roboti koji lete? kad si se riješio mobiusa, nisi trebao njih ubiti
 
-Outcome: Flying robots were restored and retained while replacing the Möbius visualizer. See [decision](#visuals-and-photographs).
+Outcome: The flying robots were restored, and they stayed when the Möbius visualizer was replaced. See [Visuals and photographs](#visuals-and-photographs).
 
 ### Chat 88
 
@@ -640,7 +640,7 @@ Origin: Laptop; 17/11/2026, 03:06:10 Europe/Zagreb; event 232; requestId `fa9c30
 
 > još malo veće fotke, pinkicu, 3/4 horizontalnog prostora
 
-Outcome: Photo treatment evolved to 75% of the free pane, centered, with captions over the image and the visualizer visible around it. These revisions were deployed;153 later turned photos off. See [decision](#visuals-and-photographs).
+Outcome: After several revisions, a photo took 75% of the free pane, centered, with its caption over the image and the visualizer visible around it. These revisions were deployed, and chat 153 later turned photos off. See [Visuals and photographs](#visuals-and-photographs).
 
 ### Chat 90
 
@@ -648,7 +648,7 @@ Origin: Laptop; 17/11/2026, 03:07:01 Europe/Zagreb; event 234; requestId `357532
 
 > pripremi rasputina s prigodnim vizualima. posveta: arijan
 
-Outcome: Cancelled by 141 after unsuccessful live karaoke/dedication delivery. See [decision](#karaoke-and-spoken-dedications).
+Outcome: Chat 141 cancelled this request after the live karaoke and dedication attempts had failed. See [Karaoke and spoken dedications](#karaoke-and-spoken-dedications).
 
 ### Chat 91
 
@@ -656,7 +656,7 @@ Origin: Laptop; 17/11/2026, 03:08:33 Europe/Zagreb; event 235; requestId `de6456
 
 > možeš mi uživo prikazivati lyricse pjesme u tijeku
 
-Outcome: Asked for live lyrics for whichever song was currently playing. Root inspected Spotify's own lyrics control and found it unavailable for that current recording; no usable live lyric display was delivered. This is an unmet outcome distinct from the specific Rasputin requests 90/92, though it shares the failed karaoke preparation sequence. See [decision](#karaoke-and-spoken-dedications).
+Outcome: The sender asked for live lyrics of whichever song was playing. Root inspected Spotify's own lyrics control and found it unavailable for the recording that was playing, and a usable display of live lyrics was not delivered. This request remained unmet. It is separate from the Rasputin requests 90 and 92, although it was part of the same failed karaoke preparation. See [Karaoke and spoken dedications](#karaoke-and-spoken-dedications).
 
 ### Chat 92
 
@@ -664,7 +664,7 @@ Origin: Laptop; 17/11/2026, 03:09:17 Europe/Zagreb; event 237; requestId `b9c88c
 
 > drugim riječima: rasputin je isto karaoke zahtjev. ALI ZAPRAVO!
 
-Outcome: Cancelled by 141 after unsuccessful live karaoke/dedication delivery. See [decision](#karaoke-and-spoken-dedications).
+Outcome: Chat 141 cancelled this request after the live karaoke and dedication attempts had failed. See [Karaoke and spoken dedications](#karaoke-and-spoken-dedications).
 
 ### Chat 93
 
@@ -672,7 +672,7 @@ Origin: Laptop; 17/11/2026, 03:10:17 Europe/Zagreb; event 238; requestId `4354c1
 
 > daj neki vizualni feedback onom koji je napisao poruku da razmišljaš o njegovoj poruci
 
-Outcome: Initial processing dots were deployed during the party. The later structural requests 264, 265, 266 are now delivered as durable work states with real outcome/evidence and preserved historical acceptance uncertainty. See [decision](#listener-and-queue-events).
+Outcome: Processing dots were deployed during the party as a first version. The later structural requests 264, 265 and 266 were delivered as durable work states: a completed state records its real outcome and evidence, and the migrated records keep their unknown historical acceptance times. See [Listener and queue events](#listener-and-queue-events).
 
 ### Chat 96
 
@@ -680,7 +680,7 @@ Origin: Laptop; 17/11/2026, 03:15:07 Europe/Zagreb; event 242; requestId `95478d
 
 > , gdje su stihovi?
 
-Outcome: The audience was waiting and did not receive the promised lyrics/note performance. These are failure reports, not successful karaoke turns. See [decision](#karaoke-and-spoken-dedications).
+Outcome: Chats 71, 81, 96, 97 and 98 report that the audience waited for the promised performance with lyrics and notes and did not get it. The inventory records each of them as a report of a failed karaoke turn. See [Karaoke and spoken dedications](#karaoke-and-spoken-dedications).
 
 ### Chat 97
 
@@ -688,7 +688,7 @@ Origin: Laptop; 17/11/2026, 03:15:21 Europe/Zagreb; event 243; requestId `b608d3
 
 > <- antonio je nestrpljiv
 
-Outcome: The audience was waiting and did not receive the promised lyrics/note performance. These are failure reports, not successful karaoke turns. See [decision](#karaoke-and-spoken-dedications).
+Outcome: Chats 71, 81, 96, 97 and 98 report that the audience waited for the promised performance with lyrics and notes and did not get it. The inventory records each of them as a report of a failed karaoke turn. See [Karaoke and spoken dedications](#karaoke-and-spoken-dedications).
 
 ### Chat 98
 
@@ -696,7 +696,7 @@ Origin: Laptop; 17/11/2026, 03:15:33 Europe/Zagreb; event 244; requestId `29ee17
 
 > antonio: aaaaaaahh
 
-Outcome: The audience was waiting and did not receive the promised lyrics/note performance. These are failure reports, not successful karaoke turns. See [decision](#karaoke-and-spoken-dedications).
+Outcome: Chats 71, 81, 96, 97 and 98 report that the audience waited for the promised performance with lyrics and notes and did not get it. The inventory records each of them as a report of a failed karaoke turn. See [Karaoke and spoken dedications](#karaoke-and-spoken-dedications).
 
 ### Chat 101
 
@@ -704,7 +704,7 @@ Origin: Laptop; 17/11/2026, 03:16:34 Europe/Zagreb; event 247; requestId `2a7b71
 
 > nije, sad su preko cijelog ekrana, nisi računao desni panel. 3/4 od slobodnog
 
-Outcome: Photo treatment evolved to 75% of the free pane, centered, with captions over the image and the visualizer visible around it. These revisions were deployed;153 later turned photos off. See [decision](#visuals-and-photographs).
+Outcome: After several revisions, a photo took 75% of the free pane, centered, with its caption over the image and the visualizer visible around it. These revisions were deployed, and chat 153 later turned photos off. See [Visuals and photographs](#visuals-and-photographs).
 
 ### Chat 103
 
@@ -714,7 +714,7 @@ Origin: Laptop; 17/11/2026, 03:17:28 Europe/Zagreb; event 250; requestId `a2e74c
 >
 > (i nekim hrvatskim koji nije sranje)
 
-Outcome: Cancelled by 141 after unsuccessful live karaoke/dedication delivery. See [decision](#karaoke-and-spoken-dedications).
+Outcome: Chat 141 cancelled this request after the live karaoke and dedication attempts had failed. See [Karaoke and spoken dedications](#karaoke-and-spoken-dedications).
 
 ### Chat 105
 
@@ -722,7 +722,7 @@ Origin: Laptop; 17/11/2026, 03:18:18 Europe/Zagreb; event 252; requestId `1ff742
 
 > je, al sada se ne vidi visualizer iza. dimenzija slike je ok
 
-Outcome: Photo treatment evolved to 75% of the free pane, centered, with captions over the image and the visualizer visible around it. These revisions were deployed;153 later turned photos off. See [decision](#visuals-and-photographs).
+Outcome: After several revisions, a photo took 75% of the free pane, centered, with its caption over the image and the visualizer visible around it. These revisions were deployed, and chat 153 later turned photos off. See [Visuals and photographs](#visuals-and-photographs).
 
 ### Chat 107
 
@@ -730,7 +730,7 @@ Origin: Laptop; 17/11/2026, 03:18:54 Europe/Zagreb; event 254; requestId `c49c83
 
 > animiraj malo skrolanje poruka, i periodički (~20s) skrolaj na dno ako nema aktivnosti. glatko
 
-Outcome: Smooth scrolling and a20-second idle return were deployed. The20-second value is superseded by 185's roughly two-minute quiet interval. See [decision](#native-interface).
+Outcome: Smooth scrolling and a return to the bottom after 20 idle seconds were deployed. Chat 185 later replaced the 20 seconds with a quiet interval of about two minutes. See [Native interface](#native-interface).
 
 ### Chat 110
 
@@ -738,7 +738,7 @@ Origin: Laptop; 17/11/2026, 03:29:33 Europe/Zagreb; event 263; requestId `fc712d
 
 > što je ovo bilo??? tts se ništa nije čuo, neka paralelna glazba se čula na čas. TTS objava mora biti uz snaž
 
-Outcome: The audience reported inaudible TTS and briefly competing music, then required a strong music mute. Technical process completion did not establish an audible announcement. See [decision](#karaoke-and-spoken-dedications).
+Outcome: The audience reported that the TTS was inaudible and that other music briefly played at the same time, and then asked for the music to be muted firmly. A completed speech process did not show that the announcement was audible. See [Karaoke and spoken dedications](#karaoke-and-spoken-dedications).
 
 ### Chat 111
 
@@ -746,7 +746,7 @@ Origin: Laptop; 17/11/2026, 03:29:39 Europe/Zagreb; event 264; requestId `1d6f44
 
 > snažan mute glazbe
 
-Outcome: The audience reported inaudible TTS and briefly competing music, then required a strong music mute. Technical process completion did not establish an audible announcement. See [decision](#karaoke-and-spoken-dedications).
+Outcome: The audience reported that the TTS was inaudible and that other music briefly played at the same time, and then asked for the music to be muted firmly. A completed speech process did not show that the announcement was audible. See [Karaoke and spoken dedications](#karaoke-and-spoken-dedications).
 
 ### Chat 112
 
@@ -754,7 +754,7 @@ Origin: Laptop; 17/11/2026, 03:30:00 Europe/Zagreb; event 265; requestId `dd5eb0
 
 > UX nit: kad pošaljem poruku, view poruka skoči prema gore, trebao bi ostati uz dno
 
-Outcome: The own-send jump was fixed by following Qt's settled document height, including delayed layout and poll-before-POST races. The regression and live deployment passed. See [decision](#native-interface).
+Outcome: The conversation view jumped up when the sender posted a message. The fix keeps the view at the bottom by following the document height once Qt's layout has settled, and it also handles a delayed layout and a poll that returns before the POST. The regression test and the check of the live deployment passed. See [Native interface](#native-interface).
 
 ### Chat 113
 
@@ -762,7 +762,7 @@ Origin: Laptop; 17/11/2026, 03:32:06 Europe/Zagreb; event 266; requestId `b1068f
 
 > zašto je stao playback?
 
-Outcome: A manual resume was overridden during a faulty handoff. This failure establishes the requirement to re-read current playback and respect newer human actions before any transport command. See [decision](#spotify-observation-and-transport).
+Outcome: A faulty handoff overrode a manual resume. Because of this failure, the DJ must read the current playback again and respect newer human actions before it sends any transport command. See [Spotify observation and transport](#spotify-observation-and-transport).
 
 ### Chat 114
 
@@ -770,7 +770,7 @@ Origin: Laptop; 17/11/2026, 03:32:55 Europe/Zagreb; event 269; requestId `1fd42e
 
 > ja sam ručno stisnuo play
 
-Outcome: A manual resume was overridden during a faulty handoff. This failure establishes the requirement to re-read current playback and respect newer human actions before any transport command. See [decision](#spotify-observation-and-transport).
+Outcome: A faulty handoff overrode a manual resume. Because of this failure, the DJ must read the current playback again and respect newer human actions before it sends any transport command. See [Spotify observation and transport](#spotify-observation-and-transport).
 
 ### Chat 115
 
@@ -778,7 +778,7 @@ Origin: Laptop; 17/11/2026, 03:34:20 Europe/Zagreb; event 270; requestId `9b191e
 
 > i sad si ga ti prekinuo, tupane. provjeri state prije nego djeluješ
 
-Outcome: A manual resume was overridden during a faulty handoff. This failure establishes the requirement to re-read current playback and respect newer human actions before any transport command. See [decision](#spotify-observation-and-transport).
+Outcome: A faulty handoff overrode a manual resume. Because of this failure, the DJ must read the current playback again and respect newer human actions before it sends any transport command. See [Spotify observation and transport](#spotify-observation-and-transport).
 
 ### Chat 119
 
@@ -786,7 +786,7 @@ Origin: Laptop; 17/11/2026, 03:36:37 Europe/Zagreb; event 277; requestId `3c8c66
 
 > ovo se desinkroniziralo, daj opet
 
-Outcome: Cancelled by 141 after unsuccessful live karaoke/dedication delivery. See [decision](#karaoke-and-spoken-dedications).
+Outcome: Chat 141 cancelled this request after the live karaoke and dedication attempts had failed. See [Karaoke and spoken dedications](#karaoke-and-spoken-dedications).
 
 ### Chat 120
 
@@ -794,7 +794,7 @@ Origin: Laptop; 17/11/2026, 03:36:41 Europe/Zagreb; event 278; requestId `510bd1
 
 > brzo odma sada odma
 
-Outcome: Cancelled by 141 after unsuccessful live karaoke/dedication delivery. See [decision](#karaoke-and-spoken-dedications).
+Outcome: Chat 141 cancelled this request after the live karaoke and dedication attempts had failed. See [Karaoke and spoken dedications](#karaoke-and-spoken-dedications).
 
 ### Chat 121
 
