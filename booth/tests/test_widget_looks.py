@@ -1,5 +1,5 @@
-"""The stage, its desk and the dance change a widget's look, everything the
-widget shows apart from its own painting, only through showLook, and they
+"""The stage, its desk and the dance change a widget's look (everything shown
+by the widget apart from its own painting) only through showLook, and they
 stack widgets only through raiseInOrder (booth/stage/widget_looks.h).
 showLook writes a widget's style sheet, text, plain text, HTML and tooltip
 only when the new value differs from the widget's current one, and it

@@ -464,7 +464,7 @@ class DedicationAudio:
                     'attention': attention[:self.PREPARATION_LIMIT + 1]}
 
     def pending_work(self):
-        """List the work that a service reload would cut short: speech in
+        """List the work that would be cut short by a service reload: speech in
         progress, queued jobs, and dedications being prepared or prepared for
         a coming song. Their temporary audio files and the lowered Spotify
         level belong to this process image, so a reload waits until this list

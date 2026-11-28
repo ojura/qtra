@@ -1,6 +1,8 @@
 """This module renders a Croatian voice rehearsal into files, without
 playback. The command-line tool (booth/render_voice.py) runs it under an
-audit hook that limits the processes it may start and the files it may open."""
+audit hook that refuses network connections, media devices, links, changes
+of the working directory, file writes outside the private folder and the
+export directory, and every process start except the reviewed commands."""
 from __future__ import annotations
 
 from array import array
