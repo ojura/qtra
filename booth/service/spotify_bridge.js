@@ -748,8 +748,8 @@
                 && observed.progressMs <= Math.max(0, status.observedAt - dispatchedAt) + 1000) {
               outcome = 'restarted';
             }
-            // transport identifies the state against which the outcome was
-            // confirmed: Harmony's, or that of the desktop client's own player.
+            // transport identifies the state that confirmed the outcome:
+            // Harmony's, or that of the desktop client's own player.
             if (outcome) return {ok: true, action: 'skip', direction, changed: true, outcome,
               fromUid: expectedCurrentUid, toUid: observed.uid, device: target, before, dispatchedAt, status,
               transport: desktop ? 'desktop' : 'harmony'};

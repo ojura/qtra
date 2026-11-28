@@ -1348,8 +1348,8 @@ class Party:
         # The desktop client does not have a Harmony controller, so the bridge
         # confirms a skip there against the desktop player's own state. The
         # service accepts that state only for a skip with transport 'desktop'
-        # in the native mode, in which the service reaches the client over the
-        # client's own debugging connection.
+        # in the native mode. In that mode the service reaches the desktop
+        # client over the client's own debugging connection.
         desktop = (isinstance(result, dict) and result.get('transport') == 'desktop'
                    and getattr(self.client, 'mode', None) == 'native')
         valid = (isinstance(result, dict) and result.get('ok') is True and result.get('action') == 'skip'
@@ -1731,11 +1731,12 @@ class Party:
             track = json.loads(pending['track'])
             uid = track.get('uid')
             restoring = pending['status'] == 'removed'
-            # Spotify Connect can leave a song out of the queue for longer
-            # than the grace period after which a missing request is marked
-            # removed. When the exact same occurrence (its UID) appears again
-            # in the queue or as the current track, its request is restored,
-            # and the service does not send another copy.
+            # The service marks a queued request removed when Spotify's queue
+            # has left it out for at least 10 s over two or more observations,
+            # and Spotify Connect can leave a song out of its queue for longer
+            # than that. When the exact same occurrence (its UID) appears
+            # again in the queue or as the current track, its request is
+            # restored, and the service does not send another copy.
             if restoring and not (uid and (uid in by_uid or (uri and uid == current.get('uid')))):
                 continue
             # Spotify may relink a catalogue URI when a track starts, so a

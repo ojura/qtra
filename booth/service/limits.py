@@ -9,7 +9,7 @@ GUEST_INPUT = {
     'message': {'longest': 1500},
     # A song described in words, for a search by meaning.
     'description': {'shortest': 3, 'longest': 1500},
-    # The name under which a guest or the desk sends a message or a request.
+    # A guest or the desk sends a message or a request under this name.
     'name': {'longest': 60},
     # A request's dedication; the service shortens a longer one to this length.
     'dedication': {'longest': 280},
