@@ -1,9 +1,10 @@
 #include "agent/coverage_manifest.h"
 
-// The folder beside the executable that holds its coverage manifests. Its one
-// statement is RUNTIME_AGENT_COVERAGE_FOLDER in CMakeLists.txt, which passes it
-// to this file; a build that compiles it without that definition is refused
-// here, not given a second copy of the name.
+// The name of the folder beside the executable that holds its coverage
+// manifests is defined once, as RUNTIME_AGENT_COVERAGE_FOLDER in
+// CMakeLists.txt, and CMakeLists.txt passes it to this file. Compiling this
+// file without that definition fails here, and the file does not keep a
+// fallback copy of the name.
 #ifndef RUNTIME_AGENT_COVERAGE_FOLDER
 #error "RUNTIME_AGENT_COVERAGE_FOLDER is set by CMakeLists.txt for this file"
 #endif
@@ -41,8 +42,9 @@ CoverageDecision readCoverageManifest(const QString& manifestPath,
         return decision;
     }
 
-    // One report per target the build analysed, under the build id they all
-    // describe.
+    // The manifest holds one report for each target analysed by the build,
+    // and one build id for all of them. The build id is copied into the
+    // target's report.
     const QJsonObject manifest = document.object();
     const QJsonObject targets = manifest.value(QStringLiteral("targets")).toObject();
     QJsonObject report = targets.value(target).toObject();
@@ -57,8 +59,9 @@ CoverageDecision readCoverageManifest(const QString& manifestPath,
     decision.target = report.value(QStringLiteral("target")).toString();
     decision.manifestBuildId = report.value(QStringLiteral("buildId")).toString();
 
-    // Identity first. A verdict about another build describes another binary's
-    // entries and offsets, and agreeing with it would be worse than having none.
+    // The build id is checked first. A verdict about another build describes
+    // the entries and offsets of another binary, and acting on it would be
+    // worse than having no verdict.
     if (decision.manifestBuildId.isEmpty() || objectBuildId.isEmpty()
         || decision.manifestBuildId != objectBuildId) {
         decision.allow = false;
@@ -83,8 +86,8 @@ CoverageDecision readCoverageManifest(const QString& manifestPath,
         return decision;
     }
 
-    // Past this point the verdict is about this binary and this function, so
-    // what it says about them can be read.
+    // From here on the verdict is about this binary and this function, so its
+    // fields apply to them.
     decision.describesThisTarget = true;
 
     const QJsonObject domain =
@@ -142,10 +145,11 @@ bool authorizesLiveTextWrite(const CoverageDecision& decision, QString& error)
         return false;
     }
 
-    // The write happens because this thread is the only one that reaches the
-    // target, and that claim comes from the manifest. A claim that was only
-    // observed does not support it: having seen one thread arrive says nothing
-    // about one that arrives under a condition nobody exercised.
+    // A write at a request boundary relies on the manifest's claim that the
+    // patching thread is the only thread that reaches the target. A claim
+    // that was only observed does not support the write: a run that saw one
+    // thread arrive does not show which threads arrive under conditions that
+    // the run did not exercise.
     if (!decision.authorizesRequestBoundary) {
         error = QStringLiteral(
             "the recorded claim about which threads reach this function is %1, which "
@@ -160,8 +164,9 @@ bool authorizesLiveTextWrite(const CoverageDecision& decision, QString& error)
 
 QString coverageManifestPath(const QString& buildId)
 {
-    // The running executable's own directory, which /proc names even after a
-    // rebuild has replaced the file, followed by " (deleted)".
+    // /proc/self/exe still links to the running executable's path after a
+    // rebuild has replaced the file, and then appends " (deleted)" to it. The
+    // suffix is removed to get the executable's directory.
     QString executable = QFile::symLinkTarget(QStringLiteral("/proc/self/exe"));
     executable.remove(QRegularExpression(QStringLiteral(" \\(deleted\\)$")));
     return QStringLiteral("%1/%2/%3.json")
@@ -171,8 +176,9 @@ QString coverageManifestPath(const QString& buildId)
 
 CoverageEvidence& CoverageEvidence::instance()
 {
-    // Never destroyed, like the registry that owns patched entries, and for the
-    // same reason: what it describes outlives everything that asks about it.
+    // Never deleted, like PatchRegistry: the gateways described by the held
+    // verdicts stay in place until the process ends, so the verdicts have to
+    // stay available to every later request.
     static CoverageEvidence* const evidence = new CoverageEvidence();
     return *evidence;
 }

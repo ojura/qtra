@@ -1,14 +1,16 @@
 #pragma once
 
-// What the build decided about replacing a function, read back at runtime.
+// Reads back at run time the build's verdict on replacing a function.
 //
-// Whether replacing a function reaches every call is settled while compiling
-// and gone from the optimized binary afterwards. The build writes that decision
-// down; this reads it and refuses to act on a decision about a different build.
+// Whether replacing a function reaches every call can be determined while the
+// program is compiled, and the optimized binary does not contain the
+// information needed for it. The build writes its verdict for each function
+// into a coverage manifest. The functions here read the manifest and refuse
+// to act on a verdict about a different build.
 //
-// The check is identity, not trust. A manifest naming a build id other than the
-// running one describes some other binary, and its verdict says nothing about
-// the offsets and entries in this one.
+// The check compares build ids. A manifest that records a build id other than
+// that of the object containing the target describes some other binary, and
+// its verdict does not apply to the offsets and entries in this one.
 
 #include <QHash>
 #include <QJsonObject>
@@ -17,30 +19,36 @@
 namespace runtime_agent {
 
 struct CoverageDecision {
-    // Whether this verdict is about this build and this function. False for a
-    // missing or unreadable manifest, a different build id, and a different
-    // target. Separate from allow, because those are refusals no caller may
-    // accept its way past: they mean nothing was decided about the entry that
+    // Whether this verdict is about this build and this function. False when
+    // the manifest is missing or unreadable, or records a different build id
+    // or a different target. It is kept apart from allow because
+    // authorizesLiveTextWrite refuses when it is false, whatever the caller
+    // accepts: the build then did not record a verdict about the entry that
     // is about to be written.
     bool describesThisTarget = false;
 
-    // complete, incomplete or unknown, as the build found it. Empty when no
-    // manifest was found at all, which is its own answer.
+    // "complete", "incomplete" or "unknown", as the build found it. Empty when
+    // the manifest is missing or unreadable or does not report on the target;
+    // present() tells that case apart from the three answers.
     QString coverage;
 
-    // Whether activation may proceed on this evidence.
+    // True when the verdict is about this build and this function and the
+    // coverage is complete, so the replacement may be selected without the
+    // caller accepting incomplete coverage.
     bool allow = false;
 
-    // Why, in terms a caller can act on.
+    // The reason for the answer, written so that a caller can act on it.
     QString reason;
 
-    // Whether the recorded claim about which threads reach the target is strong
-    // enough to stand in for stopping execution. A claim that was only observed
-    // is not: seeing one thread arrive does not rule out another.
+    // Whether the recorded claim about the threads that reach the target is
+    // strong enough for the entry to be written at a request boundary, without
+    // stopping or draining the other threads. A claim that was only observed
+    // is not: one thread seen arriving does not exclude another.
     bool authorizesRequestBoundary = false;
     QString domainStrength;
 
-    // What the manifest named, kept for reporting.
+    // The target and the build id as recorded in the manifest, and the
+    // manifest's report for the target, kept for reporting.
     QString target;
     QString manifestBuildId;
     QJsonObject report;
@@ -48,103 +56,123 @@ struct CoverageDecision {
     [[nodiscard]] bool present() const noexcept { return !coverage.isEmpty(); }
 };
 
-// Reads one target's report from a manifest and checks it describes the
-// object it is about. A manifest is {"buildId": ..., "targets": {symbol:
-// report}} for one object, the host's executable or a loaded module, with the
-// symbol name of each target as its key; PatchService reads the manifest of
-// the object that contains the target, by that object's build id.
+// Reads one target's report from a manifest and checks that the manifest
+// describes the object that contains the target. A manifest covers one
+// object, the host's executable or a loaded module, and has the form
+// {"buildId": ..., "targets": {key: report}}. The key is the target's symbol
+// name, or "<name>@0x<offset>" for a local function found in .symtab
+// (PatchService::coverageFor). PatchService finds the manifest of the object
+// that contains the target by that object's build id.
 //
-// Refuses on anything it cannot establish: no manifest, unreadable, a different
-// build id, a different target, or a verdict other than complete. Absence is a
-// refusal because a build that recorded nothing has not been asked the
-// question, and treating silence as approval is the failure this exists to
-// prevent.
+// The answer is a refusal whenever the reading does not establish complete
+// coverage: when the manifest is missing or unreadable, records a different
+// build id, does not report on the target, or reports a coverage other than
+// complete. A missing report is a refusal because the build did not analyse
+// the function then, and the manifest exists so that a function the build did
+// not analyse is not treated as safe to replace.
 [[nodiscard]] CoverageDecision readCoverageManifest(const QString& manifestPath,
                                                     const QString& objectBuildId,
                                                     const QString& target);
 
-// Where the build left the manifest for one build of the executable: a
-// folder beside the running executable, holding one file per build id. The
-// folder's name is RUNTIME_AGENT_COVERAGE_FOLDER, stated once in
-// CMakeLists.txt, which also writes the manifests there. A rebuild writes a new file and leaves the one a running process
-// was built with in place, so the process can still read its own.
+// The path of the manifest for one build id: a file named after the build id
+// in a folder beside the running executable. The folder's name is
+// RUNTIME_AGENT_COVERAGE_FOLDER, defined once in CMakeLists.txt, and the build
+// writes the manifests into that folder. A rebuild writes a new file and
+// leaves the older files in place, so a running process can still read the
+// manifest of its own build.
 //
-// The path is fixed, never taken from whoever asks. Anyone who could name a
-// path could write a manifest with this build id, coverage complete and a
-// declared domain, and the decision would become an input.
+// The path is computed here and is not taken from a request. A client that
+// could choose the path could write a manifest with this build id, complete
+// coverage and a declared caller domain, and so decide the verdict itself.
 [[nodiscard]] QString coverageManifestPath(const QString& buildId);
 
-// The build's decision answers two questions, and which of them a caller has
-// to satisfy depends on what the caller is about to do.
+// The build's verdict answers two questions, one for each function below. A
+// caller asks the question that applies to its next step: selecting a
+// replacement, or writing an entry's bytes.
 
-// Whether this replacement may be the thing that runs.
+// Whether this replacement may be selected to run in place of the function.
 //
-// The question is coverage: whether replacing the function reaches every call.
-// acceptIncompleteCoverage takes a replacement that some callers may not
-// reach, which is the one thing that flag means. A manifest that is missing,
-// about another build or silent about this target leaves coverage unknown,
-// which is the same risk, so the flag accepts that too; the other build's
-// verdict is never used. It applies to any selection, since a replacement that
-// misses callers misses them however it was chosen.
+// The question is coverage: whether replacing the function reaches every
+// call. acceptIncompleteCoverage accepts a replacement that some callers may
+// not reach, and that is all the flag means. A manifest that is missing,
+// describes another build or does not report on this target leaves the
+// coverage unknown, so some callers may be missed in that case too, and the
+// flag accepts it as well; the verdict of another build is not used. The
+// question applies to every way of selecting a replacement, because a
+// replacement that misses callers misses them however it was selected.
 [[nodiscard]] bool admitsReplacementEffect(const CoverageDecision& decision,
                                            bool acceptIncompleteCoverage,
                                            QString& error);
 
-// Whether the target's entry bytes may be rewritten at a request boundary,
-// with nothing stopped.
+// Whether the target's entry bytes may be written at a request boundary,
+// without stopping or draining any thread.
 //
-// The question is the recorded claim about which threads reach the function,
-// which is what stands in for stopping them, so it starts from identity: a
-// manifest about another build or another function claims nothing about this
-// one. Nothing accepts past it: taking a
-// replacement that misses callers is a wrong effect, and writing the entry
-// underneath a thread that is executing it is not the same kind of thing.
+// The answer comes from the recorded claim about the threads that reach the
+// function: when that claim shows that every caller runs on the patching
+// thread, the entry can be written without stopping the other threads. The
+// check first requires that the verdict describes this build and this
+// function (describesThisTarget), because a manifest about another build or
+// another function describes a different entry. acceptIncompleteCoverage does
+// not change this answer, because it accepts a different risk: a replacement
+// that misses callers gives a wrong result, while writing the entry under a
+// thread that is executing it can make that thread run a mix of old and new
+// instructions. When the answer is no, PatchService writes the entry by
+// spin-and-drain (EntryWrite in patch_service.cpp).
 //
-// Asked only by operations that write bytes, which are installing the gateway
-// and recovering from an install that could not finish. Once a gateway exists,
-// choosing what runs is one aligned store into its slot: every call reads the
-// old destination or the new one, both stay valid because nothing is ever
-// unloaded, and no byte of the target changes. A store that reclaimed a
-// generation's code or state would need its own proof that no call is still
-// inside it, which is a different question from this one.
+// PatchService asks this question when it installs or removes a gateway, when
+// it answers patch.check, and when it installs a trap, where the answer says
+// whether the manifest shows every caller on the binding thread
+// (trap_gateway.h). Once a gateway exists, choosing what runs is one aligned
+// store into its slot: every call reads the old destination or the new one,
+// both stay valid because the host does not unload modules, and the target's
+// bytes stay as they are. A store that freed a generation's code or state
+// would need its own proof that every call has left that code, and that is a
+// different question.
 [[nodiscard]] bool authorizesLiveTextWrite(const CoverageDecision& decision,
                                            QString& error);
 
-// The last verdict that described the running binary, kept for the process.
+// For each target, the last verdict that described the running binary, kept
+// for the life of the process.
 //
-// Evidence about a process does not stop being true because the file it came
-// from was replaced. Rebuilding the tree while this one runs leaves a manifest
-// describing a different binary, and refusing on that would let an unrelated
-// build revoke what this build established about itself.
+// A verdict about a binary stays true when the manifest file it came from is
+// replaced or removed. After the tree is rebuilt while the process runs, the
+// manifest found may describe a different binary, and refusing because of it
+// would let an unrelated build withdraw the verdict recorded by this binary's
+// own build.
 //
-// Process-lifetime for the same reason the patched entry's owner is: a gateway
-// outlives whoever installed it, so a successor asking about the same target
-// has to find what the first admission established, and losing it would leave a
-// running gateway that nothing could bind through after a rebuild.
+// It is kept for the life of the process, as PatchRegistry is, because a
+// gateway outlives the module that installed it. A later module that asks
+// about the same target has to find the verdict that admitted the first
+// install; without it, after a rebuild, a bind through the running gateway
+// would be refused.
 //
-// Separate from what a recovery record holds, and for a different reason. This
-// is re-asked on every request and answers what may run. That is never
-// re-asked, and says what one write was made under.
+// A write's admission record (LiveTextWriteAdmission, write_admission.h) is a
+// different record with a different purpose. This verdict is looked up again
+// on every request and decides what may run. An admission record is written
+// once, records what admitted one write, and is not read to decide a later
+// question.
 class CoverageEvidence final {
 public:
-    // The one every adapter shares, allocated once and never destroyed.
+    // The single instance in the process, allocated once and never deleted.
     [[nodiscard]] static CoverageEvidence& instance();
 
-    // Forgets what is held for one target.
+    // Drops the verdict held for one target.
     //
-    // For a test that has to start from nothing. Nothing in the product calls
-    // it: evidence is only ever replaced by a reading that describes the same
-    // binary, and dropping it would be a way to make the next read of a
-    // replaced file authoritative, which is what holding it prevents.
+    // Only tests call it, to start from an empty state. The agent does not: a
+    // held verdict is replaced only by a reading that describes the same
+    // binary. Dropping it would let the next reading of a replaced file
+    // decide, and the verdict is held to prevent exactly that.
     void forget(const QString& target);
 
-    // Records a fresh reading and answers with what now stands for this target.
+    // Records a new reading and returns the verdict that now applies to this
+    // target.
     //
-    // A reading that names this build and this function replaces what is held,
-    // whether it allows or refuses: that is the same binary speaking again, and
-    // a reread that could only ever help would be a cache dressed as evidence.
-    // A reading that names something else, or found nothing, leaves the held
-    // one standing.
+    // A reading that describes this build and this function replaces the held
+    // verdict, whether it allows or refuses. It comes from an analysis of the
+    // same binary, so it can withdraw a verdict as well as grant one. A
+    // reading that describes another build or another target, or found no
+    // manifest, leaves the held verdict in place and returns it; for a target
+    // without a held verdict, it returns the reading itself.
     [[nodiscard]] CoverageDecision refresh(const QString& target,
                                            const CoverageDecision& reading);
 
