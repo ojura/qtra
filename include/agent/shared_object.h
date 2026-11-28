@@ -1,65 +1,75 @@
 #pragma once
 
-// Objects that several modules of one application share, and the identity of
-// the code each module compiled them from.
+// This header lets several modules of one application share an object, and it
+// gives each module's compiled copy of the object's class an identity.
 //
 // One module creates such an object, typically a registry, as a named child of
-// an object the host keeps, and the others find it by name. Every module
-// compiles the object's class in from the header that defines it, so the
-// object has the layout and the inline code of the module that made it, and a
-// module may use only an object made from the same code as its own.
+// an object kept by the host, and the other modules find it by that name.
+// Every module compiles the object's class from the header that defines it, so
+// the object has the layout and the inline code of the module that created
+// it, and a module may use only an object created from the same code as its
+// own.
 //
-// The class states it in its own body, which every member function sees whole,
-// so no order of declarations can be wrong:
+// A shared class declares itself with QTRA_SHARED_OBJECT in its own body.
+// Member functions see the whole class body, so the macro may appear anywhere
+// in it:
 //     class Registry final : public QObject {
 //         QTRA_SHARED_OBJECT("exampleRegistry");
 //         ...
-// and its acquire goes through qtra::join<Class>(host, keeper, create); a class
-// without the statement fails in join with a static_assert saying so.
-// `keeper` is an object of the joining module that lives exactly as long as its
-// join, such as the module's main object: only the caller holds one, and ending
-// the join anywhere else would put each joiner's lifetime into the shared
-// classes themselves.
-// Where join is compiled into a module, the compiler emits a join record into
-// the module: a data object, qtra::detail::JoinRecordOf<Class>::record, which
-// holds the object's name, the defining header's path and a placeholder for the
-// identity. The step that writes the module's interface record, after the link
-// and the same for a CMake build and the build oracle
-// (tools/module_interface.py, write_record), finds each record by its symbol,
-// computes the identity, the digest of what this module's compilation saw of
-// the defining header and of the project headers it includes, after its
-// preprocessor applied every define that reaches them, together with the
-// options that decide type layout, writes it into the placeholder and lists the
-// object with its identity under "shares" in the interface record. The record
-// is constinit, so its bytes, magic and placeholder included, are in the file
-// and nothing overwrites a written identity at load time. A module that
-// includes the header without joining compiles no join and records none, and
-// no module can join without the record. A test build that needs a second
-// identity from the same code, to run two builds of a shared class side by
-// side, puts -DQTRA_SHARED_IDENTITY_VARIANT=<name> on its compile command; the
-// record step adds the name to every identity it computes for that build, so
-// the identity in the module and the one in its interface record stay one.
+// A module obtains the object through qtra::join<Class>(host, keeper, create);
+// for a class without the macro, join fails to compile with a static_assert
+// that says so. `keeper` is an object of the joining module that lives exactly
+// as long as the module's join, such as the module's main object. Only the
+// caller has such an object, and ending the join anywhere else would build the
+// lifetime of every joining module into the shared classes themselves.
 //
-// At run time join reads the module's identity from its own record (a module
-// whose record was never written shares nothing: its placeholder is not an
-// identity, so it gets an object of its own, and a warning says why), finds the
-// host's child of that name and identity, or has `create` make one (and hands
-// it the children of that name and another identity, for a class that can take
-// one over), and records the join in one index the core owns: the application
-// object's child "qtraSharedObjects", which holds an entry per shared object,
+// Where join is compiled into a module, the compiler emits a join record into
+// the module: a data object, qtra::detail::JoinRecordOf<Class>::record, that
+// holds the object's name, the path of the defining header and a placeholder
+// for the identity. After the link, the step that writes the module's
+// interface record (tools/module_interface.py, write_record) finds each join
+// record by its symbol and computes the identity; the step works the same way
+// for a CMake build and for the build oracle. The identity is a digest of the
+// defining header and of the project headers included by it, as this
+// module's compilation saw them after its preprocessor applied every define
+// that reaches them, together with the options that decide type layout. The
+// step writes the identity into the placeholder and lists the object with its
+// identity under "shares" in the interface record. The record is constinit,
+// so all of its bytes, the magic and the placeholder included, are in the
+// file, and the written identity is not overwritten when the module is
+// loaded. A module that includes the header but does not call join does not
+// contain a join record, and a module that calls join always contains one,
+// because join reads the record. A test build that needs a second identity
+// from the same code, to run two builds of a shared class side by side, puts
+// -DQTRA_SHARED_IDENTITY_VARIANT=<name> on its compile command. The record
+// step adds that name to every identity it computes for that build, so the
+// identity in the module and the identity in its interface record stay equal.
+//
+// At run time, join reads the module's identity from the module's own record.
+// A module whose record was never written does not share the object: its
+// placeholder is not an identity, so the module gets an object of its own,
+// and a warning says why. join then finds the host's child with that name and
+// identity, or has `create` make one. `create` receives the children with that
+// name and another identity, so a class that can take one of them over can do
+// so. Finally join records the join in the core's index of shared objects, the
+// application object's child "qtraSharedObjects". The index holds one entry
+// per shared object,
 //     qtraShared <identity> <object name>
-// deleted as that object is destroyed, and under each entry a child per join,
+// and the entry is deleted when the object is destroyed. Under each entry it
+// holds one child per join,
 //     qtraJoiner <path of the joining module's file>
-// deleted as its keeper is destroyed, whatever the keeper's or the object's own
-// teardown disconnects (detail::endWith). Readers start from the index, so the
-// cost is the number of shared objects and joins: the host's module.list
-// reports each module's shares and whether an object is split (one name, two
-// identities, each with joiners), and agentctl reads the index with
-// object.tree to plan a change in which every joiner of an object changes in
-// the same step, rebuilding the ones that stay from their interface record's
-// sources. A keeper that outlives its module's release leaves its join behind;
-// agentctl and the host report such a join as a fault of that module. A change to a shared class costs one joint reload,
-// which the tools plan and run, and never a design that avoids the change.
+// and that child is deleted when its keeper is destroyed, whatever the
+// teardown of the keeper or of the object disconnects (detail::endWith).
+// Readers start from the index, so a reading visits only the shared objects
+// and their joins. The host's module.list reports each module's shares and
+// whether an object is split (one name, two identities, each with joiners).
+// agentctl reads the index with object.tree to plan a change that replaces
+// every joiner of an object in the same step, and rebuilds the joiners whose
+// source did not change from the sources recorded in their interface records.
+// A keeper that outlives its module's release leaves its join behind, and
+// agentctl and the host report such a join as a fault of that module. A
+// change to a shared class takes one joint reload, planned and run by the
+// tools, so a shared class can be changed as freely as any other code.
 
 #include <QCoreApplication>
 #include <QList>
@@ -79,30 +89,32 @@
 
 namespace qtra {
 
-// A class that states QTRA_SHARED_OBJECT in its body.
+// A class that has QTRA_SHARED_OBJECT in its body.
 template <typename Class>
 concept SharedClass = requires {
     { Class::qtraSharedName } -> std::convertible_to<const char*>;
     { Class::qtraSharedHeader } -> std::convertible_to<const char*>;
 };
 
-// The property an object of a shared class carries its identity in.
+// The name of the property that holds the identity of a shared class's object.
 inline constexpr const char* sharedIdentityProperty = "qtraSharedIdentity";
-// The index of shared objects and joins, a child of the application object,
-// and the name prefixes of its entries and of their joins.
+// The object name of the index of shared objects and joins (a child of the
+// application object), and the prefixes of the object names of its entries
+// and of their joins.
 inline constexpr const char* sharedIndexName = "qtraSharedObjects";
 inline constexpr const char* sharedEntryPrefix = "qtraShared ";
 inline constexpr const char* joinerPrefix = "qtraJoiner ";
 
-// One join, as the index records it.
+// One join, as recorded in the index.
 struct Join {
     QString object;
     QString identity;
     QString path;
 };
 
-// The index, created on first use as a plain QObject, so it holds no code of
-// the module that made it. Null without an application object.
+// Returns the index, created on first use as a plain QObject, so that its code
+// is Qt's and not that of the module that created it. Returns null when
+// QCoreApplication::instance() is null.
 inline QObject* sharedIndex(bool create)
 {
     QObject* application = QCoreApplication::instance();
@@ -115,7 +127,7 @@ inline QObject* sharedIndex(bool create)
     return index;
 }
 
-// Every join the index holds.
+// Every join held by the index.
 inline QList<Join> joins()
 {
     QList<Join> found;
@@ -126,7 +138,8 @@ inline QList<Join> joins()
     for (QObject* entry : index->children()) {
         const QString name = entry->objectName();
         if (!name.startsWith(entryPrefix)) continue;
-        // The identity has no space; the object's name, the free text, is last.
+        // The identity does not contain a space. The object's name may contain
+        // any text, so it comes last.
         const QString fields = name.mid(entryPrefix.size());
         const qsizetype space = fields.indexOf(QLatin1Char(' '));
         if (space <= 0) continue;
@@ -149,11 +162,11 @@ constexpr std::size_t length(const char* text)
 inline constexpr std::size_t identityLength = 16;
 inline constexpr char unwrittenIdentity = '?';
 
-// The join record, as the record writer reads it: "qtrajoin", the record's
+// The join record, as read by the record writer: "qtrajoin", the record's
 // size in bytes, the lengths of the name and the header, the identity (16 hex
 // digits, unwrittenIdentity until the writer runs), then the name and the
 // header, each ending in a NUL. The lengths are those of this class's own
-// strings, so the record has no fixed-size text field.
+// strings, so each text field has exactly the size of its string.
 template <std::size_t NameLength, std::size_t HeaderLength>
 struct JoinRecord {
     char magic[8];
@@ -183,11 +196,12 @@ struct JoinRecordOf {
         for (std::size_t i = 0; i < length(header); ++i) made.header[i] = header[i];
         return made;
     }
-    // constinit, so the record is in the file as made here; writable and read
-    // through volatile, so the compiler cannot fold the placeholder's initial
-    // value into the code that reads the identity, which the record writer
-    // changes in the file after the link. Hidden, so each module reads its own
-    // record and never another module's, whatever the module exports.
+    // constinit, so the record is in the file as make() builds it. It is
+    // writable and read through volatile, so the compiler does not fold the
+    // placeholder's initial value into the code that reads the identity: the
+    // record writer changes the identity in the file after the link. Its
+    // visibility is hidden, so each module reads its own record and not
+    // another module's, whatever the module exports.
     [[gnu::visibility("hidden")]] static inline constinit Record record = make();
 };
 
@@ -195,24 +209,26 @@ struct JoinRecordOf {
 
 namespace detail {
 
-// The name of the guard endWith gives an object.
+// The object name of the guard created by endWith.
 inline constexpr const char* joinGuardName = "qtraJoinGuard";
 
-// Deletes `ended`, an entry or a join of the index, the moment `owner`, its
-// shared object or its keeper, is destroyed, not at the next pass of the event
-// loop, so a reader never sees one whose object is gone. Two things end it,
-// and the first to run wins, since the other's connection goes with `ended`:
-// owner's destroyed() signal, and the destruction of a guard, a plain child
-// QObject of owner, which owner's destruction deletes with its other children.
-// A disconnect() on owner, such as a wildcard one in a destructor, cuts the
-// connection to its destroyed() signal and leaves the guard, so the index
-// stays right whatever the module's teardown disconnects. The guard is made
-// only in owner's thread, where a child may be created, and goes with `ended`
-// when that is deleted first, as a join is with its entry. Each side deletes
-// the other through a QPointer, which is null while its object is being
-// destroyed, so neither is deleted twice whichever destruction comes first.
-// The connections run this module's code, which stays mapped: the host never
-// unloads a module it adopted.
+// Deletes `ended`, an entry or a join of the index, at the moment when
+// `owner` (the entry's shared object or the join's keeper) is destroyed, and
+// not at the next pass of the event loop, so a reader does not see an entry
+// or a join whose object is gone. Either of two events deletes `ended`,
+// whichever comes first, and the other event's connection is removed together
+// with `ended`: owner's destroyed() signal, and the destruction of a guard, a
+// plain child QObject of owner that is deleted with owner's other children. A
+// disconnect() on owner, such as a wildcard disconnect in a destructor, cuts
+// the connection to owner's destroyed() signal and leaves the guard, so the
+// index stays correct whatever the module's teardown disconnects. The guard is
+// created only in owner's thread, where a child of owner may be created, and
+// it is deleted together with `ended` when `ended` is deleted first, as a join
+// is deleted with its entry. Each side deletes the other through a QPointer,
+// and a QPointer is null while its object is being destroyed, so neither
+// object is deleted twice, whichever destruction comes first. The connections
+// run this module's code, and that code stays mapped because the host does not
+// unload a module that it adopted.
 inline void endWith(QObject* owner, QObject* ended)
 {
     QObject::connect(owner, &QObject::destroyed, ended, [ended] { delete ended; });
@@ -225,7 +241,7 @@ inline void endWith(QObject* owner, QObject* ended)
 
 } // namespace detail
 
-// The file this module was loaded from, as the host's module.list names it.
+// The path of this module's file, as reported by the host's module.list.
 template <typename Class>
 QString joiningModulePath()
 {
@@ -235,16 +251,17 @@ QString joiningModulePath()
     return QString::fromLocal8Bit(info.dli_fname);
 }
 
-// The prefix of the identity a module gets when its join record holds no
-// identity; status reports such a join as a module built without the record
-// step, not as a split between two builds.
+// The prefix of the identity given to a module whose join record does not
+// hold an identity. Status reports such a join as a module built without the
+// record step, and not as a split between two builds.
 inline constexpr const char* unrecordedPrefix = "unrecorded:";
 
-// This module's identity for `Class`, read from its join record. A record the
-// record writer never reached holds the placeholder, which is not an identity:
-// the module then gets an identity no other module has (the address of its own
-// record), so it shares nothing, and a warning names the module and says the
-// build skipped the record step.
+// Returns this module's identity for `Class`, read from its join record. A
+// record not reached by the record writer still holds the placeholder, and the
+// placeholder is not an identity. The module then gets an identity that
+// differs from every other module's (the address of its own record), so it
+// does not share the object with another module, and a warning gives the
+// module's path and says that the build skipped the record step.
 template <typename Class>
 QString joinIdentity()
 {
@@ -261,11 +278,13 @@ QString joinIdentity()
     return QString::fromLatin1(copy, int(detail::identityLength));
 }
 
-// The child of `host` named for `Class` that was made from this module's code,
-// made by `create` when there is none; `create` receives the children of that
-// name made from other code, which a class that can take one over adopts and
-// any other leaves alone, so the modules built from that code keep using it.
-// The join is recorded on the object for as long as `keeper` lives.
+// Returns the child of `host` that has `Class`'s object name and was created
+// from this module's code, and has `create` create it when `host` does not
+// have one. `create` receives the children with that name that were created
+// from other code: a class that can take one of them over adopts it, and any
+// other class leaves them alone, so the modules built from that other code
+// keep using them. The join is recorded in the index for as long as `keeper`
+// lives.
 template <typename Class, typename Create>
 Class* join(QObject* host, QObject* keeper, Create&& create)
 {
@@ -303,8 +322,9 @@ Class* join(QObject* host, QObject* keeper, Create&& create)
     return mine;
 }
 
-// The objects of `Class`'s name and this module's identity under `host`, without
-// joining: for code that reads an object it does not keep.
+// Returns the child of `host` with `Class`'s object name and this module's
+// identity, without joining. It is for code that reads the object but does not
+// keep it.
 template <typename Class>
 Class* findShared(QObject* host)
 {
@@ -319,8 +339,9 @@ Class* findShared(QObject* host)
 
 } // namespace qtra
 
-// In a shared class's body: its object's name. The defining header's path is
-// __FILE__ as this compilation found it.
+// Goes in a shared class's body, with the object name of the class's object.
+// The path of the defining header is __FILE__, as this compilation found the
+// header.
 #define QTRA_SHARED_OBJECT(objectName)                                           \
 public:                                                                          \
     static constexpr const char* qtraSharedName = objectName;                    \
