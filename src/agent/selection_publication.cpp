@@ -65,13 +65,17 @@ __attribute__((visibility("hidden"))) std::atomic<int> qtra_selection_test_arriv
 
 namespace {
 #if defined(__x86_64__)
-// Offsets used by the native form of readTrapSelection below. All shared
-// fields are naturally aligned lock-free atomics. The entry reader uses x86
-// aligned loads, in the order shown. Writers put a release store to the site
-// version after filling its inactive bank, then publish the shared epoch by
-// another release store after staging every site. A reader retries only if
-// the version advanced; an interrupted writer does not make it wait for the
-// inactive bank. Reading an overwritten bank is safe and fails validation.
+// The assembly routine qtra_pick_gateway_destination below reads these
+// offsets. It is the counterpart of readTrapSelection for entry gateways and
+// reads the banks the same way. All shared fields are naturally aligned
+// lock-free atomics, and the routine reads them with aligned x86 loads, in the
+// order shown. The writer fills a site's inactive bank and then stores the
+// site's new version, and after staging every site it stores the shared
+// epoch; each of these stores is sequentially consistent. A reader retries
+// only when the version changed while it read, so a writer interrupted while
+// it fills the inactive bank does not make readers wait. A reader that reads a
+// bank while the writer overwrites it finds a changed version when it checks
+// again, and retries.
 static_assert(offsetof(GatewaySelectionBanks, version) == 0);
 static_assert(offsetof(GatewaySelectionBanks, committed) == 8);
 static_assert(offsetof(GatewaySelectionBanks, bank) == 16);
@@ -148,8 +152,9 @@ R"(
 
 bool prepareEntrySelector(GatewaySelectionBanks& site, std::string& error)
 {
-    // No per-publication code writes. The selector is installed once for an
-    // address in this process and points at the two banks for that address.
+    // A publication does not write code: each entry address gets its selector
+    // once in this process, and the selector points at that address's two
+    // banks.
     const auto page = pageSize();
     void* const code = ::mmap(nullptr, page, PROT_READ | PROT_WRITE,
                              MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -260,7 +265,10 @@ void SelectionPublication::publish(const std::span<const Change> changes) noexce
         observeSelectionStepForTest(true);
 #endif
     }
-    // Outside staging, each gateway again reads an ordinary direct pointer.
+    // Store each new destination in the gateway's direct word. After a grouped
+    // publication this takes the gateways off their banks: an entry gateway's
+    // direct word stops pointing at its selector, and a trap gateway's handler
+    // stops reading the banks.
     for (const Change& change : changes) {
         if (change.before != change.after) {
             change.direct->store(change.after, std::memory_order_seq_cst);

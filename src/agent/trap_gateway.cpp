@@ -26,8 +26,9 @@ namespace {
 constexpr std::uint8_t int3 = 0xCCU;
 constexpr std::uint8_t endbr64[] = {0xF3U, 0x0FU, 0x1EU, 0xFAU};
 
-// One gateway the handler knows: where it traps, the word that selects where a
-// trapped thread resumes, the copy of the original, and the traps taken there.
+// One gateway known to the handler: the address where it traps, the word that
+// selects where a trapped thread resumes, the pending set selection, the copy
+// of the original, and the number of traps taken there.
 struct KnownSite {
     std::atomic<std::uintptr_t> entry{0};
     std::atomic<std::atomic<void*>*> selection{nullptr};
@@ -38,27 +39,28 @@ struct KnownSite {
     std::size_t length = 0;
 };
 
-// The sites, in blocks of a fixed size linked in the order they were made,
-// the first block static so the first sites need no allocation. As many as
-// memory allows.
+// The sites are kept in blocks of a fixed size, linked in the order they were
+// made. The first block is static, so the first 64 sites are stored without an
+// allocation, and the number of sites is limited only by memory.
 //
-// The handler reads them without a lock, as a signal handler has to: it can
-// interrupt the patching thread while that thread holds `installing`. Reading
-// them at any moment is safe. A site, and the block holding it, are filled in
-// and linked before knownSiteCount covers them, and the count is stored with
+// The handler reads the sites without a lock, because it can interrupt the
+// patching thread while that thread holds `installing`. Reading them at any
+// moment is safe: a site, and the block holding it, are filled in and linked
+// before knownSiteCount covers them, and the count is stored with
 // release order and loaded first in the handler with acquire order, so the
-// handler sees every site below the count and every block link it follows to
-// reach one. Blocks are never freed or moved, and a site's entry, word and
-// copy never change once it is counted, because a thread may trap at an entry
-// an instant before its byte is put back and still has to find where to
-// resume. The handler does only lock-free atomic loads and one fetch_add,
-// which are safe in a signal handler.
+// handler sees every site below the count, and every block link on its way to
+// such a site. The blocks are not freed or moved, and a counted site's entry,
+// word and copy do not change, because a thread may trap at an entry an
+// instant before its byte is put back and still has to find where to resume.
+// The handler does only lock-free atomic loads and one fetch_add, and both are
+// safe in a signal handler.
 //
-// The handler finds a site by scanning every site the process has ever made,
-// and a site stays in the table after its gateway is removed, so the time a
-// trap takes grows with that number. A table keyed by the trap address,
-// published by pointer, with each superseded table kept because a handler may
-// still be reading it, would make the lookup independent of it.
+// The handler finds a site by scanning every site made in the process, and a
+// site stays in the table after its gateway is removed, so a trap takes longer
+// as the number of sites grows. A table keyed by the trap address and
+// published by pointer would make the lookup time independent of that number;
+// each table it replaces would have to be kept, because a handler may still be
+// reading it.
 constexpr std::size_t sitesPerBlock = 64;
 struct KnownSiteBlock {
     KnownSite sites[sitesPerBlock];
@@ -74,7 +76,8 @@ KnownSiteBlock firstKnownSites;
 std::atomic<std::size_t> knownSiteCount{0};
 std::mutex installing;
 
-// The site that traps at this address, or null. Safe in the handler.
+// Returns the site that traps at this address, or null. It is safe to call in
+// the handler.
 KnownSite* knownSite(const std::uintptr_t at) noexcept
 {
     const std::size_t count = knownSiteCount.load(std::memory_order_acquire);
@@ -91,8 +94,9 @@ KnownSite* knownSite(const std::uintptr_t at) noexcept
     return nullptr;
 }
 
-// The place of the next site, linking a new block when the last is full.
-// Under `installing`; the site is counted by the caller once it is filled in.
+// Returns the place for the next site, and links a new block when the last
+// one is full. Called under `installing`; the caller counts the site once it
+// has filled the site in.
 KnownSite* nextKnownSite()
 {
     const std::size_t index = knownSiteCount.load(std::memory_order_relaxed);
@@ -114,13 +118,15 @@ KnownSite* nextKnownSite()
 struct sigaction previous {};
 bool handlerInstalled = false;
 
-// What each site's latest install established, by the site's address. Read
-// and written on the patching thread, under `installing`; the handler does not
-// read it. A function-local static, constructed at its first use, so this file
-// has no constructor that runs before main: GCC emits one initializer function
-// for a whole translation unit, which a copy of part of this unit rebuilt into
-// a module beside a running host (tools/inline_patch.py) cannot run in part,
-// while a function-local static's guard comes with the function that uses it.
+// The record of each site's latest install, keyed by the site's address. The
+// patching thread reads and writes it under `installing`; the handler does not
+// read it. It is a function-local static, constructed at its first use, so
+// this file has no constructor that runs before main. GCC emits one
+// initializer function for a whole translation unit, and that function runs
+// as a whole, while a module that rebuilds part of this unit beside a running
+// host (tools/inline_patch.py) needs only part of it. The guard of a
+// function-local static is part of the function that uses it, so a rebuilt
+// copy of that function brings its own initialization.
 std::unordered_map<std::uintptr_t, TrapSiteRecord>& installRecords()
 {
     static std::unordered_map<std::uintptr_t, TrapSiteRecord> records;
@@ -130,7 +136,8 @@ std::unordered_map<std::uintptr_t, TrapSiteRecord>& installRecords()
 void onTrap(const int signal, siginfo_t* const info, void* const raw)
 {
     auto* const context = static_cast<ucontext_t*>(raw);
-    // INT3 reports the address after itself.
+    // The instruction pointer saved for an INT3 trap is the address after the
+    // INT3.
     const auto at = static_cast<std::uintptr_t>(context->uc_mcontext.gregs[REG_RIP]) - 1U;
     if (KnownSite* const site = knownSite(at)) {
         std::atomic<void*>* const selection = site->selection.load(std::memory_order_acquire);
@@ -139,7 +146,9 @@ void onTrap(const int signal, siginfo_t* const info, void* const raw)
         site->taken.fetch_add(1, std::memory_order_relaxed);
         return;
     }
-    // Not ours: whoever handled SIGTRAP before, or what it would do by default.
+    // The trap is not at a gateway. Pass it to the handler that was installed
+    // before the gateways' handler, ignore it when that was the action, or
+    // apply the default action.
     if ((previous.sa_flags & SA_SIGINFO) != 0 && previous.sa_sigaction != nullptr) {
         previous.sa_sigaction(signal, info, raw);
         return;
@@ -172,16 +181,19 @@ bool ensureHandler(std::string& error)
     return true;
 }
 
-// What the sweep of a function's body found that the install has to know.
+// The sweep of a function's body reports these results to the install: the
+// number of indirect jumps and the offset of the first one.
 struct BodySweep {
     std::size_t indirectJumps = 0;
     std::size_t firstIndirectJump = 0;
 };
 
-// Where the trap goes: past a landing pad, so an indirect call still lands on
-// one, and the instruction there, which the copy moves. Refused when that
-// instruction cannot be moved, when the body jumps back to it, or when the body
-// has an indirect jump the caller has not accepted; sweep says what was found.
+// Finds where the INT3 goes: after the landing pad when the function starts
+// with one, so that an indirect call still arrives at a landing pad, and
+// decodes the instruction there for the copy to run. Refuses when the copy may
+// not move that instruction, when the body jumps back to it, or when the body
+// has an indirect jump that the caller has not accepted. sweep holds the
+// results of the sweep.
 bool trapSite(void* const entry, const TrapEvidence& evidence, std::uint8_t*& at,
               DecodedInstruction& decoded, BodySweep& sweep, std::string& error)
 {
@@ -211,18 +223,19 @@ bool trapSite(void* const entry, const TrapEvidence& evidence, std::uint8_t*& at
         return false;
     }
 
-    // The whole body, for a jump back to the instruction the INT3 replaces.
-    // Such a jump closes a loop whose head is that instruction: every pass
-    // would trap and enter the replacement as if the function were called
-    // again from inside itself, and a replacement that calls the original
-    // would nest one frame more on each pass. The jump redirect's planner
-    // refuses a branch to its first overwritten byte for the same reason
-    // (prologue_relocation.cpp). A call to the instruction is a recursive
-    // call, which the replacement is right to see as one. A jump to the
-    // landing pad before it is a tail call of the function to itself, a call
-    // by what it does, and is let through. Without a landing pad the
-    // instruction is the entry, and a jump to it may be such a tail call or a
-    // loop; the sweep cannot tell them apart and refuses both.
+    // Sweep the whole body for a jump back to the instruction that the INT3
+    // replaces. Such a jump closes a loop that starts at that instruction:
+    // every pass would trap and enter the replacement as if the function were
+    // called again from inside itself, and a replacement that calls the
+    // original would add one more frame on each pass. The jump redirect's
+    // planner refuses a branch to its first overwritten byte for the same
+    // reason (prologue_relocation.cpp). A call to the instruction is a
+    // recursive call, and the replacement correctly sees it as one. A jump to
+    // the landing pad before the instruction is a tail call of the function to
+    // itself, and it behaves as a call, so the sweep lets it through. Without a
+    // landing pad the instruction is the entry, and a jump to it may be such a
+    // tail call or a loop. The sweep looks at each jump on its own and does not
+    // tell the two apart, so it refuses both.
     sweep = BodySweep{};
     const auto site = reinterpret_cast<std::uintptr_t>(at);
     std::size_t offset = 0;
@@ -247,8 +260,8 @@ bool trapSite(void* const entry, const TrapEvidence& evidence, std::uint8_t*& at
         }
         offset += swept.length;
     }
-    // Where an indirect jump goes is decided when it runs, so nothing read
-    // here shows it does not arrive at the first instruction.
+    // An indirect jump's target is computed when the jump runs, so the bytes
+    // read here do not show whether it arrives at the first instruction.
     if (sweep.indirectJumps != 0 && !evidence.acceptIndirectJumps) {
         error = "the instruction at offset " + std::to_string(sweep.firstIndirectJump)
             + " jumps to an address it works out when it runs (" + std::to_string(sweep.indirectJumps)
@@ -261,7 +274,8 @@ bool trapSite(void* const entry, const TrapEvidence& evidence, std::uint8_t*& at
     return true;
 }
 
-// The first line of a /proc file that starts with key, without the key.
+// Finds the first line of a /proc file that starts with key, and puts the rest
+// of that line in value.
 bool procField(const std::string& path, const char* key, std::string& value)
 {
     std::ifstream file(path);
@@ -284,7 +298,8 @@ std::string threadName(const std::string& directory)
     return name;
 }
 
-// The tracer attached to this process, 0 when there is none.
+// Reads the pid of the tracer attached to this process, 0 when the process is
+// not traced, and the tracer's name.
 bool tracerOfProcess(long& tracer, std::string& name, std::string& error)
 {
     std::string value;
@@ -308,8 +323,9 @@ std::string listThreads(const std::vector<ProcessThread>& threads)
     return text.str();
 }
 
-// The rule for the threads that enter the function, checked before the INT3
-// is written (trap_gateway.h). record says what the install rests on.
+// Applies the rule about the threads that enter the function
+// (trap_gateway.h) before the INT3 is written, and fills record with the basis
+// of the install.
 bool admitThreads(const TrapEvidence& evidence, TrapSiteRecord& record, std::string& error)
 {
     long tracer = 0;
@@ -384,7 +400,8 @@ bool storeByte(std::uint8_t* const at, const std::uint8_t value, std::string& er
         error = std::string("mprotect(RWX): ") + std::strerror(errno);
         return false;
     }
-    // One byte in one store, which no thread can see half of.
+    // One byte in one store, so every thread sees either the old byte or the
+    // new one.
     __atomic_store_n(at, value, __ATOMIC_SEQ_CST);
     if (written != nullptr) {
         *written = true;
@@ -416,7 +433,8 @@ bool threadsBlocking(const int signal, std::vector<ProcessThread>& threads, std:
         }
         const std::string directory = std::string("/proc/self/task/") + task->d_name;
         std::string blocked;
-        // A thread that has ended since the directory was listed has no file.
+        // The status file of a thread that ended after the directory was
+        // listed is gone; skip that thread.
         if (!procField(directory + "/status", "SigBlk:", blocked)) {
             continue;
         }
@@ -456,14 +474,16 @@ bool installTrapGateway(void* const entry, const TrapEvidence& evidence, TrapGat
         return false;
     }
     const std::lock_guard<std::mutex> held(installing);
-    // Before the byte is written, at a new site or one used before.
+    // Check the threads before the byte is written, at a new site as well as
+    // at one used before.
     TrapSiteRecord record;
     if (!admitThreads(evidence, record, error)) {
         return false;
     }
     record.indirectJumpsAccepted = sweep.indirectJumps;
-    // A gateway put here before and removed keeps its copy and its word, and
-    // the handler finds this entry by them, so a new install takes them again.
+    // A gateway put here before and then removed keeps its copy and its word
+    // in its known site, where the handler looks them up, so a new install at
+    // the same entry reuses them.
     if (KnownSite* const used = knownSite(reinterpret_cast<std::uintptr_t>(at))) {
         gateway.entry = at;
         gateway.original = used->copy.load();
@@ -484,9 +504,9 @@ bool installTrapGateway(void* const entry, const TrapEvidence& evidence, TrapGat
         return false;
     }
 
-    // The copy: a landing pad, the moved instruction, and an absolute jump to
-    // the instruction after it; the word a trapped thread resumes at, on a page
-    // of its own that stays writable.
+    // The copy holds a landing pad, the moved instruction, and an absolute
+    // jump to the instruction after it. The word that selects where a trapped
+    // thread resumes is on a separate page that stays writable.
     const std::size_t page = pageSize();
     void* const mapping = ::mmap(nullptr, 2 * page, PROT_READ | PROT_WRITE,
                                  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -513,7 +533,7 @@ bool installTrapGateway(void* const entry, const TrapEvidence& evidence, TrapGat
     auto* const selection =
         new (static_cast<std::uint8_t*>(mapping) + page) std::atomic<void*>(copy);
 
-    // Known to the handler before any thread can trap there.
+    // Make the site known to the handler before any thread can trap there.
     site->copy.store(copy, std::memory_order_relaxed);
     site->savedByte = *at;
     site->length = decoded.length;
@@ -529,7 +549,8 @@ bool installTrapGateway(void* const entry, const TrapEvidence& evidence, TrapGat
     gateway.firstInstructionBytes = decoded.length;
     installRecords()[reinterpret_cast<std::uintptr_t>(at)] = record;
     if (!storeByte(at, int3, error)) {
-        // The site stays known, selecting the original, which is harmless.
+        // The site stays known and selects the original. That is harmless
+        // whether or not the byte was written: a trap there runs the original.
         return false;
     }
     return true;

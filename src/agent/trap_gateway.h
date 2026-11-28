@@ -1,80 +1,93 @@
 #pragma once
 
-// Redirecting a function whose entry the jump redirect refuses, by one byte.
+// A trap gateway redirects a function by writing one byte. It is used where
+// the jump redirect refuses the function's entry.
 //
 // The jump redirect writes five to seven bytes over a function's opening, and
-// refuses a function where that is not safe: a one-byte first instruction
-// (the spin of the wait-for-threads write needs two), an indirect jump or a
-// branch into the bytes taken anywhere in the body (nothing read here could
-// show a thread does not land inside them), or a call or an exit among them.
+// refuses a function where that write is unsafe: when the first instruction is
+// one byte long (the wait-for-threads write first stores a two-byte spin
+// there); when the body has a branch into the overwritten bytes, or an
+// indirect jump (its target is computed when it runs and may be inside them);
+// or when a call, or an instruction that leaves the function without coming
+// back, is among those bytes.
 //
-// A trap gateway writes one byte: INT3 (0xCC) over the first byte of the first
-// instruction. One byte is written in one store, so no thread can execute half
-// of an old instruction and half of a new one, and a thread is never inside an
-// instruction (it stands between two), so the first byte is the only place a
-// thread can meet the change. A branch anywhere into the function's body lands
-// on unchanged bytes, except one to the first instruction itself, which traps.
-// A call there is a recursive call and traps like any call, and so does a jump
-// to the landing pad before it, a tail call of the function to itself. A jump
-// to the first instruction itself closes a loop whose every pass would enter
-// the replacement, so the install sweeps the body with the planner's decoder
-// and refuses a direct jump there, and refuses when the sweep cannot finish.
-// An indirect jump anywhere in the body could arrive there too, so it is
-// refused unless the caller accepts it (TrapEvidence::acceptIndirectJumps).
-// So of the jump redirect's reasons above, a one-byte first instruction, a
-// branch into the later bytes of the opening, and a call or an exit after the
-// first instruction do not apply; the first instruction has to be one this can
-// move (the decoder's approved forms, without a position-dependent operand).
+// A trap gateway writes INT3 (0xCC) over the first byte of the first
+// instruction. One byte is written in one store, so a thread executes either
+// the old instruction or the INT3, and a thread's instruction pointer is
+// always at the start of an instruction, so a thread meets the change only
+// when it starts the first instruction. A branch to any other place in the
+// body arrives at unchanged bytes. A recursive call traps like any other call,
+// and so does a jump to the landing pad before the first instruction: such a
+// jump is a tail call of the function to itself. A jump to the first
+// instruction itself closes a loop, and every pass of that loop would trap
+// and enter the replacement. So the install decodes the whole body with the
+// planner's decoder, refuses when it finds a direct jump to the first
+// instruction, and refuses when the decoding stops before the end of the body.
+// An indirect jump anywhere in the body could also arrive at the first
+// instruction, so a body with one is refused unless the caller accepts it
+// (TrapEvidence::acceptIndirectJumps). Three of the jump redirect's reasons
+// above therefore do not apply: a one-byte first instruction, a branch into
+// the later bytes of the opening, and a call or an exit after the first
+// instruction. The copy has to be allowed to move the first instruction: the
+// decoder approves its form, it does not address memory relative to its own
+// position, and it does not branch or hand control on in another way.
 //
-// The trap is handled by a SIGTRAP handler the gateway installs once: when the
-// trapping address is a gateway's entry, the thread resumes at what the
-// gateway's word selects, the replacement or the copy of the original, with
-// every register as the call left it, so the replacement is entered as the
-// function would have been. Any other SIGTRAP goes to the handler that was
-// installed before, or to the default action. The handler is installed at the
-// first install and never removed. Code that installs its own SIGTRAP handler
-// later takes every gateway's trap, and a thread that handler lets go on
-// resumes after the INT3, inside the first instruction. sigtrapAction() reads
-// whether the gateways' handler is still the process's action, and the
-// listing and the host's hello report it, so a displaced handler is seen
-// before a trap is taken.
+// The gateways' SIGTRAP handler is installed by the first install and stays
+// installed. When the trapping address is a gateway's entry, the handler sets
+// the thread's instruction pointer to the destination selected by the
+// gateway's word (or by a set publication in progress,
+// selection_publication.h), the replacement or the copy of the original, and
+// leaves every other register as the call left it, so the replacement is
+// entered as the function would have been. Any other SIGTRAP goes to the
+// handler that was installed before the gateways' handler, or is ignored when
+// that was the action, or gets the default action. When other code installs
+// its own SIGTRAP handler later, that handler receives every gateway's trap,
+// and when it lets the trapped thread continue, the thread resumes after the
+// INT3, inside the first instruction. sigtrapAction() reads whether the gateways' handler is still
+// the process's action for SIGTRAP, and the listing and the host's hello
+// report it, so a reader sees a replaced handler before a trap reaches it.
 //
-// A thread that blocks SIGTRAP never reaches that handler. The INT3 raises a
-// synchronous SIGTRAP, which the kernel sends with force_sig (x86's
-// do_int3_user calls do_trap, which calls force_sig); when the signal is
+// The handler does not run on a thread that blocks SIGTRAP. The INT3 raises a
+// synchronous SIGTRAP, and the kernel sends it with force_sig (x86's
+// do_int3_user calls do_trap, and do_trap calls force_sig). When the signal is
 // blocked in that thread, force_sig_info_to_task unblocks it and resets the
 // process's action for SIGTRAP to the default (kernel/signal.c in Linux 7.0;
 // signal(7) gives SIGTRAP's default action as a core dump). So the first entry
 // of a trapped function on such a thread ends the whole process. Threads that
 // block every signal are common: Mesa starts its worker threads that way, and
-// so does qtra's own patch service selftest, on purpose.
+// qtra's own patch service selftest does so on purpose.
 //
-// The rule, applied when the INT3 is written (installTrapGateway): while any
-// thread of the process blocks SIGTRAP, the gateway is installed only on the
-// evidence of which threads enter the function, which is either the caller's
-// statement that it is entered only on the thread the bind is made on
-// (TrapEvidence::onlyBindingThread) or the build's coverage manifest showing
-// every caller runs on that thread; that thread's own mask is then checked.
-// Without the evidence it is refused, and the refusal lists the threads that
-// block SIGTRAP, by id and name. While no thread blocks it, the gateway is
-// installed, and the listing says that was the basis. A thread started later
-// that blocks SIGTRAP is not seen at the install: the statement, or the
-// manifest, is what covers it, and when it is wrong the process ends. The
-// byte, not a binding, is what makes the hazard: a gateway whose bindings are
-// all released still traps, into the original, until its byte is put back.
+// installTrapGateway applies this rule when it writes the INT3: while any
+// thread of the process blocks SIGTRAP, it installs the gateway only with
+// evidence of which threads enter the function. The evidence is either the
+// caller's statement that the function is entered only on the thread the bind
+// is made on (TrapEvidence::onlyBindingThread), or the build's coverage
+// manifest showing that every caller runs on that thread, and the install
+// then checks that this thread does not block SIGTRAP. Without the evidence
+// the install is refused, and the refusal lists the threads that block
+// SIGTRAP, by id and name. When SIGTRAP is unblocked in every thread, the
+// gateway is installed, and the listing gives that as the basis. The install
+// does not see a thread that starts later and blocks SIGTRAP: only the
+// caller's statement or the manifest covers such a thread, and when that
+// evidence is wrong the process ends. The hazard comes from the byte and not from a
+// binding: a gateway whose bindings are all released still traps, into the
+// original, until its byte is put back.
 //
-// A tracer attached to the process is told of every trap before the process
-// is, and refuses the install: gdb's default for SIGTRAP is to stop and not
-// pass it on, after which the thread resumes after the INT3, inside the first
-// instruction. Detaching the tracer supplies the install.
+// The install is refused while a tracer is attached to the process. The
+// kernel reports every trap to the tracer before the process sees it, and
+// gdb's default for SIGTRAP is to stop and not pass the signal on, so the
+// thread then resumes after the INT3, inside the first instruction. Detaching
+// the tracer removes this refusal.
 //
-// The copy of the original runs the moved first instruction and jumps to the
-// second, through an absolute jump, so the copy can sit anywhere.
+// The copy of the original runs the moved first instruction and then jumps to
+// the second through an absolute jump, so the copy can be placed at any
+// address.
 //
-// What it costs: every call goes through the kernel (the trap and the return
-// from the handler), a few microseconds where the jump redirect costs nothing
-// measurable. That is acceptable for a counter, a printf or a timer on most
-// functions, and wrong on a function called on every frame.
+// Every call through a trap gateway goes through the kernel (the trap and the
+// return from the handler) and takes a few microseconds, while the jump
+// redirect adds too little to measure. That cost is acceptable for a counter,
+// a printf or a timer on most functions, and too high for a function called
+// on every frame.
 
 #include <atomic>
 #include <cstdint>
@@ -87,29 +100,33 @@ struct GatewaySelectionBanks;
 
 struct TrapGateway {
     void* entry = nullptr;
-    // Runs the original: the moved first instruction, then the rest of the
-    // function. What a replacement calls to reach the original.
+    // The copy that runs the original: the moved first instruction, then the
+    // rest of the function. A replacement calls it to reach the original.
     void* original = nullptr;
-    // What a trapped thread resumes at: the replacement, or original.
+    // The word that selects where a trapped thread resumes: the replacement,
+    // or original.
     std::atomic<void*>* selection = nullptr;
     std::atomic<const GatewaySelectionBanks*>* pendingSelection = nullptr;
-    // The byte INT3 replaced, to put back.
+    // The byte that the INT3 replaced; removeTrapGateway puts it back.
     std::uint8_t savedByte = 0;
     std::size_t firstInstructionBytes = 0;
 };
 
-// What the bind establishes before the INT3 is written: which threads enter
-// the function, and whether the caller accepts an indirect jump in its body.
+// TrapEvidence holds the facts established by the bind before the INT3 is
+// written: which threads enter the function, and whether the caller accepts
+// an indirect jump in its body.
 struct TrapEvidence {
     // The caller's statement: the function is entered only on the thread the
     // bind is made on (RUNTIME_AGENT_PATCH_ENTERED_ONLY_ON_BINDING_THREAD).
     bool onlyBindingThread = false;
-    // The build's coverage manifest shows that every caller runs on the thread
-    // the bind is made on (authorizesLiveTextWrite), with what it recorded.
+    // Set when the build's coverage manifest shows that every caller runs on
+    // the thread the bind is made on (authorizesLiveTextWrite).
+    // manifestEvidence holds the manifest's record of it.
     bool callersOnBindingThreadByManifest = false;
     std::string manifestEvidence;
-    // The caller accepts an indirect jump in the body, which could arrive at
-    // the first instruction (RUNTIME_AGENT_PATCH_ACCEPT_INDIRECT_JUMPS).
+    // The caller accepts an indirect jump in the body, although such a jump
+    // could arrive at the first instruction
+    // (RUNTIME_AGENT_PATCH_ACCEPT_INDIRECT_JUMPS).
     bool acceptIndirectJumps = false;
 };
 
@@ -119,65 +136,75 @@ struct ProcessThread {
     std::string name;
 };
 
-// The threads of this process that block the signal now, from SigBlk in
-// /proc/self/task/*/status. False with error set when that cannot be read.
+// Lists the threads of this process that block the signal now, from SigBlk in
+// /proc/self/task/*/status. Returns false with error set when
+// /proc/self/task cannot be opened. A thread that ends before its status file
+// is read is left out of the list.
 [[nodiscard]] bool threadsBlocking(int signal, std::vector<ProcessThread>& threads,
                                    std::string& error);
 
-// What the install of the gateway at a site established, for the listing.
+// TrapSiteRecord holds the facts established by the install of the gateway at
+// a site, for the listing.
 struct TrapSiteRecord {
     bool found = false;
-    // "the caller's statement", "the coverage manifest", or "no thread blocked
-    // SIGTRAP": what the install rested on.
+    // The basis of the install: "the caller's statement", "the coverage
+    // manifest", or "no thread blocked SIGTRAP".
     std::string basis;
     std::string detail;
     // The threads that blocked SIGTRAP when the INT3 was written.
     std::vector<ProcessThread> blockingAtInstall;
-    // The indirect jumps in the body the caller accepted, 0 when it has none.
+    // The number of indirect jumps in the body. The caller accepted all of
+    // them.
     std::size_t indirectJumpsAccepted = 0;
 };
 
-// Whether a trap gateway can be put at this entry for this evidence, and why
-// not, without writing anything.
+// Checks whether a trap gateway can be put at this entry with this evidence,
+// without writing anything, and sets error to the reason when it cannot.
 [[nodiscard]] bool trapGatewayUsable(void* entry, const TrapEvidence& evidence, std::string& error);
 
-// Puts a trap gateway at entry, by the rule above. Selects the original until
-// select() names a replacement. The gateway's copy and word are kept for the
-// life of the process, as the jump redirect's are: a thread may be inside the
-// copy, or trapped and about to read the word, at any moment.
+// Puts a trap gateway at entry, by the rule above. The gateway's word selects
+// the original until PatchService::bindTrap stores a replacement in it. The
+// gateway's copy and word are kept for the life of the process, as the jump
+// redirect's are: a thread may be inside the copy, or trapped and about to
+// read the word, at any moment.
 [[nodiscard]] bool installTrapGateway(void* entry, const TrapEvidence& evidence,
                                       TrapGateway& gateway, std::string& error);
 
-// Puts the first byte back. The word keeps selecting the original, so a
-// thread that trapped before the byte was back still runs the function.
-// Returns true if the byte was restored. A permission failure after the
-// store still reports an error, and the gateway is no longer installed.
+// Puts the first byte back. The word is set to select the original first, so
+// a thread that trapped before the byte was put back still runs the function.
+// Returns true if the byte was restored. When the page's permissions cannot
+// be restored after the store, it still returns true, because the gateway is
+// removed, and sets error to the permission failure.
 [[nodiscard]] bool removeTrapGateway(const TrapGateway& gateway, std::string& error);
 
-// What the latest install at the gateway's site established (gateway.entry).
+// Returns the record of the latest install at the gateway's site
+// (gateway.entry).
 [[nodiscard]] TrapSiteRecord trapSiteRecord(const TrapGateway& gateway);
 
-// How many traps the handler has turned into a resume at the gateway's site
-// (gateway.entry), since the first install there.
+// Returns how many times the handler has redirected a trap at the gateway's
+// site (gateway.entry) since the first install there.
 [[nodiscard]] std::uint64_t trapsTakenAt(const TrapGateway& gateway) noexcept;
 
-// SIGTRAP's action now, as sigaction reads it: "gateways" when it is the
-// handler the gateways installed, "other" when another handler has replaced
-// it, which then takes every gateway's trap, "default" or "ignore" when it was
-// never installed or something reset it, or "unreadable: " and why.
+// Returns SIGTRAP's current action, as sigaction reports it: "gateways" for
+// the gateways' handler; "other" when another handler has replaced it, and
+// that handler then receives every gateway's trap; "default" or "ignore" when
+// the gateways' handler was never installed or something reset the action;
+// or "unreadable: " followed by the reason.
 [[nodiscard]] std::string sigtrapAction();
 
-// What a call arriving at a gateway does under that action, when the action
-// is not the gateways' handler; empty when it is.
+// Describes what happens to a call that arrives at a gateway under that
+// action, when the action is not the gateways' handler; empty when it is.
 [[nodiscard]] std::string trapOutcomeUnder(const std::string& action);
 
-// The process's trap gateways as a whole, for the host's hello.
+// Totals over all of the process's trap gateways, for the host's hello.
 struct TrapGatewayTotals {
-    // The sites the handler knows, installed now or before.
+    // The number of sites known to the handler, whether their gateway is
+    // installed now or was removed.
     std::size_t sites = 0;
-    // The traps taken at all of them: the sum of each site's count.
+    // The traps taken at all of them: the sum of the sites' counts.
     std::uint64_t trapsTaken = 0;
-    // Whether the gateways installed their handler, at the first install.
+    // Whether the gateways' handler has been installed. The first install
+    // installs it.
     bool handlerInstalled = false;
     std::string sigtrapAction;
 };
