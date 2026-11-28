@@ -7,35 +7,38 @@
 // physics of a uniform cube turning on a fixed axle; kangaroo_sim.h says what
 // that means and cube_gravity.h computes it.
 //
-// Three seams are used, each for what it owns:
+// The snippet changes the host in three places, each for the part that it
+// controls:
 //
 //   the widget's vertex buffer   the planet draws every face itself, so the
-//                                widget's own cube is displaced the way the
-//                                other mesh replacements displace it, with the
-//                                originals and a claim in the byte stash
+//                                widget's own cube is displaced the same way as
+//                                by the other mesh replacements, with the
+//                                originals and a claim in the stash
 //   frameRendered                the scene, drawn while the context is current
-//                                and the depth buffer is empty of the cube
+//                                and the depth buffer does not contain the cube
 //   a host patch binding         the cube's angle. Every push-off and landing
 //                                changes the mob's angular momentum about the
-//                                axle, the planet takes the opposite change,
-//                                and the step function is the only place the
-//                                angle can be changed in a way that survives
-//                                the next tick
+//                                axle, and the planet takes the opposite
+//                                change. The step function computes the angle
+//                                of every tick, and the binding adds the
+//                                planet's spin there
 //
 // The simulation runs on the widget's own clock, read from the frame hook, so
-// pausing the cube pauses the kangaroos and the rate they feel is the rate the
-// planet was actually drawn turning at.
+// pausing the cube pauses the kangaroos, and the kangaroos feel the turning
+// rate that the step function recorded for the drawn frames
+// (kangaroo::RateMeter).
 //
 // Requests:
 //   {}                       install, or report what the mob is doing
 //   {"restore": true}        take it all off and put the cube back
 //   {"recall": true}         drop everyone lost in space back onto the planet
-//   {"syncCamera": true}     the camera rides with the planet, so it holds still
-//                            on screen while it still spins under the physics
+//   {"syncCamera": true}     the camera rides with the planet, so the planet
+//                            holds still on screen while it still spins under
+//                            the physics
 //   {"orbit": [30, -10]}     turn the camera by degrees across and up
 //   {"distance": 8}          the camera's distance from the planet's centre
 //   {"resetCamera": true}    back to the widget's own view
-//   {"toggle": true}         flip it
+//   {"toggle": true}         switch it on or off
 //   {"status": true}         every kangaroo, the water, the planet's spin
 //   {"alarm": true}          someone thumps; the mob stampedes
 //   {"box": true}            the two nearest males start a bout
@@ -43,8 +46,9 @@
 //   {"mob": 6, "gravity": 14, "water": 0.05, "seed": 1}
 //                            rebuild the scene with these
 //   {"inertia": 40}          the planet's moment of inertia; small is lively
-//   {"spinShare": 0.5}       how much of what a step bound before this one
-//                            does to the rate reaches the planet, 0 to 1
+//   {"spinShare": 0.5}       the share of the rate change made by a step
+//                            bound before this one that reaches the planet,
+//                            0 to 1
 //   {"contours": true}       equipotential lines on the ground
 //   {"events": true, "hopEvents": false}
 //
@@ -96,8 +100,8 @@ using kangaroo::V3;
 // Shared GLSL
 // ---------------------------------------------------------------------------
 
-// The six faces, numbered as kangaroo_math.h numbers them, and the landscape
-// each one is. A face keeps the hue the widget gave it, so the planet is still
+// The six faces, numbered as in kangaroo_math.h, and the landscape of each
+// one. A face keeps the hue given to it by the widget, so the planet is still
 // recognisably the cube:
 //
 //   0 +x  magenta  pink salt lakes, the kind Western Australia has
@@ -504,10 +508,10 @@ void main()
 }
 )glsl";
 
-// The body is ray marched: the rounded cones from kangaroo_rig.h blended
-// into one surface. Each primitive also carries a bounding sphere, so a
-// primitive that cannot touch the current distance is skipped without
-// evaluating it; the blend cannot reach further than its radius.
+// The body is ray marched: the rounded cones from kangaroo_rig.h are blended
+// into one surface. Each primitive also has a bounding sphere, so the march
+// skips a primitive that cannot come within the current distance, without
+// evaluating it; the blend does not reach further than the sphere's radius.
 constexpr auto kangarooFragmentShader = R"glsl(
 #version 330 core
 in vec3 localPosition;
@@ -903,7 +907,7 @@ constexpr std::array<std::array<float, 3>, 6> grassColour{{
     {0.42F, 0.56F, 0.50F}, {0.60F, 0.62F, 0.34F}, {0.56F, 0.62F, 0.52F},
 }};
 
-// Where the sun is, in the view's frame: high, to the left and behind the
+// The sun's direction in the view's frame: high, to the left and behind the
 // camera, so the faces turned toward the viewer are the lit ones.
 const V3 sunInView = kangaroo::normalize(V3{-0.42F, 0.62F, 0.66F});
 
@@ -915,8 +919,9 @@ struct Options {
     kangaroo::Settings settings;
     bool contours = true;
     bool events = true;
-    // How much of what a step function bound before this one does to the
-    // cube's rate reaches the planet; see kangaroo::InheritedSpin.
+    // The share of the change to the cube's rate, made by a step function
+    // bound before this one, that reaches the planet; see
+    // kangaroo::InheritedSpin.
     float spinShare = kangaroo::InheritedSpin::defaultShare;
 };
 
@@ -956,10 +961,10 @@ struct GlScene {
 struct Planet {
     std::unique_ptr<GlScene> gl;
     kangaroo::Mob mob;
-    // The camera, folded into the widget's projection; see
-    // projection_camera.h. Riding with the planet adds the planet's own turn,
-    // undone, so the picture holds still while the planet still spins and the
-    // mob still feels it.
+    // The camera, multiplied into the widget's projection; see
+    // projection_camera.h. When the camera rides with the planet, it adds the
+    // inverse of the planet's own turn, so the picture holds still while the
+    // planet still spins and the mob still feels the spin.
     projection_camera::Camera camera;
     bool ridesPlanet = false;
 
@@ -968,7 +973,8 @@ struct Planet {
     QByteArray stashKey;
     QByteArray claimKey;
 
-    // The binding the host gave us, and the planet's extra spin.
+    // The binding made by the host for this module, and the planet's extra
+    // spin.
     std::uint64_t binding = 0;
     bool spinFeedback = false;
     QString spinFeedbackNote;
@@ -980,8 +986,8 @@ struct Planet {
     float lastElapsed = 0.0F;
     float lastAngle = 0.0F;
     float omega = 0.0F;
-    // The rate the mob feels, from the step function's own record of each
-    // turn; see kangaroo_sim.h for why not the drawn angle.
+    // The rate felt by the mob, from the step function's own record of each
+    // turn; kangaroo_sim.h explains why the drawn angle is not used.
     kangaroo::RateMeter rate;
 
     std::uint64_t framesDrawn = 0;
@@ -989,17 +995,17 @@ struct Planet {
     double drawMs = 0.0;
     float grassClock = 0.0F;
 
-    // A throw asked for while that kangaroo was in the air, waiting for it to
-    // land. A kangaroo is airborne for most of a hop, so a throw that only
-    // worked from the ground would mostly do nothing.
+    // A throw requested while that kangaroo was in the air waits here for it
+    // to land. A kangaroo is airborne for most of a hop, so a throw that only
+    // worked from the ground would mostly have no effect.
     QString pendingThrow;
     float pendingThrowSpeed = 0.0F;
     float pendingThrowSeconds = 0.0F;
 };
 
 Planet* planet = nullptr;
-// The widget the planet is installed on, for the step function, which is
-// handed only the cube's numbers.
+// The planet's widget, for the step function: the host passes the step
+// function only the cube's numbers.
 CubeWidget* planetCube = nullptr;
 Options options;
 QMetaObject::Connection drawConnection;
@@ -1009,9 +1015,10 @@ QPointer<QDockWidget> panel;
 RuntimeAgentHost hookHost{};
 bool hookHostValid = false;
 
-// The step function the binding displaced. Kept after release: a binding made
-// after this one was handed this module's step as its own previous, and goes
-// on calling it, so it has to keep working with nothing installed.
+// The step function displaced by the binding. It is kept after release: a
+// binding made after this one received this module's step as its previous one
+// and goes on calling it, so the step has to keep working with the planet
+// removed.
 CubeStepFunction chainedStep = nullptr;
 
 // ---------------------------------------------------------------------------
@@ -1024,9 +1031,9 @@ QVector3D spinAxisQ()
 }
 
 // Writes the camera into the widget's projection for a frame drawn at this
-// planet angle. Runs before the frame is drawn, from the step function, and
-// again from the frame hook, which catches a resize that rewrote the
-// projection in between.
+// planet angle. It runs before the frame is drawn, from the step function,
+// and again from the frame hook; the second call catches a resize that
+// rewrote the projection in between.
 void applyCamera(CubeWidget* cube, const float angleDegrees)
 {
     if (planet == nullptr) {
@@ -1085,7 +1092,8 @@ void resetCamera(CubeWidget* cube)
     }
     projection_camera::reset(planet->camera);
     if (planet->ridesPlanet) {
-        // Riding, the view still starts where the widget's own would be.
+        // When the camera rides, the view still starts where the widget's own
+        // view would be.
         planet->camera.orbit = QQuaternion::fromAxisAndAngle(spinAxisQ(), cube->m_angleDegrees);
     }
     applyCamera(cube, cube->m_angleDegrees);
@@ -1106,9 +1114,9 @@ CubeStepOutput kangarooStep(const CubeStepInput* input) noexcept
     }
     const float dt = std::clamp(input->delta_seconds, 0.0F, 0.1F);
     // The planet turns on its own axle at the cube's set rate, plus a share of
-    // whatever the step bound before this one did to that rate, softened so a
-    // beat arrives as a surge and not a jolt. That step's tint and scale are
-    // kept as they are.
+    // the change to that rate made by the step bound before this one, softened
+    // so a beat arrives as a surge and not a jolt. That step's tint and scale
+    // are kept as they are.
     output.angle_degrees = input->angle_degrees
         + planet->inherited.turn(input->angle_degrees, output.angle_degrees,
                                  input->angular_velocity_degrees_per_second, dt, options.spinShare,
@@ -1118,7 +1126,7 @@ CubeStepOutput kangarooStep(const CubeStepInput* input) noexcept
     planet->spin.apply(planet->spinFeedback ? impulse : 0.0, options.settings.planetInertia, dt);
     output.angle_degrees += static_cast<float>(planet->spin.boost * 180.0 / kangaroo::pi) * dt;
     planet->rate.stepped(input->angle_degrees, output.angle_degrees, dt);
-    // The camera for the frame this angle is about to be drawn at, so a
+    // Set the camera for the frame about to be drawn at this angle, so a
     // camera riding with the planet stays exactly with it.
     if (planetCube != nullptr) {
         applyCamera(planetCube, output.angle_degrees);
@@ -1145,7 +1153,7 @@ void pushTriangle(std::vector<float>& out, const V3& a, const V3& b, const V3& c
     pushVertex(out, c, n, colour, pattern);
 }
 
-// A tapered tube from a to b, smooth-shaded.
+// Adds a tapered tube from a to b, smooth-shaded.
 void pushTube(std::vector<float>& out, const V3& a, const V3& b, const float ra, const float rb,
               const V3& colour, const int sides = 7)
 {
@@ -1170,9 +1178,9 @@ void pushTube(std::vector<float>& out, const V3& a, const V3& b, const float ra,
     }
 }
 
-// A lumpy clump of foliage: an octahedron subdivided twice and pushed onto a
-// sphere, squashed along `up` and with its radius jittered, so it reads as a
-// clump of leaves and not as a ball.
+// Adds a lumpy clump of foliage: an octahedron subdivided twice and pushed
+// onto a sphere, squashed along `up` and with its radius jittered, so it looks
+// like a clump of leaves and not like a ball.
 void pushBlob(std::vector<float>& out, const V3& centre, const float radius, const V3& colour,
               kangaroo::Rng& rng, const V3& up = V3{0.0F, 1.0F, 0.0F}, const float flat = 1.0F)
 {
@@ -1412,8 +1420,9 @@ bool buildScene(GlScene& scene, const kangaroo::Mob& mob, QString& error)
     gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     gl->glBindTexture(GL_TEXTURE_2D, 0);
 
-    // The kangaroos' bounding box: a unit cube, front faces counter-clockwise
-    // from outside, which the widget's back-face culling keeps.
+    // The kangaroos' bounding box: a unit cube with its front faces
+    // counter-clockwise as seen from outside, so the widget's back-face
+    // culling keeps them.
     const float corners[8][3] = {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0},
                                  {0, 0, 1}, {1, 0, 1}, {1, 1, 1}, {0, 1, 1}};
     const int quads[6][4] = {{0, 3, 2, 1}, {4, 5, 6, 7}, {0, 4, 7, 3}, {1, 2, 6, 5}, {3, 7, 6, 2}, {0, 1, 5, 4}};
@@ -1572,7 +1581,7 @@ void drawScene(CubeWidget* cube)
     timer.start();
 
     // Advance on the widget's own clock. A frame painted without a tick in
-    // between (an expose, a resize) moves nothing.
+    // between (an expose, a resize) leaves the simulation where it was.
     const float elapsed = cube->m_elapsedSeconds;
     const float angle = cube->m_angleDegrees;
     if (!planet->clockSeen) {
@@ -1862,7 +1871,7 @@ void drawScene(CubeWidget* cube)
         gl->glDisable(GL_PROGRAM_POINT_SIZE);
     }
 
-    // Put back what the widget and the other hooks expect.
+    // Restore the GL state expected by the widget and the other hooks.
     gl->glBindVertexArray(0);
     gl->glDepthMask(GL_TRUE);
     gl->glDisable(GL_BLEND);
@@ -1884,11 +1893,11 @@ V3 spinAxis()
 }
 
 // ---------------------------------------------------------------------------
-// What the socket and the control panel both ask for
+// Requests shared by the socket and the control panel
 // ---------------------------------------------------------------------------
 
-// A new mob and new scenery from the current settings. Needs the widget's
-// OpenGL context to be current, because the scenery is in GL buffers.
+// Builds a new mob and new scenery from the current settings. The widget's
+// OpenGL context must be current, because the scenery is in GL buffers.
 bool rebuildScene(QString& error)
 {
     if (planet == nullptr) {
@@ -1922,8 +1931,9 @@ bool throwByName(const QString& name, const float speed)
     return thrown;
 }
 
-// Everyone lost in space or still on the way out is put back over a face
-// that holds them, if one does. Returns how many were asked back.
+// Puts every kangaroo that is lost in space or still on its way out back over
+// a face that holds it, if one does. Returns the number of kangaroos
+// recalled.
 int recallLost()
 {
     if (planet == nullptr) {
@@ -1996,9 +2006,9 @@ kangaroo_panel::Snapshot snapshot(const CubeWidget* cube)
 
 bool setEnabled(CubeWidget* cube, bool enabled, QString& error);
 
-// Built after the frame that installed the planet, not inside it: docking a
-// panel resizes the cube's widget, and that is not something to do from the
-// middle of its own paint.
+// The panel is built after the frame that installed the planet, not inside
+// it: docking a panel resizes the cube's widget, and a resize must not happen
+// in the middle of the widget's own paint.
 void createPanel(CubeWidget* cube)
 {
     if (planet == nullptr || panel != nullptr) {
@@ -2025,9 +2035,10 @@ void createPanel(CubeWidget* cube)
     controls.setCameraRides = [cube](const bool rides) { setRidesPlanet(cube, rides); };
     controls.resetCamera = [cube] { resetCamera(cube); };
     controls.remove = [cube] {
-        // Through the menu entry when this module holds it, so its checkbox
-        // follows; its handler defers the work to a frame, where the context
-        // the removal needs is current.
+        // Remove the planet through the menu entry when this module holds the
+        // entry, so the checkbox follows; the entry's handler defers the work
+        // to the next frame, when the context needed by the removal is
+        // current.
         if (toggleAction != nullptr) {
             toggleAction->setChecked(false);
             return;
@@ -2073,8 +2084,8 @@ void createPanel(CubeWidget* cube)
     };
     panel = kangaroo_panel::create(window, controls);
 
-    // Shown and hidden from the Cube menu, beside the planet's own entry. The
-    // entry belongs to the panel, so it goes when the panel does.
+    // The panel is shown and hidden from the Cube menu, beside the planet's own
+    // entry. The entry belongs to the panel, so it is removed with the panel.
     QAction* view = panel->toggleViewAction();
     view->setObjectName(QStringLiteral("actionKangarooPanel"));
     view->setText(QStringLiteral("Kangaroo &panel"));
@@ -2087,8 +2098,9 @@ void createPanel(CubeWidget* cube)
 void destroyPanel()
 {
     if (panel != nullptr) {
-        // Later, not now: the removal may have been asked for by one of the
-        // panel's own buttons, which is still on the stack.
+        // Delete the panel later: the removal may have been requested by one
+        // of the panel's own buttons, and that button's handler is still on
+        // the stack.
         panel->deleteLater();
         panel = nullptr;
     }
@@ -2098,7 +2110,7 @@ void destroyPanel()
 // Install and remove, continued
 // ---------------------------------------------------------------------------
 
-// Needs the widget's OpenGL context to be current.
+// The widget's OpenGL context must be current.
 bool install(CubeWidget* cube, QString& error)
 {
     const RuntimeAgentHost* host = &hookHost;
@@ -2114,7 +2126,7 @@ bool install(CubeWidget* cube, QString& error)
     scene.gl->initializeOpenGLFunctions();
 
     // The kangaroos stand on the flat cube. A module that has replaced the
-    // cube's mesh is drawing a different shape, and its claim says so.
+    // cube's mesh is drawing a different shape, and its claim records that.
     cube_mesh::Claim claim;
     if (cube_mesh::overlappingClaim(host, 0, cubeVertexFloats, claim)) {
         error = QStringLiteral("floats %1..%2 of the widget's mesh are displaced by \"%3\"; the "
@@ -2166,8 +2178,9 @@ bool install(CubeWidget* cube, QString& error)
     cube->m_vertexBuffer.write(0, collapsed.data(), cubeVertexFloats * static_cast<int>(sizeof(float)));
     cube->m_vertexBuffer.release();
 
-    // The planet's spin. Refusal here is not fatal: the mob lives without it,
-    // and the result says why the planet does not answer their pushes.
+    // Bind the planet's spin. A refusal here is not fatal: the mob lives
+    // without the spin, and the result reports why the planet does not
+    // respond to their pushes.
     RuntimeAgentPatchBinding bound{};
     const std::int32_t boundResult = hookHost.patch_bind(
         hookHost.agent_context, reinterpret_cast<void*>(&cube_step_builtin),
@@ -2208,7 +2221,7 @@ bool install(CubeWidget* cube, QString& error)
     return true;
 }
 
-// Needs the widget's OpenGL context to be current.
+// The widget's OpenGL context must be current.
 void remove(CubeWidget* cube)
 {
     QObject::disconnect(drawConnection);
@@ -2216,13 +2229,13 @@ void remove(CubeWidget* cube)
         return;
     }
     if (planet->binding != 0 && hookHostValid) {
-        // Releasing, not restoring a pointer: a binding made after this one
-        // stays selected.
+        // Release the binding through the host instead of restoring a
+        // pointer, so a binding made after this one stays selected.
         (void)hookHost.patch_unbind(hookHost.agent_context, planet->binding);
         planet->binding = 0;
     }
 
-    // Replay only onto this module's own displacement.
+    // Write the originals back only onto this module's own displacement.
     std::vector<float> current(cubeVertexFloats);
     cube->m_vertexBuffer.bind();
     const bool readBack =
@@ -2407,9 +2420,9 @@ void release(const RuntimeAgentHost* host)
         host->complete_json(host->invocation_context, "{\"removed\":false,\"note\":\"nothing was installed\"}");
         return;
     }
-    // GL objects and the cube's vertices both need the context current, and
-    // a handover is sequenced on this completing, so it refuses rather than
-    // deferring.
+    // The GL objects and the cube's vertices both need the context current,
+    // and a handover is ordered after this release completes, so the release
+    // refuses when the context is not current, and it does not defer.
     if (!scene_toggle::ownContextIsCurrent(cube)) {
         host->fail(host->invocation_context,
                    "the widget's OpenGL context is not current; release this module with executor=render "
@@ -2455,8 +2468,8 @@ void run(const RuntimeAgentHost* host)
         host->complete_json(host->invocation_context, QJsonDocument(result).toJson(QJsonDocument::Compact).constData());
     };
 
-    // Settings. Ones that change the scene rebuild the mob; the rest apply
-    // as they are.
+    // Apply the settings. A setting that changes the scene rebuilds the mob;
+    // the others apply directly.
     bool rebuild = false;
     const auto number = [&request](const char* key, const double fallback) {
         return request.value(QLatin1String(key)).toDouble(fallback);
