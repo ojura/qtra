@@ -31,18 +31,18 @@
 // that registered them, and that code stays loaded because the host does not
 // unload modules.
 //
-// The client carries out the jobs it declares. When such a job starts, the
-// endpoint emits des.start with {"as", "job", "part": {"id", "data",
-// "holds"}}; when the declaration has "endsEarly": true and the job is asked to
-// finish, it emits des.finish with the same fields. The client reports the
-// completion with the complete verb. Each such job has a lease, "leaseMs" in
-// the declaration (30000 when missing, at least 500): when a started part is
-// not completed within the lease, the endpoint completes it with the outcome
-// {"timedOut": true} and emits des.timeout, so a client that has gone away
-// does not keep the application's resources. A lease is a timer under the
-// client's object, with an object name made of the job's key and the part's
-// token. When an output declared by a client is produced, the endpoint emits
-// des.output with {"as", "output", "part"}. A client that listens with
+// Each job declared by a client is carried out by the client. When such a job
+// starts, the endpoint emits des.start with {"as", "job", "part": {"id",
+// "data", "holds"}}; when the declaration has "endsEarly": true and the job is
+// asked to finish, it emits des.finish with the same fields. The client
+// reports the completion with the complete verb. Each such job has a lease,
+// "leaseMs" in the declaration (30000 when missing, at least 500): when a
+// started part is not completed within the lease, the endpoint completes it
+// with the outcome {"timedOut": true} and emits des.timeout, so a client that
+// has gone away does not keep the application's resources. A lease is a timer
+// under the client's object, with an object name made of the job's key and the
+// part's token. When an output declared by a client is produced, the endpoint
+// emits des.output with {"as", "output", "part"}. A client that listens with
 // "events": true in the arguments receives every controller event as
 // des.event, and every listener receives the result of each reading of the
 // rule file as des.ruleFile.

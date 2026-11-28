@@ -22,9 +22,9 @@ struct CoverageDecision {
     // Whether this verdict is about this build and this function. False when
     // the manifest is missing or unreadable, or records a different build id
     // or a different target. It is kept apart from allow because
-    // authorizesLiveTextWrite refuses when it is false, whatever the caller
-    // accepts: the build then did not record a verdict about the entry that
-    // is about to be written.
+    // authorizesLiveTextWrite refuses when it is false, regardless of
+    // acceptIncompleteCoverage: the build then did not record a verdict about
+    // the entry that is about to be written.
     bool describesThisTarget = false;
 
     // "complete", "incomplete" or "unknown", as the build found it. Empty when
@@ -68,8 +68,8 @@ struct CoverageDecision {
 // coverage: when the manifest is missing or unreadable, records a different
 // build id, does not report on the target, or reports a coverage other than
 // complete. A missing report is a refusal because the build did not analyse
-// the function then, and the manifest exists so that a function the build did
-// not analyse is not treated as safe to replace.
+// the function then, and the manifest exists so that a function not analysed
+// by the build is not treated as safe to replace.
 [[nodiscard]] CoverageDecision readCoverageManifest(const QString& manifestPath,
                                                     const QString& objectBuildId,
                                                     const QString& target);
@@ -120,8 +120,8 @@ struct CoverageDecision {
 // spin-and-drain (EntryWrite in patch_service.cpp).
 //
 // PatchService asks this question when it installs or removes a gateway, when
-// it answers patch.check, and when it installs a trap, where the answer says
-// whether the manifest shows every caller on the binding thread
+// it answers patch.check, and when it installs a trap; for a trap, the answer
+// says whether the manifest shows every caller on the binding thread
 // (trap_gateway.h). Once a gateway exists, choosing what runs is one aligned
 // store into its slot: every call reads the old destination or the new one,
 // both stay valid because the host does not unload modules, and the target's

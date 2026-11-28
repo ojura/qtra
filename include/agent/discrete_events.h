@@ -1601,8 +1601,8 @@ private:
         return QJsonObject{{QStringLiteral("reason"), lastGuard_}, {QStringLiteral("at"), lastRefusalAt_}};
     }
     // The registered guards in asking order, each with its owner's object name
-    // (or class name when the owner has no object name) and its current
-    // answer.
+    // (or the owner's class name when its object name is empty) and its
+    // current answer.
     QJsonArray guardList() const
     {
         QJsonArray all;
@@ -2216,7 +2216,7 @@ private:
     }
     // Returns the reason given by the first guard that refuses evaluation now,
     // or an empty string. by receives the object name of that guard's owner,
-    // or the owner's class name when it has no object name.
+    // or the owner's class name when its object name is empty.
     QString guardReason(QString* by = nullptr) const
     {
         for (const auto& guard : guards_)
@@ -2278,7 +2278,7 @@ private:
         });
         // For a place with a dispatching rule of its own, the rule's callback
         // chooses the rule that takes the place's oldest token. The callback
-        // receives each candidate with the elements it needs and marks.
+        // receives each candidate rule with its needs and marks.
         QHash<QString, int> chosen;
         for (auto policy = policies_.begin(); policy != policies_.end(); ++policy) {
             if (!policy->owner || !policy->choose) continue;
@@ -2499,9 +2499,10 @@ private:
     bool dirty_ = true, pending_ = false, retired_ = false, fileApplied_ = true;
 };
 
-// The port is the object held by the modules. It has no members of its own,
-// so every module, whichever version of this header it was built from, sees
-// the same object: a child of the application object with the object name
+// The port is the object held by the modules. It adds only functions and a
+// static constant to QObject, so its layout is QObject's, and every module
+// sees the same object, whichever version of this header was used to build
+// the module: a child of the application object with the object name
 // "qtraDes", and a property of the port holds the engine.
 class Des final : public QObject {
 public:
@@ -2523,8 +2524,8 @@ public:
                    && port->engineDigest() != QLatin1String(DesMachine::codeDigest())) {
             // The version is the same and the code differs, so this module
             // runs against the installed engine and not against its own. The
-            // mismatch is recorded in a property of the port, where
-            // engineMismatches() reads it.
+            // mismatch is recorded in a property of the port, and
+            // engineMismatches() reads it from there.
             QStringList mismatches = port->property("qtraDesEngineMismatches").toStringList();
             const QString text = QStringLiteral("a module carries engine %1 with digest %2, the installed engine %1 has digest %3, "
                                                 "and the module runs against the installed one; a changed engine needs a new version")
@@ -2637,9 +2638,9 @@ public:
     // A dispatching rule for one place: when several rules could take the
     // place's oldest token, the callback returns the index of the rule that
     // takes it, or -1 to leave the order as it is. The callback receives each
-    // candidate with the elements it needs and marks, so it can choose by
-    // element ("the rule that needs worker.A"), and the choice does not depend
-    // on the rules' keys. Without a callback, the rule with the higher
+    // candidate rule with its needs and marks, so it can choose by element
+    // ("the rule that needs worker.A"), and the choice does not depend on the
+    // rules' keys. Without a callback, the rule with the higher
     // priority wins, and among rules of equal priority the one whose parts
     // have waited longest.
     using Policy = std::function<int(const DesToken& token, const std::vector<DesChoice>& choices)>;
@@ -2684,9 +2685,10 @@ public:
         offer.started = answer.value(QStringLiteral("started")).toBool();
         return offer;
     }
-    // Returns the answer that post() would give for this input now, without
-    // posting: accepted is false when the event would be refused, and started
-    // is true when the event would be accepted and lacking is empty.
+    // Returns post()'s answer for this input as if an event were posted now,
+    // without posting it: accepted is false when the event would be refused,
+    // and started is true when the event would be accepted and lacking is
+    // empty.
     DesOffer lack(const QString& input)
     {
         const QJsonObject answer = call(QStringLiteral("ask"), {{QStringLiteral("what"), QStringLiteral("lacking")}, {QStringLiteral("key"), input}});

@@ -3,8 +3,8 @@
 // Tells whether the calling code runs inside a widget's drawing, for code that
 // must not draw a window again from there: capturing a window, or building
 // and deleting widgets. It needs Qt Widgets and Qt OpenGL Widgets, so a
-// module that uses it links both. Call it on the GUI thread, where widgets
-// draw.
+// module that uses it links both. Call it on the GUI thread, because widgets
+// draw there.
 //
 // It reads the marks kept by Qt itself while a widget draws, and it does not
 // read GL state:
@@ -21,9 +21,9 @@
 //    grabFramebuffer() both render through one internal function. That
 //    function stores the widget's framebuffer in the context just before it
 //    calls paintGL(), and 0 just after paintGL() returns; a QPainter opened on
-//    the widget outside paintGL() stores it until the painter ends. When no
-//    widget has stored one, the context returns the platform's default for
-//    its surface. That default is 0 on most platforms, and it is not one of
+//    the widget outside paintGL() stores it until the painter ends. Outside
+//    those intervals, the context returns the platform's default for its
+//    surface. That default is 0 on most platforms, and it is not one of
 //    the widget's own framebuffers. A stereo widget paints its right buffer
 //    with that buffer's framebuffer stored, so both target buffers are
 //    compared.
@@ -40,11 +40,11 @@
 //
 // It does not detect these cases:
 //  - Drawing with GL by other means than QOpenGLWidget. A QOpenGLWindow is
-//    not a widget and has no paint-event attribute, and this header does not
-//    look at it. Detecting its drawing would need a mark of its painting:
+//    not a widget, so Qt::WA_WState_InPaintEvent does not apply to it, and
+//    this header does not look at it. Detecting its drawing would need a mark of its painting:
 //    the same comparison against QOpenGLWindow::defaultFramebufferObject(),
 //    if Qt stores the window's framebuffer in the context while it paints, or
-//    else a flag that the window sets around its own paintGL().
+//    else a flag set by the window around its own paintGL().
 //  - A callback that releases the widget's context inside paintGL()
 //    (doneCurrent()). The context then returns 0 until it is current again,
 //    so a call in that interval is seen as drawing only when a paint event is

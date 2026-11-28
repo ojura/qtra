@@ -61,7 +61,7 @@ CoverageDecision readCoverageManifest(const QString& manifestPath,
 
     // The build id is checked first. A verdict about another build describes
     // the entries and offsets of another binary, and acting on it would be
-    // worse than having no verdict.
+    // worse than refusing for lack of a verdict.
     if (decision.manifestBuildId.isEmpty() || objectBuildId.isEmpty()
         || decision.manifestBuildId != objectBuildId) {
         decision.allow = false;

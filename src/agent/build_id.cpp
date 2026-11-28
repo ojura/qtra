@@ -31,7 +31,7 @@ int visitObject(dl_phdr_info* info, std::size_t, void* data)
     auto* search = static_cast<NoteSearch*>(data);
     // dl_iterate_phdr reports the main program first, and the main program's
     // build id is the build id of this process. The objects after it are the
-    // shared libraries and modules that the process loaded. Every path through
+    // shared libraries and modules loaded by the process. Every path through
     // this callback returns non-zero, and a non-zero return stops the walk, so
     // only the main program is visited.
 

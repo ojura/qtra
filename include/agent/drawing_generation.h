@@ -7,9 +7,9 @@
 // Put QTRA_DRAWING_UNIT in the translation unit that contains the incoming
 // draw routine. The build computes the module's runtime identity from the
 // module's other object files and leaves this unit out, so a generation that
-// changes only the draw routine has the same identity as the runtime it takes
-// over. Keep the routine stateless: it receives the frame from the resident
-// runtime.
+// changes only the draw routine has the same identity as the running runtime
+// and can take it over. Keep the routine stateless: it receives the frame
+// from the resident runtime.
 #define QTRA_DRAWING_UNIT \
     [[gnu::used, gnu::section(".qtra_drawing")]] static const char qtraDrawingUnit = 1
 
