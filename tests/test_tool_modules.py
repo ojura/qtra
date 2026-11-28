@@ -1,12 +1,14 @@
-"""A tool that runs as a script and that other code imports is one module either way.
+"""A tool that runs as a script and is imported by other code is one module
+either way.
 
-Run as a script, a file is the module __main__. A module that imports it by its
-name would load a second copy, whose classes are not the script's: an `except`
-for the copy's ProtocolError does not catch the ProtocolError the script's own
-client raises. So each tool in tools/ that can run as a script and that another
-file imports registers itself under its name (sys.modules) before it imports
-anything of the project's own. `agentctl up` against a host without an interface
-record, in tests/test_module_reload.py, is the case that failed without it.
+A file run as a script is the module __main__. A module that imports the file
+by its name would load a second copy with classes of its own, so an `except`
+for the copy's ProtocolError would not catch the ProtocolError raised by the
+script's own client. Each tool in tools/ that can run as a script and is
+imported by another file therefore registers itself under its name
+(sys.modules) before it imports any module of the project.
+tests/test_module_reload.py runs `agentctl up` against a host without an
+interface record, a case that depends on this registration.
 """
 from __future__ import annotations
 
@@ -20,7 +22,8 @@ TOOLS = ROOT / "tools"
 
 
 def imported_names() -> set[str]:
-    """The top-level module names that the project's Python files import."""
+    """Return the top-level module names imported by the project's Python
+    files."""
     names: set[str] = set()
     for path in [*TOOLS.glob("*.py"), *ROOT.glob("tests/*.py"), *ROOT.glob("booth/**/*.py")]:
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"), str(path))):

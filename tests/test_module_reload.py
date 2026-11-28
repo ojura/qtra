@@ -3,17 +3,16 @@ their state.
 
 The modules here are small "keepers" built in the test from one source: each
 holds one value, hands it over through the host's stash
-(include/agent/module_handover.h) and declares its executor. Built with
-KEEPER_NO_CONVENTIONS, a keeper does none of that, as most sample snippets do
-not; KEEPER_NO_EXECUTOR leaves only the executor out. KEEPER_BUILD numbers a
-build in the keeper's answer, so a test can build changed code. KEEPER_KEEP
-declares what a change keeps of the keeper (QTRA_KEEP): its value and the
-cube's view object. Built with KEEPER_SHARED, a keeper joins an object
-it shares with the other keepers (include/agent/shared_object.h), whose class is
-in the test's counter.h. `agentctl up` starts a host of
-the test's own on a private display, with freed memory poisoned so that a
-release that touches a destroyed object crashes the host in the test that
-releases it.
+(include/agent/module_handover.h) and declares its executor. A keeper built
+with KEEPER_NO_CONVENTIONS does not do any of that, as most sample snippets do
+not, and KEEPER_NO_EXECUTOR leaves only the executor out. KEEPER_BUILD numbers
+a build in the keeper's answer, so a test can build changed code. KEEPER_KEEP
+declares the parts of the keeper that must survive a change (QTRA_KEEP): its
+value and the cube's view object. A keeper built with KEEPER_SHARED joins an
+object shared with the other keepers (include/agent/shared_object.h), and the
+object's class is in the test's counter.h. `agentctl up` starts a host of the
+test's own on a private display, with freed memory poisoned so that a release
+that touches a destroyed object crashes the host in the test that releases it.
 """
 
 from __future__ import annotations
@@ -112,8 +111,8 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
 """
 
 
-# The class the keepers built with KEEPER_SHARED share, a child of the
-# application object.
+# The class shared by the keepers built with KEEPER_SHARED. Its object is a
+# child of the application object.
 COUNTER = r"""#pragma once
 #include "agent/shared_object.h"
 class Counter final : public QObject {
@@ -158,8 +157,9 @@ class ModuleReload(unittest.TestCase):
         self.folder = Path(directory.name)
         self.build = self.folder / "build"
         self.build.mkdir()
-        # The test process's copy of the build's host, so a relink of the
-        # build's file during the run changes no host agentctl up starts here.
+        # The build folder's host is the test process's copy of the build's
+        # host, so a relink of the build's file during the run does not change
+        # the hosts started here by agentctl up.
         (self.build / "qt_runtime_cube").symlink_to(host_for_tests(BUILD / "qt_runtime_cube"))
         (self.folder / "keeper.cpp").write_text(KEEPER)
         self.display = OwnDisplay()
@@ -215,8 +215,8 @@ class ModuleReload(unittest.TestCase):
         return result["result"]
 
     def change(self, *files: str) -> None:
-        """Builds each keeper file again with changed code: its answer names
-        another build (KEEPER_BUILD)."""
+        """Build each keeper file again with changed code, so its answer
+        reports another build number (KEEPER_BUILD)."""
         self.build_number += 1
         for file in files:
             name, executor, extra = self.builds[file]
@@ -232,14 +232,15 @@ class ModuleReload(unittest.TestCase):
                             {"path": "c.so", "request": {"value": {"$var": "unset"}}}]}
 
     def test_up_plans_on_a_host_without_an_interface_record_and_reports_its_refusal(self) -> None:
-        # When the host binary has no interface record, agentctl finds no
-        # record to check against; that answer must not stop up's plan. It did
-        # while agentctl, run as a script, raised a ProtocolError class that
-        # the module reading the record did not catch
-        # (tests/test_tool_modules.py). The host itself then refuses a module
-        # it cannot compare, and up reports that refusal. The host here is a
-        # copy of the built one with its record taken out, as a host built
-        # where CMake found no Python has none.
+        # When the host binary does not contain an interface record, agentctl
+        # does not find a record to check against, and that answer must not
+        # stop up's plan. agentctl, run as a script, registers itself under its
+        # module name, so the module that reads the record catches agentctl's
+        # ProtocolError (tests/test_tool_modules.py). The host itself then
+        # refuses a module because it cannot compare the module's interface,
+        # and up reports that refusal. The host here is a copy of the built one
+        # with its record taken out, like a host built where CMake did not find
+        # Python.
         host = self.build / "qt_runtime_cube"
         host.unlink()
         subprocess.run(["objcopy", "--remove-section", module_interface.SECTION,
@@ -258,7 +259,8 @@ class ModuleReload(unittest.TestCase):
                                    "--build-dir", str(self.build))
         self.assertNotEqual(status, 0, refused)
         # The refusal came after up read the host, so its answer holds the
-        # error with the checks of the host after it: nothing changed.
+        # error together with the checks of the host after the refusal, and
+        # those checks show that the host did not change.
         self.assertIn("contains no interface record", refused["error"], refused)
         self.assertTrue(refused["checks"]["passed"], refused["checks"])
 
@@ -312,9 +314,9 @@ class ModuleReload(unittest.TestCase):
     def test_up_keeps_a_rebuild_of_the_same_code_and_replaces_changed_code(self) -> None:
         # A module built again from unchanged code after a commit differs from
         # the installed generation's file in its record's revision, and after
-        # an edit that moved only line numbers in its build ID and debug
-        # information too. up keeps the installed generation and says in what
-        # the files differ; a build of changed code replaces it.
+        # an edit that moved only line numbers it also differs in its build ID
+        # and debug information. up keeps the installed generation and reports
+        # how the files differ, and a build of changed code replaces it.
         manifest = {"host": "qt_runtime_cube", "modules": [{"path": "a.so", "request": {"value": "kept"}}]}
         self.build_keeper("a.so", "keeper a")
         first = self.up(manifest)
@@ -363,9 +365,10 @@ class ModuleReload(unittest.TestCase):
         self.assertLess(released[ids["c.so"]], released[ids["a.so"]])
 
     def test_reload_and_up_report_the_handover_each_new_generation_reads(self) -> None:
-        # Each result's handedOver is the stash entry module_handover.h writes,
-        # read just before the new generation ran: none for a first load, and
-        # the outgoing generation's record for a replacement.
+        # Each result's handedOver is the stash entry written by
+        # module_handover.h, read just before the new generation ran. It is
+        # null for a first load and the outgoing generation's record for a
+        # replacement.
         manifest = self.keepers()
         first = self.up(manifest, "a=one")
         self.assertEqual([m["handedOver"] for m in first["modules"]], [None, None, None])
@@ -439,7 +442,8 @@ class ModuleReload(unittest.TestCase):
         self.assertEqual(refused.exception.code, "wrong_executor")
         released = client.request("snippet.release", {"moduleId": loaded})
         self.assertEqual(released["executor"], "render")
-        # A module that declares none runs where the request says.
+        # A module that does not declare an executor runs on the executor given
+        # in the request.
         self.build_keeper("undeclared.so", "undeclared keeper", "gui", "-DKEEPER_NO_EXECUTOR")
         other = str(client.request("snippet.load", {"path": str(self.build / "undeclared.so")})["moduleId"])
         self.assertIsNone({str(m["id"]): m for m in client.request("module.list", {})}[other]["declaredExecutor"])
@@ -457,8 +461,9 @@ class ModuleReload(unittest.TestCase):
         self.assertEqual(reload["executor"]["executor"], "render")
         modules = {str(m["id"]): m for m in client.request("module.list", {})}
         self.assertEqual(modules[str(reload["loaded"]["moduleId"])]["lastExecutor"], "render")
-        # With no predecessor and no declaration, the request names no
-        # executor and the host decides; the answer names the one it chose.
+        # Without a predecessor or a declaration, the request does not specify
+        # an executor, the host decides, and the answer reports the host's
+        # choice.
         self.build_keeper("lone.so", "lone keeper", "render", "-DKEEPER_NO_EXECUTOR")
         code, lone = agentctl(self.environment, self.socket, "reload", str(self.build / "lone.so"))
         self.assertEqual(code, 0, lone)
@@ -479,16 +484,17 @@ class ModuleReload(unittest.TestCase):
         code, report = agentctl(self.environment, self.socket, "reload", str(self.build / "a.so"))
         self.assertEqual(code, 0, report)
         new = str(report["loaded"]["moduleId"])
-        # The new generation came up from the entry and keeps it; it is not dropped.
+        # The new generation came up from the entry and keeps the entry.
         self.assertEqual(entry(), (new, {"value": "changed", "installed": True}))
         self.run_module(client, new, value="newer")
         self.assertEqual(entry(), (new, {"value": "newer", "installed": True}))
 
     def test_handed_over_state_survives_a_crash_of_the_host(self) -> None:
-        # The keepers' handover entries are persisted (module_handover::Keeper),
-        # and the host writes the stash file at most every
-        # RUNTIME_AGENT_STASH_WRITE_INTERVAL_MS, 250 ms: a change made within
-        # that interval before a crash can be lost, and one older survives.
+        # The keepers' handover entries are persisted
+        # (module_handover::Keeper), and the host writes the stash file at most
+        # every RUNTIME_AGENT_STASH_WRITE_INTERVAL_MS, 250 ms: a change made
+        # within that interval before a crash can be lost, and an older change
+        # survives.
         manifest = self.keepers()
         stash = self.folder / "stash.json"
         first = self.up(manifest, "a=first", stash=stash)
@@ -504,8 +510,9 @@ class ModuleReload(unittest.TestCase):
         self.assertTrue(recovered["started"])
         self.assertIn("keeper c/handover", recovered["stash"]["restored"])
         self.assertEqual(recovered["stash"]["unreadable"], [])
-        # c's manifest request names no value, so it comes up from the restored
-        # handover; a's names one, and a request's own fields win.
+        # c's manifest request does not give a value, so c comes up from the
+        # restored handover. a's request gives one, and a request's own fields
+        # take precedence over the handover.
         values = {m["path"]: m["result"]["value"] for m in recovered["modules"]}
         self.assertEqual((values["a.so"], values["c.so"]), ("after the crash", "kept"))
 
@@ -526,8 +533,8 @@ class ModuleReload(unittest.TestCase):
         self.assertIn("keeper b/handover", (self.folder / "host.log").read_text())
 
     def test_a_module_without_the_conventions_stays_installed_until_its_successor_loads(self) -> None:
-        # A module without the conventions declares no executor, writes no
-        # installed entry and hands nothing over, as most sample snippets.
+        # A module without the conventions does not declare an executor, write
+        # an installed entry or hand anything over, like most sample snippets.
         self.build_keeper("plain.so", "plain keeper", "render", "-DKEEPER_NO_CONVENTIONS")
         manifest = {"host": "qt_runtime_cube", "modules": [{"path": "plain.so", "request": {"value": "from the manifest"}}]}
         self.up({"host": "qt_runtime_cube", "modules": []})
@@ -542,11 +549,12 @@ class ModuleReload(unittest.TestCase):
 
         installed = load_copy("000000000001")
         self.run_module(client, installed, "render", value="live")
-        # A newer copy, loaded and never run, as a reload that stopped leaves one.
+        # A newer copy, loaded and never run, like the copy left by a reload
+        # that stopped.
         unrun = load_copy("000000000002")
         self.assertGreater(int(unrun), int(installed))
 
-        # The successor is an object the host refuses to load.
+        # The successor is not a shared object, so the host refuses to load it.
         (self.build / "plain.so").write_bytes(b"not a shared object")
         entry = self.up(manifest, code=1)["modules"][0]
         self.assertEqual((entry["action"], entry["current"], entry["installed"]), ("replaced", installed, False))
@@ -555,9 +563,10 @@ class ModuleReload(unittest.TestCase):
         self.assertNotIn("handover", entry)
         self.assertEqual(self.run_module(client, installed, "render", handover=True), {"value": "live", "installed": True})
 
-        # Built again with changed code, it replaces the installed generation
-        # under the executor recorded for it, with the manifest's request,
-        # since nothing was handed over.
+        # Built again with changed code, the module replaces the installed
+        # generation under the executor recorded for that generation. It runs
+        # with the manifest's request, because the installed generation did not
+        # hand anything over.
         self.change("plain.so")
         entry = self.up(manifest)["modules"][0]
         self.assertEqual((entry["action"], entry["current"], entry["installed"]), ("replaced", installed, True))
@@ -627,8 +636,8 @@ class ModuleReload(unittest.TestCase):
         self.assertEqual([s["split"] for s in listed[ids["a.so"]] + listed[c]], [True, True])
         self.assertNotEqual(listed[ids["a.so"]][0]["identity"], listed[c][0]["identity"])
 
-        # Reloading c rebuilds a, which stays at its own identity, so the split
-        # remains: refused, with every generation as it was.
+        # Reloading c rebuilds a, but a stays at its own identity, so the split
+        # remains, and the reload is refused with every generation as it was.
         code, report = agentctl(self.environment, self.socket, "reload", str(variant))
         self.assertEqual(code, 1, report)
         self.assertIn("still joined at two identities", report["sharedObjects"]["refused"])
@@ -638,16 +647,17 @@ class ModuleReload(unittest.TestCase):
         self.assertEqual([r["supersedes"] for r in report["reloads"]], [ids["a.so"], c])
         self.assertTrue(all(s["split"] for module in self.shares(client).values() for s in module or []))
 
-    # The checks of the host before and after a change (tools/host_state.py):
+    # The checks of the host before and after a change (tools/host_state.py).
     # reload and up read the host before their first write and after their
-    # last, and their report's "checks" compares the two with what each
-    # installed generation declares a change keeps of it. Keepers built with
-    # KEEPER_KEEP declare their value, which they answer to {"handover": true}
-    # without changing anything.
+    # last, and the "checks" field of their report compares the two readings
+    # against the parts of its state that each installed generation declares
+    # must survive a change. Keepers built with KEEPER_KEEP declare their
+    # value, and they answer {"handover": true} with that value without
+    # changing anything.
 
     def kept(self, *files: str) -> dict:
-        """The keepers, with `files` built to declare what a change keeps of
-        them."""
+        """Return the keepers' manifest, with `files` built to declare the
+        state that must survive a change."""
         manifest = self.keepers()
         for file in files:
             name, executor, extra = self.builds[file]
@@ -674,7 +684,8 @@ class ModuleReload(unittest.TestCase):
         found = self.results(report)
         for name in ("host", "stayed", "successor:keeper a", "patch.entries", "shared.index"):
             self.assertEqual(found[name]["outcome"], "passed", found[name])
-        # Every module that was not replaced was compared: b, c and nothing else.
+        # The comparison covered exactly the modules that were not replaced: b
+        # and c.
         self.assertEqual(found["stayed"]["compared"], 2)
         self.assertEqual((found["successor:keeper a"]["module"], found["successor:keeper a"]["replaces"]),
                          (str(report["loaded"]["moduleId"]), [ids["a.so"]]))
@@ -709,8 +720,8 @@ class ModuleReload(unittest.TestCase):
         self.assertEqual(found["keeper a#value"]["outcome"], "failed")
         self.assertEqual(found["keeper a#value"]["differences"], [{"field": "value", "before": "one", "after": "two"}])
         self.assertEqual(found["stayed"]["outcome"], "passed")
-        # What taking it back starts from: the generation it replaced, its
-        # file, and the handover the new one came up from.
+        # A rollback starts from the replaced generation, that generation's
+        # file, and the handover used by the new generation when it came up.
         rollback, = report["checks"]["rollback"]
         self.assertEqual((rollback["outgoing"], rollback["incoming"]), (ids["a.so"], str(report["loaded"]["moduleId"])))
         self.assertEqual(rollback["file"], next(m["path"] for m in self.client().request("module.list", {})
@@ -733,7 +744,8 @@ class ModuleReload(unittest.TestCase):
         self.assertEqual(found["keeper b#value"]["outcome"], "failed")
         self.assertIn("unchanged", found["keeper b#value"]["note"])
         self.assertEqual(found["keeper a#value"]["outcome"], "passed")
-        # A check the change could not run is refused before anything is loaded.
+        # A check that does not exist for the change is refused before anything
+        # is loaded.
         before = len(self.client().request("module.list", {}))
         code, refused = agentctl(self.environment, self.socket, "reload", str(self.build / "a.so"),
                                  "--expect-change", "keeper z#other")
@@ -753,8 +765,8 @@ class ModuleReload(unittest.TestCase):
         self.run_module(client, binder)
         watch = host_state.Watch(client, timeout=20)
         watch.before()
-        # Between the two readings a module the reload does not load lets go
-        # of its binding.
+        # Between the two readings, a module outside the reload lets go of its
+        # binding.
         self.assertEqual(self.run_module(client, binder, release=True), {"released": True})
         code, results, _shared = reload_modules(client, [self.build / "a.so"], timeout=20, watch=watch)
         self.assertEqual(code, 0, results)
@@ -779,8 +791,9 @@ class ModuleReload(unittest.TestCase):
             with self.subTest(hostRunning=started):
                 self.assertEqual(status, 0, plan)
                 checks = {c["check"]: c for c in plan["checks"]["checks"]}
-                # A module not loaded yet is named by its file; one the plan
-                # replaces, by its installed generation's name.
+                # A module that is not loaded yet is identified by its file,
+                # and a module replaced by the plan by the name of its
+                # installed generation.
                 label = "keeper a" if started else str(self.build / "a.so")
                 self.assertEqual(list(checks), ["host", "stayed", "successor:<name>", "patch.entries", "shared.index",
                                                 "object:cubeView", f"{label}#value"])

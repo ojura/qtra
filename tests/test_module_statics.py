@@ -1,4 +1,5 @@
-"""A module the agent loads exports its entry points and keeps its own statics.
+"""A module loaded by the agent exports only its entry points and keeps its own
+statics.
 
 A function-local static of an inline function has vague linkage: every module
 that compiles the function defines it. Exported with default visibility, GCC
@@ -65,7 +66,8 @@ STATIC_SYMBOL = "generationName()::name"
 
 
 def exported(module: Path) -> dict[str, str]:
-    """The module's defined dynamic symbols, demangled, with nm's binding letter."""
+    """Return the module's defined dynamic symbols, demangled, with nm's
+    binding letter."""
     listed = subprocess.run(["nm", "-D", "-C", "--defined-only", str(module)], capture_output=True, text=True,
                             check=True).stdout
     return {line.split(" ", 2)[2]: line.split(" ", 2)[1] for line in listed.splitlines() if line.count(" ") >= 2}
@@ -162,8 +164,9 @@ class ModuleStatics(unittest.TestCase):
         self.assertEqual(self.run_module(first)["generation"], "first")
 
     def test_a_static_exported_with_default_visibility_is_the_first_generations(self) -> None:
-        # What the agent's build prevents: exported with default visibility,
-        # the static is unique, and the second generation reads the first's.
+        # The agent's build prevents this case: exported with default
+        # visibility, the static is unique, and the second generation reads the
+        # first generation's value.
         first, second = (self.build(name, "-fvisibility=default") for name in ("first", "second"))
         self.assertEqual(exported(first).get(STATIC_SYMBOL), "u")
         older = self.run_module(first)

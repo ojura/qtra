@@ -1,30 +1,32 @@
 """The module check: a host lets a module in when the module's record of the
-host interface it was compiled against agrees with the host's own record.
+host interface used for its compilation agrees with the host's own record.
 
 The records are written by tools/module_interface.py and read by
-src/agent/module_interface.cpp. These cases drive a private host built here:
+src/agent/module_interface.cpp. These cases run a private host built by the
+tests:
 
   - a CMake module and a build-oracle module are admitted by their interface;
   - a module compiled against a changed copy of a host header is refused from
-    its file, before dlopen, so its static constructor never runs;
+    its file, before dlopen, so its static constructor does not run;
   - a module compiled against a copy changed only in comments is admitted;
   - a module without a record is refused unless the load accepts it unchecked;
-  - the record a module gets does not depend on the linked host, so a module
-    built after the host relinked with no header changed is admitted.
+  - a module's record does not depend on the linked host, so a module built
+    after the host was relinked without a header change is admitted.
 
-And, in a worktree whose host headers have moved on from the ones the private
-host was built from (LaterTree):
+In a worktree whose host headers differ from those used to build the private
+host (LaterTree):
 
-  - a module built there the ordinary way is refused, the refusal naming the
-    header and the two ways in; built against the host's interface by the build
-    oracle (agentctl.py compile --host), it is admitted and runs;
+  - a module built there the ordinary way is refused, and the refusal gives
+    the header and the two ways to get the module admitted; built against the
+    host's interface by the build oracle (agentctl.py compile --host), it is
+    admitted and runs;
   - a module whose own source needs the newer header fails to compile against
     the host's interface;
-  - a header the module reaches by a relative path, outside its search
-    directories, is compared with the host's;
+  - a header reached by the module through a relative path, outside its
+    search directories, is compared with the host's copy;
   - the operator's list of accepted headers lets a module in only when every
-    difference is on it, module.list says so, and a layout difference is never
-    accepted;
+    difference is on the list, module.list reports the accepted headers, and a
+    layout difference is refused even when its header is on the list;
   - admits() in tools/module_interface.py gives the host's answer in each case.
 """
 
@@ -86,8 +88,8 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
 """
 
 
-# A module that joins a shared class whose header includes a header the host
-# read and one it did not.
+# A module that joins a shared class. The class's header includes one header
+# read by the host and one header not read by the host.
 IDENTITY_PROBE_HEADER = r"""#pragma once
 #include "agent/shared_object.h"
 #include "cube_widget.h"
@@ -159,8 +161,9 @@ class RetainedRuntime(unittest.TestCase):
 
 
 class Comparison(unittest.TestCase):
-    """admits() on records made by hand; the host's answers to the same rule
-    are checked against it on a private host below."""
+    """These tests run admits() on records made by hand, and the tests below
+    check the host's answers to the same rule against admits() on a private
+    host."""
 
     HOST = record({"source:src/w.h": {"digest": "a", "as": ["include:w.h"]},
                    "source:include/agent/agent_abi.h": {"digest": "x", "as": ["include:agent/agent_abi.h"],
@@ -285,12 +288,12 @@ class Toolchain(unittest.TestCase):
 
 
 class SameCode(unittest.TestCase):
-    """same_code on copies of one built module whose records differ in one
-    field each (embedded by hand): a field that says where and how the module
-    was built (PROVENANCE) does not make the code differ, and a header's digest
-    does. Two builds of one unit by the build oracle that differ only in
-    --respect-access-control have equal mapped sections and symbol tables, and
-    differed in their record's oracleOptions alone."""
+    """These tests run same_code on copies of one built module whose records
+    differ in one field each (embedded by hand). A field that records where and
+    how the module was built (PROVENANCE) does not make the code differ, and a
+    header's digest does. Two builds of one unit by the build oracle that
+    differ only in --respect-access-control have equal mapped sections and
+    symbol tables, and their records differ only in oracleOptions."""
 
     def setUp(self) -> None:
         scratch = tempfile.TemporaryDirectory(prefix="qtra-same-code-")
@@ -317,8 +320,8 @@ class SameCode(unittest.TestCase):
                 self.assertEqual(compared["differs"], [field], compared)
 
     def test_a_field_an_older_record_lacks_does_not_decide_and_a_differing_one_does(self) -> None:
-        # A module recorded before the toolchain field existed, against a
-        # build of the same code recorded after.
+        # A module recorded before the toolchain field existed is compared with
+        # a build of the same code recorded after it.
         self.assertIn("toolchain", self.record)
         older = self.folder / "older.so"
         shutil.copy2(self.built, older)
@@ -326,7 +329,8 @@ class SameCode(unittest.TestCase):
         compared = module_interface.same_code(older, self.built)
         self.assertTrue(compared["same"], compared)
         self.assertEqual(compared["differs"], ["record:toolchain only in the built file"])
-        # The same field, held by both and different, decides.
+        # When both records hold the field and its values differ, the field
+        # decides.
         changed = self.copy_with(toolchain={**self.record["toolchain"], "version": "0.0.0"})
         compared = module_interface.same_code(self.built, changed)
         self.assertFalse(compared["same"], compared)
@@ -338,8 +342,9 @@ class SameCode(unittest.TestCase):
         self.assertEqual(compared["deciding"], ["record:retainedRuntime"])
 
     def test_the_fields_written_for_every_module_are_in_a_fresh_record(self) -> None:
-        # The list same_code excuses an older record from must name fields the
-        # record step does write for every module.
+        # same_code lets an older record lack the fields in
+        # WRITTEN_FOR_EVERY_MODULE, and the record step must write each of
+        # those fields for every module.
         for field in module_interface.WRITTEN_FOR_EVERY_MODULE:
             self.assertIn(field, self.record)
 
@@ -361,10 +366,11 @@ class SameCode(unittest.TestCase):
 
 
 class KeepDeclaration(unittest.TestCase):
-    """What a module declares a change keeps of it (QTRA_KEEP): the record
-    step reads the JSON texts in its .qtra_keep section, one per translation
-    unit that declares, merges them, and fails the build for one that does not
-    follow the form (module_interface.keep_declaration)."""
+    """A module declares the parts of its state that must survive a change
+    (QTRA_KEEP). The record step reads the JSON texts in the module's
+    .qtra_keep section, one for each translation unit that declares them,
+    merges them, and fails the build for a text that does not follow the format
+    checked by module_interface.keep_declaration."""
 
     def declared(self, *texts: bytes) -> dict | None:
         with tempfile.TemporaryDirectory(prefix="qtra-keep-") as folder:
@@ -402,9 +408,9 @@ class KeepDeclaration(unittest.TestCase):
 
 
 class BuiltFrom(unittest.TestCase):
-    """What a record says its binary was built from: each translation unit's
-    blob, the checkout's HEAD, and the files that were not HEAD's, in a scratch
-    repository compiled by hand."""
+    """A record states the sources of its binary: each translation unit's blob,
+    the checkout's HEAD, and the files that differed from HEAD. These tests
+    compile a scratch repository by hand."""
 
     def setUp(self) -> None:
         scratch = tempfile.TemporaryDirectory(prefix="qtra-built-from-")
@@ -445,8 +451,8 @@ class BuiltFrom(unittest.TestCase):
         self.assertEqual(recorded["revision"]["commit"], self.head)
         self.assertEqual(recorded["revision"]["differsFromCommit"],
                          ["source:include/shape.h", "source:unit.cpp"])
-        # The blob was written into the object database, so the text the binary
-        # was compiled from can be read back after the file changes again.
+        # The blob was written into the object database, so the source text of
+        # the binary can be read back after the file changes again.
         (self.tree / "unit.cpp").write_text("int gone;\n")
         kept = subprocess.run(["git", "-C", str(self.tree), "cat-file", "blob",
                                recorded["sourceBlobs"]["source:unit.cpp"]],
@@ -461,9 +467,9 @@ class BuiltFrom(unittest.TestCase):
 
 
 def qt_compile_arguments() -> list[str]:
-    """The compiler and the options of a core unit of the build, without its
-    source and output, so a scratch unit compiles against Qt and the core's
-    headers the way the build's do."""
+    """Return the compiler and the options of a core unit of the build, without
+    its source and output, so a scratch unit compiles against Qt and the core's
+    headers as the build's units do."""
     entries = json.loads((BUILD / "compile_commands.json").read_text())
     entry = next(e for e in entries if e["file"].endswith("src/agent/runtime_agent.cpp"))
     tokens = entry["arguments"] if "arguments" in entry else shlex.split(entry["command"])
@@ -505,10 +511,11 @@ extern "C" int scratch_side() { return sizeof(Shape); }
 
 
 class SharedIdentities(unittest.TestCase):
-    """The identity of a shared class (include/agent/shared_object.h) as the
-    record step writes it: into the module's join record and under "shares" in
-    its interface record, from the class's header and the project headers that
-    header includes, in a scratch tree compiled with the build's options."""
+    """The record step writes the identity of a shared class
+    (include/agent/shared_object.h) into the module's join record and under
+    "shares" in its interface record. The identity comes from the class's
+    header and the project headers included by that header. These tests compile
+    a scratch tree with the build's options."""
 
     def setUp(self) -> None:
         scratch = tempfile.TemporaryDirectory(prefix="qtra-shared-identity-")
@@ -566,18 +573,18 @@ class SharedIdentities(unittest.TestCase):
         narrow = self.build()[1]["shares"][0]["identity"]
         wide = self.build(extra=("-DWIDE",))[1]["shares"][0]["identity"]
         self.assertNotEqual(wide, narrow)
-        # A define the class's headers never read, such as those a build adds
-        # per target, leaves it equal.
+        # A define that is not read by the class's headers, such as the defines
+        # added by a build for each target, leaves the identity equal.
         self.assertEqual(self.build(extra=("-Dscratch_target_EXPORTS", "-DQT_NETWORK_LIB"))[1]["shares"][0]["identity"],
                          narrow)
-        # A define the unit makes before it includes the header counts as one
-        # on the command line does.
+        # A define made by the unit before it includes the header counts like a
+        # define on the command line.
         (self.tree / "join_wide.cpp").write_text("#define WIDE\n" + JOINING_UNIT)
         self.assertEqual(self.build("join_wide.cpp")[1]["shares"][0]["identity"], wide)
 
     def test_a_checkout_in_another_folder_gives_the_same_identity(self) -> None:
-        # The class states its header's path through __FILE__, which differs
-        # between the two folders.
+        # The class states its header's path through __FILE__, and that path
+        # differs between the two folders.
         first = self.build()[1]["shares"][0]["identity"]
         other = Path(tempfile.mkdtemp(prefix="qtra-shared-identity-other-"))
         self.addCleanup(shutil.rmtree, other)
@@ -599,11 +606,11 @@ class SharedIdentities(unittest.TestCase):
         self.assertEqual(len({normal, variant, standard}), 3)
 
     def test_a_header_from_a_hosts_overlay_gives_the_identity_of_the_source_trees_copy(self) -> None:
-        # Built against a host, the headers the host read come from an overlay
-        # inside the build tree, named as the source tree's. Here the included
-        # header is in the overlay and the defining one is not, so ordering
-        # the headers by path would put them in another order than a plain
-        # build does.
+        # In a build against a host, the headers read by the host come from an
+        # overlay inside the build tree, under the same paths as in the source
+        # tree. Here the included header is in the overlay and the defining one
+        # is not, so ordering the headers by path would give another order than
+        # a plain build gives.
         plain = self.build()[1]["shares"][0]["identity"]
         build = self.tree / "build"
         overlay = build / "host-interface" / "0123456789abcdef"
@@ -640,9 +647,11 @@ class SharedIdentities(unittest.TestCase):
 
 
 class SharedComparisons(unittest.TestCase):
-    """The one comparison of identities (shared_splits), the one comparison of
-    two builds' headers (header_differences), and the reading of the host's
-    index of joins, whose names come from include/agent/shared_object.h."""
+    """These tests check the single comparison of identities (shared_splits),
+    the single comparison of two builds' headers (header_differences), and the
+    reading of the host's index of joins. The names in the index, its object
+    name and the prefixes of its entries, come from
+    include/agent/shared_object.h."""
 
     def test_an_object_joined_at_two_identities_is_split(self) -> None:
         a = {"object": "scene", "identity": "a"}
@@ -704,7 +713,7 @@ class ModuleCheck(unittest.TestCase):
 
     def build(self, name: str, header_text: str | None = None, *extra: str,
               uses_host_type: bool = True) -> tuple[Path, Path]:
-        """A probe compiled by the build oracle, optionally against a copy of
+        """Compile a probe with the build oracle, optionally against a copy of
         cube_widget.h placed first on the quoted search path."""
         source = self.folder / f"{name}.cpp"
         source.write_text(PROBE if uses_host_type else PROBE.replace('#include "cube_widget.h"\n', ""))
@@ -723,10 +732,11 @@ class ModuleCheck(unittest.TestCase):
         return output, marker
 
     def test_a_module_built_against_the_host_shares_at_the_identity_of_a_plain_build(self) -> None:
-        # The shared class's header includes one header the host read
-        # (cube_widget.h), which a build against the host takes from its
-        # overlay inside the build tree, and one it did not (text_fit.h),
-        # which comes from the source tree either way.
+        # The shared class's header includes one header read by the host
+        # (cube_widget.h) and one header not read by the host (text_fit.h). A
+        # build against the host takes cube_widget.h from the host's overlay
+        # inside the build tree, and text_fit.h comes from the source tree in
+        # both builds.
         host_headers_record = module_interface.read(host_for_tests(BUILD / "qt_runtime_cube"))
         host_headers = host_headers_record["headers"]
         self.assertIn("source:src/cube_widget.h", host_headers)
@@ -746,8 +756,8 @@ class ModuleCheck(unittest.TestCase):
                 self.assertIn("hostInterface", json.loads(built.stdout))
             shares.append(module_interface.read(output)["shares"])
             if not against:
-                # The identities may agree only if the host was built from
-                # this checkout's declarations of the headers both read.
+                # The identities may agree only if the host was built from this
+                # checkout's declarations of the headers read by both builds.
                 self.assertEqual(module_interface.header_differences(module_interface.read(output), host_headers_record), [],
                                  "the test host was built from other headers than this checkout's")
         self.assertEqual([s["object"] for s in shares[0]], ["identityProbe"])
@@ -769,9 +779,9 @@ class ModuleCheck(unittest.TestCase):
         return str(path) in Path(f"/proc/{self.host.process.pid}/maps").read_text()
 
     def test_hello_reports_what_the_host_was_built_from(self) -> None:
-        """hello's builtFrom is the revision in the host's own record, read from
-        its file, and the record holds the blob of every unit it compiled from
-        the source tree."""
+        """hello's builtFrom is the revision in the host's own record, read
+        from its file, and the record holds the blob of every unit compiled
+        from the source tree for the host."""
         embedded = module_interface.read(host_for_tests(BUILD / "qt_runtime_cube"))
         hello = self.host.ok("hello")
         self.assertEqual(hello["builtFrom"], embedded["revision"])
@@ -843,8 +853,9 @@ class ModuleCheck(unittest.TestCase):
         host = module_interface.read(Path(f"/proc/{self.host.process.pid}/exe"))
         if host["toolchain"]["compiler"] != "GCC":
             self.skipTest("this case exercises GCC's ABI override")
-        # The C ABI-only probe compiles even in the old ABI mode. The Qt
-        # headers use template features that mode does not handle.
+        # The probe uses only the C ABI, so it compiles even in the old ABI
+        # mode. That mode does not handle the template features used by the Qt
+        # headers.
         changed, marker = self.build("other_abi", None, "--extra=-fabi-version=0", "--extra=-fabi-version=2",
                                      uses_host_type=False)
         record = module_interface.read(changed)
@@ -903,15 +914,16 @@ class ModuleCheck(unittest.TestCase):
 
     def test_the_record_does_not_depend_on_the_linked_host(self) -> None:
         """The host's record recomputed from the compile database alone equals
-        the one in its binary in everything admission compares, so a relink
-        that changes no header or option leaves it, and every module's, as it
-        was. sourceBlobs, revision and each header's blob say where the binary
-        came from and are not compared (module_interface.PROVENANCE): the
-        working tree's files and HEAD move after a build without a relink, so
-        a recomputation reads them as they are now, and a comment edited since
-        changes a header's blob and not its digest. What the binary shares
-        comes from the join records in the linked binary (write_record), so it
-        is read from there and is empty for the host."""
+        the record in its binary in every field compared by admission, so a
+        relink that does not change a header or an option leaves the host's
+        record, and every module's, as it was. sourceBlobs, revision and each
+        header's blob record the source of the binary and are not compared
+        (module_interface.PROVENANCE): the working tree's files and HEAD move
+        after a build without a relink, so a recomputation reads them as they
+        are now, and a comment edited since then changes a header's blob and
+        not its digest. The binary's "shares" list comes from the join records
+        in the linked binary (write_record), so it is read from there, and it
+        is empty for the host."""
         embedded = module_interface.read(BUILD / "qt_runtime_cube")
         recomputed = module_interface.record_target(BUILD, "qt_runtime_cube", None)
         self.assertEqual(embedded["shares"], [])
@@ -925,8 +937,9 @@ class ModuleCheck(unittest.TestCase):
         self.assertEqual(compared(embedded), compared(recomputed))
 
     def test_building_a_module_does_not_build_the_host(self) -> None:
-        # ninja reads the tree's build file, which an oracle in the same tree
-        # may be writing; the tree's lock keeps the two apart.
+        # ninja reads the tree's build file, and an oracle in the same tree may
+        # be writing that file at the same time; the tree's lock serializes the
+        # two.
         with file_lock.exclusive(build_tree_lock(BUILD)):
             inputs = subprocess.run(["ninja", "-C", str(BUILD), "-t", "inputs",
                                      "agent_snippet_protocol_probe.so"],
@@ -936,7 +949,7 @@ class ModuleCheck(unittest.TestCase):
 
 def oracle(compile_db: Path, context: str, source: Path, output: Path, *options: str,
            check: bool = True) -> subprocess.CompletedProcess:
-    """agentctl compile in the context of another translation unit."""
+    """Run agentctl compile in the context of another translation unit."""
     done = subprocess.run([sys.executable, str(ROOT / "tools" / "agentctl.py"), "--compact", "compile", str(source),
                            "--compile-db", str(compile_db), "--context", context, "--output", str(output),
                            *options],
@@ -948,22 +961,24 @@ def oracle(compile_db: Path, context: str, source: Path, output: Path, *options:
 
 @unittest.skipUnless(fixture.CAN_DRAW, "no display can be had on this machine")
 class LaterTree(unittest.TestCase):
-    """A git worktree of this repository whose host headers start equal to the
-    ones the private host was built from and then move on, with a build
-    directory of its own whose compile database is this build's, moved there."""
+    """A git worktree of this repository whose host headers start equal to
+    those used to build the private host and then change, with a build
+    directory of its own that holds this build's compile database, moved to the
+    worktree."""
 
     @classmethod
     def setUpClass(cls) -> None:
         cls.scratch = tempfile.TemporaryDirectory(prefix="qtra-later-")
         cls.tree = Path(cls.scratch.name) / "tree"
-        # The checkout the build was configured for, which is not this one
-        # when the tests run from a worktree against another checkout's build.
+        # The build's configured checkout. It differs from this checkout when
+        # the tests run from a worktree against another checkout's build.
         cls.source = dict(module_interface.trees(BUILD))["source"]
         subprocess.run(["git", "-C", str(cls.source), "worktree", "add", "--detach", "--quiet", str(cls.tree),
                         "HEAD"], check=True)
-        # The host was built from that checkout's working tree, which may hold
-        # edits HEAD does not. Its record is that of the copy the tests' hosts
-        # run (private_display.host_for_tests).
+        # The host was built from that checkout's working tree, and the working
+        # tree may hold edits that are not in HEAD. The host's record is read
+        # from the copy run by the tests' hosts
+        # (private_display.host_for_tests).
         host = module_interface.read(host_for_tests(BUILD / "qt_runtime_cube"))
         for name in host["headers"]:
             if name.startswith("source:"):
@@ -1006,7 +1021,8 @@ class LaterTree(unittest.TestCase):
         self.addCleanup(path.write_text, text)
 
     def later_widget(self) -> None:
-        """A non-virtual method added to CubeWidget: no member moves."""
+        """A non-virtual method is added to CubeWidget, so every member keeps
+        its offset."""
         self.change("src/cube_widget.h", "    float m_angleDegrees = 24.0F;",
                     "    float m_angleDegrees = 24.0F;\n\npublic:\n    int laterHelper() const { return 7; }\n\n"
                     "private:")
@@ -1017,7 +1033,8 @@ class LaterTree(unittest.TestCase):
         return source, self.folder / f"{name}.constructed"
 
     def load(self, module: Path, **params: object) -> dict:
-        """snippet.load, checked against admits() on the two records."""
+        """Run snippet.load and check its answer against admits() on the two
+        records."""
         expected = module_interface.admits(module_interface.read(module), self.host_record,
                                            params.get("acceptHeaders", []))
         try:
@@ -1057,9 +1074,9 @@ class LaterTree(unittest.TestCase):
 
     def test_an_executable_named_by_host_gives_the_interface(self) -> None:
         """--host <executable> builds against the record embedded in that file,
-        as --host <pid> does with the running host's. The executable here is a
-        small program with the host's record embedded and no build-id note,
-        which the oracle does not need."""
+        as --host <pid> does with the running host's record. The executable
+        here is a small program with the host's record embedded and without a
+        build-id note, because the oracle does not need one."""
         source, marker = self.probe("from-executable")
         program = self.folder / "other-build.c"
         program.write_text("int main(void) { return 0; }\n")
@@ -1083,9 +1100,10 @@ class LaterTree(unittest.TestCase):
         self.assertIn("laterHelper", done.stderr)
 
     def test_a_header_reached_by_a_relative_path_is_compared(self) -> None:
-        """The des module's context searches include/ only, so the module
-        reaches src/cube_protocol.h by a relative path, and names it by its
-        place alone; the host found it through -I src."""
+        """The des module's context searches only include/, so the module
+        reaches src/cube_protocol.h by a relative path, and its record
+        identifies the header by its path alone. The host found the header
+        through -I src."""
         self.assertIn("include:cube_protocol.h", self.host_record["headers"]["source:src/cube_protocol.h"]["as"])
         directory = self.tree / "snippets"
         source = directory / "relative_probe.cpp"
