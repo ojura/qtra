@@ -41,6 +41,7 @@ import os
 import pathlib
 import re
 import shlex
+import struct
 import subprocess
 import sys
 import tempfile
@@ -130,19 +131,15 @@ class Defined:
 
 def defined_in(obj: pathlib.Path) -> dict[str, Defined]:
     """Return the functions and objects defined in an object file, by name."""
-    # readelf truncates long section names even in wide mode. Read the
-    # name table directly so objdump receives the actual section name.
-    sections = {str(section.index): section.name for section in elf_file.sections(obj.read_bytes())}
+    data = obj.read_bytes()
+    sections = elf_file.sections(data)
     found: dict[str, Defined] = {}
-    for line in subprocess.run(["readelf", "-sW", str(obj)], capture_output=True, text=True,
-                               check=True).stdout.splitlines():
-        parts = line.split()
-        if len(parts) < 8 or not parts[0].endswith(":") or parts[0] == "Num:":
+    for symbol in elf_file.table_symbols(data, ".symtab"):
+        if (symbol.section in (elf_file.SHN_UNDEF, elf_file.SHN_ABS)
+                or symbol.kind not in ("FUNC", "OBJECT", "TLS") or not symbol.name):
             continue
-        kind, binding, ndx, name = parts[3], parts[4], parts[6], parts[7]
-        if ndx in ("UND", "ABS") or kind not in ("FUNC", "OBJECT", "TLS") or not name:
-            continue
-        found.setdefault(name, Defined(name, kind, binding, int(parts[2], 0), sections.get(ndx, "")))
+        section = sections[symbol.section].name if symbol.section < len(sections) else ""
+        found.setdefault(symbol.name, Defined(symbol.name, symbol.kind, symbol.binding, symbol.size, section))
     return found
 
 
@@ -570,11 +567,12 @@ def loader_names(binary: pathlib.Path) -> set[str]:
                                                               check=False).stdout.splitlines()
                                    if "=>" in line and "/" in line.split("=>")[1]]
         for path in objects:
-            for line in subprocess.run(["nm", "-D", "--defined-only", path], capture_output=True, text=True,
-                                       check=False).stdout.splitlines():
-                parts = line.split()
-                if len(parts) >= 3:
-                    names.add(parts[2].split("@")[0])
+            try:
+                dynamic = elf_file.table_symbols(elf_file.read(pathlib.Path(path)), ".dynsym")
+            except (OSError, elf_file.ElfError, struct.error, ValueError, IndexError):
+                continue
+            names |= {symbol.name.split("@")[0] for symbol in dynamic
+                      if symbol.section != elf_file.SHN_UNDEF and symbol.name}
         _LOADABLE[key] = names
     return _LOADABLE[key]
 
@@ -813,25 +811,13 @@ def file_definitions(path: str) -> dict[str, tuple[int, str, bool, str | None]]:
     """Return the functions and objects defined in a module's .symtab, by
     name: the value (the address, for a module mapped at its link address),
     the kind, whether the symbol is local, and the source of the FILE symbol
-    before it."""
+    before it. The symbols are read as HostImage reads them, so a symbol with
+    hidden visibility, which the linker places after an unnamed FILE symbol,
+    is not local and has no source."""
     found: dict[str, tuple[int, str, bool, str | None]] = {}
-    source = None
-    in_symtab = False
-    for line in subprocess.run(["readelf", "-sW", path], capture_output=True, text=True,
-                               check=False).stdout.splitlines():
-        if line.startswith("Symbol table '.symtab'"):
-            in_symtab = True
-            continue
-        parts = line.split()
-        if not in_symtab or len(parts) < 8 or not parts[0].endswith(":"):
-            continue
-        kind, binding, index, name = parts[3], parts[4], parts[6], parts[7]
-        if kind == "FILE":
-            source = name
-            continue
-        if kind not in ("FUNC", "OBJECT") or index == "UND" or name.startswith("__qtra_"):
-            continue
-        found.setdefault(name, (int(parts[1], 16), kind, binding == "LOCAL", source))
+    for symbol in HostImage(pathlib.Path(path)).symbols:
+        if symbol.kind in ("FUNC", "OBJECT") and not symbol.name.startswith("__qtra_"):
+            found.setdefault(symbol.name, (symbol.address, symbol.kind, symbol.local, symbol.file))
     return found
 
 
@@ -1129,16 +1115,12 @@ def module_imports(client: Any, pid: int, earlier: list[EarlierDelivery]) -> dic
                 image = held.get(module_id)
                 if image is None:
                     image = opened.enter_context(elf_file.pinned_mapping(pid, pathlib.Path(path), addresses=())).file
-                listing = subprocess.check_output(["readelf", "--dyn-syms", "-W", str(image)], text=True)
-        except (OSError, TypeError, subprocess.CalledProcessError, elf_file.ElfError) as exc:
+                dynamic = elf_file.table_symbols(elf_file.read(pathlib.Path(image)), ".dynsym")
+        except (OSError, TypeError, elf_file.ElfError, struct.error, ValueError, IndexError) as exc:
             raise refuse(f"module {module_id}", f"could not verify imports of {path}: {exc}",
                          "provide the file mapped by that module before checking its imports") from exc
-        names = []
-        for line in listing.splitlines():
-            parts = line.split()
-            if len(parts) >= 8 and parts[6] == "UND":
-                names.append(parts[7].split("@")[0])
-        imports[path] = names
+        imports[path] = [symbol.name.split("@")[0] for symbol in dynamic
+                         if symbol.section == elf_file.SHN_UNDEF and symbol.name]
     return imports
 
 
@@ -1810,8 +1792,8 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
         obj.parent.mkdir(parents=True, exist_ok=True)
         compile_unit(context, source, obj, ["-fvisibility=hidden"], None, repository)
         adapter_objects.append(obj)
-        adapter_imports |= {line.split()[-1] for line in subprocess.run(
-            ["nm", "-u", str(obj)], capture_output=True, text=True, check=True).stdout.splitlines() if line.strip()}
+        adapter_imports |= {symbol.name for symbol in elf_file.table_symbols(obj.read_bytes(), ".symtab")
+                            if symbol.section == elf_file.SHN_UNDEF and symbol.name}
     for name in sorted(adapter_imports):
         resolving.lookup(name)
     extracted_sources = []
@@ -2257,11 +2239,10 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
     check_module_layout(module, module_base, host_base)
     # Every name left by the module to the loader must be defined by the host
     # or its libraries; a weak name may stay unresolved.
-    unresolved = sorted(parts[-1].split("@")[0]
-                        for parts in (line.split() for line in subprocess.run(
-                            ["nm", "-D", "--undefined-only", str(module)], capture_output=True, text=True,
-                            check=True).stdout.splitlines())
-                        if parts and parts[0] == "U" and parts[-1].split("@")[0] not in loader_names(image.binary))
+    unresolved = sorted(symbol.name.split("@")[0]
+                        for symbol in elf_file.table_symbols(elf_file.read(module), ".dynsym")
+                        if symbol.section == elf_file.SHN_UNDEF and symbol.name and symbol.binding != "WEAK"
+                        and symbol.name.split("@")[0] not in loader_names(image.binary))
     if unresolved:
         raise refuse(str(module), "the module needs symbols that it does not define and that the host's "
                      "loader cannot resolve: "

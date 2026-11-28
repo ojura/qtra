@@ -63,6 +63,7 @@ import argparse
 import json
 import pathlib
 import re
+import struct
 import subprocess
 import sys
 
@@ -71,6 +72,11 @@ import sys
 # not a second copy.
 if __name__ == "__main__":
     sys.modules.setdefault("analyze_coverage", sys.modules[__name__])
+
+import elf_file  # noqa: E402
+
+# The errors raised when a file is missing or is not a readable ELF file.
+UNREADABLE = (OSError, elf_file.ElfError, struct.error, ValueError, IndexError)
 
 
 def run(command: list[str]) -> str:
@@ -85,18 +91,52 @@ def build_id(binary: pathlib.Path) -> str | None:
     return None
 
 
-def symbols(binary: pathlib.Path) -> list[tuple[int, str, str]]:
-    """Return the address, type and name of every defined symbol, as listed by
-    nm --defined-only."""
-    found = []
-    for line in run(["nm", "--defined-only", str(binary)]).splitlines():
-        parts = line.split()
-        if len(parts) == 3:
-            try:
-                found.append((int(parts[0], 16), parts[1], parts[2]))
-            except ValueError:
-                continue
-    return found
+def function_kind(symbol: elf_file.Symbol, sections: list[elf_file.Section]) -> str | None:
+    """Return "global" or "local" for a defined symbol that nm lists as a
+    function, and None for any other symbol. nm lists an indirect function as
+    i, a weak symbol other than an object as W, and any other symbol in a
+    section of instructions as T, or as t when the symbol is local; "local" is
+    nm's t."""
+    if symbol.kind in ("FILE", "SECTION"):
+        return None
+    if symbol.kind == "IFUNC":
+        return "global"
+    if symbol.binding == "WEAK":
+        return None if symbol.kind == "OBJECT" else "global"
+    if symbol.binding == "UNIQUE" or symbol.section >= len(sections):
+        return None
+    if not sections[symbol.section].flags & elf_file.SHF_EXECINSTR:
+        return None
+    return "local" if symbol.binding == "LOCAL" else "global"
+
+
+def symbols(binary: pathlib.Path) -> list[tuple[int, str | None, str]]:
+    """Return the address, the function kind (function_kind) and the name of
+    every symbol of .symtab that is defined in a section of the file, as
+    nm --defined-only lists them: FILE and section symbols are left out. An
+    unreadable file has an empty list."""
+    try:
+        data = elf_file.read(binary)
+        sections = elf_file.sections(data)
+        table = elf_file.table_symbols(data, ".symtab")
+    except UNREADABLE:
+        return []
+    return [(symbol.value, function_kind(symbol, sections), symbol.name) for symbol in table
+            if symbol.section != elf_file.SHN_UNDEF and symbol.section < len(sections)
+            and symbol.kind not in ("FILE", "SECTION") and symbol.name]
+
+
+def dynamic_functions(binary: pathlib.Path) -> set[str]:
+    """Return the names of the global functions in the dynamic symbol table
+    (nm -D --defined-only lists them as T, W or i)."""
+    try:
+        data = elf_file.read(binary)
+        sections = elf_file.sections(data)
+        table = elf_file.table_symbols(data, ".dynsym")
+    except UNREADABLE:
+        return set()
+    return {symbol.name for symbol in table if symbol.section != elf_file.SHN_UNDEF and symbol.name
+            and function_kind(symbol, sections) == "global"}
 
 
 def aliases_at(binary: pathlib.Path, name: str) -> list[str]:
@@ -122,19 +162,13 @@ def patchable_addresses(binary: pathlib.Path) -> list[int]:
     report is about the function and not about a binary that happens to
     contain it.
     """
-    words: list[int] = []
-    for line in run(["readelf", "-x", "__patchable_function_entries",
-                     str(binary)]).splitlines():
-        parts = line.split()
-        if len(parts) < 2 or not parts[0].startswith("0x"):
-            continue
-        blob = "".join(p for p in parts[1:] if all(c in "0123456789abcdefABCDEF" for c in p))
-        for index in range(0, len(blob) - 15, 16):
-            try:
-                words.append(int.from_bytes(bytes.fromhex(blob[index:index + 16]), "little"))
-            except ValueError:
-                continue
-    return words
+    try:
+        data = elf_file.read(binary)
+        contents = b"".join(elf_file.section_contents(data, section) for section in elf_file.sections(data)
+                            if section.name == "__patchable_function_entries")
+    except UNREADABLE:
+        return []
+    return [int.from_bytes(contents[index:index + 8], "little") for index in range(0, len(contents) - 7, 8)]
 
 
 # A record of one copy of a function made by GCC, with the source position of
@@ -473,10 +507,17 @@ def defined_functions(objects: list[dict[str, object]],
     for entry in objects:
         output = str(entry["output"])
         path = pathlib.Path(str(entry.get("directory", build_dir))) / output
-        for line in run(["nm", "--defined-only", str(path)]).splitlines():
-            parts = line.split()
-            if len(parts) == 3 and parts[1] in "TtWw":
-                defined_in.setdefault(parts[2], []).append(output)
+        try:
+            data = elf_file.read(path)
+            sections = elf_file.sections(data)
+            table = elf_file.table_symbols(data, ".symtab")
+        except UNREADABLE:
+            continue
+        for symbol in table:
+            # nm's T, t, W and w: a function, an indirect function excepted.
+            if (symbol.section != elf_file.SHN_UNDEF and symbol.name and symbol.kind != "IFUNC"
+                    and function_kind(symbol, sections) is not None):
+                defined_in.setdefault(symbol.name, []).append(output)
     return defined_in
 
 
@@ -525,17 +566,15 @@ def analyze_all(binary: pathlib.Path,
     objects, dumps = objects_and_dumps(binary, build_dir, compile_db)
 
     table = symbols(binary)
-    function_symbols = [(address, kind, name) for address, kind, name in table
-                        if kind in "TtWwi"]
-    # A global name refers to one function; a local name ("t") may refer to
+    function_symbols = [(address, kind, name) for address, kind, name in table if kind is not None]
+    # A global name refers to one function; a local name may refer to
     # several, one per translation unit, so only the global names are kept in
     # this map.
-    functions = {name: address for address, kind, name in function_symbols if kind != "t"}
+    functions = {name: address for address, kind, name in function_symbols if kind != "local"}
     by_address: dict[int, list[str]] = {}
     for address, _, name in function_symbols:
         by_address.setdefault(address, []).append(name)
-    dynamic = {line.split()[2] for line in run(["nm", "-D", "--defined-only", str(binary)])
-               .splitlines() if len(line.split()) == 3 and line.split()[1] in "TWi"}
+    dynamic = dynamic_functions(binary)
     prepared_addresses = set(patchable_addresses(binary))
 
     defined_in = defined_functions(objects, build_dir)
@@ -570,7 +609,7 @@ def analyze_all(binary: pathlib.Path,
     entries.extend(sorted(
         (local_key(name, address), name, address, True)
         for address, kind, name in function_symbols
-        if kind == "t" and ".cold" not in name))
+        if kind == "local" and ".cold" not in name))
     targets: dict[str, object] = {}
     for key, name, address, local in entries:
         owners = defined_in.get(name, [])

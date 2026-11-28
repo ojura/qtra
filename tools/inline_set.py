@@ -73,6 +73,7 @@ if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
 from analyze_coverage import build_id as read_build_id, graph_path  # noqa: E402
+import elf_file  # noqa: E402
 
 CLONE_SUFFIX = re.compile(r"\.(part|isra|constprop|cold|lto_priv)\.?\d*")
 
@@ -135,50 +136,35 @@ class HostImage:
         self._sections: list[tuple[int, int, str]] = []
 
     def _read_symbols(self) -> None:
-        dynamic = set()
-        for line in run(["readelf", "--dyn-syms", "-W", str(self.binary)]).splitlines():
-            parts = line.split()
-            if (len(parts) >= 8 and parts[6] != "UND" and parts[0].endswith(":")
-                    and parts[0] != "Num:"):
-                dynamic.add(parts[7].split("@")[0])
+        data = elf_file.read(self.binary)
+        dynamic = {entry.name.split("@")[0] for entry in elf_file.table_symbols(data, ".dynsym")
+                   if entry.section != elf_file.SHN_UNDEF and entry.name}
         current_file = None
-        in_symtab = False
-        for line in run(["readelf", "-sW", "--syms", str(self.binary)]).splitlines():
-            if line.startswith("Symbol table '.symtab'"):
-                in_symtab = True
-                continue
-            if line.startswith("Symbol table '.dynsym'"):
-                in_symtab = False
-                continue
-            parts = line.split()
-            if (not in_symtab or len(parts) < 7 or not parts[0].endswith(":")
-                    or parts[0] == "Num:"):
-                continue
-            kind, bind, ndx = parts[3], parts[4], parts[6]
-            name = parts[7] if len(parts) > 7 else ""
-            if kind == "FILE":
+        for entry in elf_file.table_symbols(data, ".symtab"):
+            name = entry.name
+            if entry.kind == "FILE":
                 current_file = name
                 if name:
                     self.link_order.append(name)
                 continue
-            if ndx in ("UND", "ABS") or not name:
+            if entry.section in (elf_file.SHN_UNDEF, elf_file.SHN_ABS) or not name:
                 continue
-            hidden = bind == "LOCAL" and current_file == ""
-            local = bind == "LOCAL" and not hidden
+            hidden = entry.binding == "LOCAL" and current_file == ""
+            local = entry.binding == "LOCAL" and not hidden
             symbol = HostSymbol(
                 name=name if local else name.split("@")[0],
-                address=int(parts[1], 16),
-                size=int(parts[2], 0) if not parts[2].startswith("0x") else int(parts[2], 16),
-                kind=kind,
+                address=entry.value,
+                size=entry.size,
+                kind=entry.kind,
                 local=local,
-                weak=bind == "WEAK",
+                weak=entry.binding == "WEAK",
                 dynamic=(not local) and name.split("@")[0] in dynamic,
                 hidden=hidden,
                 file=current_file if local else None,
             )
             self.symbols.append(symbol)
             self.by_name[symbol.name].append(symbol)
-            if kind == "FUNC" and symbol.address not in self.functions_at:
+            if symbol.kind == "FUNC" and symbol.address not in self.functions_at:
                 self.functions_at[symbol.address] = symbol
 
     def lookup(self, name: str, file: str | None = None) -> list[HostSymbol]:
@@ -198,14 +184,9 @@ class HostImage:
 
     def _section_of(self, address: int) -> str:
         if not self._sections:
-            for line in run(["readelf", "-SW", str(self.binary)]).splitlines():
-                match = re.match(r"\s*\[\s*\d+\]\s+(\S+)\s+\S+\s+([0-9a-f]+)\s+[0-9a-f]+\s+"
-                                 r"([0-9a-f]+)", line)
-                if match:
-                    start = int(match.group(2), 16)
-                    if start:
-                        self._sections.append((start, start + int(match.group(3), 16),
-                                               match.group(1)))
+            self._sections = [(section.address, section.address + section.size, section.name)
+                              for section in elf_file.sections(elf_file.read(self.binary))
+                              if section.address]
         for start, end, name in self._sections:
             if start <= address < end:
                 return name

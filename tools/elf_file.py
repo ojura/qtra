@@ -29,6 +29,14 @@ SHT_NOBITS = 8
 SHT_DYNSYM = 11
 SHT_RELR = 19
 SHF_ALLOC = 0x2  # the loader maps the section
+SHF_EXECINSTR = 0x4  # the section holds instructions
+SHN_UNDEF = 0  # the section index of an undefined symbol
+SHN_ABS = 0xFFF1  # the section index of an absolute symbol, such as a FILE symbol
+# The names that readelf prints for a symbol's type and binding. The tools
+# compare symbols by these names.
+SYMBOL_TYPES = {0: "NOTYPE", 1: "OBJECT", 2: "FUNC", 3: "SECTION", 4: "FILE", 5: "COMMON", 6: "TLS",
+                10: "IFUNC"}
+SYMBOL_BINDINGS = {0: "LOCAL", 1: "GLOBAL", 2: "WEAK", 10: "UNIQUE"}
 
 
 class ElfError(RuntimeError):
@@ -116,8 +124,20 @@ class Symbol:
     name: str
     value: int
     size: int
-    section: int
+    section: int  # the section index, or SHN_UNDEF, SHN_ABS and the other special indexes
     table: str  # ".symtab" or ".dynsym"
+    info: int = 0  # st_info: the type in the low four bits, the binding in the high four
+    other: int = 0  # st_other: the visibility in the low two bits
+
+    @property
+    def kind(self) -> str:
+        """The type as readelf prints it: FUNC, OBJECT, TLS, FILE and so on."""
+        return SYMBOL_TYPES.get(self.info & 0xF, f"type {self.info & 0xF}")
+
+    @property
+    def binding(self) -> str:
+        """The binding as readelf prints it: LOCAL, GLOBAL, WEAK or UNIQUE."""
+        return SYMBOL_BINDINGS.get(self.info >> 4, f"binding {self.info >> 4}")
 
 
 def sections(data: bytes) -> list[Section]:
@@ -136,21 +156,38 @@ def sections(data: bytes) -> list[Section]:
     return found
 
 
+def _entries(data: bytes, table: list[Section], symtab: Section) -> Iterator[Symbol]:
+    """Yield the entries of one symbol table in table order, without the null
+    entry at index 0."""
+    strings = table[symtab.link]
+    label = ".symtab" if symtab.type == SHT_SYMTAB else ".dynsym"
+    for index in range(1, symtab.size // symtab.entry_size):
+        name_at, info, other, section, value, size = struct.unpack_from(
+            "<IBBHQQ", data, symtab.offset + index * symtab.entry_size)
+        start = strings.offset + name_at
+        name = data[start:data.index(b"\0", start)].decode("ascii", "replace")
+        yield Symbol(name, value, size, section, label, info, other)
+
+
+def table_symbols(data: bytes, table_name: str) -> list[Symbol]:
+    """Return every entry of the symbol table `table_name` (".symtab" or
+    ".dynsym") in table order, without the null entry: undefined symbols,
+    absolute symbols and FILE symbols are included. A file without that table
+    returns an empty list."""
+    kind = {".symtab": SHT_SYMTAB, ".dynsym": SHT_DYNSYM}[table_name]
+    table = sections(data)
+    return [symbol for symtab in table if symtab.type == kind and symtab.entry_size
+            for symbol in _entries(data, table, symtab)]
+
+
 def symbols(data: bytes, wanted: Callable[[str], bool] = lambda _name: True) -> Iterator[Symbol]:
-    """Yield the defined symbols of .symtab and .dynsym whose names are
-    accepted by `wanted`."""
+    """Yield the symbols of .symtab and .dynsym that are defined in a section
+    of the file and whose names are accepted by `wanted`."""
     table = sections(data)
     for symtab in (s for s in table if s.type in (SHT_SYMTAB, SHT_DYNSYM) and s.entry_size):
-        strings = table[symtab.link]
-        for index in range(symtab.size // symtab.entry_size):
-            name_at, _info, _other, section, value, size = struct.unpack_from(
-                "<IBBHQQ", data, symtab.offset + index * symtab.entry_size)
-            if section == 0 or section >= len(table):
-                continue
-            start = strings.offset + name_at
-            name = data[start:data.index(b"\0", start)].decode("ascii", "replace")
-            if wanted(name):
-                yield Symbol(name, value, size, section, ".symtab" if symtab.type == SHT_SYMTAB else ".dynsym")
+        for symbol in _entries(data, table, symtab):
+            if symbol.section != SHN_UNDEF and symbol.section < len(table) and wanted(symbol.name):
+                yield symbol
 
 
 def file_offset(data: bytes, symbol: Symbol) -> int:
