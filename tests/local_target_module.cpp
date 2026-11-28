@@ -1,27 +1,32 @@
-// A module whose functions have local binding, for binding a function that no
-// dynamic symbol names (tests/test_patch_any_function.py, LocalFunctions).
+// A module for tests/test_patch_any_function.py (LocalFunctions) to bind
+// functions with local binding.
 //
 // local_hidden_step and local_twin are static, so they are only in this
-// module's .symtab; noipa keeps each one function the compiler neither inlines
-// nor copies. local_twin has a namesake in local_target_twin.cpp.
+// module's .symtab and not in its dynamic symbol table. noipa stops the
+// compiler from inlining or copying them, so each stays a single function.
+// local_twin has a namesake in local_target_twin.cpp.
 //
-// Request: {"calls": n}. It calls local_hidden_step n times and each
-// local_twin once, and answers what they returned.
+// The request {"calls": n} calls local_hidden_step n times and each local_twin
+// once. The result contains the sum of the local_hidden_step results as
+// "steps", and the results of the two local_twin functions as "twin" and
+// "secondTwin".
 //
-// For trap gateways (tests/test_patch_any_function.py, TrapAndSlotBindings),
-// three functions written in assembly so their bodies are known exactly, each
-// opening with a one-byte push the jump redirect refuses:
-//   local_trap_one_byte  x + 5, a straight body;
-//   local_trap_indirect  x + 3, through an indirect jump in its body;
-//   local_trap_loop      a loop whose head is its first instruction.
-// {"oneByteCalls": n, "indirectCalls": n} calls the first two n times each,
-// on the thread the request runs on, and answers their sums. {"blocker":
-// "start" | "stop"} starts or stops a thread named sigtrap-block that blocks
-// every signal and enters none of them, as Mesa's threads do, and answers its
-// id. {"clockCalls": n} calls the host's monotonic_time_ns n times, through the
-// struct the host handed this invocation. Every request calls
-// QJsonDocument::toJson once, through this module's global offset table, which
-// is the slot a test redirects.
+// For the trap gateway tests (tests/test_patch_any_function.py,
+// TrapAndSlotBindings), three functions are written in assembly so that their
+// bodies are known exactly. Each opens with a one-byte push, and the jump
+// redirect refuses a function whose first instruction is one byte long:
+//   local_trap_one_byte  returns x + 5 in straight-line code;
+//   local_trap_indirect  returns x + 3 through an indirect jump in its body;
+//   local_trap_loop      is a loop whose head is its first instruction.
+// {"oneByteCalls": n, "indirectCalls": n} calls the first two n times each, on
+// the thread that runs the request, and the result contains their sums.
+// {"blocker": "start" | "stop"} starts or stops a thread named sigtrap-block.
+// That thread blocks every signal, as Mesa's threads do, and only waits until
+// it is told to stop; the result contains its id. {"clockCalls": n} calls the
+// host's monotonic_time_ns n times, through the RuntimeAgentHost struct passed
+// to this invocation. Every request calls QJsonDocument::toJson once through
+// this module's global offset table, and TrapAndSlotBindings redirects that
+// slot.
 
 #include "agent/agent_abi.h"
 
@@ -78,8 +83,9 @@ extern "C" long local_trap_one_byte(long x);
 extern "C" long local_trap_indirect(long x);
 
 extern "C" {
-// Bodies of several instructions, so each has room for the jump the
-// relocated entry needs.
+// Each body is several instructions long, so the function has room for the
+// jump that is written at its entry when its opening instructions are
+// relocated.
 __attribute__((noipa)) static long local_hidden_step(const long x)
 {
     return (x * 37 + 11) / 5 * 3 + 1;
@@ -95,7 +101,8 @@ long twinInSecondUnit(long x);
 
 namespace {
 
-// The thread that blocks every signal, waiting until it is told to stop.
+// The state of the sigtrap-block thread. The thread blocks every signal and
+// waits until it is told to stop.
 struct Blocker {
     std::mutex mutex;
     std::condition_variable wake;
@@ -111,7 +118,8 @@ long startBlocker()
         return blocker->tid.load();
     }
     blocker = new Blocker;
-    // Blocked before the thread starts, so it never runs with SIGTRAP open.
+    // Every signal is blocked before the thread starts, and the thread inherits
+    // that mask, so it never runs with SIGTRAP unblocked.
     sigset_t all;
     sigset_t kept;
     sigfillset(&all);

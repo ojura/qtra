@@ -1,8 +1,9 @@
-// A local function with the name of one in tests/inline_fixture_host.cpp, in a
-// translation unit of its own, so the fixture host's .symtab holds two
-// functions of that name on purpose. tests/test_patch_any_function.py names
-// one of them by its offset; the example does not depend on how the core's
-// own sources name their helpers.
+// This file defines a local function with the same name as one in
+// tests/inline_fixture_host.cpp, in a translation unit of its own, so the
+// fixture host's .symtab has two local functions of that name.
+// tests/test_patch_any_function.py refers to one of them by its offset. The
+// fixture defines both functions, so the test does not depend on whether the
+// core's own sources happen to contain two local helpers with the same name.
 
 namespace {
 

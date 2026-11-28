@@ -1,6 +1,6 @@
-// The namesake of patch_service_selftest.cpp's local_twin: a function with
-// local binding and the same name in another translation unit, so the
-// executable's .symtab has two functions of that name.
+// This local_twin is a namesake of the one in patch_service_selftest.cpp: a
+// function with local binding and the same name in another translation unit,
+// so the executable's .symtab has two functions called local_twin.
 
 asm(R"(
     .text
@@ -22,8 +22,11 @@ extern "C" long twin_in_second(const long x)
     return local_twin(x);
 }
 
-// The compiler inserts the prepared area before the opening CALL. Its callee
-// is a leaf and does not depend on stack alignment.
+// The build compiles this file with -fpatchable-function-entry, so the
+// compiler puts a prepared area before the opening CALL of
+// prepared_opening_call. raw_opening_call has no prepared area
+// (patchable_function_entry(0)), so its first instruction is the CALL. The
+// callee of both CALLs is a leaf and does not depend on stack alignment.
 extern "C" __attribute__((naked)) long prepared_call_callee(long)
 {
     asm("lea 5(%rdi), %rax; ret");
