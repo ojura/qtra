@@ -887,7 +887,7 @@ bool install(CubeWidget* cube, QString& error)
     scene.owner = QOpenGLContext::currentContext();
     scene.gl = QOpenGLVersionFunctionsFactory::get<QOpenGLFunctions_3_3_Core>(scene.owner);
     if (scene.gl == nullptr) {
-        error = QStringLiteral("this context offers no OpenGL 3.3 core functions");
+        error = QStringLiteral("this context does not offer the OpenGL 3.3 core functions");
         return false;
     }
     scene.gl->initializeOpenGLFunctions();
@@ -897,8 +897,8 @@ bool install(CubeWidget* cube, QString& error)
     // already displaced the mesh keeps it.
     cube_mesh::Claim claim;
     if (cube_mesh::overlappingClaim(host, 0, cubeVertexFloats, claim)) {
-        error = QStringLiteral("floats %1..%2 of the widget's mesh are already displaced by \"%3\"; saving what "
-                               "it wrote as the originals would lose them")
+        error = QStringLiteral("floats %1..%2 of the widget's mesh are already displaced by \"%3\"; saving the values "
+                               "written by that module as the originals would lose the real originals")
                     .arg(claim.offsetFloats)
                     .arg(claim.offsetFloats + claim.lengthFloats)
                     .arg(claim.owner);
@@ -914,7 +914,7 @@ bool install(CubeWidget* cube, QString& error)
         return false;
     }
     if (cube_mesh::anyFaceCollapsed(fresh->savedCubeVertices)) {
-        error = QStringLiteral("the cube's mesh is still collapsed although no module claims it, so its original "
+        error = QStringLiteral("the cube's mesh is still collapsed although it is unclaimed, so its original "
                                "vertices are already lost; saving these zeros would record the loss as the "
                                "originals");
         return false;
@@ -949,8 +949,8 @@ bool install(CubeWidget* cube, QString& error)
         gl->glDeleteVertexArrays(1, &scene.array);
         gl->glDeleteBuffers(1, &scene.buffer);
         error = QStringLiteral("the originals for the cube's mesh could not be recorded: %1 belongs to another "
-                               "snippet. Nothing claims the region, so that entry describes a displacement no "
-                               "longer in effect and is safe for the driver to stash.drop")
+                               "snippet. The region is unclaimed, so that entry describes a displacement no "
+                               "longer in effect, and the driver may remove it with stash.drop")
                     .arg(QString::fromUtf8(fresh->stashKey));
         return false;
     }
@@ -1132,7 +1132,7 @@ void release(const RuntimeAgentHost* host)
         return;
     }
     if (state == nullptr) {
-        host->complete_json(host->invocation_context, "{\"removed\":false,\"note\":\"nothing was installed\"}");
+        host->complete_json(host->invocation_context, "{\"removed\":false,\"note\":\"the module was not installed\"}");
         return;
     }
     if (!scene_toggle::ownContextIsCurrent(cube)) {
@@ -1174,7 +1174,7 @@ void run(const RuntimeAgentHost* host)
         return;
     }
     if (QOpenGLContext::currentContext() == nullptr) {
-        host->fail(host->invocation_context, "no OpenGL context is current; use executor=render");
+        host->fail(host->invocation_context, "there is no current OpenGL context; use executor=render");
         return;
     }
     if (!hookHostValid) {
@@ -1246,7 +1246,7 @@ void run(const RuntimeAgentHost* host)
     if (takeOff) {
         if (state == nullptr) {
             complete(QJsonObject{{QStringLiteral("removed"), false},
-                                 {QStringLiteral("note"), QStringLiteral("no tesseract was installed")}});
+                                 {QStringLiteral("note"), QStringLiteral("the tesseract was not installed")}});
             return;
         }
         const std::uint64_t frames = state->framesDrawn;

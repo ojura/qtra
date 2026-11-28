@@ -237,7 +237,7 @@ bool ObjectRegistry::jsonToPropertyValue(const QJsonValue& json,
     value = json.toVariant();
     const QMetaType targetType = property.metaType();
     if (!targetType.isValid()) {
-        error = QStringLiteral("property %1 has no valid metatype")
+        error = QStringLiteral("property %1 does not have a valid metatype")
                     .arg(QString::fromLatin1(property.name()));
         return false;
     }

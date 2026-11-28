@@ -52,7 +52,7 @@ class _PlainUnpickler(pickle.Unpickler):
     def find_class(self, module, name):
         if (module, name) in ALLOWED_GLOBALS:
             return super().find_class(module, name)
-        raise pickle.UnpicklingError(f'A handover carries only plain data, not {module}.{name}.')
+        raise pickle.UnpicklingError(f'A handover contains only plain data, not {module}.{name}.')
 
 
 def decode(data):
@@ -70,7 +70,7 @@ def encode(state):
         data = pickle.dumps({**state, 'version': VERSION}, protocol=pickle.HIGHEST_PROTOCOL)
         decode(data)
     except (TypeError, AttributeError, pickle.PickleError) as error:
-        raise ValueError(f'The state holds a value a handover cannot carry: {error}') from error
+        raise ValueError(f'The state holds a value that is not plain data: {error}') from error
     return data
 
 
@@ -126,7 +126,7 @@ def preflight(script, state, folder, name='service'):
     try:
         return {'ok': True, 'report': json.loads(run.stdout.strip().splitlines()[-1])}
     except (ValueError, IndexError):
-        return {'ok': False, 'error': 'The check printed no report: ' + run.stdout[-500:]}
+        return {'ok': False, 'error': 'The check did not print a report: ' + run.stdout[-500:]}
 
 
 class Kept(ValueError):

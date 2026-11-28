@@ -1901,7 +1901,7 @@ V3 spinAxis()
 bool rebuildScene(QString& error)
 {
     if (planet == nullptr) {
-        error = QStringLiteral("no planet is installed");
+        error = QStringLiteral("the planet is not installed");
         return false;
     }
     planet->mob.reset(options.settings, spinAxis());
@@ -2120,7 +2120,7 @@ bool install(CubeWidget* cube, QString& error)
     scene.owner = QOpenGLContext::currentContext();
     scene.gl = QOpenGLVersionFunctionsFactory::get<QOpenGLFunctions_3_3_Core>(scene.owner);
     if (scene.gl == nullptr) {
-        error = QStringLiteral("this context offers no OpenGL 3.3 core functions");
+        error = QStringLiteral("this context does not offer the OpenGL 3.3 core functions");
         return false;
     }
     scene.gl->initializeOpenGLFunctions();
@@ -2146,7 +2146,7 @@ bool install(CubeWidget* cube, QString& error)
         return false;
     }
     if (cube_mesh::anyFaceCollapsed(state->savedCubeVertices)) {
-        error = QStringLiteral("the cube's mesh is still collapsed although no module claims it, so its "
+        error = QStringLiteral("the cube's mesh is still collapsed although it is unclaimed, so its "
                                "original vertices are already lost; saving these zeros would record the "
                                "loss as the originals");
         return false;
@@ -2166,8 +2166,8 @@ bool install(CubeWidget* cube, QString& error)
                         cubeVertexFloats * static_cast<std::int64_t>(sizeof(float)), 1) < 0) {
         destroyScene(scene);
         error = QStringLiteral("the originals for the cube's mesh could not be recorded: %1 belongs to "
-                               "another snippet. Nothing claims the region, so that entry describes a "
-                               "displacement no longer in effect and is safe for the driver to stash.drop")
+                               "another snippet. The region is unclaimed, so that entry describes a "
+                               "displacement no longer in effect, and the driver may remove it with stash.drop")
                     .arg(QString::fromUtf8(state->stashKey));
         return false;
     }
@@ -2434,7 +2434,7 @@ void release(const RuntimeAgentHost* host)
         return;
     }
     if (planet == nullptr) {
-        host->complete_json(host->invocation_context, "{\"removed\":false,\"note\":\"nothing was installed\"}");
+        host->complete_json(host->invocation_context, "{\"removed\":false,\"note\":\"the module was not installed\"}");
         return;
     }
     // The GL objects and the cube's vertices both need the context current,
@@ -2467,7 +2467,7 @@ void run(const RuntimeAgentHost* host)
         return;
     }
     if (QOpenGLContext::currentContext() == nullptr) {
-        host->fail(host->invocation_context, "no OpenGL context is current; use executor=render");
+        host->fail(host->invocation_context, "there is no current OpenGL context; use executor=render");
         return;
     }
     if (!hookHostValid) {
@@ -2535,7 +2535,7 @@ void run(const RuntimeAgentHost* host)
     if (takeOff) {
         if (planet == nullptr) {
             complete(QJsonObject{{QStringLiteral("removed"), false},
-                                 {QStringLiteral("note"), QStringLiteral("no planet was installed")}});
+                                 {QStringLiteral("note"), QStringLiteral("the planet was not installed")}});
             return;
         }
         const std::uint64_t frames = planet->framesDrawn;

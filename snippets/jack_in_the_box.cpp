@@ -820,7 +820,7 @@ bool installJack(CubeWidget* cube, const int openFace, const RuntimeAgentHost* h
         destroyBuffers();
         delete state;
         error = QStringLiteral("floats %1..%2 of the widget's mesh are already displaced by "
-                               "\"%3\"; saving what it wrote as the originals would lose them")
+                               "\"%3\"; saving the values written by that module as the originals would lose the real originals")
                     .arg(claim.offsetFloats)
                     .arg(claim.offsetFloats + claim.lengthFloats)
                     .arg(claim.owner);
@@ -838,7 +838,7 @@ bool installJack(CubeWidget* cube, const int openFace, const RuntimeAgentHost* h
         cube->m_vertexBuffer.release();
         destroyBuffers();
         delete state;
-        error = QStringLiteral("the region is still collapsed although no module claims it, "
+        error = QStringLiteral("the region is still collapsed although it is unclaimed, "
                                "so its original vertices are already lost; saving these "
                                "zeros would record the loss as the originals");
         return false;
@@ -876,10 +876,10 @@ bool installJack(CubeWidget* cube, const int openFace, const RuntimeAgentHost* h
         cube->m_vertexBuffer.release();
         destroyBuffers();
         error = QStringLiteral("the originals for this region could not be recorded: %1 "
-                               "belongs to another snippet. Nothing claims the region, so "
-                               "that entry describes a displacement no longer in effect and "
-                               "is safe for the driver to stash.drop, which is the judgement "
-                               "this refuses to make on its own")
+                               "belongs to another snippet. The region is unclaimed, so "
+                               "that entry describes a displacement no longer in effect, and "
+                               "the driver may remove it with stash.drop; this module does not "
+                               "make that judgement on its own")
                     .arg(QString::fromUtf8(state->stashKey));
         delete state;
         return false;
@@ -932,15 +932,15 @@ void removeJack(CubeWidget* cube, const RuntimeAgentHost* host, QString& note)
     const bool stillCollapsed = readBack && cube_mesh::anyFaceCollapsed(current);
 
     if (stashed != faceBytes) {
-        note = QStringLiteral("the face was not restored: its stash entry is gone or the "
-                              "wrong size, so the original vertices are no longer anywhere");
+        note = QStringLiteral("the face was not restored: its stash entry is gone or has the "
+                              "wrong size, so the original vertices are lost");
     } else if (!readBack) {
         note = QStringLiteral("the face was not restored: the vertex buffer could not be read "
                               "back, so it is not known whether the face still holds the zeros "
                               "written by this module");
     } else if (!stillCollapsed) {
-        note = QStringLiteral("the face was left alone: it no longer holds the zeros this "
-                              "module wrote, so something else has changed it since");
+        note = QStringLiteral("the face was left alone: it no longer holds the zeros written by "
+                              "this module, so another writer has changed it since");
     } else {
         cube->m_vertexBuffer.write(byteOffset, savedFace.data(), static_cast<int>(faceBytes));
         note = QStringLiteral("the sixth face is back");
@@ -1096,7 +1096,7 @@ void release(const RuntimeAgentHost* host)
     }
     if (jack == nullptr) {
         host->complete_json(host->invocation_context,
-                            "{\"removed\":false,\"note\":\"nothing was installed\"}");
+                            "{\"removed\":false,\"note\":\"the module was not installed\"}");
         return;
     }
     if (!scene_toggle::ownContextIsCurrent(cube)) {
@@ -1130,7 +1130,7 @@ void run(const RuntimeAgentHost* host)
     }
     if (QOpenGLContext::currentContext() == nullptr) {
         host->fail(host->invocation_context,
-                   "no OpenGL context is current; use executor=render");
+                   "there is no current OpenGL context; use executor=render");
         return;
     }
 
@@ -1164,7 +1164,7 @@ void run(const RuntimeAgentHost* host)
         if (jack == nullptr) {
             complete(QJsonObject{
                 {QStringLiteral("removed"), false},
-                {QStringLiteral("note"), QStringLiteral("no open side was installed")},
+                {QStringLiteral("note"), QStringLiteral("the open side was not installed")},
             });
             return;
         }

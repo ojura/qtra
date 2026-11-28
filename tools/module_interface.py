@@ -532,8 +532,8 @@ def shared_identity(header: Path, compilation: tuple[Sequence[str], Path, Path],
     for path in {defining, *(Path(p).resolve() for p in read)}:
         key = keys.get(path)
         if key is None:
-            raise RuntimeError(f"{path}, which {defining} includes, is not among the headers the module's "
-                               "compilations read, so the record holds no digest for it")
+            raise RuntimeError(f"{path} is included by {defining} but is not among the headers read by the module's "
+                               "compilations, so the record does not hold a digest for it")
         if path == defining or key.startswith(("source:", "build:")):
             # A header not reached by this unit, although other units of the
             # module reached it, does not change the text seen by this unit's
@@ -679,7 +679,7 @@ def declared_keep(data: bytes) -> dict | None:
         try:
             one = keep_declaration(json.loads(text), "QTRA_KEEP")
         except ValueError as exc:
-            raise RuntimeError(f"the module's QTRA_KEEP does not declare what a change keeps of it: {exc}") from exc
+            raise RuntimeError(f"the module's QTRA_KEEP does not declare the state kept by a change: {exc}") from exc
         merged["objects"] += one["objects"]
         merged["requests"] += one["requests"]
     try:
@@ -864,7 +864,7 @@ def compilations_of(build_dir: Path, target: str) -> list[tuple[list[str], Path,
     entries = [e for e in compile_snippet.load_database(build_dir / "compile_commands.json")
                if e.output and marker in e.output]
     if not entries:
-        raise RuntimeError(f"no compilation of target {target} in the database")
+        raise RuntimeError(f"the database does not have a compilation of target {target}")
     return [(list(e.arguments), e.directory, e.file) for e in entries]
 
 
@@ -1026,10 +1026,10 @@ def admits(module: dict | None, host: dict | None, accept: Iterable[str] = ()) -
     verdict: dict[str, Any] = {"admitted": None, "by": None, "compared": 0, "differing": [],
                                "accepted": [], "reason": ""}
     if host is None:
-        verdict["reason"] = "the host has no interface record, so its own check decides"
+        verdict["reason"] = "the host does not have an interface record, so its own check decides"
         return verdict
     if module is None:
-        verdict["reason"] = "the module has no interface record"
+        verdict["reason"] = "the module does not have an interface record"
         return verdict
     verdict["admitted"] = False
     verdict["toolchainCompared"] = False
@@ -1080,7 +1080,7 @@ def admits(module: dict | None, host: dict | None, accept: Iterable[str] = ()) -
     verdict["admitted"] = True
     verdict["by"] = "accepted" if verdict["accepted"] else "interface"
     verdict["reason"] = (f"the {verdict['compared']} headers both were compiled with agree"
-                         + (f", except {', '.join(verdict['accepted'])}, whose difference the load accepts"
+                         + (f", except {', '.join(verdict['accepted'])}, a difference accepted by the load"
                             if verdict["accepted"] else ""))
     return verdict
 
@@ -1125,7 +1125,7 @@ def agent_client_of(pid: int) -> Any:
         except (OSError, ProtocolError, ValueError, TimeoutError):
             pass
         client.close()
-    raise RuntimeError(f"process {pid} runs no agent this user can reach on a Unix socket")
+    raise RuntimeError(f"process {pid} does not run an agent reachable by this user on a Unix socket")
 
 
 def host_record(host: str | Path | None = None, client: Any = None) -> tuple[dict | None, dict]:
@@ -1184,9 +1184,9 @@ def overlay(record: dict, repository: Path, under: Path, *, historical: bool = F
               if name.startswith("source:") and (historical or entry.get("compared") is not False)}
     missing = sorted(name for name, entry in wanted.items() if not entry.get("blob"))
     if missing:
-        raise RuntimeError("the host's record gives no git blob id for " + ", ".join(missing)
-                           + ", so their text cannot be fetched; a record made in a tree that is not a git "
-                             "repository has none")
+        raise RuntimeError("the host's record does not give a git blob id for " + ", ".join(missing)
+                           + ", so their text cannot be fetched; a record made outside a git repository "
+                             "does not have blob ids")
     key = hashlib.sha256(json.dumps(sorted((n, e["blob"]) for n, e in wanted.items())).encode()).hexdigest()[:16]
     root = under / key
     if root.is_dir():
@@ -1281,7 +1281,7 @@ def main() -> int:
     target.add_argument("--build-dir", type=Path, required=True)
     target.add_argument("--target", required=True)
     target.add_argument("--binary", type=Path,
-                        help="the target's linked file, which the record is written into")
+                        help="the target's linked file, where the record is written")
     show = sub.add_parser("show", help="print the record of a binary, or of a running host given "
                                        "by its PID or socket")
     show.add_argument("binary")
@@ -1289,7 +1289,7 @@ def main() -> int:
     check.add_argument("module", type=Path)
     check.add_argument("--host", required=True, help="a running host's PID or socket, or an executable")
     check.add_argument("--accept-header", action="append", default=[],
-                       help="a header whose difference the load accepts (snippet.load acceptHeaders)")
+                       help="a header with a difference accepted by the load (snippet.load acceptHeaders)")
     args = parser.parse_args()
     try:
         if args.command == "target":
@@ -1303,7 +1303,7 @@ def main() -> int:
             return 0 if verdict["admitted"] else 1
         record, _found = host_record(args.binary)
         if record is None:
-            print(f"{args.binary} has no interface record", file=sys.stderr)
+            print(f"{args.binary} does not have an interface record", file=sys.stderr)
             return 1
         print(json.dumps(record, indent=1, sort_keys=True))
         return 0

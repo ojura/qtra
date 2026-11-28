@@ -306,7 +306,7 @@ QString retiredProblem(const Retired& object)
         }
         return {};
     }
-    return QStringLiteral("the build has no retired table");
+    return QStringLiteral("the build does not have a retired table");
 }
 
 RuntimeAgentPatchBinding bound[memberCount]{};
@@ -690,7 +690,7 @@ extern const RuntimeAgentSnippet descriptor;
 QByteArray refusalToRelease(const QStringList& changed)
 {
     return ("the set stays bound: this module's own objects " + changed.join(QStringLiteral(", "))
-            + " hold state its code made, which the host's own code does not read; unbinding would "
+            + " hold state made by its code, and the host's own code does not read that state; unbinding would "
               "leave the host's code running beside that state, so a later call of it would act "
               "without it")
         .toUtf8();

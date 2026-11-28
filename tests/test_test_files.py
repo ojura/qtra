@@ -101,7 +101,7 @@ def problems(sources: dict[Path, str], root: Path = ROOT) -> list[str]:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_"):
                 parent = parents.get(node)
                 if not (isinstance(parent, ast.ClassDef) and is_test_case(module, parent)):
-                    inside = (f"class {parent.name}, which is not a unittest.TestCase subclass"
+                    inside = (f"class {parent.name}, not a unittest.TestCase subclass"
                               if isinstance(parent, ast.ClassDef) else
                               "the `if __name__ == \"__main__\"` block" if is_main_guard(parent) else
                               f"{type(parent).__name__} at line {getattr(parent, 'lineno', 0)}")

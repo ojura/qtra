@@ -74,12 +74,12 @@ void release(const RuntimeAgentHost* host)
     }
     auto* application = qobject_cast<QApplication*>(QCoreApplication::instance());
     if (application == nullptr) {
-        host->fail(host->invocation_context, "no QApplication in this process");
+        host->fail(host->invocation_context, "this process does not have a QApplication");
         return;
     }
     if (filter == nullptr) {
         host->complete_json(host->invocation_context,
-                            "{\"removed\":false,\"note\":\"nothing was installed\"}");
+                            "{\"removed\":false,\"note\":\"the module was not installed\"}");
         return;
     }
 
@@ -104,7 +104,7 @@ void run(const RuntimeAgentHost* host)
     }
     auto* application = qobject_cast<QApplication*>(QCoreApplication::instance());
     if (application == nullptr) {
-        host->fail(host->invocation_context, "no QApplication in this process");
+        host->fail(host->invocation_context, "this process does not have a QApplication");
         return;
     }
 
@@ -121,7 +121,7 @@ void run(const RuntimeAgentHost* host)
         if (filter == nullptr) {
             complete(QJsonObject{
                 {QStringLiteral("removed"), false},
-                {QStringLiteral("note"), QStringLiteral("no filter was installed")},
+                {QStringLiteral("note"), QStringLiteral("the filter was not installed")},
             });
             return;
         }

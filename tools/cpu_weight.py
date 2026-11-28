@@ -190,7 +190,7 @@ def user_manager() -> str | None:
         if shutil.which(tool) is None:
             return f"{tool} is not installed"
     if cgroup() is None:
-        return "this kernel has no cgroup v2 hierarchy"
+        return "this kernel does not have a cgroup v2 hierarchy"
     done = subprocess.run(["busctl", "--user", "get-property", "org.freedesktop.systemd1",
                            "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager", "Version"],
                           capture_output=True, text=True, check=False, timeout=10)
@@ -340,7 +340,7 @@ def set_thread_slice(tid: int, micros: int) -> None:
     attr = _SchedAttr()
     _sched_call(calls[1], tid, attr, ctypes.sizeof(attr), 0)
     if attr.policy not in (0, 3, 5):    # SCHED_OTHER, SCHED_BATCH and SCHED_IDLE have a slice
-        raise OSError(f"thread {tid} runs under scheduling policy {attr.policy}, which has no slice")
+        raise OSError(f"thread {tid} runs under scheduling policy {attr.policy}, and that policy does not have a slice")
     _sched_call(calls[0], tid, _SchedAttr(size=ctypes.sizeof(_SchedAttr), policy=attr.policy, nice=attr.nice,
                                           runtime=micros * 1000), 0)
 
@@ -428,7 +428,7 @@ def move_into_scope(pids: Sequence[int], *, role: str, slice_: str, weight: int)
     reason = user_manager()
     running = [pid for pid in pids if cgroup(pid) is not None]
     if reason is None and not running:
-        reason = f"no process of {list(pids)} is running"
+        reason = f"the processes {list(pids)} are not running"
     if reason is not None:
         _say_unavailable(reason)
         return {"moved": False, "reason": reason}

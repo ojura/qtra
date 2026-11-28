@@ -48,8 +48,8 @@ bool PatchManager::installGateway(const PatchSite& site,
         return false;
     }
     if (m_state != PatchState::NoGateway) {
-        error = "this entry already has a gateway; selecting what it reaches is a store and "
-                "needs no further write";
+        error = "this entry already has a gateway; selecting its destination is a store and "
+                "does not need another write";
         return false;
     }
     // Checked before anything is written: a later reader of a record that
@@ -115,7 +115,7 @@ bool PatchManager::installGateway(const PatchSite& site,
         // happened.
         if (siteAcceptsGateway(site, error)) {
             error = "the prepared area was not usable at the moment the write would have "
-                    "happened, and it is usable again now, so nothing was written and there "
+                    "happened, and it is usable again now, so the entry was not written and there "
                     "is no lasting reason to report";
         }
         return false;
@@ -148,8 +148,8 @@ bool PatchManager::installGateway(const PatchSite& site,
     m_installedUnder = admission;
     m_mappingLeftWritable = true;
     m_state = PatchState::GatewayOriginal;
-    error += "; the gateway is installed and runs the original, and the page it is on is "
-             "still writable, which repairing needs no code write and no stop";
+    error += "; the gateway is installed and runs the original, and its page is "
+             "still writable; repairing that needs neither a code write nor a stop";
     return true;
 }
 
@@ -192,8 +192,8 @@ bool PatchManager::installRelocatedGateway(const ProloguePlan& plan,
         return false;
     }
     if (m_state != PatchState::NoGateway) {
-        error = "this entry already has a gateway; selecting what it reaches is a store and "
-                "needs no further write";
+        error = "this entry already has a gateway; selecting its destination is a store and "
+                "does not need another write";
         return false;
     }
     if (!attributable(admission, error)) {
@@ -276,7 +276,7 @@ bool PatchManager::prepareBinding(void* replacement,
         return false;
     }
     if (m_state == PatchState::NoGateway) {
-        error = "this entry has no gateway, so there is nothing to select through; install "
+        error = "this entry does not have a gateway to select through; install "
                 "one first";
         return false;
     }
@@ -370,7 +370,7 @@ bool PatchManager::removeGateway(Quiescer& quiescer, TextWriter* const writer, s
     error.clear();
     if (m_state != PatchState::GatewayOriginal) {
         error = m_state == PatchState::NoGateway
-            ? "this entry has no gateway"
+            ? "this entry does not have a gateway"
             : "a replacement is still selected through this entry; release it first";
         return false;
     }
@@ -437,7 +437,7 @@ PatchUnbindResult PatchManager::unbindWithResult(const std::uint64_t id,
         publishSelection();
         return PatchUnbindResult::Released;
     }
-    error = "no such binding";
+    error = "there is no such binding";
     return PatchUnbindResult::NotLive;
 }
 

@@ -302,7 +302,7 @@ void canonicalSlices()
           format("a cut containing whole squares counts each once: %.0f faces, %.0f corners",
                  static_cast<double>(prism.faces.size()), tesseract::usedPoints(prism)));
     const tesseract::Slice outside = cut(corner, 1.01);
-    check(!outside.solid() && tesseract::nameOf(outside) == "nothing", "a cut beyond the last vertex finds nothing");
+    check(!outside.solid() && tesseract::nameOf(outside) == "nothing", "a cut beyond the last vertex is empty");
 }
 
 void randomSlicesAreSound()

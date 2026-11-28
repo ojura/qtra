@@ -185,11 +185,11 @@ inline QDockWidget* create(QMainWindow* window, Controls controls)
         rateValues[p] = value;
     }
     auto* clifford = button(QStringLiteral("Double rotation"), QStringLiteral("tesseractCliffordButton"),
-                            QStringLiteral("xw and yz together at the same rate: every point moves, nothing is still"));
+                            QStringLiteral("xw and yz together at the same rate: every point moves"));
     auto* simple = button(QStringLiteral("Through w only"), QStringLiteral("tesseractSimpleButton"),
                           QStringLiteral("xw alone: the cells pass through each other, inner to outer"));
     auto* still = button(QStringLiteral("Hold still"), QStringLiteral("tesseractStillButton"),
-                         QStringLiteral("No turning in four dimensions"));
+                         QStringLiteral("Stops the turning in four dimensions"));
     auto* presets = new QHBoxLayout;
     presets->addWidget(clifford);
     presets->addWidget(simple);

@@ -75,7 +75,7 @@ int main(int argc, char** argv)
         // MainWindow does not register them, because the window would then
         // depend on the protocol just to be shown.
         if (!registerCubeProtocol(*agent, window, modules)) {
-            qFatal("the cube's commands collided with names the agent already had");
+            qFatal("the cube's commands collided with names already registered by the agent");
         }
         QString error;
         if (!agent->start(error)) {

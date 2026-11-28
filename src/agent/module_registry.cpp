@@ -298,14 +298,14 @@ void* ModuleRegistry::open(const QString& path,
     } else if (!accept.unchecked) {
         error = record.present
             ? QStringLiteral(
-                  "this process contains no record of the interface it was built from (%1), "
+                  "this process does not contain a record of the interface it was built from (%1), "
                   "so the module's record cannot be compared with it. Load it with "
                   "acceptUnchecked to take it without the comparison")
                   .arg(own.absence)
             : QStringLiteral(
-                  "%1, so nothing says which host interface it was compiled against. Build "
+                  "%1, so the host interface used to compile it is unknown. Build "
                   "it with a CMake module target or python3 tools/agentctl.py compile <source> "
-                  "--host <pid>, which record that, and it loads into this running process when "
+                  "--host <pid>; both record the interface, and the module then loads into this running process when "
                   "its headers match. Load it with acceptUnchecked to take it without the "
                   "comparison")
                   .arg(record.absence);

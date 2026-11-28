@@ -179,8 +179,8 @@ inline QDockWidget* create(QMainWindow* window, Controls controls)
     auto* shareRow = new QHBoxLayout;
     shareRow->addWidget(share, 1);
     shareRow->addWidget(shareValue);
-    share->setToolTip(QStringLiteral("How much of what the beat visualizer, or any step function bound "
-                                     "before the planet, does to the spin reaches the planet"));
+    share->setToolTip(QStringLiteral("The share of the spin change from the beat visualizer, or from any step function bound "
+                                     "before the planet, that reaches the planet"));
     planetForm->addRow(QStringLiteral("Visualizer's spin"), shareRow);
     auto* weight = slider(QStringLiteral("kangarooInertiaSlider"), 0, 100);
     auto* weightValue = new QLabel;
@@ -196,8 +196,8 @@ inline QDockWidget* create(QMainWindow* window, Controls controls)
     auto* cameraLayout = new QGridLayout(cameraBox);
     auto* rides = new QCheckBox(QStringLiteral("Ride with the planet"));
     rides->setObjectName(QStringLiteral("kangarooCameraRidesCheck"));
-    rides->setToolTip(QStringLiteral("The camera turns with the planet, so it holds still on screen; it still "
-                                     "spins, and the mob still feels it"));
+    rides->setToolTip(QStringLiteral("The camera turns with the planet, so the planet holds still on screen; it "
+                                     "still spins, and the mob still feels the spin"));
     auto* resetView = button(QStringLiteral("Reset the camera"), QStringLiteral("kangarooCameraResetButton"),
                              QStringLiteral("Back to the window's own view"));
     auto* hint = new QLabel(QStringLiteral("Drag the cube to orbit, scroll to zoom, double-click to reset."));

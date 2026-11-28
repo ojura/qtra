@@ -42,9 +42,9 @@ class CoreNames(unittest.TestCase):
                     if NAMES.search(line)]
             with self.subTest(path=relative):
                 if relative in KNOWN:
-                    self.assertTrue(hits, f"{relative} names no application any more; remove it from KNOWN")
+                    self.assertTrue(hits, f"{relative} does not mention an application now; remove it from KNOWN")
                 else:
-                    self.assertEqual(hits, [], f"{relative} names an application")
+                    self.assertEqual(hits, [], f"{relative} mentions an application")
 
 
 if __name__ == "__main__":

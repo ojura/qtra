@@ -129,7 +129,7 @@ int main(int argc, char** argv)
               "wrapped lines step in a comb, not one length",
               label + QLatin1String(": comb ") + QString::number(fit.comb) + QLatin1String(", step ") + QString::number(step));
         check(text_fit::record(fit).value(QStringLiteral("lineShape")).toString() != QLatin1String("even"),
-              "the record names the lines' shape", label);
+              "the record reports lineShape", label);
         checkInside(fit, label);
     };
     const QString counting = QStringLiteral("jedan dva tri četiri pet šest sedam osam devet deset");

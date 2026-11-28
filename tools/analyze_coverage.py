@@ -371,7 +371,7 @@ def analyze(binary: pathlib.Path,
             "skipped": [],
             "unknown": ["target symbol"],
             "evidence": [{"modality": "target symbol", "answered": False,
-                          "finding": "no symbol of this name is defined in this binary"}],
+                          "finding": "this binary does not define a symbol of this name"}],
             "aliases": [],
             "clones": [],
         }
@@ -397,17 +397,17 @@ def analyze(binary: pathlib.Path,
          "finding": f"{len(found_aliases)} other name(s) at this address"},
         {"modality": "prepared entry for this target", "answered": bool(recorded),
          "finding": f"reserved at +{recorded[0] - target_address}" if recorded
-                    else "this target has no reserved area, so its entry cannot be "
+                    else "this target does not have a reserved area, so its entry cannot be "
                          "rewritten without relocating real instructions"},
         {"modality": "IPA clone dumps for the owning object",
          "answered": dump is not None,
-         "finding": f"{len(clones)} record(s) naming this function in {dump.name}"
+         "finding": f"{len(clones)} record(s) for this function in {dump.name}"
                     if dump is not None
-                    else ("the object this binary compiled the target from has no clone "
-                          "dump, so inlining and specialization were never recorded for "
+                    else ("the object compiled from the target's source for this binary does not have a clone "
+                          "dump, so inlining and specialization were not recorded for "
                           "it; build with PATCH_READY" if owning
-                          else "no object in this binary's build compiled the target's "
-                               "source, so there is nothing to have recorded")},
+                          else "this binary's build does not compile the target's "
+                               "source, so the dumps cannot record its inlining")},
         {"modality": "preparation", "answered": prepared["provider"] != "none",
          "finding": prepared["provider"]},
     ]
@@ -618,11 +618,11 @@ def analyze_all(binary: pathlib.Path,
              "finding": f"{len(aliases)} other name(s) at this address"},
             {"modality": "owning object", "answered": bool(owners),
              "finding": ", ".join(owners) if owners
-                        else "no object of this binary's build defines it"},
+                        else "the objects of this binary's build do not define it"},
             {"modality": "IPA clone dumps for the owning object",
              "answered": bool(owners) and not undumped,
              "finding": "every object defining it has a clone dump" if owners and not undumped
-                        else f"no clone dump for {', '.join(undumped) or 'any object'}; "
+                        else f"there is no clone dump for {', '.join(undumped) or 'any object'}; "
                              "build with PATCH_READY"},
             {"modality": "split DWARF inline instances", "answered": not lto,
              "finding": "not required: compiled without LTO, so only its own translation "
@@ -678,11 +678,11 @@ def main() -> int:
                              "untrue")
     parser.add_argument("--keep", type=int, default=20,
                         help="with --all: how many manifests of earlier builds to keep")
-    parser.add_argument("--target", help="the function to analyze, as the application names it")
+    parser.add_argument("--target", help="the function to analyze, by the application's name for it")
     parser.add_argument("--source-hint", help="the file name of the source that defines it")
     parser.add_argument("--caller-domain",
-                        help="which threads the callers of this target run on, if the "
-                             "embedding knows. Recorded as a claim, never derived")
+                        help="the threads running the callers of this target, if the "
+                             "embedding knows them. Recorded as a claim, never derived")
     parser.add_argument("--caller-domain-strength",
                         choices=("proved", "declared", "observed", "unknown"),
                         default="unknown",
@@ -707,7 +707,7 @@ def main() -> int:
         report = analyze_all(args.binary, args.build_dir, compile_db, domains,
                              args.accept_aliases)
         if report["buildId"] is None:
-            print("the binary carries no build id, so a manifest could not be tied to it",
+            print("the binary does not contain a build id, so a manifest could not be tied to it",
                   file=sys.stderr)
             return 1
         args.output_dir.mkdir(parents=True, exist_ok=True)
@@ -733,13 +733,13 @@ def main() -> int:
         return 0
 
     if args.target is None or args.source_hint is None:
-        parser.error("name a --target and its --source-hint, or ask for --all")
+        parser.error("give a --target and its --source-hint, or ask for --all")
     report = analyze(args.binary, args.build_dir, compile_db, args.target,
                      args.source_hint, args.caller_domain,
                      args.caller_domain_strength, args.caller_domain_caveat,
                      args.accept_aliases)
     if report["buildId"] is None:
-        print("the binary carries no build id, so a manifest could not be tied to it",
+        print("the binary does not contain a build id, so a manifest could not be tied to it",
               file=sys.stderr)
         return 1
 

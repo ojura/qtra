@@ -170,8 +170,8 @@ bool siteAcceptsGateway(const PatchSite& site, std::string& error)
     const auto* bytes = static_cast<const std::uint8_t*>(site.patchAddress);
     for (std::size_t index = 0; index < site.availableBytes; ++index) {
         if (bytes[index] != 0x90U) {
-            error = "the prepared area no longer holds the NOPs it was resolved with, so "
-                    "something has been written there since";
+            error = "the prepared area does not hold the NOPs found when it was resolved, so "
+                    "the area has been written since then";
             return false;
         }
     }

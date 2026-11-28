@@ -100,7 +100,7 @@ int main(int argc, char** argv)
             const QJsonObject described = registry.describe(*record);
             check(described.value(QStringLiteral("admittedBy")).toString()
                       == QStringLiteral("unchecked"),
-                  "with the wire saying the same as the record");
+                  "with the protocol reporting the same as the record");
         }
         QString refusal;
         check(registry.loadSnippet(QStringLiteral(RECORDED_MODULE_PATH) + QStringLiteral(".absent"),
@@ -108,7 +108,7 @@ int main(int argc, char** argv)
               "a path that is not a file is refused");
     }
 
-    std::printf("a recorded module in a process that has no record of its own\n");
+    std::printf("a recorded module in a process without a record of its own\n");
     {
         // This test binary is linked without the post-link step that records
         // the host's interface, so the host does not have a record to compare
@@ -118,7 +118,7 @@ int main(int argc, char** argv)
         runtime_agent::ModuleRegistry::LoadedModule* refused =
             registry.loadSnippet(QStringLiteral(RECORDED_MODULE_PATH), missingError);
         check(refused == nullptr, "it is refused without acceptUnchecked");
-        check(missingError.contains(QLatin1String("contains no record of the interface")),
+        check(missingError.contains(QLatin1String("does not contain a record of the interface")),
               qPrintable(missingError));
         // Taken unchecked, the module loads, and both its record and its
         // description in the protocol report that it was admitted without the
@@ -131,7 +131,7 @@ int main(int argc, char** argv)
             check(taken->admittedBy == QStringLiteral("unchecked")
                       && registry.describe(*taken).value(QStringLiteral("admittedBy")).toString()
                              == QStringLiteral("unchecked"),
-                  "admitted unchecked, as the wire says too");
+                  "admitted unchecked, as the protocol reports too");
         }
     }
 
@@ -189,7 +189,7 @@ int main(int argc, char** argv)
         std::string nativeError;
         if (!runtime_agent::resolvePatchSite(entry, runtime_agent::patchAreaBytes, site,
                                              nativeError)) {
-            std::printf("  skip  this build reserved no area: %s\n", nativeError.c_str());
+            std::printf("  skip  this build did not reserve an area: %s\n", nativeError.c_str());
         } else {
             check(patches.installGateway(site, admission, quiet, nativeError),
                   nativeError.empty() ? "installed a gateway" : nativeError.c_str());
@@ -205,7 +205,7 @@ int main(int argc, char** argv)
                   "the adapter that made it says the entry is replaced");
             check(held.value(QStringLiteral("moduleId")).toString()
                       == QString::number(binderId),
-                  "and names the module that owns it");
+                  "and identifies the module that owns it");
 
             owner.reset();
 
@@ -218,7 +218,7 @@ int main(int argc, char** argv)
                   "a successor sees the entry still replaced");
             check(found.value(QStringLiteral("moduleId")).toString()
                       == QString::number(binderId),
-                  "and names the same module, which is the record that used to die");
+                  "and identifies the same module");
             check(!successor->moduleStatus(binderId).isEmpty(),
                   "and can still look that module up");
 
@@ -228,7 +228,7 @@ int main(int argc, char** argv)
                   nativeError.empty() ? "and can release it" : nativeError.c_str());
             check(successor->patchStatus().value(QStringLiteral("mode")).toString()
                       == QStringLiteral("builtin"),
-                  "after which nothing is selected");
+                  "and afterwards the entry does not select a binding");
         }
     }
 

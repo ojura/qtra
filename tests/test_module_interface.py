@@ -702,7 +702,7 @@ class Digest(unittest.TestCase):
                             module_interface.declarations_digest('auto s = "a // b";'))
 
 
-@unittest.skipUnless(fixture.CAN_DRAW, "no display can be had on this machine")
+@unittest.skipUnless(fixture.CAN_DRAW, "this machine does not provide a display")
 class ModuleCheck(unittest.TestCase):
     def setUp(self) -> None:
         directory = tempfile.TemporaryDirectory()
@@ -906,7 +906,7 @@ class ModuleCheck(unittest.TestCase):
         module, marker = self.build("unrecorded", None, "--no-record")
         with self.assertRaises(ProtocolError) as refused:
             self.host.ok("snippet.load", path=str(module))
-        self.assertIn("contains no interface record", str(refused.exception))
+        self.assertIn("does not contain an interface record", str(refused.exception))
         self.assertFalse(marker.exists())
         loaded = self.host.ok("snippet.load", path=str(module), acceptUnchecked=True)
         self.assertEqual(loaded["admittedBy"], "unchecked")
@@ -959,7 +959,7 @@ def oracle(compile_db: Path, context: str, source: Path, output: Path, *options:
     return done
 
 
-@unittest.skipUnless(fixture.CAN_DRAW, "no display can be had on this machine")
+@unittest.skipUnless(fixture.CAN_DRAW, "this machine does not provide a display")
 class LaterTree(unittest.TestCase):
     """A git worktree of this repository whose host headers start equal to
     those used to build the private host and then change, with a build
@@ -1057,7 +1057,7 @@ class LaterTree(unittest.TestCase):
         self.assertIn("1 of the", message)
         self.assertIn("differ: source:src/cube_widget.h", message)
         self.assertIn(f"agentctl.py compile {source} --host {self.host.process.pid}", message)
-        self.assertIn("acceptHeaders naming source:src/cube_widget.h", message)
+        self.assertIn("acceptHeaders listing source:src/cube_widget.h", message)
         self.assertFalse(marker.exists())
 
         against = self.folder / "against.so"

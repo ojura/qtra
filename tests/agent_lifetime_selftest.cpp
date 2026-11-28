@@ -180,7 +180,7 @@ int registryMigration(const QString& ingressPath, const QString& modulePath, con
             return std::unique_ptr<Registry::LoadedModule>{};
         }, accept, error);
         check(heldLog && result == Registry::Publish::Waiting,
-              "an independent log pins its record before taking the agent lifetime lease");
+              "an independent log holds a reference to its record before taking the agent lifetime lease");
         releaseRetainedLog.release();
         retained.join();
     }
@@ -376,7 +376,7 @@ int registryMigration(const QString& ingressPath, const QString& modulePath, con
           "scheduling failure finishes without leaving a second operation pending");
     const auto closed = control("close");
     check(closed.value(QStringLiteral("closed")).toBool() && closed.value(QStringLiteral("forwarding")).toInt(-1) == 0,
-          "the cooperative gate closes request forwarding");
+          "closing the ingress stops request forwarding");
     for (const auto& [name, params] : std::vector<std::pair<QString, QJsonObject>>{
              {QStringLiteral("snippet.load"), {{QStringLiteral("path"), ingressPath}}},
              {QStringLiteral("fixture.patch.load"), {}}, {QStringLiteral("snippet.run"), runParams},
@@ -400,7 +400,7 @@ int registryMigration(const QString& ingressPath, const QString& modulePath, con
     {
         auto pending = registry.beginMigration();
         check(pending.tryPublish(copy, accept, error) == Registry::Publish::Waiting,
-              "the posted completion still pins its record before owner delivery");
+              "the posted completion still holds a reference to its record before it delivers to the owner");
     }
     QCoreApplication::sendPostedEvents(&agent, QEvent::MetaCall);
     check(inProgress().isEmpty(), "the host's operation status drains after finish reaches the owner");
@@ -519,7 +519,7 @@ int main(int argc, char** argv)
         reinterpret_cast<BoolEntry>(::dlsym(handle, "lifetimeModuleCallAfterwards"));
     if (isInside == nullptr || release == nullptr || finished == nullptr
         || callAfter == nullptr) {
-        std::printf("  FAIL the module does not expose what this test drives\n");
+        std::printf("  FAIL the module does not expose the entry points used by this test\n");
         return 1;
     }
 
@@ -626,7 +626,7 @@ int main(int argc, char** argv)
         const bool called = callAfter();
         check(called, "the saved host is still callable");
         check(logLinesAfterTeardown.load(std::memory_order_acquire) > 0,
-              "and its log reaches the process log, which needs no live agent");
+              "and its log reaches the process log, and that log does not need a live agent");
     }
 
     std::printf("a reply sent after the client has gone\n");
@@ -678,7 +678,7 @@ int main(int argc, char** argv)
                 application.processEvents();
                 std::this_thread::sleep_for(std::chrono::milliseconds(2));
             }
-            check(handlerRan, "the handler runs and keeps what it needs to answer");
+            check(handlerRan, "the handler runs and keeps the data needed for its answer");
             caller.disconnectFromServer();
         }
 
@@ -751,7 +751,7 @@ int main(int argc, char** argv)
             }
         }
         check(reply.value(QStringLiteral("id")).toInt() == 8,
-              "the reply names the request that asked for it");
+              "the reply identifies the request that asked for it");
         check(reply.value(QStringLiteral("ok")).toBool(),
               "and reports success");
         check(reply.value(QStringLiteral("result")).toObject()
@@ -828,7 +828,7 @@ int main(int argc, char** argv)
             check(::lstat(encoded.constData(), &bound) == 0, "the socket node is there");
             check(S_ISSOCK(bound.st_mode), "and is a socket");
             check((bound.st_mode & 0777) == 0600,
-                  "reachable by its owner and nobody else");
+                  "reachable only by its owner");
         }
 
         // The socket goes, and an ordinary file takes its place.

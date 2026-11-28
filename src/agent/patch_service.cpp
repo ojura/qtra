@@ -47,8 +47,8 @@ public:
     std::unique_ptr<QuiescenceLease> acquire(const WriteRegion&, std::string& error) override
     {
         if (QThread::currentThread() != m_thread) {
-            error = "this is not the thread every caller of the target runs on, so occupying "
-                    "it proves nothing about what else may be running the target";
+            error = "the callers of the target do not all run on this thread, so occupying "
+                    "it does not show whether another thread is running the target";
             return nullptr;
         }
         return std::make_unique<QuiescenceLease>();
@@ -299,7 +299,7 @@ std::int32_t PatchService::routeEntry(void* target,
         !route.prepared && planPrologueRelocation(target, route.plan, relocationWhy);
     if (!route.prepared && !relocatable) {
         error = QStringLiteral(
-                    "%1 cannot be redirected at its entry. It has no prepared area (%2), and "
+                    "%1 cannot be redirected at its entry. It does not have a prepared area (%2), and "
                     "its opening instructions cannot be moved (%3). Compiling its translation "
                     "unit with -fpatchable-function-entry gives it a prepared area; calls into "
                     "it from another loaded object can be redirected through that object's "
@@ -461,7 +461,7 @@ std::int32_t PatchService::bind(const std::vector<PatchRequest>& requests,
             return RUNTIME_AGENT_PATCH_BIND_REFUSED;
         }
         if (!seen.insert(request.target).second) {
-            error = QStringLiteral("%1 is named twice in one set")
+            error = QStringLiteral("%1 appears twice in one set")
                         .arg(addressText(request.target));
             return RUNTIME_AGENT_PATCH_BIND_REFUSED;
         }
@@ -939,7 +939,7 @@ std::int32_t PatchService::releaseEntry(void* entry,
         // Every binding was released earlier: the byte still traps, and the
         // trap continues into the original, until the byte is put back.
         if (!removeGateways) {
-            error = QStringLiteral("nothing is bound at %1").arg(addressText(entry));
+            error = QStringLiteral("there is no binding at %1").arg(addressText(entry));
             return RUNTIME_AGENT_PATCH_UNBIND_NOT_LIVE;
         }
         std::string why;
@@ -963,7 +963,7 @@ std::int32_t PatchService::releaseEntry(void* entry,
     }
     if (ids.empty() && !removeGateways) {
         released.clear();
-        error = QStringLiteral("nothing is bound at %1").arg(addressText(entry));
+        error = QStringLiteral("there is no binding at %1").arg(addressText(entry));
         return RUNTIME_AGENT_PATCH_UNBIND_NOT_LIVE;
     }
     if (!ids.empty()) {
@@ -978,7 +978,7 @@ std::int32_t PatchService::releaseEntry(void* entry,
     if (!PatchRegistry::instance().knows(entry) || !removeGateway(entry, why)) {
         error = QStringLiteral("the gateway at %1 stays: %2")
                     .arg(addressText(entry),
-                         why.empty() ? QStringLiteral("it has none") : QString::fromStdString(why));
+                         why.empty() ? QStringLiteral("the entry does not have a gateway") : QString::fromStdString(why));
         return RUNTIME_AGENT_PATCH_UNBIND_REFUSED;
     }
     error = QString::fromStdString(why);

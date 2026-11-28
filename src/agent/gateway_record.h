@@ -70,11 +70,11 @@ struct GatewayRecord {
     // be represented as exactly that word. GNU/x86-64 provides this, and the
     // C++ standard does not guarantee it, so the static_asserts below check it.
     static_assert(std::atomic<void*>::is_always_lock_free,
-                  "the gateway loads this word directly, so it cannot carry a lock");
+                  "the gateway loads this word directly, so it cannot contain a lock");
     static_assert(sizeof(std::atomic<void*>) == sizeof(void*),
                   "the gateway reads one pointer, so the atomic cannot be wider than one");
     static_assert(alignof(std::atomic<void*>) >= sizeof(void*),
-                  "an unaligned slot has no atomic store");
+                  "an unaligned slot does not have an atomic store");
 };
 
 } // namespace runtime_agent

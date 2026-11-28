@@ -126,7 +126,7 @@ int inner() { static outer::Inner held{1}; return held.a; }
         self.assertEqual([m[:2] for m in base["outer::Kind"].members], [("First", 0), ("Second", 1)])
         self.assertIn("outer::(anonymous namespace)::Inner", base)
         self.assertIsNone(deliver_units.layout_difference("outer::Kind", base, added),
-                          "an added enumerator leaves every stored value meaning what it meant")
+                          "an added enumerator leaves the meaning of every stored value unchanged")
         self.assertEqual(deliver_units.enumerators_added("outer::Kind", base, added), ["Third"])
         self.assertIn("First", deliver_units.layout_difference("outer::Kind", base, moved))
 
@@ -340,7 +340,7 @@ class BaseOnly(unittest.TestCase):
                          "one the operator did not choose stays with its callers")
         self.assertEqual(outcome(["caller"], True, False), "refused")
         self.assertEqual(outcome(["caller"], True, True), "adapter")
-        self.assertEqual(outcome(["caller"], False, True), "adapter", "naming an adapter chooses it")
+        self.assertEqual(outcome(["caller"], False, True), "adapter", "giving an adapter on the command line chooses it")
 
 
 class NamedNotDelivered(unittest.TestCase):

@@ -43,7 +43,7 @@ int main()
     // seconds, although it stays hidden.
     Fade::Level opening;
     check(opening.advance(true, 0), "a level that is to show and has not moved reports moving");
-    check(opening.hidden(), "no time elapsed leaves it where it was");
+    check(opening.hidden(), "zero elapsed time leaves it where it was");
     // The level then takes one step to halfway and one past its end. It
     // reports moving in every step up to and including the one that reaches
     // shown, and it is at rest after that.
@@ -52,7 +52,7 @@ int main()
     check(opening.advance(true, whole), "the step that reaches shown reports moving");
     check(opening.shown(), "it reached shown");
     check(!opening.advance(true, whole), "a shown level asked to show is at rest");
-    check(!opening.advance(true, 0), "a shown level asked to show is at rest with no time elapsed");
+    check(!opening.advance(true, 0), "a shown level asked to show is at rest when zero time has elapsed");
 
     // A shown level that is asked to hide reports moving in a step of zero
     // seconds. A change of mind a quarter of the way turns the level back from
@@ -62,7 +62,7 @@ int main()
     check(closing.advance(false, whole / 4), "a quarter of the way it is moving");
     const double quarter = closing.value();
     check(closing.advance(true, whole / 8), "turning back it is moving");
-    check(closing.value() > quarter && !closing.shown(), "it turns back from where it stood");
+    check(closing.value() > quarter && !closing.shown(), "it turns back from its current value");
     check(closing.advance(false, 2 * whole), "the step that reaches hidden reports moving");
     check(closing.hidden() && !closing.advance(false, 0), "a hidden level asked to hide is at rest");
 
@@ -70,10 +70,10 @@ int main()
     // until then its level stays hidden and at rest. The step that takes the
     // wait past waitSeconds starts its level moving.
     Fade::Wait wait;
-    check(!wait.advance(true, Fade::waitSeconds / 2), "a short wait shows nothing and is at rest");
+    check(!wait.advance(true, Fade::waitSeconds / 2), "a short wait does not show and is at rest");
     check(wait.hidden(), "a short wait stays hidden");
     check(wait.advance(true, Fade::waitSeconds), "a wait that has lasted starts to show");
-    check(wait.advance(false, 0) && !wait.hidden(), "an ended wait starts to fade out, with no time elapsed yet");
+    check(wait.advance(false, 0) && !wait.hidden(), "an ended wait starts to fade out before any time has elapsed");
 
     // The target of this follower moves 2.4 pixels a frame at 10 frames a
     // second, as a drift back to a mark does on a slow host. The follower
@@ -104,7 +104,7 @@ int main()
     // of zero.
     now += .1; motion::follow(follower, target, now, 1440);
     now += .1; motion::follow(follower, target, now, 1440);
-    check(motion::pixelsPerSecond(follower) == 0, "an arrived follower reports no speed");
+    check(motion::pixelsPerSecond(follower) == 0, "an arrived follower reports a speed of zero");
     // The speed of a follower that approaches a distant target stays at or
     // below the top speed.
     follower = {};
@@ -141,12 +141,12 @@ int main()
             motion::follow(follower, offset, when, 1440);
         }
         check(offset == QPointF(), "a drift back to the mark ends at the mark");
-        check(motion::pixelsPerSecond(follower) == 0, "a follower of an ended drift reports no speed");
+        check(motion::pixelsPerSecond(follower) == 0, "a follower of an ended drift reports a speed of zero");
     }
     // A step lasts the time since the follower's last step, at most
     // longestStep, and a follower's first step lasts zero seconds.
     motion::Follower timed;
-    check(motion::stepSeconds(timed, 5) == 0, "a follower's first step lasts no time");
+    check(motion::stepSeconds(timed, 5) == 0, "a follower's first step lasts zero seconds");
     motion::follow(timed, QPointF(), 5, 1440);
     check(std::abs(motion::stepSeconds(timed, 5.02) - .02) < 1e-9, "a step lasts the time since the last one");
     check(motion::stepSeconds(timed, 9) == motion::longestStep, "a step lasts at most longestStep");
@@ -189,7 +189,7 @@ int main()
         scene::OverlapSides beside;
         const std::vector<scene::Sprite> far{actor("ball", 5, QRect(100, 0, 40, 40))};
         beside.beginFrame();
-        check(beside.hold("drone", 4, false, over, far, "drone") == 4, "beside an actor a performer stands at its own depth");
+        check(beside.hold("drone", 4, false, over, far, "drone") == 4, "beside an actor a performer is drawn at its own depth");
         beside.beginFrame();
         check(beside.hold("drone", 6, false, over, far, "drone") == 6, "beside an actor a performer changes sides freely");
 
@@ -254,7 +254,7 @@ int main()
                 own = own && std::abs(sides.hold("walker", floor, true, over, dancer, "walker") - floor) <= scene::OverlapSides::margin * 1.01F;
             }
             check(own, "a walker over a standing dancer is drawn at its floor point's depth in every frame");
-            check(refused(sides, "walker") == 0 && conflicts(sides, "walker") == 0, "a walker passing a standing dancer refuses and conflicts with nothing");
+            check(refused(sides, "walker") == 0 && conflicts(sides, "walker") == 0, "a walker passing a standing dancer does not refuse a side or conflict");
         }
 
         // A walker is drawn behind a standing dancer of the kolo, at the back
@@ -277,7 +277,7 @@ int main()
                 drawn = sides.hold("walker", floor, true, over, before, "walker");
                 if (frame >= 10) inFront = inFront && drawn < 4.146F;
             }
-            check(inFront, "a walker stays in front of the standing tram body it stands in front of");
+            check(inFront, "a walker in front of the standing tram body stays in front of it");
         }
 
         // A walker is held behind a set piece that does not stand (the city
@@ -311,8 +311,8 @@ int main()
             scene::Sprite rails = actor("rails", cubeViewDistance, QRect(0, 0, 400, 40));
             rails.ground = true;
             sides.beginFrame();
-            check(sides.hold("walker", 3.775F, true, over, {rails}, "walker") == 3.775F, "a walker over the rails stands at its own depth");
-            check(report(sides, "walker").value(QStringLiteral("holds")).toArray().isEmpty(), "a walker keeps no side of a ground actor");
+            check(sides.hold("walker", 3.775F, true, over, {rails}, "walker") == 3.775F, "a walker over the rails is drawn at its own depth");
+            check(report(sides, "walker").value(QStringLiteral("holds")).toArray().isEmpty(), "a walker does not keep a side of a ground actor");
         }
 
         // Two walkers passing each other take the floor points' side in every
@@ -333,7 +333,7 @@ int main()
                 own = own && a == floorA && std::abs(b - floorB) <= scene::OverlapSides::margin * 1.01F;
             }
             check(own, "two walkers passing each other are drawn at their floor points' depths");
-            check(sides.pairs_.empty(), "two walkers keep no held side between them");
+            check(sides.pairs_.empty(), "two walkers do not hold a side between them");
         }
 
         // Two drones (fellows) overlap each other and the same two dancers
@@ -447,9 +447,9 @@ int main()
             for (const auto& frame : frames) same = same && frame == frames.front();
             check(same, "fellows whose sides agree stay where they are in every frame");
             check(at["C"] < at["A"] && at["A"] < at["B"], "a side given up becomes the side the fellow is drawn on");
-            check(at["C"] == 3, "a fellow in front of the others stands at its own depth");
+            check(at["C"] == 3, "a fellow in front of the others is drawn at its own depth");
             check(conflicts(sides, "A") == 0 && conflicts(sides, "B") == 0 && conflicts(sides, "C") == conflictsBefore,
-                  "after a side is given up, the fellows' sides agree and none conflicts");
+                  "after a side is given up, the fellows' sides agree and do not conflict");
         }
 
         // The sides held between three drones form a cycle: A is in front of

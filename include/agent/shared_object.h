@@ -269,8 +269,8 @@ QString joinIdentity()
     char copy[detail::identityLength];
     for (std::size_t i = 0; i < detail::identityLength; ++i) copy[i] = digits[i];
     if (copy[0] == detail::unwrittenIdentity) {
-        qWarning("%s joins %s, but its join record holds no identity: it was built without the step that "
-                 "writes the interface record (tools/module_interface.py write_record), so it shares nothing",
+        qWarning("%s joins %s, but its join record does not hold an identity: it was built without the step that "
+                 "writes the interface record (tools/module_interface.py write_record), so it does not share the object with another module",
                  qPrintable(joiningModulePath<Class>()), Class::qtraSharedName);
         return QString::fromLatin1(unrecordedPrefix)
                + QString::number(quintptr(&detail::JoinRecordOf<Class>::record), 16);

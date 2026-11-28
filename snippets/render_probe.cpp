@@ -36,7 +36,7 @@ void run(const RuntimeAgentHost* host)
     QOpenGLContext* context = QOpenGLContext::currentContext();
     if (context == nullptr) {
         host->fail(host->invocation_context,
-                   "no OpenGL context is current; use executor=render");
+                   "there is no current OpenGL context; use executor=render");
         return;
     }
 

@@ -99,7 +99,7 @@ class Readings(unittest.TestCase):
         after["entries"][0] = entry("0x10")
         found = outcomes(Comparison(self.before, after, [replaced("1", "3", "a")], False, None))
         self.assertEqual(found["patch.entries"]["outcome"], "failed")
-        self.assertIn("successor holds no binding", found["patch.entries"]["differences"][0]["problem"])
+        self.assertIn("successor does not hold a binding", found["patch.entries"]["differences"][0]["problem"])
 
     def test_another_owners_entry_that_changed_fails(self) -> None:
         after = self.after_reload_of_a()
@@ -196,7 +196,7 @@ class Readings(unittest.TestCase):
         found = outcomes(Comparison(self.before, after, [replaced("1", "3", "a")], True, None))
         self.assertEqual(found["shared.index"]["outcome"], "failed")
         self.assertEqual(found["shared.index"]["differences"][0]["identity"], "i1")
-        self.assertIn("no module joins it", found["shared.index"]["differences"][0]["problem"])
+        self.assertIn("without a joining module", found["shared.index"]["differences"][0]["problem"])
         after["index"] = [{"object": "counter", "identity": "i1", "joiners": ["/m/a-1.so", "/m/b-2.so", "/m/a-3.so"],
                            "unrecorded": False}]
         found = outcomes(Comparison(self.before, after, [replaced("1", "3", "a")], False, None))
@@ -373,7 +373,7 @@ class TimedOut(unittest.TestCase):
         watch = Watch(client)
         with self.assertRaises(TimeoutError) as stopped:
             watch.before()
-        self.assertIn("nothing was written", str(stopped.exception))
+        self.assertIn("the change stopped before its first write", str(stopped.exception))
         self.assertEqual(client.asked, ["module.list", "hello", "module.list", "patch.entries"])
 
 
@@ -408,7 +408,7 @@ class Declarations(unittest.TestCase):
             if keep:
                 declaring[path.name] = keep
         if not declaring:
-            self.skipTest(f"{build} holds no built module that declares what a change keeps")
+            self.skipTest(f"{build} does not hold a built module that declares the state kept by a change")
         for name, keep in declaring.items():
             for spec in keep["requests"]:
                 with self.subTest(module=name, request=spec["request"]):

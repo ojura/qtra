@@ -358,8 +358,8 @@ std::unique_ptr<QuiescenceLease> StopTheWorldQuiescer::acquire(const WriteRegion
     m_parked.clear();
 
     if (region.start == nullptr || region.bytes == 0) {
-        error = "this policy checks where threads stand against the bytes about to change, "
-                "so it needs to be told what they are";
+        error = "this policy checks each thread's instruction pointer against the bytes about to change, "
+                "so it needs those bytes";
         return nullptr;
     }
 
@@ -386,7 +386,7 @@ std::unique_ptr<QuiescenceLease> StopTheWorldQuiescer::acquire(const WriteRegion
         controllerBusy.store(false, std::memory_order_release);
         error = "this process already parks threads with signal " + std::to_string(already)
             + ", and one handler is installed for the life of the process because a signal "
-              "sent earlier can still arrive. Use that signal or none";
+              "sent earlier can still arrive. Use that signal, or leave the signal unset";
         return nullptr;
     }
     if (already == 0) {
@@ -430,10 +430,10 @@ std::unique_ptr<QuiescenceLease> StopTheWorldQuiescer::acquire(const WriteRegion
             error = "this process already does something with signal "
                 + std::to_string(m_signal)
                 + ", and parking threads takes that signal for good, so installing here "
-                  "would quietly replace what it does. Choose a signal it does not use";
+                  "would replace the existing handler without a warning. Choose an unused signal";
             if (!restored) {
-                error += ". What was there could not be put back either, so this signal now "
-                         "reaches a parking handler that no stop will ever use";
+                error += ". The previous handler could not be restored either, so this signal now "
+                         "reaches a parking handler that is not used by any later stop";
             }
             return nullptr;
         }
@@ -532,7 +532,7 @@ std::unique_ptr<QuiescenceLease> StopTheWorldQuiescer::acquire(const WriteRegion
     struct sigaction current {};
     if (::sigaction(m_signal, nullptr, &current) != 0) {
         const int why = errno;
-        return giveUp(std::string("could not read what this signal currently reaches: ")
+        return giveUp(std::string("the current handler of this signal could not be read: ")
                       + errnoText(why));
     }
     if ((current.sa_flags & SA_SIGINFO) == 0 || current.sa_sigaction != &parkHandler) {
@@ -579,8 +579,8 @@ std::unique_ptr<QuiescenceLease> StopTheWorldQuiescer::acquire(const WriteRegion
             }
             rememberOutstanding(signalled, sent);
             lease.reset();
-            error = "a thread could not be signalled, so not every one of them could be "
-                    "asked where it stands";
+            error = "a thread could not be signalled, so its instruction pointer "
+                    "could not be read";
             return nullptr;
         }
         signalled[sent] = before[i].tid;
@@ -643,8 +643,8 @@ std::unique_ptr<QuiescenceLease> StopTheWorldQuiescer::acquire(const WriteRegion
     }
     if (!sameThreads(before, beforeCount, after, afterCount)) {
         lease.reset();
-        error = "the threads changed while this was stopping them, so at least one was "
-                "never asked where it stands";
+        error = "the threads changed while this was stopping them, so the instruction pointer "
+                "of at least one thread was not read";
         return nullptr;
     }
 
@@ -664,7 +664,7 @@ std::unique_ptr<QuiescenceLease> StopTheWorldQuiescer::acquire(const WriteRegion
             const int standing = thread.tid;
             lease.reset();
             error = "thread " + std::to_string(standing)
-                + " is standing inside the bytes about to change, so writing them would "
+                + " has its instruction pointer inside the bytes about to change, so writing them would "
                   "change the instruction it is about to execute";
             return nullptr;
         }

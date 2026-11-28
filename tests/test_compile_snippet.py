@@ -251,7 +251,7 @@ class CompileSnippetTests(unittest.TestCase):
             os.utime(lists, ns=(database.stat().st_mtime_ns + 10**9,) * 2)
             source = build / "module.cpp"
             source.write_text("int x;\n")
-            with self.assertRaisesRegex(BuildOracleError, "no link record names a host binary"):
+            with self.assertRaisesRegex(BuildOracleError, "the link records do not give a host binary"):
                 compile_snippet.compile_module(source, database, output=build / "m.so")
             self.assertEqual(compile_snippet.host_binaries(build, None), [])
             (build / "module-links").mkdir()
@@ -849,15 +849,15 @@ class PresetTree(unittest.TestCase):
                               {"name": "loop", "inherits": "loop"}])
         with self.assertRaisesRegex(BuildOracleError, r"uses \$env\{HOME\}"):
             preset_tree(root)
-        with self.assertRaisesRegex(BuildOracleError, "sets no binaryDir"):
+        with self.assertRaisesRegex(BuildOracleError, "does not set a binaryDir"):
             preset_tree(root, "loop")
-        with self.assertRaisesRegex(BuildOracleError, "has no configure preset 'missing'"):
+        with self.assertRaisesRegex(BuildOracleError, "does not have a configure preset 'missing'"):
             preset_tree(root, "missing")
         (root / "CMakePresets.json").unlink()
         with self.assertRaises(BuildOracleError) as refused:
             preset_tree(root)
         self.assertIn(str(root / "CMakePresets.json"), str(refused.exception))
-        self.assertIn("which the tools build modules in", str(refused.exception))
+        self.assertIn("where the tools build modules", str(refused.exception))
 
     def test_agentctl_and_the_oracle_take_this_checkouts_tree_from_its_presets(self) -> None:
         import agentctl
@@ -925,7 +925,7 @@ class QtLocation(unittest.TestCase):
         # A cache that sets neither CMAKE_PREFIX_PATH nor Qt6_DIR is refused
         # the same way.
         self.cache()
-        with self.assertRaisesRegex(BuildOracleError, "names neither CMAKE_PREFIX_PATH nor Qt6_DIR"):
+        with self.assertRaisesRegex(BuildOracleError, "sets neither CMAKE_PREFIX_PATH nor Qt6_DIR"):
             compile_snippet.configure_tree(tree, self.worktree)
         self.assertFalse(tree.exists())
 
@@ -1001,7 +1001,7 @@ class SourceCheckout(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "loose.cpp"
             source.write_text("int loose() { return 1; }\n")
-            with self.assertRaisesRegex(BuildOracleError, "in no git checkout.*name --context"):
+            with self.assertRaisesRegex(BuildOracleError, "not in a git checkout.*give --context"):
                 compile_module(source, BUILD / "compile_commands.json", output=Path(tmp) / "m.so")
 
 

@@ -123,11 +123,11 @@ GENERIC = {
               "appeared is one the change loaded",
     "successor:<name>": "each module the change replaced or loaded is the installed generation of its name, was "
                         "admitted, and ran under the executor its descriptor declares",
-    "patch.entries": "every entry is unchanged field for field, except trapsTaken, which does not fall; a module "
-                     "replaced by releasing it first hands its bindings, and those of the runtime it took over, to its "
+    "patch.entries": "every entry is unchanged field for field, except trapsTaken, and trapsTaken does not fall; a module "
+                     "replaced by releasing it first hands its bindings, and those of the runtime taken over by it, to its "
                      "successor; a coordinated replacement keeps every binding; a binding added belongs to a module "
-                     "the change loaded and ran",
-    "shared.index": "one identity per shared object (no split, and no old identity left without joiners), every "
+                     "loaded and run by the change",
+    "shared.index": "one identity per shared object (without a split, and with joiners for every identity still in the index), every "
                     "join held by an installed generation, and every object that had joiners still has them",
 }
 
@@ -365,9 +365,9 @@ class Watch:
             module, separator, field = name.partition("#")
             if separator and field in unnamed:
                 continue
-            raise ValueError(f"--expect-change {name}: no such check; the checks are {', '.join(sorted(known))}, "
-                             "successor:<descriptor name>, and <descriptor name>#<field> for each field a file of "
-                             "this change declares")
+            raise ValueError(f"--expect-change {name}: there is no such check; the checks are {', '.join(sorted(known))}, "
+                             "successor:<descriptor name>, and <descriptor name>#<field> for each field declared by a file of "
+                             "this change")
 
     def plan(self) -> dict:
         """Return the checks of a change and the requests to be sent by its
@@ -404,7 +404,7 @@ class Watch:
         if self.first is None:
             self.first = self.reading(requests_first=True)
             if self.broken:
-                raise TimeoutError(f"the host was read before the change and {self.broken}; nothing was written")
+                raise TimeoutError(f"the host was read before the change and {self.broken}; the change stopped before its first write")
 
     def after(self, changes: list[dict], *, unreported: str | None = None) -> dict:
         """Read the host again, compare, and return the checks section: each
@@ -414,8 +414,8 @@ class Watch:
         change's own report is missing when the change stopped with an
         error."""
         if self.first is None:
-            return {"passed": True, "results": [], "note": "the host was not read before a write, so nothing was "
-                                                           "compared"}
+            return {"passed": True, "results": [], "note": "the host was not read before a write, so there is no earlier reading to "
+                                                           "compare"}
         second = self.reading(requests_first=False)
         results: list[dict] = []
         compare = Comparison(self.first, second, changes, self.allow_split, unreported)
@@ -424,7 +424,7 @@ class Watch:
         matched = {r["check"] for r in results}
         for name in sorted(self.expect - matched):
             results.append({"check": name, "outcome": "failed",
-                            "note": "--expect-change named this check, and the change did not run it"})
+                            "note": "--expect-change listed this check, and the change did not run it"})
         passed = all(r["outcome"] != "failed" for r in results)
         section: dict = {"passed": passed, "results": results,
                          "requests": {"before": self.first["sent"], "after": second["sent"]}}
@@ -448,7 +448,7 @@ class Watch:
             result["outcome"] = "changed as planned"
         elif outcome["outcome"] == "passed":
             result["outcome"] = "failed"
-            result["note"] = "--expect-change named this check, and it found the value unchanged"
+            result["note"] = "--expect-change listed this check, and it found the value unchanged"
         return result
 
     def reading(self, *, requests_first: bool) -> dict:
@@ -525,7 +525,7 @@ class Watch:
                 tree = self.client.request("object.tree", {"id": str(found["id"]), "maxDepth": 1})
                 child = next((c for c in tree.get("children") or [] if c.get("objectName") == part), None)
                 if child is None:
-                    return {"absent": f"{found.get('objectName')} has no child named {part}"}
+                    return {"absent": f"{found.get('objectName')} does not have a child named {part}"}
                 found = child
         except ProtocolError as exc:
             return {"absent": str(exc)}
@@ -679,7 +679,7 @@ class Comparison:
             if module_id not in self.loaded:
                 differences.append({"module": module_id, "name": after[module_id].get("name"),
                                     "path": after[module_id].get("path"),
-                                    "problem": "it appeared during the change, which does not report loading it"
+                                    "problem": "it appeared during the change, and the change does not report loading it"
                                                + (f" ({self.unreported})" if self.unreported else "")})
         return self.outcome(differences, compared=len([m for m in before if m not in replaced]))
 
@@ -774,7 +774,7 @@ class Comparison:
                 remaining.remove(allowed)
             else:
                 problems.append({"binding": owner, "expected": allowed, "after": after,
-                                 "problem": ("its module was replaced and the successor holds no binding here"
+                                 "problem": ("its module was replaced and the successor does not hold a binding here"
                                              if owner in self.moved else "the binding is gone")})
         for owner in remaining:
             if owner not in self.binders:
@@ -833,8 +833,8 @@ class Comparison:
                 (notes if self.allow_split else differences).append(split)
             for identity in sorted(set(identities) - set(joined)):
                 differences.append({"object": name, "identity": identity, "joinedAt": joined,
-                                    "problem": "this identity is still in the index and no module joins it: nothing "
-                                               "removed its object when its last joiner left, and the class's create "
+                                    "problem": "this identity is still in the index without a joining module: its object "
+                                               "was not removed when its last joiner left, and the class's create "
                                                "did not take it over"})
         for module in self.after.get("modules") or []:
             for share in module.get("shares") or [] if isinstance(module, dict) else []:
@@ -852,7 +852,7 @@ class Comparison:
                 continue
             if not any((after.get(name) or {}).values()):
                 differences.append({"object": name, "before": identities, "after": after.get(name, "absent"),
-                                    "problem": "the object had joiners before the change and has none after"})
+                                    "problem": "the object had joiners before the change and lost all of them"})
         result = self.outcome(differences, objects={name: sorted(i) for name, i in sorted(after.items())})
         if notes:
             result["notes"] = notes
@@ -875,7 +875,7 @@ class Comparison:
     def field(self, name: str, request: Mapping[str, Any], field: str, rule: str) -> dict:
         key = (name, request_key(request))
         if not (self.after.get("installed") or {}).get(name):
-            return self.outcome([{"field": field, "problem": f"no generation of {name} is installed after the change"}],
+            return self.outcome([{"field": field, "problem": f"after the change, {name} does not have an installed generation"}],
                                 rule=rule)
         high = self.after["answers"].get(key)
         if high is None:
@@ -890,7 +890,7 @@ class Comparison:
                 return {"outcome": "not compared", "rule": rule,
                         "note": f"the generation installed {when} the change was not asked: {answer['notSent']}"}
         if "answer" not in low:
-            return {"outcome": "not compared", "rule": rule, "note": f"no answer before the change: {low.get('error')}"}
+            return {"outcome": "not compared", "rule": rule, "note": f"the request was not answered before the change: {low.get('error')}"}
         if "answer" not in high:
             return self.outcome([{"before": "answered", "after": high.get("error")}], rule=rule)
         lows, highs = path_values(low["answer"], field), path_values(high["answer"], field)
@@ -898,7 +898,7 @@ class Comparison:
             common = sorted(set(lows) & set(highs))
             if not common:
                 return {"outcome": "not compared", "rule": rule,
-                        "note": f"no key of {field} is in both answers",
+                        "note": f"the two answers do not share a key of {field}",
                         "before": sorted(lows), "after": sorted(highs)}
         else:
             common = [field]

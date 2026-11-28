@@ -224,7 +224,7 @@ bool parseAddressWords(const std::string& symbol, AddressWords& words, std::stri
         named.resize(at);
     }
     if (named.empty()) {
-        error = "'" + symbol + "' names no function: give &name or &0x<address>";
+        error = "'" + symbol + "' does not refer to a function: give &name or &0x<address>";
         return false;
     }
     if (named.starts_with(address_word::hexPrefix) && !hexNumber(named, words.address)) {
@@ -302,8 +302,8 @@ void visitWords(const dl_phdr_info& object, const DynamicTables& tables, Search&
     const AddressWords& words = *search.words;
     const std::uintptr_t target = words.address != 0 ? words.address : addressFor(object, words.name);
     if (target == 0) {
-        search.failure = "no dynamic symbol of this process is called '" + words.name
-            + "'; name a local function by its address, &0x<address>";
+        search.failure = "this process does not have a dynamic symbol called '" + words.name
+            + "'; refer to a local function by its address, &0x<address>";
         return;
     }
     const std::size_t dataEntries = tables.data != nullptr
@@ -531,9 +531,9 @@ SlotWriteResult storeIntoSlot(void** slot, void* value, const int protection,
 
     if (!alreadyWritable && protect(page, span, protection) != 0) {
         result.outcome = SlotWriteOutcome::WrittenProtectionNotRestored;
-        result.error = std::string("the slot now names the new destination and the mapping "
-                                   "could not be put back to the permissions the loader "
-                                   "chose: ")
+        result.error = std::string("the slot now holds the new destination and the mapping "
+                                   "could not be given back the permissions set by the "
+                                   "loader: ")
             + errnoText(errno);
     }
     return result;
@@ -631,17 +631,17 @@ bool resolveGotSlots(const CallerQuery& caller,
 
     if (!search.sawObject) {
         error = caller.identity.known()
-            ? "no object is loaded at that address any more"
-            : "no loaded object named '" + caller.nameSuffix
-                + "'; the name has to be a suffix of the loader's own, which ends in the "
-                  "version, so give the soname as the loader knows it";
+            ? "the address is no longer inside a loaded object"
+            : "there is no loaded object called '" + caller.nameSuffix
+                + "'; the name has to be a suffix of the loader's name for the object, and that name ends in the "
+                  "version, so give the soname used by the loader";
         return false;
     }
     if (!search.failure.empty()) {
         error = words.requested
             ? "'" + symbol + "': " + search.failure
-            : "the slot for '" + symbol + "' was found and what the loader had done to its "
-              "page could not be read, so restoring it later could not put that back: "
+            : "the slot for '" + symbol + "' was found, but the permissions set by the loader on its "
+              "page could not be read, so a later restore could not reinstate them: "
                 + search.failure;
         sites.clear();
         return false;
@@ -663,15 +663,15 @@ bool resolveGotSlots(const CallerQuery& caller,
             : "'" + symbol + "' is reached through " + std::to_string(sites.size())
               + " slot(s) that are bound and at least one that is not. Redirecting only "
                 "the bound ones leaves the rest reaching the original as soon as the "
-                "resolver runs, and nothing afterwards reports that. Load the object with "
+                "resolver runs, and the tools do not report that afterwards. Load the object with "
                 "its symbols bound before redirecting it";
         sites.clear();
         return false;
     }
     if (sites.empty() && words.requested) {
-        error = "no data word of that object holds '" + words.name + "''s address"
+        error = "the data words of that object do not hold '" + words.name + "''s address"
             + (words.hasOffset ? std::string(" at that offset") : std::string())
-            + ": the loader relocated none to it, so nothing stores the address there";
+            + ": the loader did not relocate a word to it, so the address is not stored there";
         return false;
     }
     if (sites.empty()) {
@@ -701,8 +701,8 @@ bool resolveGotSlot(const CallerQuery& caller,
     }
     if (found.size() != 1) {
         error = "'" + symbol + "' is reached through " + std::to_string(found.size())
-            + " slots matching that caller, so which one was meant is not something this "
-              "can decide. Ask for all of them, or name one object exactly";
+            + " slots matching that caller, so this request is ambiguous. Ask for all "
+              "of them, or give one object exactly";
         if (found.front().kind == CallKind::AddressWord) {
             // List each word by its offset, so a caller can bind every one of
             // them by name, or none of them.
@@ -731,7 +731,7 @@ std::vector<CallableSymbol> callableSymbols(const CallerQuery& caller, std::stri
     search.names = &names;
     ::dl_iterate_phdr(&visit, &search);
     if (!search.sawObject) {
-        error = "no loaded object matched";
+        error = "there is no matching loaded object";
     }
     return names;
 }

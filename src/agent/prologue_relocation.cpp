@@ -319,7 +319,7 @@ bool decodeInstruction(const std::uint8_t* at,
             continue;
         }
         if (byte == 0x67U) {
-            error = "an address-size prefix changes what the addressing bytes mean, and "
+            error = "an address-size prefix changes the meaning of the addressing bytes, and "
                     "this decoder does not read that form";
             return false;
         }
@@ -331,8 +331,8 @@ bool decodeInstruction(const std::uint8_t* at,
     // opcode.
     if (at[offset] == 0xC4U || at[offset] == 0xC5U) {
         error = "a vector prefix at " + hex(at[offset])
-            + " introduces the extended encoding, which this decoder does not read. A "
-              "build using those instructions cannot be swept";
+            + " introduces the extended encoding, and this decoder does not read that encoding. The "
+              "sweep does not handle a build that uses those instructions";
         return false;
     }
 
@@ -614,7 +614,7 @@ bool decodeInstruction(const std::uint8_t* at,
     // instructions.
     if (decoded.length > longestInstruction) {
         error = "the instruction decoded to " + std::to_string(decoded.length)
-            + " bytes, and nothing here is longer than fifteen, so this decode is wrong";
+            + " bytes, and an x86 instruction is at most fifteen bytes long, so this decode is wrong";
         return false;
     }
     // The instruction also has to fit in the bytes that belong to the code being
@@ -801,7 +801,7 @@ bool relocatableBranch(const std::uint8_t* const at, const std::size_t length,
         branch.delta = wide;
         return true;
     }
-    why = "the relocator re-encodes only an unprefixed JMP or Jcc (LOOP and JCXZ have no "
+    why = "the relocator re-encodes only an unprefixed JMP or Jcc (LOOP and JCXZ do not have a "
           "four-byte form)";
     return false;
 }
@@ -840,7 +840,7 @@ bool planPrologueRelocation(void* const function, ProloguePlan& plan, std::strin
         const std::size_t reached = static_cast<std::size_t>(patchAt - entry) + taken;
         if (reached >= functionBytes) {
             error = "this function's body ends before enough whole instructions have been "
-                    "read to hold a jump, so there is nothing here to take";
+                    "read to hold a jump, so the jump does not fit in this function";
             return false;
         }
 
@@ -863,7 +863,7 @@ bool planPrologueRelocation(void* const function, ProloguePlan& plan, std::strin
             std::string branchWhy;
             if (!relocatableBranch(patchAt + taken, decoded.length, branch, branchWhy)) {
                 error = "the instruction at offset " + std::to_string(taken)
-                    + " of this function's opening bytes branches somewhere named as a distance "
+                    + " of this function's opening bytes branches to a target given as a distance "
                       "from itself, and " + branchWhy + ", so the site is refused";
                 return false;
             }
@@ -876,20 +876,20 @@ bool planPrologueRelocation(void* const function, ProloguePlan& plan, std::strin
                 + " of this function's opening bytes ";
             switch (decoded.transfer) {
             case DecodedInstruction::Transfer::Call:
-                error += "calls somewhere and comes back, so a thread that has gone through "
-                         "it is standing in the callee with its return address inside the "
-                         "bytes about to be overwritten. Nothing that reads instruction "
-                         "pointers can see that";
+                error += "calls another function and returns, so a thread that has gone through "
+                         "it is executing in the callee with its return address inside the "
+                         "bytes about to be overwritten. A check of the threads' instruction "
+                         "pointers does not see that thread";
                 break;
             case DecodedInstruction::Transfer::IndirectJump:
-                error += "jumps to an address it works out when it runs, so nothing read "
-                         "here can say where a thread that took it has gone";
+                error += "jumps to an address computed when it runs, so the bytes read "
+                         "here do not show where a thread that took it has gone";
                 break;
             case DecodedInstruction::Transfer::Exit:
             case DecodedInstruction::Transfer::None:
-                error += "leaves without coming back, so moving it would put that departure "
+                error += "leaves the function without returning, so moving it would put that exit "
                          "in a copy that ends by continuing into the rest of the function, "
-                         "which is not where this goes";
+                         "and this instruction does not go there";
                 break;
             }
             return false;
@@ -898,8 +898,8 @@ bool planPrologueRelocation(void* const function, ProloguePlan& plan, std::strin
             error = "the instruction at offset " + std::to_string(taken)
                 + " of this function's opening bytes has a known length, but its form has "
                   "not been approved for relocation. The body decoder can step over it while "
-                  "checking branch targets; that does not prove that moving it preserves what "
-                  "it does";
+                  "checking branch targets; that does not prove that moving it preserves its "
+                  "effect";
             return false;
         }
         if (decoded.ripRelative) {
@@ -938,9 +938,9 @@ bool planPrologueRelocation(void* const function, ProloguePlan& plan, std::strin
         if (decoded.unprovableTarget) {
             std::ostringstream message;
             message << "the instruction at offset " << offset
-                    << " jumps to an address it works out when it runs, so nothing read "
-                       "here can show it does not land in the "
-                    << taken << " bytes a jump would be written over";
+                    << " jumps to an address computed when it runs, so the bytes read "
+                       "here do not show that it stays out of the "
+                    << taken << " bytes to be overwritten by the entry jump";
             error = message.str();
             plan = ProloguePlan{};
             return false;
@@ -956,10 +956,10 @@ bool planPrologueRelocation(void* const function, ProloguePlan& plan, std::strin
             message << "the instruction at offset " << offset << " branches to offset "
                     << static_cast<std::size_t>(decoded.branchTarget
                                                 - reinterpret_cast<std::uintptr_t>(entry))
-                    << ", which is inside the " << taken
-                    << " bytes a jump would be written over. That branch would land in the "
-                       "middle of the jump and run whatever the remaining bytes happen to "
-                       "be. Nothing can be written here; the entry patcher or a call through "
+                    << ", inside the " << taken
+                    << " bytes to be overwritten by the entry jump. That branch would arrive in the "
+                       "middle of the jump and run the remaining bytes as instructions. The "
+                       "entry is not written here; the entry patcher or a call through "
                        "the table may still reach this function";
             error = message.str();
             plan = ProloguePlan{};
@@ -1035,8 +1035,8 @@ bool installRelocatedPrologue(const ProloguePlan& plan,
     const std::size_t mappedBytes = codeBytes + page;
     void* const trampoline = allocateNear(patchAt, mappedBytes);
     if (trampoline == nullptr) {
-        error = "no memory could be mapped near this entry for the copy of its prologue and "
-                "the word its jump reads";
+        error = "memory near this entry could not be mapped for the copy of its prologue and "
+                "the word read by its jump";
         return false;
     }
 
@@ -1090,7 +1090,7 @@ bool installRelocatedPrologue(const ProloguePlan& plan,
             if (distance > std::numeric_limits<std::int32_t>::max()
                 || distance < std::numeric_limits<std::int32_t>::min()) {
                 (void)::munmap(trampoline, mappedBytes);
-                error = "the copy landed too far from a branch's destination for its four-byte "
+                error = "the copy was mapped too far from a branch's destination for its four-byte "
                         "form to reach it";
                 return false;
             }
@@ -1126,8 +1126,8 @@ bool installRelocatedPrologue(const ProloguePlan& plan,
             if (corrected > std::numeric_limits<std::int32_t>::max()
                 || corrected < std::numeric_limits<std::int32_t>::min()) {
                 (void)::munmap(trampoline, mappedBytes);
-                error = "the copy landed too far from the original for an operand naming its "
-                        "address as a distance to still reach what it named";
+                error = "the copy was mapped too far from the original for an operand that gives an "
+                        "address as a distance to still reach that address";
                 return false;
             }
             const auto narrowed = static_cast<std::int32_t>(corrected);
@@ -1231,8 +1231,8 @@ bool installRelocatedPrologue(const ProloguePlan& plan,
         installed = RelocatedPrologue{};
         error = openingMatches
             ? "this function's opening bytes are unchanged, and something wrote elsewhere in "
-              "its body since it was planned. The sweep that found nothing branching into "
-              "the bytes being taken was about instructions that are no longer there. Plan "
+              "its body since it was planned. The sweep that checked for branches into "
+              "the bytes being taken read instructions that have since changed. Plan "
               "again"
             : "this function's opening bytes are not the ones this plan was made from, so "
               "something wrote to them in between and what was copied is not what is there. "
@@ -1320,9 +1320,9 @@ bool restoreRelocatedPrologue(const RelocatedPrologue& installed,
         // Release the threads first: building the message can wait on a lock
         // held by a parked thread.
         lease.reset();
-        error = "this entry no longer holds what installing wrote, so this record is not the "
-                "one describing it and putting these bytes back would overwrite whatever "
-                "does";
+        error = "this entry has changed since the install wrote it, so this record does not "
+                "describe it, and putting these bytes back would overwrite the code there "
+                "now";
         return false;
     }
 
@@ -1340,8 +1340,8 @@ bool restoreRelocatedPrologue(const RelocatedPrologue& installed,
         // not happen, and a caller acting on it would write the same bytes back
         // over themselves or keep describing the entry as redirected.
         error = result.message()
-            + "; the entry holds the function's own bytes again, and the page it is on is "
-              "still writable, which repairing needs no code write and no stop";
+            + "; the entry holds the function's own bytes again, and its page is "
+              "still writable; repairing that needs neither a code write nor a stop";
         return true;
     }
     if (!result.complete()) {

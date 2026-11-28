@@ -47,7 +47,7 @@ CubeWidget* findCube()
 QJsonObject start(QByteArray& error)
 {
     CubeWidget* cube = findCube();
-    if (!cube) { error = "no cube widget"; return {}; }
+    if (!cube) { error = "there is no cube widget"; return {}; }
     if (!providerOwner) {
         providerOwner = new QObject;
         providerOwner->setObjectName(QStringLiteral("sceneProviderProbe"));

@@ -50,7 +50,7 @@ def digest(code: str) -> str:
 class EngineIdentity(unittest.TestCase):
     def test_the_stated_digest_is_the_engines_code(self):
         code, stated = engine_code(HEADER.read_text())
-        self.assertTrue(stated, "DesMachine::codeDigest() states no digest")
+        self.assertTrue(stated, "DesMachine::codeDigest() does not state a digest")
         version = re.search(r"enum : int \{ version = (\d+) \};", code).group(1)
         self.assertEqual(
             stated, digest(code),

@@ -141,16 +141,16 @@ int main()
         check(answer.write, "and the entry may be written");
     }
 
-    std::printf("no manifest at all\n");
+    std::printf("a missing manifest\n");
     {
         const Answer answer = ask(directory.filePath(QStringLiteral("absent.json")));
-        check(!answer.effect, "no replacement is admitted without the flag");
+        check(!answer.effect, "a replacement is not admitted without the flag");
         check(answer.effectAccepting,
-              "accepting incomplete coverage admits it, since nothing recorded is unknown "
-              "coverage");
-        check(!answer.write, "and no write is authorized at a request boundary");
+              "accepting incomplete coverage admits it, because a missing record counts as "
+              "unknown coverage");
+        check(!answer.write, "and a write at a request boundary is not authorized");
         check(answer.effectError.contains(QStringLiteral("no coverage manifest")),
-              "and it says nothing recorded the decision");
+              "and it says that the build did not record the decision");
     }
 
     std::printf("a manifest that is not readable as JSON\n");
@@ -161,9 +161,9 @@ int main()
         file.write("{ this is not json");
         file.close();
         const Answer answer = ask(path);
-        check(!answer.effect, "no replacement is admitted without the flag");
+        check(!answer.effect, "a replacement is not admitted without the flag");
         check(answer.effectAccepting, "accepting incomplete coverage admits it");
-        check(!answer.write, "and no write is authorized at a request boundary");
+        check(!answer.write, "and a write at a request boundary is not authorized");
     }
 
     std::printf("a manifest about another build\n");
@@ -171,11 +171,11 @@ int main()
         QJsonObject report = admissible();
         report.insert(QStringLiteral("buildId"), QStringLiteral("0000000000000000"));
         const Answer answer = ask(write(directory, QStringLiteral("other-build.json"), report));
-        check(!answer.effect, "no replacement is admitted without the flag");
+        check(!answer.effect, "a replacement is not admitted without the flag");
         check(answer.effectAccepting,
               "accepting incomplete coverage admits it, without using the other build's "
               "verdict");
-        check(!answer.write, "and no write is authorized at a request boundary");
+        check(!answer.write, "and a write at a request boundary is not authorized");
         check(answer.effectError.contains(QStringLiteral("different binary"))
                   && answer.writeError.contains(QStringLiteral("different binary")),
               "and both say whose verdict it is");
@@ -186,11 +186,11 @@ int main()
         QJsonObject report = admissible();
         report.insert(QStringLiteral("target"), QStringLiteral("some_other_function"));
         const Answer answer = ask(write(directory, QStringLiteral("other-target.json"), report));
-        check(!answer.effect, "no replacement is admitted without the flag");
+        check(!answer.effect, "a replacement is not admitted without the flag");
         check(answer.effectAccepting, "accepting incomplete coverage admits it");
-        check(!answer.write, "and no write is authorized at a request boundary");
-        check(answer.effectError.contains(QStringLiteral("records nothing about")),
-              "and it says the manifest records nothing about this target");
+        check(!answer.write, "and a write at a request boundary is not authorized");
+        check(answer.effectError.contains(QStringLiteral("does not mention")),
+              "and it says that the manifest does not mention this target");
     }
 
     std::printf("a domain claim that was only observed, with coverage complete\n");
@@ -219,12 +219,12 @@ int main()
             ask(write(directory, QStringLiteral("observed-incomplete.json"), report));
         check(!answer.write, "the entry may not be written");
         check(answer.writeError.contains(QStringLiteral("which threads reach this function")),
-              "and the domain is what it names, not the coverage");
+              "and the refusal concerns the domain, not the coverage");
         check(!answer.effect, "the replacement is refused without the flag");
-        check(answer.effectAccepting, "and the flag accepts the coverage, which is all it means");
+        check(answer.effectAccepting, "and the flag accepts the coverage; that is its only meaning");
     }
 
-    std::printf("incomplete coverage, which is the one thing the flag means\n");
+    std::printf("incomplete coverage, the one case the flag covers\n");
     {
         const QJsonObject report = withCoverage(admissible(), QStringLiteral("incomplete"));
         const Answer answer = ask(write(directory, QStringLiteral("incomplete.json"), report));
@@ -259,7 +259,7 @@ int main()
         const runtime_agent::CoverageDecision good =
             evidence.refresh(kTarget, read(write(directory, QStringLiteral("held.json"),
                                                  admissible())));
-        check(good.allow, "a reading about this build is what stands");
+        check(good.allow, "a reading about this build is the one that applies");
 
         // A rebuild leaves a manifest that describes some other binary. That
         // manifest is about another binary, so the verdict held for this one
@@ -292,7 +292,7 @@ int main()
         const runtime_agent::CoverageDecision other = evidence.refresh(
             QStringLiteral("some_other_function"),
             read(directory.filePath(QStringLiteral("gone.json"))));
-        check(!other.allow, "another target holds nothing of this one's");
+        check(!other.allow, "another target's record does not apply to this one");
 
         evidence.forget(kTarget);
     }

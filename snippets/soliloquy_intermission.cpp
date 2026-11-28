@@ -746,7 +746,7 @@ void run(const RuntimeAgentHost* host)
             play(epilogue(guestName, hostName));
         } else {
             host->fail(host->invocation_context,
-                       QStringLiteral("no script called \"%1\"; the scripts are soliloquy, intermission and epilogue")
+                       QStringLiteral("there is no script called \"%1\"; the scripts are soliloquy, intermission and epilogue")
                            .arg(name)
                            .toUtf8()
                            .constData());

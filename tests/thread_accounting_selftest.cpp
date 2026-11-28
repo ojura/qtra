@@ -253,20 +253,20 @@ int main()
         std::string refusal;
         auto denied = intruder.acquire(
             runtime_agent::WriteRegion{reinterpret_cast<void*>(&quietCorner), 16}, refusal);
-        check(denied == nullptr, "is refused instead of replacing what it does");
+        check(denied == nullptr, "is refused instead of replacing the application's handler");
         check(refusal.find("already does something with signal") != std::string::npos,
               refusal.empty() ? "with a reason" : refusal.c_str());
 
         struct sigaction after {};
         (void)::sigaction(chosen, nullptr, &after);
         check(after.sa_handler == mine.sa_handler,
-              "and what the application installed is still there");
+              "and the application's handler is still installed");
         (void)::sigaction(chosen, &previous, nullptr);
     }
 
     // Only the main thread runs here, so the expected count of threads is
     // exact.
-    std::printf("with no other threads\n");
+    std::printf("without other threads\n");
     {
         settle();
         std::vector<int> tids;
@@ -277,8 +277,8 @@ int main()
         runtime_agent::StopTheWorldQuiescer quiescer;
         const runtime_agent::WriteRegion region{reinterpret_cast<void*>(&quietCorner), 16};
         auto lease = quiescer.acquire(region, error);
-        check(lease != nullptr, "stopping nobody succeeds");
-        check(quiescer.parked().empty(), "and parks nobody");
+        check(lease != nullptr, "a stop with zero other threads succeeds");
+        check(quiescer.parked().empty(), "and does not park a thread");
     }
 
     std::printf("with threads running\n");
@@ -304,7 +304,7 @@ int main()
             check(lease != nullptr,
                   error.empty() ? "every thread stopped" : error.c_str());
             check(quiescer.parked().size() == workers,
-                  "and every one of them said where it stands");
+                  "and every one of them reported its instruction pointer");
 
             bool everyoneSomewhere = true;
             for (const runtime_agent::ParkedThread& thread : quiescer.parked()) {
@@ -342,7 +342,7 @@ int main()
         }
     }
 
-    std::printf("a thread standing in the bytes about to change\n");
+    std::printf("a thread with its instruction pointer in the bytes about to change\n");
     {
         settle();
         // The region is the whole function that contains the thread's loop,
@@ -368,17 +368,17 @@ int main()
         const bool insideBody = !locating.parked().empty()
             && body.contains(locating.parked().front().instructionPointer);
         found.reset();
-        check(insideBody, "and it is standing inside the function it is looping in");
+        check(insideBody, "and its instruction pointer is inside the function with the loop");
 
         if (insideBody) {
             runtime_agent::StopTheWorldQuiescer refusing;
             std::string refusal;
             auto denied = refusing.acquire(body, refusal);
             check(denied == nullptr, "writing that function's bytes is refused");
-            check(refusal.find("standing inside") != std::string::npos,
+            check(refusal.find("instruction pointer inside") != std::string::npos,
                   refusal.empty() ? "with a reason" : refusal.c_str());
             check(refusal.find("thread ") != std::string::npos,
-                  "naming the thread that is standing there");
+                  "with the thread that is executing there in the refusal");
         }
 
         keepTight.store(false, std::memory_order_release);
@@ -402,7 +402,7 @@ int main()
         auto lease = quiescer.acquire(
             runtime_agent::WriteRegion{reinterpret_cast<void*>(&spin), 256}, error);
         check(lease != nullptr,
-              "a thread inside a call it made from the range is not standing in the range");
+              "a thread inside a call made from the range does not have its instruction pointer in the range");
         lease.reset();
 
         keepSpinning.store(false, std::memory_order_release);
@@ -449,7 +449,7 @@ int main()
                 allDistinct = inodes[i] != inodes[j];
             }
         }
-        check(allDistinct, "and no two threads share one, so a reused id is still told apart");
+        check(allDistinct, "and each thread has its own, so a reused id is still told apart");
 
         if (!tids.empty()) {
             check(taskInodeOf(tids.front()) == inodes.front(),
@@ -493,13 +493,13 @@ int main()
                 anythingQueued = true;
             }
         }
-        check(!anythingQueued, "with nothing left sitting in anybody's queue");
+        check(!anythingQueued, "with every queue empty");
 
         keepBlocking.store(false, std::memory_order_release);
         worker.join();
     }
 
-    std::printf("a deadline that expires, and what it leaves behind\n");
+    std::printf("a deadline that expires, and the state it leaves\n");
     {
         settle();
         // The threads would arrive given any time at all, and the deadline
@@ -533,7 +533,7 @@ int main()
             }
         }
         check(sawTimeout, sawTimeout ? refusal.c_str()
-                                     : "no attempt with no time at all ever gave up");
+                                     : "an attempt with a zero deadline did not give up");
 
         // The mechanism still works afterwards. An abandoned stop leaves its
         // signals queued, and the next one refuses while they are still there
@@ -619,7 +619,7 @@ int main()
         std::string refusal;
         auto denied = other.acquire(
             runtime_agent::WriteRegion{reinterpret_cast<void*>(&quietCorner), 16}, refusal);
-        check(denied == nullptr, "is refused instead of sending a signal nothing handles");
+        check(denied == nullptr, "is refused instead of sending an unhandled signal");
         check(refusal.find("already parks threads with signal") != std::string::npos,
               refusal.empty() ? "with a reason" : refusal.c_str());
     }

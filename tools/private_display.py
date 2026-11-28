@@ -248,7 +248,7 @@ def child_environment(display: OwnDisplay | None = None, *, poison_freed: bool =
     yield_to_live_hosts()
     if on_host():
         if not can_draw():
-            raise RuntimeError("asked for the host display and there is none")
+            raise RuntimeError("asked for the host display, and there is no host display")
         return environment
 
     # The shell's DISPLAY and WAYLAND_DISPLAY are removed whether or not a

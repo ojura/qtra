@@ -664,7 +664,7 @@ int main(int argc, char** argv)
                   == QStringLiteral("spin-and-drain")
                   && admitted.value(QStringLiteral("basis")).toString()
                          == QStringLiteral("drained"),
-              QStringLiteral("the entry was written by spin-and-drain, with no claim about "
+              QStringLiteral("the entry was written by spin-and-drain, without a claim about "
                              "callers: %1")
                   .arg(admitted.value(QStringLiteral("provider")).toString()));
         check(entry.value(QStringLiteral("threadsAtInstall")).toInt() >= 7,
@@ -687,11 +687,11 @@ int main(int argc, char** argv)
                                 .toObject()
                                 .value(QStringLiteral("drainedMicroseconds"))
                                 .toInteger(),
-              QStringLiteral("the write names the thread it waited for last: %1")
+              QStringLiteral("the write reports the thread awaited last: %1")
                   .arg(QString::fromUtf8(QJsonDocument(cleared).toJson(QJsonDocument::Compact))));
     }
     check(waitFor(workers, &Worker::replaced, 1000),
-          QStringLiteral("every worker then runs the replacement, which calls the original"));
+          QStringLiteral("every worker then runs the replacement, and the replacement calls the original"));
     {
         QString error;
         check(service.unbind({bound.front().id}, 7, error) == RUNTIME_AGENT_PATCH_OK,
@@ -744,7 +744,7 @@ int main(int argc, char** argv)
         check(code == RUNTIME_AGENT_PATCH_UNBIND_NOT_LIVE,
               QStringLiteral("releasing a set with an unknown member is refused: %1").arg(error));
         check(drained_target(1) == 4 + shift,
-              QStringLiteral("and releases none of it"));
+              QStringLiteral("and keeps every binding in it"));
         code = service.unbind({pair[0].id, pair[1].id}, 8, error);
         check(code == RUNTIME_AGENT_PATCH_UNBIND_WRONG_OWNER,
               QStringLiteral("so is releasing another module's set: %1").arg(error));
@@ -774,7 +774,7 @@ int main(int argc, char** argv)
               QStringLiteral("its copy is listed as a clone and its cold part is not (%1 clones)")
                   .arg(found.clones.size()));
         check(service.coverageFor(local).reason.contains(QStringLiteral("local_target.constprop.0")),
-              QStringLiteral("and the coverage decision names the copy: %1")
+              QStringLiteral("and the coverage decision refers to the copy: %1")
                   .arg(service.coverageFor(local).reason));
         unsigned char before[16];
         std::memcpy(before, local, sizeof before);
@@ -865,8 +865,8 @@ int main(int argc, char** argv)
                   && std::memcmp(before, target, sizeof before) == 0
                   && error.contains(QStringLiteral("block SIGTRAP")) && everyBlockerNamed
                   && error.contains(QStringLiteral("RUNTIME_AGENT_PATCH_ENTERED_ONLY_ON_BINDING_THREAD")),
-              QStringLiteral("refused while threads block SIGTRAP, naming each of them and what "
-                             "supplies the bind, with nothing written: %1")
+              QStringLiteral("refused while threads block SIGTRAP, with each blocking thread and the "
+                             "remedy in the refusal, and the entry unwritten: %1")
                   .arg(error));
         error.clear();
         const std::uint64_t trapsBefore = runtime_agent::trapGatewayTotals().trapsTaken;
@@ -905,7 +905,7 @@ int main(int argc, char** argv)
         check(installedOn.value(QStringLiteral("basis")).toString() == QStringLiteral("the caller's statement")
                   && blockersListed == 3,
               QStringLiteral("the listing says the INT3 was written on the caller's statement, and "
-                             "names the three threads that blocked SIGTRAP then"));
+                             "lists the three threads that blocked SIGTRAP at that time"));
         std::vector<std::uint64_t> released;
         error.clear();
         check(service.release({bound.id}, true, released, error) == RUNTIME_AGENT_PATCH_OK
@@ -930,7 +930,7 @@ int main(int argc, char** argv)
                   && error.contains(QStringLiteral("jumps back to the first instruction"))
                   && std::memcmp(loopBefore, loop, sizeof loopBefore) == 0,
               QStringLiteral("a function whose loop returns to its first instruction is refused, "
-                             "with nothing written: %1")
+                             "and the entry is not written: %1")
                   .arg(error));
 
         auto* const target = reinterpret_cast<void*>(&trap_indirect);
@@ -943,7 +943,7 @@ int main(int argc, char** argv)
                   && error.contains(QStringLiteral("RUNTIME_AGENT_PATCH_ACCEPT_INDIRECT_JUMPS"))
                   && std::memcmp(before, target, sizeof before) == 0,
               QStringLiteral("a body with an indirect jump is refused without the caller's "
-                             "acceptance, naming it: %1")
+                             "acceptance, and the refusal mentions the jump: %1")
                   .arg(error));
         error.clear();
         code = service.bindTrap(target, reinterpret_cast<void*>(&indirectReplacement), 17,
@@ -1026,8 +1026,8 @@ int main(int argc, char** argv)
         check(displaced && restored && seen.value(QStringLiteral("sigtrapAction")).toString() == QStringLiteral("other")
                   && seen.value(QStringLiteral("callOutcome")).toString().contains(QStringLiteral("another SIGTRAP handler"))
                   && displacedTotals.sigtrapAction == "other",
-              QStringLiteral("a handler installed over the gateways' is reported, with what a call "
-                             "does then: %1")
+              QStringLiteral("a handler installed over the gateways' is reported, with the outcome of a "
+                             "call at that point: %1")
                   .arg(seen.value(QStringLiteral("callOutcome")).toString()));
         check(runtime_agent::sigtrapAction() == "gateways",
               QStringLiteral("and the gateways' handler is the action again once it is put back"));
@@ -1084,7 +1084,7 @@ int main(int argc, char** argv)
         error.clear();
         const std::int32_t kept = service.releaseEntry(target, false, released, error);
         check(kept == RUNTIME_AGENT_PATCH_UNBIND_NOT_LIVE && static_cast<unsigned char*>(target)[0] == 0xCC,
-              QStringLiteral("by entry without removeGateways, nothing is bound and the byte stays: %1")
+              QStringLiteral("by entry without removeGateways, the entry is left without a binding and the byte stays: %1")
                   .arg(error));
         error.clear();
         const std::int32_t removed = service.releaseEntry(target, true, released, error);
@@ -1142,7 +1142,7 @@ int main(int argc, char** argv)
                   && trapListing(service, upper.id).value(QStringLiteral("selectedBinding")).toString()
                          == QString::number(upper.id)
                   && branch_first(5) == 14 && localCalls.load() == 2,
-              QStringLiteral("a set with an id that is not live releases none of it: %1").arg(error));
+              QStringLiteral("a set with an id that is not live keeps every binding: %1").arg(error));
 
         // Module 17's unbind of a set that contains module 19's binding is
         // refused before any binding of the set is released.
@@ -1150,7 +1150,7 @@ int main(int argc, char** argv)
         const std::int32_t foreign = service.unbind({entry[0].id, middle.id}, 17, error);
         check(foreign == RUNTIME_AGENT_PATCH_UNBIND_WRONG_OWNER && branch_first(5) == 14
                   && localCalls.load() == 3,
-              QStringLiteral("an unbind naming another module's trap binding releases nothing: %1")
+              QStringLiteral("an unbind that refers to another module's trap binding leaves every binding in place: %1")
                   .arg(error));
 
         // Release the lower trap binding first, while the two bindings above it
@@ -1159,7 +1159,7 @@ int main(int argc, char** argv)
         error.clear();
         const std::int32_t first = service.release({lower.id}, false, released, error);
         check(first == RUNTIME_AGENT_PATCH_OK && trap_many_table[3](1) == 1 + shift,
-              QStringLiteral("a buried trap binding is released and the selection stays: %1").arg(error));
+              QStringLiteral("a trap binding below the newest one is released and the selection stays: %1").arg(error));
         error.clear();
         const std::int32_t rest = service.release({entry[0].id, upper.id}, false, released, error);
         const QJsonObject listed = trapListing(service, middle.id);
@@ -1467,7 +1467,7 @@ int main(int argc, char** argv)
         check(slotCalls.load() == after, QStringLiteral("and QtCore allocates without it again"));
     }
 
-    std::printf("a slot binding is handed the function as original, which still works once the "
+    std::printf("a slot binding is handed the function as original, and the original still works once the "
                 "binding below it is released\n");
     {
         runtime_agent::PatchBinding lower;
@@ -1533,7 +1533,7 @@ int main(int argc, char** argv)
         runtime_agent::FunctionQuery sizeless;
         sizeless.name = "local_sizeless";
         check(!runtime_agent::resolveFunction(sizeless, found, why)
-                  && why.find("records no size") != std::string::npos,
+                  && why.find("does not record a size") != std::string::npos,
               QStringLiteral("a function without a size: %1").arg(QString::fromStdString(why)));
     }
 
@@ -1557,7 +1557,7 @@ int main(int argc, char** argv)
             QJsonValue(QStringLiteral("local_twin")), QJsonValue(), QJsonValue(QString::fromLatin1(shown)),
             error);
         check(named == reinterpret_cast<void*>(&local_twin),
-              QStringLiteral("and the one at %1 is taken when the request names it: %2").arg(shown, error));
+              QStringLiteral("and the one at %1 is taken when the request gives its offset: %2").arg(shown, error));
         std::vector<runtime_agent::PatchBinding> out;
         std::size_t failed = 0;
         localCalls.store(0);
@@ -1574,7 +1574,7 @@ int main(int argc, char** argv)
               QStringLiteral("released: %1").arg(error));
     }
 
-    std::printf("a request names a function by one rule\n");
+    std::printf("a request identifies a function by one rule\n");
     {
         using runtime_agent::FunctionRequest;
         using runtime_agent::functionRequestFrom;
@@ -1613,7 +1613,7 @@ int main(int argc, char** argv)
                                                          {QStringLiteral("offset"), QStringLiteral("0x20")}}),
                                   request, why)
                   && request.query.name == "name" && request.query.path == "/m.so" && request.query.offset == 32U,
-              QStringLiteral("an object {symbol, object, offset} names a function on its own"));
+              QStringLiteral("an object {symbol, object, offset} identifies a function on its own"));
         check(functionRequestFrom(QJsonValue(QStringLiteral("0x3000")), request, why)
                   && request.address == reinterpret_cast<const void*>(0x3000),
               QStringLiteral("and so does a symbol on its own"));
@@ -1646,7 +1646,7 @@ int main(int argc, char** argv)
     for (const Worker& worker : workers) {
         wrong += worker.wrong.load();
     }
-    check(wrong == 0, QStringLiteral("no call returned a value of neither function (%1)").arg(wrong));
+    check(wrong == 0, QStringLiteral("every call returned a value of one of the two functions (%1)").arg(wrong));
 
     testSetVisibility(service, target, partner);
     testMixedGatewayPublication(service, target);

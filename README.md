@@ -603,8 +603,8 @@ permanently:
 
 ```text
 floats 0..36 of the widget's mesh are already displaced by "hollow one side of
-the cube and hide a jack in the box in it"; saving what it wrote as the
-originals would lose them
+the cube and hide a jack in the box in it"; saving the values written by that
+module as the originals would lose the real originals
 ```
 
 A byte record can remain after its claim is released, so a region can be free
@@ -2075,8 +2075,8 @@ manifest also leads to a refusal, because a build without a manifest did not
 record coverage.
 
 ```text
-no coverage manifest at .../build/release/patch-coverage/<build id>.json, so
-nothing recorded whether replacing this function reaches every call
+there is no coverage manifest at .../build/release/patch-coverage/<build id>.json,
+so the build did not record whether replacing this function reaches every call
 ```
 
 `acceptIncompleteCoverage` proceeds anyway and reports the consequences. It

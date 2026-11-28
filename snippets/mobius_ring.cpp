@@ -294,7 +294,7 @@ bool installRing(CubeWidget* cube, QString& error)
     state->gl = QOpenGLVersionFunctionsFactory::get<QOpenGLFunctions_3_3_Core>(state->owner);
     if (state->gl == nullptr) {
         delete state;
-        error = QStringLiteral("no OpenGL 3.3 core function table for this context");
+        error = QStringLiteral("this context does not have an OpenGL 3.3 core function table");
         return false;
     }
     state->gl->initializeOpenGLFunctions();
@@ -490,13 +490,13 @@ void release(const RuntimeAgentHost* host)
         module_handover::markReleased(host, descriptorName);
         cameUp = false;
         host->complete_json(host->invocation_context,
-                            "{\"removed\":false,\"note\":\"nothing was installed\"}");
+                            "{\"removed\":false,\"note\":\"the module was not installed\"}");
         return;
     }
     if (!scene_toggle::ownContextIsCurrent(cube)) {
         host->fail(host->invocation_context,
                    "the cube's OpenGL context is not current in its paint; an earlier call in this frame left "
-                   "another context current, so nothing was released");
+                   "another context current, so the release did not run");
         return;
     }
 
@@ -572,7 +572,7 @@ void run(const RuntimeAgentHost* host)
         if (ring == nullptr) {
             complete(QJsonObject{
                 {QStringLiteral("removed"), false},
-                {QStringLiteral("note"), QStringLiteral("no ring was installed")},
+                {QStringLiteral("note"), QStringLiteral("the ring was not installed")},
             });
             return;
         }

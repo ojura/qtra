@@ -261,7 +261,7 @@ class ModuleReload(unittest.TestCase):
         # The refusal came after up read the host, so its answer holds the
         # error together with the checks of the host after the refusal, and
         # those checks show that the host did not change.
-        self.assertIn("contains no interface record", refused["error"], refused)
+        self.assertIn("does not contain an interface record", refused["error"], refused)
         self.assertTrue(refused["checks"]["passed"], refused["checks"])
 
     def test_up_loads_reuses_replaces_and_recovers_after_a_crash(self) -> None:

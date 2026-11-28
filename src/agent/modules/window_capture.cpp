@@ -114,7 +114,7 @@ void run(const RuntimeAgentHost* host)
     const QString wanted = request.value(QStringLiteral("window")).toString();
     const Target target = find(wanted);
     if (!target.widget && !target.window) {
-        const QByteArray which = wanted.isEmpty() ? QByteArray("no visible top-level window") : "no top-level window named \"" + wanted.toUtf8() + '"';
+        const QByteArray which = wanted.isEmpty() ? QByteArray("there is no visible top-level window") : "there is no top-level window named \"" + wanted.toUtf8() + '"';
         host->fail(host->invocation_context, (which + "; windows: " + names().join(QStringLiteral(", ")).toUtf8()).constData());
         return;
     }
@@ -128,11 +128,11 @@ void run(const RuntimeAgentHost* host)
         size = target.widget->size();
     } else {
         QScreen* screen = target.window->screen();
-        if (!screen) { host->fail(host->invocation_context, "the window is on no screen"); return; }
+        if (!screen) { host->fail(host->invocation_context, "the window is not on a screen"); return; }
         image = screen->grabWindow(target.window->winId()).toImage();
         size = target.window->size();
     }
-    if (image.isNull()) { host->fail(host->invocation_context, "the window painted nothing"); return; }
+    if (image.isNull()) { host->fail(host->invocation_context, "the captured image of the window is empty"); return; }
 
     QJsonObject reply{{QStringLiteral("window"), target.name},
                       {QStringLiteral("size"), QJsonArray{size.width(), size.height()}},

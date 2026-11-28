@@ -175,7 +175,7 @@ public:
             return fail(QStringLiteral("The engine calls a dispatching rule inside the evaluation and waits for its answer, while a client on the "
                                        "agent socket answers in a later request. Order the candidates with rule priorities for now; a client can "
                                        "dispatch once the engine evaluates a dispatching rule given as data (for example: the candidate that needs "
-                                       "the element named in the part's field X) or keeps a rule for the client that the client updates through events."));
+                                       "the element given in the part's field X) or keeps a rule for the client, and the client updates that rule through events."));
         if (verb == QLatin1String("retire")) return fail(QStringLiteral("Retiring the engine would leave the controller without one; send install instead."));
         if (verb == QLatin1String("batch"))
             return fail(QStringLiteral("A batch kept open between requests would hold back every evaluation if its client went away; "

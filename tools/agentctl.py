@@ -453,7 +453,7 @@ def inline_patch_command(client: AgentClient, args: argparse.Namespace) -> tuple
         image, graph, manifest, _hello = inline_set.host_evidence(client)
         return 0, inline_set.survey(image, graph, manifest, client)
     if not args.path:
-        raise ValueError("name the function to change, by its symbol")
+        raise ValueError("give the function to change by its symbol")
     if args.dry_run:
         image, graph, _manifest, _hello = inline_set.host_evidence(client)
         found = inline_set.compute_set(image, graph, args.path)
@@ -466,7 +466,7 @@ def inline_patch_command(client: AgentClient, args: argparse.Namespace) -> tuple
     elif args.counter:
         change = inline_patch.Change("counter")
     else:
-        raise ValueError("name the change: --printf FORMAT, --counter or --timer")
+        raise ValueError("choose the change: --printf FORMAT, --counter or --timer")
     build = Path(args.build_dir or default_build_dir()).expanduser().resolve()
     workdir = (Path(args.workdir).expanduser().resolve() if args.workdir
                else build / "runtime-snippets" / f"inline-{os.getpid()}-{int(time.time())}")
@@ -648,7 +648,7 @@ def hand_over(
         "moduleId": outgoing["id"],
         "route": "handover-request",
         "outcome": "payload-sent" if data.get("outcome") == "completed" else "failed",
-        "note": "this module declares no release; the payload's effect is unverifiable",
+        "note": "this module does not declare a release; the payload's effect cannot be verified",
         **ran,
     }
 
@@ -723,9 +723,9 @@ def current_generation(client: "AgentClient", name: str,
         return None, "none loaded"
     ran = [m for m in candidates if m.get("hadSuccessfulRun")]
     if not ran:
-        return None, "none of that name has completed a run"
+        return None, "the modules of that name have not completed a run"
     return (max(ran, key=lambda m: int(m["id"])),
-            "newest of that name whose run completed: no generation has written an installed entry")
+            "newest of that name whose run completed: the generations have not written an installed entry")
 
 
 def run_generation(client: "AgentClient", module_id: str, outgoing: JsonObject | None, explicit: str | None,
@@ -749,18 +749,18 @@ def run_generation(client: "AgentClient", module_id: str, outgoing: JsonObject |
     elif declared in EXECUTORS:
         executor = {"executor": declared, "source": "descriptor"}
     elif recorded == "object" and target is None:
-        raise ValueError("the module declares no executor, the generation it replaces ran under the object "
-                         "executor, and module.list does not report the object it ran on; pass --target-name or "
+        raise ValueError("the module does not declare an executor, the generation being replaced ran under the object "
+                         "executor, and module.list does not report that generation's target object; pass --target-name or "
                          "--target-id")
     elif recorded is not None:
         executor = {"executor": recorded, "source": "recorded",
-                    "note": "the module declares no executor, so it runs under the executor recorded for the "
-                            "generation it replaces"}
+                    "note": "the module does not declare an executor, so it runs under the executor recorded for the "
+                            "generation being replaced"}
     else:
         executor = {"executor": None, "source": "host",
-                    "note": "the module declares no executor and the generation it replaces has no recorded run, "
-                            "so the request named no executor and the host decided; executor is the one the host "
-                            "started it under"}
+                    "note": "the module does not declare an executor and the generation being replaced does not have a recorded run, "
+                            "so the request did not specify an executor and the host decided; executor is the executor "
+                            "chosen by the host"}
     if executor["executor"] == "object" and target is None:
         raise ValueError("this module runs under the object executor; pass --target-name or --target-id")
     ran = run_snippet(client, module_id, executor["executor"], request,
@@ -842,7 +842,7 @@ def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[
                 continue
             entry["outgoing"] = next((m for m in modules if str(m.get("id")) == str(entry["replaceId"])), None)
             if entry["outgoing"] is None:
-                raise ValueError(f"no loaded snippet module with id {entry['replaceId']}")
+                raise ValueError(f"there is no loaded snippet module with id {entry['replaceId']}")
 
     def load_all(batch: list[JsonObject]) -> str | None:
         # Every new object is loaded before any outgoing generation is handed
@@ -878,7 +878,7 @@ def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[
         watch.before()
     failed = load_all(entries)
     if failed:
-        return stop(entries, f"{failed}, so no generation was handed over or run")
+        return stop(entries, f"{failed}, so the reload stopped before any handover or run")
     # The replaced generations are known now, so the modules that stay are
     # known too: each of them that shares an object with the new ones at
     # another identity is rebuilt and joins the reload.
@@ -887,7 +887,7 @@ def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[
                                                   for e in entries],
                                 allow_split=allow_split, rebuild=rebuild)
     if shared.get("refused"):
-        return stop(entries, f"the new files were loaded and none was run, and no generation was handed over: "
+        return stop(entries, f"the new files were loaded, but the reload stopped before any run or handover: "
                              f"{shared['refused']}")
     # A module added for a shared object starts from its predecessor's
     # handover; the caller's request was written for the caller's own modules.
@@ -899,7 +899,7 @@ def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[
     outgoing_by_id(added)
     failed = load_all(added)
     if failed:
-        return stop(entries + added, f"{failed}, so no generation was handed over or run")
+        return stop(entries + added, f"{failed}, so the reload stopped before any handover or run")
     for entry in entries + added:
         entry["orderId"] = entry["outgoing"]["id"] if entry.get("outgoing") else None
     entries = ordered_with(entries, added)
@@ -965,8 +965,8 @@ def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[
             # run on top of state held by the old one.
             for each in entries:
                 each["result"]["installed"] = False
-                each["result"]["note"] = (f"module {entry['outgoing']['id']} did not release, so no new "
-                                          "generation was run; pass --force to run them anyway")
+                each["result"]["note"] = (f"module {entry['outgoing']['id']} did not release, so the new "
+                                          "generations were not run; pass --force to run them anyway")
             return 1, [each["result"] for each in entries], shared
 
     code = 0
@@ -980,7 +980,7 @@ def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[
         entry["result"]["handedOver"] = handed = handed_over(client, name)
         if fallback is not None and handed is None:
             run_request = {**fallback, **(run_request or {})}
-            entry["result"]["request"] = "the predecessor handed nothing over, so the fallback request applies"
+            entry["result"]["request"] = "the predecessor did not hand over any state, so the fallback request applies"
         elif handed is not None and entry["defaults"]:
             record = handed.get("record") if isinstance(handed.get("record"), dict) else {}
             lacking = {key: value for key, value in entry["defaults"].items()
@@ -1002,7 +1002,7 @@ def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[
             # The handover entry stays in the stash, so running the previous
             # generation again takes its state back.
             entry["result"]["note"] = ("the new generation was loaded but its run did not complete, so it may "
-                                       "have installed nothing; the handed-over state is still in the stash")
+                                       "not have installed anything; the handed-over state is still in the stash")
             code = 1
     return code, [entry["result"] for entry in entries], shared
 
@@ -1092,8 +1092,8 @@ def rebuild_joiner(client: "AgentClient", module: JsonObject, record: JsonObject
 
     units = [name for name in record.get("sources", []) if not name.startswith(("build:", "include:"))]
     if not units:
-        raise ValueError(f"the interface record of module {module.get('id')} ({module.get('name')}) lists no "
-                         "translation unit outside the build tree, so agentctl has no unit to rebuild it from")
+        raise ValueError(f"the interface record of module {module.get('id')} ({module.get('name')}) does not list a "
+                         "translation unit outside the build tree, so agentctl does not have a unit to rebuild it from")
     source = where(units[0])
     options = record.get("oracleOptions") or {}
     context = record.get("context")
@@ -1183,8 +1183,8 @@ def shared_closure(client: "AgentClient", files: list[Path], replaced: list[str 
     build_dir = Path(built[0][1]["buildDir"])
     checkout = compile_snippet.configured_for(build_dir) or compile_snippet.checkout_of(build_dir)
     if checkout is None:
-        report["refused"] = (f"{build_dir} has no CMake cache and is not in a git checkout, so agentctl does not "
-                             "know which source tree to rebuild the joiners in")
+        report["refused"] = (f"{build_dir} does not have a CMake cache and is not in a git checkout, so agentctl does not "
+                             "know where to rebuild the joiners")
         return report
     report["checkout"] = str(checkout)
     report["buildDir"] = str(build_dir)
@@ -1235,8 +1235,8 @@ def shared_closure(client: "AgentClient", files: list[Path], replaced: list[str 
         if record is None:
             report["unread"].append({"module": module_id, "name": staying[module_id].get("name"),
                                      "path": staying[module_id].get("path"),
-                                     "problem": "its file holds no interface record that could be read, so only "
-                                                "the joins it has made count"})
+                                     "problem": "its file does not hold a readable interface record, so only "
+                                                "its own joins count"})
         for share in (record or {}).get("shares") or []:
             if not any(e["object"] == share["object"] and e["identity"] == share["identity"] for e in entries):
                 entries.append({"object": share["object"], "identity": share["identity"], "joined": False})
@@ -1268,7 +1268,7 @@ def shared_closure(client: "AgentClient", files: list[Path], replaced: list[str 
                 continue
             if record is None:
                 report["refused"] = (f"module {module_id} ({module.get('name')}) must change with this reload, and "
-                                     f"its file {module.get('path')} holds no interface record to rebuild it from")
+                                     f"its file {module.get('path')} does not hold an interface record to rebuild it from")
                 return report
             try:
                 output = rebuild(client, module, record, checkout, build_dir)
@@ -1425,10 +1425,10 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
         if allow_split:
             shared = {**shared, "added": [], "kept": kept}
         else:
-            shared["refused"] = (f"--no-reload keeps modules {kept}, which join a shared object at another identity "
+            shared["refused"] = (f"--no-reload keeps modules {kept}, and they join a shared object at another identity "
                                  "than the modules being loaded; pass --allow-layout-split to load them anyway")
     if shared.get("refused"):
-        report["note"] = f"nothing was loaded: {shared['refused']}"
+        report["note"] = f"the modules were not loaded: {shared['refused']}"
         return 1, report
     others = []
     for extra in shared.get("added", []):
@@ -1488,9 +1488,9 @@ def bring_up(client: "AgentClient", manifest: JsonObject, build: Path, variables
             if plan["current"] is not None:
                 entry["current"] = str(plan["current"]["id"])
             report["modules"].append(entry)
-        report["note"] = (f"the host would refuse {', '.join(p['spec']['path'] for p in refused)}, so nothing was "
+        report["note"] = (f"the host would refuse {', '.join(p['spec']['path'] for p in refused)}, so the modules were not "
                           "loaded; build them against the host's interface (agentctl.py compile <source> --host <pid>) "
-                          "or from the headers it was built from")
+                          "or from the host's own headers")
         return 1, report
 
     code = 0
@@ -1629,7 +1629,7 @@ def checks_after_error(watch: Any, error: BaseException) -> JsonObject:
     read the host (host_state.Watch): the host's current state compared with
     that reading, without the change's report of the modules it loaded."""
     try:
-        return watch.after([], unreported=f"the change stopped with an error and did not report what it loaded: "
+        return watch.after([], unreported=f"the change stopped with an error before reporting its loaded modules: "
                                           f"{error}")
     except (ConnectionError, OSError, ProtocolError, TimeoutError) as reading:
         return {"passed": False, "note": f"the host could not be read after the error: {reading}"}
@@ -1668,7 +1668,7 @@ def host_up(args: argparse.Namespace) -> int:
     build = Path(args.build_dir or default_build_dir()).expanduser().resolve()
     socket_path = Path(args.socket).expanduser().absolute()
     if not manifest.get("host"):
-        raise ValueError("the manifest names no host binary")
+        raise ValueError("the manifest does not give a host binary")
     binary = build / manifest["host"]
     variables: dict[str, Any] = {"socket": str(socket_path), "buildDir": str(build)}
     for item in args.var:
@@ -1689,7 +1689,7 @@ def host_up(args: argparse.Namespace) -> int:
             watch = host_state.Watch(None, expect=args.expect_change, allow_split=args.allow_layout_split)
             watch.prepare([{"name": None, "file": build / spec["path"]} for spec in manifest.get("modules", [])])
             print_json({"plan": True, "socket": str(socket_path), "started": False,
-                        "note": "no host listens on the socket; up would start one and load every module with its request",
+                        "note": "there is no host listening on the socket; up would start one and load every module with its request",
                         "checks": watch.plan()},
                        args.compact)
             return 0
@@ -1809,8 +1809,8 @@ def connect_when_listening(socket_path: str, timeout: float, wait: float) -> Age
             if now >= deadline:
                 waited = f" after waiting {wait:g} s" if wait > 0 else ""
                 raise ConnectionError(
-                    f"no agent is listening at {socket_path}{waited}; start the application, "
-                    "or give the path it prints with --socket"
+                    f"there is no agent listening at {socket_path}{waited}; start the application, "
+                    "or give the path printed by it with --socket"
                 ) from exc
             if not announced and now - started >= 1.0:
                 print(f"agentctl: waiting for the agent to listen at {socket_path}", file=sys.stderr)
@@ -1855,24 +1855,24 @@ def build_parser() -> argparse.ArgumentParser:
 
     def build_options(command: argparse.ArgumentParser) -> None:
         command.add_argument("--build-dir", default=None,
-                             help="the build whose compile database and module link records a source is built "
-                                  "with; defaults to the tree the release preset in CMakePresets.json writes in "
-                                  "the checkout the source belongs to, which the oracle configures with that "
+                             help="the build that supplies the compile database and the module link records for "
+                                  "building a source; defaults to the tree written by the release preset of CMakePresets.json "
+                                  "in the source's checkout, and the oracle configures that tree with the "
                                   "preset when it does not exist. A tree "
                                   "configured for another checkout is refused")
         command.add_argument("--compile-db", help="defaults to compile_commands.json in --build-dir")
-        command.add_argument("--context", help="the compilation whose flags a source takes; defaults to the "
-                                               "source's own, which a module target of the build compiles")
+        command.add_argument("--context", help="the compilation that gives its flags to a source; defaults to the "
+                                               "source's own compilation in a module target of the build")
         command.add_argument("--optimization", choices=("O0", "Og", "O1", "O2", "O3", "Os", "Oz"), default=None,
                              help="defaults to the context's own level")
         command.add_argument("--extra", action="append", default=[], help="an extra compiler or linker token")
 
     compile_cmd = subparsers.add_parser(
         "compile", help="build a module from its source with the build's own flags (the build oracle)",
-        description="Compiles SOURCE with the command the build tree of SOURCE's checkout recorded for its "
-                    "context, links it with the libraries the build's link record names, writes its interface "
-                    "record, and renames it onto the module target's output. A source no module target builds needs "
-                    "--context and --output. A tree configured for another checkout is refused. It needs no host.")
+        description="Compiles SOURCE with the command recorded for its context by the build tree of SOURCE's "
+                    "checkout, links it with the libraries listed in the build's link record, writes its interface "
+                    "record, and renames it onto the module target's output. A source outside the module targets needs "
+                    "--context and --output. A tree configured for another checkout is refused. It does not need a host.")
     compile_cmd.add_argument("source")
     build_options(compile_cmd)
     compile_cmd.add_argument("--output", help="defaults to the output of the module target that builds SOURCE")
@@ -1884,8 +1884,8 @@ def build_parser() -> argparse.ArgumentParser:
                                   "blob ids of its interface record, come first on the search path, and the "
                                   "module's record is checked against the host's")
     compile_cmd.add_argument("--no-configure", action="store_true",
-                             help="refuse, naming the input, when a CMake input is newer than the compile database, "
-                                  "instead of configuring the build again first (which builds nothing)")
+                             help="refuse, with the input in the message, when a CMake input is newer than the compile database, "
+                                  "instead of configuring the build again first (a configure does not build anything)")
     compile_cmd.add_argument("--no-record", action="store_true",
                              help="do not write the interface record; a host that checks records then loads the "
                                   "module only when asked to take it unchecked")
@@ -1900,7 +1900,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="With --inline, PATH is a function of the host on --socket, by its symbol. The "
                     "change goes into its body, every function holding a copy of it is rebuilt from the "
                     "host's own translation units through the build oracle, and the set is bound as one "
-                    "(tools/inline_patch.py). The answer names the module; agentctl run --id <module> "
+                    "(tools/inline_patch.py). The answer identifies the module; agentctl run --id <module> "
                     "--request '{\"action\": \"unbind\"}' takes the change out, and "
                     "'{\"action\": \"status\"}' reads the counts.")
     patch.add_argument("path", nargs="?")
@@ -1915,7 +1915,7 @@ def build_parser() -> argparse.ArgumentParser:
     patch.add_argument("--timer", action="store_true", help="with --inline: time each call")
     patch.add_argument("--dry-run", action="store_true",
                        help="with --inline or --deliver: print the set, with the core's answer for each entry, "
-                            "and build nothing (a delivery's dry run compiles in --workdir to decide its plan)")
+                            "and do not build the module (a delivery's dry run compiles in --workdir to decide its plan)")
     patch.add_argument("--workdir", help="with --inline or --deliver: where the rebuilt units and the module go")
     patch.add_argument("--deliver", action="append", default=[], metavar="UNIT",
                        help="bring this translation unit of the host (a path in the tree, such as "
@@ -1926,7 +1926,7 @@ def build_parser() -> argparse.ArgumentParser:
                             "@UNIT for every one of that unit; the others are listed as left at the host's "
                             "version")
     patch.add_argument("--adapter", action="append", default=[], metavar="BASE=FUNCTION",
-                       help="with --deliver: bind the base's function BASE, which the tree no longer has, to "
+                       help="with --deliver: bind BASE, a function of the base that is no longer in the tree, to "
                             "FUNCTION of an --adapter-source, of the base's signature")
     patch.add_argument("--adapter-source", action="append", default=[], metavar="FILE",
                        help="with --deliver: a source of the delivery's inputs: adapters, a precondition")
@@ -1935,8 +1935,8 @@ def build_parser() -> argparse.ArgumentParser:
                             "null when the host is in the state the delivery starts from")
     patch.add_argument("--at-bind", metavar="FUNCTION",
                        help="with --deliver: an extern \"C\" const char* FUNCTION(const RuntimeAgentHost*) of an "
-                            "--adapter-source, run once after the set and its words are bound, which does again "
-                            "for the tree's version what a function that ran only at start did; null when done")
+                            "--adapter-source, run once after the set and its words are bound; it repeats "
+                            "for the tree's version the work of a function that ran only at start, and returns null when done")
     patch.add_argument("--build-only", action="store_true",
                        help="with --deliver: plan the delivery, build its module into --workdir and print the "
                             "plan with the module's path. The module is not loaded, so a procedure can load and "
@@ -1958,8 +1958,8 @@ def build_parser() -> argparse.ArgumentParser:
     snippet.add_argument("path")
     build_options(snippet)
     snippet.add_argument("--executor", choices=EXECUTORS, default=None,
-                         help="where the request runs; without it the request names none and the host "
-                              "decides, as its answer (started) reports")
+                         help="where the request runs; without it the request does not specify an executor and the host "
+                              "decides, as reported in its answer (started)")
     target = snippet.add_mutually_exclusive_group()
     target.add_argument("--target-name")
     target.add_argument("--target-id")
@@ -1969,8 +1969,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     run_cmd = subparsers.add_parser(
         "run", help="run a request on a loaded snippet, found by its descriptor name or its id",
-        description="--name runs the snippet's installed generation, which the host reports through the "
-                    "installed entry in its stash, under the executor the module declares.")
+        description="--name runs the snippet's installed generation (reported by the host through the "
+                    "installed entry in its stash) under the executor declared by the module.")
     which = run_cmd.add_mutually_exclusive_group(required=True)
     which.add_argument("--name", help="the snippet's descriptor name")
     which.add_argument("--id", help="a module id")
@@ -2018,7 +2018,7 @@ def build_parser() -> argparse.ArgumentParser:
     # example). A module that declares a release does not need this option.
     reload_cmd.add_argument(
         "--handover-request",
-        help="fallback request for an outgoing generation that declares no release; "
+        help="fallback request for an outgoing generation that does not declare a release; "
              "its effect cannot be verified",
     )
     reload_cmd.add_argument(
@@ -2029,18 +2029,18 @@ def build_parser() -> argparse.ArgumentParser:
     for command in (snippet, reload_cmd):
         command.add_argument(
             "--accept-header", action="append", default=[], metavar="HEADER",
-            help="accept a difference in this host header, as the host's refusal names it, where it is "
+            help="accept a difference in this host header (given as in the host's refusal) where it is "
                  "judged harmless (snippet.load acceptHeaders); layout options are never accepted")
     up = subparsers.add_parser(
         "up",
         help="attach to the host on --socket, or start one, and bring a manifest's modules up in it",
-        description="Loads each module of the manifest that has no installed generation, replaces "
-                    "through reload each whose installed generation runs other code than its build "
-                    "output, and leaves the rest, also a module whose file differs only in where it "
-                    "came from (sameCodeDespite in the report). After a crash it starts a new host and "
+        description="Loads each module of the manifest that does not have an installed generation, replaces "
+                    "through reload each module whose installed generation runs code other than its build "
+                    "output, and leaves the rest, including a module whose file differs only in its "
+                    "origin (sameCodeDespite in the report). After a crash it starts a new host and "
                     "brings the same modules up again. It reads the host before its first write and after its "
-                    "last, and its report's checks compare the two (tools/host_state.py), with what each "
-                    "module declares a change keeps of it; a failed check makes the exit code 1. The host runs as a "
+                    "last, and its report's checks compare the two (tools/host_state.py), with the part of each "
+                    "module that the module declares a change keeps; a failed check makes the exit code 1. The host runs as a "
                     "live host, in a scope of its own with a high CPU weight on the cores kept for live hosts, "
                     "unless the caller runs as background work, as a test does (tools/cpu_weight.py); the "
                     "report's cpu says where.",
@@ -2056,8 +2056,8 @@ def build_parser() -> argparse.ArgumentParser:
     up.add_argument("--force", action="store_true",
                     help="run new generations even if an outgoing one failed to release")
     up.add_argument("--plan", action="store_true",
-                    help="print what up would do with each module (load, replace or reuse, and the admission verdict) "
-                         "and do nothing; with no host listening, say that one would be started")
+                    help="print the action planned by up for each module (load, replace or reuse, and the admission verdict) "
+                         "without acting on it; when a host is not listening, say that one would be started")
     up.add_argument("--log", help="the started host's output file")
     up.add_argument("--pid-file", help="where to write the started host's PID")
     up.add_argument("--stash-file",
@@ -2183,7 +2183,7 @@ def main(argv: list[str] | None = None) -> int:
 
             if args.subcommand == "patch":
                 if not args.path:
-                    raise ValueError("name the patch module or its source")
+                    raise ValueError("give the patch module or its source")
                 path, compiled = module_from(args, args.path)
                 if compiled:
                     # The build output's path may be loaded already; dlopen()
@@ -2256,7 +2256,7 @@ def main(argv: list[str] | None = None) -> int:
                 else:
                     module, found = current_generation(client, args.name, modules)
                 if module is None:
-                    raise ValueError(f"no loaded snippet module {args.id or args.name!r}")
+                    raise ValueError(f"there is no loaded snippet module {args.id or args.name!r}")
                 target = ({"objectName": args.target_name} if args.target_name
                           else {"id": args.target_id} if args.target_id else None)
                 client.subscribe(["operation."], on_event=show_event)
@@ -2268,7 +2268,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.subcommand == "reload":
                 if len(args.paths) > 1 and (args.request or args.request_file):
                     raise ValueError("--request applies to one module; with several, each comes up "
-                                     "with what its predecessor handed over")
+                                     "with the state handed over by its predecessor")
                 target: JsonObject | None = None
                 if args.target_name:
                     target = {"objectName": args.target_name}

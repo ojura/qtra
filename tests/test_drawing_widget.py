@@ -54,7 +54,7 @@ def host_widgets(reading: dict) -> list[dict]:
     return [w for w in reading["openglWidgets"] if w["name"] != PROBE_WIDGET]
 
 
-@unittest.skipUnless(fixture.CAN_DRAW, "no display can be had on this machine")
+@unittest.skipUnless(fixture.CAN_DRAW, "this machine does not provide a display")
 class DrawingWidget(unittest.TestCase):
     def setUp(self) -> None:
         if not PROBE.exists():
@@ -153,7 +153,7 @@ class DrawingWidget(unittest.TestCase):
         self.ran({"action": "window", "shown": True})
         refused = self.finished({"action": "releaseCurrentContext"}, executor="render")
         self.assertEqual(refused["outcome"], "failed", refused)
-        self.assertIn("is drawing, and nothing was changed", str(refused))
+        self.assertIn("is drawing, and the probe did not change its state", str(refused))
 
     def test_the_scope_puts_back_the_context_current_before(self) -> None:
         # Drawing the host's own widget outside its paint without a scope

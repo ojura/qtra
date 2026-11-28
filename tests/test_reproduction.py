@@ -443,7 +443,7 @@ class JumpTable(unittest.TestCase):
         self.assertIsNone(self.between(first, moved))
 
 
-@unittest.skipUnless((BUILD / "qt_runtime_cube").exists(), "this build tree has no host")
+@unittest.skipUnless((BUILD / "qt_runtime_cube").exists(), "this build tree does not have a host")
 class BuildReproducesItsHost(unittest.TestCase):
     """Every function of the units that is in the build's own host reproduces.
     """

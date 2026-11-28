@@ -331,7 +331,7 @@ def insert_change(unit: str, location: list[Any], name: str, statement: str) -> 
                 if body is not None:
                     return unit[:body + 1] + " " + statement + " " + unit[body + 1:]
         current_line += 1
-    raise LookupError(f"the unit has no body of {name} at {file}:{line}")
+    raise LookupError(f"the unit does not have a body of {name} at {file}:{line}")
 
 
 # ---------------------------------------------------------------------------
@@ -1393,7 +1393,7 @@ def host_layout(pid: int) -> tuple[int, int, list[tuple[int, int]]]:
             high = end if high is None else max(high, end)
     if low is None or high is None:
         raise PatchRefused([{"name": str(exe), "reason": "the executable is not mapped in the "
-                             "process", "remedy": "name the process running it"}])
+                             "process", "remedy": "give the process running it"}])
     return low, high, mappings
 
 
@@ -1407,7 +1407,7 @@ def choose_module_base(pid: int) -> tuple[int, int]:
         if all(e <= candidate or s >= end for s, e in mappings):
             return low, candidate
         candidate -= MODULE_RESERVE
-    raise PatchRefused([{"name": "module", "reason": "no free range within reach of the "
+    raise PatchRefused([{"name": "module", "reason": "there is no free range within reach of the "
                          "executable's code", "remedy": "free address space below the "
                          "executable"}])
 
@@ -1470,8 +1470,8 @@ def build_patch(client: Any, *, target: str, change: Change, workdir: pathlib.Pa
     if not found.ok:
         raise PatchRefused([r.to_json() for r in found.refusals])
     if not found.entries():
-        raise PatchRefused([{"name": target, "reason": "no member of the set has an entry the "
-                             "core redirects, so nothing reaches the rebuilt code",
+        raise PatchRefused([{"name": target, "reason": "the core does not redirect the entry of any "
+                             "member of the set, so the rebuilt code is not reached",
                              "remedy": "patch a function that calls it"}])
     if found.location is None:
         raise PatchRefused([{"name": target, "reason": "the build did not record where it is "
@@ -1514,11 +1514,11 @@ def build_patch(client: Any, *, target: str, change: Change, workdir: pathlib.Pa
             changed = False
             if any("copy" in m.reason or m.name == target for m in holders):
                 raise PatchRefused([{"name": target, "reason": "the rebuilt unit "
-                                     f"{entry.file.name} has no body of it at "
+                                     f"{entry.file.name} does not have a body of it at "
                                      f"{found.location[0]}:{found.location[1]}",
                                      "remedy": "the source changed since the host was built; "
-                                               "rebuild the patch against the sources the "
-                                               "host was built from"}])
+                                               "rebuild the patch against the host's own "
+                                               "sources"}])
         assembly_path = stem.with_suffix(".s")
         changed_unit = stem.with_suffix(".changed.ii")
         changed_unit.write_text(PRELUDE + text, errors="surrogateescape")
@@ -1644,7 +1644,7 @@ def check_module_layout(module: pathlib.Path, base: int, host_base: int) -> None
     high = max((header.address + header.memory_size for header in loads), default=None)
     if low != base or high is None or high > host_base or high - base > MODULE_RESERVE:
         raise PatchRefused([{"name": str(module), "reason": f"linked at {low:#x}..{high:#x}, "
-                             f"which is not inside the range kept for it below {host_base:#x}",
+                             f"outside the range kept for it below {host_base:#x}",
                              "remedy": "a smaller change, or a larger MODULE_RESERVE"}])
 
 

@@ -158,7 +158,7 @@ def select_entry(entries: Sequence[CompileEntry], context: str) -> CompileEntry:
     if not candidates:
         examples = "\n  ".join(str(entry.file) for entry in entries[:12])
         raise BuildOracleError(
-            f"no compilation entry matches {context!r}; examples:\n  {examples}"
+            f"there is no compilation entry matching {context!r}; examples:\n  {examples}"
         )
     # The candidates matched on the same source path, so printing that path for
     # each candidate would not tell them apart. Their objects do, and a fragment
@@ -167,7 +167,7 @@ def select_entry(entries: Sequence[CompileEntry], context: str) -> CompileEntry:
     matches = "\n  ".join(entry.output or str(entry.file) for entry in candidates[:20])
     raise BuildOracleError(
         f"ambiguous compilation context {context!r}; {len(candidates)} compilations "
-        f"produced:\n  {matches}\nName one by passing enough of its output path to "
+        f"produced:\n  {matches}\nChoose one by passing enough of its output path to "
         f"--context to be unique.")
 
 
@@ -430,7 +430,7 @@ def host_overlay(entry: CompileEntry, host: str) -> tuple[dict, dict, Path]:
         raise BuildOracleError(f"reading the host's interface record failed: {exc}") from exc
     if record is None:
         raise BuildOracleError(
-            f"host {host} has no interface record, so there is no interface to build against: CMake found no "
+            f"host {host} does not have an interface record to build against: CMake did not find "
             "Python to record it when the host was built, and such a host loads a module only when the load "
             "takes it unchecked (snippet.load acceptUnchecked); build without --host")
     build_dir = find_build_dir(entry)
@@ -448,7 +448,7 @@ def find_build_dir(entry: CompileEntry) -> Path:
     for directory in (entry.directory, *entry.directory.parents):
         if (directory / "CMakeCache.txt").is_file():
             return directory
-    raise BuildOracleError(f"no CMakeCache.txt above {entry.directory}")
+    raise BuildOracleError(f"there is no CMakeCache.txt above {entry.directory}")
 
 
 def command_record(entry: CompileEntry, command: Sequence[str], output: Path) -> dict[str, Any]:
@@ -545,7 +545,7 @@ def ninja_autogen_command(build_dir: Path, step: str) -> tuple[list[str], Path]:
     others = [line for line in commands if line not in autogen]
     if others:
         raise BuildOracleError(f"building the autogen step {step} would also run {len(others)} other command(s), "
-                               "so nothing was built: " + "; ".join(line[:240] for line in others[:5]))
+                               "so the oracle did not build it: " + "; ".join(line[:240] for line in others[:5]))
     if len(autogen) == 1:
         args, cwd = autogen_recipe(autogen[0], build_dir)
         # Ninja may append timestamp and depfile commands.
@@ -650,7 +650,7 @@ def refresh_autogen(build_dir: Path, step: str, guarded: Sequence[Path], *,
     changed = [name for name in before if before[name] != after[name]]
     if changed:
         raise BuildOracleError(f"building the autogen step {step} changed the host binary {changed[0]} "
-                               f"(before {before[changed[0]]}, after {after[changed[0]]}); nothing was compiled")
+                               f"(before {before[changed[0]]}, after {after[changed[0]]}); the oracle stopped before compiling")
     if done.returncode != 0:
         raise BuildOracleError(f"the autogen step {step} failed: {(done.stdout + done.stderr).strip()[-2000:]}")
     if not generated.is_file():
@@ -830,7 +830,7 @@ def preset_tree(checkout: Path, preset: str = CONFIGURE_PRESET) -> Path:
     tool and test reads the location through this function."""
     checkout = checkout.resolve()
     presets_file = checkout / "CMakePresets.json"
-    purpose = f"the place of the tree the {preset!r} configure preset writes, which the tools build modules in"
+    purpose = f"the location of the tree written by the {preset!r} configure preset, where the tools build modules"
     try:
         presets = {entry.get("name"): entry
                    for entry in json.loads(presets_file.read_text(encoding="utf-8")).get("configurePresets", [])}
@@ -841,7 +841,7 @@ def preset_tree(checkout: Path, preset: str = CONFIGURE_PRESET) -> Path:
     while True:
         entry = presets.get(name)
         if entry is None:
-            raise BuildOracleError(f"{presets_file} has no configure preset {name!r}"
+            raise BuildOracleError(f"{presets_file} does not have a configure preset {name!r}"
                                    + (f" (inherited by {seen[-1]!r})" if seen else "") + f"; it gives {purpose}")
         if "binaryDir" in entry:
             binary_dir = entry["binaryDir"]
@@ -850,7 +850,7 @@ def preset_tree(checkout: Path, preset: str = CONFIGURE_PRESET) -> Path:
         inherits = entry.get("inherits", [])
         inherits = [inherits] if isinstance(inherits, str) else inherits
         if not inherits or inherits[0] in seen:
-            raise BuildOracleError(f"the configure preset {preset!r} in {presets_file} sets no binaryDir"
+            raise BuildOracleError(f"the configure preset {preset!r} in {presets_file} does not set a binaryDir"
                                    f"{' through ' + ' -> '.join(seen) if len(seen) > 1 else ''}; it gives {purpose}")
         name = inherits[0]
     values = {"sourceDir": str(checkout), "sourceParentDir": str(checkout.parent),
@@ -860,7 +860,7 @@ def preset_tree(checkout: Path, preset: str = CONFIGURE_PRESET) -> Path:
         if found.group(1) in values:
             return values[found.group(1)]
         raise BuildOracleError(f"the binaryDir {binary_dir!r} of the configure preset {preset!r} in {presets_file} "
-                               f"uses {found.group(0)}, which the tools do not expand; write the tree's place with "
+                               f"uses {found.group(0)}, and the tools do not expand it; write the tree's location with "
                                "${sourceDir} or a path relative to the checkout")
 
     tree = Path(_PRESET_MACRO.sub(expand, binary_dir))
@@ -878,8 +878,8 @@ def tree_for(source: Path, context: str | None, fallback: Path) -> Path:
     if checkout is not None:
         return preset_tree(checkout)
     if context is None:
-        raise BuildOracleError(f"{source} is in no git checkout, so no build tree is its own; name --context, the "
-                               "compilation whose tree and flags it takes")
+        raise BuildOracleError(f"{source} is not in a git checkout, so it does not have a build tree of its own; give --context, the "
+                               "compilation that supplies its tree and flags")
     return fallback
 
 
@@ -931,14 +931,14 @@ def qt_location(checkout: Path) -> tuple[list[str], dict[str, str]]:
     found = qt_of_tree(cache) if cache is not None else None
     if found is not None:
         return found
-    where = (f"{cache}, which " + ("names neither CMAKE_PREFIX_PATH nor Qt6_DIR" if cache.is_file()
+    where = (f"{cache}: it " + ("sets neither CMAKE_PREFIX_PATH nor Qt6_DIR" if cache.is_file()
                                    else "does not exist")) if cache is not None else \
-        f"the main worktree of {checkout}, which git does not name"
-    raise BuildOracleError(f"the oracle does not know which Qt to configure {preset_tree(checkout)} with: "
-                           f"CMAKE_PREFIX_PATH is not set, and the main worktree's tree gives none ({where}). "
-                           "Set CMAKE_PREFIX_PATH to the Qt installation the host was built against, or configure "
+        f"the main worktree of {checkout}, not reported by git"
+    raise BuildOracleError(f"the oracle does not know the Qt installation for configuring {preset_tree(checkout)}: "
+                           f"CMAKE_PREFIX_PATH is not set, and the main worktree's tree does not give one ({where}). "
+                           "Set CMAKE_PREFIX_PATH to the Qt installation used to build the host, or configure "
                            "the main worktree's tree (cmake --preset release there, with Qt6_DIR or "
-                           "CMAKE_PREFIX_PATH), whose cache the oracle reads")
+                           "CMAKE_PREFIX_PATH); the oracle reads that tree's cache")
 
 
 def build_tree_lock(build_dir: Path) -> Path:
@@ -956,9 +956,9 @@ def configure_tree(build_dir: Path, checkout: Path,
     reports which. Configuring does not build anything, and a tree that was
     never configured does not contain a host binary."""
     if build_dir.resolve() != preset_tree(checkout).resolve():
-        raise BuildOracleError(f"{build_dir} has no compile database, and the oracle configures only the tree the "
-                               f"{CONFIGURE_PRESET!r} preset writes ({preset_tree(checkout)}); configure {build_dir} "
-                               "yourself or name that tree")
+        raise BuildOracleError(f"{build_dir} does not have a compile database, and the oracle configures only the tree written by the "
+                               f"{CONFIGURE_PRESET!r} preset ({preset_tree(checkout)}); configure {build_dir} "
+                               "yourself or give that tree")
     options, qt = qt_found if qt_found is not None else qt_location(checkout)
     done = run_in_background(["cmake", "--preset", CONFIGURE_PRESET, "-S", str(checkout), *options], cwd=checkout,
                              capture_output=True, text=True, check=False)
@@ -1085,7 +1085,7 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
         tree_checkout = configured_for(tree)
         if source_checkout is not None and tree_checkout is not None and tree_checkout != source_checkout:
             raise BuildOracleError(f"{source} belongs to the checkout {source_checkout}, and the build tree {tree} was "
-                                   f"configured for the checkout {tree_checkout}, whose include paths, generated files "
+                                   f"configured for the checkout {tree_checkout}; its include paths, generated files "
                                    "and records describe that checkout and not this source's. Build it with its own "
                                    f"checkout's tree: the same command without --build-dir and --compile-db uses "
                                    f"{preset_tree(source_checkout)}, configuring it when it does not exist")
@@ -1097,7 +1097,7 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
             stale = stale_inputs(compile_db)
             if stale and (dry_run or not configure):
                 raise BuildOracleError(f"{compile_db} is older than {stale[0]}" + (f" and {len(stale) - 1} more CMake inputs" if len(stale) > 1 else "")
-                                       + f"; configure the build again (cmake {compile_db.parent}), which builds nothing")
+                                       + f"; configure the build again (cmake {compile_db.parent}); a configure does not build anything")
             if stale:
                 # A configure does not build anything. The host binaries to be
                 # left unchanged by the configure are read before and after it,
@@ -1105,8 +1105,8 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
                 # oracle does not configure.
                 guarded = host_binaries(compile_db.parent, host_binary)
                 if not guarded:
-                    raise BuildOracleError(f"{compile_db} is older than {stale[0]}, and no link record names a host binary "
-                                           "that configuring must leave alone; name it with --host-binary, or configure "
+                    raise BuildOracleError(f"{compile_db} is older than {stale[0]}, and the link records do not give a host binary "
+                                           "that configuring must leave alone; give it with --host-binary, or configure "
                                            f"by hand (cmake {compile_db.parent}) and compare it yourself")
                 before = {str(path): binary_reading(path) for path in guarded}
                 done = run_in_background(["cmake", str(compile_db.parent)], capture_output=True, text=True,
@@ -1119,13 +1119,13 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
                 changed = [name for name in before if before[name] != after[name]]
                 if changed:
                     raise BuildOracleError(f"configuring {compile_db.parent} changed the host binary {changed[0]} "
-                                           f"(before {before[changed[0]]}, after {after[changed[0]]}); nothing was built")
+                                           f"(before {before[changed[0]]}, after {after[changed[0]]}); the oracle stopped before building")
         database = load_database(compile_db)
         if source_checkout is None and context is None and not any(item.file == source for item in database):
             # A source outside any checkout, and not compiled by the tree
             # itself, does not belong to a tree until a context identifies one.
-            raise BuildOracleError(f"{source} is in no git checkout and is not a source this tree compiles, so no "
-                                   "build tree is its own; name --context, the compilation whose tree and flags it takes")
+            raise BuildOracleError(f"{source} is not in a git checkout and is not compiled by this tree, so it does not have "
+                                   "a build tree of its own; give --context, the compilation that supplies its tree and flags")
         entry = select_entry(database, context or str(source))
         record = load_link_record(compile_db, entry.file, entry.output)
         if output is None:

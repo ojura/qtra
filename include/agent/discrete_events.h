@@ -282,7 +282,7 @@ inline DesProblem desBadElementName(const QString& rule, const QString& name)
 {
     return {QStringLiteral("badElementName"), {rule, name}, QStringLiteral("%1: \"%2\" is not an element name").arg(rule, name)};
 }
-inline DesProblem desNoCondition(const QString& rule) { return {QStringLiteral("noCondition"), {rule}, QStringLiteral("%1 has no condition").arg(rule)}; }
+inline DesProblem desNoCondition(const QString& rule) { return {QStringLiteral("noCondition"), {rule}, QStringLiteral("%1 does not have a condition").arg(rule)}; }
 // Checks a rule given as data in the same way desParse checks rule text: a
 // valid key, valid element keys, and at least one condition. Returns the
 // first problem found, or an empty problem.
@@ -650,7 +650,7 @@ public:
     // through agent_module() or the build oracle keep such a symbol local
     // (hidden visibility and agent_module.map), and the enumerators keep the
     // number right in a module built with default visibility too.
-    enum : int { version = 8 };
+    enum : int { version = 9 };
     // A digest of this header's engine code: the text from the top of this
     // file to the end of DesMachine, except this function's line, with its
     // comments removed and its whitespace collapsed (declarations_digest in
@@ -660,7 +660,7 @@ public:
     // together with the new digest. The test does not check the version
     // itself. The port reports a module whose engine has the installed
     // engine's version and a different digest (Des::engineMismatches).
-    static const char* codeDigest() { return "d3956e39d9cbadc5"; }
+    static const char* codeDigest() { return "fb92db3a80ca238e"; }
     enum : qint64 { never = std::numeric_limits<qint64>::min() / 4 };
 
     // Installs this engine on the port. An engine already installed hands over
@@ -770,7 +770,7 @@ public:
         else if (kind == QLatin1String("input")) {
             const int admit = DesInput::kindOf(a.value(QStringLiteral("admit")));
             problem = admit < 0 ? DesProblem{QStringLiteral("noSuchAdmit"), {key, a.value(QStringLiteral("admit")).toString()},
-                                             QStringLiteral("\"%1\" admits events as \"%2\", which is not queue, now, latest or condition")
+                                             QStringLiteral("\"%1\" admits events as \"%2\"; the kind must be queue, now, latest or condition")
                                                  .arg(key, a.value(QStringLiteral("admit")).toString())}
                                 : addInput(owner, key, label, group, admit);
         }
@@ -1018,7 +1018,7 @@ private:
             if (i < 0) return {};
             const DesProblem conflict = ownerConflict(key, owner, elements[std::size_t(i)].owner);
             if (kind == existingKind) return conflict;
-            QString text = QStringLiteral("\"%1\" already names an element of another kind; the second registration was not made").arg(key);
+            QString text = QStringLiteral("\"%1\" already identifies an element of another kind; the second registration was not made").arg(key);
             if (!conflict.isEmpty()) text += QStringLiteral(". ") + conflict.text;
             return {QStringLiteral("kindTaken"), conflict.isEmpty() ? QStringList{key} : conflict.names, text};
         };
@@ -1213,7 +1213,7 @@ private:
             if (rule.refused && (rule.source == source || !outBefore.contains(rule.key))) edit.notes.push_back(rule.why);
             else if (rule.source == source && !rule.missing.isEmpty())
                 edit.notes.push_back({QStringLiteral("unregistered"), QStringList{rule.key} + rule.missing,
-                                      QStringLiteral("%1 names elements no module has registered: %2").arg(rule.key, rule.missing.join(QStringLiteral(", ")))});
+                                      QStringLiteral("%1 refers to unregistered elements: %2").arg(rule.key, rule.missing.join(QStringLiteral(", ")))});
         }
         edit.applied = true;
         request();
@@ -1541,7 +1541,7 @@ private:
             QStringList held;
             for (const auto& token : job.done) for (const auto& key : token.holds) if (!held.contains(key)) held << key;
             all.push_back({QStringLiteral("notTaken"), QStringList{job.key, QString::number(job.done.size())} + held,
-                           QStringLiteral("%1 has %2 complete part(s) that no rule in force takes%3").arg(job.key).arg(job.done.size())
+                           QStringLiteral("%1 has %2 complete part(s) not taken by any rule in force%3").arg(job.key).arg(job.done.size())
                                .arg(held.isEmpty() ? QString() : QStringLiteral("; they hold ") + held.join(QStringLiteral(", ")))});
         }
         return all;
@@ -2058,8 +2058,8 @@ private:
         QStringList held;
         for (int r = 0; r < nResources; ++r) if (holding.at(first, r)) held << resources_[std::size_t(r)].key;
         why = {QStringLiteral("deadEnd"), QStringList{jobs_[std::size_t(first)].key} + held,
-               QStringLiteral("%1 is left out: no rule in force takes the completion of ") + jobs_[std::size_t(first)].key
-                   + QStringLiteral(", whose parts would keep ") + held.join(QStringLiteral(", "))};
+               QStringLiteral("%1 is left out: the completion of ") + jobs_[std::size_t(first)].key
+                   + QStringLiteral(" is not taken by any rule in force, and its parts would keep ") + held.join(QStringLiteral(", "))};
         return deadEnd;
     }
     // Returns the more recently changed of two rules, given as indices. An
@@ -2531,7 +2531,7 @@ public:
             // mismatch is recorded in a property of the port, and
             // engineMismatches() reads it from there.
             QStringList mismatches = port->property("qtraDesEngineMismatches").toStringList();
-            const QString text = QStringLiteral("a module carries engine %1 with digest %2, the installed engine %1 has digest %3, "
+            const QString text = QStringLiteral("a module contains engine %1 with digest %2, the installed engine %1 has digest %3, "
                                                 "and the module runs against the installed one; a changed engine needs a new version")
                                      .arg(installed).arg(QLatin1String(DesMachine::codeDigest()), port->engineDigest());
             if (!mismatches.contains(text)) port->setProperty("qtraDesEngineMismatches", mismatches << text);
@@ -2549,7 +2549,7 @@ public:
     QJsonObject call(const QString& verb, const QJsonObject& arguments = {}, const DesHooks* hooks = nullptr)
     {
         auto* engine = static_cast<DesEngine*>(property("qtraDesEngine").value<void*>());
-        return engine ? engine->call(verb, arguments, hooks) : QJsonObject{{QStringLiteral("error"), QStringLiteral("The controller has no engine.")}};
+        return engine ? engine->call(verb, arguments, hooks) : QJsonObject{{QStringLiteral("error"), QStringLiteral("The controller does not have an engine.")}};
     }
     int engineVersion() const { return property("qtraDesEngineVersion").toInt(); }
     // Asks the installed engine for its code digest. The result is empty for

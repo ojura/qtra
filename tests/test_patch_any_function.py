@@ -54,7 +54,7 @@ def setUpModule() -> None:
     if os.environ.get("RUNTIME_AGENT_TEST_DISPLAY") == "host":
         return
     if DISPLAY.start() is None:
-        raise unittest.SkipTest("no display of our own could be started")
+        raise unittest.SkipTest("a private display could not be started")
 
 
 def tearDownModule() -> None:
@@ -136,7 +136,7 @@ def tracer_targets(host: Host, tracer: str) -> tuple[str, str]:
     return targets["parse"], targets["nextId"]
 
 
-@unittest.skipUnless(CAN_DRAW, "no display can be had on this machine")
+@unittest.skipUnless(CAN_DRAW, "this machine does not provide a display")
 class PatchAnyFunction(unittest.TestCase):
     def setUp(self) -> None:
         directory = tempfile.TemporaryDirectory()
@@ -257,7 +257,7 @@ class PatchAnyFunction(unittest.TestCase):
         self.assertEqual(self.host.traced_lines(), [])
 
 
-@unittest.skipUnless(CAN_DRAW, "no display can be had on this machine")
+@unittest.skipUnless(CAN_DRAW, "this machine does not provide a display")
 class LocalFunctions(unittest.TestCase):
     """The tests find static functions of a loaded module in its .symtab by
     name and offset, bind them, count their calls and release them. These
@@ -359,11 +359,11 @@ class LocalFunctions(unittest.TestCase):
         refused = self.host.run(self.tracer, {"action": "count", "slot": 0, "symbol": "local_hidden_step",
                                               "object": str(stripped)})
         self.assertEqual(refused["code"], -1, refused)
-        self.assertIn("has no .symtab", refused["error"])
+        self.assertIn("does not have a .symtab", refused["error"])
         self.assertIn("without stripping", refused["error"])
         checked = self.host.ok("patch.check", symbols=[{"symbol": "local_hidden_step",
                                                         "object": str(stripped)}])[0]
-        self.assertIn("has no .symtab", checked["error"], checked)
+        self.assertIn("does not have a .symtab", checked["error"], checked)
 
     def test_a_stripped_module_uses_only_a_matching_separate_symbol_table(self) -> None:
         stripped = self.directory / "with-debuglink.so"
@@ -456,7 +456,7 @@ class LocalFunctions(unittest.TestCase):
         self.assertIn(words, counted["error"])
 
 
-@unittest.skipUnless(CAN_DRAW, "no display can be had on this machine")
+@unittest.skipUnless(CAN_DRAW, "this machine does not provide a display")
 class TrapAndSlotBindings(unittest.TestCase):
     """In these tests, a module calls patch_bind_trap and patch_bind_slot. The
     tracer binds its counting thunks at the local target's assembly functions
@@ -501,7 +501,7 @@ class TrapAndSlotBindings(unittest.TestCase):
         reason = self.refusal()
         self.assertIn(f"{blocker} (sigtrap-block)", reason)
         self.assertIn("RUNTIME_AGENT_PATCH_ENTERED_ONLY_ON_BINDING_THREAD", reason)
-        self.assertEqual(self.bytes_of("local_trap_one_byte"), own, "a refused bind wrote nothing")
+        self.assertEqual(self.bytes_of("local_trap_one_byte"), own, "a refused bind left the entry unchanged")
 
         bound = self.trap(0, "local_trap_one_byte", enteredOnlyOnBindingThread=True)
         self.assertEqual(bound["code"], 0, bound)
@@ -642,7 +642,7 @@ class TrapAndSlotBindings(unittest.TestCase):
         self.assertEqual(self.calls(0), 3, "a released word still reached the tracer")
 
 
-@unittest.skipUnless(CAN_DRAW, "no display can be had on this machine")
+@unittest.skipUnless(CAN_DRAW, "this machine does not provide a display")
 class MainProgramLocalNames(unittest.TestCase):
     """These tests read the main program's own .symtab in the fixture host. The
     fixture host defines host_twin in two translation units, so that local name

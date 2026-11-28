@@ -510,7 +510,7 @@ void mobLivesOnThePlanet()
     const Run run = runMob(mob, 180.0F, degrees(75.0F));
     check(run.nonFinite == 0, "three simulated minutes at the default spin stay finite");
     check(run.insideViolations == 0,
-          format("and nobody is ever inside the planet (lowest box norm %.4f)", run.minimumHeight));
+          format("and every kangaroo stays outside the planet (lowest box norm %.4f)", run.minimumHeight));
     check(run.flung == 0, "at 75 degrees a second the mob stays on");
     check(run.hops > 150, format("they get about: %.0f hops", run.hops));
     int faces = 0;
@@ -545,7 +545,7 @@ void spinThrowsThemOff()
     // 1.35 each, to 249 degrees a second.
     const Run fast = runMob(mob, 25.0F, degrees(75.0F * 1.35F * 1.35F * 1.35F * 1.35F));
     check(fast.flung >= 3, format("at 249 degrees a second the mob is thrown off (%.0f flung)", fast.flung));
-    check(fast.insideViolations == 0, "and nobody is pushed inside the planet on the way");
+    check(fast.insideViolations == 0, "and every kangaroo stays outside the planet on the way");
     const Run calm = runMob(mob, 40.0F, degrees(75.0F));
     check(calm.returned >= 3, format("slowed back down, they come back (%.0f returned)", calm.returned));
     int present = 0;
@@ -857,7 +857,7 @@ void eventsAreJsonUnderAnyLocale()
         }
     }
     if (chosen == nullptr) {
-        std::printf("info: no locale with a decimal comma is installed, so events were not checked under one\n");
+        std::printf("info: a locale with a decimal comma is not installed, so events were not checked under one\n");
         return;
     }
     kangaroo::Mob mob;

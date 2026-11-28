@@ -89,7 +89,7 @@ bool runtime_agent::resolvePatchSite(void* function,
     if (recorded == 0) {
         error = "the function at " + addressString(function)
               + " is not among this program's prepared entries, so it was built without "
-                "-fpatchable-function-entry and has no reserved area to write into";
+                "-fpatchable-function-entry and does not have a reserved area to write into";
         return false;
     }
 

@@ -55,12 +55,12 @@ class ProtocolSurfaceTests(unittest.TestCase):
 
     def test_the_core_table_is_populated(self) -> None:
         found = names(self.core)
-        self.assertGreaterEqual(len(found), 25, "the pattern has rotted or the core table shrank")
+        self.assertGreaterEqual(len(found), 25, "the pattern no longer matches, or the core table shrank")
         self.assertEqual(sorted(found), sorted(set(found)), "a command is registered twice")
 
     def test_the_application_registers_its_own(self) -> None:
         found = names(self.application)
-        self.assertGreater(len(found), 5, "the pattern has rotted or the cube's commands shrank")
+        self.assertGreater(len(found), 5, "the pattern no longer matches, or the cube's commands shrank")
         self.assertEqual(sorted(found), sorted(set(found)), "a command is registered twice")
 
     def test_no_name_is_claimed_by_both(self) -> None:
@@ -82,7 +82,7 @@ class ProtocolSurfaceTests(unittest.TestCase):
                     for number, line in enumerate(source.splitlines(), start=1)
                     if any(token.lower() in line.lower() for token in forbidden)
                 ]
-                self.assertEqual(named, [], "the agent names this demo or its adapter again")
+                self.assertEqual(named, [], "the agent mentions this demo or its adapter")
 
     def test_the_patch_path_does_not_name_the_application(self) -> None:
         """patch_bind reaches any host function, so the code on its path does
@@ -98,7 +98,7 @@ class ProtocolSurfaceTests(unittest.TestCase):
                 named = [f"{name}:{number}: {line.strip()}"
                          for number, line in enumerate(source.splitlines(), start=1)
                          if any(token.lower() in line.lower() for token in forbidden)]
-                self.assertEqual(named, [], "the general patch path names an application")
+                self.assertEqual(named, [], "the general patch path mentions an application")
 
     def test_patch_commands_belong_to_the_application(self) -> None:
         core = set(names(self.core))
@@ -125,7 +125,7 @@ class ProtocolSurfaceTests(unittest.TestCase):
         self.assertIn("m_commands", body, "commandList no longer reads the table")
         self.assertNotIn(
             "QStringLiteral(", body,
-            "commandList names a command directly, which is the second copy coming back",
+            "commandList lists a command directly, outside the table",
         )
 
     def test_every_core_handler_named_in_the_table_is_defined(self) -> None:
@@ -151,7 +151,7 @@ class LiveDispatch(unittest.TestCase):
         # requireArtifacts() fails it: a skip there would report success for a
         # run that did not start any application.
         if not CAN_DRAW:
-            raise unittest.SkipTest("no display can be had on this machine")
+            raise unittest.SkipTest("this machine does not provide a display")
         requireArtifacts()
         # The class starts a display of its own, as the other live tests do,
         # because using whatever display is around would put a window on
@@ -159,12 +159,12 @@ class LiveDispatch(unittest.TestCase):
         if os.environ.get("RUNTIME_AGENT_TEST_DISPLAY") != "host" and DISPLAY_FOR_TESTS.number is None:
             if DISPLAY_FOR_TESTS.start() is None:
                 raise unittest.SkipTest(
-                    "no display of our own could be started, and using the one this shell "
+                    "a private display could not be started, and using the one this shell "
                     "has must be asked for with RUNTIME_AGENT_TEST_DISPLAY=host"
                 )
             cls.addClassCleanup(DISPLAY_FOR_TESTS.stop)
 
-        print(f"driving {host_for_tests(BINARY)}, a copy of {BINARY.resolve()}", flush=True)
+        print(f"running {host_for_tests(BINARY)}, a copy of {BINARY.resolve()}", flush=True)
         directory = tempfile.TemporaryDirectory()
         cls.addClassCleanup(directory.cleanup)
         cls.agent = Agent(Path(directory.name) / "agent.sock")
@@ -265,7 +265,7 @@ class LiveDispatch(unittest.TestCase):
         (-1)."""
         seen = self._run_probe({})
         self.assertEqual(seen["unbindUnknownId"], -1,
-                         "an id nothing handed out should be NOT_LIVE")
+                         "an id that was never handed out should be NOT_LIVE")
         self.assertEqual(seen["unbindZeroId"], -1,
                          "and so should zero")
 

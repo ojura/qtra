@@ -211,8 +211,8 @@ int main()
         return 1;
     }
     check(site.caller.name.find("libQt6Core.so") != std::string::npos,
-          "the slot belongs to QtCore, named as the loader knows it");
-    check(site.caller.known(), "and the resolve handed back an identity to quote later");
+          "the slot belongs to QtCore, given by the soname used by the loader");
+    check(site.caller.known(), "and the resolve returned an identity for later use");
 
     // The input is built before the redirect, so the count measures only the
     // encoding afterwards and does not include the setup.
@@ -228,7 +228,7 @@ int main()
         std::printf("  FAIL could not bind: %s\n", error.c_str());
         return 1;
     }
-    check(bound.original == site.resolved, "the binding names what the loader put there");
+    check(bound.original == site.resolved, "the binding's original is the loader's value");
 
     // This executable's allocations go through its own table, and the test did
     // not change that table, so they must still reach the real malloc. This
@@ -254,16 +254,16 @@ int main()
     const int inside = replacementCalls;
     check(inside > before, "and QtCore's allocation did reach the replacement");
 
-    std::printf("what the registry says is in the slot\n");
+    std::printf("the registry's report of the slot\n");
     {
         runtime_agent::GotSlotStatus status;
         check(registry.statusOf(site.slot, status), "the slot is one the registry knows");
-        check(status.selectedBinding == bound.id, "and it names this binding as selected");
+        check(status.selectedBinding == bound.id, "and it reports this binding as selected");
         check(status.selectedOwner == 1, "under the owner that made it");
         check(status.original == site.resolved, "with the loader's value kept as original");
         check(status.liveBindings == 1, "and one binding live");
         check(!status.mappingLeftWritable,
-              "and the page put back to the permissions the loader chose");
+              "and the page given back the permissions set by the loader");
     }
 
     std::printf("a second binding on the same slot, released out of order\n");
@@ -275,7 +275,7 @@ int main()
         check(runtime_agent::resolveGotSlot(qtCore, "malloc", second, error),
               "the slot resolves again while it is redirected");
         check(second.resolved == reinterpret_cast<void*>(&countingMalloc),
-              "and reads the replacement, which is why the original is captured once");
+              "and reads the replacement; for that reason the original is captured once");
 
         runtime_agent::GotBinding stacked;
         const bool stackedBound =
@@ -285,7 +285,7 @@ int main()
         check(stacked.original == site.resolved,
               "and is still told the loader's value, not the first replacement");
         check(stacked.previous == reinterpret_cast<void*>(&countingMalloc),
-              "and told what it displaced");
+              "and told the value it displaced");
 
         const int firstBefore = replacementCalls;
         const int secondBefore = secondReplacementCalls;
@@ -298,12 +298,12 @@ int main()
         // the slot's value as it is.
         const bool buriedReleased = registry.unbind(bound.id, 1, error);
         check(buriedReleased,
-              buriedReleased ? "the buried binding releases" : error.c_str());
+              buriedReleased ? "the binding below the newest one releases" : error.c_str());
         const int stillSecond = secondReplacementCalls;
         const QByteArray afterBuried = input.toBase64();
         check(!afterBuried.isEmpty(), "QtCore still works after that");
         check(secondReplacementCalls > stillSecond,
-              "and the newest binding is still what it reaches");
+              "and the slot still reaches the newest binding");
 
         check(!registry.unbind(bound.id, 1, error) && !error.empty(),
               "releasing it twice is refused");
@@ -324,11 +324,11 @@ int main()
         runtime_agent::GotSlotStatus status;
         check(registry.statusOf(site.slot, status), "the slot is still known");
         check(status.selectedBinding == 0 && status.liveBindings == 0,
-              "with nothing selected and nothing live");
-        check(*site.slot == site.resolved, "and holds exactly what the loader put there");
+              "without a selected binding or a live binding");
+        check(*site.slot == site.resolved, "and holds exactly the loader's value");
     }
 
-    std::printf("a replacement an indirect branch may not land on\n");
+    std::printf("a replacement without the marker required at an indirect branch's target\n");
     {
         runtime_agent::GotSite again;
         check(runtime_agent::resolveGotSlot(qtCore, "malloc", again, error),
@@ -365,10 +365,10 @@ int main()
         check(!resolved, "resolving across them is refused");
         check(spanError.find("bound and at least one that is not") != std::string::npos,
               spanError.empty() ? "with a reason" : spanError.c_str());
-        check(spanning.empty(), "and hands back nothing to redirect");
+        check(spanning.empty(), "and returns an empty list of sites to redirect");
     }
 
-    std::printf("a caller built with no stubs, whose slots are in the other table\n");
+    std::printf("a caller built without stubs, with its slots in the other table\n");
     {
         const runtime_agent::CallerQuery noPlt =
             runtime_agent::CallerQuery::byName("libno_plt_caller.so");
@@ -388,7 +388,7 @@ int main()
         runtime_agent::GotSite measure;
         if (runtime_agent::resolveGotSlot(noPlt, "strlen", measure, error)) {
             check(measure.kind == runtime_agent::CallKind::DirectLoad,
-                  "its strlen is reached with no stub in between");
+                  "its strlen is reached without a stub in between");
 
             const char* text = "twelve chars";
             check(noPltCallerMeasures(text) == std::strlen(text),
@@ -402,14 +402,14 @@ int main()
             const int was = measureCalls;
             check(noPltCallerMeasures(text) == std::strlen(text),
                   "it still measures correctly through the replacement");
-            check(measureCalls > was, "and the replacement is what it reached");
+            check(measureCalls > was, "and the call reached the replacement");
             check(std::strlen(text) == 12, "while this executable's own strlen is untouched");
             check(measureCalls == was + 1, "and did not count that one");
 
             check(registry.unbind(measured.id, 4, error), "then releases");
             const int done = measureCalls;
             check(noPltCallerMeasures(text) == std::strlen(text), "and measures as before");
-            check(measureCalls == done, "reaching the replacement no longer");
+            check(measureCalls == done, "and the call no longer reaches the replacement");
         } else {
             std::printf("  FAIL a no-stub object's strlen slot was not found: %s\n",
                         error.c_str());
@@ -417,7 +417,7 @@ int main()
         }
     }
 
-    std::printf("a store that lands and a permission that does not come back\n");
+    std::printf("a store that succeeds and a permission that is not restored\n");
     {
         // The slot holds the replacement's address and the page is still
         // writable. A caller told only that the write failed would report the
@@ -436,9 +436,9 @@ int main()
             const bool bound3 =
                 awkward.bind(site3, reinterpret_cast<void*>(&countingMalloc), 7,
                              runtime_agent::LandingPadRule::Required, partial, protectError);
-            check(bound3, "the binding is reported as made, because the slot names it");
+            check(bound3, "the binding is reported as made, because the slot holds it");
             check(*site3.slot == reinterpret_cast<void*>(&countingMalloc),
-                  "and the slot really does name it");
+                  "and the slot really does hold it");
 
             runtime_agent::GotSlotStatus awkwardStatus;
             check(awkward.statusOf(site3.slot, awkwardStatus), "the slot is known");
@@ -449,7 +449,7 @@ int main()
             std::string readError;
             check(runtime_agent::pageProtectionOf(site3.slot, nowIs, readError)
                       && (nowIs & PROT_WRITE) != 0,
-                  "which the kernel agrees with");
+                  "and the kernel agrees");
 
             // Restored with a working permission call, so the rest of the test
             // does not run with a writable table.
@@ -481,19 +481,19 @@ int main()
                   why.empty() ? "a binding is made through a working permission call"
                               : why.c_str());
             check(*site4.slot == reinterpret_cast<void*>(&countingMalloc),
-                  "and the slot names it");
+                  "and the slot holds it");
 
             refusingWrites.store(true, std::memory_order_release);
             why.clear();
             check(!stubborn.unbind(held.id, 11, why),
                   "releasing it is refused when the page cannot be made writable");
             check(*site4.slot == reinterpret_cast<void*>(&countingMalloc),
-                  "and the slot still names the replacement, which is what runs");
+                  "and the slot still holds the replacement, the code that runs");
 
             runtime_agent::GotSlotStatus after;
             check(stubborn.statusOf(site4.slot, after), "the slot is still known");
             check(after.selected == reinterpret_cast<void*>(&countingMalloc),
-                  "and status names what the process actually reaches");
+                  "and status reports the destination the process actually reaches");
             check(after.selectedBinding == held.id,
                   "under the binding that still owns it");
 
@@ -512,7 +512,7 @@ int main()
         }
     }
 
-    std::printf("naming a caller that could be more than one\n");
+    std::printf("a caller given ambiguously\n");
     {
         // Two loaded objects have names that end in the same characters, and
         // both call malloc through a slot. A query by that suffix has to
@@ -532,8 +532,8 @@ int main()
         runtime_agent::GotSite one;
         check(!runtime_agent::resolveGotSlot(ambiguous, "malloc", one, ambiguousError),
               "asking for one is refused where two match");
-        check(ambiguousError.find("not something this") != std::string::npos,
-              "with a reason naming how many there were");
+        check(ambiguousError.find("this request is ambiguous") != std::string::npos,
+              "with a reason that says the request is ambiguous");
 
         if (many.size() == 2) {
             check(!(many[0].caller == many[1].caller),
@@ -546,8 +546,8 @@ int main()
             runtime_agent::GotSite named;
             const bool namedOk =
                 runtime_agent::resolveGotSlot(exact, "malloc", named, ambiguousError);
-            check(namedOk, namedOk ? "naming one exactly resolves" : ambiguousError.c_str());
-            check(named.caller == many.front().caller, "and is the one that was named");
+            check(namedOk, namedOk ? "giving one exactly resolves" : ambiguousError.c_str());
+            check(named.caller == many.front().caller, "and is the one that was given");
             check(named.slot == many.front().slot, "with the slot that belongs to it");
         }
     }
@@ -602,7 +602,7 @@ int main()
         wordReplacementCalls = 0;
         check(bound.size() == 2 && wordTable[0](1) == 102 && wordTable[1](2) == 103
                   && wordReplacementCalls == 2,
-              "each word, named by its offset, is redirected, and a call through either reaches "
+              "each word, given by its offset, is redirected, and a call through either reaches "
               "the replacement");
         bool released = true;
         for (const runtime_agent::GotBinding& binding : bound) {
@@ -630,7 +630,7 @@ int main()
                                     runtime_agent::LandingPadRule::Required, refused, why)
                   && why.find("something other than the loader wrote it") != std::string::npos
                   && wordTable[1] == &otherWordTarget,
-              "a first binding on a word that no longer holds the address is refused, the word "
+              "a first binding on a word that no longer holds the address is refused, and the word is "
               "left as it was");
         wordTable[1] = &wordTarget;
 
@@ -702,7 +702,7 @@ int main()
         runtime_agent::GotSite site;
         std::string why;
         const bool found = runtime_agent::resolveGotSlot(caller, "&namedWordTarget", site, why);
-        check(found, found ? "the symbol names a relocated word" : why.c_str());
+        check(found, found ? "the symbol refers to a relocated word" : why.c_str());
         if (found) {
             const auto offset = reinterpret_cast<std::uintptr_t>(site.slot)
                 - reinterpret_cast<std::uintptr_t>(site.caller.base);
@@ -710,16 +710,16 @@ int main()
             runtime_agent::GotSite selected;
             const std::string numeric = runtime_agent::addressWordSelector(target, offset);
             check(!runtime_agent::resolveGotSlot(caller, numeric, selected, why),
-                  "the numeric form still does not select a relocation that names a symbol");
+                  "the numeric form still does not select a relocation against a symbol");
             const std::string named = runtime_agent::addressWordSelector(target, offset, "namedWordTarget");
             runtime_agent::GotBinding binding;
             const bool bound = runtime_agent::resolveGotSlot(caller, named, selected, why)
                 && selected.slot == site.slot
                 && registry.bind(selected, reinterpret_cast<void*>(&wordReplacement), 24,
                                  runtime_agent::LandingPadRule::Required, binding, why);
-            check(bound && namedWordCall(1) == 102, bound ? "the formatted selector redirects the named word" : why.c_str());
+            check(bound && namedWordCall(1) == 102, bound ? "the formatted selector redirects the word selected by symbol" : why.c_str());
             check(bound && registry.unbind(binding.id, 24, why) && namedWordCall(1) == 12,
-                  "releasing restores the loader's named relocation");
+                  "releasing restores the loader's relocation against the symbol");
         }
     }
 

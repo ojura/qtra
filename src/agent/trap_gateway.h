@@ -149,7 +149,7 @@ struct ProcessThread {
 struct TrapSiteRecord {
     bool found = false;
     // The basis of the install: "the caller's statement", "the coverage
-    // manifest", or "no thread blocked SIGTRAP".
+    // manifest", or "every thread left SIGTRAP unblocked".
     std::string basis;
     std::string detail;
     // The threads that blocked SIGTRAP when the INT3 was written.

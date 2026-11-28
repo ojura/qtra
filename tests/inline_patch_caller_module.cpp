@@ -31,7 +31,7 @@ void run(const RuntimeAgentHost* host)
             .object();
     auto read = reinterpret_cast<Read>(host->find_symbol(host->agent_context, readSymbol));
     if (read == nullptr) {
-        host->fail(host->invocation_context, "the host has no readCoverageManifest");
+        host->fail(host->invocation_context, "the host does not have readCoverageManifest");
         return;
     }
     const runtime_agent::CoverageDecision decision =

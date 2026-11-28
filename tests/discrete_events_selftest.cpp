@@ -104,7 +104,7 @@ void ruleText()
     std::vector<qtra::DesProblem> errors;
     const auto rules = qtra::desRules(q("# the fleet\nR = VIV MORUS\ncarry.{R}: delivery ⊗ robot.{R} → arrive.{R}\nhome.{R}: leave.{R} → robot.{R}, deliveries\n"), q("fleet"), errors);
     check(errors.empty() && rules.size() == 4 && rules[1].key == q("carry.MORUS") && rules[1].needs == QStringList{q("delivery"), q("robot.MORUS")}
-          && rules[3].marks == QStringList{q("robot.MORUS"), q("deliveries")} && rules[0].group == q("fleet"), "{R} stands for each value of the set R");
+          && rules[3].marks == QStringList{q("robot.MORUS"), q("deliveries")} && rules[0].group == q("fleet"), "{R} is replaced by each value of the set R");
     qtra::desRules(q("nonsense here\n"), {}, errors);
     check(errors.size() == 1 && errors[0].code == q("notRuleOrSet") && errors[0].names == QStringList{q("nonsense here")},
           "a line that is neither a rule nor a set is reported, with its code and the line");
@@ -124,7 +124,7 @@ void singleFlow()
     check(seen.fr().at(0, 0) == 1 && seen.fr().at(1, 0) == 0, "F_r: the start rule needs the resource");
     check(seen.fu().at(0, 0) == 1 && seen.sv().at(0, 0) == 1 && seen.sv().at(0, 1) == 0, "F_u and S_v: the start rule reads the cue and starts the job");
     check(seen.sr().at(0, 0) == 0 && seen.sr().at(0, 1) == 1 && seen.sy().at(0, 1) == 1, "S_r and S_y: the end rule releases the resource and produces the output");
-    check(seen.rules()[0].dispatch < 0 && seen.fd().columns == 0, "rules that share no place have no component of u_D");
+    check(seen.rules()[0].dispatch < 0 && seen.fd().columns == 0, "rules without a shared place do not have a component of u_D");
     const auto offer = s.des->post(q("cue"), {{q("text"), q("hello")}});
     check(offer.accepted && offer.started && m.started == QStringList{q("show")}, "the event starts the job in the same evaluation");
     s.see();
@@ -181,27 +181,27 @@ void inputKinds()
     m.input(s.des, q("ready"), DesInput::Condition);
     m.rules(s.des, "q: queue ⊗ player → play\nn: now ⊗ player ⊗ ready → play\nl: latest ⊗ player → play\nend: play → player");
     auto offer = s.des->post(q("now"));
-    check(!offer.accepted && offer.down && offer.lacking == QStringList{q("ready")}, "a Now event is refused while its condition does not hold, and the answer names it");
-    check(s.des->lacking(q("now")) == QStringList{q("ready")}, "lacking() says the same without posting");
+    check(!offer.accepted && offer.down && offer.lacking == QStringList{q("ready")}, "a Now event is refused while its condition does not hold, and the answer gives the condition");
+    check(s.des->lacking(q("now")) == QStringList{q("ready")}, "lacking() returns the same without posting");
     s.des->setLevel(q("ready"), true);
     check(s.des->post(q("now")).started, "with the condition set the rule takes it");
     check(s.see().u()[3] == 1, "a condition stays set after a rule has read it");
     offer = s.des->post(q("now"));
-    check(!offer.accepted && !offer.down && offer.lacking == QStringList{q("player")}, "a Now event that finds the resource busy is refused, and nothing waits");
+    check(!offer.accepted && !offer.down && offer.lacking == QStringList{q("player")}, "a Now event that finds the resource busy is refused, and the event does not wait");
     check(s.des->waiting(q("now")) == 0, "the refused event is gone from its place");
     {
         Des::Together together(s.des);
         s.des->post(q("now"));
     }
     check(s.des->waiting(q("now")) == 0 && s.see().events().back().kind == qtra::DesEvent::Refused && s.seen.events().back().detail == q("player"),
-          "a Now event posted inside a batch is refused when the batch closes, and the log says what it lacked");
+          "a Now event posted inside a batch is refused when the batch closes, and the log records the missing element");
     check(s.des->post(q("queue")).accepted && s.des->post(q("queue")).accepted && s.des->waiting(q("queue")) == 2, "Queue events wait, each in its turn");
     const auto first = s.des->post(q("latest"), {{q("n"), 1}});
     const auto second = s.des->post(q("latest"), {{q("n"), 2}});
     check(first.accepted && second.accepted && s.des->waiting(q("latest")) == 1, "a newer Latest event replaces the one that still waits");
     check(s.des->withdraw(q("latest"), second.token) && !s.des->withdraw(q("latest"), first.token), "a waiting event can be taken back; a replaced one is gone");
     check(!s.des->post(q("ready")).accepted, "a condition is not posted");
-    check(!s.des->post(q("nothing")).accepted, "an event on an input nobody registered is refused");
+    check(!s.des->post(q("nothing")).accepted, "an event on an unregistered input is refused");
 }
 
 // A part holds one resource while it waits for another, and the model reports
@@ -215,7 +215,7 @@ void heldResourcesAndWaits()
     m.rules(s.des, "go: call ⊗ robot → come\ntells: come ⊗ centre → tell\nleaves: tell → leave, centre\nhome: leave → robot, done");
     const auto model = s.des->call(q("model"));
     check(model.value(q("waits")).toArray() == QJsonArray{QJsonArray{q("robot"), q("centre")}}, "the robot waits for the centre: a rule needs the centre while the part still holds the robot");
-    check(model.value(q("circularWaits")).toArray().isEmpty(), "and nothing waits for the robot");
+    check(model.value(q("circularWaits")).toArray().isEmpty(), "and the model does not report a circular wait on the robot");
     Module other;
     other.job(s.des, q("photo")); other.input(s.des, q("cue"));
     other.rules(s.des, "photo.begin: cue ⊗ centre → photo [1]\nphoto.end: photo → centre");
@@ -245,7 +245,7 @@ void circularWait()
     const QStringList problems = b->rules(s.des, "b.take: ib ⊗ r2 → b1\nb.next: b1 ⊗ r1 → b2\nb.end: b2 → r1, r2");
     check(problems.size() == 2 && problems.filter(q("circular wait")).size() == 1 && problems.filter(q("circular wait"))[0].startsWith(q("b.next")),
           "flow b's second rule would make r2 wait for r1 and is left out");
-    check(problems.filter(q("b.take is left out: no rule in force takes the completion of b1, whose parts would keep r2")).size() == 1,
+    check(problems.filter(q("b.take is left out: the completion of b1 is not taken by any rule in force, and its parts would keep r2")).size() == 1,
           "and flow b's first rule is left out with it, since a part in b1 would keep r2 for good");
     const auto model = s.des->call(q("model"));
     check(model.value(q("circularWaits")).toArray().size() == 1 && model.value(q("problems")).toArray().size() == 2, "the model reports the circuit and both rules");
@@ -320,7 +320,7 @@ void outcomesAndFedEvents()
         s.des->post(q("zero")); s.des->complete(q("counting"), m.token[q("counting")]);
     }
     check(m.started.mid(3) == QStringList{q("finale"), q("volley")}, "at zero the finale starts, and the event its rule feeds fires the cannons in the same evaluation");
-    check(fed.value(q("cause")).toString() == q("zero") && !fed.contains(q("seconds")), "the fed event knows its cause and carries none of the other part's data");
+    check(fed.value(q("cause")).toString() == q("zero") && !fed.contains(q("seconds")), "the fed event contains its cause and does not contain the other part's data");
     check(!s.des->idle(q("dial")) && !s.des->idle(q("cannons")), "the finale holds the dial; the volley holds the cannons");
     s.des->complete(q("finale"), m.token[q("finale")]); s.des->complete(q("volley"), m.token[q("volley")]);
     check(s.des->idle(q("dial")) && s.des->idle(q("cannons")) && s.returned() == 0, "both are released by their rules");
@@ -350,7 +350,7 @@ void conditionsEndJobs()
     m.job(s.des, q("telling"));
     m.rules(s.des, "photo.begin: photo ⊗ awake ⊗ centre → showing [1]\nphoto.end: showing → centre\ntell.begin: robot ⊗ centre → telling\ntell.end: telling → centre");
     const auto quiet = s.des->post(q("photo"));
-    check(quiet.accepted && !quiet.started && quiet.down && quiet.lacking == QStringList{q("awake")}, "a photograph waits while the scene is quiet, and the answer names the condition");
+    check(quiet.accepted && !quiet.started && quiet.down && quiet.lacking == QStringList{q("awake")}, "a photograph waits while the scene is quiet, and the answer gives the condition");
     s.des->setLevel(q("awake"), true);
     check(s.des->active(q("showing")) == 1 && s.des->waiting(q("photo")) == 0, "when the scene wakes, the waiting photograph takes the centre by itself");
     s.des->post(q("robot"));
@@ -383,7 +383,7 @@ void overlay()
     check(m.started.size() == 4 && m.started.last() == q("volley"), "and the overlay in force stays, the rule it did not switch off included");
     s.des->complete(q("volley"), m.token[q("volley")]);
     edit = s.des->setOverlay(q("edits"), {{q("rules"), QJsonObject{{q("fire"), QJsonValue()}, {q("later"), q("cue ⊗ lasers → show")}}}});
-    check(edit.applied && edit.notes.size() == 1 && edit.notes[0].text.contains(q("lasers")), "a rule that names an element nobody registered is in force, waits, and is noted");
+    check(edit.applied && edit.notes.size() == 1 && edit.notes[0].text.contains(q("lasers")), "a rule that refers to an unregistered element is in force, waits, and is noted");
     check(!s.des->post(q("confetti")).started && s.des->waiting(q("confetti")) == 1, "a rule that is switched off does not fire; its event waits");
     edit = s.des->setOverlay(q("edits"), {});
     check(edit.applied && s.des->active(q("volley")) == 1, "taking the overlay away brings the module's rules back, and the waiting event is taken");
@@ -402,7 +402,7 @@ void overlay()
     // first.
     s.des->setOverlay(q("edits"), {{q("rules"), QJsonObject{{q("fire"), QJsonValue()}}}});
     s.des->setOverlay(q("agent"), {{q("sets"), QJsonObject{{q("X"), QJsonArray{q("confetti")}}}}, {q("rules"), QJsonObject{{q("fire"), q("{X} ⊗ cannons → volley")}}}});
-    check(s.des->post(q("confetti")).started, "a later source's rule replaces what an earlier source switched off");
+    check(s.des->post(q("confetti")).started, "a later source's rule replaces a rule switched off by an earlier source");
 }
 
 // The engine reads the rule file when useRuleFile() sets its path, and again
@@ -456,7 +456,7 @@ void moduleLifetime()
     const auto& seen = s.see();
     check(seen.rules().empty() && seen.jobs().empty(), "a module's jobs and rules leave with it");
     check(s.des->idle(q("cannons")) && s.returned() == 1, "the resource its running job held returns to idle, and the return is counted");
-    check(s.des->post(q("confetti")).accepted && s.des->waiting(q("confetti")) == 1, "an event no rule reads now waits for a module that will");
+    check(s.des->post(q("confetti")).accepted && s.des->waiting(q("confetti")) == 1, "an event not read by any current rule waits for a module that reads it");
     Module next;
     next.job(s.des, q("volley"));
     next.rules(s.des, "fire: confetti ⊗ cannons → volley\nreload: volley → cannons");
@@ -464,7 +464,7 @@ void moduleLifetime()
     check(!s.des->call(q("declare"), {{q("kind"), q("resource")}, {q("key"), q("volley")}}, nullptr).value(q("error")).toString().isEmpty(), "a registration without an owner is refused");
     qtra::DesHooks hooks; hooks.owner = &next.owner;
     check(s.des->call(q("declare"), {{q("kind"), q("resource")}, {q("key"), q("volley")}}, &hooks).value(q("error")).toString().contains(q("another kind")),
-          "a key names one element: a resource cannot take a job's key");
+          "a key identifies one element: a resource cannot take a job's key");
 }
 
 // A newer engine takes over a running one and keeps the marking (with a part
@@ -529,10 +529,10 @@ void engineDigestAfterAnOlderEngine()
     s.des->setProperty("qtraDesEngine", QVariant::fromValue<void*>(static_cast<qtra::DesEngine*>(&older)));
     s.des->setProperty("qtraDesEngineVersion", 4);
     check(s.des->engineVersion() == 4 && s.des->engineDigest().isEmpty(),
-          "after an older engine replaced it, the port states no digest: it asks the installed engine");
+          "after an older engine replaced it, the port does not state a digest: it asks the installed engine");
     check(Des::acquire(&s.host) == s.des && s.des->engineVersion() == qtra::DesMachine::version
               && s.des->engineDigest() == QLatin1String(qtra::DesMachine::codeDigest()) && s.des->engineMismatches().isEmpty(),
-          "a module carrying the newer engine installs it again, with no mismatch reported");
+          "a module containing the newer engine installs it again, and a mismatch is not reported");
 }
 
 // Random walks over a small net check that every step that fires obeys m(k+1)
@@ -596,7 +596,7 @@ void statusView()
     const QStringList problems = m.rules(s.des, "begin: cue ⊗ band → show\nend: show → band, shown\nidle: awake ⊗ band → show");
     s.des->post(q("cue"), {{q("text"), q("hello")}});
     QJsonObject all = s.status();
-    check(!all.contains(q("marking")), "status has no separate marking object");
+    check(!all.contains(q("marking")), "status does not have a separate marking object");
     bool fields = true;
     for (const char* field : {"engine", "structure", "attrs", "matrices", "waits", "circularWaits", "problems", "overlays", "ruleFile", "state", "now", "steps",
                               "tokens", "vectors", "events", "depthLimited", "returnedResources", "strayReleases", "refusedRules"})
@@ -607,22 +607,22 @@ void statusView()
     check(job.value(q("key")).toString() == q("show") && job.value(q("label")).toString() == q("the show") && job.value(q("started")).toInt() == 1
           && job.value(q("completed")).toInt() == 0 && job.value(q("lastStarted")).toDouble() > double(Des::never)
           && part.value(q("data")).toObject().value(q("text")).toString() == q("hello") && part.value(q("holds")).toArray() == QJsonArray{q("band")},
-          "a job carries its declaration and its parts in progress");
+          "a job contains its declaration and its parts in progress");
     QJsonObject band = all.value(q("resources")).toArray().at(0).toObject();
     check(band.value(q("key")).toString() == q("band") && band.value(q("capacity")).toInt() == 1 && band.value(q("idle")).toInt() == 0
-          && band.value(q("holders")).toArray() == QJsonArray{q("the show")}, "a held resource names the job whose part holds it");
+          && band.value(q("holders")).toArray() == QJsonArray{q("the show")}, "a held resource lists the job whose part holds it");
     const QJsonObject cue = all.value(q("inputs")).toArray().at(0).toObject();
     check(cue.value(q("admit")).toString() == q("queue") && cue.value(q("posted")).toInt() == 1 && cue.value(q("waiting")).toArray().isEmpty(),
-          "an input carries its kind and its counters");
+          "an input contains its kind and its counters");
     const QJsonObject begin = all.value(q("rules")).toArray().at(0).toObject();
     check(begin.value(q("key")).toString() == q("begin") && begin.value(q("text")).toString() == q("cue ⊗ band → show") && begin.value(q("fired")).toInt() == 1,
-          "a rule carries its text and how often it fired");
+          "a rule contains its text and its firing count");
     check(problems.size() == 1 && all.value(q("refusedRules")).toArray() == QJsonArray{problems[0]}, "refusedRules lists why each left-out rule is out");
     s.des->complete(q("show"), m.token[q("show")]);
     all = s.status();
     band = all.value(q("resources")).toArray().at(0).toObject();
     check(band.value(q("idle")).toInt() == 1 && band.value(q("holders")).toArray().isEmpty()
-          && all.value(q("outputs")).toArray().at(0).toObject().value(q("count")).toInt() == 1, "after the part leaves, the band has no holders and the output counted it");
+          && all.value(q("outputs")).toArray().at(0).toObject().value(q("count")).toInt() == 1, "after the part leaves, the band does not have holders and the output counted the part");
     const QJsonObject model = s.des->call(q("model")), marking = s.des->call(q("marking"));
     check(!model.value(q("jobs")).toArray().at(0).toObject().contains(q("active")) && !model.contains(q("events"))
           && marking.value(q("marking")).toObject().value(q("jobs")).toArray().at(0).toObject().value(q("completed")).toInt() == 1
@@ -653,14 +653,14 @@ void registrationProblems()
     qtra::DesRule nameless; nameless.key = q("no name!"); nameless.needs = {q("cue")};
     check(s.des->addRule(&m->owner, nameless).contains(q("not a rule name")), "a rule given as data with an invalid key is refused, and the answer says why");
     qtra::DesRule empty; empty.key = q("empty"); empty.marks = {q("show")};
-    check(s.des->addRule(&m->owner, empty).contains(q("no condition")) && problems().size() == 3, "so is one without a condition, and both are in the problems");
+    check(s.des->addRule(&m->owner, empty).contains(q("does not have a condition")) && problems().size() == 3, "so is one without a condition, and both are in the problems");
     const auto& seen = s.see();
     check(std::none_of(seen.rules().begin(), seen.rules().end(), [](const auto& rule) { return rule.key == q("empty") || rule.key == q("no name!"); }),
           "a refused rule is not in the rule base");
     empty.needs = {q("cue")};
     check(s.des->addRule(&m->owner, empty).isEmpty() && problems().size() == 2, "the rule registered again with a condition replaces its problem");
     s.des->addResource(&other.owner, {q("show"), q("show"), {}, 1});
-    check(problems().filter(q("already names an element of another kind")).size() == 1, "a key that names an element of another kind is in the problems");
+    check(problems().filter(q("already identifies an element of another kind")).size() == 1, "a key that identifies an element of another kind is in the problems");
     qtra::DesHooks hooks; hooks.owner = &other.owner;
     check(!s.des->call(q("declare"), {{q("kind"), q("gadget")}, {q("key"), q("g")}}, &hooks).value(q("error")).toString().isEmpty()
           && problems().filter(q("is not a kind of element")).size() == 1, "so is a declaration of a kind that does not exist");
@@ -690,10 +690,10 @@ void partsNoRuleTakes()
         m.rules(s.des, "begin: cue ⊗ band → show\nend: show → band");
         s.des->post(q("cue"));
         const auto edit = s.des->setOverlay(q("edits"), {{q("rules"), QJsonObject{{q("end"), QJsonValue()}}}});
-        check(edit.applied && qtra::DesProblem::texts(edit.notes) == QStringList{q("begin is left out: no rule in force takes the completion of show, whose parts would keep band")},
+        check(edit.applied && qtra::DesProblem::texts(edit.notes) == QStringList{q("begin is left out: the completion of show is not taken by any rule in force, and its parts would keep band")},
               "switching the release off leaves out the rule that would take the band, and the edit says so");
         s.des->complete(q("show"), m.token[q("show")]);
-        check(s.des->problems().contains(q("show has 1 complete part(s) that no rule in force takes; they hold band")),
+        check(s.des->problems().contains(q("show has 1 complete part(s) not taken by any rule in force; they hold band")),
               "the part that was in progress stays in its job holding the band, and the problems say so");
         check(s.des->post(q("cue")).accepted && s.des->waiting(q("cue")) == 1 && s.des->active(q("show")) == 0, "a new cue waits instead of taking the band");
         s.des->setOverlay(q("edits"), {});
@@ -704,7 +704,7 @@ void partsNoRuleTakes()
         Rig s; Module plant; auto* reader = new Module;
         plant.job(s.des, q("show")); plant.resource(s.des, q("band")); plant.input(s.des, q("cue"));
         const QStringList early = plant.rules(s.des, "begin: cue ⊗ band → show");
-        check(early.size() == 1 && early[0].startsWith(q("begin is left out")), "a rule whose job nothing takes yet is left out at registration");
+        check(early.size() == 1 && early[0].startsWith(q("begin is left out")), "a rule whose job is not yet taken by any rule is left out at registration");
         s.des->post(q("cue"));
         check(s.des->waiting(q("cue")) == 1, "and its event waits");
         qtra::DesRule end; end.key = q("end"); end.needs = {q("show")}; end.marks = {q("band")};
@@ -714,8 +714,8 @@ void partsNoRuleTakes()
         spin(5);
         s.des->complete(q("show"), plant.token[q("show")]);
         const QStringList now = s.des->problems();
-        check(now.size() == 2 && now.filter(q("begin is left out")).size() == 1 && now.contains(q("show has 1 complete part(s) that no rule in force takes; they hold band")),
-              "when that module leaves, the part its rule would have taken stays, holding the band, the problems say so, and the rule before it is left out again");
+        check(now.size() == 2 && now.filter(q("begin is left out")).size() == 1 && now.contains(q("show has 1 complete part(s) not taken by any rule in force; they hold band")),
+              "when that module leaves, the untaken part stays, holding the band; the problems report it, and the rule before it is left out again");
     }
 }
 
@@ -744,7 +744,7 @@ void lackAnswers()
     lack = s.des->lack(q("next"));
     check(!lack.accepted && lack.down && lack.reason == q("Spotify nije povezan.") && lack.holders.isEmpty(), "out of service, it would be refused with the resource's own reason");
     check(!s.des->lack(q("awake")).accepted && !s.des->lack(q("nothing")).accepted && s.des->lack(q("nothing")).down,
-          "a condition and an input nobody registered would be refused");
+          "an unregistered condition and input would be refused");
 }
 
 // A newer event that replaces a waiting one brings its own data and keeps the
@@ -1068,7 +1068,7 @@ void problemCodes()
     const auto edit = s.des->setOverlay(q("x"), {{q("rules"), QJsonObject{{q("w"), 3}, {q("later"), q("i ⊗ lasers → j")}}}});
     check(!edit.applied && codes(edit.errors) == QStringList{q("notText")} && edit.errors[0].names == QStringList{q("w")}, "an overlay entry that is not text");
     const auto noted = s.des->setOverlay(q("x"), {{q("rules"), QJsonObject{{q("later"), q("i ⊗ lasers → j")}}}});
-    check(noted.applied && has(noted.notes, "unregistered", {q("later"), q("lasers")}), "a rule that waits for an element nobody registered is noted");
+    check(noted.applied && has(noted.notes, "unregistered", {q("later"), q("lasers")}), "a rule that waits for an unregistered element is noted");
     // A circular wait and complete parts that are not taken by any rule report
     // their codes too.
     Rig w; Module a;
@@ -1082,7 +1082,7 @@ void problemCodes()
     w.des->post(q("ia"));
     w.des->setOverlay(q("y"), {{q("rules"), QJsonObject{{q("a.next"), QJsonValue()}}}});
     w.des->complete(q("a1"), a.token[q("a1")]);
-    check(has(w.des->problemList(), "notTaken", {q("a1"), q("1"), q("r1")}), "complete parts that no rule takes: the job, how many, what they hold");
+    check(has(w.des->problemList(), "notTaken", {q("a1"), q("1"), q("r1")}), "complete parts not taken by any rule: the job, their count, and the resources held by them");
     // A rule file that is not JSON reports its code too.
     QTemporaryDir folder;
     QFile bad(folder.filePath(q("rules.json"))); bad.open(QIODevice::WriteOnly); bad.write("{ broken"); bad.close();
@@ -1118,10 +1118,10 @@ void guards()
     const QJsonArray listed = s.status().value(q("guards")).toArray();
     check(listed.size() == 1 && listed.at(0).toObject().value(q("owner")) == q("painter")
           && listed.at(0).toObject().value(q("refuses")) == q("inside the application's paint"),
-          "the status lists each guard by its owner, with what it answers now");
+          "the status lists each guard by its owner, with its current answer");
     const auto waits = s.des->post(q("cue"));
     check(waits.accepted && !waits.started && waits.reason == q("inside the application's paint") && m.started.isEmpty(),
-          "under the guard an event that may wait is accepted, not started, and no callback runs");
+          "under the guard an event that may wait is accepted and not started, and the callbacks do not run");
     const auto refused = s.des->post(q("now"));
     check(!refused.accepted && refused.reason == q("inside the application's paint") && s.des->waiting(q("now")) == 0,
           "an event that may not wait is refused with the guard's reason");
@@ -1137,7 +1137,7 @@ void guards()
     spin(60);
     check(s.status().value(q("guardReason")).toString().isEmpty() && s.status().value(q("held")).isNull()
               && s.status().value(q("lastRefusal")).toObject().value(q("reason")) == q("inside the application's paint"),
-          "once the guard lets it, nothing holds evaluation and the last refusal keeps its own name");
+          "once the guard allows it, evaluation is not held, and the last refusal keeps its own name");
     check(m.started == QStringList{q("show")} && s.des->waiting(q("cue")) == 0, "once the guard lets it, the waiting event starts from the event loop");
     painting = true;
     s.des->complete(q("show"), m.token[q("show")]);
@@ -1187,9 +1187,9 @@ void attributes()
           "a change of attributes raises their own revision and leaves the structure and state revisions alone");
     check(s.see().resources()[0].attrs.value(q("footprint")).toDouble() == 0.2 && s.seen.structure() == before && s.seen.attrsRevision() != mirrored,
           "the mirror reads the new attributes in place, and its structure revision stays");
-    check(s.des->status().value(q("attrs")).toInteger() == is.value(q("attrs")).toInteger(), "the model carries the attributes' revision");
+    check(s.des->status().value(q("attrs")).toInteger() == is.value(q("attrs")).toInteger(), "the model contains the attributes' revision");
     s.des->setAttrs(&m.owner, q("robot"), {{q("footprint"), 0.2}});
-    check(s.des->call(q("revision")).value(q("attrs")) == is.value(q("attrs")), "the same attributes again change nothing");
+    check(s.des->call(q("revision")).value(q("attrs")) == is.value(q("attrs")), "setting the same attributes again leaves the model unchanged");
     qtra::DesHooks hooks; hooks.owner = &other.owner;
     check(s.des->call(q("attrs"), {{q("key"), q("robot")}, {q("attrs"), QJsonObject{{q("footprint"), 0.3}}}}, &hooks).contains(q("error"))
           && s.see().resources()[0].attrs.value(q("footprint")).toDouble() == 0.2, "another module cannot change them");

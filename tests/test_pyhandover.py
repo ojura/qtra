@@ -404,7 +404,7 @@ class HandoverEncoding(unittest.TestCase):
     def test_a_value_the_next_generation_cannot_read_is_refused(self):
         for value in (threading.Event(), Path("/tmp"), object()):
             with self.subTest(value=type(value).__name__):
-                with self.assertRaisesRegex(ValueError, "cannot carry"):
+                with self.assertRaisesRegex(ValueError, "is not plain data"):
                     pyhandover.encode({"value": value})
 
 

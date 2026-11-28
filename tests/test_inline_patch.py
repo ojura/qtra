@@ -97,7 +97,7 @@ def setUpModule() -> None:
     # every host in this file starts in the environment returned by
     # child_environment(DISPLAY), with freed memory filled with a pattern.
     if os.environ.get("RUNTIME_AGENT_TEST_DISPLAY") != "host" and DISPLAY.start() is None:
-        raise unittest.SkipTest("no display of our own could be started")
+        raise unittest.SkipTest("a private display could not be started")
 
 
 def tearDownModule() -> None:
@@ -240,7 +240,7 @@ class TheSet(unittest.TestCase):
     def test_a_function_no_build_recorded_refuses_the_set(self) -> None:
         found = compute_set(self.image, self.graph, "_Z9nonesuchv")
         self.assertFalse(found.ok)
-        self.assertIn("names this function", found.refusals[0].reason)
+        self.assertIn("refers to this function", found.refusals[0].reason)
 
 
 class FixturePatch(unittest.TestCase):
@@ -757,8 +757,8 @@ testWord:
         self.assertTrue(inline_patch.status(client, module)["words"][0]["holdsTheFunction"])
 
 
-@unittest.skipUnless(CUBE_HOST.exists() and CALLER.exists() and UNDECLARED.exists(), "this build has no cube host")
-@unittest.skipUnless(can_draw(), "no display can be had on this machine")
+@unittest.skipUnless(CUBE_HOST.exists() and CALLER.exists() and UNDECLARED.exists(), "this build does not have a cube host")
+@unittest.skipUnless(can_draw(), "this machine does not provide a display")
 class RunningHostPatch(unittest.TestCase):
     """Put a printf on every path into
     QArrayDataPointer<QString>::detachAndGrow, a Qt function inlined by the
@@ -842,18 +842,18 @@ class RunningHostPatch(unittest.TestCase):
         own_copy = f"(in {DETACH_AND_GROW})"
         answer, lines = self.new_lines(self.executor_path)
         self.assertEqual(answer, executors)
-        self.assertTrue(lines, "executorChoices printed nothing")
+        self.assertTrue(lines, "executorChoices did not print any output")
         self.assertTrue(all(line.endswith((f"(in {EXECUTOR_CHOICES})", own_copy))
                             for line in lines), lines)
         # A list calls detachAndGrow only when it is out of room, so the number
         # of lines depends on how much room Qt adds each time the list grows,
         # and the test expects at least one line.
         answer, lines = self.new_lines(self.prefix_path)
-        self.assertTrue(lines, "parseEventPrefixes printed nothing")
+        self.assertTrue(lines, "parseEventPrefixes did not print any output")
         self.assertTrue(all(line.endswith((f"(in {PARSE_PREFIXES})", own_copy)) for line in lines), lines)
         answer, lines = self.new_lines(self.manifest_path)
         self.assertEqual(answer, reason)
-        self.assertTrue(lines, "readCoverageManifest printed nothing")
+        self.assertTrue(lines, "readCoverageManifest did not print any output")
         self.assertTrue(all(line.endswith((f"(in {read_manifest})", own_copy)) for line in lines), lines)
 
         released = inline_patch.unbind(self.host.client, module_id)

@@ -39,7 +39,7 @@ def widget(reading: dict, name: str) -> dict:
     return next(w for w in reading["openglWidgets"] if w["name"] == name)
 
 
-@unittest.skipUnless(fixture.CAN_DRAW, "no display can be had on this machine")
+@unittest.skipUnless(fixture.CAN_DRAW, "this machine does not provide a display")
 class CubeForcedFrame(unittest.TestCase):
     def setUp(self) -> None:
         if not PROBE.exists():

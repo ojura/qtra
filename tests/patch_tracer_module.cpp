@@ -241,7 +241,7 @@ QJsonObject count(const RuntimeAgentHost* host, const QJsonObject& request, cons
     QJsonObject result = counts();
     if (index < 0 || index > 1 || countSlots[index].bound) {
         result.insert(QStringLiteral("code"), RUNTIME_AGENT_PATCH_BIND_REFUSED);
-        result.insert(QStringLiteral("error"), QStringLiteral("name a free slot, 0 or 1"));
+        result.insert(QStringLiteral("error"), QStringLiteral("give a free slot, 0 or 1"));
         return result;
     }
     void* const thunks[2]{reinterpret_cast<void*>(&tracer_count_slot0),

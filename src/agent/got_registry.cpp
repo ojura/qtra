@@ -106,10 +106,10 @@ bool GotRegistry::bind(const GotSite& site,
         return false;
     }
     if (rule == LandingPadRule::Required && !hasLandingPad(replacement)) {
-        error = "the replacement does not begin with the marker an indirect branch is "
-                "allowed to land on, and every way of reaching a slot's destination is an "
-                "indirect branch. Build it with branch protection, or say the process is "
-                "not checking";
+        error = "the replacement does not begin with the marker required at the target of an "
+                "indirect branch, and every way of reaching a slot's destination is an "
+                "indirect branch. Build it with branch protection, or state that the process does "
+                "not check the marker";
         return false;
     }
 

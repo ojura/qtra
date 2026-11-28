@@ -280,7 +280,7 @@ int main(int argc, char** argv)
     if (runtime_agent::processRequiresLandingPads()) {
         if (reachable || refusal.find("indirect branch tracking") == std::string::npos) {
             std::cerr << "a build that tracks indirect branches accepted a replacement "
-                         "without ENDBR64 at a site that has no landing pad of its own: "
+                         "without ENDBR64 at a site that does not have a landing pad of its own: "
                       << refusal << '\n';
             return 116;
         }
@@ -306,7 +306,7 @@ int main(int argc, char** argv)
             return 40;
         }
         if (site.resolved != ::dlsym(RTLD_DEFAULT, "memcpy")) {
-            std::cerr << "the slot does not hold what the loader resolved\n";
+            std::cerr << "the slot does not hold the loader's resolved address\n";
             return 41;
         }
 
@@ -328,7 +328,7 @@ int main(int argc, char** argv)
             return 44;
         }
         if (std::strcmp(gotScratch, "redirected") != 0) {
-            std::cerr << "the replacement did not copy what it was asked to\n";
+            std::cerr << "the replacement did not perform the requested copy\n";
             return 45;
         }
 
@@ -337,7 +337,7 @@ int main(int argc, char** argv)
             return 46;
         }
         if (*site.slot != site.resolved) {
-            std::cerr << "restoring did not put back what the loader resolved\n";
+            std::cerr << "restoring did not put back the loader's resolved address\n";
             return 47;
         }
         const int after = replacementMemcpyCalls;
@@ -384,7 +384,7 @@ int main(int argc, char** argv)
         if (runtime_agent::resolveGotSlot(runtime_agent::CallerQuery::byName(""),
                                           "no_such_function_anywhere", absent, gotError)
             || gotError.empty()) {
-            std::cerr << "a symbol nobody calls resolved anyway\n";
+            std::cerr << "an uncalled symbol resolved anyway\n";
             return 49;
         }
     }
@@ -439,9 +439,9 @@ int main(int argc, char** argv)
         why.clear();
         if (runtime_agent::planPrologueRelocation(
                 reinterpret_cast<void*>(&fixtureOpensWithJrcxz), plan, why)
-            || why.find("branches somewhere named as a distance") == std::string::npos
+            || why.find("branches to a target given as a distance") == std::string::npos
             || why.find("four-byte form") == std::string::npos) {
-            std::cerr << "a prologue opening with JRCXZ, which has no four-byte form, was "
+            std::cerr << "a prologue opening with JRCXZ, a branch without a four-byte form, was "
                          "planned anyway: " << why << '\n';
             return 128;
         }
@@ -531,7 +531,7 @@ int main(int argc, char** argv)
                     return 73;
                 }
                 if (fixtureKeepsAValueInR11() != expected) {
-                    std::cerr << "the r11 fixture does not do what it did before\n";
+                    std::cerr << "the r11 fixture no longer returns its earlier result\n";
                     return 74;
                 }
             }
@@ -549,7 +549,7 @@ int main(int argc, char** argv)
             }
             // The reason has to be the one that applies to a call, and not a
             // sentence true of some other refused form.
-            if (callWhy.find("calls somewhere and comes back") == std::string::npos
+            if (callWhy.find("calls another function and returns") == std::string::npos
                 || callWhy.find("return address inside") == std::string::npos) {
                 std::cerr << "refused for the wrong reason: " << callWhy << '\n';
                 return 76;
@@ -659,12 +659,12 @@ int main(int argc, char** argv)
             return 126;
         }
         if (!fixtureHasLandingPad && plan.patchAddress != plan.entry) {
-            std::cerr << "with no landing pad the plan should start at the entry itself\n";
+            std::cerr << "without a landing pad the plan should start at the entry itself\n";
             return 127;
         }
 
         if (fixtureAddsOne(10) != 11) {
-            std::cerr << "the fixture does not do what it says before anything is moved\n";
+            std::cerr << "the fixture's result differs from its description before any instruction is moved\n";
             return 56;
         }
 
@@ -710,7 +710,7 @@ int main(int argc, char** argv)
         // that one.
         why.clear();
         if (runtime_agent::restoreRelocatedPrologue(moved, quiet, *writer, why)
-            || why.find("no longer holds what installing wrote") == std::string::npos) {
+            || why.find("has changed since the install wrote it") == std::string::npos) {
             std::cerr << "a record whose entry had already been restored was used again: "
                       << why << '\n';
             return 108;
@@ -851,14 +851,14 @@ int main(int argc, char** argv)
             return 62;
         }
         if (!counterPlan.adjustedRipRelative) {
-            std::cerr << "the plan did not notice the operand that names its address as a "
-                         "distance, so this test proves nothing\n";
+            std::cerr << "the plan did not notice the operand that gives its address as a "
+                         "distance, so this test does not exercise the case\n";
             return 63;
         }
 
         fixtureCounterStorage = 41;
         if (fixtureCounter() != 42) {
-            std::cerr << "the counter fixture does not do what it says\n";
+            std::cerr << "the counter fixture's result differs from its description\n";
             return 64;
         }
 
@@ -904,7 +904,7 @@ int main(int argc, char** argv)
                 reinterpret_cast<int (*)(int)>(::dlsym(far, "farAddsOne"));
             auto* const farCalls = static_cast<int*>(::dlsym(far, "farReplacementCalls"));
             if (farAddsOne == nullptr || farCalls == nullptr) {
-                std::cerr << "the far module does not export what this test needs\n";
+                std::cerr << "the far module does not export the symbols needed by this test\n";
                 return 81;
             }
 
@@ -918,8 +918,8 @@ int main(int argc, char** argv)
             const std::intptr_t distance = replacementAt - entryAt;
             const std::intptr_t reach = 0x7FFFFFFF;
             if (distance <= reach && distance >= -reach) {
-                std::cerr << "the far module landed within a thirty-two bit jump of the "
-                             "target, so this test would prove nothing\n";
+                std::cerr << "the far module was mapped within a thirty-two bit jump of the "
+                             "target, so this test would not exercise the far case\n";
                 return 82;
             }
 
@@ -952,7 +952,7 @@ int main(int argc, char** argv)
 
             const auto farOriginal = reinterpret_cast<int (*)(int)>(farMoved.original);
             if (farOriginal(10) != 11) {
-                std::cerr << "the copy does not run what the function did\n";
+                std::cerr << "the copy does not behave as the function did\n";
                 return 87;
             }
 
@@ -978,8 +978,8 @@ int main(int argc, char** argv)
             auto** const farChainTo =
                 static_cast<int (**)(void)>(::dlsym(far, "farChainTo"));
             if (farCounter == nullptr || farChained == nullptr || farChainTo == nullptr) {
-                std::cerr << "the far module does not export what the ownership test "
-                             "needs\n";
+                std::cerr << "the far module does not export the symbols needed by the "
+                             "ownership test\n";
                 return 90;
             }
 
@@ -998,7 +998,7 @@ int main(int argc, char** argv)
                 "fixtureCounter",
                 "the self-test writes before anything can reach the target");
             if (!relocated.installRelocatedGateway(counterPlan, admission, quiet, why)) {
-                std::cerr << "installing a gateway on an entry with no prepared area "
+                std::cerr << "installing a gateway on an entry without a prepared area "
                              "failed: " << why << '\n';
                 return 92;
             }
@@ -1023,7 +1023,7 @@ int main(int argc, char** argv)
                     reinterpret_cast<void*>(&fixtureCounterStorage);
                 if (relocated.bind(notAFunction, 7, padless, padError)
                     || padError.empty()) {
-                    std::cerr << "a replacement with no landing pad was accepted for an "
+                    std::cerr << "a replacement without a landing pad was accepted for an "
                                  "entry reached indirectly\n";
                     return 105;
                 }
@@ -1044,7 +1044,7 @@ int main(int argc, char** argv)
             // A binding reports the copy of the moved instructions as the
             // original, and the copy behaves like the original function.
             if (reinterpret_cast<int (*)(void)>(farBinding.original)() != 42) {
-                std::cerr << "the original a binding names does not run the function\n";
+                std::cerr << "the original recorded by a binding does not run the function\n";
                 return 104;
             }
 
@@ -1131,7 +1131,7 @@ int main(int argc, char** argv)
         // The refusal did not write anything, so the function is unchanged.
         const CubeStepOutput untouched = cube_step_builtin(&input);
         if (!approximatelyEqual(untouched.angle_degrees, before.angle_degrees)) {
-            std::cerr << "a refused replacement changed what the function does\n";
+            std::cerr << "a refused replacement changed the function's behavior\n";
             return 34;
         }
     }
@@ -1152,7 +1152,7 @@ int main(int argc, char** argv)
 
         const auto observed = runtime_agent::observedThreadCount();
         if (!observed.has_value() || *observed < 2) {
-            std::cerr << "the worker thread was not observed, so the refusal proves nothing\n";
+            std::cerr << "the worker thread was not observed, so the refusal does not test the case\n";
             keepRunning.store(false, std::memory_order_release);
             worker.join();
             return 33;
@@ -1246,7 +1246,7 @@ int main(int argc, char** argv)
         return 21;
     }
     if (patches.state() != runtime_agent::PatchState::GatewayOriginal) {
-        std::cerr << "rollback did not leave the gateway naming its continuation\n";
+        std::cerr << "rollback did not leave the gateway pointing at its continuation\n";
         return 22;
     }
     const CubeStepOutput after = cube_step_builtin(&input);
@@ -1302,8 +1302,8 @@ int main(int argc, char** argv)
 
     std::cout << "PASS: " << patch->name_utf8
               << " selected and deselected through a permanent gateway; the GOT and"
-                 " relocated-prologue checks passed; an unaccounted-thread refusal changed"
-                 " nothing\n";
+                 " relocated-prologue checks passed; an unaccounted-thread refusal left"
+                 " the code unchanged\n";
     // Intentionally do not dlclose: the running application does not unload
     // modules either.
     return 0;

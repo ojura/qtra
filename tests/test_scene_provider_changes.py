@@ -30,7 +30,7 @@ def tearDownModule() -> None:
     fixture.tearDownModule()
 
 
-@unittest.skipUnless(fixture.CAN_DRAW, "no display can be had on this machine")
+@unittest.skipUnless(fixture.CAN_DRAW, "this machine does not provide a display")
 class SceneProviderChanges(unittest.TestCase):
     def setUp(self) -> None:
         if not PROBE.exists():

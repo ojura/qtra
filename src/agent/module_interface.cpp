@@ -59,7 +59,7 @@ bool recordText(const QString& path, QByteArray& bytes, QString& absence)
     }
     std::string text;
     if (!file.section(sectionName, text)) {
-        absence = QStringLiteral("%1 contains no interface record").arg(path);
+        absence = QStringLiteral("%1 does not contain an interface record").arg(path);
         return false;
     }
     bytes = QByteArray::fromStdString(text);
@@ -221,7 +221,7 @@ InterfaceVerdict compareInterfaces(const InterfaceRecord& module,
     verdict.reason = QStringLiteral("the %1 headers both were compiled with agree")
                          .arg(verdict.compared);
     if (!verdict.accepted.isEmpty()) {
-        verdict.reason += QStringLiteral(", except %1, whose difference the load accepts")
+        verdict.reason += QStringLiteral(", except %1, a difference accepted by the load")
                               .arg(verdict.accepted.join(QStringLiteral(", ")));
     }
     return verdict;
@@ -273,11 +273,11 @@ QString interfaceRefusal(const InterfaceRecord& module,
         names.append(shown.section(QLatin1Char(' '), 0, 0));
     }
     return preamble + QStringLiteral(
-        " Two ways let it into this process as it runs. Build it against this process's "
-        "interface, which puts the headers this process was built from first on the search "
+        " It can be loaded into this running process in two ways. Build it against this process's "
+        "interface: the build then puts this process's own headers first on the search "
         "path (a module whose own source needs a newer header then fails to compile): in the "
         "checkout it was built in, %1. Or, where the difference is judged harmless, load it with "
-        "acceptHeaders naming %2 (agentctl.py reload --accept-header for each).")
+        "acceptHeaders listing %2 (agentctl.py reload --accept-header for each).")
         .arg(command, names.join(QStringLiteral(", ")));
 }
 

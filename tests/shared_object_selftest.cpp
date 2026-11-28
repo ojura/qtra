@@ -80,7 +80,7 @@ int main(int argc, char** argv)
     expect(Thing::acquire(host, second) == thing, "a second join finds the same object");
     expect(joinsOf(name) == 2 && entries() == 1, "the index holds one entry with two joins");
     expect(!qtra::joins().isEmpty() && qtra::joins().first().path == qtra::joiningModulePath<Thing>(),
-           "a join names the joining file");
+           "a join records the joining file");
 
     first->disconnect();
     delete first;

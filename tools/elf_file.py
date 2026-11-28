@@ -246,7 +246,7 @@ def file_offset(data: bytes, symbol: Symbol) -> int:
     it."""
     section = sections(data)[symbol.section]
     if section.type == SHT_NOBITS:
-        raise ElfError(f"{symbol.name} is in {section.name or 'a section'} that has no bytes in the file: "
+        raise ElfError(f"{symbol.name} is in {section.name or 'a section'} that does not have bytes in the file: "
                        "its value is made at load time")
     return section.offset + symbol.value - section.address
 

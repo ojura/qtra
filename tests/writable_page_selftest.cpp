@@ -139,7 +139,7 @@ int main()
     std::string why;
     if (!runtime_agent::resolvePatchSite(reinterpret_cast<void*>(&cube_step_builtin),
                                          runtime_agent::patchAreaBytes, site, why)) {
-        std::printf("  skip  this build prepared no area: %s\n", why.c_str());
+        std::printf("  skip  this build did not prepare an area: %s\n", why.c_str());
         return 0;
     }
 
@@ -176,7 +176,7 @@ int main()
         std::string staging;
         check(!faulted.installGateway(site, staged, awkward, staging),
               "a site that stops being usable only while parked is refused");
-        check(!staging.empty(), "and the refusal says something rather than nothing");
+        check(!staging.empty(), "and the refusal has a reason");
         check(staging.find("usable again now") != std::string::npos,
               staging.empty() ? "and says the reason did not last" : staging.c_str());
         check(runtime_agent::siteAcceptsGateway(site),
@@ -190,9 +190,9 @@ int main()
           error.empty() ? "and says the page was left writable" : error.c_str());
 
     const runtime_agent::PatchStatus installed = faulted.status();
-    check(installed.mappingLeftWritable, "which the status reports");
+    check(installed.mappingLeftWritable, "and the status reports it");
     check(installed.state == runtime_agent::PatchState::GatewayOriginal,
-          "with the entry holding a gateway that names its continuation");
+          "with the entry holding a gateway that points at its continuation");
     check(installed.installedUnder.has_value()
               && installed.installedUnder->provider() == std::string(quiet.name()),
           "and what admitted the write kept with it");

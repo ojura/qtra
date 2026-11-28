@@ -89,7 +89,7 @@ class FakeBuild:
         self.root = Path(folder.name)
         self.binary = self.root / HOST.name
         self.folder = coverage_folder(BUILD)
-        case.assertTrue(self.folder, "the build's cache names no RUNTIME_AGENT_COVERAGE_FOLDER")
+        case.assertTrue(self.folder, "the build's cache does not set RUNTIME_AGENT_COVERAGE_FOLDER")
         (self.root / "CMakeCache.txt").write_text(f"RUNTIME_AGENT_COVERAGE_FOLDER:STRING={self.folder}\n")
         shutil.copy2(host_for_tests(HOST), self.binary)
         self.build_id = read_build_id(self.binary)
@@ -118,7 +118,7 @@ class FakeBuild:
 class TestHostsRunACopy(unittest.TestCase):
     def setUp(self) -> None:
         if not HOST.is_file():
-            self.skipTest(f"this build has no host at {HOST}")
+            self.skipTest(f"this build does not have a host at {HOST}")
 
     def test_a_build_still_writing_the_host_is_waited_for_and_the_copy_named(self) -> None:
         build = FakeBuild(self)
@@ -223,7 +223,7 @@ class CopiesOfEndedRuns(unittest.TestCase):
 
     def test_the_first_call_removes_ended_runs_copies_that_no_process_maps(self) -> None:
         if not HOST.is_file():
-            self.skipTest(f"this build has no host at {HOST}")
+            self.skipTest(f"this build does not have a host at {HOST}")
         private_display.test_host_root().mkdir(mode=0o700, exist_ok=True)
         ended = self.copy_folder(self.owner(ended=True))
         (ended / HOST.name).write_bytes(b"a copy")

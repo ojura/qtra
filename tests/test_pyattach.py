@@ -95,7 +95,7 @@ class PyAttach(unittest.TestCase):
     def test_a_refused_attach_says_what_would_allow_it(self):
         scope = int(Path("/proc/sys/kernel/yama/ptrace_scope").read_text())
         if scope != 1 or os.geteuid() == 0:
-            self.skipTest("needs kernel.yama.ptrace_scope 1 and no CAP_SYS_PTRACE")
+            self.skipTest("needs kernel.yama.ptrace_scope 1 and a process without CAP_SYS_PTRACE")
         process, _ = self.start("private")
         with self.assertRaisesRegex(RuntimeError, "PR_SET_PTRACER.*--via"):
             pyattach.attach(process.pid, self.root / "probe.py", {"out": str(self.root / "never.json")})

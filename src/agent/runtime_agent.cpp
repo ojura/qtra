@@ -885,7 +885,7 @@ void RuntimeAgent::dispatchToLayers(LayeredRequest& request, const QJsonObject& 
             }
         }
         sendError(request.client, request.requestId, QStringLiteral("command_unanswered"),
-                  QStringLiteral("%1 has no handler below the layer that handed it on")
+                  QStringLiteral("%1 does not have a handler below the layer that passed it on")
                       .arg(request.name));
         return;
     }
@@ -1054,7 +1054,7 @@ void RuntimeAgent::handleObjectInvoke(QLocalSocket* socket,
     }
     if (!invoked) {
         sendError(socket, requestId, QStringLiteral("invoke_failed"),
-                  QStringLiteral("no invokable zero-argument method named %1")
+                  QStringLiteral("there is no invokable zero-argument method called %1")
                       .arg(QString::fromUtf8(methodName)));
         return;
     }
@@ -1519,7 +1519,7 @@ void RuntimeAgent::handleSnippetRelease(QLocalSocket* socket,
     // distinction is the reason for declaring a release in the descriptor.
     if (!module->declaresRelease()) {
         sendError(socket, requestId, QStringLiteral("no_release_declared"),
-                  QStringLiteral("this module declares no release entry point"));
+                  QStringLiteral("this module does not declare a release entry point"));
         return;
     }
 
@@ -1589,11 +1589,11 @@ void RuntimeAgent::handleSnippetRelease(QLocalSocket* socket,
                 : module->lastTarget.data();
             if (target == nullptr) {
                 sendError(socket, requestId, QStringLiteral("recorded_target_gone"),
-                          QStringLiteral("the object this module last %1 on no longer "
+                          QStringLiteral("the target of this module's last %1 no longer "
                                          "exists; pass a target explicitly")
                               .arg(executorSource == QStringLiteral("attempted")
-                                       ? QStringLiteral("attempted to run")
-                                       : QStringLiteral("ran")));
+                                       ? QStringLiteral("attempted run")
+                                       : QStringLiteral("run")));
                 return;
             }
         }
@@ -1634,7 +1634,7 @@ void RuntimeAgent::handleStashGet(QLocalSocket* socket,
     if (found == m_stash.constEnd()) {
         lock.unlock();
         sendError(socket, requestId, QStringLiteral("stash_key_not_found"),
-                  QStringLiteral("no stash entry under that key"));
+                  QStringLiteral("there is no stash entry under that key"));
         return;
     }
     const QJsonObject result{
@@ -1988,7 +1988,7 @@ QObject* RuntimeAgent::resolveObject(const QJsonObject& parameters, QString& err
         if (QObject* object = m_registry.byObjectName(name); object != nullptr) {
             return object;
         }
-        error = QStringLiteral("no QObject named %1").arg(name);
+        error = QStringLiteral("there is no QObject named %1").arg(name);
         return nullptr;
     }
     if (parameters.contains(QStringLiteral("id"))) {
@@ -1999,7 +1999,7 @@ QObject* RuntimeAgent::resolveObject(const QJsonObject& parameters, QString& err
                 return object;
             }
         }
-        error = QStringLiteral("no live QObject with id %1").arg(id);
+        error = QStringLiteral("there is no live QObject with id %1").arg(id);
         return nullptr;
     }
     error = QStringLiteral("objectName or id is required");

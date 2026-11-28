@@ -432,7 +432,7 @@ bool installPillow(CubeWidget* cube, const RuntimeAgentHost* host, QString& erro
     state->gl = QOpenGLVersionFunctionsFactory::get<QOpenGLFunctions_3_3_Core>(state->owner);
     if (state->gl == nullptr) {
         delete state;
-        error = QStringLiteral("no OpenGL 3.3 core function table for this context");
+        error = QStringLiteral("this context does not have an OpenGL 3.3 core function table");
         return false;
     }
     state->gl->initializeOpenGLFunctions();
@@ -484,7 +484,7 @@ bool installPillow(CubeWidget* cube, const RuntimeAgentHost* host, QString& erro
         state->indexBuffer.destroy();
         delete state;
         error = QStringLiteral("floats %1..%2 of the widget's mesh are already displaced by "
-                               "\"%3\"; saving what it wrote as the originals would lose them")
+                               "\"%3\"; saving the values written by that module as the originals would lose the real originals")
                     .arg(claim.offsetFloats)
                     .arg(claim.offsetFloats + claim.lengthFloats)
                     .arg(claim.owner);
@@ -504,7 +504,7 @@ bool installPillow(CubeWidget* cube, const RuntimeAgentHost* host, QString& erro
         state->vertexBuffer.destroy();
         state->indexBuffer.destroy();
         delete state;
-        error = QStringLiteral("the region is still collapsed although no module claims it, "
+        error = QStringLiteral("the region is still collapsed although it is unclaimed, "
                                "so its original vertices are already lost; saving these "
                                "zeros would record the loss as the originals");
         return false;
@@ -525,10 +525,10 @@ bool installPillow(CubeWidget* cube, const RuntimeAgentHost* host, QString& erro
         state->vertexBuffer.destroy();
         state->indexBuffer.destroy();
         error = QStringLiteral("the originals for this region could not be recorded: %1 "
-                               "belongs to another snippet. Nothing claims the region, so "
-                               "that entry describes a displacement no longer in effect and "
-                               "is safe for the driver to stash.drop, which is the judgement "
-                               "this refuses to make on its own")
+                               "belongs to another snippet. The region is unclaimed, so "
+                               "that entry describes a displacement no longer in effect, and "
+                               "the driver may remove it with stash.drop; this module does not "
+                               "make that judgement on its own")
                     .arg(QString::fromUtf8(state->stashKey));
         delete state;
         return false;
@@ -583,7 +583,7 @@ void removePillow(CubeWidget* cube, const RuntimeAgentHost* host)
         lastRemovalNote = stillOurs
             ? QStringLiteral("the widget's original 36 vertices are back")
             : QStringLiteral("the widget's vertices were left alone: they no longer hold the "
-                             "zeros written by this module, so something else has changed them");
+                             "zeros written by this module, so another writer has changed them");
     } else {
         lastRemovalNote = QStringLiteral("the widget's vertex buffer could not be read back, so its "
                                          "original vertices were not written back and the "
@@ -690,7 +690,7 @@ void release(const RuntimeAgentHost* host)
     }
     if (pillow == nullptr) {
         host->complete_json(host->invocation_context,
-                            "{\"removed\":false,\"note\":\"nothing was installed\"}");
+                            "{\"removed\":false,\"note\":\"the module was not installed\"}");
         return;
     }
     if (!scene_toggle::ownContextIsCurrent(cube)) {
@@ -720,7 +720,7 @@ void run(const RuntimeAgentHost* host)
     QOpenGLContext* context = QOpenGLContext::currentContext();
     if (context == nullptr) {
         host->fail(host->invocation_context,
-                   "no OpenGL context is current; use executor=render");
+                   "there is no current OpenGL context; use executor=render");
         return;
     }
 
@@ -742,7 +742,7 @@ void run(const RuntimeAgentHost* host)
         if (pillow == nullptr) {
             complete(QJsonObject{
                 {QStringLiteral("restored"), false},
-                {QStringLiteral("note"), QStringLiteral("no pillow was installed")},
+                {QStringLiteral("note"), QStringLiteral("the pillow was not installed")},
             });
             return;
         }

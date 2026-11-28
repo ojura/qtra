@@ -27,9 +27,9 @@ CoverageDecision readCoverageManifest(const QString& manifestPath,
     QFile file(manifestPath);
     if (!file.exists() || !file.open(QIODevice::ReadOnly)) {
         decision.reason = QStringLiteral(
-            "no coverage manifest at %1, so nothing recorded whether replacing this "
-            "function reaches every call. Build with PATCH_READY=ON, which keeps the "
-            "split debug information and clone dumps that decision needs")
+            "there is no coverage manifest at %1, so the build did not record whether replacing this "
+            "function reaches every call. Build with PATCH_READY=ON: it keeps the "
+            "split debug information and the clone dumps needed for that decision")
             .arg(manifestPath);
         return decision;
     }
@@ -77,8 +77,8 @@ CoverageDecision readCoverageManifest(const QString& manifestPath,
     if (decision.target != target) {
         decision.allow = false;
         decision.reason = decision.target.isEmpty()
-            ? QStringLiteral("the coverage manifest for build %1 records nothing about %2, so "
-                             "nothing established whether replacing it reaches every call")
+            ? QStringLiteral("the coverage manifest for build %1 does not mention %2, so it is not "
+                             "established whether replacing it reaches every call")
                   .arg(decision.manifestBuildId, target)
             : QStringLiteral("the coverage manifest decided about %1, and this is a request "
                              "about %2")
@@ -130,7 +130,7 @@ bool admitsReplacementEffect(const CoverageDecision& decision,
         if (acceptIncompleteCoverage) {
             return true;
         }
-        error = QStringLiteral("%1. Accept incomplete coverage to proceed anyway, which "
+        error = QStringLiteral("%1. Accepting incomplete coverage proceeds anyway and "
                                "installs a replacement that may not reach every caller")
                     .arg(decision.reason);
         return false;
@@ -152,8 +152,8 @@ bool authorizesLiveTextWrite(const CoverageDecision& decision, QString& error)
     // the run did not exercise.
     if (!decision.authorizesRequestBoundary) {
         error = QStringLiteral(
-            "the recorded claim about which threads reach this function is %1, which "
-            "does not support writing its entry while the process runs. Only a proved "
+            "the recorded claim about which threads reach this function is %1, and that "
+            "claim does not support writing its entry while the process runs. Only a proved "
             "or declared claim does")
             .arg(decision.domainStrength.isEmpty() ? QStringLiteral("absent")
                                                    : decision.domainStrength);

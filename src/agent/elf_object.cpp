@@ -97,7 +97,7 @@ bool parseFunctionRequest(const std::string_view symbol, const std::string_view 
     if (isHexText(object)) {
         if (!parseNumber(object, number) || number == 0) {
             error = "object " + std::string(object)
-                + " is not an address: name the object by 0x and hexadecimal digits of an address "
+                + " is not an address: identify the object by 0x and the hexadecimal digits of an address "
                   "inside it, or by the path it was loaded from";
             return false;
         }
@@ -180,7 +180,7 @@ void ElfFile::parse()
                                      raw.sh_entsize});
     }
     if (header.e_shstrndx >= m_sections.size()) {
-        m_error = m_name + " has no readable section names";
+        m_error = m_name + " does not have readable section names";
         m_sections.clear();
         return;
     }
@@ -502,7 +502,7 @@ std::vector<ElfSymbol> separateSymbols(const ElfFile& runtime, const std::string
         const std::string companionId = companion.buildId();
         if (companionId != buildId) {
             tried += "; " + path + ": build ID mismatch (file "
-                + (companionId.empty() ? "has no build ID" : companionId) + ", loaded " + buildId + ")";
+                + (companionId.empty() ? "does not have a build ID" : companionId) + ", loaded " + buildId + ")";
             continue;
         }
         if (link && companion.debugLinkCrc() != link->crc) {
@@ -511,7 +511,7 @@ std::vector<ElfSymbol> separateSymbols(const ElfFile& runtime, const std::string
         }
         auto symbols = companion.symbols(".symtab");
         if (symbols.empty()) {
-            tried += "; " + path + ": no readable .symtab";
+            tried += "; " + path + ": the .symtab could not be read";
             continue;
         }
         openedBy = how + " debug file " + path;
@@ -532,7 +532,7 @@ std::shared_ptr<const LoadedObject> readObject(const ImageSearch& image, const s
     const Mapping mapping = mappingAt(address);
     object->path = mapping.found ? mapping.path : image.name;
     if (!mapping.found) {
-        object->readError = "no line of /proc/self/maps contains this address";
+        object->readError = "/proc/self/maps does not list a mapping that contains this address";
         return object;
     }
     std::string openedBy;
@@ -551,8 +551,8 @@ std::shared_ptr<const LoadedObject> readObject(const ImageSearch& image, const s
     const std::string fileBuildId = file.buildId();
     if (image.buildId.empty() || fileBuildId != image.buildId) {
         object->readError = image.buildId.empty()
-            ? mapping.path + " has no build-id note in its loaded image, so the file read cannot be "
-                  "shown to be the one mapped; linking it with a build id (-Wl,--build-id) supplies it"
+            ? mapping.path + " does not have a build-id note in its loaded image, so the file read cannot be "
+                  "shown to be the one mapped; linking it with a build id (-Wl,--build-id) provides one"
             : mapping.path + " has build id " + (fileBuildId.empty() ? "(none)" : fileBuildId)
                   + " and the loaded image " + image.buildId
                   + ": the file was rewritten in place since it was mapped";
@@ -566,7 +566,7 @@ std::shared_ptr<const LoadedObject> readObject(const ImageSearch& image, const s
         std::string tried;
         symbols = separateSymbols(file, mapping.path, image.buildId, openedBy, tried);
         if (symbols.empty()) {
-            object->readError = mapping.path + " has no .symtab. Separate debug lookup tried"
+            object->readError = mapping.path + " does not have a .symtab. Separate debug lookup tried"
                 + tried + ". Supply a matching debug file or build without stripping";
             return object;
         }
@@ -653,7 +653,7 @@ bool readImageRanges(const void* object, const std::vector<ImageRange>& ranges, 
     search.address = reinterpret_cast<std::uintptr_t>(object);
     ::dl_iterate_phdr(&visitImage, &search);
     if (!search.found) {
-        error = "the address " + hexNumber(search.address) + " is in no object the loader mapped";
+        error = "the address " + hexNumber(search.address) + " is not inside any object mapped by the loader";
         return false;
     }
     // Find each address in the file: the loadable segment holding it, within
@@ -695,7 +695,7 @@ bool readImageRanges(const void* object, const std::vector<ImageRange>& ranges, 
     const bool mainProgram = search.bias == first.bias && search.name.empty();
     const Mapping mapping = mappingAt(search.address);
     if (!mapping.found) {
-        error = "no line of /proc/self/maps contains " + hexNumber(search.address);
+        error = "/proc/self/maps does not list a mapping that contains " + hexNumber(search.address);
         return false;
     }
     std::string openedBy;
@@ -709,7 +709,7 @@ bool readImageRanges(const void* object, const std::vector<ImageRange>& ranges, 
     if (!file.valid() || search.buildId.empty() || file.buildId() != search.buildId) {
         error = !file.valid() ? file.error()
                               : mapping.path + " is not the file the loaded image was mapped from "
-                                               "(its build id differs, or the image has none)";
+                                               "(its build id differs, or the image does not have one)";
         ::close(descriptor);
         return false;
     }
@@ -722,7 +722,7 @@ bool readImageRanges(const void* object, const std::vector<ImageRange>& ranges, 
         if (held == segments.loads.end()
             || ::pread(descriptor, output, size, static_cast<off_t>(held->offset + (address - held->from)))
                 != static_cast<ssize_t>(size)) {
-            error = "the file holds no bytes for " + hexNumber(address);
+            error = "the file does not hold bytes for " + hexNumber(address);
             ::close(descriptor);
             return false;
         }
@@ -765,7 +765,7 @@ std::shared_ptr<const LoadedObject> loadedObjectAt(const void* address, std::str
     search.address = reinterpret_cast<std::uintptr_t>(address);
     ::dl_iterate_phdr(&visitImage, &search);
     if (!search.found) {
-        error = "the address " + hexNumber(search.address) + " is in no object the loader mapped";
+        error = "the address " + hexNumber(search.address) + " is not inside any object mapped by the loader";
         return nullptr;
     }
     // dl_iterate_phdr reports the main program first and with an empty name.
@@ -821,7 +821,7 @@ bool functionAt(const void* address, FunctionSymbol& function, std::string& erro
                 return false;
             }
             if (symbol->st_size == 0) {
-                error = "the symbol '" + name + "' records no size, so where its body ends is unknown "
+                error = "the symbol '" + name + "' does not record a size, so the end of its body is unknown "
                         "and it cannot be swept for branches into the bytes that would be taken";
                 return false;
             }
@@ -847,13 +847,13 @@ bool functionAt(const void* address, FunctionSymbol& function, std::string& erro
     }
     const LoadedObject& object = *function.object;
     if (!object.readError.empty()) {
-        error = "no dynamic symbol names this address, and the .symtab of " + objectName(object)
+        error = "the dynamic symbols do not include this address, and the .symtab of " + objectName(object)
             + " was not read: " + object.readError;
         return false;
     }
     if (!object.hasSymtab) {
-        error = objectName(object) + " has no .symtab: it was stripped, and no dynamic symbol names this "
-            "address. Building it without stripping supplies the local functions' names and sizes";
+        error = objectName(object) + " does not have a .symtab: it was stripped, and the dynamic symbols do not include this "
+            "address. Building it without stripping provides the local functions' names and sizes";
         return false;
     }
     const std::uint64_t value = reinterpret_cast<std::uintptr_t>(address) - object.bias;
@@ -875,14 +875,14 @@ bool functionAt(const void* address, FunctionSymbol& function, std::string& erro
     if (atEntry == nullptr) {
         if (sizeless != nullptr) {
             error = "the symbol '" + sizeless->name + "' in the .symtab of " + objectName(object)
-                + " records no size, so where its body ends is unknown and it cannot be swept";
+                + " does not record a size, so the end of its body is unknown and it cannot be swept";
         } else if (inside != nullptr) {
             error = "this address is inside '" + inside->name + "' (.symtab of " + objectName(object) + "), "
                 + hexNumber(value - inside->value) + " bytes past its entry at offset "
                 + hexNumber(inside->value) + ", and what would be patched is that entry and not what was asked for";
         } else {
             error = "this address, offset " + hexNumber(value) + " in " + objectName(object)
-                + ", is in no function of its .symtab";
+                + ", is not inside any function of its .symtab";
         }
         return false;
     }
@@ -973,13 +973,13 @@ bool resolveFunction(const FunctionQuery& query, FunctionSymbol& function, std::
         return false;
     }
     if (!object->readError.empty()) {
-        error = "no dynamic symbol is called " + query.name + ", and the .symtab of " + objectName(*object)
+        error = "there is no dynamic symbol called " + query.name + ", and the .symtab of " + objectName(*object)
             + " was not read: " + object->readError;
         return false;
     }
     if (!object->hasSymtab) {
-        error = "no dynamic symbol is called " + query.name + ", and " + objectName(*object)
-            + " has no .symtab: it was stripped. Building it without stripping supplies the local "
+        error = "there is no dynamic symbol called " + query.name + ", and " + objectName(*object)
+            + " does not have a .symtab: it was stripped. Building it without stripping provides the local "
               "functions' names and sizes";
         return false;
     }
@@ -992,7 +992,7 @@ bool resolveFunction(const FunctionQuery& query, FunctionSymbol& function, std::
     if (candidates.empty()) {
         error = "neither the dynamic symbols nor the .symtab of " + objectName(*object)
             + " have a function called " + query.name
-            + (wholeProcess ? ". A local function of a loaded module is found by naming that module as "
+            + (wholeProcess ? ". A local function of a loaded module is found when the module is given as "
                               "the object: the path it was loaded from, its handle, or an address inside it"
                             : "");
         return false;
@@ -1013,10 +1013,10 @@ bool resolveFunction(const FunctionQuery& query, FunctionSymbol& function, std::
             list += (list.empty() ? "" : "; ") + describeSymbol(*candidate);
         }
         error = (query.offset.has_value()
-                     ? "no function called " + query.name + " is at offset " + hexNumber(*query.offset)
+                     ? "there is no function called " + query.name + " at offset " + hexNumber(*query.offset)
                      : std::to_string(candidates.size()) + " functions are called " + query.name)
             + " in the .symtab of " + objectName(*object) + ": " + list
-            + ". Name the one meant by its offset";
+            + ". Choose one of them by its offset";
         return false;
     }
     return functionAt(reinterpret_cast<const void*>(object->bias + chosen->value), function, error);

@@ -166,7 +166,7 @@ bool SpinAndDrain::usableAt(const void* address, const std::size_t size, std::st
     }
     if (first.length < 2) {
         error = "the first instruction at the entry is one byte long, so a thread that has "
-                "just executed it stands inside the two bytes the spin would occupy. A "
+                "just executed it has its instruction pointer inside the two bytes to be occupied by the spin. A "
                 "target whose callers all run on the patching thread can be written at a "
                 "request boundary instead (declare it with the coverage manifest's caller "
                 "domain), and a process whose threads all accept the stop signal can be "

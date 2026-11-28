@@ -256,7 +256,7 @@ def load_graph(coverage_dir: pathlib.Path, build: str) -> dict[str, Any]:
         return json.loads(path.read_text())
     except (OSError, ValueError) as exc:
         raise FileNotFoundError(
-            f"no inline graph for build {build} at {path}: the build analysed with "
+            f"there is no inline graph for build {build} at {path}: a build analysed with "
             f"PATCH_READY writes one beside its coverage manifest ({exc})") from exc
 
 
@@ -353,8 +353,8 @@ def compute_set(image: HostImage,
 
     if target not in functions and not image.lookup(target):
         refusals.append(Refusal(target, "neither the build's inline graph nor the binary "
-                                "names this function", "name a function by its "
-                                "symbol as the binary has it"))
+                                "refers to this function", "give a function by its "
+                                "symbol in the binary"))
         return InlineSet(target, image.build_id or "", [], [], refusals, None)
 
     order = {file: position for position, file in enumerate(image.link_order)}
@@ -393,7 +393,7 @@ def compute_set(image: HostImage,
             symbol = globals_[0]
             index = kept_object(name, hint)
             if index is None:
-                refusals.append(Refusal(name, "no object of this build defines it, so "
+                refusals.append(Refusal(name, "the objects of this build do not define it, so "
                                         "there is no compile context to rebuild it from",
                                         "build with PATCH_READY so the inline graph "
                                         "records the objects"))
@@ -460,7 +460,7 @@ def compute_set(image: HostImage,
             caller = use.function
             if caller is None:
                 continue
-            work.append((caller, index, f"calls {name}, which is rebuilt"))
+            work.append((caller, index, f"calls {name}, a function being rebuilt"))
 
     location = functions.get(target, {}).get("at")
     unique: list[Refusal] = []
@@ -480,7 +480,7 @@ def entry_refusals(client: Any, members: Iterable[Member]) -> list[Refusal]:
     for answer in client.request("patch.check", {"symbols": names}) if names else []:
         if answer.get("code", 0) != 0:
             refusals.append(Refusal(answer.get("symbol") or "?", answer.get("error", ""),
-                                    "the core names what would reach it in the reason"))
+                                    "the core's reason gives the route that would reach it"))
     return refusals
 
 
@@ -492,8 +492,8 @@ def refusal_class(refusal: Refusal) -> str:
         return "a local holder's address is taken"
     if "one byte long" in reason:
         return "an entry's first instruction is one byte long"
-    if "branches somewhere named as a distance" in reason:
-        return "an entry's opening instructions include a relative branch with no four-byte form"
+    if "branches to a target given as a distance" in reason:
+        return "an entry's opening instructions include a relative branch without a four-byte form"
     if "cannot be moved" in reason:
         match = re.search(r"cannot be moved \((.*?)\)\. Compiling", reason)
         return "an entry's opening instructions cannot be moved: " + (
@@ -582,7 +582,7 @@ def host_evidence(client: Any) -> tuple[HostImage, dict[str, Any], dict[str, Any
     try:
         manifest = json.loads(manifest_path.read_text())
     except (OSError, ValueError) as exc:
-        raise FileNotFoundError(f"no coverage manifest at {manifest_path}: {exc}") from exc
+        raise FileNotFoundError(f"there is no coverage manifest at {manifest_path}: {exc}") from exc
     return image, graph, manifest, hello
 
 

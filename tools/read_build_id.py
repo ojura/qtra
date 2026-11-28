@@ -64,7 +64,7 @@ def read_build_id(path: Path) -> str:
                 return desc.hex()
 
     raise BuildIdError(
-        f"{path} carries no GNU build id note; link with --build-id to produce one"
+        f"{path} does not contain a GNU build id note; link with --build-id to produce one"
     )
 
 

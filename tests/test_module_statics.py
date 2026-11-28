@@ -96,7 +96,7 @@ class ModuleStatics(unittest.TestCase):
         if not BINARY.exists():
             raise AssertionError(f"build the host first: {BINARY}")
         if cls.display.start() is None:
-            raise unittest.SkipTest("no display of our own could be started")
+            raise unittest.SkipTest("a private display could not be started")
         cls.addClassCleanup(cls.display.stop)
 
     def setUp(self) -> None:

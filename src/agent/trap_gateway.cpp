@@ -218,8 +218,8 @@ bool trapSite(void* const entry, const TrapEvidence& evidence, std::uint8_t*& at
     if (!decoded.movable || decoded.ripRelative || decoded.relativeBranch
         || decoded.transfersControl) {
         error = "the first instruction cannot be moved into the copy that runs the original "
-                "(it is not an approved form, names an address as a distance from itself, "
-                "or hands control on)";
+                "(it is not an approved form, gives an address as a distance from itself, "
+                "or passes control on)";
         return false;
     }
 
@@ -244,8 +244,8 @@ bool trapSite(void* const entry, const TrapEvidence& evidence, std::uint8_t*& at
         if (!decodeInstruction(bytes + offset, function.size - offset, swept, why)) {
             error = "sweeping the body for a jump back to the first instruction stopped at offset "
                 + std::to_string(offset) + ": " + why
-                + ". Without a complete sweep nothing shows that no loop returns to the "
-                  "instruction the INT3 would replace";
+                + ". Without a complete sweep, the agent cannot show that loops do not return to the "
+                  "instruction to be replaced by the INT3";
             return false;
         }
         if (swept.relativeBranch && swept.transfer != DecodedInstruction::Transfer::Call
@@ -304,7 +304,7 @@ bool tracerOfProcess(long& tracer, std::string& name, std::string& error)
 {
     std::string value;
     if (!procField("/proc/self/status", "TracerPid:", value)) {
-        error = "/proc/self/status has no TracerPid line";
+        error = "/proc/self/status does not have a TracerPid line";
         return false;
     }
     tracer = std::strtol(value.c_str(), nullptr, 10);
@@ -337,16 +337,16 @@ bool admitThreads(const TrapEvidence& evidence, TrapSiteRecord& record, std::str
     if (tracer != 0) {
         error = "a tracer is attached to this process (pid " + std::to_string(tracer) + ", "
             + tracerName + "). It is told of every trap before the process is, and gdb's default "
-              "for SIGTRAP is to stop and not pass it on, after which the thread resumes after the "
-              "INT3, inside the first instruction. Detaching the tracer supplies the bind";
+              "for SIGTRAP is to stop and not pass it on; the thread then resumes after the "
+              "INT3, inside the first instruction. Detaching the tracer makes the bind possible";
         return false;
     }
     std::vector<ProcessThread> blocking;
     std::string why;
     if (!threadsBlocking(SIGTRAP, blocking, why)) {
         error = "which threads block SIGTRAP could not be read (" + why
-            + "), so nothing shows that a thread entering the function would not end the process "
-              "on its first trap";
+            + "), so it is not established that a thread entering the function would survive "
+              "its first trap";
         return false;
     }
     record = TrapSiteRecord{};
@@ -367,10 +367,10 @@ bool admitThreads(const TrapEvidence& evidence, TrapSiteRecord& record, std::str
         }
         record.basis = basis;
         record.detail = evidence.callersOnBindingThreadByManifest
-            ? "the build's coverage manifest shows every caller runs on the thread the bind was "
-              "made on, which does not block SIGTRAP: " + evidence.manifestEvidence
-            : std::string("the caller stated that the function is entered only on the thread the "
-                          "bind was made on, which does not block SIGTRAP");
+            ? "the build's coverage manifest shows that every caller runs on the thread that made "
+              "the bind, and that thread does not block SIGTRAP: " + evidence.manifestEvidence
+            : std::string("the caller stated that the function is entered only on the thread that "
+                          "made the bind, and that thread does not block SIGTRAP");
         return true;
     }
     if (!blocking.empty()) {
@@ -384,8 +384,8 @@ bool admitThreads(const TrapEvidence& evidence, TrapSiteRecord& record, std::str
               "or a coverage manifest showing that every caller runs on that thread";
         return false;
     }
-    record.basis = "no thread blocked SIGTRAP";
-    record.detail = "no thread of the process blocked SIGTRAP when the INT3 was written; a thread "
+    record.basis = "every thread left SIGTRAP unblocked";
+    record.detail = "every thread of the process left SIGTRAP unblocked when the INT3 was written; a thread "
                     "started later that blocks it and enters the function would end the process";
     return true;
 }
@@ -497,7 +497,7 @@ bool installTrapGateway(void* const entry, const TrapEvidence& evidence, TrapGat
     }
     KnownSite* const site = nextKnownSite();
     if (site == nullptr) {
-        error = "no memory for another block of trap gateway sites";
+        error = "memory for another block of trap gateway sites could not be allocated";
         return false;
     }
     if (!ensureHandler(error)) {
@@ -511,7 +511,7 @@ bool installTrapGateway(void* const entry, const TrapEvidence& evidence, TrapGat
     void* const mapping = ::mmap(nullptr, 2 * page, PROT_READ | PROT_WRITE,
                                  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (mapping == MAP_FAILED) {
-        error = std::string("no memory for the copy: ") + std::strerror(errno);
+        error = std::string("memory for the copy could not be mapped: ") + std::strerror(errno);
         return false;
     }
     auto* const copy = static_cast<std::uint8_t*>(mapping);
@@ -604,8 +604,8 @@ std::string trapOutcomeUnder(const std::string& action)
     if (action == "default" || action == "ignore") {
         // force_sig_info_to_task (kernel/signal.c) resets an ignored
         // synchronous signal to its default action.
-        return "the kernel ends the process with a core dump, SIGTRAP's default action, which "
-               "it applies to an ignored trap too";
+        return "the kernel ends the process with a core dump, SIGTRAP's default action, and "
+               "it applies that action to an ignored trap too";
     }
     return "not known, because SIGTRAP's action could not be read";
 }

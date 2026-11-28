@@ -40,8 +40,8 @@ std::unique_ptr<QuiescenceLease> SingleThreadQuiescer::acquire(const WriteRegion
 {
     const std::optional<std::size_t> threads = observedThreadCount();
     if (!threads.has_value()) {
-        error = "this process's threads could not be enumerated, so nothing can be said "
-                "about what might be running the target. A caller that knows the phase "
+        error = "this process's threads could not be enumerated, so the agent cannot tell "
+                "whether another thread might be running the target. A caller that knows the phase "
                 "is quiet can say so with a different policy";
         return nullptr;
     }
@@ -59,12 +59,12 @@ std::unique_ptr<QuiescenceLease> SingleThreadQuiescer::acquire(const WriteRegion
 std::unique_ptr<QuiescenceLease> RefusingQuiescer::acquire(const WriteRegion&, std::string& error)
 {
     const std::optional<std::size_t> threads = observedThreadCount();
-    error = "no policy here can account for what might be running the target";
+    error = "the refusing policy does not account for the threads that might be running the target";
     if (threads.has_value()) {
         error += ", and this process has " + std::to_string(*threads) + " threads";
     }
     error += ". Writing the entry would change several bytes of code another thread may "
-             "be executing, so nothing was written";
+             "be executing, so the entry was not written";
     return nullptr;
 }
 

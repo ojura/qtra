@@ -207,7 +207,7 @@ QByteArray refusal(const char* what)
     if (!qobject_cast<QApplication*>(QCoreApplication::instance())) return QByteArray(what) + " needs a widget application";
     if (const QWidget* drawing = qtra::drawingWidget())
         return QByteArray(what) + " is refused inside a drawing: \"" + widgetName(drawing).toString().toUtf8()
-             + "\" is drawing, and nothing was changed";
+             + "\" is drawing, and the probe did not change its state";
     return {};
 }
 
@@ -247,7 +247,7 @@ QJsonObject forceFrame(const QJsonObject& request, QByteArray& error)
 {
     const QString wanted = request.value(QStringLiteral("widget")).toString();
     QOpenGLWidget* target = wanted.isEmpty() ? ownWidget() : applicationWidget(wanted);
-    if (!target) { error = "no OpenGL widget named \"" + wanted.toUtf8() + '"'; return {}; }
+    if (!target) { error = "there is no OpenGL widget named \"" + wanted.toUtf8() + '"'; return {}; }
     const bool keep = request.value(QStringLiteral("keepContext")).toBool();
     QJsonObject answer{{QStringLiteral("before"), reading()}};
     if (target == probeWidget.data()) {
@@ -316,7 +316,7 @@ void run(const RuntimeAgentHost* host)
     }
     if (action == QStringLiteral("controller")) {
         qtra::Des* port = qtra::Des::find();
-        if (!port) { host->fail(host->invocation_context, "the application has no controller port"); return; }
+        if (!port) { host->fail(host->invocation_context, "the application does not have a controller port"); return; }
         const QJsonObject answer = port->call(request.value(QStringLiteral("verb")).toString(),
                                               request.value(QStringLiteral("arguments")).toObject());
         module_handover::complete(host, QJsonObject{{QStringLiteral("answer"), answer}});

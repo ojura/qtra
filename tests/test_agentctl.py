@@ -418,7 +418,7 @@ class WaitingForTheAgentTests(unittest.TestCase):
                 status = main(["--socket", os.fspath(path), "--wait", "0.3", "call", "hello"])
             elapsed = time.monotonic() - started
             self.assertEqual(status, 2)
-            self.assertIn(f"no agent is listening at {path}", errors.getvalue())
+            self.assertIn(f"there is no agent listening at {path}", errors.getvalue())
             self.assertGreaterEqual(elapsed, 0.3)
             self.assertLess(elapsed, 3.0)
 
@@ -437,7 +437,7 @@ class WaitingForTheAgentTests(unittest.TestCase):
             finally:
                 stale.close()
             self.assertEqual(status, 2)
-            self.assertIn("no agent is listening", errors.getvalue())
+            self.assertIn("there is no agent listening", errors.getvalue())
 
     def test_no_wait_fails_at_once(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -656,7 +656,7 @@ class HandoverTests(unittest.TestCase):
                 raise ProtocolError("no_recorded_executor: never run", "no_recorded_executor")
 
             def wait_for_operation(self, *args: Any, **kwargs: Any) -> Any:
-                raise AssertionError("nothing should be awaited")
+                raise AssertionError("the client should not wait")
 
         result = hand_over(Client(), {"id": "1"}, None, None, '{"restore": true}', 1.0)
         self.assertEqual(result["outcome"], "never-ran")
@@ -683,7 +683,7 @@ class ScriptedClient:
         if command == "stash.get":
             if params["key"] in self.stash:
                 return {"key": params["key"], "moduleId": self.stash[params["key"]]}
-            raise ProtocolError("no stash entry under that key", "stash_key_not_found")
+            raise ProtocolError("there is no stash entry under that key", "stash_key_not_found")
         if command == "snippet.run":
             self.runs.append((params["moduleId"], params.get("executor"), params["request"]))
             ran_under = params.get("executor") or self.keeps.get(params["moduleId"], "gui")
@@ -715,7 +715,7 @@ class CurrentGenerationTests(unittest.TestCase):
         self.assertIn("newest", found)
         self.assertEqual(current_generation(ScriptedClient(modules), "absent"), (None, "none loaded"))
         unrun = [m for m in modules if m["id"] == "11"]
-        self.assertEqual(current_generation(ScriptedClient(unrun), "m"), (None, "none of that name has completed a run"))
+        self.assertEqual(current_generation(ScriptedClient(unrun), "m"), (None, "the modules of that name have not completed a run"))
 
     def test_a_newer_generation_whose_run_failed_does_not_stand_in(self) -> None:
         modules = [{"id": "7", "name": "m", "kind": "snippet", "hadSuccessfulRun": True},
@@ -724,7 +724,7 @@ class CurrentGenerationTests(unittest.TestCase):
         self.assertEqual(current, modules[0])
         self.assertIn("completed", found)
         self.assertEqual(current_generation(ScriptedClient(modules[1:]), "m"),
-                         (None, "none of that name has completed a run"))
+                         (None, "the modules of that name have not completed a run"))
 
 
 class PersistStashTests(unittest.TestCase):
@@ -775,7 +775,7 @@ class RunGenerationTests(unittest.TestCase):
                 client = ScriptedClient([self.DECLARING_NONE], answers={"12": completes})
                 ran = run_generation(client, "12", outgoing, None, None, {"x": 1}, 5)
                 self.assertEqual((ran["executor"]["executor"], ran["executor"]["source"]), ("render", "recorded"))
-                self.assertIn("declares no executor", ran["executor"]["note"])
+                self.assertIn("does not declare an executor", ran["executor"]["note"])
                 self.assertEqual(client.runs, [("12", "render", {"x": 1})])
 
     def test_without_a_declaration_or_a_record_the_host_decides(self) -> None:
@@ -826,7 +826,7 @@ class ReloadOrderTests(unittest.TestCase):
                 self.sent.append(("load", module["id"]))
                 return {"moduleId": module["id"], "name": name}
             if command == "stash.get":
-                raise ProtocolError("no stash entry under that key", "stash_key_not_found")
+                raise ProtocolError("there is no stash entry under that key", "stash_key_not_found")
             if command in ("snippet.release", "snippet.run"):
                 self.sent.append((command.split(".")[1], str(params["moduleId"])))
                 return {"operationId": str(len(self.sent)), "executor": params.get("executor", "gui")}
@@ -961,7 +961,7 @@ class ManifestDefaultsTests(unittest.TestCase):
                 if params["key"].endswith("/handover") and name in self.handovers:
                     raw = json.dumps(self.handovers[name]).encode()
                     return {"key": params["key"], "base64": base64.b64encode(raw).decode(), "moduleId": "4"}
-                raise ProtocolError("no stash entry under that key", "stash_key_not_found")
+                raise ProtocolError("there is no stash entry under that key", "stash_key_not_found")
             if command == "snippet.run":
                 self.requests[str(params["moduleId"])] = params.get("request")
             return super().request(command, params, on_event)
@@ -1051,10 +1051,10 @@ class SharedClosureTests(unittest.TestCase):
                 name, _slash, what = params["key"].rpartition("/")
                 if what == "installed" and name in self.installed:
                     return {"moduleId": self.installed[name], "base64": ""}
-                raise ProtocolError("no stash entry under that key", "stash_key_not_found")
+                raise ProtocolError("there is no stash entry under that key", "stash_key_not_found")
             if command == "object.tree":
                 if params.get("objectName") != self.names["sharedIndexName"] or not self.index:
-                    raise ProtocolError("no QObject named that", "object_not_found")
+                    raise ProtocolError("there is no QObject named that", "object_not_found")
                 return {"objectName": self.names["sharedIndexName"], "children": [
                     {"objectName": f"{self.names['sharedEntryPrefix']}{identity} {name}",
                      "children": [{"objectName": self.names["joinerPrefix"] + path} for path in joiners]}
@@ -1197,7 +1197,7 @@ class SharedClosureTests(unittest.TestCase):
         host.request = request
         code, results, shared = reload_modules(host, [new_stage], rebuild=self.rebuild_to("c" * 16))
         self.assertEqual(code, 1)
-        self.assertIn("none was run", results[0]["note"])
+        self.assertIn("the reload stopped before any run or handover", results[0]["note"])
         self.assertFalse(results[0]["installed"])
         self.assertIn("still joined at two identities", shared["refused"])
 
@@ -1295,7 +1295,7 @@ class UpAdmissionTests(unittest.TestCase):
                     # up reads the stash entry that would give a newly loaded
                     # module its starting state, and this fake host does not
                     # have one.
-                    raise ProtocolError("no stash entry under that key", "stash_key_not_found")
+                    raise ProtocolError("there is no stash entry under that key", "stash_key_not_found")
                 return super().request(command, params, on_event)
 
             def wait_for_operation(self, operation_id: str, *, timeout: float | None = None,

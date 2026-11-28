@@ -77,7 +77,7 @@ def requireArtifacts() -> None:
     if absent:
         raise AssertionError(
             "this build did not produce " + ", ".join(absent)
-            + ". These tests drive the application, so a build without it is a failure "
+            + ". These tests run the application, so a build without it is a failure "
               "and not something to skip past")
 
 
@@ -94,8 +94,8 @@ def setUpModule() -> None:
         return
     if DISPLAY_FOR_TESTS.start() is None:
         raise unittest.SkipTest(
-            "no display of our own could be started, and using the one this shell has "
-            "must be asked for with RUNTIME_AGENT_TEST_DISPLAY=host"
+            "a private display could not be started, and the shell's own display is used "
+            "only with RUNTIME_AGENT_TEST_DISPLAY=host"
         )
 
 
@@ -185,7 +185,7 @@ class Agent:
         self.process = None
 
 
-@unittest.skipUnless(CAN_DRAW, "no display can be had on this machine")
+@unittest.skipUnless(CAN_DRAW, "this machine does not provide a display")
 class PatchActivation(unittest.TestCase):
     def setUp(self) -> None:
         # Printed so a log shows which binary ran. ctest hides the output of a
@@ -193,7 +193,7 @@ class PatchActivation(unittest.TestCase):
         # RUNTIME_AGENT_TEST_BUILD_DIR above makes each configuration run its
         # own binary, and this line only reports it.
         requireArtifacts()
-        print(f"driving {host_for_tests(BINARY)}, a copy of {BINARY.resolve()}", flush=True)
+        print(f"running {host_for_tests(BINARY)}, a copy of {BINARY.resolve()}", flush=True)
 
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -206,13 +206,13 @@ class PatchActivation(unittest.TestCase):
         name to the runtime. A host built with another folder than the default
         reads its manifest from that folder, beside itself."""
         folder = coverage_folder(BUILD)
-        self.assertTrue(folder, "the build's cache names no RUNTIME_AGENT_COVERAGE_FOLDER")
+        self.assertTrue(folder, "the build's cache does not set RUNTIME_AGENT_COVERAGE_FOLDER")
         path = Path(self.agent.ok("hello")["coverageManifest"])
         self.assertEqual(path.parent.name, folder)
         # The manifest of the build is beside the host's executable, and that
         # executable is a copy of the build's (private_display.host_for_tests).
         self.assertEqual(path.parent.parent.resolve(), host_for_tests(BINARY).parent.resolve())
-        self.assertTrue(path.is_file(), f"no manifest at {path}")
+        self.assertTrue(path.is_file(), f"there is no manifest at {path}")
         self.assertEqual(path.stem, read_build_id(host_for_tests(BINARY)))
 
     def test_activate_and_roll_back_a_replacement(self) -> None:
@@ -265,7 +265,7 @@ class PatchActivation(unittest.TestCase):
 
 
 
-@unittest.skipUnless(CAN_DRAW, "no display can be had on this machine")
+@unittest.skipUnless(CAN_DRAW, "this machine does not provide a display")
 class ModalDialogOverTheSocket(unittest.TestCase):
     """A request opens a modal dialog, and its client is gone by the time the
     dialog closes.
@@ -309,7 +309,7 @@ class ModalDialogOverTheSocket(unittest.TestCase):
         self.assertIn("pid", self.agent.ok("hello"))
 
 
-@unittest.skipUnless(CAN_DRAW, "no display can be had on this machine")
+@unittest.skipUnless(CAN_DRAW, "this machine does not provide a display")
 class JackTuning(unittest.TestCase):
     """These tests retune the jack's spring while it runs and check the
     overshoot measured afterwards."""
@@ -430,7 +430,7 @@ class JackTuning(unittest.TestCase):
         self.assertLessEqual(len(pops), int(turns) + 1, f"{len(pops)} pops in {turns:.1f} turns")
 
 
-@unittest.skipUnless(CAN_DRAW, "no display can be had on this machine")
+@unittest.skipUnless(CAN_DRAW, "this machine does not provide a display")
 class SoliloquyIntermission(unittest.TestCase):
     """These tests show captions over the cube, use the menu entries that
     control them, and restore everything afterwards."""
@@ -549,7 +549,7 @@ class SoliloquyIntermission(unittest.TestCase):
         self.assertEqual(self.get("mainWindow", "windowTitle"), self.title)
 
 
-@unittest.skipUnless(CAN_DRAW, "no display can be had on this machine")
+@unittest.skipUnless(CAN_DRAW, "this machine does not provide a display")
 class MixedGenerations(unittest.TestCase):
     """The window's label and patch.status report the function reached by the
     entry, through a stack bound both ways.
@@ -568,7 +568,7 @@ class MixedGenerations(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         requireArtifacts()
-        print(f"driving {host_for_tests(BINARY)}, a copy of {BINARY.resolve()}", flush=True)
+        print(f"running {host_for_tests(BINARY)}, a copy of {BINARY.resolve()}", flush=True)
         self.agent = Agent(Path(directory.name) / "agent.sock")
         self.addCleanup(self.agent.close)
 
@@ -592,7 +592,7 @@ class MixedGenerations(unittest.TestCase):
             self.assertEqual(label, "builtin", where)
         else:
             expected = self.module_names().get(status["moduleId"])
-            self.assertIsNotNone(expected, f"{where}: status named an unknown module")
+            self.assertIsNotNone(expected, f"{where}: status reported an unknown module")
             self.assertEqual(label, f"entry: {expected}", where)
         return status
 
@@ -665,7 +665,7 @@ class MixedGenerations(unittest.TestCase):
         # the same.
         self.agent.ok("snippet.run", moduleId=host, executor="gui",
                       request={"release": True})
-        after = self.assert_agrees("after releasing the buried binding")
+        after = self.assert_agrees("after releasing the binding below the newest one")
         self.assertEqual(after["moduleId"], protocol)
         self.assertEqual(after["mode"], "entry")
 
@@ -679,7 +679,7 @@ FAULT = BUILD / "test_mesh_fault.so"
 JACK = BUILD / "agent_snippet_jack_in_the_box.so"
 
 
-@unittest.skipUnless(CAN_DRAW, "no display can be had on this machine")
+@unittest.skipUnless(CAN_DRAW, "this machine does not provide a display")
 class MeshClaims(unittest.TestCase):
     """A mesh replacement claims the part of the widget's vertex buffer that it
     displaces, and its release drops the claim once the displacement is over

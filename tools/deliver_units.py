@@ -507,7 +507,7 @@ def used_only_by_the_set(name: str, unit: str, functions: Iterable[str], layouts
             return unproven(f"{demangle(function)} takes the changed type and is reachable outside the set")
     return [f"it is declared in an unnamed namespace of {unit}, so only code in that unit can declare its type",
             "the unit's static variables do not contain an object of it or of a class that contains it",
-            "the available debug information describes local types in each reachable host function; none uses the type",
+            "the available debug information describes local types in each reachable host function; those functions do not use the type",
             "each function that takes it, or a class that contains it, as a parameter is delivered or called "
             "only from delivered code, and so is each caller of such a function: "
             + ", ".join(demangle(f) for f in taking)]
@@ -833,7 +833,7 @@ def earlier_deliveries(client: Any, pid: int, opened: ExitStack) -> list[Earlier
         path = str(module.get("path"))
         if not status.get("placed"):
             raise refuse(f"module {module['id']}", "an earlier delivery is bound but is not mapped at the address "
-                         "it was linked for", "release it, or deliver without the names it defines")
+                         "it was linked for", "release it, or deliver without its defined names")
         addresses = {int(row["replacement"], 16) for group in ("members", "words")
                      for row in status.get(group, ()) if row.get("replacement")}
         if not addresses:
@@ -1337,7 +1337,7 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
     pid = int(hello["pid"])
     record = module_interface.read(image.binary)
     if record is None:
-        raise refuse("host", "the host's executable has no interface record",
+        raise refuse("host", "the host's executable does not have an interface record",
                      "a host built with the module check records one")
     repository = dict(module_interface.trees(build_dir))["source"]
     entries = load_database(build_dir / "compile_commands.json")
@@ -1654,7 +1654,7 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
         owner_unit = unit_of.get(name)
         if owner_unit is None:
             refusals.append({"name": name, "reason": "it takes the address of " + ", ".join(taken) + ", and "
-                             "none of the delivered units defines it", "remedy": "deliver its unit too"})
+                             "the delivered units do not define it", "remedy": "deliver its unit too"})
             continue
         members[name] = {"name": name, "role": "entry" if symbol.dynamic else "rebuilt",
                          "object": compiled[owner_unit]["output"], "address": symbol.address,
@@ -1765,7 +1765,7 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
             left.append(name)
             continue
         if outcome == "refused":
-            raise refuse(name, "the tree no longer has this function of the base, and it stays reachable "
+            raise refuse(name, "this function of the base is no longer in the tree, and it stays reachable "
                          "from " + "; ".join(reached),
                          "an adapter of the delivery's inputs: a function of the base's signature that calls "
                          "the tree's code (--adapter BASE_SYMBOL=FUNCTION with --adapter-source)")
@@ -1845,9 +1845,9 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
             break
     missing = sorted(name for name in wanted if not any(assemblies[u].defines(name) for u in units))
     if missing:
-        raise refuse(", ".join(missing), "the delivered code calls these, which only the tree has and which "
-                     "none of the delivered units defines, so the dynamic loader could not resolve them",
-                     "deliver the unit that defines each too (--deliver), naming only what the set needs")
+        raise refuse(", ".join(missing), "the delivered code calls these functions; only the tree has them, the "
+                     "delivered units do not define them, and so the dynamic loader could not resolve them",
+                     "deliver the unit that defines each too (--deliver), listing only the units needed by the set")
 
     compiled_outputs = {work["output"] for work in compiled.values()}
     unreachable_names = {row["name"] for row in unreachable}
@@ -1908,9 +1908,9 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
                 changed_object["usedBy"] = data_readers(image, hosts[0]) if hosts else []
                 changed_object["readByTheDelivery"] = name in read_by_delivery
                 if name in read_by_delivery:
-                    raise refuse(name, "the tree changed the initial content of this writable object, which the "
-                                 "host has: it holds the base's initial content or whatever the host has written "
-                                 "since, and the delivered code would read that",
+                    raise refuse(name, "the tree changed the initial content of this writable object, and the "
+                                 "host's copy holds the base's initial content or the values written by the host "
+                                 "since; the delivered code would read that copy",
                                  "a conversion written for the delivery, applied at bind")
                 continue
             address = host_base + symbol.address
@@ -1926,7 +1926,7 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
                                  "deliver its readers together and verify that they use the new object")
                 continue
             if outside:
-                raise refuse(name, "the tree changed this read-only object, which the delivered code takes as its own, "
+                raise refuse(name, "the tree changed this read-only object, and the delivered code takes it as its own, "
                              "but the plan leaves these readers using the old data: " + ", ".join(outside),
                              "deliver every reader without leaving calls to the old copies")
             for previous in earlier:
@@ -1967,9 +1967,9 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
                  if b.to == "host" and b.symbol in changed and b.symbol not in members
                  and b.symbol not in delivered_earlier]
         if stale:
-            raise refuse(", ".join(stale), "the delivered code calls these, which differ in the tree and "
+            raise refuse(", ".join(stale), "the delivered code calls these functions; they differ in the tree and "
                          "are not delivered, so it would call the host's old copies",
-                         "deliver them too (name them)")
+                         "deliver them too (list them)")
         # 7: an object of the module's own that is written by the unit's
         # initializer.
         initializers = [c for c in unit_asm.chunks if c.section.startswith(".text.startup")]
@@ -1983,7 +1983,7 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
                          "takes functions and not the unit's initializer (GCC emits one for the whole unit), "
                          "so they would keep the initial bytes stored in the module's file",
                          "an initializer per object (Clang emits those), or the object as a function-local "
-                         "static, whose guard comes with the function that uses it")
+                         "static, with its guard in the function that uses it")
         sizes = {}
         for chunk in unit_asm.chunks:
             for line in chunk.lines:
@@ -2026,7 +2026,7 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
             # A unit's initializer ran at start and does not run again.
             outside = [f for f in referencing if f not in replaced and not f.startswith("_GLOBAL__sub_I_")]
             if outside:
-                raise refuse(name, "the tree no longer has this object, and host functions outside the set "
+                raise refuse(name, "this object is no longer in the tree, and host functions outside the set "
                              "use it: " + ", ".join(outside), "deliver those functions too")
             # The object's initial bytes as stored in the executable file, read
             # with elf_file: zeros for a section without bytes in the file
@@ -2155,7 +2155,7 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
     # module is built).
     accept_now = differing_headers
     for word in words:
-        not_reached.append(f"a value read from the word at {word['offset']} before the delivery still names "
+        not_reached.append(f"a value read from the word at {word['offset']} before the delivery still holds the address of "
                            f"the host's own {word['member']}; read by " + ", ".join(word["readBy"]))
 
     delivery = Delivery(base=base, baseFrom=base_from, baseCandidates=list(candidates), units=unit_reports,

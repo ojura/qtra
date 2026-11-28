@@ -67,7 +67,7 @@ QJsonArray moduleListWithShares(const QJsonArray& modules, InstalledWriter insta
             if (unrecorded(join))
                 share.insert(QStringLiteral("problem"),
                              QStringLiteral("built without the step that writes the interface record, so it "
-                                            "shares the object with no other module"));
+                                            "does not share the object with another module"));
             else if (replaced)
                 share.insert(QStringLiteral("problem"),
                              QStringLiteral("another generation of this module is installed, and this one still "
