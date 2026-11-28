@@ -5,9 +5,9 @@ which jobs start and which shared resources are released, and the application's
 modules perform the jobs and report what happened as events. The engine
 evaluates rules that are stored as data, and the agent can read and change them
 while the host runs. A newer engine can replace the engine in the running host
-and adopt its whole state. Through the controller's endpoint, a program on the
-agent's socket can use the same verbs as a module, with the exceptions listed in
-[The agent's endpoint](#the-agents-endpoint).
+and adopt the replaced engine's whole state. Through the controller's endpoint,
+a program on the agent's socket can use the same verbs as a module, with the
+exceptions listed in [The agent's endpoint](#the-agents-endpoint).
 
 This document is written for any application. The party's stage and dance
 (`booth/`) are the first application that uses the controller:
@@ -25,19 +25,19 @@ of the equations below for one of the party's subsystems.
 | The selftest, run by ctest as `discrete-events` | `tests/discrete_events_selftest.cpp` |
 
 The rest of this document refers to the controller's code by its classes, verbs
-and objects; this table gives their files.
+and objects, and this table gives the files that contain that code.
 
 ## Modules, elements and rules
 
 The modules are the plant, the control-theory term for the system under control.
-A module declares four kinds of element: jobs, the work performed by the
-module; resources, shared with other modules; inputs, the events and conditions
-sensed by the module; and outputs, the places where parts leave the model. It
-also registers rules. Each rule lists its conditions, and the jobs to start, the
+A module declares four kinds of element: jobs, the work performed by the module;
+resources, shared with other modules; inputs, the events and conditions sensed
+by the module; and outputs, the places where parts leave the model. It also
+registers rules. Each rule lists its conditions, and the jobs to start, the
 resources to release, the outputs to produce and the inputs to feed when it
-fires. When a rule fires, the engine calls the module back to start a job or to
-produce an output. When the job is over, the module reports its completion, and
-the engine decides which rules fire next.
+fires. When a rule fires, the engine calls the module's callback to start a job
+or to produce an output. When the job ends, the module reports its completion,
+and the engine decides which rules fire next.
 
 | Element | Declared with | In the model |
 | --- | --- | --- |
@@ -146,9 +146,9 @@ can grant each of them its own tokens. A rule outside every conflict is not
 given a column of `F_D`, and the dispatcher grants it whenever it is ready,
 because only that rule reads its places. After a step the controller evaluates
 again, and it continues while a rule fires or a job is asked to finish, for at
-most 512 rounds per evaluation. The engine calls the modules' `start` and
-`produce` callbacks for the jobs started and the outputs produced after the
-whole step is in the marking.
+most 512 rounds per evaluation. After the whole step is in the marking, the
+engine calls the modules' `start` and `produce` callbacks for the jobs started
+and the outputs produced.
 
 ## Sources
 
@@ -376,7 +376,7 @@ Only `caption.cue` is ready. The dispatcher grants it, so `u_D = (1, 0)`,
 the row of `caption.cue`: the caption job gains a part and the band loses its
 idle unit. The cue event leaves its input place.
 
-When the caption's reading time is up, the stage reports the job complete:
+When the caption's reading time has passed, the stage reports the job complete:
 `v_c = (1)`, `r_c = (0)`, `u = (1, 0, 0)`. Now `F_v ⊗ v̄_c = (0, 0, 0)`,
 `F_r ⊗ r̄_c = (1, 1, 0)` and `F_u ⊗ ū = (1, 1, 0)`. Only `caption.end` is ready.
 Neither rule in the conflict is granted, so `u_D = (0, 0)` and
@@ -505,7 +505,7 @@ and the `declare` verb takes the kind's name as `admit`:
 | `queue` | `Queue` (0) | The event waits in its place, in order, until a rule takes it. |
 | `now` | `Now` (1) | The event is refused unless a rule takes it in the same evaluation; the answer and the event log list the missing elements. |
 | `latest` | `Latest` (2) | A newer event replaces the event still waiting and gets that event's arrival number. |
-| `condition` | `Condition` (3) | A condition is not an event: its module sets it on or off (`setLevel`, the `level` verb), and rules read it without taking it. A post to it is refused. |
+| `condition` | `Condition` (3) | A condition is not an event: its module sets its `on` value (`setLevel`, the `level` verb), and rules read it without taking it. A post to it is refused. |
 
 An event waits while its rule lacks an element, a condition included, and only
 a `now` event is refused because of a missing element. The answer to a post
@@ -556,7 +556,7 @@ excludes](#rules-the-engine-excludes)).
 
 A module whose callbacks must not run at some moments, such as inside the
 application's paint, registers a guard: a callback that returns the reason why
-evaluation must wait, or an empty string when evaluation may go ahead. While a
+evaluation must wait, or an empty string when evaluation may proceed. While a
 guard refuses, the engine does not call any module callback. It records each
 event and completion, accepts a `queue` or `latest` event without starting it
 (the answer gives the guard's reason), refuses a `now` event with the guard's
@@ -611,7 +611,7 @@ as written (`pick.{R}`), and its `binding`, the value taken by each set
 (`{"R": "left"}`). A set belongs to the block or the overlay document that
 defines it.
 
-The model writes each rule back in the same notation as its `text`, for example
+The model gives each rule's `text` in the same notation, for example
 `cue ⊗ band → show [1]`.
 
 ### Where rules come from
@@ -839,7 +839,7 @@ they stay in force while modules are loaded, reloaded and removed.
 | `ask` | `what`, `key` | Answers one question, chosen by `what`: `has`, `idle`, `held`, `active`, `waiting`, `refusal` or `lacking`. |
 | `revision` | | Returns the `structure`, `state` and `attrs` revisions. |
 | `level` | `key`, `on` | Sets a condition input. |
-| `service` | `key`, `up`, `reason` | Puts a resource out of service or back in service. |
+| `service` | `key`, `up`, `reason` | Sets whether a resource is in service, with the reason when it is not. |
 | `withdraw` | `key`, `token` | Removes a waiting event. |
 | `batch` | `open` | Defers evaluation while calls are grouped; the endpoint takes `{"calls": [...]}` instead. |
 | `declare` | `kind`, `key`, `label`, `group`, `attrs`, and `givesWay`, `finishOnDrain` and `completionInputs` for a job, `capacity` for a resource or `admit` for an input | Registers a job, resource, input or output. |
