@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
-"""The build oracle: compile a module by cloning one translation unit's build context.
+"""The build oracle: compile a module with a copy of one translation unit's build context.
 
 It reads CMake's ``compile_commands.json``, keeps the original compiler,
 working directory, include order, preprocessor state, language mode,
 optimisation level and architecture/ABI flags, replaces the input, output and
 dependency flags, and builds a PIC shared object for ``snippet.load`` or
-``patch.load``. The compile database records compile options only; for a
+``patch.load``. The compile database records only compile options. For a
 module target, the build also writes a link record (write_module_link_record
-in CMakeLists.txt) that names the target's output, its link libraries and the
-host binary, which a configure the oracle runs must leave unchanged, and the
-oracle reads those from there.
-Every module it builds gets the interface record a host admits it by
-(tools/module_interface.py). Its cmake, ninja, compiler and linker runs are
-background work (tools/cpu_weight.py), below the hosts that run live.
+in CMakeLists.txt) that lists the target's output, its link libraries and the
+host binary, and the oracle reads these values from the link record. A
+configure step run by the oracle must leave that host binary unchanged.
+Every module built by the oracle gets an interface record
+(tools/module_interface.py), and a host admits the module by that record. The
+oracle's cmake, ninja, compiler and linker runs are background work
+(tools/cpu_weight.py), so they yield the CPU to the hosts that run live.
 
 ``agentctl compile`` is its command line.
 """
@@ -32,8 +33,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
-# Run as a script, this file is also the module compile_snippet, so a module that
-# imports compile_snippet gets this one, with the same classes.
+# When this file runs as a script, it registers itself as the module
+# compile_snippet, so a module that imports compile_snippet gets this module
+# and its classes, not a second copy.
 if __name__ == "__main__":
     sys.modules.setdefault("compile_snippet", sys.modules[__name__])
 
@@ -42,13 +44,13 @@ from cpu_weight import run_in_background
 from read_build_id import BuildIdError, read_build_id
 
 
-# The version script of this checkout; a module is linked with the one of the
-# checkout its source belongs to (module_map).
+# The version script of this checkout. A module is linked with the version
+# script of the checkout that contains its source (module_map).
 AGENT_MODULE_MAP = Path(__file__).resolve().parents[1] / "include" / "agent" / "agent_module.map"
 
-# The configure preset that owns a tree's options (CMakePresets.json, which
-# scripts/build.sh and the README use). Where it writes its tree is read from
-# the checkout's CMakePresets.json (preset_tree).
+# The configure preset that sets a tree's options (CMakePresets.json, also
+# used by scripts/build.sh and the README). The location of the tree it writes
+# is read from the checkout's CMakePresets.json (preset_tree).
 CONFIGURE_PRESET = "release"
 
 
@@ -67,9 +69,9 @@ class CompileEntry:
 _DEPENDENCY_FLAGS = {"-MD", "-MMD", "-MP", "-MG"}
 _DEPENDENCY_VALUE_FLAGS = {"-MF", "-MT", "-MQ", "-MJ"}
 _DISCARD_EXACT_FLAGS = {
-    # Side files beside the output: split debug info, which a module copied to
-    # a fresh path no longer finds, and the clone dump the host's coverage
-    # analysis reads for the host alone.
+    # The first two write side files beside the output. A module copied to a
+    # fresh path does not find its split debug info, and the clone dump is
+    # read only by the coverage analysis of the host.
     "-gsplit-dwarf",
     "-fdump-ipa-clones",
     "-ffat-lto-objects",
@@ -120,8 +122,8 @@ def load_database(path: Path) -> list[CompileEntry]:
             raise BuildOracleError(f"entry {index} has an empty compiler command")
         output = item.get("output")
         if output is None and "-o" in arguments:
-            # CMake versions before the database's optional output field
-            # still specify the object in the compiler command.
+            # CMake versions that predate the database's optional output field
+            # give the object only in the compiler command.
             index = arguments.index("-o") + 1
             if index < len(arguments):
                 output = arguments[index]
@@ -158,9 +160,10 @@ def select_entry(entries: Sequence[CompileEntry], context: str) -> CompileEntry:
         raise BuildOracleError(
             f"no compilation entry matches {context!r}; examples:\n  {examples}"
         )
-    # Candidates matched on the same source path, so printing that path once per
-    # candidate says nothing. What tells them apart is the object each produced,
-    # and an output fragment is itself a valid context, so these are the answers.
+    # The candidates matched on the same source path, so printing that path for
+    # each candidate would not tell them apart. Their objects do, and a fragment
+    # of an output path is itself a valid context, so the message lists the
+    # objects.
     matches = "\n  ".join(entry.output or str(entry.file) for entry in candidates[:20])
     raise BuildOracleError(
         f"ambiguous compilation context {context!r}; {len(candidates)} compilations "
@@ -190,13 +193,15 @@ def derive_shared_object_command(
     compile_only: bool = False,
     module_map: Path = AGENT_MODULE_MAP,
 ) -> list[str]:
-    """The compile-and-link command. `optimization` None keeps the context's
-    own level, so a module built for a running host is the module its tests
-    ran; `link` follows the source, where the linker resolves it.
+    """Return the compile-and-link command. With `optimization` None, the
+    context's own level is kept, so a module built for a running host is built
+    at the same level as the module run by its tests. The `link` arguments
+    follow the inputs, so the linker resolves the inputs' references in them.
 
-    With `compile_only` the command compiles the one source to the object
-    `output`; without it, `source` may also be several inputs (the objects of a
-    module of several translation units), which it links into the module."""
+    With `compile_only`, the command compiles the one source to the object
+    `output`. Without it, `source` may also be several inputs (the objects of
+    a module of several translation units), and the command links them into
+    the module."""
     if optimization is not None and optimization not in {"O0", "Og", "O1", "O2", "O3", "Os", "Oz"}:
         raise BuildOracleError(f"unsupported optimization setting: {optimization}")
 
@@ -244,12 +249,12 @@ def derive_shared_object_command(
     if disable_access_control and "-fno-access-control" not in retained:
         retained.append("-fno-access-control")
     retained.extend(str(value) for value in extra)
-    # A context compiled with hidden visibility is a module the agent loads
-    # (limit_module_exports in CMakeLists.txt), which is also linked with the
-    # agent's version script so that it exports the agent's entry points and
-    # nothing else. compile_commands.json records compile options only, so the
-    # link option is added here. The last -fvisibility option is the one that
-    # counts, so an --extra one decides.
+    # A context compiled with hidden visibility belongs to a module loaded by
+    # the agent (limit_module_exports in CMakeLists.txt). Such a module is also
+    # linked with the agent's version script, so that it exports only the
+    # agent's entry points. compile_commands.json records only compile
+    # options, so the link option is added here. The last -fvisibility option
+    # takes effect, so one given with --extra decides.
     visibility = [token for token in retained if token.startswith("-fvisibility=")]
     if visibility and visibility[-1] == "-fvisibility=hidden":
         retained.append(f"-Wl,--version-script={module_map}")
@@ -268,9 +273,10 @@ UNIT_SUFFIXES = {".c", ".cc", ".cpp", ".cxx", ".c++", ".C"}
 
 def module_entries(database: Sequence[CompileEntry], entry: CompileEntry,
                    record: dict[str, Any] | None) -> list[CompileEntry]:
-    """The target's units in compile-database order, as record_for sees them
-    for a CMake build. Keep that order when linking and recording the objects,
-    even if a generated unit precedes the one that supplied the context."""
+    """Return the target's units in compile-database order, as record_for
+    receives them for a CMake build. Keep that order when linking and
+    recording the objects, even if a generated unit precedes the one that
+    supplied the context."""
     if record is None or not record.get("target"):
         return [entry]
     marker = f"CMakeFiles/{record['target']}.dir/"
@@ -292,14 +298,16 @@ def derive_unit_command(
     source: Path | None = None,
     extra: Iterable[str] = (),
 ) -> list[str]:
-    """One host translation unit's compile command as the build ran it, with
-    only what it reads, what it writes and when it stops replaced.
+    """Return one host translation unit's compile command as the build ran it,
+    with only its input, its output and its stopping point (-E, -S or -c)
+    replaced.
 
-    mode "preprocess" writes the unit preprocessed (-E), from its own source.
-    mode "assemble" compiles source, a preprocessed unit, to assembly (-S),
-    and mode "compile" to an object (-c), with every option the build gave the
-    unit, so the code is what the build would have produced from that text.
-    extra comes last, so it decides where it repeats an option.
+    Mode "preprocess" writes the unit preprocessed (-E), from its own source.
+    Mode "assemble" compiles `source`, a preprocessed unit, to assembly (-S),
+    and mode "compile" compiles it to an object (-c), with every option given
+    to the unit by the build, so the result matches the build's own output for
+    that text. `extra` comes last, so it takes effect where it repeats an
+    option.
     """
     flags = {"preprocess": "-E", "assemble": "-S", "compile": "-c"}
     if mode not in flags:
@@ -333,7 +341,8 @@ def derive_unit_command(
 
 
 def entry_for_output(entries: Sequence[CompileEntry], output: str) -> CompileEntry:
-    """The compilation that produced this object, named as the build names it."""
+    """Return the compilation that produced this object, given by its output
+    path as recorded by the build."""
     matches = [entry for entry in entries if entry.output == output]
     if len(matches) != 1:
         raise BuildOracleError(
@@ -342,9 +351,9 @@ def entry_for_output(entries: Sequence[CompileEntry], output: str) -> CompileEnt
 
 
 def load_link_record(compile_db: Path, source: Path, output: str | None = None) -> dict[str, Any] | None:
-    """The link record of the module target that builds `source`, written by
-    the build beside the compile database, or None when no module target
-    builds it."""
+    """Return the link record of the module target that builds `source`,
+    written by the build beside the compile database, or None when `source` is
+    not built by a module target."""
     matches = []
     for path in sorted((compile_db.parent / "module-links").glob("*.json")):
         try:
@@ -362,10 +371,11 @@ def load_link_record(compile_db: Path, source: Path, output: str | None = None) 
 
 
 def link_arguments(record: dict[str, Any] | None) -> list[str]:
-    """The record's link libraries as linker arguments. A CMake target (a name
-    with "::") is a library the build resolves itself, such as Qt; the host
-    process links those and a module resolves them from it at load, so only
-    libraries named by file or by plain name are linked here."""
+    """Return the record's link libraries as linker arguments. A CMake target
+    (a name with "::") is a library resolved by the build itself, such as Qt.
+    The host process links those libraries, and a module resolves them from
+    the host at load, so only libraries given by file or by plain name are
+    linked here."""
     arguments: list[str] = []
     for item in (record or {}).get("linkLibraries", []):
         if not item or "::" in item or item.startswith("$<"):
@@ -379,15 +389,15 @@ def record_interface(entry: CompileEntry, command: Sequence[str], source: Path, 
                      units: Sequence[tuple[Sequence[str], Path, Path]] = (),
                      options: Mapping[str, Any] | None = None,
                      autogen_root: Path | None = None) -> dict:
-    """Writes the module's interface record into `output`, the file the
-    compile made. The record (tools/module_interface.py) is what a host decides
-    by whether the module may load. Headers read from `overlay`, a host's
-    headers placed as in the source tree, are recorded as the source tree's.
+    """Write the module's interface record into `output`, the file made by the
+    compile. A host decides from the record (tools/module_interface.py)
+    whether the module may load. Headers read from `overlay`, a host's headers
+    placed as in the source tree, are recorded as the source tree's headers.
     `units` are the compilations of a module of several translation units
-    (command, directory, source), whose headers the record covers together.
-    `options` are the oracle's options the module was built with, recorded so
-    that agentctl can build the module again the same way (oracleOptions).
-    Returns the record."""
+    (command, directory, source), and the record covers their headers
+    together. `options` are the oracle options used to build the module,
+    recorded so that agentctl can build it again the same way
+    (oracleOptions). Return the record."""
     import module_interface
     build_dir = find_build_dir(entry)
     places = module_interface.trees(build_dir)
@@ -409,9 +419,10 @@ def record_interface(entry: CompileEntry, command: Sequence[str], source: Path, 
 
 
 def host_overlay(entry: CompileEntry, host: str) -> tuple[dict, dict, Path]:
-    """The record of the host named by `host` (a running host's PID or socket,
-    or an executable), where it was found, and the directory its project
-    headers are placed in, below the build directory."""
+    """Return the interface record of the host identified by `host` (a running
+    host's PID or socket, or an executable), where the record was found, and
+    the directory below the build directory that holds the host's project
+    headers."""
     import module_interface
     try:
         record, found = module_interface.host_record(host)
@@ -432,7 +443,8 @@ def host_overlay(entry: CompileEntry, host: str) -> tuple[dict, dict, Path]:
 
 
 def find_build_dir(entry: CompileEntry) -> Path:
-    """The build directory a compile entry belongs to, which holds CMakeCache.txt."""
+    """Return the build directory of a compile entry: the entry's directory, or
+    the nearest parent of it, that holds CMakeCache.txt."""
     for directory in (entry.directory, *entry.directory.parents):
         if (directory / "CMakeCache.txt").is_file():
             return directory
@@ -450,7 +462,8 @@ def command_record(entry: CompileEntry, command: Sequence[str], output: Path) ->
 
 
 def cmake_inputs(build_dir: Path) -> list[Path]:
-    """The files CMake lists as prerequisites for regenerating the build."""
+    """Return the files listed by CMake as prerequisites for regenerating the
+    build."""
     ninja = build_dir / "build.ninja"
     if not ninja.is_file():
         make = build_dir / "CMakeFiles/Makefile.cmake"
@@ -490,18 +503,19 @@ def cmake_inputs(build_dir: Path) -> list[Path]:
 
 
 def stale_inputs(compile_db: Path) -> list[Path]:
-    """The CMake inputs changed after the compile database was written: the
-    database and the link and interface records beside it are stale until the
-    build is configured again."""
+    """Return the CMake inputs changed after the compile database was written.
+    The database and the link and interface records beside it are stale until
+    the build is configured again."""
     written = compile_db.stat().st_mtime_ns
     return [path for path in cmake_inputs(compile_db.parent) if path.exists() and path.stat().st_mtime_ns > written]
 
 
 def autogen_step(build_dir: Path, unit: Path) -> str | None:
-    """The build tool's target that writes `unit`, when it is the unit CMake's
-    AUTOMOC generates for a target (<dir>/<target>_autogen/mocs_compilation.cpp
-    below the build directory), or None for any other unit. A target with
-    AUTOMOC off has no such unit."""
+    """Return the build tool's target that writes `unit`, when `unit` is the
+    unit generated by CMake's AUTOMOC for a target
+    (<dir>/<target>_autogen/mocs_compilation.cpp below the build directory),
+    or None for any other unit. A target with AUTOMOC off does not have such a
+    unit."""
     try:
         relative = unit.resolve().relative_to(build_dir.resolve())
     except ValueError:
@@ -512,7 +526,8 @@ def autogen_step(build_dir: Path, unit: Path) -> str | None:
 
 
 def autogen_recipe(line: str, build_dir: Path) -> tuple[list[str], Path]:
-    """CMake may prefix a recipe with cd to the target's binary directory."""
+    """Return a recipe's arguments and working directory. CMake may prefix a
+    recipe with cd to the target's binary directory."""
     args = shlex.split(line)
     if args[:1] == ["cd"] and args[2:3] == ["&&"]:
         return args[3:], build_dir / args[1]
@@ -541,9 +556,10 @@ def ninja_autogen_command(build_dir: Path, step: str) -> tuple[list[str], Path]:
 
 
 def make_autogen_command(build_dir: Path, step: str) -> tuple[list[str], Path]:
-    """Read the autogen invocation from CMake's Unix Makefiles output. Make
-    can execute recursive and '+' recipes even with -n. Read its generated
-    target graph and recipes instead, and run just cmake_autogen directly.
+    """Return the autogen invocation from CMake's Unix Makefiles output. make
+    can execute recursive and '+' recipes even with -n, so this function reads
+    the generated target graph and recipes instead, and the caller runs only
+    cmake_autogen.
     """
     target = Path(step)
     rules = target.parent / "CMakeFiles"
@@ -577,7 +593,8 @@ def make_autogen_command(build_dir: Path, step: str) -> tuple[list[str], Path]:
             if not line.startswith("\t"):
                 rule = line.partition(":")[0].strip()
                 continue
-            # These are separate Make targets. We execute neither.
+            # The clean and depend rules are separate Make targets, and neither
+            # is run.
             if rule in (str(folder / "clean"), str(folder / "depend")):
                 continue
             args, cwd = autogen_recipe(line.strip().lstrip("@"), build_dir)
@@ -606,9 +623,10 @@ def refresh_autogen(build_dir: Path, step: str, guarded: Sequence[Path], *,
                     moc_inputs: set[Path] | None = None) -> dict[str, Any]:
     """Generate the target's Qt sources without building its dependencies.
 
-    Ninja runs its checked autogen step for an ordinary build. Unix Makefiles
-    uses the checked CMake invocation directly. For a host overlay, both use
-    CMake with private inputs and outputs and leave the ordinary cache alone.
+    For an ordinary build, Ninja runs the autogen step after its commands were
+    checked (ninja_autogen_command); with Unix Makefiles, the checked CMake
+    invocation runs directly. For a host overlay, both generators run CMake
+    with private inputs and outputs and leave the ordinary cache unchanged.
     """
     if (build_dir / "build.ninja").is_file():
         generator = "Ninja"
@@ -657,8 +675,9 @@ def read_autogen_info(invocation: Sequence[str], cwd: Path) -> dict[str, Any]:
 
 def overlay_autogen(invocation: Sequence[str], cwd: Path, info: dict[str, Any], private: Path, overlay: Path,
                     replacement: tuple[Path, Path] | None) -> list[str]:
-    """Adapt CMake's target metadata to the host's project headers. CMake
-    still decides how to scan the inputs, run moc and uic, and emit the units.
+    """Adapt CMake's target metadata to the host's project headers, and return
+    the autogen command that reads the adapted metadata. CMake still decides
+    how to scan the inputs, run moc and uic, and emit the units.
     """
     import module_interface
     original = (cwd / invocation[3]).resolve()
@@ -707,9 +726,10 @@ def overlay_autogen(invocation: Sequence[str], cwd: Path, info: dict[str, Any], 
 
 def check_moc_inputs(generated: Path, info: Mapping[str, Any], cwd: Path, overlay: Path,
                      private: Path) -> set[Path]:
-    """CMake can discover a header next to a source that includes moc_*.cpp,
-    before moc's include paths are used. Check the dependencies that Qt
-    actually read, so a different working-tree header does not pass unnoticed.
+    """Check the dependencies actually read by moc, and return them. CMake can
+    find a header next to a source that includes moc_*.cpp before moc's
+    include paths are searched, so the check refuses when moc read a
+    working-tree header that differs from the host's.
     """
     import module_interface
     source_tree = Path(info["CMAKE_SOURCE_DIR"])
@@ -748,8 +768,9 @@ def private_autogen_includes(arguments: Sequence[str], cwd: Path, build_dir: Pat
 
 
 def host_binaries(build_dir: Path, explicit: Path | None) -> list[Path]:
-    """The host binaries a configure of `build_dir` must leave alone: every
-    one the build's link records name, and `explicit`."""
+    """Return the host binaries to be left unchanged by a configure of
+    `build_dir`: every host binary listed in the build's link records, and
+    `explicit`."""
     found = {Path(explicit).resolve()} if explicit else set()
     for record in sorted((build_dir / "module-links").glob("*.json")):
         try:
@@ -762,7 +783,7 @@ def host_binaries(build_dir: Path, explicit: Path | None) -> list[Path]:
 
 
 def binary_reading(path: Path) -> dict[str, Any]:
-    """A host binary's modification time, size and build id."""
+    """Return a host binary's modification time, size and build id."""
     if not path.is_file():
         return {"missing": True}
     status = path.stat()
@@ -774,7 +795,8 @@ def binary_reading(path: Path) -> dict[str, Any]:
 
 
 def checkout_of(path: Path) -> Path | None:
-    """The git top level of the checkout a file belongs to, or None outside git."""
+    """Return the git top level of the checkout that contains a file, or None
+    outside git."""
     directory = path if path.is_dir() else path.parent
     done = subprocess.run(["git", "-C", str(directory), "rev-parse", "--show-toplevel"],
                           capture_output=True, text=True, check=False)
@@ -782,7 +804,7 @@ def checkout_of(path: Path) -> Path | None:
 
 
 def configured_for(build_dir: Path) -> Path | None:
-    """The source directory a build tree was configured for
+    """Return the source directory of a configured build tree
     (CMAKE_HOME_DIRECTORY in its CMakeCache.txt), or None without a cache."""
     cache = build_dir / "CMakeCache.txt"
     if not cache.is_file():
@@ -793,17 +815,19 @@ def configured_for(build_dir: Path) -> Path | None:
     return None
 
 
-# The macros of a preset's binaryDir that depend on the checkout and the
-# preset only (cmake-presets(7), "Macro Expansion").
+# Every macro form in a preset's binaryDir (cmake-presets(7), "Macro
+# Expansion"). preset_tree expands only the macros that depend on the checkout
+# and the preset alone, and refuses the others.
 _PRESET_MACRO = re.compile(r"\$(?:\{(\w+)\}|(env|penv|vendor)\{[^}]*\})")
 
 
 def preset_tree(checkout: Path, preset: str = CONFIGURE_PRESET) -> Path:
-    """The tree a configure preset of a checkout writes: its binaryDir in the
-    checkout's CMakePresets.json, following "inherits", with ${sourceDir},
-    ${sourceParentDir}, ${sourceDirName}, ${presetName}, ${fileDir} and
-    ${dollar} expanded as cmake expands them. That file is the one owner of
-    where a checkout's tree is, and every tool and test reads it here."""
+    """Return the tree written by a configure preset of a checkout: its
+    binaryDir in the checkout's CMakePresets.json, following "inherits", with
+    ${sourceDir}, ${sourceParentDir}, ${sourceDirName}, ${presetName},
+    ${fileDir} and ${dollar} expanded as cmake expands them. That file is the
+    single source of truth for the location of a checkout's tree, and every
+    tool and test reads the location through this function."""
     checkout = checkout.resolve()
     presets_file = checkout / "CMakePresets.json"
     purpose = f"the place of the tree the {preset!r} configure preset writes, which the tools build modules in"
@@ -844,11 +868,12 @@ def preset_tree(checkout: Path, preset: str = CONFIGURE_PRESET) -> Path:
 
 
 def tree_for(source: Path, context: str | None, fallback: Path) -> Path:
-    """The build tree a source is built with when none is named: the one the
-    `release` preset writes in the checkout the source belongs to
-    (preset_tree). A source outside any checkout belongs to its context's
-    checkout, which is the checkout of `fallback`, the tree the context is
-    named in; without a context it has no tree."""
+    """Return the build tree for a source when the caller does not give one:
+    the tree written by the `release` preset in the checkout that contains the
+    source (preset_tree). A source outside any checkout belongs to its
+    context's checkout, the checkout of `fallback` (the tree whose compile
+    database contains the context); without a context, the source does not
+    have a tree."""
     checkout = checkout_of(source)
     if checkout is not None:
         return preset_tree(checkout)
@@ -859,8 +884,8 @@ def tree_for(source: Path, context: str | None, fallback: Path) -> Path:
 
 
 def main_worktree(checkout: Path) -> Path | None:
-    """The main worktree of the repository a checkout belongs to (the first
-    that `git worktree list` names), or None outside git."""
+    """Return the main worktree of the repository that contains a checkout
+    (the first one listed by `git worktree list`), or None outside git."""
     done = subprocess.run(["git", "-C", str(checkout), "worktree", "list", "--porcelain"],
                           capture_output=True, text=True, check=False)
     for line in done.stdout.splitlines() if done.returncode == 0 else []:
@@ -870,10 +895,10 @@ def main_worktree(checkout: Path) -> Path | None:
 
 
 def qt_of_tree(cache: Path) -> tuple[list[str], dict[str, str]] | None:
-    """The Qt a configured tree was configured with, as cmake options for
-    another configure, and where it was read: the CMAKE_PREFIX_PATH in its
-    CMakeCache.txt, else its Qt6_DIR. None when the cache does not exist or
-    names neither."""
+    """Return the Qt used to configure a tree, as cmake options for another
+    configure, and where it was read: the CMAKE_PREFIX_PATH in its
+    CMakeCache.txt, else its Qt6_DIR. Return None when the cache does not
+    exist or contains neither."""
     if not cache.is_file():
         return None
     values: dict[str, str] = {}
@@ -890,12 +915,14 @@ def qt_of_tree(cache: Path) -> tuple[list[str], dict[str, str]] | None:
 
 
 def qt_location(checkout: Path) -> tuple[list[str], dict[str, str]]:
-    """Where a tree the oracle configures finds Qt, as cmake options, and where
-    that was read. The environment's CMAKE_PREFIX_PATH when it is set, which
-    cmake reads itself; otherwise the main worktree's own tree (the one its
-    `release` preset writes, found through git), whose CMakeCache.txt holds the Qt the main
-    checkout's host was built against (qt_of_tree). A module must be built
-    against the host's Qt, so without either the oracle does not configure."""
+    """Return where a tree configured by the oracle finds Qt, as cmake
+    options, and where that was read. This is the environment's
+    CMAKE_PREFIX_PATH when it is set, and cmake reads that variable itself.
+    Otherwise it is read from the main worktree's own tree (the tree written
+    by its `release` preset, found through git): that tree's CMakeCache.txt
+    records the Qt used to build the main checkout's host (qt_of_tree). A
+    module must be built against the host's Qt, so without either source the
+    oracle does not configure."""
     prefix = os.environ.get("CMAKE_PREFIX_PATH")
     if prefix:
         return [], {"from": "the environment", "variable": "CMAKE_PREFIX_PATH", "value": prefix}
@@ -915,18 +942,19 @@ def qt_location(checkout: Path) -> tuple[list[str], dict[str, str]]:
 
 
 def build_tree_lock(build_dir: Path) -> Path:
-    """The file in `build_dir` whose exclusive lock (file_lock.exclusive)
-    every cmake and ninja step of the oracle in that tree holds."""
+    """Return the lock file in `build_dir`. Every cmake and ninja step of the
+    oracle in that tree holds the file's exclusive lock
+    (file_lock.exclusive)."""
     return build_dir.resolve() / "qtra-build.lock"
 
 
 def configure_tree(build_dir: Path, checkout: Path,
                    qt_found: tuple[list[str], dict[str, str]] | None = None) -> dict[str, Any]:
-    """Configures a tree that does not exist yet with the preset that owns the
-    options. The preset writes one tree (preset_tree); Qt is
-    `qt_found` when given (qt_of_tree), else the one qt_location names, and
-    the answer reports which. Configuring builds nothing, and no host binary
-    exists in a tree that was never configured."""
+    """Configure a tree that does not exist yet with the preset that sets the
+    options. The preset writes one tree (preset_tree). Qt is `qt_found` when
+    given (qt_of_tree), else the Qt found by qt_location, and the result
+    reports which. Configuring does not build anything, and a tree that was
+    never configured does not contain a host binary."""
     if build_dir.resolve() != preset_tree(checkout).resolve():
         raise BuildOracleError(f"{build_dir} has no compile database, and the oracle configures only the tree the "
                                f"{CONFIGURE_PRESET!r} preset writes ({preset_tree(checkout)}); configure {build_dir} "
@@ -942,13 +970,15 @@ def configure_tree(build_dir: Path, checkout: Path,
 
 
 def source_revision(directory: Path) -> str | None:
-    """The commit checked out where the source is, or None outside git."""
+    """Return the commit checked out in the source's directory, or None
+    outside git."""
     done = subprocess.run(["git", "-C", str(directory), "rev-parse", "HEAD"], capture_output=True, text=True, check=False)
     return done.stdout.strip() if done.returncode == 0 else None
 
 
 def dependencies(listing: Path, directory: Path) -> list[Path]:
-    """The files a compiler's -MD listing names, the source and every header."""
+    """Return the files in a compiler's -MD listing: the source and every
+    header."""
     text = listing.read_text(errors="replace").replace("\\\n", " ")
     text = text.split(":", 1)[1] if ":" in text else ""
     files, word, i = [], "", 0
@@ -972,53 +1002,55 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
                    interface: bool = True, host: str | None = None,
                    respect_access_control: bool = False, dry_run: bool = False,
                    configure: bool = True) -> dict[str, Any]:
-    """Builds `source` with the flags of `context` (by default the source's own
-    compilation) and returns the command record.
+    """Build `source` with the flags of `context` (by default the source's own
+    compilation) and return the command record.
 
     The compile database and the records beside it are written when CMake
     configures the build. When a CMake input is newer than the database, the
-    build is configured again first (`configure`, a configure-only cmake run
-    that builds nothing), or the call refuses and names the input. The host
-    binaries the link records name, and `host_binary`, are read before and
-    after that configure (time, size and build id, under "configured"); a
-    change stops the build, and with no host binary to read the oracle does
-    not configure. A header
-    or the source that changes while the compiler reads it, as when another
-    checkout lands in the same tree, makes the call refuse: the module could
-    hold two commits' sources. The result names the commit checked out at the
-    start and at the end.
+    build is configured again first (`configure`, a cmake run that only
+    configures), or the call refuses and reports the input. The host binaries
+    listed in the link records, and `host_binary`, are read before and after
+    that configure (time, size and build id, under "configured"). A change
+    stops the build, and without a host binary to read, the oracle does not
+    configure. A header or the source that changes while the compiler reads
+    it, for example because another commit is checked out in the same
+    checkout, makes the call refuse: the module could contain the sources of
+    two commits. The result reports the commit checked out at the start and
+    at the end.
 
-    A source that a module target builds goes to that target's output, linked
-    with its libraries, so the call needs no flags. Any other source needs
-    `output`. The object is written beside its output and renamed onto it, so
-    a host that has the previous file mapped keeps it. Every module gets the
-    interface record a host decides by (record_interface) unless `interface`
-    is false.
+    A source built by a module target goes to that target's output, linked
+    with its libraries, so the call does not need flags. Any other source
+    needs `output`. The shared object is written beside its output and
+    renamed onto it, so a host that has the previous file mapped keeps that
+    file. Unless `interface` is false, every module gets an interface record
+    (record_interface), and a host decides by that record whether to load the
+    module.
 
-    With `host` (a running host's PID or socket, or an executable) the module
-    is built against that host's interface: the host's project headers,
-    fetched from git by the blob ids of its record, are placed below the build
-    directory, and each search directory's counterpart there comes right before
-    it, so the module reads exactly the headers the host was built from. The
-    module's record is then checked against the host's, and a source that needs
-    a header newer than the host's fails to compile.
+    With `host` (a running host's PID or socket, or an executable), the module
+    is built against that host's interface. The host's project headers are
+    fetched from git by the blob ids in its record and placed below the build
+    directory, and each search directory's counterpart there comes right
+    before it, so the module reads exactly the headers used to build the
+    host. The module's record is then checked against the host's, and a
+    source that needs a header newer than the host's fails to compile.
 
-    The source is built with the tree of the checkout it belongs to (its git
-    top level, compared with the tree's CMAKE_HOME_DIRECTORY): a tree
-    configured for another checkout is refused, since its include paths,
+    The source is built with the tree of the checkout that contains it (its
+    git top level, compared with the tree's CMAKE_HOME_DIRECTORY). A tree
+    configured for another checkout is refused, because its include paths,
     generated files and records describe that checkout. A source outside any
-    checkout takes its context's tree. A missing tree at the place the
-    `release` preset writes (preset_tree) is configured with
-    that preset and the Qt qt_location finds, reported under "configured". The
-    reported revision is the source's checkout's commit, and
-    the module is linked with that checkout's version script.
+    checkout takes its context's tree. A missing tree at the location written
+    by the `release` preset (preset_tree) is configured with that preset and
+    with the Qt found by qt_location, and the result reports this under
+    "configured". The reported revision is the commit of the source's
+    checkout, and the module is linked with that checkout's version script.
 
     A module target of several units is built from all of them
-    (module_entries). When one of them is the mocs_compilation.cpp CMake's
-    AUTOMOC writes, the target's autogen step is built first (refresh_autogen,
-    which refuses when that would build anything else), so a tree that is
-    configured and never built works. Under `host`, moc uses the same overlay
-    as the compiler and writes only to a private autogen directory.
+    (module_entries). When one of them is the mocs_compilation.cpp written by
+    CMake's AUTOMOC, the target's autogen step is built first
+    (refresh_autogen refuses when that step would build anything else), so
+    the call also works in a tree that is configured but was never built.
+    Under `host`, moc uses the same overlay as the compiler and writes only to
+    a private autogen directory.
     """
     compile_db = compile_db.resolve()
     source = source.resolve()
@@ -1027,22 +1059,24 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
     # Every step that reads, regenerates or builds the tree, from its
     # configure to the autogen steps and the reading of the compile database
     # and link records they write, runs under one exclusive lock on the tree
-    # (build_tree_lock): two oracles in one tree ran cmake and ninja there at
-    # once, and ninja failed ("failed recompaction"). The compile and link of
-    # the module itself run outside it, so modules still build in parallel.
-    # A tree the oracle is about to configure is made first, so its lock has
-    # a place; a missing tree it will not configure has nothing to lock.
+    # (build_tree_lock), because ninja fails ("failed recompaction") when two
+    # oracles run cmake and ninja in one tree at once. The compile and link of
+    # the module itself run outside the lock, so modules still build in
+    # parallel. The directory of a tree about to be configured by the oracle
+    # is created first, so the lock file has a place. A missing tree that will
+    # not be configured is not locked.
     if (not compile_db.is_file() and not dry_run and configure and checkout_of(source) is not None
             and compile_db.parent.resolve() == preset_tree(checkout_of(source)).resolve()):
         compile_db.parent.mkdir(parents=True, exist_ok=True)
     held = file_lock.exclusive(build_tree_lock(compile_db.parent)) if compile_db.parent.is_dir() else nullcontext(0.0)
     with ExitStack() as lifetime, ExitStack() as locked:
         # Private autogen files stay until compilation and interface recording
-        # finish, even after we release the build tree lock.
+        # finish, even after the build tree lock is released.
         waited = locked.enter_context(held)
-        # A module is built with the tree of the checkout its source belongs to:
-        # that tree's include paths, generated files and records describe that
-        # checkout. A source outside any checkout takes its context's tree.
+        # A module is built with the tree of the checkout that contains its
+        # source, because that tree's include paths, generated files and
+        # records describe that checkout. A source outside any checkout takes
+        # its context's tree.
         tree = compile_db.parent
         source_checkout = checkout_of(source)
         configured: dict[str, Any] = {}
@@ -1065,9 +1099,10 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
                 raise BuildOracleError(f"{compile_db} is older than {stale[0]}" + (f" and {len(stale) - 1} more CMake inputs" if len(stale) > 1 else "")
                                        + f"; configure the build again (cmake {compile_db.parent}), which builds nothing")
             if stale:
-                # A configure builds nothing; the host binaries it must leave alone
-                # are read before and after, and a change stops the build. Without
-                # a host binary to read, the oracle does not configure.
+                # A configure does not build anything. The host binaries to be
+                # left unchanged by the configure are read before and after it,
+                # and a change stops the build. Without a host binary to read, the
+                # oracle does not configure.
                 guarded = host_binaries(compile_db.parent, host_binary)
                 if not guarded:
                     raise BuildOracleError(f"{compile_db} is older than {stale[0]}, and no link record names a host binary "
@@ -1087,8 +1122,8 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
                                            f"(before {before[changed[0]]}, after {after[changed[0]]}); nothing was built")
         database = load_database(compile_db)
         if source_checkout is None and context is None and not any(item.file == source for item in database):
-            # Outside any checkout, a source the tree does not compile itself
-            # belongs to no tree until a context names one.
+            # A source outside any checkout, and not compiled by the tree
+            # itself, does not belong to a tree until a context identifies one.
             raise BuildOracleError(f"{source} is in no git checkout and is not a source this tree compiles, so no "
                                    "build tree is its own; name --context, the compilation whose tree and flags it takes")
         entry = select_entry(database, context or str(source))
@@ -1110,11 +1145,13 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
         staging = output.with_name(output.name + ".new")
         options = dict(optimization=optimization, disable_access_control=not respect_access_control, extra=tokens,
                        module_map=module_map)
-        # A module of several translation units: each is compiled to an object of
-        # its own, with its own flags and its own dependency listing, and the
-        # objects are linked. A module of one is compiled and linked in one step.
+        # In a module of several translation units, each unit is compiled to an
+        # object of its own, with its own flags and its own dependency listing,
+        # and the objects are linked. A module of one unit is compiled and
+        # linked in one step.
         units = [(unit, source if unit == entry else unit.file) for unit in module_entries(database, entry, record)]
-        # The compile database is written into the build directory it describes.
+        # The compile database is written into the build directory described by
+        # it.
         steps = [step for step in (autogen_step(compile_db.parent, unit_source) for _unit, unit_source in units) if step]
         private = None
         if overlay is not None and steps:
@@ -1190,8 +1227,9 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
                     verdict = module_interface.admits(written, host_record)
                     result["interfaceAdmission"] = verdict
                     if not verdict["admitted"]:
-                        # A header read from the working tree instead of the overlay,
-                        # by a relative path from a file outside it, still differs.
+                        # A header read from the working tree instead of the
+                        # overlay, through a relative path from a file outside the
+                        # overlay, still differs from the host's header.
                         staging.unlink()
                         raise BuildOracleError(f"built {source} against the host's interface, and the host would "
                                                f"refuse it: {verdict['reason']}"
@@ -1199,8 +1237,9 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
         finally:
             for unit_object in objects:
                 unit_object.unlink(missing_ok=True)
-        # A file the compiler read that changed after the compile started may be
-        # in the module in either version, and the record may describe the other.
+        # A file read by the compiler that changed after the compile started may
+        # be in the module in either version, and the record may describe the
+        # other version.
         changed = [path for listing, directory in listings for path in dependencies(listing, directory)
                    if path.exists() and path.stat().st_mtime_ns > started]
         changed.extend(path for path in sorted(moc_inputs)
@@ -1217,8 +1256,9 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
 
 
 if __name__ == "__main__":
-    # Its command line is agentctl's; run as a script, it only says so, so an
-    # old command fails instead of appearing to build a module.
+    # The oracle's command line is agentctl's. Run as a script, this file only
+    # prints that and exits with status 2, so an old command fails instead of
+    # appearing to build a module.
     print("compile_snippet.py is a library, the build oracle that agentctl runs. "
           "The command is: python3 tools/agentctl.py compile <source>", file=sys.stderr)
     raise SystemExit(2)
