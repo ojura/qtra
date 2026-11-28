@@ -339,39 +339,47 @@ the database and the cache are left as they are.
 
 ## Playback clock
 
-When Harmony supplies a complete current-track clock, its `position` and
-`timestamp` take precedence over the page's normalized or optimistic fields.
-Positions and timestamps are milliseconds. A paused position holds, including a
-valid zero at the beginning. Elapsed time is added only while playing and not
-buffering. A missing duration does not force an otherwise valid position to zero.
-The raw current track also supplies identity when the page still shows an older
-track. Metadata can be reused for the same URI; fallback clock fields also
-require matching queue occurrence UIDs when both are known. Repeating the same
-recording therefore cannot reuse its previous occurrence's clock.
+When Harmony supplies a complete clock for the current track, its `position`
+and `timestamp` take precedence over the page's normalized or optimistic
+fields. Positions and timestamps are in milliseconds. A paused position holds,
+including a valid zero at the beginning of a track. Elapsed time is added only
+while the track plays and is not buffering. A missing duration does not force
+an otherwise valid position to zero. Harmony's raw current track also gives the
+identity when the page still shows an older track. The page's metadata is
+reused for the same URI, and the page's clock fields are used only when the
+queue occurrence UIDs match as well, wherever both UIDs are known. So when the
+same recording plays again, its new occurrence does not reuse the previous
+occurrence's clock.
 
-`status.playbackState` exposes the clock source, separate `paused` and `buffering`
-flags, the unextrapolated `positionMs`, `sourceTimestamp`, and current device
-identity. `observedAt` records the fresh read time. A paused source timestamp can
-remain unchanged while later reads correctly report the same held position.
-`nowPlaying` also includes separate pause/buffering flags and the calculated
-`progressMs` consumed by the stage.
+`status.playbackState` contains the clock's `source`, separate `paused` and
+`buffering` flags, `clockValid`, the position without extrapolation
+(`positionMs`), `sourceTimestamp`, and the current `device`. `observedAt` is
+the time of the read. While playback is paused, `sourceTimestamp` can stay the
+same over later reads, and those reads correctly report the same held
+position. `nowPlaying` also contains separate `paused` and `buffering` flags,
+and the stage reads its computed `progressMs`.
 
-Both `nowPlaying.clockValid` and `playbackState.clockValid` identify a real clock
-anchor. A finite nonnegative position is required, including an actual zero;
-playing also requires a finite positive source timestamp no more than 1,000
-milliseconds ahead of `observedAt`. Explicitly paused or
-buffering positions can be valid without a timestamp because they are held rather
-than extrapolated. The compatibility defaults of position zero and timestamp now
-never establish validity. Consumers hold when `clockValid` is false. The bridge
-does not impose a freshness deadline: karaoke derives its deadline from the actual
-Spotify `observedAt` plus 10,000 milliseconds.
+`nowPlaying.clockValid` and `playbackState.clockValid` are true only when the
+clock has a real anchor. The position must be finite and not negative, and an
+actual zero counts. While the track plays, the clock also needs a finite
+positive source timestamp at most 1,000 milliseconds ahead of `observedAt`,
+and the clock stops being valid when the progress reaches a known duration. A
+position that is explicitly paused or buffering can be valid without a
+timestamp, because a held position is not extrapolated. The default values
+that fill in a missing position (zero) and a missing timestamp (the time of
+the read) do not make a clock valid. A reader holds the position while
+`clockValid` is false. The bridge does not impose a freshness deadline:
+karaoke computes its deadline as the actual Spotify `observedAt` plus 10,000
+milliseconds.
 
-The party service normally refreshes its public state every 2.5 seconds. A
-verified transport response applies its fresh `status` through the same request
-reconciliation and publishes `/api/state` and `state.json` before returning.
-Polls started before that command cannot replace the newer observation. A `next`
-acknowledgement without embedded status triggers one fresh read and retains the
-command acknowledgement as its response.
+In its main loop, the party service reads Spotify and publishes its public
+state, and it waits 2.5 seconds between rounds. A verified transport response
+applies its fresh `status` through the same request reconciliation and
+publishes `/api/state` and `state.json` before the service returns the
+response. A poll that started before the command does not replace the newer
+observation. When the acknowledgement of a `next` does not contain a status,
+the service reads Spotify once more and returns the acknowledgement as its
+response.
 
 ## Verification and deployment
 
@@ -381,23 +389,32 @@ PYTHONPATH=$(python3 booth/service/deps.py) python3 -m unittest discover -s boot
 node --check booth/service/spotify_bridge.js
 ```
 
-Tests execute the real bridge in Node with isolated PlayerAPI and Connect
-fixtures. They cover exact target dispatch, held and zero positions, buffering,
-false acknowledgements, device changes, the synthetic-state transfer guard,
-native fallback and retained queue request IDs. Explicit pause-state fixtures
-cover caller identity checks, missing pause flags, invalid/future clocks,
-idempotent fresh no-ops, current/device races, single dispatch and unconfirmed
-results. Desktop-client fixtures, on the actual `xpui.app.spotify.com` host,
-cover local-device pause/resume, next, previous and restart, remote or
-mismatched devices, occurrence changes, player restrictions and a cancelled
-command. Queue-move fixtures additionally
-cover repeated recordings, UID/anchor validation, atomic permutations, required
-current/device preconditions, stale revisions/order, concurrent changes,
-full context/history retention, no-ops and unconfirmed commands. Python fixtures
-also check argument/error propagation and serialization through confirmation.
-No live Spotify control is sent.
+The tests run the real bridge in Node against isolated fixtures of PlayerAPI
+and Connect. They cover the dispatch to the exact target, held and zero
+positions, buffering, false acknowledgements, device changes, the refusal of
+synthetic local state, the desktop client's direct PlayerAPI path, and queue
+operation IDs kept across a new bridge version. The fixtures for the explicit
+pause state cover the checks of the caller's IDs, missing pause flags, invalid
+clocks and clocks in the future, no-ops that return a fresh observation,
+changes of the current occurrence or the device during the operation, the
+single dispatch and unconfirmed results. The desktop client's fixtures, on the
+actual `xpui.app.spotify.com` host, cover pause and resume on the local device,
+next, previous and restart, remote or mismatched devices, occurrence changes,
+the player's restrictions and a cancelled command. The fixtures for queue moves
+also cover repeated recordings, the validation of the UIDs and the anchor,
+reorders as one permutation, the required preconditions on the current
+occurrence and the device, stale revisions and orders, concurrent changes, the
+retention of the full context and history, no-ops and unconfirmed commands. The
+Python fixtures also check that arguments and errors pass through unchanged and
+that calls stay serialized through the confirmation. The tests do not send
+commands to a live Spotify.
 
-`SpotifyClient.call` rereads the bridge file on every invocation. Updating that
-file activates the next bridge version on the following call; coordinate its
-replacement with the live DJ. A candidate can be checked with
-`SPOTIFY_BRIDGE_PATH=/path/to/candidate.js` before replacing the active file.
+Every call of `SpotifyClient` reads the bridge file again and evaluates it in
+the Spotify page, and the script keeps the bridge already in the page while
+that bridge's version equals `bridgeVersion` in the file. A change to
+`spotify_bridge.js` therefore takes effect on the next call only when the
+change also raises `bridgeVersion`; coordinate the replacement with the live
+DJ. To test a candidate before it replaces the active file, run
+`test_spotify_bridge.py` with `SPOTIFY_BRIDGE_PATH=/path/to/candidate.js`; the
+tests read that variable, and the client always reads the `spotify_bridge.js`
+beside it.
