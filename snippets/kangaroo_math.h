@@ -1,12 +1,13 @@
 #pragma once
 
-// Small vector maths and cube-surface geometry shared by the kangaroo rig, the
-// mob simulation and the tests. Standard library only.
+// This header holds small vector maths and the geometry of the cube's surface
+// for the kangaroo rig, the mob simulation and the tests, and it uses only the
+// standard library.
 //
 // The planet is the widget's cube, [-1, 1] on each axis in the cube's own
 // frame. Faces are numbered by their outward normal: 0 is +x, 1 is -x, 2 is +y,
-// 3 is -y, 4 is +z and 5 is -z. That is not the order the widget's vertex
-// buffer lists them in, and nothing here reads that buffer.
+// 3 is -y, 4 is +z and 5 is -z. That order differs from the order of the faces
+// in the widget's vertex buffer, and the code here does not read that buffer.
 
 #include "cube_gravity.h"
 
@@ -66,7 +67,7 @@ inline V3 rotate(const V3& v, const V3& axis, const float angle)
     return v * c + cross(axis, v) * s + axis * (dot(axis, v) * (1.0F - c));
 }
 
-// The component of v perpendicular to unit n.
+// Returns the component of v perpendicular to the unit vector n.
 inline V3 flatten(const V3& v, const V3& n) { return v - n * dot(v, n); }
 
 inline constexpr float pi = 3.14159265358979323846F;
@@ -84,8 +85,9 @@ inline V3 faceNormal(const int face)
     return n;
 }
 
-// The face whose plane p is outermost against, which for a point on or near
-// the surface is the face it is on.
+// Returns the face on p's dominant axis, the axis of p's largest coordinate
+// magnitude, on the side of that coordinate's sign. A point on or near the
+// surface lies on that face.
 inline int faceOf(const V3& p)
 {
     int axis = 0;
@@ -95,14 +97,14 @@ inline int faceOf(const V3& p)
     return axis * 2 + (p[axis] < 0.0F ? 1 : 0);
 }
 
-// The largest coordinate magnitude: 1 on the surface, below 1 inside.
+// Returns the largest coordinate magnitude: 1 on the surface, below 1 inside.
 inline float boxNorm(const V3& p)
 {
     return std::max({std::fabs(p.x), std::fabs(p.y), std::fabs(p.z)});
 }
 
-// Puts p on the given face: its own coordinate set to the face plane and the
-// other two clamped to the face.
+// Puts p on the given face: the coordinate on the face's axis is set to the
+// face plane, and the other two are clamped to the face.
 inline V3 onFace(V3 p, const int face)
 {
     const int axis = face / 2;
@@ -117,8 +119,9 @@ inline V3 onFace(V3 p, const int face)
 
 inline V3 toSurface(const V3& p) { return onFace(p, faceOf(p)); }
 
-// The two in-plane axes of a face, so a face's own 2D coordinates are
-// (dot(p, u), dot(p, v)). Right-handed with the outward normal: u x v = n.
+// Returns the two in-plane axes of a face, so the face's own 2D coordinates
+// of p are (dot(p, u), dot(p, v)). The axes are right-handed with the outward
+// normal: u x v = n.
 inline void faceAxes(const int face, V3& u, V3& v)
 {
     const int axis = face / 2;
@@ -129,10 +132,11 @@ inline void faceAxes(const int face, V3& u, V3& v)
     v[(axis + 2) % 3] = s;
 }
 
-// Moving along the surface. A step that runs off a face continues over the
-// edge onto the next one, folded the way a sheet of paper wrapped round the
-// cube would fold, and the direction folds with it. This is how a walking
-// kangaroo, which never leaves the ground, gets from one face to another.
+// SurfacePoint and walk() move a point along the surface. A step that runs
+// off a face continues over the edge onto the next face, folded the way a
+// sheet of paper wrapped round the cube would fold, and the direction folds
+// with it. A walking kangaroo stays on the ground, and this is how it gets
+// from one face to another.
 struct SurfacePoint {
     V3 p;
     V3 heading;
@@ -147,7 +151,8 @@ inline SurfacePoint walk(SurfacePoint at, float distance)
         if (length(dir) < 0.5F) {
             return at;
         }
-        // How far along dir before another coordinate reaches +-1.
+        // limit becomes the distance along dir before another coordinate
+        // reaches +-1.
         float limit = distance;
         int exitAxis = -1;
         for (int axis = 0; axis < 3; ++axis) {
@@ -168,8 +173,9 @@ inline SurfacePoint walk(SurfacePoint at, float distance)
             at.heading = dir;
             return at;
         }
-        // Over the edge: the component that was carrying us toward the new
-        // face's plane now carries us down its side, away from the old face.
+        // Over the edge, the part of dir that moved the point toward the new
+        // face's plane turns into motion down the new face, away from the old
+        // face (along -n).
         const int newFace = exitAxis * 2 + (dir[exitAxis] > 0.0F ? 0 : 1);
         const V3 newNormal = faceNormal(newFace);
         const float toward = dot(dir, newNormal);
@@ -180,7 +186,8 @@ inline SurfacePoint walk(SurfacePoint at, float distance)
     return at;
 }
 
-// How far along dir, within the face, before reaching one of its edges.
+// Returns how far a point at p can move along dir within the face before it
+// reaches one of the face's edges.
 inline float distanceToEdge(const V3& p, const V3& dir, const int face)
 {
     float limit = 1e9F;
@@ -197,9 +204,10 @@ inline float distanceToEdge(const V3& p, const V3& dir, const int face)
     return limit;
 }
 
-// Carries a direction from one face onto another the way walk() folds it over
-// their shared edge. Used when a hop lands on a different face from the one it
-// left, so the kangaroo keeps facing the way it was going.
+// Folds a direction from one face onto another over their shared edge, the
+// same way walk() does. When a hop takes off from one face and lands on
+// another, the kangaroo's heading is folded with this function, so the
+// kangaroo keeps facing the way it was going.
 inline V3 foldDirection(const V3& dir, const int fromFace, const int toFace)
 {
     if (fromFace == toFace) {
@@ -208,18 +216,19 @@ inline V3 foldDirection(const V3& dir, const int fromFace, const int toFace)
     const V3 oldNormal = faceNormal(fromFace);
     const V3 newNormal = faceNormal(toFace);
     if (std::fabs(dot(oldNormal, newNormal)) > 0.5F) {
-        // Opposite faces share no edge; keep what lies in the plane.
+        // Opposite faces do not share an edge, so keep the part of dir that
+        // lies in the new face's plane.
         return normalize(flatten(dir, newNormal), V3{1.0F, 0.0F, 0.0F});
     }
     const float toward = dot(dir, newNormal);
     return normalize(flatten(dir, newNormal) - oldNormal * toward, dir);
 }
 
-// The direction along the surface from a to b, as the first step of a path
-// that crosses at most one edge. For b on the same face it is the straight
-// line. For b on a neighbouring face the far face is unfolded into the plane
-// of a's face about their shared edge and the line taken to that image, which
-// is the shortest path across that edge.
+// Returns the direction along the surface from a to b, as the first step of a
+// path that crosses at most one edge. For b on the same face it is the
+// straight line. For b on a neighbouring face, the far face is unfolded about
+// the shared edge into the plane of a's face, and the direction points at b's
+// image there; that straight line is the shortest path across the edge.
 inline V3 surfaceDirection(const V3& a, const int faceA, const V3& b, const int faceB)
 {
     const V3 n = faceNormal(faceA);
@@ -228,23 +237,24 @@ inline V3 surfaceDirection(const V3& a, const int faceA, const V3& b, const int 
     }
     const V3 nb = faceNormal(faceB);
     if (std::fabs(dot(n, nb)) > 0.5F) {
-        // The opposite face: head for whichever neighbour is closest to b, by
-        // aiming at b's position projected onto this face's plane, pushed out
-        // past the edge.
+        // For b on the opposite face, head for the neighbouring face closest
+        // to b: aim at b's position projected onto this face's plane, pushed
+        // out past the edge.
         V3 aim = flatten(b, n);
         if (length(aim) < 1e-3F) {
             aim = flatten(V3{0.37F, 0.81F, 0.45F}, n);
         }
         return normalize(aim * 4.0F - flatten(a, n), V3{});
     }
-    // Unfold: b's height above the shared edge (along -n) becomes distance
-    // beyond the edge along nb.
+    // Unfold the far face: b's distance from the shared edge along -n becomes
+    // a distance beyond the edge along nb.
     const float depth = 1.0F - dot(b, n);
     const V3 image = flatten(b, n) + n + nb * depth;
     return normalize(flatten(image - a, n), V3{});
 }
 
-// A small deterministic generator so a seed reproduces a whole scene.
+// Rng is a small deterministic random number generator, so a seed reproduces
+// a whole scene.
 struct Rng {
     std::uint64_t state = 0x9E3779B97F4A7C15ULL;
 

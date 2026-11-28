@@ -1,9 +1,11 @@
-// Charts of the jack's head as a second-order system, drawn over the cube.
+// This header draws charts of the jack's head as a second-order system, over
+// the cube.
 //
-// Three panels: the head and its target as they move, the poles in the
-// s-plane, and the response from rest on each pass of the open side, one
-// curve per tuning, so tunings tried one after another end up side by side.
-// The jack feeds this from its draw hook, once per frame.
+// The charts have three panels: the head and its target as they move, the
+// poles in the s-plane, and the response from rest on each pass of the open
+// side. The last panel keeps one curve per tuning, so tunings tried one after
+// another end up side by side. The jack calls sample() from its draw hook,
+// once per frame.
 
 #pragma once
 
@@ -32,8 +34,8 @@ struct Tuning {
     [[nodiscard]] double naturalRate() const { return std::sqrt(stiffness); }
     [[nodiscard]] double zeta() const { return damping / (2.0 * naturalRate()); }
 
-    // The oscillator's two poles, as (real, imaginary) with the imaginary
-    // part of the first one not negative.
+    // Returns the oscillator's two poles as (real, imaginary) points. The
+    // imaginary part of the first one is not negative.
     [[nodiscard]] std::pair<QPointF, QPointF> poles() const
     {
         const double rate = naturalRate();
@@ -72,8 +74,8 @@ public:
         raise();
     }
 
-    // One frame of the head: the target the open side sets, the target after
-    // the input filter, and where the head is.
+    // Records one frame of the head: the target set by the open side, the
+    // target after the input filter, and the head's position.
     void sample(const double time, const double target, const double filtered, const double extension,
                 const Tuning& tuning)
     {
@@ -83,11 +85,12 @@ public:
         const double step = m_lastTime >= 0.0 ? std::clamp(time - m_lastTime, 0.0, 0.1) : 0.0;
         m_lastTime = time;
         if (!(tuning == m_tuning)) {
-            // A curve that started under the old tuning would mix the two.
+            // A curve that started under the old tuning would mix the two
+            // tunings, so the pending curve is dropped.
             m_pending.reset();
             m_tuning = tuning;
         }
-        // The poles glide to where the tuning puts them.
+        // The shown poles glide toward the poles of the current tuning.
         const auto [upper, lower] = tuning.poles();
         const double follow = m_shownUpper ? 1.0 - std::exp(-step / 0.35) : 1.0;
         m_shownUpper = m_shownUpper ? *m_shownUpper + (upper - *m_shownUpper) * follow : upper;
@@ -121,8 +124,8 @@ public:
         update();
     }
 
-    // The first swing of the current pass reached `peak`, `overshoot` percent
-    // past fully out.
+    // Records that the first swing of the current pass reached `peak`,
+    // `overshoot` percent past fully out.
     void peak(const double time, const double peak, const double overshoot)
     {
         m_peaks.push_back({time, peak, overshoot});
@@ -179,7 +182,8 @@ private:
         return palette[index % static_cast<int>(std::size(palette))];
     }
 
-    // One curve per tuning: a later pass under the same tuning replaces it.
+    // Keeps one curve per tuning: a later pass under the same tuning replaces
+    // the earlier curve.
     void keep(const Curve& curve)
     {
         for (Curve& kept : m_curves) {
@@ -223,7 +227,7 @@ private:
         p.drawText(heading.adjusted(0, m_unit * 1.45, 0, 0), Qt::AlignLeft | Qt::AlignTop, note);
     }
 
-    // The plot area of a panel, below its title and note.
+    // Returns the plot area of a panel, below its title and note.
     [[nodiscard]] QRectF plotArea(const QRectF& r, const double bottomExtra = 0.0) const
     {
         return r.adjusted(m_unit * 3.0, m_unit * 3.6, -m_unit * 0.9, -m_unit * (1.9 + bottomExtra));
@@ -307,7 +311,7 @@ private:
         }
         p.restore();
 
-        // The legend, under the time axis.
+        // Draw the legend under the time axis.
         const double y = plot.bottom() + m_unit * 1.55;
         double x = plot.left();
         p.setFont(font(0.8));
@@ -346,7 +350,7 @@ private:
                            plot.center().y() - s.y() / imHigh * plot.height() / 2.0);
         };
         const QPointF origin = toPoint(QPointF(0, 0));
-        // The left half-plane, where the poles of a stable system sit.
+        // Shade the left half-plane, where the poles of a stable system lie.
         p.setPen(Qt::NoPen);
         p.setBrush(QColor(90, 200, 120, 22));
         p.drawRect(QRectF(plot.left(), plot.top(), origin.x() - plot.left(), plot.height()));
@@ -368,8 +372,9 @@ private:
         p.drawText(QRectF(plot.right() - m_unit * 2.2, origin.y() - m_unit * 1.2, m_unit * 2, m_unit * 1.1),
                    Qt::AlignRight | Qt::AlignBottom, QStringLiteral("Re"));
 
-        // Lines of constant damping ratio through the poles, kept inside the
-        // plot, which they would otherwise cross the whole window to leave.
+        // Draw lines of constant damping ratio through the poles. The clip
+        // keeps them inside the plot; without it they would run across the
+        // whole window.
         p.save();
         p.setClipRect(plot);
         const auto cross = [&](const QPointF& at, const QColor& color) {
@@ -461,7 +466,8 @@ private:
         }
         p.restore();
 
-        // The legend: one row per tuning, with what its first swing measured.
+        // Draw the legend: one row per tuning, with the measurements of its
+        // first swing.
         double y = plot.bottom() + m_unit * 1.7;
         p.setFont(font(0.88));
         const auto row = [&](const Curve& curve, const QColor& color, const bool live) {

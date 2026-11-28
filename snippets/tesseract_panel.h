@@ -1,10 +1,10 @@
 #pragma once
 
-// The tesseract's control panel, docked beside the cube.
+// This header builds the tesseract's control panel, docked beside the cube.
 //
-// Widgets and nothing else, like the kangaroo planet's panel: what the
-// controls do and what the readouts show come from the snippet through
-// Controls. Every control has an object name beginning with "tesseract", so
+// Like the kangaroo planet's panel, it holds only widgets: the snippet
+// supplies the actions of the controls and the values of the readouts through
+// Controls. Every control has an object name that begins with "tesseract", so
 // the semantic API can press its buttons and move its sliders too.
 
 #include <QCheckBox>
@@ -40,8 +40,8 @@ struct Snapshot {
     int view = 0;      // 0 perspective, 1 stereographic, 2 slice
     int direction = 3; // 0 cell, 1 face, 2 edge, 3 corner, 4 turning
     bool sweep = true;
-    float position = 0.0F; // -1 to 1, where the cut is now
-    QString shape;         // what the slice is, in the slice view
+    float position = 0.0F; // -1 to 1, the cut's current position
+    QString shape;         // the shape of the slice, in the slice view
     std::array<float, planes> rates{};
     std::array<float, planes> turned{}; // degrees, for the readout
     bool faces = true;

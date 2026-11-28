@@ -1,11 +1,12 @@
 #pragma once
 
-// A control panel for the kangaroo planet, docked beside the cube.
+// This header builds a control panel for the kangaroo planet, docked beside
+// the cube.
 //
-// The panel holds widgets and nothing else. What its buttons do and what its
-// readouts show come from the snippet through Controls, so the panel can be
-// read without knowing anything about the simulation, and the snippet keeps
-// every decision about the planet in one place.
+// The panel holds only widgets. The snippet supplies the actions of its
+// buttons and the values of its readouts through Controls, so a reader can
+// follow the panel without knowing the simulation, and the snippet keeps every
+// decision about the planet in one place.
 //
 // Every control has an object name, so the semantic API can operate the panel
 // as it operates the rest of the window: action.trigger on a button's
@@ -46,13 +47,14 @@ struct Row {
     int wins = 0;
 };
 
-// What the panel shows, taken fresh four times a second.
+// A Snapshot holds the values shown by the panel, and the panel takes a fresh
+// one four times a second.
 struct Snapshot {
     bool installed = false;
     float setRate = 0.0F;    // degrees per second, the cube's own setting
-    float rate = 0.0F;       // what the planet is turning at
-    float fromMusic = 0.0F;  // the share of a displaced step function's change, such as the visualizer's
-    float fromMob = 0.0F;    // the mob's pushes
+    float rate = 0.0F;       // the planet's actual turning rate
+    float fromMusic = 0.0F;  // degrees per second added from a displaced step function's change, such as the visualizer's
+    float fromMob = 0.0F;    // degrees per second added by the mob's pushes
     int flung = 0;
     int returned = 0;
     int alarms = 0;
@@ -79,7 +81,8 @@ struct Controls {
     std::function<void()> recall;
     std::function<void()> calm;
     std::function<void()> remove;
-    // Throws the named kangaroo now, or as soon as it is next on the ground.
+    // Throws the kangaroo with this name now, or as soon as it is next on the
+    // ground.
     std::function<void(const QString& name, float speed)> throwKangaroo;
     std::function<void(float)> setSpinShare;
     std::function<void(float)> setInertia;
@@ -120,8 +123,9 @@ inline QSlider* slider(const QString& name, const int lo, const int hi)
     return s;
 }
 
-// Moves a control to a value the snapshot reports without firing its own
-// handler, and leaves it alone while the user is holding it.
+// Moves a control to a value reported by the snapshot without firing the
+// control's own handler, and leaves the control alone while the user is
+// holding it.
 inline void sync(QSlider* s, const int value)
 {
     if (!s->isSliderDown() && s->value() != value) {
@@ -149,8 +153,8 @@ inline QDockWidget* create(QMainWindow* window, Controls controls)
     auto* dock = new QDockWidget(QStringLiteral("Kangaroo planet"), window);
     dock->setObjectName(QStringLiteral("kangarooPanel"));
     dock->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
-    // Scrolls when the window is shorter than the panel, rather than
-    // squeezing the controls into each other.
+    // The panel scrolls when the window is shorter than the panel, so the
+    // controls are not squeezed into each other.
     auto* scroll = new QScrollArea(dock);
     scroll->setWidgetResizable(true);
     scroll->setFrameShape(QFrame::NoFrame);
@@ -334,7 +338,8 @@ inline QDockWidget* create(QMainWindow* window, Controls controls)
     });
 
     // The scene settings are filled in once and then left to the user until
-    // they rebuild, so a half-edited set is not overwritten under them.
+    // the user rebuilds the scene, so the refresh does not overwrite a
+    // half-edited set.
     {
         const Snapshot now = controls.snapshot();
         const QSignalBlocker b1(mobSize);
@@ -376,7 +381,8 @@ inline QDockWidget* create(QMainWindow* window, Controls controls)
         sync(events, now.events);
         sync(hopEvents, now.hopEvents);
 
-        // The names, kept in step with the mob without losing the choice.
+        // The list of names follows the mob, and the selected name stays
+        // selected.
         QStringList names;
         for (const Row& row : now.rows) {
             names << row.name;

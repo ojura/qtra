@@ -1,26 +1,28 @@
 #pragma once
 
-// The gravitational field of a uniform solid cube, in closed form, and what a
-// body standing on it feels while it turns about a fixed axle.
+// This header computes the gravitational field of a uniform solid cube in
+// closed form, and the acceleration felt by a body that stands on the cube
+// while the cube turns about a fixed axle.
 //
-// A cube is a poor planet in an interesting way. Its attraction points at the
-// centre only along the lines through face centres, edges and corners; in
-// between it tilts toward the nearest face centre. Measured against gravity a
-// flat face is therefore a bowl: its centre is the lowest point, the middle of
-// an edge is a ridge where "down" is at 45 degrees to both faces, and a corner
-// is a peak. Water collects at the face centres and anything walking toward an
-// edge is walking uphill.
+// A cube's attraction points at its centre only along the lines through the
+// face centres, the edges and the corners; between those lines it tilts
+// toward the nearest face centre. Measured against gravity a flat face is
+// therefore a bowl: its centre is the lowest point, the middle of an edge is a
+// ridge where "down" is at 45 degrees to both faces, and a corner is a peak.
+// Water collects at the face centres and anything walking toward an edge is
+// walking uphill.
 //
 // The potential of a homogeneous rectangular prism has an exact expression
 // (D. Nagy, "The gravitational attraction of a right rectangular prism",
 // Geophysics 31, 1966), and so does its attraction. Both are sums over the
 // eight corners of a function of the corner's position relative to the field
-// point. They hold inside, on and outside the solid, which matters here
+// point. They hold inside, on and outside the solid. That matters here,
 // because a kangaroo's feet and a billabong's floor are on the surface itself.
 //
 // Units: the cube spans [-1, 1] on each axis and G times the density is 1.
-// Callers scale the result to whatever surface gravity they want. Standard
-// library only, so the tests can check it without Qt or a display.
+// Callers scale the result to a surface gravity of their choice. The header
+// uses only the standard library, so the tests can check it without Qt or a
+// display.
 
 #include <array>
 #include <cmath>
@@ -32,7 +34,7 @@ using Vec = std::array<double, 3>;
 inline constexpr double halfSide = 1.0;
 inline constexpr double pi = 3.14159265358979323846;
 
-// The mass of the cube with G times the density set to 1: the volume.
+// With G times the density set to 1, the cube's mass equals its volume.
 inline constexpr double mass = 8.0 * halfSide * halfSide * halfSide;
 
 namespace detail {
@@ -40,10 +42,10 @@ namespace detail {
 // ln(z + r) where r = sqrt(x^2 + y^2 + z^2) and xy2 = x^2 + y^2.
 //
 // For negative z the sum cancels catastrophically, so it is rewritten as
-// ln((x^2 + y^2) / (r - z)), which is the same number computed without the
-// subtraction. When x and y are both zero and z is negative the logarithm
-// diverges, but every term that uses it is multiplied by x or y there, so 0 is
-// the value of the product and is returned for it.
+// ln((x^2 + y^2) / (r - z)). The two expressions are equal, and the second
+// avoids the subtraction. When x and y are both zero and z is negative the
+// logarithm diverges, but every term that uses it is multiplied by x or y
+// there, so the product is 0, and the function returns 0.
 inline double logPlus(const double z, const double r, const double xy2)
 {
     if (z >= 0.0) {
@@ -55,8 +57,8 @@ inline double logPlus(const double z, const double r, const double xy2)
     return std::log(xy2 / (r - z));
 }
 
-// x * atan(y z / (x r)), which tends to 0 as x does even though the atan
-// argument diverges.
+// Returns x * atan(y z / (x r)). The product tends to 0 as x does, although
+// the argument of the atan diverges, so the function returns 0 for x = 0.
 inline double xAtan(const double x, const double y, const double z, const double r)
 {
     if (x == 0.0 || r == 0.0) {
@@ -65,8 +67,8 @@ inline double xAtan(const double x, const double y, const double z, const double
     return x * std::atan((y * z) / (x * r));
 }
 
-// The corner function whose alternating sum over the eight corners is the
-// integral of 1/r over the box.
+// This is the corner function whose alternating sum over the eight corners is
+// the integral of 1/r over the box.
 inline double potentialTerm(const double x, const double y, const double z)
 {
     const double x2 = x * x;
@@ -81,9 +83,9 @@ inline double potentialTerm(const double x, const double y, const double z)
         - 0.5 * z * xAtan(z, x, y, r);
 }
 
-// The corner function whose alternating sum is the integral of x/r^3, which is
-// the x component of the attraction. The y and z components are the same
-// function with the arguments rotated.
+// This is the corner function whose alternating sum is the integral of
+// x/r^3, the x component of the attraction. The y and z components are the
+// same function with the arguments rotated.
 inline double attractionTerm(const double x, const double y, const double z)
 {
     const double x2 = x * x;
@@ -95,9 +97,9 @@ inline double attractionTerm(const double x, const double y, const double z)
 
 } // namespace detail
 
-// The Newtonian potential integral N(p), the integral of 1/|q - p| over the
-// cube. It is positive and largest at the centre. The potential energy per
-// unit mass is -N.
+// Returns the Newtonian potential integral N(p), the integral of 1/|q - p|
+// over the cube. It is positive and largest at the centre. The potential
+// energy per unit mass is -N.
 inline double potential(const Vec& p)
 {
     double sum = 0.0;
@@ -112,19 +114,20 @@ inline double potential(const Vec& p)
             }
         }
     }
-    // The upper corner of all three axes carries a plus sign in the
-    // alternating sum, and with three axes it is the term where i+j+k = 3. The
-    // parity above gives it a minus, so the sum comes out negated.
+    // In the alternating sum, the corner at the upper bound of all three axes
+    // has a plus sign, and with three axes that is the term where i+j+k = 3.
+    // The parity above gives that term a minus, so the sum is negated.
     return -sum;
 }
 
-// The attraction at p: the integral of (q - p)/|q - p|^3 over the cube, which
-// is the gradient of N. It points into the cube.
+// Returns the attraction at p, the integral of (q - p)/|q - p|^3 over the
+// cube. It is the gradient of N and points into the cube.
 //
 // Beyond thirty half-sides the corner sums lose digits to cancellation, and
-// the cube's field is a point mass's to better than one part in 10^7 there,
-// because a cube has no quadrupole moment: the first correction is the
-// hexadecapole, falling off two powers of distance faster.
+// there the cube's field equals a point mass's to better than one part in
+// 10^7: a cube's quadrupole moment is zero, and the first correction, the
+// hexadecapole term, falls off two powers of distance faster than a
+// quadrupole term would.
 inline Vec attraction(const Vec& p)
 {
     const double distanceSquared = p[0] * p[0] + p[1] * p[1] + p[2] * p[2];
@@ -148,8 +151,8 @@ inline Vec attraction(const Vec& p)
             }
         }
     }
-    // The same parity convention as potential(), so the sum is negated here
-    // too.
+    // This uses the same parity convention as potential(), so the sum is
+    // negated here too.
     return Vec{-result[0], -result[1], -result[2]};
 }
 
@@ -158,22 +161,23 @@ inline double length(const Vec& v)
     return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
 }
 
-// The attraction at the centre of a face. Callers divide their chosen surface
-// gravity by this to get the factor that turns attraction() into an
+// Returns the attraction at the centre of a face. Callers divide their chosen
+// surface gravity by it to get the factor that turns attraction() into an
 // acceleration.
 inline double faceCentreAttraction()
 {
     return length(attraction(Vec{0.0, halfSide, 0.0}));
 }
 
-// A planet that turns at a rate omega (radians per second) about a fixed unit
-// axle through its centre, with its gravity scaled so the attraction at a face
-// centre is `surfaceGravity`.
+// A cube planet that turns at the rate omega (radians per second) about a
+// fixed unit axle through its centre. Its gravity is scaled so that the
+// attraction at a face centre is `surfaceGravity`.
 //
-// Everything below is in the planet's own frame, the one its surface is still
-// in. A body at rest on the surface feels the attraction plus the centrifugal
-// term; a moving one also feels Coriolis, and a planet whose rate is changing
-// adds the Euler term. Those three are what the kangaroos are integrated under.
+// Everything below is in the planet's own turning frame, where its surface is
+// at rest. A body at rest on the surface feels the attraction plus the
+// centrifugal term; a moving one also feels Coriolis, and a planet whose rate
+// is changing adds the Euler term. The kangaroos' motion is integrated under
+// all three.
 struct SpinningCube {
     double surfaceGravity = 16.0;
     Vec axle{0.0, 1.0, 0.0};
@@ -182,16 +186,17 @@ struct SpinningCube {
 
     [[nodiscard]] double gravityScale() const { return surfaceGravity / faceCentreAttraction(); }
 
-    // The distance-squared from the axle, times omega^2 over two, is the
-    // centrifugal potential's magnitude.
+    // Returns the component of p perpendicular to the axle. Its squared
+    // length times omega^2 / 2 is the magnitude of the centrifugal potential.
     [[nodiscard]] Vec offAxle(const Vec& p) const
     {
         const double along = p[0] * axle[0] + p[1] * axle[1] + p[2] * axle[2];
         return Vec{p[0] - along * axle[0], p[1] - along * axle[1], p[2] - along * axle[2]};
     }
 
-    // Potential energy per unit mass in the turning frame. Water at rest in
-    // that frame has a surface on which this is constant.
+    // Returns the potential energy per unit mass in the turning frame. The
+    // surface of water at rest in that frame is a surface of constant
+    // effective potential.
     [[nodiscard]] double effectivePotential(const Vec& p) const
     {
         const Vec off = offAxle(p);
@@ -199,8 +204,8 @@ struct SpinningCube {
         return -gravityScale() * potential(p) - 0.5 * omega * omega * offSquared;
     }
 
-    // What a body at rest in the turning frame feels: attraction plus the
-    // centrifugal push away from the axle.
+    // Returns the acceleration felt by a body at rest in the turning frame:
+    // the attraction plus the centrifugal push away from the axle.
     [[nodiscard]] Vec effectiveGravity(const Vec& p) const
     {
         const Vec a = attraction(p);
@@ -210,8 +215,9 @@ struct SpinningCube {
         return Vec{k * a[0] + w2 * off[0], k * a[1] + w2 * off[1], k * a[2] + w2 * off[2]};
     }
 
-    // The full acceleration of a body moving at v in the turning frame:
-    // effective gravity, Coriolis -2 w x v, and the Euler term -(dw/dt) x p.
+    // Returns the full acceleration of a body moving at v in the turning
+    // frame: effective gravity, Coriolis -2 w x v, and the Euler term
+    // -(dw/dt) x p.
     [[nodiscard]] Vec acceleration(const Vec& p, const Vec& v) const
     {
         const Vec g = effectiveGravity(p);

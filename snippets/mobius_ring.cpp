@@ -1,22 +1,25 @@
-// A rotating Mobius strip encircling the scene: translucent surface, opaque
-// rim.
+// A rotating Mobius strip around the scene, with a translucent surface and an
+// opaque rim.
 //
-// The shared scene draws the opaque rim before all transparent material, then
-// clips the interior into depth intervals between actor planes. Independent
-// module registration/reload order cannot put the interior in front of a
-// nearer partially transparent actor.
+// The shared scene draws the opaque rim before all translucent material, and
+// then clips the interior into depth intervals between the planes of the
+// actors. Where the interior is drawn relative to a nearer, partly transparent
+// actor therefore does not depend on the modules' order of registration and
+// reload.
 //
-// The strip has exactly one boundary curve, so the opaque rim is a single band
-// running over u in [0, 4pi), not two separate rims. The rim is real
-// geometry, not GL_LINE_LOOP: this is a 3.3 core context, where line widths
-// above 1 are deprecated and clamp to 1 whatever GL_ALIASED_LINE_WIDTH_RANGE
-// claims.
+// The strip has exactly one boundary curve, so the opaque rim is one band over
+// u in [0, 4pi), and not two separate rims. The rim is drawn as triangles and
+// not with GL_LINE_LOOP: in this 3.3 core context, line widths above 1 are
+// deprecated and are clamped to 1 whatever GL_ALIASED_LINE_WIDTH_RANGE
+// reports.
 //
 // Loading the snippet also adds a checkable "Mobius ring" entry to the Cube
-// menu, so the strip can be switched from the GUI as well as over the socket.
+// menu, so the strip can be switched on and off from the GUI as well as
+// through the agent's socket.
 //
-// Request: {"radius","width","tilt","spin","alpha","edgeInset"} to (re)build,
-// {"toggle": true} to flip it, {"restore": true} to remove it.
+// A request with any of {"radius", "width", "tilt", "spin", "alpha",
+// "edgeInset"} builds the strip, or rebuilds it with those values;
+// {"toggle": true} switches it, and {"restore": true} removes it.
 
 #include "agent/agent_abi.h"
 #include "cube_widget.h"
@@ -77,9 +80,9 @@ void main()
 }
 )glsl";
 
-// The strip is non-orientable, so there is no consistent front face to light.
-// abs() on the diffuse term shades both sides the same way and avoids a black
-// half where the normal happens to point away.
+// The strip is non-orientable, so it does not have a consistent front face to
+// light. abs() on the diffuse term shades both sides the same way, so the half
+// where the normal points away from the light is not left black.
 constexpr auto ringFragmentShader = R"glsl(
 #version 330 core
 in vec3 shadingNormal;
@@ -103,8 +106,8 @@ struct Band {
 };
 
 struct RingState {
-    // The context the GL objects below belong to. They exist in no other, so a
-    // frame drawn by a different context must be left alone.
+    // The GL objects below exist only in this context, so a frame drawn by
+    // another context must be left alone.
     QOpenGLContext* owner = nullptr;
     QOpenGLShaderProgram program;
     Band surface;
@@ -123,8 +126,8 @@ struct RingState {
 RingState* ring = nullptr;
 QAction* toggleAction = nullptr;
 
-// The six shape values, kept outside RingState so that switching the strip off
-// and on again brings back the one that was last tuned.
+// The six shape values. They are kept outside RingState, so switching the
+// strip off and on again brings back the shape that was tuned last.
 struct RingParams {
     float radius = defaultRadius;
     float width = defaultWidth;
@@ -142,10 +145,10 @@ QVector3D mobiusPoint(const float radius, const float u, const float v)
     return {rail * std::cos(u), rail * std::sin(u), v * std::sin(u / 2.0F)};
 }
 
-// Analytic normal from the cross product of the two parameter derivatives.
-// Taking it from the formula instead of accumulating face normals means the
-// seam at u = 2pi matches exactly, where welded vertices would disagree by a
-// sign.
+// Returns the analytic normal, the cross product of the two parameter
+// derivatives. Computing it from the formula instead of accumulating face
+// normals makes the seam at u = 2pi match exactly; normals accumulated over
+// welded vertices would disagree there by a sign.
 QVector3D mobiusNormal(const float radius, const float u, const float v)
 {
     const float halfU = u / 2.0F;
@@ -233,9 +236,9 @@ void uploadGeometry(RingState* state)
               -interiorHalfWidth, interiorHalfWidth, widthSteps, vertices, indices);
     uploadBand(state, state->surface, vertices, indices);
 
-    // Two laps of u walk the near rim and then the far one, because they are
-    // the same curve. The band butts against the interior and does not overlap
-    // it, so there is nothing to z-fight.
+    // Two laps of u walk the near rim and then the far one, because the two
+    // are the same curve. The band meets the interior edge to edge and does
+    // not overlap it, so the two do not z-fight.
     std::vector<float> edgeVertices;
     std::vector<unsigned int> edgeIndices;
     buildBand(state->radius, 4.0F * pi, 2 * longitudeSteps,
@@ -283,7 +286,7 @@ void destroyBand(Band& band)
     band.indices.destroy();
 }
 
-// Needs the widget's OpenGL context to be current.
+// The widget's OpenGL context must be current.
 bool installRing(CubeWidget* cube, QString& error)
 {
     auto* state = new RingState();
@@ -333,7 +336,7 @@ bool installRing(CubeWidget* cube, QString& error)
     return true;
 }
 
-// Needs the widget's OpenGL context to be current.
+// The widget's OpenGL context must be current.
 void removeRing(CubeWidget* cube)
 {
     if (ring->scene) ring->scene->removeOwner(ring->sceneOwner);
@@ -345,10 +348,12 @@ void removeRing(CubeWidget* cube)
     cube->update();
 }
 
-// Whether this generation has taken what the previous one handed over and
-// come up; until then it writes nothing over the entry it came up from.
+// Whether this generation has taken over the state handed over by the
+// previous one and come up. Until then the generation does not write its
+// handover entry, so the entry written by the previous generation stays as it
+// was.
 bool cameUp = false;
-// The handover entry, kept current (module_handover.h).
+// Keeps the handover entry up to date (module_handover.h).
 module_handover::Keeper keeper;
 QJsonObject handover();
 
@@ -388,9 +393,10 @@ void ensureToggleAction(CubeWidget* cube)
         QStringLiteral("&Mobius ring"),
         QStringLiteral("Ctrl+Shift+M"),
         [cube](const bool enabled) {
-            // The menu runs on the GUI thread with no current context, and both
-            // installing and removing need one, so the work waits for a frame.
-            // A caller that already has a context current gets it immediately.
+            // The menu runs on the GUI thread without a current context, and
+            // installing and removing both need one, so the work is queued for
+            // the next frame. When the cube's own context is already current,
+            // the change runs at once.
             if (scene_toggle::ownContextIsCurrent(cube)) {
                 QString ignored;
                 setRingEnabled(cube, enabled, ignored);
@@ -404,8 +410,8 @@ void ensureToggleAction(CubeWidget* cube)
     syncToggleAction();
 }
 
-// Takes the shape values a request names, clamped, into the remembered ones;
-// a value the request leaves out stays as it was.
+// Copies the shape values contained in a request, clamped, into the
+// remembered ones. A value missing from the request stays as it was.
 void remember(const QJsonObject& request)
 {
     const auto number = [&request](const QString& key, const float fallback) {
@@ -445,20 +451,21 @@ QJsonObject describe(const RingState* state)
     };
 }
 
-// Undo whatever run() installed. Declared in the descriptor so a caller can ask
-// whether this module can be released and get an answer, instead of sending a
-// payload and hoping something acted on it.
+// release() undoes whatever run() installed. The descriptor declares it, so a
+// caller can ask whether this module can be released and get an answer,
+// instead of sending a request and hoping that something acted on it.
 //
-// Tearing the GL objects down needs this widget's context current, which the
-// render executor runs it under, inside the cube's paint (when the context is
-// current is scene_toggle.h's to say). Deferring to the next frame would report
-// completion before the scene is actually back, and a handover sequenced on
-// that completion would hand the next generation state this one still owns. So
-// this refuses; it does not defer.
+// Destroying the GL objects needs this widget's context current. The render
+// executor runs release() inside the cube's paint, where the context is
+// current (ownContextIsCurrent in scene_toggle.h tells when it is). Deferring
+// the work to the next frame would report completion before the scene is
+// back, and a handover ordered after that completion would hand the next
+// generation state still owned by this one. So release() refuses when the
+// context is not current, and it does not defer.
 constexpr const char* descriptorName = "rotating translucent Mobius strip around the scene";
 
-// Everything a new generation needs to come up as this one is, in the fields
-// of a run request (module_handover.h).
+// Returns the fields of a run request that bring a new generation up in the
+// state of this one (module_handover.h).
 QJsonObject handover()
 {
     return {{QStringLiteral("installed"), ring != nullptr},
@@ -516,7 +523,7 @@ void run(const RuntimeAgentHost* host)
         return;
     }
     if (!scene_toggle::ownContextIsCurrent(cube)) {
-        // The host runs this module in the cube's paint, whose context is
+        // The host runs this module in the cube's paint. The cube's context is
         // current there, unless an earlier call in the same frame left another
         // context current.
         host->fail(host->invocation_context,
@@ -529,10 +536,11 @@ void run(const RuntimeAgentHost* host)
         module_handover::complete(host, cameUp ? handover() : module_handover::handed(host, descriptorName));
         return;
     }
-    // A generation coming up takes what the previous one handed over as
-    // defaults under the request's own fields. The handed shape is its own
-    // whether or not it builds the strip: when the outgoing generation's visual
-    // was off, the new one only takes the menu entry, and hands the shape on.
+    // A generation that comes up uses the state handed over by the previous
+    // one as defaults, and the request's own fields override them. The new
+    // generation takes the handed shape whether or not it builds the strip:
+    // when the outgoing generation's strip was off, the new one only adds the
+    // menu entry and hands the shape on.
     const bool comingUp = !cameUp;
     if (comingUp) {
         QJsonObject handed = module_handover::handed(host, descriptorName);
@@ -544,7 +552,8 @@ void run(const RuntimeAgentHost* host)
     }
     ensureToggleAction(cube);
 
-    // Every run that completes leaves this generation the current one.
+    // Every run that completes makes this generation the current one: it
+    // marks the generation installed and writes its handover entry.
     const auto complete = [host](QJsonObject result) {
         module_handover::markInstalled(host, descriptorName);
         cameUp = true;
@@ -554,7 +563,8 @@ void run(const RuntimeAgentHost* host)
                             QJsonDocument(result).toJson(QJsonDocument::Compact).constData());
     };
 
-    // restore always takes it off; toggle flips whichever way it currently is.
+    // restore (or remove) always removes the strip, and toggle switches it to
+    // the other state.
     const bool takeOff = request.value(QStringLiteral("restore")).toBool()
         || request.value(QStringLiteral("remove")).toBool()
         || (request.value(QStringLiteral("toggle")).toBool() && ring != nullptr);
@@ -587,8 +597,8 @@ void run(const RuntimeAgentHost* host)
         host->fail(host->invocation_context, error.toLocal8Bit().constData());
         return;
     }
-    // The strip is up with the parameters it last had; this request may change
-    // them, which only costs a rebuild of the two bands.
+    // The strip is up with its last parameters. This request may change them,
+    // and a change only costs a rebuild of the two bands.
     applyRequest(ring, request);
     uploadGeometry(ring);
     cube->update();
