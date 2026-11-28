@@ -11,10 +11,12 @@ void drawAudioFrame(void* data)
     const auto& frame = *static_cast<AudioDrawFrame*>(data);
     auto* gl = frame.gl;
     const auto* slice = frame.slice;
-    // Scene saves/restores each callback's GL state, including program, VAO,
-    // buffers, blend factors/equations, depth state and PROGRAM_POINT_SIZE.
-    // Ring glows test against opaque cube/actor texels without writing depth;
-    // the linear acts remain a single background composition.
+    // The scene saves and restores the GL state around each callback,
+    // including the program, the vertex array object, the buffers, the blend
+    // factors and equations, the depth state and PROGRAM_POINT_SIZE. The ring
+    // glows are depth-tested against the opaque texels of the cube and the
+    // actors and do not write depth. The linear acts are drawn without depth
+    // testing, as one composition in the background.
     if (slice != nullptr) {
         gl->glEnable(GL_DEPTH_TEST);
         gl->glDepthFunc(GL_LESS);

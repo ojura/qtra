@@ -1,23 +1,26 @@
 #pragma once
 
-// A camera for the cube's widget, which has none of its own.
+// A camera for the cube's widget. The widget does not have a camera of its
+// own.
 //
 // The widget's view is a fixed translation in paintGL(), and every overlay
-// builds its own view from the same constant. What they all share is the
-// widget's projection matrix, so the camera is folded into that: drawing with
-// projection x camera x (the widget's translation undone) puts the camera
-// wherever this says, for the widget's own draw and for every overlay, without
-// any of them knowing.
+// builds its own view from the same constant (cubeViewDistance). All of them
+// share the widget's projection matrix, so the camera is multiplied into that
+// matrix: the projection becomes base x camera view x (the widget's
+// translation undone). That places the eye where the camera says, both for
+// the widget's own drawing and for every overlay, and the widget and the
+// overlays do not need to know about the camera.
 //
-// resizeGL() rewrites the projection, so before each use the projection is
-// compared with what was last written into it: if it is something else, it is
-// the new base. Releasing puts the base back, if what is there is still what
-// was written.
+// resizeGL() rewrites the projection, so before each use the camera compares
+// the projection with the last matrix it wrote there. When the two differ,
+// the projection is the new base. release() puts the base back if the
+// projection still holds the camera's last matrix.
 //
-// A snippet that uses this owns the projection while it is installed, which
-// is why only one should at a time; the snippets that do also replace the
-// widget's mesh, and the claims that keep those exclusive keep this exclusive
-// too.
+// A snippet that uses the camera owns the projection while it is installed,
+// so only one such snippet should be installed at a time. The snippets that
+// use the camera also replace the widget's mesh, so the vertex buffer claims
+// that keep mesh replacements exclusive (cube_mesh.h) keep the camera
+// exclusive as well.
 
 #include "cube_widget.h"
 
@@ -36,16 +39,17 @@
 namespace projection_camera {
 
 struct Camera {
-    // The view's rotation of the world, applied before the translation back
-    // from the eye.
+    // The rotation of the world in the view. It is applied to a vertex before
+    // the translation that moves the world back from the eye.
     QQuaternion orbit;
     float distance = cubeViewDistance;
 
     QMatrix4x4 base;
     QMatrix4x4 written;
     bool haveWritten = false;
-    // The full view of the last frame written, translation and rotation, for
-    // a scene that needs to know where the eye is.
+    // apply() stores the whole view matrix of the last frame here, with its
+    // translation and rotation, for a scene that needs to know where the eye
+    // is.
     QMatrix4x4 view;
 
     bool dragging = false;
@@ -55,9 +59,9 @@ struct Camera {
 inline constexpr float nearest = 2.4F;
 inline constexpr float furthest = 30.0F;
 
-// Writes the camera into the widget's projection. `follow` is a further turn
-// of the world after the orbit, which is how a camera keeps pace with
-// something that moves, such as a planet it rides with.
+// Writes the camera into the widget's projection. `follow` turns the world
+// further after the orbit, so the camera can keep pace with something that
+// moves, for example by riding along with a planet.
 inline void apply(Camera& camera, CubeWidget* cube, const QQuaternion& follow = QQuaternion())
 {
     if (!camera.haveWritten || cube->m_projection != camera.written) {
@@ -74,7 +78,8 @@ inline void apply(Camera& camera, CubeWidget* cube, const QQuaternion& follow = 
     camera.haveWritten = true;
 }
 
-// Puts back the projection the widget made, if what is there is still ours.
+// Restores the widget's own projection if the projection still holds the
+// matrix written by this camera.
 inline void release(Camera& camera, CubeWidget* cube)
 {
     if (camera.haveWritten && cube->m_projection == camera.written) {
@@ -83,9 +88,9 @@ inline void release(Camera& camera, CubeWidget* cube)
     camera.haveWritten = false;
 }
 
-// Turns the view by degrees across and up, as dragging does: about the view's
-// own vertical and horizontal, so the world follows the pointer however it is
-// already turned.
+// Turns the view by `across` and `up` degrees, as dragging does. The turns
+// are about the view's own vertical and horizontal axes, so the world follows
+// the pointer however it is already turned.
 inline void orbit(Camera& camera, const float across, const float up)
 {
     camera.orbit = QQuaternion::fromAxisAndAngle(1.0F, 0.0F, 0.0F, up)
@@ -104,16 +109,17 @@ inline void reset(Camera& camera)
     camera.distance = cubeViewDistance;
 }
 
-// Dragging with the left button orbits, the wheel zooms, a double click
-// resets. Installed on the cube's widget, which handles no pointer input of
-// its own. What each gesture does is the owner's: it is given functions, so
-// it can apply the camera its own way and decline when nothing is installed.
+// An event filter for the cube's widget: dragging with the left button
+// orbits, the wheel zooms, and a double click resets the camera. The widget
+// does not handle pointer input itself. The owner supplies the action for each
+// gesture as a function, so it can apply the camera in its own way, and when
+// its camera() returns nullptr, the filter lets the event through.
 class Pointer final : public QObject {
 public:
     struct Actions {
-        std::function<Camera*()> camera;            // nullptr when nothing is installed
+        std::function<Camera*()> camera;            // nullptr unless a camera is installed
         std::function<void(float, float)> orbit;   // degrees across and up
-        std::function<void(float)> zoom;           // a factor on the distance
+        std::function<void(float)> zoom;           // a factor applied to the distance
         std::function<void()> reset;
     };
 

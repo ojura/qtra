@@ -1,20 +1,21 @@
 // Adds a line to the application's About box in a process that is already
 // running, without editing or rebuilding the application.
 //
-// The obvious way to do this would be to replace the About action's handler,
-// but the wording it shows lives in a lambda in main_window.cpp and a snippet
-// cannot read a string out of compiled code. Replacing the handler therefore
-// means restating the application's own text, and the copy goes stale the
-// moment the application changes it.
+// Replacing the About action's handler would be the obvious way, but the
+// handler's text is a string literal compiled into a lambda in
+// main_window.cpp, and a snippet would have to find that literal in the
+// binary's read-only data to reuse it. A replacement handler would therefore
+// have to repeat the application's text, and the copy would be out of date as
+// soon as the application changed it.
 //
-// Filtering instead leaves the application to build its dialog exactly as it
-// always does, and edits the result on the way to the screen: an application
-// event filter sees QEvent::Show for every widget, including the QMessageBox
-// that QMessageBox::about() constructs each time, so the line can be appended
-// to whatever text that box happens to carry.
+// An event filter leaves the application to build its dialog as it always
+// does and edits the result before it is shown. An application-wide event
+// filter receives QEvent::Show for every widget, including the QMessageBox
+// constructed by QMessageBox::about() on each call, so the filter appends the
+// line to the text of that box.
 //
-// {"line": "..."} sets the text, default "claude was here".
-// {"restore": true} takes the filter back off.
+// {"line": "..."} sets the line, by default "claude was here".
+// {"restore": true} or {"remove": true} removes the filter again.
 
 #include "agent/agent_abi.h"
 
@@ -30,8 +31,9 @@
 
 namespace {
 
-// No Q_OBJECT: eventFilter is an ordinary virtual and nothing here needs a
-// signal, a slot, or a property, so the module needs no moc output.
+// The class does not use Q_OBJECT: eventFilter is an ordinary virtual
+// function, and the class does not declare signals, slots or properties, so
+// the module does not need moc output.
 class AboutFilter final : public QObject {
 public:
     explicit AboutFilter(QString line) : m_line(std::move(line)) {}
@@ -61,10 +63,10 @@ private:
 
 AboutFilter* filter = nullptr;
 
-// Take the filter back off. Unlike the scene snippets this needs no particular
-// executor: installing and removing an application-wide event filter both
-// happen on the thread that owns the application object, which is where any of
-// the three executors ends up for this module.
+// Removes the filter. Unlike the scene snippets, this module does not declare
+// an executor: the application-wide event filter is installed and removed on
+// the thread of the application object, and in this host each of the three
+// executors (gui, object and render) runs the module on that thread.
 void release(const RuntimeAgentHost* host)
 {
     if (host == nullptr || host->abi_version != RUNTIME_AGENT_ABI) {

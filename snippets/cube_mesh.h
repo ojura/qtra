@@ -1,29 +1,31 @@
 #pragma once
 
-// Shared by the snippets that displace part of the widget's vertex buffer.
+// Helpers for the snippets that displace part of the widget's vertex buffer.
 //
-// Each of them zeroes some region of that buffer so the triangles it feeds
-// rasterize nothing, and each has to know whether another module is already
-// displacing the region it wants. Otherwise it saves that module's zeros as
-// the originals, and the face is lost when either one restores.
+// Each of these snippets zeroes a region of the buffer, so the triangles built
+// from that region have zero area and are not rasterized. Each snippet has to
+// know whether another module already displaces the same region: otherwise it
+// saves that module's zeros as the originals, and the face is lost when either
+// of them restores.
 //
-// Two different questions live here, and they are answered in two different
-// ways on purpose.
+// This header answers two different questions, in two different ways.
 //
-// Who owns a region, answered by the records further down. Reading ownership
-// out of the vertex values instead would be in-band signalling: zeros are a
-// legal vertex value, so such a check has to reason about which legal data
-// happens to look like a message, can only work a whole face at a time, and
-// leaves a six-vertex displacement invisible to a thirty-six-vertex one's
-// guard. A claim says it directly and overlap is arithmetic, so the two sizes
-// compare without either having to guess the other's granularity.
+// The records further down tell which module owns a region. Reading
+// ownership out of the vertex values would be in-band signalling: zeros are a
+// legal vertex value, so such a check would have to decide which legal values
+// are meant as a message. It would also work only on a whole face at a time,
+// and the guard of a thirty-six-vertex displacement would not see a
+// six-vertex one. A claim records the owner directly, and the overlap of two
+// claims is a comparison of their offsets and lengths, so displacements of the
+// two sizes are compared directly, and neither has to guess the other's
+// granularity.
 //
-// Whether a displacement is still in effect, answered by looking at the
-// values, which is what the first two functions do. This one belongs in-band:
-// it asks what the buffer holds right now, and a record cannot answer that
-// because a module can be wrong about what it did. It is the guard a restore
-// runs before replaying saved bytes, so that a region something else has since
-// changed is left alone and not reverted.
+// The first two functions tell whether a displacement is still in effect, by
+// looking at the values. That question is asked of the buffer itself, because
+// it is about the buffer's current contents, and a record does not answer it
+// reliably: a module's record of its own changes can be wrong. A restore runs
+// this check before it writes the saved bytes back, so the restore leaves a
+// region alone when another module has changed it since.
 
 #include "agent/agent_abi.h"
 #include "cube_widget.h"
@@ -41,10 +43,10 @@
 
 namespace cube_mesh {
 
-// Whether one face's worth of floats, starting at `start`, is entirely zero.
+// Returns whether the floats of one face, starting at `start`, are all zero.
 //
-// This cannot be answered per float: the widget's own face colours contain
-// zeros, so only a whole face of them means anything.
+// A single zero float does not show a displacement, because the widget's own
+// face colours contain zeros; only a whole face of zeros does.
 inline bool faceCollapsedAt(const std::vector<float>& vertices, const int start)
 {
     if (start < 0 || start + cubeFloatsPerFace > static_cast<int>(vertices.size())) {
@@ -55,9 +57,10 @@ inline bool faceCollapsedAt(const std::vector<float>& vertices, const int start)
                        [](const float value) { return value == 0.0F; });
 }
 
-// Whether any face in the given span is collapsed. Testing the whole buffer for
-// zeros instead only catches a replacement that took every face, and misses one
-// that took a single face, which is the case that loses a face on restore.
+// Returns whether any face in the given span is collapsed. A test for a
+// buffer that is entirely zero would catch only a replacement that took every
+// face. It would miss a replacement that took a single face, and a restore
+// loses a face in exactly that case.
 inline bool anyFaceCollapsed(const std::vector<float>& vertices)
 {
     const auto total = static_cast<int>(vertices.size());
@@ -72,37 +75,35 @@ inline bool anyFaceCollapsed(const std::vector<float>& vertices)
 // ---------------------------------------------------------------------------
 // Displacement records
 //
-// The check above reads ownership out of the vertex values, which is in-band
-// signalling: zeros are a legal vertex value, so the guard has to reason about
-// which legal data happens to look like a message. That is why it must be done
-// per face and not per float, and why a module displacing a sub-face region
-// would reopen the problem.
-//
-// The record below says it out of band instead. Two keys, because the two facts
-// have different lifetimes and conflating them is what makes either one wrong:
+// The value checks above work per face and not per float, because zeros are
+// a legal vertex value, and a module that displaced less than a face would
+// defeat them. Ownership is therefore recorded out of band, in the host's
+// stash, under two keys. The two facts have different lifetimes, and one key
+// holding both would make one of them wrong:
 //
 //   cube.vertexBuffer/<offset>+<length>          the displaced originals
 //   cube.vertexBuffer/<offset>+<length>/claimed   a displacement is in effect
 //
-// The bytes persist after release, because deciding a restore actually worked
-// takes an observation no module can make about itself, and a restore that
-// corrupts instead of restoring must not delete the only good copy. The claim
-// is dropped on release, because its whole meaning is "right now". If the bytes
-// carried both meanings, the first install would block every later one forever.
+// The bytes stay after the release, because whether a restore worked has to
+// be checked from outside the module that did it, and a restore that corrupts
+// the buffer must not delete the only good copy. The claim is dropped on
+// release, because it only states that a displacement is in effect now. If
+// the bytes had both meanings, the first install would block every later one
+// for the life of the process.
 //
-// A claim outlives its module only in one way, and it is not the obvious one.
-// The stash lives in this process, so a crash takes the claims, the bytes and
-// the displaced buffer together and the next process starts clean, which
-// unsafe.crash verifies. What does persist is a claim whose module never
-// released successfully: a release that could not recover the originals keeps
-// its claim deliberately, and one that is simply never called keeps it by
-// default.
+// A claim outlives its module in one case only. The stash is in the host
+// process's memory, so a crash ends the claims, the bytes and the displaced
+// buffer together, and the next process starts clean; the unsafe.crash
+// command can be used to check that. A claim stays when its module did not
+// release successfully: a release that could not recover the originals keeps
+// its claim on purpose, and a module whose release is not called at all keeps
+// its claim as well.
 //
-// Such a claim blocks its region until someone drops it, which is the
-// conservative failure. The escape is a stash.drop from the driver, and for a
-// region still holding the zeros it should be a repair module that restores the
-// bytes first, because dropping alone leaves the region collapsed and unclaimed
-// for the next install to record as its originals.
+// Such a claim blocks its region until someone drops it, and that is the safer
+// way to fail. A client can drop it with stash.drop. For a region that still
+// holds the zeros, a repair module should restore the bytes first, because
+// dropping the claim alone leaves the region collapsed and unclaimed, and the
+// next install would record the zeros as its originals.
 
 inline QByteArray regionKey(const int offsetFloats, const int lengthFloats)
 {
@@ -121,8 +122,8 @@ struct Claim {
     QString owner;
 };
 
-// Every claim currently in the host's stash, as records and not as a pattern
-// read out of the buffer.
+// Returns every claim in the host's stash, read from the stash records and not
+// from the buffer's values.
 inline std::vector<Claim> currentClaims(const RuntimeAgentHost* host)
 {
     std::vector<Claim> claims;
@@ -134,9 +135,9 @@ inline std::vector<Claim> currentClaims(const RuntimeAgentHost* host)
         return claims;
     }
     QByteArray json(static_cast<int>(size), '\0');
-    // The stash can be written from another thread between the size query and
-    // the fill. A short read would parse to an empty array and silently turn
-    // the overlap guard off for this install, so it is retried instead.
+    // Another thread can write the stash between the size query and the fill.
+    // A short read would parse as an empty array and turn the overlap check off
+    // for this install without an error, so the read is retried.
     for (int attempt = 0; attempt < 3; ++attempt) {
         const std::int64_t written = host->stash_list(host->agent_context, json.data(), size);
         if (written == size) {
@@ -164,9 +165,10 @@ inline std::vector<Claim> currentClaims(const RuntimeAgentHost* host)
     return claims;
 }
 
-// The claim overlapping this region, if any. Overlap is arithmetic over
-// records, so a six-vertex displacement and a thirty-six-vertex one compare
-// directly instead of one being invisible to the other's guard.
+// Finds a claim that overlaps this region and returns whether there is one.
+// The overlap is computed from the records' offsets and lengths, so a
+// six-vertex displacement and a thirty-six-vertex one are compared directly,
+// and the guard of each one sees the other.
 inline bool overlappingClaim(const RuntimeAgentHost* host,
                              const int offsetFloats,
                              const int lengthFloats,

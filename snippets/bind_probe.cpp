@@ -1,22 +1,28 @@
-// Binds a replacement through the host ABI and lets go of it again.
+// Binds a replacement for the step function through the host ABI and
+// releases it again.
 //
-// The visualizer is the only other module that binds this way, and it needs
-// PulseAudio, so on a machine without it nothing exercised the host path at
-// all. This needs nothing beyond the host and the step function's own ABI, so
-// it is always built and the mixed-stack behaviour can be tested anywhere.
+// The visualizer (audio_pulse.cpp) and the kangaroo planet
+// (kangaroo_planet.cpp) also bind through the host ABI, and the visualizer is
+// built only where PulseAudio is installed. This module needs only the host
+// and the step function's ABI, so the build always produces it, and the tests
+// of a stack bound both through the protocol and through the host ABI
+// (MixedGenerations in tests/test_patch_activation.py) run wherever the demo
+// runs.
 //
-// What it replaces the step function with is deliberately dull: a steady spin
-// and a tint of its own, so a person watching can see it took effect. The point
-// is which module the entry reaches and what the host says about it, not what
-// the cube does.
+// The replacement is simple on purpose: a steady spin and a tint of its own,
+// so a person watching can see that it took effect. The tests check the
+// module reached through the entry and the host's report about it, and the
+// cube's motion does not matter to them.
 //
-// It does not call cube_step_builtin. Once the gateway is installed that name
-// reaches the gateway, which reaches whatever is selected, which is this
-// function: the call would come straight back and the stack would run out. A
-// replacement that wants the original calls the address its binding handed
-// back, which is past the gateway. This one wants nothing from it.
+// The replacement does not call cube_step_builtin. Once the gateway is
+// installed, a call to that symbol enters the gateway, and the gateway jumps
+// to the selected replacement. That replacement is this function, so the
+// call would recurse until the stack overflows. A replacement that needs the
+// original calls the address in its binding's `original` field, and that
+// address continues past the gateway. This replacement does not use the
+// original.
 //
-// {"release": true} lets go of the binding without unloading the module, so a
+// {"release": true} releases the binding and leaves the module loaded, so a
 // test can release a binding that is not the selected one.
 
 #include "agent/agent_abi.h"
@@ -27,8 +33,9 @@
 
 namespace {
 
-// The host, kept whole. patch_unbind has to be called with the same context
-// the binding was made under, and that context is valid for the process.
+// The snippet keeps a copy of the whole host structure, because patch_unbind
+// must be called with the same agent context as patch_bind was. That context
+// stays valid for the life of the process.
 RuntimeAgentHost host{};
 bool hostValid = false;
 std::uint64_t binding = 0;
@@ -53,8 +60,9 @@ void release(const RuntimeAgentHost* callingHost)
     }
     const bool had = binding != 0;
     if (had && hostValid) {
-        // Released and not overwritten. Something bound after this one stays
-        // selected, which a raw store would have destroyed.
+        // The binding is released through the host, so a binding made after
+        // this one stays selected. A raw store into the gateway's slot would
+        // replace that later binding.
         (void)host.patch_unbind(host.agent_context, binding);
         binding = 0;
     }
@@ -96,8 +104,9 @@ void run(const RuntimeAgentHost* callingHost)
     hostValid = true;
 
     RuntimeAgentPatchBinding bound{};
-    // No flags, so this answers to whatever the build recorded about the
-    // target and is refused where it recorded nothing.
+    // The call passes 0 for the flags, so the host applies the build's record
+    // about the target and refuses the binding when the build did not record
+    // the target.
     const std::int32_t result = host.patch_bind(host.agent_context,
                                                 reinterpret_cast<void*>(&cube_step_builtin),
                                                 reinterpret_cast<void*>(&tintedStep),

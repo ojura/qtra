@@ -21,8 +21,8 @@
 
 class QOpenGLDebugLogger;
 
-// The layout of the vertex buffer filled by initializeGeometry(): six faces of
-// six vertices each, and each vertex is a position and a colour. Snippets that
+// These constants describe the layout of the vertex buffer filled by
+// initializeGeometry(): six faces of six vertices each, and each vertex is a position and a colour. Snippets that
 // displace part of the buffer rely on these exact numbers. The widget owns the
 // buffer, so these constants beside it are the single source of truth for the
 // layout, and every caller reads them here.
@@ -33,14 +33,14 @@ inline constexpr int cubeFloatsPerFace = cubeVerticesPerFace * cubeFloatsPerVert
 inline constexpr int cubeVertexCount = cubeFaceCount * cubeVerticesPerFace;
 inline constexpr int cubeVertexFloats = cubeFaceCount * cubeFloatsPerFace;
 
-// The camera distance and the cube's spin axis. paintGL() builds its view and
-// model matrices from them, and anything drawn into the same frame has to use
+// These constants hold the camera distance and the cube's spin axis. paintGL()
+// builds its view and model matrices from them, and anything drawn into the same frame has to use
 // both exactly, or it is drawn in the wrong place. The widget owns the frame,
 // so these constants are the single source of truth for it, and every caller
 // reads them here.
 //
 // Like the layout constants above, these are plain numbers, and each caller
-// builds the vector type it needs from them where it needs one. The axis is
+// converts them to a vector type of its choice where it needs one. The axis is
 // not normalized here because QMatrix4x4::rotate normalizes it. A caller that
 // builds a basis of its own normalizes the axis in its own code, where the
 // reason for needing a unit vector is visible.

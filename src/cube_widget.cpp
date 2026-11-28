@@ -224,8 +224,8 @@ void CubeWidget::enqueueRenderCallback(std::function<void()> callback)
 // grabFramebuffer() returns with this widget's context current and its
 // framebuffer bound. The scope makes the previously current context current
 // again, or releases this one when the thread did not have a current context
-// before, so code that runs on the GUI thread afterwards finds the context it
-// left current (include/agent/current_context.h).
+// before, so code that runs on the GUI thread afterwards finds the same
+// context current as before the grab (include/agent/current_context.h).
 void CubeWidget::drainRenderQueueIfStalled()
 {
     bool pending = false;
@@ -371,8 +371,7 @@ void CubeWidget::paintGL()
     // The vertex count is compiled into this call as an immediate value, so a
     // snippet that wants a face left undrawn has to rewrite the face's
     // vertices or replace paintGL(). The snippets read the same constant from
-    // cube_widget.h, so a change to the mesh also changes the layout that they
-    // address.
+    // cube_widget.h, so they follow a change to the mesh.
     glDrawArrays(GL_TRIANGLES, 0, cubeVertexCount);
     m_vertexArray.release();
     m_program.release();
@@ -398,7 +397,7 @@ void CubeWidget::advanceAnimation()
         m_elapsedSeconds,
         m_frameIndex,
     };
-    // A direct call. The agent's tooling replaces the function by rewriting its
+    // This is a direct call. The agent's tooling replaces the function by rewriting its
     // entry, so the application does not keep a function pointer for it.
     const CubeStepOutput output = cube_step_builtin(&input);
 

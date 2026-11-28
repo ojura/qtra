@@ -1,15 +1,13 @@
-// A snippet that reports what the host actually handed it.
+// A snippet that reports the data passed to it by the host, so that
+// tests/test_protocol_surface.py can check three things:
 //
-// Three questions this answers, all of which used to have an answer that read
-// as reasonable until somebody asked what consumed the value:
+//   a scalar request reaches the module as the same scalar;
+//   a snippet's log event includes the id and the name of its module;
+//   patch_unbind answers with the documented code for a binding that is not
+//   live.
 //
-//   what a scalar request arrives as, which was silently replaced with {}
-//   what a log carries, which omitted the module it came from
-//   what patch_unbind returns, which was picked by matching error text
-//
-// It echoes rather than asserts. A snippet cannot fail a test on its own, so it
-// completes with what it saw and the test outside decides whether that is
-// right.
+// The test holds the expected values, so the snippet completes with what it
+// saw and the test decides whether that is right.
 
 #include "agent/agent_abi.h"
 
@@ -18,8 +16,9 @@
 
 namespace {
 
-// The request as JSON, quoted so the test can compare it exactly. A scalar has
-// to survive as a scalar: 42 is not {} and not "42".
+// Returns the request's JSON text as a JSON string, so the test can compare
+// the text exactly. A scalar must arrive as a scalar: the request 42 must not
+// arrive as {} or as "42".
 std::string quoted(const char* text)
 {
     std::string out = "\"";
@@ -39,17 +38,19 @@ void run(const RuntimeAgentHost* host)
         return;
     }
 
-    // Logged first, so the event carrying it is in history by the time the test
-    // asks. What matters is not the text but what the host attaches to it.
+    // The snippet logs first, so the log event is in the event history by the
+    // time the test asks for it. The test finds the event by this text and
+    // checks the fields added to it by the host, moduleId and moduleName.
     if (host->log != nullptr) {
         host->log(host->agent_context, 0, "protocol probe reporting");
     }
 
-    // Three unbind answers, each asked of a binding this module does not hold.
+    // The snippet makes two unbind calls, each for a binding that this module
+    // does not hold.
     //
-    // An id nothing ever handed out is not live. Zero is the same case stated
-    // differently, and asking twice for the same absent id has to give the same
-    // answer rather than drifting.
+    // The host has not handed out the id 0xFFFFFFFF, so that binding is not
+    // live, and the id zero is not live either. Both calls must return
+    // RUNTIME_AGENT_PATCH_UNBIND_NOT_LIVE.
     std::int32_t notLive = 0;
     std::int32_t alsoNotLive = 0;
     if (host->patch_unbind != nullptr) {

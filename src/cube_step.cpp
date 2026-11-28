@@ -3,7 +3,7 @@
 #include <cmath>
 
 // The source of this function does not prepare it for replacement; the flags
-// that CMakeLists.txt applies to this file do. They reserve the NOP area at the
+// applied to this file in CMakeLists.txt do. They reserve the NOP area at the
 // entry, keep the body in an ordinary object file so that callers in other
 // translation units are compiled against the declaration alone, and stop the
 // compiler from folding the body together with an identical one. A function

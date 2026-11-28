@@ -1,13 +1,14 @@
-// Draws a shaded sphere orbiting the cube, installed into the live process.
+// Draws a shaded sphere that orbits the cube, installed into the live process.
 //
-// The shared scene (include/demo/scene.h) draws the sphere in its opaque phase
-// after the host cube and before translucent actors. Preparation reads the
-// host's elapsed time once per frame, and the opaque callback uses those
-// prepared matrices.
+// The shared scene (include/demo/scene.h) draws the sphere in its opaque
+// phase, after the host cube and before the translucent actors. The prepare
+// pass reads the host's elapsed time once per frame and computes the
+// matrices, and the opaque pass draws with them.
 //
-// Loading the snippet also adds a checkable "Orbiting sphere" entry to the Cube
-// menu, so the sphere can be switched from the GUI as well as over the socket.
-// {"toggle": true} flips it, {"restore": true} removes it.
+// Loading the snippet also adds a checkable "Orbiting sphere" entry to the
+// Cube menu, so the sphere can be switched on and off from the GUI as well as
+// through the agent's socket. {"toggle": true} switches it, and
+// {"restore": true} removes it.
 
 #include "agent/agent_abi.h"
 #include "cube_widget.h"
@@ -75,7 +76,8 @@ void main()
 )glsl";
 
 struct OrbitState {
-    // Rendering and resource destruction use the context that created them.
+    // Drawing and destroying the GL resources use the context that created
+    // them, and this field holds that context.
     QOpenGLContext* owner = nullptr;
     QObject geometryOwner;
     QPointer<scene::Scene> scene;
@@ -92,8 +94,10 @@ OrbitState* orbit = nullptr;
 QAction* toggleAction = nullptr;
 int lastVertexCount = 0;
 
-// Interleaved position + normal. For a unit sphere the two are identical, but
-// keeping both means the model matrix can scale non-uniformly later.
+// Each vertex interleaves a position and a normal. On a unit sphere the two
+// are equal, and keeping both lets the model matrix scale the sphere
+// non-uniformly, because the shader transforms the normal with the normal
+// matrix.
 void buildSphere(std::vector<float>& vertices, std::vector<unsigned short>& indices)
 {
     for (int lat = 0; lat <= latitudeBands; ++lat) {
@@ -110,8 +114,8 @@ void buildSphere(std::vector<float>& vertices, std::vector<unsigned short>& indi
         }
     }
 
-    // Counter-clockwise seen from outside, so the widget's GL_BACK culling keeps
-    // the outer surface.
+    // The triangles wind counter-clockwise as seen from outside, so the
+    // widget's GL_BACK culling keeps the outer surface.
     for (int lat = 0; lat < latitudeBands; ++lat) {
         for (int lon = 0; lon < longitudeBands; ++lon) {
             const auto first = static_cast<unsigned short>(lat * (longitudeBands + 1) + lon);
@@ -169,7 +173,7 @@ void drawOrbitingSphere(OrbitState& state)
     state.program.release();
 }
 
-// Needs the widget's OpenGL context to be current.
+// The widget's OpenGL context must be current.
 bool installSphere(CubeWidget* cube, QString& error)
 {
     auto* state = new OrbitState();
@@ -224,7 +228,7 @@ bool installSphere(CubeWidget* cube, QString& error)
     return true;
 }
 
-// Needs the widget's OpenGL context to be current.
+// The widget's OpenGL context must be current.
 void removeSphere(CubeWidget* cube)
 {
     if (orbit->scene) orbit->scene->removeOwner(&orbit->geometryOwner);
@@ -236,10 +240,12 @@ void removeSphere(CubeWidget* cube)
     cube->update();
 }
 
-// Whether this generation has taken what the previous one handed over and
-// come up; until then it writes nothing over the entry it came up from.
+// Whether this generation has taken over the state handed over by the
+// previous one and come up. Until then the generation does not write its
+// handover entry, so the entry written by the previous generation stays as it
+// was.
 bool cameUp = false;
-// The handover entry, kept current (module_handover.h).
+// Keeps the handover entry up to date (module_handover.h).
 module_handover::Keeper keeper;
 QJsonObject handover();
 
@@ -279,9 +285,10 @@ void ensureToggleAction(CubeWidget* cube)
         QStringLiteral("&Orbiting sphere"),
         QStringLiteral("Ctrl+Shift+O"),
         [cube](const bool enabled) {
-            // The menu runs on the GUI thread with no current context, and both
-            // installing and removing need one, so the work waits for a frame.
-            // A caller that already has a context current gets it immediately.
+            // The menu runs on the GUI thread without a current context, and
+            // installing and removing both need one, so the work is queued for
+            // the next frame. When the cube's own context is already current,
+            // the change runs at once.
             if (scene_toggle::ownContextIsCurrent(cube)) {
                 QString ignored;
                 setSphereEnabled(cube, enabled, ignored);
@@ -295,12 +302,13 @@ void ensureToggleAction(CubeWidget* cube)
     syncToggleAction();
 }
 
-// Release runs synchronously with the cube's own OpenGL context current, so
-// completion follows owner deregistration and GL resource destruction.
+// release() runs synchronously with the cube's own OpenGL context current, so
+// it completes after the geometry owner is removed from the scene and the GL
+// resources are destroyed.
 constexpr const char* descriptorName = "draw a sphere orbiting the cube";
 
-// Everything a new generation needs to come up as this one is, in the fields
-// of a run request (module_handover.h).
+// Returns the fields of a run request that bring a new generation up in the
+// state of this one (module_handover.h).
 QJsonObject handover()
 {
     return {{QStringLiteral("installed"), orbit != nullptr}};
@@ -355,7 +363,7 @@ void run(const RuntimeAgentHost* host)
         return;
     }
     if (!scene_toggle::ownContextIsCurrent(cube)) {
-        // The host runs this module in the cube's paint, whose context is
+        // The host runs this module in the cube's paint. The cube's context is
         // current there, unless an earlier call in the same frame left another
         // context current.
         host->fail(host->invocation_context,
@@ -368,9 +376,10 @@ void run(const RuntimeAgentHost* host)
         module_handover::complete(host, cameUp ? handover() : module_handover::handed(host, descriptorName));
         return;
     }
-    // A generation coming up takes what the previous one handed over as
-    // defaults under the request's own fields. When the outgoing generation's
-    // visual was off, the new one only takes the menu entry.
+    // A generation that comes up uses the state handed over by the previous
+    // one as defaults, and the request's own fields override them. When the
+    // outgoing generation's sphere was off, the new one only adds the menu
+    // entry.
     const bool comingUp = !cameUp;
     if (comingUp) {
         QJsonObject handed = module_handover::handed(host, descriptorName);
@@ -381,7 +390,8 @@ void run(const RuntimeAgentHost* host)
     }
     ensureToggleAction(cube);
 
-    // Every run that completes leaves this generation the current one.
+    // Every run that completes makes this generation the current one: it
+    // marks the generation installed and writes its handover entry.
     const auto complete = [host](QJsonObject result) {
         module_handover::markInstalled(host, descriptorName);
         cameUp = true;
@@ -391,7 +401,8 @@ void run(const RuntimeAgentHost* host)
                             QJsonDocument(result).toJson(QJsonDocument::Compact).constData());
     };
 
-    // restore always takes it off; toggle flips whichever way it currently is.
+    // restore (or remove) always removes the sphere, and toggle switches it to
+    // the other state.
     const bool takeOff = request.value(QStringLiteral("restore")).toBool()
         || request.value(QStringLiteral("remove")).toBool()
         || (request.value(QStringLiteral("toggle")).toBool() && orbit != nullptr);

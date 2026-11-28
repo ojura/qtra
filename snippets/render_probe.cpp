@@ -1,7 +1,7 @@
-// Reports the current OpenGL context from inside the cube's paintGL(), under
-// the render executor its descriptor declares. It installs nothing, so it
-// writes no installed entry (include/agent/module_handover.h) and hands
-// nothing over.
+// Reports the current OpenGL context from inside the cube's paintGL(). It runs
+// under the render executor declared in its descriptor. Everything it does
+// ends with the call, so it does not write an installed entry
+// (include/agent/module_handover.h) or hand state to a next generation.
 
 #include "agent/address_text.h"
 #include "agent/agent_abi.h"
@@ -40,9 +40,10 @@ void run(const RuntimeAgentHost* host)
         return;
     }
 
-    // The versioned class reports resolution failure, unlike the unversioned
-    // QOpenGLFunctions whose initializeOpenGLFunctions() returns void. Requires
-    // the current context to be at least 4.5 core.
+    // The versioned class reports a failure to resolve the functions. The
+    // unversioned QOpenGLFunctions does not, because its
+    // initializeOpenGLFunctions() returns void. The probe needs a current
+    // context of OpenGL 4.5 core or later.
     auto* functions = QOpenGLVersionFunctionsFactory::get<GLFunctions>(context);
     if (functions == nullptr || !functions->initializeOpenGLFunctions()) {
         host->fail(host->invocation_context,

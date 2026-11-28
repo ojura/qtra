@@ -45,8 +45,9 @@ struct History {
     }
 };
 
-// The acts use normalized screen coordinates, then emit the same view-space
-// vertex layout as the existing OpenGL renderer.
+// The acts draw in normalized screen coordinates. Canvas converts each point
+// to view space and emits it in the Vertex layout used by the rest of the
+// visualizer's OpenGL drawing (audio_pulse.cpp).
 class Canvas {
 public:
     Canvas(std::vector<Vertex>& vertices, const float aspect, const float height)
@@ -120,8 +121,9 @@ inline void city(std::vector<Vertex>& out, const audio_analysis::Frame& frame,
     c.fadeRect(-1,-1,1,.72F,QVector3D(.12F,.055F,.25F),.18F,.015F);
     c.fadeRect(-1,horizon-.14F,1,horizon+.65F,orange,.11F,0);
 
-    // A distant, fine-grained skyline makes the larger foreground towers read
-    // as a place with depth. Every height still comes from a measured band.
+    // A distant skyline of 64 thin buildings behind the larger towers gives
+    // the city depth. Like the towers, each building takes its height from a
+    // measured band.
     for (int i=0;i<64;++i) {
         const float p = i/63.0F;
         const float x = -.98F+1.96F*p;
@@ -131,8 +133,9 @@ inline void city(std::vector<Vertex>& out, const audio_analysis::Frame& frame,
         c.line({x-.011F,horizon+.08F+h},{x+.011F,horizon+.08F+h},colour,.22F,1.0F);
     }
 
-    // The street recedes toward the skyline. Its moving transverse lines give
-    // the scene direction; bass and individual beats brighten the pavement.
+    // The street recedes toward the skyline, and its moving transverse lines
+    // give the scene a direction of travel. The bass brightens the street's
+    // lines, and each beat flashes the horizon line.
     for (int i=-10;i<=10;++i) {
         const float nearX = i*.15F;
         c.line({nearX*.035F,horizon},{nearX,-1.05F},violet,.11F+.10F*frame.bass,1.1F);
@@ -176,7 +179,7 @@ inline void city(std::vector<Vertex>& out, const audio_analysis::Frame& frame,
                    colour,.20F*level,0);
     }
 
-    // A beat sends a horizontal sweep down the street, not another circle.
+    // Each beat makes a horizontal line visible as it sweeps down the street.
     const float sweep = std::fmod(clock*.55F,1.0F);
     const float lineY = horizon-.65F*sweep*sweep;
     c.line({-1,lineY},{1,lineY},orange,.16F*std::min(flash,1.0F),3.0F);

@@ -11,8 +11,8 @@
 #include <memory>
 
 // The patch.load command passes in the currently selected registry. Loading
-// a record does not need a CubePatches object or access to the entry that
-// CubePatches binds.
+// a record does not need a CubePatches object or access to the entry bound by
+// CubePatches.
 inline QJsonObject loadCubeEntryPatch(runtime_agent::ModuleRegistry& registry,
                                       const QString& path, QString& error)
 {

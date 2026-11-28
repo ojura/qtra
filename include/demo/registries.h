@@ -10,8 +10,8 @@
 // QTRA_SHARED_OBJECT, and its acquire function joins the object through
 // qtra::join with the joining module's keeper. Every module uses only the
 // object that was made from the same code as its own copy of the class, and
-// join finds that object by the identity that the record step writes into the
-// module. A change to a registry's header therefore changes the identity
+// join finds that object by the identity written into the module by the
+// record step. A change to a registry's header therefore changes the identity
 // recorded in every module that joins the registry, and agentctl's reload and
 // up commands reload those modules together.
 //

@@ -51,8 +51,8 @@ bool registerCubeProtocol(RuntimeAgent& agent, MainWindow& window, CubePatches& 
     bool registered = true;
 
     // Registers one command. The calls below are the only list of this
-    // application's commands. Each call lists the parameters that its handler
-    // reads, and the agent refuses a request with any other parameter before
+    // application's commands. Each call lists the parameters read by its
+    // handler, and the agent refuses a request with any other parameter before
     // the handler runs.
     const auto add = [&agent, &registered](const char* name,
                                            QStringList parameters,
@@ -216,9 +216,9 @@ bool registerCubeProtocol(RuntimeAgent& agent, MainWindow& window, CubePatches& 
     registered = agent.registerHelloField(QStringLiteral("cube"),
                                           [&cube] { return QJsonValue(cubeState(cube)); })
         && registered;
-    // The ABI version that a module replacing the step function must have
-    // been compiled against, so a client can check a module before loading
-    // it.
+    // A module that replaces the step function must have been compiled
+    // against this ABI version, and a client reads the version here to check
+    // a module before loading it.
     registered = agent.registerHelloField(
                      QStringLiteral("cubePatchAbi"),
                      [] {

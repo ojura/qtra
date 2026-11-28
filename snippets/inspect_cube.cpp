@@ -1,7 +1,7 @@
-// Reads and writes CubeWidget's private state, under the gui executor its
-// descriptor declares. It installs nothing that outlives the call, so it
-// writes no installed entry (include/agent/module_handover.h) and hands
-// nothing over.
+// Reads and writes CubeWidget's private state. It runs under the gui executor
+// declared in its descriptor. Everything it does ends with the call, so it
+// does not write an installed entry (include/agent/module_handover.h) or hand
+// state to a next generation.
 
 #include "agent/address_text.h"
 #include "agent/agent_abi.h"
@@ -24,8 +24,10 @@ void run(const RuntimeAgentHost* host)
         return;
     }
 
-    // This file is built/JIT-compiled with -fno-access-control. These reads and
-    // writes therefore use the real optimized application's private layout.
+    // The build compiles this file with -fno-access-control (CMakeLists.txt),
+    // and the build oracle compiles it with the same flags at run time, so
+    // these reads and writes reach CubeWidget's private members at their
+    // offsets in the optimized application's build.
     const float angleBefore = cube->m_angleDegrees;
     const float speedBefore = cube->m_angularVelocity;
 
@@ -35,8 +37,10 @@ void run(const RuntimeAgentHost* host)
     if (parseError.error == QJsonParseError::NoError && request.isObject()) {
         const QJsonObject object = request.object();
         if (object.contains(QStringLiteral("setSpeed"))) {
-            // Deliberately bypasses CubeWidget::setAngularVelocity(), including
-            // its clamp and stateChanged signal. This is an intentional footgun.
+            // The write bypasses CubeWidget::setAngularVelocity() on purpose: the
+            // speed is not clamped, and stateChanged is not emitted, so the
+            // demo shows how a direct write leaves the cube's subscribers
+            // unaware of the change.
             cube->m_angularVelocity = static_cast<float>(
                 object.value(QStringLiteral("setSpeed")).toDouble());
         }
