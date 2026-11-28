@@ -90,34 +90,34 @@ The disputed messages of that morning (chats 218 to 227) were sent before chat r
 
 ## Search and interface decisions
 
-Exact catalogue queries should return without an agent reasoning step. Descriptive queries need a separate asynchronous identification flow that leaves the current composer and catalogue results usable. An old resolution must not overwrite a new query, and a candidate becomes a music request only after the guest chooses it.
+An exact catalogue query must return its results without waiting for an agent to reason about it. A descriptive query needs a separate, asynchronous identification by an agent, and the composer and the catalogue results stay usable while it runs. The answer to an older query must not overwrite the results of a newer one, and a candidate becomes a music request only after the guest chooses it.
 
-The Bebek example is a useful semantic-search fixture because it combines a named performer, a setting and a remembered meaning. The identified title and exact studio recording are documented in the [playbook](PLAYBOOK.md#exact-and-descriptive-search). Keep alternative recordings selectable, with their album and duration visible.
+The Bebek example makes a good fixture for descriptive search because the guest combined the performer's name, a setting and the meaning of the song as they remembered it. The [playbook](PLAYBOOK.md#exact-and-descriptive-search) gives the identified title and the exact studio recording. Keep alternative recordings selectable, with their album and duration visible.
 
-The newest scrolling instruction is about two minutes without either a user or agent reply. Earlier twenty-second behaviour was superseded. Preserve manual reading, reset inactivity on the relevant interaction and new message, and keep own successful sends at the actual bottom after Qt finishes layout.
+The latest instruction about scrolling (chat 185) asks for the return to the bottom after about two minutes without a reply from the user or the agent, and it replaces the twenty seconds of chat 107. Leave the position alone while the guest reads older messages. Restart the inactivity interval when the guest types, scrolls or clicks, and when a message arrives or changes. After a message from the guest is sent successfully, keep the view at the true bottom once Qt has finished the layout.
 
-The requested Escape undo is limited to the latest message that has not been picked up for processing. Withdrawing it and marking it as being processed must be one consistent decision. A race must have a clear winner. A successful undo restores the exact text for editing; an in-progress message remains visibly in progress. The guest's duplicate message illustrates why this matters.
+Escape undoes only the latest message that has not yet been picked up for processing (chat 176). Withdrawing that message and marking it as being processed must be decided in one atomic step, so that when both happen at the same time exactly one of them takes effect. A successful undo puts the exact text back into the composer for editing, and a message that is already being processed stays visibly in progress. The guest sent this very request twice (chats 176 and 177) and withdrew the copy in chat 178, saying that it was a message they would have undone.
 
-Chats 255/264-266 exposed a second status problem. The manually renewed processing flags used during the party mixed active work, review/deployment waiting and unresolved requests; the work records replaced them. A status dot needs a durable task state and a real completion outcome behind it. The user explicitly rejected a cosmetic mass-change to completion checks. Exercise the lifecycle through worker delay, a waiting review, cancellation, failure and verified deployment, and show the corresponding state without pretending each open task is actively executing.
+Chats 255 and 264 to 266 showed a second problem with the status of messages. During the party, the agent renewed the processing flags by hand, and the same orange dots marked work in progress, work waiting for review or deployment, and requests that were never resolved; the work records replaced those flags. Behind each status dot there must be a task state that is stored durably and, once the task ends, its real outcome. The user explicitly refused a cosmetic change that would have turned all the dots into check marks at once (chat 266). Test the lifecycle through a delayed worker, a waiting review, a cancellation, a failure and a verified deployment, and check that the display shows each of these states without presenting an open task as running when it is not.
 
-A larger cursor inside DJ mode and stronger scrollbar thumb/track contrast are separate changes. The initial global pointer enlargement was restored after chat200 limited the scope to the DJ interface. The guest explicitly accepted a thin scrollbar, so increasing its width would not address the stated contrast problem.
+A larger cursor inside DJ mode and a stronger contrast between the scrollbar's thumb and its track are separate changes. The first change enlarged the pointer for the whole desktop; after chat 200 limited the request to the DJ interface, the desktop's pointer size was restored. The guest explicitly accepted a thin scrollbar (chat 182), so a wider scrollbar would not fix the reported lack of contrast.
 
-Unexpected text also needs a defined response. Chats199/212 disputed the origin or authorship of earlier text. Preserve that objection, check the available message-source data and suspend interpretations of the disputed wording. The old chat schema has no guest or input-source field, and both native and web clients use UUID request IDs, so attribution remains unresolved. Do not turn an ambiguous phrase into a lasting musical or interface rule.
+Unexpected text also needs a defined response. In chats 199 and 212 the sender questioned the origin and the authorship of earlier text. Keep that objection on record, check the available data about each message's source, and do not act on any interpretation of the disputed wording. The old chat schema stored only `id`, `request_id`, `role`, `name`, `text`, `created_at` and `read_at`, so it did not record the guest or the input source. The native and web clients both generate UUID request IDs, so a request ID does not tell them apart either. The authorship of that text therefore remains unresolved. Do not turn an ambiguous phrase into a lasting rule for the music or the interface.
 
 ## Source references
 
-The local party archive is `~/.local/state/larics-dj/party.sqlite3`. Its `events` table stores guest messages as `kind='chat'`, with the numbered chat ID in the JSON payload. Read that database in read-only mode when checking a claim.
+The local party archive is `~/.local/state/larics-dj/party.sqlite3`. Its `events` table stores each guest message as a row with `kind='chat'`, and the chat ID is a number in the row's JSON payload. Open the database read-only when checking a claim.
 
-The references above use chat IDs, not event IDs. Key requests are:
+The references in this file are chat IDs, not event IDs. The main requests are:
 
 | Chat IDs | Subject |
 | --- | --- |
-| 29,74,127,147 | Listener latency, repeatable connection setup, current-player coordination and manual queue monitoring. |
-| 40,71,96-98,103,110-124 | Karaoke content, waiting performers, voice quality, inaudible speech, source overlap, timing and performer order. |
-| 130,131,135,141,172 | Spotify primary, coordinated rare provider use, cancelled attempts and return to queue curation. |
-| 133,134,139,145,149,155,161 | Musical direction, active queue front, repetition and the session's genre boundary. |
-| 31,55,151,153,159,160,165,166 | Visual variety, photos off, song motifs, visible glasses and distance readability. |
-| 93,107,112,128,175-179,182,185,186 | Processing feedback, scrolling, Tab navigation, search, undo, cursor and contrast. |
-| 170,171,187-189 | End of party, reusable nonexclusive seed, full decisions inventory and two review rounds. |
+| 29, 74, 127, 147 | How quickly the listener answers, a repeatable connection setup, coordination with the player that is actually playing, and watching the queue for manual changes. |
+| 40, 71, 96-98, 103, 110-124 | Karaoke content, performers left waiting, the quality of the voice, speech that could not be heard, two sources playing at once, timing and the order of performers. |
+| 130, 131, 135, 141, 172 | Spotify as the main player, rare use of another provider only when coordinated, the cancelled attempts and the return to curating the queue. |
+| 133, 134, 139, 145, 149, 155, 161 | The musical direction, an actively curated front of the queue, repetition and the genre limit for the session. |
+| 31, 55, 151, 153, 159, 160, 165, 166 | Variety in the visuals, turning photos off, a motif for each song, glasses visibly held by the robots, and readability from a distance. |
+| 93, 107, 112, 128, 175-179, 182, 185, 186 | Feedback that a message is being processed, scrolling, switching windows with Tab, search, undo, the cursor and contrast. |
+| 170, 171, 187-189 | The end of the party, a reusable nonexclusive seed, the full inventory of decisions and two review rounds. |
 
-The complete [request and decision inventory](DECISIONS.md) preserves exact user text, later corrections, cancellations and unresolved findings. These lessons connect those records to operating procedures and acceptance cases.
+The complete [inventory of requests and decisions](DECISIONS.md) keeps the exact text of each user message, later corrections, cancellations and unresolved findings. This file connects those records to operating procedures and acceptance cases.
