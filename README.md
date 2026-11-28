@@ -2302,8 +2302,8 @@ replacement alive until its own thread is idle.
 
 The executable is linked with `--export-dynamic`, so dynamically visible host
 symbols can be resolved by name, and a function with local binding is found in
-the `.symtab` of the host or of the module named by `object` (`offset` picks one
-of several of the same name):
+the `.symtab` of the host or of the module given by `object` (`offset` selects
+one of several functions with the same name):
 
 ```bash
 python3 tools/agentctl.py call symbol.resolve \
@@ -2319,46 +2319,51 @@ python3 tools/agentctl.py call unsafe.memory.write \
   --params '{"address":"0x...","base64":"..."}'
 ```
 
-These use `process_vm_readv`/`process_vm_writev` against the current PID. They
-can observe or corrupt any mapped user-space state permitted by the kernel.
-`unsafe.crash` intentionally dereferences null to verify crash collection.
+These commands use `process_vm_readv` and `process_vm_writev` on the current
+PID. They can read or corrupt any mapped user-space state, within the kernel's
+permissions. `unsafe.crash` dereferences a null pointer on purpose, to test
+crash collection.
 
-`dlsym` does not expose every ordinary ELF symbol. A fuller implementation would
-index `.symtab`, DWARF, build IDs, loaded-module biases, and Ninja object
-provenance, then pass typed raw addresses to runtime-compiled objects or an
-in-memory ELF linker.
+`dlsym` does not expose every ordinary ELF symbol, and the agent reads
+`.symtab` only for functions (`src/agent/elf_object.h`). A fuller
+implementation would also index data symbols, DWARF, build IDs, loaded-module
+biases and the Ninja object of each symbol, and then pass typed raw addresses
+to modules compiled at run time or to an in-memory ELF linker.
 
 ## End-to-end test
 
-After a Qt build:
+After a Qt build, run:
 
 ```bash
 python3 tools/smoke_test.py --build-dir build/release --keep-runtime
 ```
 
-The test launches the application on the current display or Xvfb, connects to
-the socket, queries the object tree, exercises entry patching,
-loads the private-state, persistent-observer, and render-context snippets,
-replays retained completion events, captures a PNG framebuffer, and requests a
-clean process exit. Logs, screenshot, and transcript are kept when requested or
-when a failure occurs.
+The test launches the application on the current display or on Xvfb,
+connects to the socket, queries the object tree, tests entry patching, loads
+the private-state, persistent-observer and render-context snippets, replays
+retained completion events, captures a PNG of the framebuffer, and requests a
+clean process exit. The logs, the screenshot and the transcript are kept when
+requested (`--keep-runtime`) or when a failure occurs.
 
 ## Repository map
 
 ```text
 include/agent/agent_abi.h       stable snippet host ABI
 include/demo/cube_step_abi.h    patch function/descriptor ABI
-src/agent/runtime_agent.*       JSON socket, one command table, and dispatch; names
-                                nothing of the application it serves
+src/agent/runtime_agent.*       JSON socket, one command table, and dispatch; does not
+                                mention any application
 src/agent/object_registry.*     QObject IDs and reflection
 src/agent/module_registry.*     dlopen, snippet descriptors, module identities
 src/agent/patch_service.*       patch_bind for any host function, and sets of them
 src/agent/elf_object.*          ELF sections and symbols; a function by address or name,
                                 from the dynamic symbol table or a .symtab
-src/agent/function_json.h       a function as a request's JSON names it, read by one rule
-src/agent/address_text.h        an address or offset as answers write it, which requests send back
-src/agent/elf_note.h            the GNU build-id note, parsed once
-src/agent/module_admission.h    how a module was let in, the one definition of its fields
+src/agent/function_json.h       the JSON form of a function reference in a request, read by
+                                one rule
+src/agent/address_text.h        the text form of an address or offset, written in answers and
+                                sent back in requests
+src/agent/elf_note.h            the GNU build-id note, parsed in one place
+src/agent/module_admission.h    the record of a module's admission; its fields are defined
+                                only here
 src/agent/spin_drain.*          writing an entry while other threads may call it
 src/cube_patches.*              the cube's patch commands for its step function
 src/agent/build_id.*            the running executable's GNU build id
@@ -2366,52 +2371,60 @@ src/agent/entry_hotpatch.*      writing mapped text, and encoding the gateway
 src/agent/patch_site.*          where a function may be patched, from the compiler's record
 src/agent/patch_manager.*       what is installed, and which replacement is selected
 src/agent/patch_registry.*      owns a manager per entry for the life of the process
-src/agent/write_admission.*     what a write into live text was admitted under
-src/agent/gateway_record.h      one gateway's slot, never freed
-src/agent/quiescence*.h         when writing an entry is safe, and who says so
-src/agent/coverage_manifest.*   reading the build's decision back at runtime
+src/agent/write_admission.*     the admission record of a write into live text
+src/agent/gateway_record.h      one gateway's slot; the slot is not freed
+src/agent/quiescence*.h         the quiescence policies that decide when writing an entry
+                                is safe
+src/agent/coverage_manifest.*   reading the build's coverage decision at run time
 tools/analyze_coverage.py       deciding, at build time, whether replacing reaches every call
 src/cube_protocol.*             the cube's commands, events, executor and hello fields,
                                 registered with the agent from main.cpp
-src/cube_widget.*               OpenGL cube and execution seams
+src/cube_widget.*               the OpenGL cube, its frameRendered signal and its queue of
+                                render work
 snippets/                       native runtime code examples and scene modifications
-snippets/scene_toggle.h         runtime-added Cube menu entry shared by the scene snippets
+snippets/scene_toggle.h         the Cube menu entry added at run time, shared by the scene
+                                snippets
 snippets/cube_mesh.h            vertex-buffer claim and overlap rules for the scene snippets
-snippets/audio_pulse.cpp        drives the cube and a rig around it from system audio
+snippets/audio_pulse.cpp        sets the cube's angle, tint and scale and draws geometry
+                                around it from the system audio
 snippets/cube_gravity.h         the gravity of a uniform cube in closed form, and the forces
                                 in its turning frame
 snippets/kangaroo_math.h        vectors and walking over the cube's surface
 snippets/kangaroo_rig.h         a kangaroo as rounded cones, from a pose
-snippets/kangaroo_sim.h         the mob, the billabongs and the planet's answer to the mob;
-                                standard library only
+snippets/kangaroo_sim.h         the mob, the billabongs and the planet's response to the
+                                mob; standard library only
 snippets/kangaroo_planet.cpp    draws the planet and the mob and binds the step function
 snippets/kangaroo_panel.h       the planet's control panel, docked beside the cube
 snippets/soliloquy_intermission.cpp
                                 captions over the cube: soliloquies, intermissions,
                                 an epilogue and a curtain
-snippets/projection_camera.h    a camera for the cube's widget, folded into its projection
+snippets/projection_camera.h    a camera for the cube's widget, written into the widget's
+                                projection matrix
 snippets/tesseract.cpp          the cube as a tesseract, in perspective, stereographically or sliced
 snippets/tesseract_math.h       the tesseract, its rotations, projections and exact slices;
                                 standard library only
 snippets/tesseract_panel.h      the tesseract's control panel
 snippets/response_chart.h       the jack's head charted as a second-order system, over the cube
-snippets/audio_analysis.h       capture, FFT and onset detection; depends on PulseAudio
-                                and the standard library only, so unlike cube_mesh.h and
-                                scene_toggle.h beside it, it knows nothing of Qt, the
-                                agent ABI, or this demo
+snippets/audio_analysis.h       capture, FFT and onset detection; it depends only on
+                                PulseAudio and the standard library, so, unlike cube_mesh.h
+                                and scene_toggle.h beside it, it does not use Qt, the agent
+                                ABI or this demo's code
 patches/                        function replacement examples
-tests/                          hotpatch_selftest.cpp, kangaroo_physics_selftest.cpp,
-                                tesseract_selftest.cpp, and the Python protocol, agentctl
-                                and compile-oracle tests
+tests/                          the C++ self-tests (hotpatch_selftest.cpp,
+                                kangaroo_physics_selftest.cpp, tesseract_selftest.cpp and
+                                others) and the Python tests of the protocol, agentctl and
+                                the build oracle
 tools/agentctl.py               protocol client, including snippet reload
-tools/compile_snippet.py        the build oracle that agentctl.py compile runs
+tools/compile_snippet.py        the build oracle, run by agentctl.py compile
 tools/file_lock.py              one exclusive file lock, waited for or tried once: a build
                                 tree's cmake and ninja steps, agentctl's start of a host on a
                                 socket, and an application's launcher and single-instance
                                 processes, such as the booth's
 tools/read_build_id.py          reads an executable's GNU build id
-tools/pyattach.py               runs a Python file inside a live Python process with no agent
-tools/pyhandover.py             reloads a Python HTTP service in place, state carried over
+tools/pyattach.py               runs a Python file inside a live Python process without an
+                                agent
+tools/pyhandover.py             reloads a Python HTTP service in place, with its state
+                                handed over
 tools/smoke_test.py             end-to-end GUI test
 scripts/validate.sh             O3/LTO/CET and build-oracle validation
 ```
