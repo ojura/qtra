@@ -1,13 +1,13 @@
 # LARICS / LYRICS party stage
 
 `booth/stage/stage.cpp` adds a live party display to qtra, together with a
-panel where guests request songs and chat with the DJ. The display shows what
-the DJ service publishes in its state file, while the `audio_pulse` module
+panel where guests request songs and chat with the DJ. The display follows
+the state file published by the DJ service, while the `audio_pulse` module
 goes on analysing the system audio and drawing its spectrum ring, beat shells,
 shockwaves and particles.
 
-The stage shows the current track's metadata, a QR code that a phone opens to
-request songs, a footer with the queue, readable captions for the service's
+The stage shows the current track's metadata, a QR code that takes a phone to
+the request page, a footer with the queue, readable captions for the service's
 cues and the stage's own asides, photographs from the LARICS Spomenar, and
 robots that deliver records. The stage and the dance route their shared
 actions through qtra's discrete-event controller; [controller.md](controller.md)
@@ -45,7 +45,7 @@ The manifest lists the modules in launch order. For each module it gives
 `request`, the request that starts a module without a predecessor, or one
 whose predecessor's handover is missing. A module that comes up after a
 predecessor keeps the state handed over by the predecessor and receives only
-the default fields that the handover lacks. `agentctl up` attaches to the host
+the default fields missing from the handover. `agentctl up` attaches to the host
 on the party's socket, or starts a host when the socket does not answer, and
 brings the modules up: it loads each module that is not loaded, replaces through
 `agentctl reload` each module whose loaded generation runs different code from
@@ -55,12 +55,12 @@ its build output, and leaves the other modules as they are (see the README's
 At each start, `launch.py` works out the state file, the base URL, the
 commands file, fullscreen, panel, and the interpreter, script and data
 directory for the window toggle, and passes them to `agentctl up` as `--var`
-values. `agentctl` puts these values, and the `socket` and `buildDir` values it
-sets itself, into the manifest's `{"$var": NAME}` fields. A module receives the
+values. `agentctl` puts these values, and the `socket` and `buildDir` values set
+by `agentctl` itself, into the manifest's `{"$var": NAME}` fields. A module receives the
 values in its `request` only when it starts without a predecessor; after that,
 it takes its state from its predecessor's handover. After a successful
 bring-up, `launch.py` writes the host's PID and socket, and the build directory
-it used, to `qtra-host.json` beside the state file, and the next start uses
+of the bring-up, to `qtra-host.json` beside the state file, and the next start uses
 that build directory again unless `--build-dir` gives another.
 `booth/service/desk.py` reads the host's PID and socket from that file and asks
 the host for everything else. `launch.py` then starts the window toggle helper.
@@ -106,10 +106,10 @@ action and leaves its visual off; the party state's `scene.effect` then
 selects which visuals are on. A loaded module stays resident, and new code
 comes as a new generation loaded from a fresh copy of its file (see
 [Replacing modules in a running host](#replacing-modules-in-a-running-host)).
-Releasing the party module removes its widgets and shortcuts, gives the menu
-bar, the status bar, the window title and the window cursor back the state
-they had before the stage started, and returns each effect action to the state
-it had when the stage took control of it.
+Releasing the party module removes its widgets and shortcuts, restores the
+menu bar, the status bar, the window title and the window cursor to their
+state from before the stage started, and returns each effect action to its
+state from the moment the stage took control of it.
 
 A request to the party stage also accepts `panel:true|false` (the desk stays
 open for both values), `fullscreen:true|false`, `requestBaseUrl`, a URL for the
@@ -127,10 +127,10 @@ state file or from a missing scene module.
 With `getComposerDraft:true`, the result also includes `composerDraft`: the
 multiline text, the cursor and anchor positions, the selected track, the saved
 query, the ID of the latest message sent successfully, and the other draft
-that a recall set aside, when there is one. While a descriptive search is
+set aside by a recall, when there is one. While a descriptive search is
 running, the object also includes the search's text and request UUID. The next
 generation posts the search again under the same UUID, and the service answers
-with the search it already holds for that UUID, so resuming the search is
+with the search already stored under that UUID, so resuming the search is
 idempotent. The stage hands the object to its next generation itself (see
 [Replacing modules in a running host](#replacing-modules-in-a-running-host));
 to restore a draft by hand, pass the object as `composerDraft` in a run
@@ -157,6 +157,7 @@ whitespace collapsed and shortened to the longest query the service accepts
 (`limits.guestInput.query` in the service's state, set in
 `booth/service/limits.py`). The service does not receive drafts or keep a
 record of them.
+
 The calls that read the composer (`getComposerDraft`) or set its intent
 (`setSearchIntent`) need a stage and an editor that are already active. A
 module that is loaded but released refuses these calls before it builds a
@@ -165,7 +166,7 @@ module makes this check inside the GUI invocation itself, so a call made on
 module metadata that is out of date fails there and does not create an
 inactive editor.
 
-Each catalogue request that the stage sends, a `GET /api/search`, includes a
+Each catalogue request sent by the stage, a `GET /api/search`, includes a
 fresh opaque UUID as `searchId`. When the request is invalidated, the stage
 aborts its reply and sends `POST /api/search/cancel {searchId}` to the service
 that received the request. An edit, an intent change, a selection, a send, a
@@ -283,7 +284,7 @@ and it does not repeat the GET on its own.
   `chatScrolls`: the reason for each (`follow` for new content, `layout` when
   that content finished its layout, `idle` for the return), its start and
   target values, its duration, the quiet time when it started, and how it ended
-  (`finished`, or the reason it was stopped). `chatQuietCause` gives the cause
+  (`finished`, or the reason for stopping it). `chatQuietCause` gives the cause
   of the last restart of the quiet period, and `chatQuietRestarts` counts the
   restarts, so tests check the recorded scroll and do not have to sample it
   while it moves.
@@ -327,7 +328,7 @@ and it does not repeat the GET on its own.
   label: a widget's `toolTip`, a row of an item view through its tooltip role,
   and the chat's work marks, where the text depends on the mark under the
   pointer. The tooltip closes when the pointer leaves the widget or the part of
-  it that the tooltip explains, on a click, a key press or a wheel turn, and
+  it explained by the tooltip, on a click, a key press or a wheel turn, and
   after ten seconds (longer for long text). Qt does not open a tooltip window
   for the stage, and when a widget opens one itself, the stage closes it and
   counts it. The stage's status reports the tooltip under `tooltip`: `shown`,
@@ -369,7 +370,7 @@ and it does not repeat the GET on its own.
   `playback`, `notice` and `lyrics` waits.
   The progress bar of the current track also keeps its last accepted position
   when the clock is invalid or lies in the future, and it interpolates for at
-  most the ten seconds that an observation holds; an invalid position value
+  most ten seconds, the time an observation stays valid; an invalid position value
   does not reset the bar to zero.
 - **Ctrl+N** skips to the next song; **Ctrl+B** uses Spotify's previous action.
   Depending on the current position and on native restrictions, previous either
@@ -382,7 +383,7 @@ and it does not repeat the GET on its own.
   valid clocks before and after, neither of them buffering, that show a rewind
   to near the start. A navigation key posts to `/api/admin/skip` with
   `direction`, the expected current occurrence and device, `source:native` and
-  the private operator header that the stage's other admin requests use. The
+  the private operator header used by the stage's other admin requests. The
   display changes only with the next observation in the service's state.
 - **Ctrl+L**, or the matching **Stihovi** header button, opens and closes the
   local card for lyrics and karaoke. The highlighted button shows that the mode
@@ -404,13 +405,13 @@ and it does not repeat the GET on its own.
   the booth README), so the stage's first read for a new song is answered at
   once.
 - The QR code opens the separate guest page on phones. The native panel uses
-  the service's loopback URL, independent of the address that phones use.
+  the service's loopback URL, independent of the address used by phones.
 
 The panel uses QtNetwork, a library that qtra links already. Search waits for
 typing to pause, stale search replies are dropped, and a retry of an
 interrupted submission keeps its request UUID. Chat messages in both
 directions are deduplicated by ID and shown as escaped text. The chat's read
-cursor moves forward only for history that the panel has fetched.
+cursor moves forward only for history fetched by the panel.
 
 ## State file
 
@@ -453,9 +454,9 @@ the audience's current requests; the code does not fix a taste for them.
 
 `scene.graphicsScale` is 1 by default. It scales the robot fleet and the
 delivered records at once; 1.5 makes them fifty percent larger. The stage
-defines the scale's range (`GraphicsScale` in `stage.cpp`), clamps the value it
-reads to that range, and reports the value it applied as `graphicsScale` in its
-runtime status. `/veličina` sets the scale as a percentage of the range's
+defines the scale's range (`GraphicsScale` in `stage.cpp`), clamps the value read
+from the state to that range, and reports the applied value as `graphicsScale`
+in its runtime status. `/veličina` sets the scale as a percentage of the range's
 largest value: `/veličina 100` gives a scale of 4, and the default scale of 1
 shows as 25 %. Under `commands.ranges`, the status lists the range and the
 current value of each command that takes a number, for `/veličina` and for
@@ -500,8 +501,8 @@ the stage's own aside, shows for the time given by one rule
 (`booth::captionSeconds`): long enough to read it at `charactersPerSecond`,
 plus `leadSeconds`, between `shortestSeconds` and `longestSeconds`, and at least
 as long as the `seconds` requested by its sender. The numbers are in
-`booth/plugins/scene-defaults.json`. The service reads that file and limits the
-time a sender can ask for to 45 seconds, and the build embeds the file in the
+`booth/plugins/scene-defaults.json`. The service reads that file, and a sender
+can ask for at most 45 seconds, and the build embeds the file in the
 stage modules (`booth/stage/scene_defaults.h`). A new cue waits for the
 previous one, and a caption comes and goes through the scene's one fade. When
 the stage reads a caption created more than three minutes earlier, such as one
@@ -833,121 +834,133 @@ cube.
 
 ## Shared scene depth
 
-`include/demo/scene.h` owns a `sceneDepth` QObject beneath the
-existing CubeWidget. The separately loaded stage, dance, orbit, Möbius and audio
-modules of one registry identity discover that same object and register explicit
-owners (see [Registry identities](#registry-identities) for modules of different
-identities). The registry lives in the host object tree; it is not a static
-per-library registry. Each owner unregisters before destroying its drawing
-state. The last owner deletes the scene, which disconnects the frame hook and
-releases GL resources with the correct context current. The host retains loaded
-libraries, including the code belonging to the generation that created the
-registry, while other owners continue to use it.
+`include/demo/scene.h` defines the scene, a QObject with the object name
+`sceneDepth` and a child of the existing CubeWidget. The stage, dance, orbit,
+Möbius and audio modules are loaded separately, and the modules built with the
+same identity of the scene's code find that same object and each register
+their own owners (see [Registry identities](#registry-identities) for modules
+of different identities). The registry is an object in the host's object tree,
+and not a static variable of each library, so every module reaches the same
+one. Each owner unregisters before it destroys its drawing state. When its
+last owner leaves, the scene deletes itself: it disconnects the frame hook and
+releases its GL resources with the right context current. The host keeps every
+loaded library, including the code of the generation that created the
+registry, so the other owners can go on using the registry.
 
-The frame hook uses the host's current projection, framebuffer and depth buffer.
-Each fleet body, fleet name tag and each dancer, prop holder or scenery
-contribution is its own billboard. Wheels, hands, carried props and tram
-passengers stay with their body's drawing. A name tag is placed against the
-bounds its robot drew in the same frame, as the recorder measured them
-(`scene::placeTag`), so a carried prop, a pose or a change to the drawing
-cannot separate the two. A walking robot's tag stands on the floor just in front
-of its wheels, so the floor rows in front of the robot never cover it. A flying
-robot's tag sits just above its rotors at its depth, because a carried record
-hangs below it. A tag stays inside the stage across: when its robot is partly
-past the left or right edge, the tag sits at that edge, against the part still
-drawn. A tag moves to its robot's other side when its own side leaves
-the stage above the queue strip or would cover a tag placed earlier, and the
-stage status lists every tag in `sceneDepth.tags` with its owner, side, gap and
-whether it still overlaps another tag. A tag whose box cannot reach the stage on
-either side is not placed, and the status lists only tags the scene drew. A shared ground-plane depth function relates projected foot
-positions to camera distance. Floors and shadows use that ground plane, while
-ambient marks occupy a far plane. Opaque pixels participate in depth testing
-and writes; transparent padding is discarded, and translucent edges and marks
-blend without writing depth. The host cube draws first. The shared scene then
-runs each geometry provider's preparation once, its optional background once,
-and all opaque sphere/rim work before the actors' opaque pixels.
+The frame hook uses the host's current projection, framebuffer and depth
+buffer. Each body and each name tag of the fleet, and each dancer, prop holder
+or piece of scenery, is a billboard of its own. Wheels, hands, carried props and
+tram passengers are drawn with their body. A name tag is placed against the
+bounds of its robot's drawing in the same frame, as measured by the recorder
+(`scene::placeTag`), so the tag stays beside its robot through a carried prop,
+a pose or a change to the drawing. A walking robot's tag is on the floor just in
+front of its wheels, so the floor rows in front of the robot do not cover it. A
+flying robot's tag is just above its rotors at its depth, because a carried
+record hangs below the robot. A tag stays within the stage's width: when its
+robot is partly past the left or the right edge, the tag sits at that edge,
+next to the part of the robot still drawn. A tag moves to its robot's other
+side when, on its own side, it would leave the stage above the queue strip or
+cover a tag placed earlier. The stage status lists every tag in
+`sceneDepth.tags` with its owner, its side, its gap and whether it still
+overlaps another tag. A tag whose box does not fit on the stage on either side
+is not placed, and the status lists only the tags drawn by the scene. One
+shared function gives the depth of the ground plane: it maps the projected
+position of a foot to its distance from the camera. Floors and shadows use
+that ground plane, and ambient marks are on a far plane. Opaque pixels are
+depth-tested and write depth; transparent padding is discarded, and translucent
+edges and marks blend without writing depth. The host cube draws first. The
+shared scene then runs every geometry provider's preparation and its optional
+background, each once, and draws all opaque work of the sphere and the rim
+before the actors' opaque pixels.
 
-Transparent Möbius interiors and audio ring triangles/points use the same
-camera-distance intervals as the actors. For an interval from far F to near N,
-the half-open rule is N < distance <= F. At each viewport row the common ground
-depth splits that interval: the geometry owners' translucent passes (the
-Möbius interiors and the audio ring) on the far side of the ground, the
-complete stable ground group, then those passes on the near side. Flat actor
-groups follow in far-to-near order, with no extra interval between peers at
-equal depth. Fragment distance
-comes from the actual projection, viewport origin/height and depth range.
-Ground meshes split at reciprocal-depth clamp boundaries so their rasterized
-depth matches that row calculation. This lets partially transparent actors
-cross the actual translucent rings as well as opaque cube/sphere/rim geometry.
-Providers only draw their prepared buffers during slices; analysis, history,
-animation clocks and beat events advance once per frame.
+The transparent interiors of the Möbius ribbon and the triangles and points of
+the audio ring use the same intervals of camera distance as the actors. For an
+interval from far F to near N, the half-open rule is N < distance <= F. At each
+row of the viewport, the common ground depth splits that interval, and the
+scene draws in this order: the geometry owners' translucent passes (the Möbius
+interiors and the audio ring) on the far side of the ground, the complete
+stable ground group, and then those passes on the near side. The groups of flat
+actors follow from far to near, and actors at equal depth share one interval.
+A fragment's distance is computed from the actual projection, the viewport's
+origin and height, and the depth range. Ground meshes are split where the
+reciprocal depth is clamped, so their rasterized depth matches the calculation
+for each row. As a result, partly transparent actors can cross the actual
+translucent rings as well as the opaque geometry of the cube, the sphere and
+the rim. During the slices, the providers only draw their prepared buffers;
+the analysis, the history, the animation clocks and the beat events advance
+once per frame.
 
-Delivery speech bubbles, photographs, lyrics, captions and request controls
-remain screen UI above the scene. The stage draws its state-driven UI (header,
-current track, request card and QR, photograph and queue) into a cached layer
-once per state change. A repaint copies the changed part of that layer and draws
-only the time-driven parts on top: the track's progress line when its filled
-width changes, caption fades, the delivery bubble while its pointer follows the
-robot, and lyrics. The delivery bubble belongs to the scene, so it is hidden
-while a photograph is shown. Status reports `overlayPaintMs` and
+Delivery speech bubbles, photographs, lyrics, captions and request controls are
+screen UI above the scene. The stage draws the parts of its UI that follow the
+state (the header, the current track, the request card and QR code, the
+photograph and the queue) into a cached layer, once per change of the state. A
+repaint copies the changed part of that layer and draws on top only the parts
+that change with time: the track's progress line when its filled width
+changes, the fades of captions, the delivery bubble while its pointer follows
+the robot, and the lyrics. The delivery bubble belongs to the scene, so it is
+hidden while a photograph is shown. Status reports `overlayPaintMs` and
 `overlayLayerPaints`.
 
 Front actors are drawn above all of that. An actor submitted with
-`Frame::front()` leaves scene depth and goes to the front layer
-(`sceneFront`), an always-on-top QOpenGLWidget over the stage pane that
-Qt composites after the widgets' backing store. It is a child of the window,
-kept over the cube's rectangle, and is created when the first front actor
-arrives. Confetti, both the act's
-drifting pieces and the `/konfeti` cannons, are front actors, one per piece,
-so they fly over photographs, the countdown card, captions, panels and
-buttons. Front actors have a budget of 192 per frame, separate from the
-scene's 96. The scene rasterizes them into its atlas with the other actors,
-and the layer copies each one out of the atlas as a textured quad: Qt shares
-the OpenGL contexts of the widgets in one window, so the layer samples the
-atlas texture directly. The scene sets a fence after it writes the atlas in
-the cube's context, and the layer waits on that fence before it samples. Its
-own framebuffer is single sampled and has no
-depth or stencil buffer, so a frame of the layer costs one clear and one draw
-call. Qt blends a QOpenGLWidget's texture over the window as straight colour,
-so the layer divides the atlas's premultiplied colour by its alpha; without
-that, faint pieces would darken what they cover. The layer lets every mouse
-event through, repaints with each frame of the cube's animation timer and is
-hidden while it has no actors. A QOpenGLWidget first shown inside another
-widget's paint never joins the window's composition, so the layer's show and
-hide run from the event loop after the paint that changed its actors. Stage
-status lists front actors with `front: true` and reports the layer's
+`Frame::front()` is taken out of the scene's depth order and goes to the front
+layer (`sceneFront`), a QOpenGLWidget kept on top of the stage pane and
+composited by Qt after the widgets' backing store. The layer is a child of the
+window, is kept over the cube's rectangle, and is created when the first front
+actor arrives. Confetti, both the act's drifting pieces and the `/konfeti`
+cannons, are front actors, one per piece, so they fly over photographs, the
+countdown card, captions, panels and buttons. Front actors have a budget of 192
+per frame, separate from the scene's 96. The scene rasterizes them into its
+atlas with the other actors, and the layer copies each one out of the atlas as
+a textured quad: Qt shares the OpenGL contexts of the widgets in one window, so
+the layer samples the atlas texture directly. The scene sets a fence after it
+writes the atlas in the cube's context, and the layer waits on that fence before
+it samples. The layer's framebuffer is single-sampled, without a depth or
+stencil buffer, so a frame of the layer costs one clear and one draw call. Qt
+blends a QOpenGLWidget's texture over the window as straight colour, so the
+layer divides the atlas's premultiplied colour by its alpha; without that step,
+faint pieces would darken the content under them. The layer lets every mouse
+event through, repaints with each frame of the cube's animation timer, and is
+hidden while its list of actors is empty. A QOpenGLWidget first shown inside
+another widget's paint does not join the window's composition, so the layer is
+shown and hidden from the event loop, after the paint that changed its actors.
+Stage status lists front actors with `front: true` and reports the layer's
 `visible`, `frames`, `paints`, `quads` and `sharesAtlas` under
 `sceneDepth.front`.
 
-The compositor records and draws every actor for each frame the cube renders,
-so actors move at the cube's frame rate, about 60 per second. Each actor's
-QPainter commands are recorded in memory by a paint engine that also measures
-their device bounds, text included. Qt's OpenGL paint engine replays the
-recordings into a window-sized, 4x multisampled page; the page is resolved into
-one atlas texture holding up to four pages. A text run is drawn from a cached
-image of its text, placed at its exact fractional position with bilinear
-filtering. Qt's glyph cache would put it on whole pixels while the shapes around
-it move by fractions, so the tram's destination sign stepped against the swaying
-tram and a robot's name against its tag. Nothing is rasterized on the CPU or
-uploaded. A shared sampling scale shrinks only when the actors would need more
-than four pages, so large viewports keep every submitted actor. At most 96
-actors are accepted per frame. A ground sprite drawn for one depth interval
-covers only the screen rows whose floor depth lies in that interval.
+The compositor records and draws every actor for each frame rendered by the
+cube, so actors move at the cube's frame rate, about 60 per second. A paint
+engine records each actor's QPainter commands in memory and also measures their
+bounds on the device, text included. Qt's OpenGL paint engine replays the
+recordings into a page the size of the window with 4x multisampling, and the
+page is resolved into one atlas texture that holds up to four pages. A run of
+text is drawn from a cached image of the text, placed at its exact fractional
+position with bilinear filtering. Qt's glyph cache would put the text on whole
+pixels while the shapes around it move by fractions, and the tram's destination
+sign would then step against the swaying tram, and a robot's name against its
+tag. The compositor rasterizes everything on the GPU and does not upload images
+to it. One shared sampling scale shrinks only when the actors would need more
+than four pages, so a large viewport keeps every actor submitted. The scene
+accepts at most 96 actors per frame. A ground sprite drawn for one interval of
+depth covers only the screen rows whose floor depth lies in that interval.
 
-Qt's paint engine sets the GL state it uses and assumes defaults for the rest.
-The compositor therefore disables face culling (the cube enables it, and the
-flipped page reverses the winding of every glyph quad), sampler objects and the
-pixel-unpack buffer before painting a page. It binds the page through
-QOpenGLFramebufferObject, which records it as the context's current
-framebuffer: Qt's glyph cache copies through a framebuffer of its own and then
-rebinds that recorded one. GL program/buffer/texture, sampler, blending,
-depth/range, stencil, viewport, scissor, framebuffer, clear-value, point-size,
-rasterization and pixel-unpack state are restored for neighboring render
-callbacks. Stage status exposes `sceneDepth` with owner and frame counts, actor
-bounds/depth, atlas pages, raster pixels and scale, per-frame `timingMs` for
-recording, page painting and compositing, transparent draw counts and errors. Audio reports `framesPrepared`, `backgroundDraws` and
-`sliceDraws`. Entry points reject a wrong QObject thread before touching their
-owner; releases that need GL also require the cube's own current context.
+Qt's paint engine sets only the GL state needed for its own drawing and assumes
+defaults for the rest. Before painting a page, the compositor therefore
+disables face culling (the cube enables it, and the flipped page reverses the
+winding of every glyph quad) and unbinds the sampler objects and the
+pixel-unpack buffer. It binds the page through QOpenGLFramebufferObject, so Qt
+records the page as the context's current framebuffer: Qt's glyph cache copies
+through a framebuffer of its own and then binds the recorded framebuffer again.
+For the neighbouring render callbacks, the compositor restores the GL program,
+buffer and texture bindings, the sampler, blending, the depth test and depth
+range, the stencil, viewport, scissor and framebuffer state, the clear values,
+the point size, and the rasterization and pixel-unpack state. The stage's
+status includes `sceneDepth`, with the counts of owners and frames, each
+actor's bounds and depth, the atlas pages, the rasterized pixels and the scale,
+the per-frame `timingMs` for recording, page painting and compositing, the
+counts of transparent draws, and errors. The audio module reports
+`framesPrepared`, `backgroundDraws` and `sliceDraws`. Each entry point refuses
+a call from the wrong QObject thread before it touches its owner, and a release
+that needs GL also requires the cube's own context to be current.
 
 ### Coming on and going off
 
