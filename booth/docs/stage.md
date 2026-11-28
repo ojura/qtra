@@ -1,21 +1,25 @@
 # LARICS / LYRICS party stage
 
-`booth/stage/stage.cpp` adds a live party display and an integrated song request
-and DJ chat panel to qtra. The display follows the DJ service's state file while
-the existing `audio_pulse` module keeps analysing the system audio and rendering
-its spectrum ring, beat shells, shockwaves and particles.
+`booth/stage/stage.cpp` adds a live party display to qtra, together with a
+panel where guests request songs and chat with the DJ. The display shows what
+the DJ service publishes in its state file, while the `audio_pulse` module
+goes on analysing the system audio and drawing its spectrum ring, beat shells,
+shockwaves and particles.
 
-The stage supplies track metadata, a phone request QR, a queue footer, readable
-caption cues, photographs from the LARICS Spomenar, and robot record deliveries.
-The stage and the dance route their shared actions through qtra's
-discrete-event controller; [controller.md](controller.md) describes the
-party's model, its commands' bindings and the board the matrix act draws.
-Its orange, cyan and indigo presentation follows the book's LARICS identity and
-the printed-page-34 anecdote, “Did you mean LYRICS?”
+The stage shows the current track's metadata, a QR code that a phone opens to
+request songs, a footer with the queue, readable captions for the service's
+cues and the stage's own asides, photographs from the LARICS Spomenar, and
+robots that deliver records. The stage and the dance route their shared
+actions through qtra's discrete-event controller; [controller.md](controller.md)
+describes the party's model, how its commands are bound to the model, and the
+board drawn by the matrix act. The stage's orange, cyan and indigo design is
+based on the LARICS identity in the book and on the anecdote on its printed
+page 34, “Did you mean LYRICS?”
 
 ## Build and load
 
-Build the host-matched modules and the host's generated coverage report together:
+Build the party's modules in the host's own build tree, so that each module
+matches the interface the host was built from:
 
 ```sh
 cmake --build build/release --target runtime_agent_coverage \
@@ -23,8 +27,10 @@ cmake --build build/release --target runtime_agent_coverage \
   agent_snippet_orbit_sphere agent_snippet_mobius_ring --parallel 3
 ```
 
-The coverage target matters after the host is relinked. The audio step binding
-uses the generated report for that exact executable.
+The audio module replaces the cube's step function only when the coverage
+manifest for the running host's exact build allows it. The host's link writes
+that manifest into `patch-coverage/` beside the executable when `PATCH_READY`
+is on, as it is in the GUI presets.
 
 Start the party's request service and bring the stage up in qtra:
 
@@ -33,39 +39,54 @@ python3 booth/service/launch.py start --fullscreen
 ```
 
 `launch.py` manages the request service and hands the stage to
-`tools/agentctl.py up` with the party's manifest,
-`booth/stage/modules.json`: the modules in launch order, each with its
-configuration (`defaults`), which it gets at every bring-up under what its
-predecessor handed over, and the request a module with no predecessor starts
-from. `agentctl up` attaches to the host
-on the party's socket, or starts one, and brings the modules up: it loads a
-module that is not loaded, replaces through `agentctl reload` a module whose
-loaded generation runs other code than its build output, and leaves the rest
-(see the README's
+`tools/agentctl.py up` with the party's manifest, `booth/stage/modules.json`.
+The manifest lists the modules in launch order. For each module it gives
+`defaults`, the configuration the module receives at every bring-up, and
+`request`, the request that starts a module without a predecessor, or one
+whose predecessor's handover is missing. A module that comes up after a
+predecessor keeps the state handed over by the predecessor and receives only
+the default fields that the handover lacks. `agentctl up` attaches to the host
+on the party's socket, or starts a host when the socket does not answer, and
+brings the modules up: it loads each module that is not loaded, replaces through
+`agentctl reload` each module whose loaded generation runs different code from
+its build output, and leaves the other modules as they are (see the README's
 [Bringing a set of modules up in a host](../../README.md#bringing-a-set-of-modules-up-in-a-host)).
-The values `launch.py` decides when it runs (the state file, the base URL, the
-commands file, fullscreen, panel and the window toggle's paths) reach the
-manifest's requests as `--var` values for its `{"$var": NAME}` fields. They
-reach a module only when it is first loaded; after that a module's state travels
-in its handover. `launch.py` then starts the window toggle helper and writes
-`qtra-host.json` beside the state file, the host's PID and socket, which
-`booth/service/desk.py` reads; it asks the host for everything else. The host's
-output goes to `qtra.log` and its PID to `qtra.pid`. The native request desk is
-always open (`--panel` remains compatible).
 
-The Ctrl+Tab switch to native Spotify needs `python-xlib`, one of the booth's
-Python dependencies ([installing them](../README.md#prerequisites)).
+At each start, `launch.py` works out the state file, the base URL, the
+commands file, fullscreen, panel, and the interpreter, script and data
+directory for the window toggle, and passes them to `agentctl up` as `--var`
+values. `agentctl` puts these values, and the `socket` and `buildDir` values it
+sets itself, into the manifest's `{"$var": NAME}` fields. A module receives the
+values in its `request` only when it starts without a predecessor; after that,
+it takes its state from its predecessor's handover. After a successful
+bring-up, `launch.py` writes the host's PID and socket, and the build directory
+it used, to `qtra-host.json` beside the state file, and the next start uses
+that build directory again unless `--build-dir` gives another.
+`booth/service/desk.py` reads the host's PID and socket from that file and asks
+the host for everything else. `launch.py` then starts the window toggle helper.
+The host's output goes to `qtra.log` and its PID to `qtra.pid`. The native
+request desk is always open: `launch.py` accepts `--panel` and passes it on as
+`panel`, and the stage keeps the desk open for either value.
 
-The launcher starts `booth/service/window_toggle.py` once and reports its status
-in `windowToggle`. It owns `window-toggle.pid`, `window-toggle.sock`, and
-`window-toggle.log` beside the state file. Its `status` and `stop` commands inspect
-or release the binding; they do not change playback. The Qt action works in qtra
-on Wayland or X11. The return binding and Spotify's F11 binding require native
-Spotify's X11 window. The helper tracks each key independently, so an F11 conflict
-does not remove an available Ctrl+Tab binding; both release when qtra's return action
-or owner disappears.
+Switching to native Spotify with Ctrl+Tab needs `python-xlib`, one of the
+booth's Python dependencies ([installing them](../README.md#prerequisites)).
 
-For manual runtime control, start qtra with a dedicated socket:
+The launcher runs `booth/service/window_toggle.py start`, and reports the
+helper's status under `windowToggle`. The command reuses a helper that
+answers on its control socket, and starts one only when the socket does not
+answer. The
+helper keeps its PID in `window-toggle.pid`, its control socket at
+`window-toggle.sock` and its log in `window-toggle.log`, all in the directory
+of the state file. Its `status` command reports the key bindings, and its
+`stop` command ends the helper and releases them; both leave playback as it
+is. Ctrl+Tab in qtra is a Qt action and works on Wayland and on X11. The
+helper grabs the key that returns from Spotify to qtra, and Spotify's F11, in
+native Spotify's X11 window, so both of these need that window. The helper
+grabs each key separately: when F11 is already bound in the Spotify window,
+Ctrl+Tab still returns to qtra. The helper releases both keys when the stage
+disables its return action or the host stops answering.
+
+To load the modules by hand, start qtra on a socket of its own:
 
 ```sh
 build/release/qt_runtime_cube --agent-socket /run/user/1000/larics-dj-qtra.sock
@@ -80,257 +101,316 @@ Use the [runtime protocol](../../docs/protocol.md) or `tools/agentctl.py` to loa
 | `agent_snippet_mobius_ring.so` | `render` | `{"restore":true}` |
 | `agent_snippet_party_stage.so` | `gui` | `{"stateFile":"/home/juraj/.local/state/larics-dj/state.json"}` |
 
-Calling the two scene modules with `restore` registers their named actions and
-leaves them inactive. The party state selects them afterwards. A loaded module
-stays resident; new code arrives as a new generation loaded from a fresh copy
-(see [Replacing modules in a running host](#replacing-modules-in-a-running-host)).
-Releasing the party module removes its widgets and
-shortcuts, restores the prior menu/status-bar visibility, title and window cursor,
-and restores the effect actions to the states they had when the stage took control.
+Run with `restore`, each of the two scene modules adds its checkable menu
+action and leaves its visual off; the party state's `scene.effect` then
+selects which visuals are on. A loaded module stays resident, and new code
+comes as a new generation loaded from a fresh copy of its file (see
+[Replacing modules in a running host](#replacing-modules-in-a-running-host)).
+Releasing the party module removes its widgets and shortcuts, gives the menu
+bar, the status bar, the window title and the window cursor back the state
+they had before the stage started, and returns each effect action to the state
+it had when the stage took control of it.
 
-Party-stage requests also accept `panel:true|false` (both keep the desk open), `fullscreen:true|false`, a
-`requestBaseUrl` override for the local API, and an
-inline `state` object. `restore:true` releases the stage. The core module
+A request to the party stage also accepts `panel:true|false` (the desk stays
+open for both values), `fullscreen:true|false`, `requestBaseUrl`, a URL for the
+local API that replaces the state's `requestLocalUrl`, and an inline `state`
+object. `restore:true` releases the stage. The core module
 `agent_snippet_window_capture` captures the host's window, with the native
 overlay and the request panel, under `executor=gui`:
 `{"window": "mainWindow", "path": "/absolute/path.png"}`; the tests call it
-through `PartyStage.capture_window`. Every run
-returns its current revision, scene, effect, cue, pending cue count, loaded image
-status, panel state, and state-file or missing-effect errors.
+through `PartyStage.capture_window`. Every run returns the stage's status. Its
+fields include the state's revision, the scene, the effect, the current caption
+and the number of captions waiting, whether the book photograph, the QR code
+and the artwork are loaded, the panel's state, and the errors from reading the
+state file or from a missing scene module.
 
-`getComposerDraft:true` also returns `composerDraft`, containing the multiline
-text, cursor/anchor positions, selected track, saved query, latest successfully
-sent message ID, and any alternate draft saved during recall. An active descriptive
-search retains its text and request UUID for an idempotent resume. The stage hands
-that object to its next generation itself (see
+With `getComposerDraft:true`, the result also includes `composerDraft`: the
+multiline text, the cursor and anchor positions, the selected track, the saved
+query, the ID of the latest message sent successfully, and the other draft
+that a recall set aside, when there is one. While a descriptive search is
+running, the object also includes the search's text and request UUID. The next
+generation posts the search again under the same UUID, and the service answers
+with the search it already holds for that UUID, so resuming the search is
+idempotent. The stage hands the object to its next generation itself (see
 [Replacing modules in a running host](#replacing-modules-in-a-running-host));
-passing it as `composerDraft` in a run request restores a draft explicitly.
-The name field remains `partyName`; the composer is `partyMessage` and exposes
-Qt's `plainText` property.
+to restore a draft by hand, pass the object as `composerDraft` in a run
+request. The name field's object name is `partyName`, and the composer's is
+`partyMessage`; the composer exposes Qt's `plainText` property.
 
-The draft response also exposes `guestId`, a per-editor `composerId`,
-`draftRevision`, exact untrimmed `text`, and `editorMode` (`message` or `dedication`).
-An operator may send a GUI request with `setSearchIntent` containing those exact
-five fields plus `intent:chat|music|auto`. The result is `searchIntentResult` with
-`applied` and either `effectiveIntent` or an error. Editing, recall, send, song
-selection/cancellation and service changes invalidate old bindings, and so does
-restoring a draft without `composerId` and `draftRevision`. A draft restored with
-them, as each stage generation hands its draft to the next, takes that identity
-and revision, so a cue bound before a reload applies after it. A chat cue immediately hides and
-invalidates automatic results; a music cue searches the current text without
-selecting or submitting a song. Reading the complete draft is explicit. Draft
-identity and revision remain local; text classified as music can be sent as a
-normalized catalogue query (up to 160 characters) before submission. There is no
-separate backend draft feed or draft record.
-Composer read/intent RPCs require an already active stage and editor. A resident
-but released module fails these calls before construction; install/configure the
-stage in a separate request first. This closes a stale module-metadata race at the
-GUI invocation itself.
+The draft also includes `guestId`, the editor's own `composerId`,
+`draftRevision`, the exact untrimmed `text`, and `editorMode` (`message` or
+`dedication`). An operator can send a GUI request with `setSearchIntent`,
+holding those five fields with the values just read, plus
+`intent:chat|music|auto`. The result includes `searchIntentResult`, with
+`applied` and either `effectiveIntent` or an error. An edit, a recall, a send,
+selecting or cancelling a song, and a change of service each invalidate the
+intents set before them, and so does restoring a draft without `composerId`
+and `draftRevision`. A draft restored with both fields, as each stage
+generation hands its draft to the next, keeps that identity and revision, so an
+intent set before a reload still applies after it. A chat intent at once hides
+the automatic results and invalidates them; a music intent searches the current
+text and does not select or submit a song. The complete draft is returned only
+when a request asks for it with `getComposerDraft`. The draft's identity and
+revision stay in the stage. Before the guest sends anything, the stage can send
+text classified as music to the service as a catalogue query, with its
+whitespace collapsed and shortened to the longest query the service accepts
+(`limits.guestInput.query` in the service's state, set in
+`booth/service/limits.py`). The service does not receive drafts or keep a
+record of them.
+The calls that read the composer (`getComposerDraft`) or set its intent
+(`setSearchIntent`) need a stage and an editor that are already active. A
+module that is loaded but released refuses these calls before it builds a
+stage, so install and configure the stage in a separate request first. The
+module makes this check inside the GUI invocation itself, so a call made on
+module metadata that is out of date fails there and does not create an
+inactive editor.
 
-Each dispatched catalogue request carries a fresh opaque UUID as `searchId` on
-`GET /api/search`. Invalidating that request aborts its reply and sends
-`POST /api/search/cancel {searchId}` to the service that received it. This includes
-edits, intent changes, selection, send, recall, a service change and module release.
-The cancellation outlives the old desk during a hot reload. Replies must match the
-current request ID and revision; cancelled replies are quiet, and old replies
-cannot clear a newer request's activity indicator. Sending or recalling also
-removes any already displayed obsolete choices while preserving the editor draft.
-A failed or mismatched catalogue response cancels the abandoned request ID before
-showing its error; the client never retries that GET automatically.
+Each catalogue request that the stage sends, a `GET /api/search`, includes a
+fresh opaque UUID as `searchId`. When the request is invalidated, the stage
+aborts its reply and sends `POST /api/search/cancel {searchId}` to the service
+that received the request. An edit, an intent change, a selection, a send, a
+recall, a change of service and the module's release all invalidate it. The
+cancellation goes through a network manager whose parent is the application
+object, so it still reaches the service when a hot reload has deleted the old
+desk. The stage takes a reply only when it matches the current request ID and
+revision. A cancelled reply clears the results without a message, and a reply
+that does not match is dropped before it reaches the activity indicator, so an
+old reply leaves the indicator of a newer request running. Sending or
+recalling also removes the choices already shown for the old text, and keeps
+the editor's draft. When a catalogue response fails or belongs to another
+request, the stage cancels the abandoned request ID before it shows the error,
+and it does not repeat the GET on its own.
 
 ## Guest controls
 
-- **Ctrl+Tab** switches qtra to fullscreen native Spotify, and **Ctrl+Tab** in
-  Spotify returns to qtra with the same draft and focus. Plain **Tab** completes a
-  Magic box command and otherwise moves focus as usual. The helper binds Ctrl+Tab
-  only on Spotify's managed windows, so Spotify keeps plain Tab and other
-  applications keep their own Ctrl+Tab behavior. Closing or relaunching Spotify
-  refreshes those bindings. Switching windows leaves the track, queue and volume
-  alone.
-  Matching clickable shortcut controls sit in the main-stage header beside the
-  observed playback button and directly above **Daj pjesmu**. They show **Ctrl+Tab**,
-  **Ctrl+P**, **Ctrl+K**, **Ctrl+B**, **Ctrl+N** and **Ctrl+L**. One `guestShortcuts`
-  specification supplies the visible keys, labels and QAction bindings; the
-  header controls share the playback button's style and scale. The lower Magic
-  box help retains its Ctrl+Tab reminder; the sidebar has no separate shortcut block.
-- The native request and chat panel stays open. Click **Zatraži pjesmu · R**, or
-  press **R** or **Ctrl+K**, to focus its bottom **Magic box**, which accepts a song, artist, or a
-  message to the DJ. Typing shows debounced results above it; **Pošalji poruku (Enter)** always
-  sends chat until a song is explicitly selected.
-- Exact song or artist queries use the direct catalogue search after a 330ms
-  typing debounce. Cheap local intent gating suppresses obvious conversation and
-  UI instructions before a catalogue call; unfamiliar concise titles still use
-  the direct path. **Ctrl+K** explicitly searches the current text, including text
-  that the local gate treated as conversation. **Traži po opisu** explicitly asks the DJ to resolve a remembered
-  description. The panel shows that work as pending and polls its result while
-  the same query remains active. Editing cancels that view and immediately returns
-  to the ordinary catalogue path; a late descriptive reply cannot replace it.
-  Resolved candidates still require selection and Send.
-  When the resolver supplies a match basis, the row labels it as title, literal
-  lyric or semantic matching. A row that the pointer or the selection rests on
-  opens to the supplied rationale, optional confidence, and up to four HTTP(S)
-  source labels/URLs (see "The popup"); the selected song's page shows the same
-  explanation below its artist (`partySelectedMatch`) and keeps the complete
-  track data. Ordinary catalogue results do not acquire an inferred basis or
-  confidence. The explanation is plain text, so supplied words are shown as
-  written, and source links are not fetched or opened.
-- Selecting a result shows the chosen song in the floating suggestion panel and turns
-  the box into an optional dedication. **Pošalji pjesmu** sends that song and
-  dedication. **Odustani od pjesme** restores the original query and cursor.
-- **Shift+Enter** adds a new line. **Enter** and the Send button submit the current
-  message or selected song. The Send button sits under the two action buttons,
-  and the key legend is the panel's last row. The multiline composer wraps and displays about four
-  lines; the panel uses 29-pixel text, larger controls and proportional spacing.
-  Incoming DJ replies stay in the transcript.
-- A grey check beside a guest message means the DJ has marked it read. Receipt
-  refreshes update existing messages without adding duplicates or verbose send
-  confirmations beneath the composer.
-- The top-right **DJ online/offline** badge follows only the service's explicit
-  `dj.llm` lease. Missing or malformed data is unavailable. The badge expires on
-  a local monotonic timer even when the last JSON is unchanged; a running event
-  watcher or old work mark never renews it.
-  Online leases require a finite receipt/expiry horizon of 30–120 seconds
-  and an integer active-session count from 1 to 256. Chat callbacks are scoped to
-  the service generation, so a late response from a previous URL cannot replace
-  the current conversation or presence.
-  An unchanged expiry retains the earlier monotonic deadline even when agent count
-  or reported remaining time changes, including across unavailable/offline replies.
-- **Escape**, or the small **×** beside the latest pending own message, recalls it
-  only before the DJ has accepted it for processing. A read receipt alone keeps
-  recall available; an acceptance timestamp or a durable work record closes it.
-  The text returns to
-  the composer for editing. **Vrati skicu** restores the previous draft, including
-  any selected song, dedication and text selection. If typing races the reply,
-  the new draft stays in place and **Uredi povučenu** opens the recovered text.
-  A failed recall preserves the draft. Escape never closes the panel or changes
-  fullscreen.
-  The recall icon uses the shared 34px icon size and a padded clickable span.
-- Work marks are separate from the grey read check: orange **●** means active
-  work, **◷** means waiting, **◇** means blocked, **?** means an active lease expired
-  without confirmation, green **◆** means completed, and **–** means cancelled.
-  Hover a work mark for its actual summary, outcome and evidence. `chat.work` and
-  `dj.messageWork` update existing rows even when no new chat arrives. An expired
-  lease never becomes a completion check.
-- Incoming messages scroll smoothly while the transcript is following its
-  bottom. Sending a guest message follows it to the bottom as well. Typing,
-  scrolling or clicking interrupts that motion. After about
-  two minutes without input or a new/edited message from either the guest or DJ,
-  the conversation eases back to the latest message. Ongoing typing, scrolling,
-  dragging or replies restart that quiet period; receipt and heartbeat refreshes
-  do not. Status lists the recent smooth scrolls under `chatScrolls`: why each
-  ran (`follow` for new content, `layout` when that content finished laying
-  out, `idle` for the return), the value it started from and the one it aimed
-  for, its duration, the quiet time when it started, and how it ended
-  (`finished`, or why it was stopped). `chatQuietCause` says what last
-  restarted the quiet period and `chatQuietRestarts` how often it has, so tests
-  check what the scroll did instead of sampling it while it moves.
+- **Ctrl+Tab** switches from qtra to native Spotify in fullscreen, and
+  **Ctrl+Tab** in Spotify returns to qtra with the same draft and focus. Plain
+  **Tab** completes a Magic box command, and otherwise moves the focus as usual.
+  The helper grabs Ctrl+Tab only on Spotify's managed windows, so plain Tab
+  keeps working in Spotify and other applications keep their own Ctrl+Tab. The
+  helper updates these grabs when Spotify closes or starts again. Switching
+  windows leaves the track, the queue and the volume as they are.
+  The header of the main stage has a clickable control for each shortcut,
+  beside the playback button that shows the observed state and directly above
+  **Daj pjesmu**. The controls show **Ctrl+Tab**, **Ctrl+P**, **Ctrl+K**,
+  **Ctrl+B**, **Ctrl+N** and **Ctrl+L**. The `guestShortcuts` table in
+  `stage.cpp` gives each shortcut's key, label and QAction, and the header
+  controls have the playback button's style and scale. The help under the Magic
+  box mentions Ctrl+Tab, and the sidebar does not list the shortcuts in a block
+  of their own.
+- The native panel for requests and chat stays open. Click the stage's request
+  card (**Daj pjesmu.**), or press **R** or **Ctrl+K**, to focus the
+  **Magic box** at the bottom of the panel; the box takes a song, an artist or a
+  message to the DJ. Typing shows results above the box once the typing pauses;
+  **Pošalji poruku (Enter)** sends the text as a chat message until a song is
+  selected.
+- A query for an exact song or artist goes to the direct catalogue search once
+  typing has paused for 330 ms. Before a catalogue call, the stage classifies
+  the text locally with a few word lists. Text about the interface (buttons,
+  fonts, the cursor, the popup, shortcuts, the panel) and text that reads as
+  conversation (it starts with a phrase such as “hvala” or “why”, contains
+  eight or more spaces, or spans several lines) does not reach the catalogue,
+  and a short title that does not match any list still goes straight to it.
+  **Ctrl+K** searches the current text in any case, also when the local
+  classification took it for conversation. **Traži po opisu** asks the DJ to
+  find a song from a remembered description. The panel shows that search as
+  pending and polls for its result as long as the same query is active. An edit
+  cancels that view and goes straight back to the ordinary catalogue search,
+  and a descriptive reply that arrives after the edit is dropped. The guest
+  still has to select one of the songs found and send it.
+  When the resolver gives a match basis, the row shows whether the song matched
+  by its title, by a literal lyric or by meaning. When the pointer or the
+  selection rests on a row, the row opens to show the resolver's rationale, its
+  confidence when it gave one, and up to four HTTP(S) sources with their labels
+  and URLs (see "The popup"); the selected song's page shows the same
+  explanation below the artist (`partySelectedMatch`) and keeps all of the
+  track's data. A plain catalogue result is shown without a basis or a
+  confidence, and the stage does not infer them. The explanation is plain text,
+  so the resolver's words are shown as written, and the stage does not fetch or
+  open the source links.
+- Selecting a result shows the chosen song in the floating suggestion panel and
+  turns the box into a field for an optional dedication. **Pošalji pjesmu**
+  sends the song with the dedication. **Odustani od pjesme** restores the
+  original query and the cursor.
+- **Shift+Enter** adds a new line. **Enter** and the Send button send the
+  current message or the selected song. The Send button is under the two action
+  buttons, and the key legend is the panel's last row. The multiline composer
+  wraps its text and shows about four lines; the panel uses 29-pixel text,
+  larger controls and proportional spacing. The DJ's replies stay in the
+  transcript.
+- A grey check beside a guest message means the DJ has marked it read. When the
+  receipts are refreshed, the stage updates the messages already shown, without
+  adding duplicates or wordy send confirmations under the composer.
+- The **DJ online/offline** badge at the top right follows only the explicit
+  `dj.llm` lease from the service. When the lease is missing or malformed, the
+  badge shows the DJ as unavailable. The lease runs out on a local monotonic
+  clock even when the latest JSON has not changed, and a running event watcher
+  or an old work mark does not renew it.
+  The stage accepts an online lease only when its times are finite, its expiry
+  lies 30 to 120 seconds after its `lastSeen` time, and its count of active
+  sessions is an integer from 1 to 256. Each chat callback belongs to the
+  service generation that started it, so a late response from a previous URL
+  is dropped and leaves the current conversation and presence as they are.
+  A lease with an unchanged expiry does not move the monotonic deadline later,
+  even when the agent count or the reported remaining time changes, and also
+  when unavailable or offline replies came in between.
+- **Escape**, or the small **×** beside the guest's latest pending message,
+  recalls that message, but only before the DJ has accepted it for processing.
+  A read receipt alone keeps the message recallable; the recall is refused once
+  the message has an acceptance timestamp or a durable work record. The text
+  returns to the composer for editing. **Vrati skicu** restores the previous
+  draft, with any selected song, dedication and text selection. If the guest
+  types while the recall's reply is on its way, the new draft stays in place
+  and **Uredi povučenu** opens the recovered text. A failed recall keeps the
+  draft. Escape only recalls: the panel stays open, and fullscreen stays as it
+  was.
+  The recall icon has the shared icon size of 34 pixels and a padded area that
+  takes the click.
+- Work marks are separate from the grey read check: an orange **●** means
+  active work, **◷** waiting, **◇** blocked, **?** an active lease that expired
+  without confirmation, a green **◆** completed, and **–** cancelled. Hover over
+  a work mark to see its actual summary, outcome and evidence. `chat.work` and
+  `dj.messageWork` update the rows already shown even when a new chat message
+  does not arrive. An expired lease is shown as **?** and does not turn into a
+  completion check.
+- New messages scroll smoothly into view while the transcript follows its
+  bottom, and sending a guest message also scrolls to the bottom. Typing,
+  scrolling or clicking interrupts that motion. After about two minutes without
+  input and without a new or edited message from the guest or the DJ, the
+  conversation eases back to the latest message. Typing, scrolling, dragging or
+  a reply restarts that quiet period; a refresh of the receipts or of the
+  heartbeat does not. Status lists the recent smooth scrolls under
+  `chatScrolls`: the reason for each (`follow` for new content, `layout` when
+  that content finished its layout, `idle` for the return), its start and
+  target values, its duration, the quiet time when it started, and how it ended
+  (`finished`, or the reason it was stopped). `chatQuietCause` gives the cause
+  of the last restart of the quiet period, and `chatQuietRestarts` counts the
+  restarts, so tests check the recorded scroll and do not have to sample it
+  while it moves.
 - The sidebar is 600 pixels wide. Suggestions float over the bottom of the
   conversation, directly above the composer, and disappear when there are no
-  results. The transcript and composer keep the same bounds throughout loading,
-  selection, empty results and errors. While typing, existing results stay in
-  place with a quiet activity bar;
-  stale choices are disabled until the new results arrive. Hover highlights and
-  pixel scrolling make the list easier to scan. The popup is up to 340 pixels high,
-  clamped to the available transcript. Long titles are elided with full text in
-  tooltips. Scrollbars retain their thin width with a lighter, contrasting thumb.
-  A blue search surface, cyan border and light selected row distinguish the popup
-  from the conversation. Supplied Spotify covers appear beside the song metadata;
-  a missing or failed image retains a musical placeholder. At most two image
-  downloads run together, with a 24-image cache and the same URL/decode bounds as
-  current-track covers. Changing the query cancels and invalidates old thumbnails.
-- Send sits ten pixels above the panel bottom. Short outcome/error notices appear
-  for six seconds over the transcript, without reserving an empty footer or
-  moving the composer, button or results.
-- One cursor scope covers the DJ window, descendants created later and its owned
-  pop-up surfaces. It retains arrow, text, link and resize meanings at
-  48 pixels and repairs the actual native surface after hover or enabled-state
-  transitions, including when the pointer stays still. Release restores the
-  original widget/native cursors; other windows and the desktop keep their own
-  cursors. Private Xvfb cases inspect displayed XFixes size, alpha and hotspots
-  over a tooltip, outside-window movement, disabled playback and release.
-- The stage window shows its tooltips inside itself (`StageToolTip`). Qt shows a
-  tooltip as a window of its own, and on a Wayland session the compositor may
-  put that window in a corner of the screen, far from the widget it explains.
-  The stage's tooltip is one label in the window, in the desk's colours and
-  size (`tooltipStyle`), fitted by `text_fit::fit`, opened below the pointer's
-  cursor (above it at the window's bottom) and kept inside the window. Every
-  tooltip request of a widget in the window comes to it: a widget's `toolTip`,
-  an item view's row by its tooltip role, and the chat's work marks, whose
-  text depends on the mark under the pointer. It closes when the pointer
-  leaves what it explains, on a click, a key or the wheel, and after ten
-  seconds (longer for long text). Qt opens no tooltip window for the stage;
-  one that a widget opens itself is closed and counted. The stage's status
-  reports it as `tooltip`: `shown`, `text`, `box` and `window` in the window's
-  coordinates, the `owner` widget, how the text fits (`fit`), the number of
-  times it opened (`shows`) and the Qt tooltip windows it closed
-  (`qtWindows`).
-- **F11** toggles qtra fullscreen. In native Spotify, plain **F11** toggles only its
-  focused window; Caps/Num Lock variants work too. Modified F11 and other apps
-  retain their own behavior. This does not switch to qtra or affect playback.
-- The current-track card includes its supplied album cover. Up to four upcoming
-  titles/artists appear in a larger fixed bottom strip. Native typography is
-  centralized in `UiMetrics`: 29px body, 26px secondary, 24px small text and 34px
-  icons at the target desktop size; painted elements follow the free pane's scale.
-  The larger QR and request heading align with the current-track heading. Caption,
-  photo-label and queue bands remain separate and fixed; guest controls do not
-  move. Pending requests are labelled as waiting for the DJ.
-- The visible playback button reports the observed state and accepts one explicit
-  pause/resume click or **Ctrl+P**. Its observed play/pause label stays until the
-  confirmed state replaces it. The controller refuses a command for a
-  disconnected, stale, buffering or invalid clock, a missing occurrence or device,
-  unavailable private local control, or a request in flight. Such a wait is shown
-  only once it has lasted (`scene::Fade::Wait`, one second): before that the
-  button and the shortcut buttons keep their look and the line under the button
-  stays empty; after it the buttons look disabled and the line fades in with the
-  reason, such as **Provjeravam promjenu reprodukcije…**. Status reports the wait
-  as `playbackControl.wait` and the buttons' look as `looksEnabled`. The client
-  does not retry or toggle an uncertain command.
-  Every wait text the stage, its desk and the console show is one entry of the
-  table `WaitWords` in `stage.cpp` and is shown only through a wait: a label
-  through `ShownWait` and `presentWait` (the playback line, the desk's notice
-  while a request is sent, `waitNotice`), the lyrics card through its own
-  `scene::Fade::Wait`, and the console's running row and a playback command's
-  progress line only once the command has lasted the same second. Status:
-  `waits`, with the table (`words`) and the `playback`, `notice` and `lyrics`
-  waits.
-  The current-track progress bar also holds its last accepted position on an
-  invalid/future clock and caps interpolation at the ten-second observation
-  deadline; an invalid compatibility value cannot reset it to zero.
-- **Ctrl+N** selects the next song; **Ctrl+B** uses Spotify's previous action.
-  Depending on the current position and native restrictions, previous either
-  returns to the preceding occurrence or restarts the current song. The matching
-  header buttons invoke the same actions. Playback, next and previous share one
-  fresh-state/UID/device guard and one pending state; keys suppress autorepeat.
-  An uncertain or lost response is refreshed from canonical service state and is
-  never retried. A restart notice requires the returned same-URI/UID/device and
-  valid nonbuffering before/after clocks to demonstrate a rewind near the start.
-  Native navigation posts to `/api/admin/skip` with `direction`, the expected
-  current occurrence/device, `source:native` and the existing private operator
-  header. It changes the display only from the subsequent canonical observation.
-- **Ctrl+L**, or the matching **Stihovi** header button, toggles the local
-  lyrics/karaoke surface. The highlighted button indicates the open mode. It
-  preserves the editor, selection, focus and playback; its visibility choice
-  survives song changes and a stage hot reload. The mode starts closed.
-  The provider's lines for the song playing are read in the background whenever
-  the service has not prepared karaoke for it, open or closed, so opening the
-  surface shows them at once. The surface comes and goes by `scene::Fade` as it
-  opens and closes; when the song changes, the old lines fade out over the new
-  (from an image of them taken before the change), and the untimed text fades
-  in with its content. Its waits (lines not read yet, a held clock) show only
-  once they have lasted, as above. Status reports `karaoke.cardShown`,
-  `karaoke.contentShown`, `karaoke.leaving`, `karaoke.waiting`, `karaoke.wait`
-  and `sourceLyrics.staticTextOpacity`, and `sourceLyrics.needed` says whether
-  the lines are being kept. The service reads the lines of the first queued
-  songs before they start and attaches them when one plays (see the booth
-  README's current-track lyrics), so the stage's first read for a new song is
-  answered at once.
-- The QR opens the separate guest page on phones. The native panel uses the
-  loopback service URL, independently of the phone-facing address.
+  results. The transcript and the composer keep the same bounds while results
+  load, when a song is selected, and when the results are empty or fail. While
+  the guest types, the results already shown stay in place with a quiet
+  activity bar, and the old choices are disabled until the new results arrive.
+  Hover highlights and pixel scrolling make the list easier to scan. The popup
+  is up to 340 pixels high and is limited to the height of the transcript. Long
+  titles are shortened with an ellipsis, and the tooltip shows the full text.
+  The scrollbars keep their thin width and have a lighter thumb that contrasts
+  with the track. A blue background, a cyan border and a light selected row set
+  the popup apart from the conversation. Spotify covers supplied with the
+  results appear beside the song's metadata; when an image is missing or fails,
+  the row keeps a musical placeholder. At most two covers download at once, the
+  stage caches up to 24 of them, and the bounds on their URLs and decoding are
+  the same as for the current track's covers. Changing the query cancels the
+  old thumbnails and invalidates them.
+- Send is ten pixels above the bottom of the panel. A notice of an outcome or
+  an error appears over the transcript for six seconds, longer for longer text
+  (4 seconds plus 45 ms per character, up to 14 seconds), without reserving an
+  empty footer or moving the composer, the button or the results.
+- One cursor scope covers the DJ window, the child widgets created in it later,
+  and its pop-up windows. It keeps the arrow, text, link and resize cursors at
+  48 pixels, and sets the cursor on the native window again after a hover change
+  or a change of a widget's enabled state, also when the pointer does not move.
+  Releasing the stage restores the original cursors of the widgets and of the
+  native window; other windows and the desktop keep their own cursors. Tests on
+  a private Xvfb display read the displayed cursor's size, alpha and hotspot
+  through XFixes over a tooltip, when the pointer moves outside the window,
+  while playback is disabled and after the release.
+- The stage window shows its tooltips inside itself (`StageToolTip`): Qt shows a
+  tooltip as a separate window, and in a Wayland session the compositor can
+  place that window in a corner of the screen, far from its widget. The stage's
+  tooltip is one label in the window, with the desk's colours and size
+  (`tooltipStyle`). `text_fit::fit` fits its text, and the label opens below the
+  pointer's cursor (above it near the window's bottom) and stays inside the
+  window. Every tooltip request from a widget in the window comes to this
+  label: a widget's `toolTip`, a row of an item view through its tooltip role,
+  and the chat's work marks, where the text depends on the mark under the
+  pointer. The tooltip closes when the pointer leaves the widget or the part of
+  it that the tooltip explains, on a click, a key press or a wheel turn, and
+  after ten seconds (longer for long text). Qt does not open a tooltip window
+  for the stage, and when a widget opens one itself, the stage closes it and
+  counts it. The stage's status reports the tooltip under `tooltip`: `shown`,
+  `text`, `box` and `window` in the window's coordinates, the `owner` widget,
+  the fit of the text (`fit`), the number of times it opened (`shows`) and the
+  number of Qt tooltip windows it closed (`qtWindows`).
+- **F11** toggles qtra's fullscreen. In native Spotify, plain **F11** toggles
+  fullscreen for the focused window only, also with Caps Lock or Num Lock on.
+  F11 with other modifiers, and F11 in other applications, keep their own
+  behaviour. F11 does not switch to qtra, and it leaves playback as it is.
+- The current-track card shows the album cover supplied with the track. Up to
+  four upcoming songs, with title and artist, appear in a larger fixed strip at
+  the bottom. `UiMetrics` sets the native typography in one place: 29-pixel body
+  text, 26-pixel secondary text, 24-pixel small text and 34-pixel icons at the
+  target desktop size; painted elements follow the scale of the free pane. The
+  larger QR code and the request heading are aligned with the current-track
+  heading. The bands for captions, photo labels and the queue stay separate and
+  fixed, and the guest controls stay in place. Pending requests are labelled as
+  waiting for the DJ.
+- The playback button shows the observed state and takes one explicit pause or
+  resume click, or **Ctrl+P**. Its observed play or pause label stays until the
+  confirmed state replaces it. The controller refuses a command when the clock
+  is disconnected, stale, buffering or invalid, when the occurrence or the
+  device is missing, when the private local control is unavailable, or while a
+  request is in flight. Such a wait is shown only once it has lasted one second
+  (`scene::Fade::Wait`): before that, the button and the shortcut buttons keep
+  their look and the line under the button stays empty; after it, the buttons
+  look disabled and the line fades in with the reason, such as
+  **Provjeravam promjenu reprodukcije…**. Status reports the wait as
+  `playbackControl.wait` and the buttons' look as `looksEnabled`. The client
+  does not retry an uncertain command or toggle it.
+  Every wait text shown by the stage, its desk and the console is an entry of
+  the `WaitWords` table in `stage.cpp`, and is shown only through a wait: in a
+  label through `ShownWait` and `presentWait` (the playback line, the desk's
+  notice while a request is sent, `waitNotice`), on the lyrics card through the
+  card's own `scene::Fade::Wait`, and on the console's running row and a
+  playback command's progress line once the command has lasted the same second.
+  Status reports the waits under `waits`, with the table (`words`) and the
+  `playback`, `notice` and `lyrics` waits.
+  The progress bar of the current track also keeps its last accepted position
+  when the clock is invalid or lies in the future, and it interpolates for at
+  most the ten seconds that an observation holds; an invalid position value
+  does not reset the bar to zero.
+- **Ctrl+N** skips to the next song; **Ctrl+B** uses Spotify's previous action.
+  Depending on the current position and on native restrictions, previous either
+  returns to the preceding occurrence or restarts the current song. The
+  matching header buttons call the same actions. Playback, next and previous
+  share one check of fresh state, UID and device, and one pending state; the
+  keys do not autorepeat. After an uncertain or lost response, the stage
+  refreshes from the service's state and does not retry the command. The stage
+  reports a restart only when the reply shows the same URI, UID and device and
+  valid clocks before and after, neither of them buffering, that show a rewind
+  to near the start. A navigation key posts to `/api/admin/skip` with
+  `direction`, the expected current occurrence and device, `source:native` and
+  the private operator header that the stage's other admin requests use. The
+  display changes only with the next observation in the service's state.
+- **Ctrl+L**, or the matching **Stihovi** header button, opens and closes the
+  local card for lyrics and karaoke. The highlighted button shows that the mode
+  is open. Toggling the mode keeps the editor, the selection, the focus and
+  playback as they are, and the guest's choice to show the card survives song
+  changes and a hot reload of the stage. The mode starts closed.
+  Whenever the service has not prepared karaoke for the song playing, the stage
+  reads the provider's lines for that song in the background, with the card
+  open or closed, so opening the card shows them at once. The card comes and
+  goes through `scene::Fade` as it opens and closes; when the song changes, the
+  old lines fade out over the new ones (drawn from an image of them taken before
+  the change), and the untimed text fades in with its content. Its waits (lines
+  not read yet, a held clock) show only once they have lasted, as above. Status
+  reports `karaoke.cardShown`, `karaoke.contentShown`, `karaoke.leaving`,
+  `karaoke.waiting`, `karaoke.wait` and `sourceLyrics.staticTextOpacity`, and
+  `sourceLyrics.needed` shows whether the stage keeps the lines. The service
+  reads the lines of the first songs in the queue before they start, and
+  attaches them to the song that starts playing (see “Current-track lyrics” in
+  the booth README), so the stage's first read for a new song is answered at
+  once.
+- The QR code opens the separate guest page on phones. The native panel uses
+  the service's loopback URL, independent of the address that phones use.
 
-The panel uses QtNetwork, which qtra already links. Search is debounced, stale
-search replies are discarded, and retrying an interrupted submission retains its
-request UUID. Incoming and outgoing chat messages are deduplicated by ID and
-rendered as escaped text. Only fetched history advances the chat read cursor.
+The panel uses QtNetwork, a library that qtra links already. Search waits for
+typing to pause, stale search replies are dropped, and a retry of an
+interrupted submission keeps its request UUID. Chat messages in both
+directions are deduplicated by ID and shown as escaped text. The chat's read
+cursor moves forward only for history that the panel has fetched.
 
 ## State file
 
