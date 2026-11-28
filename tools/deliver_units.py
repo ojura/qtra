@@ -178,6 +178,8 @@ class LocalEvidence:
     """The types of the values in each function, by the name of its concrete
     DWARF subprogram."""
     functions: dict[str, list[tuple[str, set[str] | None]]] = dataclasses.field(default_factory=dict)
+    # The variables with static or thread storage: each name, with the types
+    # held by the variable, or None when they are not resolved.
     statics: list[tuple[str, set[str] | None]] = dataclasses.field(default_factory=list)
     opaque_parameters: set[str] = dataclasses.field(default_factory=set)
     unowned: bool = False
@@ -188,6 +190,11 @@ class _Reference(int):
     refers to."""
 
 
+# The location operations of a variable with static or thread storage: an
+# address (DW_OP_addr, DW_OP_addrx), or a thread-local variable's offset in its
+# thread's block (DW_OP_form_tls_address in DWARF 5, and GCC's
+# DW_OP_GNU_push_tls_address in DWARF 4).
+STORAGE_LOCATIONS = {"DW_OP_addr", "DW_OP_addrx", "DW_OP_form_tls_address", "DW_OP_GNU_push_tls_address"}
 _REFERENCE_FORMS = ("DW_FORM_ref1", "DW_FORM_ref2", "DW_FORM_ref4", "DW_FORM_ref8", "DW_FORM_ref_udata")
 _EXPRESSION_FORMS = ("DW_FORM_exprloc", "DW_FORM_block", "DW_FORM_block1", "DW_FORM_block2", "DW_FORM_block4")
 
@@ -260,8 +267,8 @@ def layouts_in(obj: pathlib.Path, locals: LocalEvidence | None = None) -> dict[s
     object's debug information, by qualified name: its size, and each data
     member's name, offset and type name, plus bit-field widths and positions,
     or each enumerator's name and value. With `locals`, the function also
-    reads static variables and the types of local variables, parameters and
-    return values in concrete subprograms."""
+    reads the variables with static or thread storage and the types of local
+    variables, parameters and return values in concrete subprograms."""
     dies, order = debug_entries(obj)
 
     def ref(value: Any) -> int | None:
@@ -373,7 +380,7 @@ def layouts_in(obj: pathlib.Path, locals: LocalEvidence | None = None) -> dict[s
                 owner = dies[owner]["parent"]
             location = die["attrs"].get("DW_AT_location")
             static = (die["tag"] == "DW_TAG_variable" and isinstance(location, tuple)
-                      and any(operation in ("DW_OP_addr", "DW_OP_addrx") for operation in location))
+                      and any(operation in STORAGE_LOCATIONS for operation in location))
             if "DW_AT_declaration" in die["attrs"] or (owner not in concrete and not static):
                 continue
             attrs = resolved_attrs(offset)
@@ -535,9 +542,10 @@ def used_only_by_the_set(name: str, unit: str, functions: Iterable[str], layouts
         return unproven("the debug information does not identify every subprogram")
     for variable, types in evidence.statics:
         if types is None:
-            return unproven(f"the debug information did not resolve the type of static variable {variable}")
+            return unproven(f"the debug information did not resolve the type of {variable}, a variable with "
+                            "static or thread storage")
         if types & containing:
-            return unproven(f"static variable {variable} can hold the changed type")
+            return unproven(f"{variable}, a variable with static or thread storage, can hold the changed type")
     for function in sorted(functions | evidence.functions.keys()):
         if not entered(function):
             continue
@@ -561,7 +569,8 @@ def used_only_by_the_set(name: str, unit: str, functions: Iterable[str], layouts
         if entered(function) or any(entered(caller) for caller in callers_of(function)):
             return unproven(f"{demangle(function)} takes the changed type and is reachable outside the set")
     return [f"it is declared in an unnamed namespace of {unit}, so only code in that unit can declare its type",
-            "the unit's static variables do not contain an object of it or of a class that contains it",
+            "the unit's variables with static or thread storage do not contain an object of it or of a class "
+            "that contains it",
             "the available debug information describes local types in each reachable host function; those functions do not use the type",
             "each function that takes it, or a class that contains it, as a parameter is delivered or called "
             "only from delivered code, and so is each caller of such a function: "

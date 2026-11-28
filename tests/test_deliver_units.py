@@ -304,6 +304,34 @@ class UsedOnlyByTheSet(unittest.TestCase):
         self.assertIsNone(self.check(self.LOCAL, [("held", self.LOCAL)], [self.CONSIDER],
                                      self.called_from_outside({self.CONSIDER, self.VISIT})))
 
+    def test_refused_when_a_thread_local_variable_contains_it(self) -> None:
+        # A thread-local variable's location is a DW_OP_form_tls_address, or
+        # GCC's DW_OP_GNU_push_tls_address in DWARF 4, not a DW_OP_addr. It
+        # counts as a variable with static storage does. Without it the type
+        # would be admitted, because every function using it is in the set.
+        text = """
+namespace ns { namespace { struct Tables { long a; }; thread_local Tables held; } }
+extern "C" long visit() { return ns::held.a; }
+"""
+        for dwarf, operation in (("-gdwarf-4", "DW_OP_GNU_push_tls_address"), ("-gdwarf-5", "DW_OP_form_tls_address")):
+            with self.subTest(dwarf=dwarf), tempfile.TemporaryDirectory() as raw:
+                obj = compile_object(Path(raw), "tls", text, "-O0", *deliver_units.LAYOUT_OPTIONS, dwarf)
+                dies, order = deliver_units.debug_entries(obj)
+                self.assertIn(operation, {op for offset in order for op in dies[offset]["attrs"].get("DW_AT_location", ())
+                                          if dies[offset]["tag"] == "DW_TAG_variable"})
+                evidence = deliver_units.LocalEvidence()
+                layouts = deliver_units.layouts_in(obj, locals=evidence)
+                self.assertIn(("held", {self.LOCAL}), evidence.statics)
+                reasons: list[str] = []
+                self.assertIsNone(deliver_units.used_only_by_the_set(
+                    self.LOCAL, "tls.cpp", list(evidence.functions), layouts, lambda _: False, lambda _: [], evidence,
+                    reasons=reasons))
+                self.assertEqual(reasons, ["held, a variable with static or thread storage, can hold the changed type"])
+                without = deliver_units.LocalEvidence(evidence.functions, [s for s in evidence.statics if s[0] != "held"],
+                                                      evidence.opaque_parameters, evidence.unowned)
+                self.assertIsNotNone(deliver_units.used_only_by_the_set(
+                    self.LOCAL, "tls.cpp", list(evidence.functions), layouts, lambda _: False, lambda _: [], without))
+
     def test_refused_for_a_class_that_other_units_can_use(self) -> None:
         self.assertIsNone(self.check("ns::Tables", [], [], lambda name: True))
 
