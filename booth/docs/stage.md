@@ -1448,17 +1448,20 @@ the fixture's own private display and in its own host.
 ### Replacing modules in a running host
 
 A change goes into the live host from master as it is at that moment. Other
-changes can land between the review of a change and its fast-forward, so the
-deployment starts by carrying the change onto that master and rerunning the
-tests of every file both the change and the newer commits touch; the modules
-are built from the result.
+changes can reach master between the review of a change and its fast-forward,
+so the deployment first rebases the change onto that master and runs the
+tests again for every file touched both by the change and by the newer
+commits; the modules are built from the result.
 
-Rebuild the modules, then run the launcher, or `agentctl reload` for the
-modules you mean. `python3 tools/agentctl.py compile booth/stage/stage.cpp`
-rebuilds one module without running the build: it compiles the source with the
-build's own command and optimisation level, links the target's libraries,
-stamps it for the build's host and renames it onto the target's output, which
-is the path the manifest names. `agentctl reload` takes the source as well:
+Rebuild the modules, then run the launcher, or run `agentctl reload` for the
+modules to replace. `python3 tools/agentctl.py compile booth/stage/stage.cpp`
+rebuilds one module without running the whole build: it compiles the source
+with the build's own command and optimisation level, links the libraries of
+the module's target, writes the module's interface record, and renames the
+result onto the target's output, the path given in the manifest, so a host
+that has the previous file mapped keeps that file. `agentctl reload` also
+accepts a source and builds it first. The launcher, and a reload of the dance
+from its built file:
 
 ```sh
 python3 booth/service/launch.py start
@@ -1466,132 +1469,165 @@ python3 tools/agentctl.py --socket "$XDG_RUNTIME_DIR/larics-dj-qtra.sock" reload
   build/release/agent_snippet_party_dance.so
 ```
 
-The launcher replaces every module whose loaded generation runs other code
-than its build output, all of them in one `reload`. `reload` hands each
+The launcher replaces every module whose loaded generation runs code other
+than its build output, all of them in one `reload`. `reload` first loads every
+new file. When every outgoing generation and its successor keep the same
+compiled runtime, as they do for a change confined to the stage's draw routine
+(`booth/stage/stage_draw.cpp`) or the audio module's
+(`snippets/audio_draw.cpp`), the host keeps the live runtime, so the editor,
+the audio capture and the animations keep running, and it selects all the new
+draw routines together (`mode: coordinated`). Otherwise `reload` hands each
 outgoing generation over and releases it, in reverse order, and then runs each
-new generation in order under the executor it declares. Each of the five
-modules hands over its own state through the host's stash
-([protocol](../../docs/protocol.md#module-handover)), so a new generation comes up without
-a request as its predecessor was:
+new generation in order under the executor it declares
+(`mode: release-first`). The stage and the audio module take part in the
+coordinated replacement, so a set that includes either of them and changes
+anything besides their draw routines needs `--release-first`. Without that
+option, `reload` and `up` report `coordinated-refused` for the modules of the
+set and leave the running set as it was (README, "Editing a loaded snippet
+without restarting"). The launcher does not pass `--release-first`, so such a
+change goes in with `agentctl reload --release-first` for the modules it
+changes. A set that contains neither the stage nor the audio module, such as
+the dance alone, takes the release-first path without the option.
+
+The manifest (`booth/stage/modules.json`) lists six modules. Five of them hand
+over their own state through the host's stash
+([protocol](../../docs/protocol.md#module-handover)), so a new generation of
+each comes up as its predecessor was, without a request:
 
 | Module | Handed over |
 |---|---|
-| stage | state file, base URL, commands file, window toggle configuration, composer draft, panel, fullscreen, lyrics mode, the commands the DJ agent declared, the console |
-| dance | state file, agent socket, act, cycle and form interval, and what it resumes: the form timer as it runs, the song and the prop theme |
-| audio | capture device, sensitivity, dynamic range, style, beat events, state file, whether the visualizer was on |
+| stage | state file, base URL, commands file, window toggle configuration, the rules file when a request gave one, composer draft, panel, fullscreen, lyrics mode, the commands declared by the DJ agent, the console |
+| dance | state file, agent socket, act, cycle, form interval and lens setting, and, to resume them, the running form timer, the act's clock, the start of the confetti, the song and the prop theme |
+| audio | capture device, sensitivity, dynamic range, style and the state file's key for the style, beat events, state file, whether the visualizer was on |
 | orbit | whether the sphere was on |
 | Möbius | whether the ring was on, and its radius, width, tilt, spin, alpha and edge inset |
 
-Each module keeps its handover entry current while it is installed, so the
-entry is the one record of that state: the stage writes it whenever its
-configuration changes and at most every half second while the guest types, the
-others whenever a run or a menu toggle changes them. A new dance continues the
-handed-over act, cycle and form timer where they are instead of setting them
-anew, which would restart the timer. The stage selects the orbit and the ring from
-the party state, and releasing the stage puts their actions back as they were
-when it took control. A stage refuses to run beside a live stage of another
-generation, as the dance does, and a release of a generation with nothing
-installed answers `{"removed": false}`.
+The sixth module, the endpoint of the discrete-event controller
+(`agent_snippet_des.so`, built from `src/agent/modules/des_endpoint.cpp`),
+hands over an empty entry: its clients' registrations belong to objects under
+the controller's port object (`qtraDes`), stay there through a reload, and
+the next generation finds them there.
 
-After a crash, `launch.py start` starts a new host and brings the modules back.
-It names `qtra-stash.json` beside the state file as the host's stash file, and
-each module persists its handover entry there (`stash_persist`), so the
-modules come up with their handovers: the console, the composer draft, the
-panel and fullscreen state, the lyrics mode, the commands the DJ agent
-declared, the dance's act and timer, the audio settings, the Möbius parameters
-and whether the orbit and the ring were on. A change made in the last 250 ms
-before the crash can be lost
+Each module keeps its handover entry current while it is installed, so the
+entry is the single record of that state. The stage writes the entry whenever
+its configuration changes, and at most every half second while the guest
+types; the other modules write theirs whenever a run or a menu toggle changes
+their state. A new dance continues the handed-over act, cycle and form timer
+from where they are; setting them anew would restart the timer. The stage
+switches the orbit and the ring on and off through their menu actions, as the
+party state's scene effect asks, and when the stage is released it sets those
+actions back to their state before it took control. A stage refuses to run
+beside a live stage of another generation, as the dance does, and releasing a
+generation that has no stage installed answers `{"removed": false}`.
+
+After a crash, `launch.py start` starts a new host and brings the modules
+back. It gives the host `qtra-stash.json`, beside the state file, as its stash
+file (`--stash-file`), and each module persists its handover entry there
+(`stash_persist`), so the modules come up with their handovers: the console,
+the composer draft, the panel and fullscreen state, the lyrics mode, the
+commands declared by the DJ agent, the dance's act and timer, the audio
+settings, the Möbius parameters and whether the orbit and the ring were on. A
+change made in the last 250 ms before the crash can be lost
 ([protocol](../../docs/protocol.md#the-stash-file)).
 
-`python3 -m unittest discover -s booth/tests -p test_party_reload.py -v` brings the
-five modules up from the manifest on a private host and reloads each with its
-state, and `tests/test_module_reload.py` tests `agentctl up` and `reload` with
-small modules of its own.
+`python3 -m unittest discover -s booth/tests -p test_party_reload.py -v`
+brings the six modules of the manifest up on a private host and reloads the
+stage, the dance, the audio module, the orbit and the ring with their state,
+and `tests/test_module_reload.py` tests `agentctl up` and `reload` with small
+modules of its own.
 
 ### Registry identities
 
 The scene, the marks and the commands registries are header-only classes, so
 every module compiles in the code of the headers it was built from, and an
-object has the layout and the code of the module that created it. Each class is
-a shared object (`include/agent/shared_object.h`): it states
+object has the layout and the code of the module that created it. Each class
+is a shared object (`include/agent/shared_object.h`): it states
 `QTRA_SHARED_OBJECT` with its object's name, and its `acquire` goes through
 `qtra::join` with an object of the joining module that lives as long as the
-join. The step of the build that writes the module's interface record writes
-into the module the identity of the code it compiled each class from: a digest
-of what the module's compilation saw of the class's header and of the project
-headers that header includes, after the preprocessor applied the compilation's
-defines, with the options that decide type layout. The interface record lists the same identities
-under `shares`, and each registry object holds its identity in the property
-`qtraSharedIdentity`.
+join. For each shared class, the build step that writes the module's
+interface record also writes into the module the identity of the class's
+code as the module compiled it: a digest of the class's header and of the
+project headers it includes, as the module's compilation saw them after the
+preprocessor applied the compilation's defines, together with the compiler
+options that decide type layout. The interface record lists the same
+identities under `shares`, and each registry object holds its identity in the
+property `qtraSharedIdentity`.
 
-A change to a registry's header, or to a project header it includes, changes
-the identity of every module that joins that registry, and so does a define
-that changes what the compiler sees in them. `agentctl reload` and
-`agentctl up` read the host's index of joins and take every module that joins a
-changed registry into the same reload, rebuilding the ones that were not named
-from their own sources against the host (`shared_closure` in
-`tools/agentctl.py`). A change to the scene reloads the audio, orbit, Möbius,
-stage and dance modules together; a change to the commands or the marks reloads
-the stage and the dance. `include/demo/registries.h` states the rule the
-three share.
+A change to a registry's header, or to a project header included by it,
+changes the identity of every module that joins that registry, and so does a
+define that changes the code seen by the compiler in those headers.
+`agentctl reload` and `agentctl up` read the host's index of joins, take every
+module that joins a changed registry into the same reload, and rebuild each
+such module that was not given on the command line from its own sources
+against the host (`shared_closure` in `tools/agentctl.py`). A change to the
+scene reloads the audio, orbit, Möbius, stage and dance modules together; a
+change to the commands or the marks reloads the stage and the dance. Both
+sets include the stage, so they go in with `--release-first` (see
+[Replacing modules in a running host](#replacing-modules-in-a-running-host)).
+`include/demo/registries.h` states the rules shared by the three
+registries.
 
 A module's `acquire` returns the cube's direct child with the registry's name
-and the module's own identity, and creates one when there is none, so a module
-always gets a registry. The registries' `create` leaves an object of another
-identity to the modules of that identity. The scene deletes itself when its
-last owner leaves, and the commands when the last owner of a command or a
-setting and the console owner have left, and the marks when the act that
-provides them and the stage that publishes its panels have both left (see
-[Fleet marks](#fleet-marks)). Only those removals delete an object, so a module
-that has just acquired one keeps it until its first registration.
+and the module's own identity, and creates that child when it does not exist
+yet, so a module always gets a registry. The registries' `create` leaves an
+object of another identity to the modules of that identity. The scene deletes
+itself when its last owner leaves; the commands registry deletes itself when
+the last owner of a command or a setting and the console's owner have left;
+and the marks registry deletes itself when the act that provides the marks and
+the stage that publishes its panels have both left (see [Fleet
+marks](#fleet-marks)). Only those removals delete an object, so a module that
+has just acquired one keeps it until its first registration.
 
-A registry object runs two kinds of code. What the scene does by itself (its
-frame hook, which records the owners' actors, keeps the tags it drew,
-rasterizes and composites, its timer and its front layer) is the copy compiled
-into the module that created the object, so a change to that code goes live
-only when the object is replaced, after its last owner has left. What a module
-calls, such as `acquire`, `addOwner`, `Frame::add`, `placeTag` and `addTag`,
-runs the calling module's own copy and goes live with that module. That holds
-for every reload, within one identity as well as across two.
+A registry object runs code of two kinds. The scene's own work runs the copy
+compiled into the module that created the object: its frame hook (recording
+the owners' actors, keeping the tags drawn in the frame, rasterizing and
+compositing), its timer and its front layer. A change to that code therefore
+goes live only when the object is replaced, after its last owner has left.
+The functions called by a module, such as `acquire`, `addOwner`, `Frame::add`,
+`placeTag` and `addTag`, run the calling module's own copy and go live with
+that module. That holds for every reload, within one identity as well as
+across two.
 
 Two identities of a registry exist side by side while the modules of one
 reload come up one after another, when a reload is told to keep a split
 (`--allow-layout-split`), and in the test build below. The first module of the
-new identity creates its objects beside the old ones, and the old objects stay
-until the last module of the old identity is released. The cube keeps its
-children in creation order. For as long as both identities exist:
+new identity creates its objects beside the old ones, and the old objects
+stay until the last module of the old identity is released. The cube keeps
+its children in creation order. For as long as both identities exist:
 
-- Two scenes draw in every frame the cube renders, in the order they were
-  created, each with its own frame hook, timer, front layer, atlas, fence and
-  GL objects. Each front layer copies only its own scene's front actors out of
-  that scene's atlas, after that scene's fence, and the layer shown last lies
-  above the other. Each scene has its own budget of 96 actors and 192 front
-  actors, so a frame can hold twice as many and the cube rasterizes two
-  atlases. Each scene sorts only its own actors and slices only its own geometry
-  owners' translucent passes, so the depth buffer alone orders the two scenes'
-  pixels. Opaque pixels are ordered correctly. Translucent pixels do not write
-  depth, so a pixel of the later scene is drawn over a translucent pixel of the
-  earlier one even where it lies behind it. A geometry owner's background pass
-  is drawn after the actors of the older scene; the audio module draws its
-  linear acts in that pass with depth testing off and additive blending, so
-  while it is in the newer scene its glow lies over the older scene's actors.
+- Two scenes draw in every frame rendered by the cube, in the order of their
+  creation, each with its own frame hook, timer, front layer, atlas, fence
+  and GL objects. Each front layer copies only its own scene's front actors
+  out of that scene's atlas, after that scene's fence, and the layer shown
+  last lies above the other. Each scene has its own budget of 96 actors and
+  192 front actors, so a frame can hold twice as many, and the cube
+  rasterizes two atlases. Each scene sorts only its own actors and slices
+  only the translucent passes of its own geometry owners, so the depth buffer
+  alone orders the two scenes' pixels. Opaque pixels are ordered correctly.
+  Translucent pixels do not write depth, so a pixel of the later scene is
+  drawn over a translucent pixel of the earlier one even where it lies behind
+  that pixel. A geometry owner's background pass is drawn after the actors of
+  the older scene; the audio module draws its linear acts in that pass with
+  depth testing off and additive blending, so while the audio module is in
+  the newer scene, its glow lies over the older scene's actors.
 - The desk lists and runs only the commands registered in the object of its
   own identity, and the fleet reads only the marks published in the object of
   its own identity. A new stage beside an old dance lists neither `/ples` nor
-  `/konfeti` and its fleet keeps its own spread, until the dance is reloaded
-  too.
+  `/konfeti`, and its fleet rests spread across the stage until the dance is
+  reloaded too.
 
-Taking over an object of another identity, so that a reloaded module carries
-the old object's owners into its own, needs the old header kept in a namespace
-of its own and an adapter in the class's `create`, which `qtra::join` hands the
-objects of the other identities, that reads the old object's owners and
-registers them in the new object. The registries do not have such adapters
-today.
+A reloaded module could take over an object of another identity, with the
+old object's owners moved into the module's own object. That needs the old
+header kept in a namespace of its own, and an adapter in the class's
+`create` that reads the owners of the old object and registers them in the
+new one; `qtra::join` passes the objects of the other identities to `create`
+for that purpose. The registries do not have such adapters today.
 
 The build target `test_party_dance_layout_shift` builds the dance from
-`booth/tests/dance_layout_shift.cpp`, which includes the dance's source, with
-`-DQTRA_SHARED_IDENTITY_VARIANT=shift`, which gives it a second identity for
-all three registries. Only an explicit build makes it:
+`booth/tests/dance_layout_shift.cpp`, a file that includes the dance's
+source, with `-DQTRA_SHARED_IDENTITY_VARIANT=shift`; the define gives the
+build a second identity for all three registries. The target is built only
+when it is asked for:
 
 ```sh
 cmake --build build/release --target test_party_dance_layout_shift
@@ -1599,18 +1635,20 @@ python3 -m unittest discover -s booth/tests -p test_dance.py -k registry_layouts
 python3 -m unittest discover -s booth/tests -p test_dance.py -k registry_leaves -v
 ```
 
-The identity cases run that dance beside a stage of the normal identity and
-check that each identity's scene draws its own actors with one owner and without an
-error, that both scenes' front layers show and repaint their own scene's front
-actors from that scene's atlas at the same time, and that the commands and
-marks stay in their identity's objects. They then release the stage and the
-shifted dance in either order and run a normal dance, and check that the scene,
-command and marks objects leave with their last owner and that one of each
-remains. The third case checks that the command and marks registries leave
-when they have no owner and are created again by the next acquire, and that
-the marks registry stays while the stage owns its panels and the next dance
-publishes into it. A probe module built in the test reports
-the cube's registries in child order with their identities.
+The two identity cases run that dance beside a stage of the normal identity.
+They check that the scene of each identity draws its own actors with one owner
+and without an error, that the front layers of both scenes show and repaint
+their own scene's front actors from that scene's atlas at the same time, and
+that the commands and the marks stay in the objects of their identity. They
+then release the stage and the shifted dance, one case in each order, run a
+normal dance, and check that the scene, command and marks objects leave with
+their last owner and that one of each remains. The third case
+(`test_command_and_marks_registries_leave_with_their_last_owner`) checks that
+the command and marks registries leave when their last owner has left and are
+created again by the next acquire, and that the marks registry stays while the
+stage is its owner through its panels, with the next dance publishing into it.
+A probe module built in the test reports the cube's registries in child order
+with their identities.
 
 ## Magic box commands
 
