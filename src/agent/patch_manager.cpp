@@ -375,8 +375,10 @@ bool PatchManager::removeGateway(Quiescer& quiescer, TextWriter* const writer, s
         return false;
     }
     if (!m_relocated.has_value()) {
-        error = "this entry's gateway is in an area the build prepared, whose NOPs no write "
-                "that keeps other threads out can cover, so it stays";
+        error = "this entry's gateway is in an area prepared by the build, and it stays there: "
+                "removing it would put back the area's one-byte NOPs, SpinAndDrain does not "
+                "write over a one-byte first instruction, and so the next bind would need a "
+                "write at a request boundary or a stop of every thread";
         return false;
     }
     if (!restoreRelocatedPrologue(*m_relocated, quiescer, writer != nullptr ? *writer : *m_write,

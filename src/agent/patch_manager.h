@@ -222,7 +222,7 @@ public:
     // later bind there is a store. Taking it out would put the area's
     // one-byte NOPs back, and SpinAndDrain refuses to write over a one-byte
     // first instruction, so the next bind there would need a write at a
-    // request boundary.
+    // request boundary or a stop of every thread.
     [[nodiscard]] bool removeGateway(Quiescer& quiescer, TextWriter* writer, std::string& error);
 
     // Returns whether this manager handed out the binding id. Ids are unique

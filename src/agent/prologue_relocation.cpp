@@ -801,8 +801,8 @@ bool relocatableBranch(const std::uint8_t* const at, const std::size_t length,
         branch.delta = wide;
         return true;
     }
-    why = "it is a branch by a distance in a form this relocator does not re-encode (a "
-          "call, LOOP or JCXZ, which have no four-byte form, or a branch with a prefix)";
+    why = "the relocator re-encodes only an unprefixed JMP or Jcc (LOOP and JCXZ have no "
+          "four-byte form)";
     return false;
 }
 

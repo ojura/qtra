@@ -67,9 +67,8 @@ bool runtime_agent::resolvePatchSite(void* function,
     const std::uint8_t* first = __start___patchable_function_entries;
     const std::uint8_t* last = __stop___patchable_function_entries;
     if (first == nullptr || last == nullptr || last <= first) {
-        error = "this program records no patchable function entries, so nothing in it was "
-                "built with -fpatchable-function-entry and no function can be patched at "
-                "its entry";
+        error = "this program does not record any patchable function entries, so its units "
+                "were not built with -fpatchable-function-entry";
         return false;
     }
 
