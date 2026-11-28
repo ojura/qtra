@@ -57,6 +57,9 @@ if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
 from delivery_dwarf import Layout, LocalEvidence, debug_entries, layouts_in  # noqa: E402
+from delivery_layouts import (  # noqa: E402
+    LayoutBuild, LayoutComparison, LayoutEvidenceMissing, LayoutId, comparison_of, enumerators_added, layout_difference,
+)
 import delivery_history  # noqa: E402
 from delivery_history import unit_file  # noqa: E402
 import delivery_supersession  # noqa: E402
@@ -169,95 +172,7 @@ def same_code(image: HostImage, base: Defined, tree: Defined, base_obj: pathlib.
 # ---------------------------------------------------------------------------
 # Step 8: class layouts, from DWARF.
 
-def is_enum(layout: Layout) -> bool:
-    return bool(layout.members) and all(kind == "enumerator" for _name, _value, kind in layout.members)
-
-
-def enumerators_added(name: str, base: dict[str, Layout], tree: dict[str, Layout]) -> list[str]:
-    """Return the enumerators of an enum that are in the tree and not in the
-    base."""
-    if name not in base or name not in tree or not is_enum(tree[name]):
-        return []
-    known = {m[0] for m in base[name].members}
-    return [m[0] for m in tree[name].members if m[0] not in known]
-
-
-class Difference(str):
-    """The text returned by layout_difference, with the class whose layout
-    differs in `of`."""
-    of: str = ""
-
-
-def _difference(of: str, text: str) -> Difference:
-    found = Difference(text)
-    found.of = of
-    return found
-
-
-def layout_difference(name: str, base: dict[str, Layout], tree: dict[str, Layout],
-                      seen: set[str] | None = None, admitted: Iterable[str] = ()) -> Difference | None:
-    """Return how a class's layout differs between the two builds, or None.
-    The comparison follows the classes contained in it as members or as
-    template arguments of the members' types. An enum differs when its size changes, an
-    enumerator's value changes or an enumerator is removed; an added
-    enumerator leaves the meaning of every stored value unchanged
-    (enumerators_added lists them). Classes in admitted are skipped: the
-    caller has established that only the set's code creates and uses their
-    objects."""
-    seen = seen if seen is not None else set()
-    if name in seen or name not in base or name not in tree or name in admitted:
-        return None
-    seen.add(name)
-    a, b = base[name], tree[name]
-    if a.size != b.size:
-        return _difference(name, f"{name} is {a.size} bytes in the base and {b.size} in the tree")
-    if is_enum(a) and is_enum(b):
-        before = {m[0]: m[1] for m in a.members}
-        after = {m[0]: m[1] for m in b.members}
-        changed = sorted(k for k in before if after.get(k, None) != before[k])
-        return _difference(name, f"{name}'s enumerators differ: {', '.join(changed)}") if changed else None
-    if a.members != b.members:
-        before = {m[0]: m for m in a.members}
-        after = {m[0]: m for m in b.members}
-        changed = sorted(set(before) ^ set(after)) or sorted(k for k in before if before[k] != after.get(k))
-        return _difference(name, f"{name}'s members differ: {', '.join(changed)}")
-    changed_bits = [a.members[i][0] for i in sorted(a.bit_fields.keys() | b.bit_fields.keys())
-                    if a.bit_fields.get(i) != b.bit_fields.get(i)]
-    if changed_bits:
-        return _difference(name, f"{name}'s bit-field widths or positions differ: {', '.join(changed_bits)}")
-    for _member, _offset, type_name in a.members:
-        # The member's own class, and every class that appears as a template
-        # argument in the member's type (the elements of a container, stored in
-        # memory owned by the container).
-        held = type_name.removeprefix("const ").removeprefix("volatile ")
-        candidates = set(TYPE_NAME.findall(held))
-        if not held.endswith(("*", "&")):
-            candidates.add(held.split("[", 1)[0])
-        for candidate in sorted(candidates):
-            nested = layout_difference(candidate, base, tree, seen, admitted)
-            if nested is not None:
-                return nested
-    return None
-
-
-def holders_of(name: str, layouts: dict[str, Layout]) -> set[str]:
-    """Return the class and every class that contains it: as a member,
-    through a pointer member, or as a template argument in a member's type, at
-    any depth."""
-    mentions = {other: {token for _m, _o, kind in layout.members for token in TYPE_NAME.findall(kind)}
-                for other, layout in layouts.items()}
-    found = {name}
-    grown = True
-    while grown:
-        grown = False
-        for other, tokens in mentions.items():
-            if other not in found and tokens & found:
-                found.add(other)
-                grown = True
-    return found
-
-
-def used_only_by_the_set(name: str, unit: str, functions: Iterable[str], layouts: dict[str, Layout],
+def used_only_by_the_set(name: str, unit: str, functions: Iterable[str], layouts: dict[str, Layout] | LayoutComparison,
                          entered: Any, callers_of: Any, evidence: LocalEvidence, *,
                          public: Any = lambda _: False, reasons: list[str] | None = None) -> list[str] | None:
     """Return the reasons why the layout of a type private to `unit` can
@@ -268,9 +183,11 @@ def used_only_by_the_set(name: str, unit: str, functions: Iterable[str], layouts
             reasons.append(reason)
         return None
 
-    if "(anonymous namespace)" not in name:
-        return unproven("functions in another translation unit can use that type")
-    containing = holders_of(name, layouts)
+    comparison = layouts if isinstance(layouts, LayoutComparison) else comparison_of(layouts, layouts, unit)
+    key = comparison.base.find(unit, name)
+    if key is None or key.unit != unit:
+        return unproven("the debug information does not identify this as a type local to this translation unit")
+    containing = {k.name for k in comparison.holders(key)}
     functions = set(functions)
     if evidence.unowned:
         return unproven("the debug information does not identify every subprogram")
@@ -305,7 +222,7 @@ def used_only_by_the_set(name: str, unit: str, functions: Iterable[str], layouts
     for function in taking:
         if entered(function) or any(entered(caller) for caller in callers_of(function)):
             return unproven(f"{demangle(function)} takes the changed type and is reachable outside the set")
-    return [f"it is declared in an unnamed namespace of {unit}, so only code in that unit can declare its type",
+    return [f"the type is local to {unit}",
             "the unit's variables with static or thread storage do not contain an object of it or of a class "
             "that contains it",
             "the available debug information describes local types in each reachable host function; those functions do not use the type",
@@ -400,22 +317,6 @@ def type_names(symbol: str) -> set[str]:
     if "<" in own:
         texts.append(own[own.index("<"):])
     return {name for text in texts for name in TYPE_NAME.findall(text) if name not in NOT_TYPES}
-
-
-def held_types(name: str, layouts: dict[str, "Layout"]) -> set[str]:
-    """Return the classes contained in a class, as members or as template
-    arguments in members' types, at any depth, in the way layout_difference
-    follows them."""
-    found: set[str] = set()
-    work = [name]
-    while work:
-        current = work.pop()
-        for _member, _offset, type_name in layouts.get(current, Layout(current, None, [])).members:
-            for held in TYPE_NAME.findall(type_name):
-                if held in layouts and held not in found and held != name:
-                    found.add(held)
-                    work.append(held)
-    return found
 
 
 def declared_in_project(name: str, repository: pathlib.Path) -> bool:
@@ -821,10 +722,11 @@ def compare_proposed_layouts(delivery: EarlierDelivery, entries: list[CompileEnt
     build. Unlike the linked object sizes, the retained debug analysis is not
     a measurement of a live object."""
     history = delivery.history
+    before, after = LayoutBuild("retained object"), LayoutBuild("proposed build")
     for unit in history.units:
         report = history.proposed.setdefault(unit, {})
         path = delivery_history.retained_file(pathlib.Path(delivery.path).parent / "layout", unit,
-                                              ".tree.o", delivery.units)
+                                              ".tree.o", delivery.units.keys() | history.units.keys())
         if not path.is_file():
             report["layoutEvidenceMissing"] = str(path)
             continue
@@ -834,15 +736,32 @@ def compare_proposed_layouts(delivery: EarlierDelivery, entries: list[CompileEnt
             out.parent.mkdir(parents=True, exist_ok=True)
             compile_unit(entry, repository / unit, out, LAYOUT_OPTIONS, None, repository)
             old, new = layouts_in(path), layouts_in(out)
-        except (OSError, ValueError, BuildOracleError, PatchRefused) as exc:
+        except (OSError, ValueError, BuildOracleError, PatchRefused, elf_file.ElfError) as exc:
             report["layoutEvidenceMissing"] = str(exc)
             continue
         if not old or not new:
             report["layoutEvidenceMissing"] = f"complete type layouts in {path if not old else out}"
             continue
-        report["layoutDifferences"] = {
-            name: str(difference) for name in sorted(old.keys() & new.keys())
-            if (difference := layout_difference(name, {name: old[name]}, {name: new[name]})) is not None}
+        before.add(unit, old)
+        after.add(unit, new)
+    comparison = LayoutComparison(before, after)
+    for unit in before.units:
+        missing: set[str] = set()
+        differences = {}
+        for name in sorted(before.units[unit].keys() | after.units[unit].keys()):
+            for key in sorted(comparison.identities(unit, name)):
+                try:
+                    for build in (before, after):
+                        for dep in comparison.definition(build, key)[1]:
+                            comparison.definition(build, dep)
+                    if difference := comparison.direct_difference(key):
+                        differences[key.describe()] = str(difference)
+                except LayoutEvidenceMissing as exc:
+                    missing.add(str(exc))
+        report = history.proposed[unit]
+        report["layoutDifferences"] = differences
+        if missing:
+            report["layoutEvidenceMissing"] = "; ".join(sorted(missing))
 
 
 class ImageWithDeliveries:
@@ -1589,11 +1508,10 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
     own: list[dict[str, Any]] = []
     retired: list[dict[str, Any]] = []
     layouts: list[dict[str, Any]] = []
-    all_before: dict[str, Layout] = {}
-    all_after: dict[str, Layout] = {}
-    crossing: dict[str, set[str]] = {}
+    before_layouts, after_layouts = LayoutBuild("base"), LayoutBuild("tree")
+    crossing: dict[tuple[str, str], set[str]] = {}
+    signature_types: set[tuple[str, str]] = set()
     called_from_delivery: set[str] = set()
-    unit_of_layout: dict[str, str] = {}
     not_reached: list[str] = [f"a pointer to {', '.join(t['takesTheAddressOf'])} that {t['function']} stored "
                               "before the bind still reaches the host's copy" for t in address_takers]
 
@@ -1839,19 +1757,49 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
         base_g.parent.mkdir(parents=True, exist_ok=True)
         compile_unit(work["entry"], work["baseSource"], base_g, LAYOUT_OPTIONS, overlay, repository, unit=unit)
         compile_unit(work["entry"], repository / unit, tree_g, LAYOUT_OPTIONS, None, repository)
-        for name, layout in layouts_in(base_g).items():
-            all_before.setdefault(name, layout)
-            unit_of_layout.setdefault(name, unit)
-        for name, layout in layouts_in(tree_g).items():
-            all_after.setdefault(name, layout)
+        before_signatures: dict[str, set[str] | None] = {}
+        after_signatures: dict[str, set[str] | None] = {}
+        before_layouts.add(unit, layouts_in(base_g, signatures=before_signatures))
+        after_layouts.add(unit, layouts_in(tree_g, signatures=after_signatures))
+
+        def cross(symbol: str, reached_by: set[str]) -> None:
+            # A linkage name identifies an overload. An unqualified name
+            # derived from a mangled symbol would also match other overloads.
+            original = source_name(symbol)
+
+            def signature(table: dict[str, set[str] | None]) -> set[str] | None:
+                for identifier in (symbol, original):
+                    if identifier in table:
+                        if table[identifier] is None:
+                            raise refuse(symbol, "the subprogram name matches ambiguous debug information",
+                                         "identify the exact function and its signature before delivering it")
+                        return table[identifier]
+                return None
+
+            left, right = signature(before_signatures), signature(after_signatures)
+            if (left is None or right is None) and (
+                    original.startswith("_ZZ") or ")::" in demangle(original).replace("(anonymous namespace)", "")):
+                raise refuse(symbol, "the debug information does not identify its function-local signature in both builds",
+                             "provide the linkage identity and type declarations of this function")
+            if left is not None and right is not None and left != right:
+                raise refuse(symbol, f"the class and enum types in its signature differ between the base "
+                             f"({', '.join(sorted(left))}) and the tree ({', '.join(sorted(right))})",
+                             "verify the old and new signatures and adapt the call before binding it")
+            exact = (left or set()) | (right or set())
+            signature_types.update((unit, name) for name in exact)
+            # Some providers omit a subprogram or its linkage name. Use the
+            # demangled signature there. When a DIE identifies the type, keep
+            # its lexical scope rather than extracting words from its name.
+            names = exact if left is not None and right is not None else exact | type_names(symbol)
+            for name in names:
+                crossing.setdefault((unit, name), set()).update(reached_by)
         # The classes whose objects pass between the delivered code and the
         # host's code: the members' own classes and parameter types, and, for
         # each host function called by the delivered code, its class, its
         # parameter types and the template arguments of its instantiation,
         # each with the members that call it.
         for member in holders:
-            for name in type_names(member["name"]):
-                crossing.setdefault(name, set()).add(member["name"])
+            cross(member["name"], {member["name"]})
         texts = {member["name"]: "\n".join("\n".join(unit_asm.chunks[i].lines)
                                            for i in unit_asm.function_chunks(member["name"]))
                  for member in holders}
@@ -1860,15 +1808,19 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
                 continue
             called_from_delivery.add(binding.symbol)
             reached_by = {m for m, text in texts.items() if binding.symbol in text} or {"(the module's code)"}
-            for name in type_names(binding.symbol):
-                crossing.setdefault(name, set()).update(reached_by)
-    # 8: each of those classes must compare equal, together with the classes
-    # contained in it as members or as template arguments of members' types. A
-    # project class described by neither build's debug information is listed
-    # as not compared. A class that differs is admitted only when
-    # used_only_by_the_set establishes that only the set's code creates and
-    # uses its objects.
-    admitted: dict[str, dict[str, Any]] = {}
+            cross(binding.symbol, reached_by)
+    # Resolve roots where the signatures were used. A namespace in a method
+    # name is not a type. A known project type needs evidence from both builds.
+    comparison = LayoutComparison(before_layouts, after_layouts)
+    roots: dict[LayoutId, set[str]] = {}
+    for (unit, name), functions in sorted(crossing.items()):
+        identities = comparison.identities(unit, name)
+        if not identities and ((unit, name) in signature_types or declared_in_project(name, repository)):
+            raise refuse(name, f"neither build describes the layout used in {unit}",
+                         "provide complete debug information for the type in both builds")
+        for key in identities:
+            roots.setdefault(key, set()).update(functions)
+    admitted: dict[LayoutId, dict[str, Any]] = {}
     inside_after_bind = {n for n, member in members.items() if member["role"] == "entry"} | {
         u["name"] for u in unreachable}
 
@@ -1878,6 +1830,10 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
         when the function is exported, when its address is stored somewhere
         other than in a function's code, or when one of its callers outside the
         set can still be called."""
+        if len({s.address for s in image.lookup(name) if s.kind == "FUNC"}) > 1:
+            # The caller graph identifies functions by name. Rebuilding one of
+            # these addresses does not prove that the others are unreachable.
+            return True
         if name in inside_after_bind:
             return False
         if name in called_from_delivery:
@@ -1893,45 +1849,44 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
             return True
         return any(use.function is None or still_entered(use.function, seen) for use in image.uses_of(symbol))
     local_evidence: dict[str, LocalEvidence] = {}
-    for name in sorted(crossing):
-        if name not in all_before and name not in all_after:
-            if declared_in_project(name, repository):
-                layouts.append({"name": name, "compared": False, "reachedBy": sorted(crossing[name]),
-                                "reason": "neither build's debug information describes it"})
-            continue
-        while (difference := layout_difference(name, all_before, all_after, admitted=admitted)) is not None:
-            owner = unit_of_layout.get(difference.of)
-            why = None
-            reasons: list[str] = []
-            if owner and "(anonymous namespace)" in difference.of:
-                if owner not in local_evidence:
-                    local_obj = unit_file(workdir / "layout", owner, ".locals.o")
-                    owner_build = compiled[owner]
-                    compile_for_source_comparison(owner_build["entry"], owner_build["baseSource"], local_obj,
-                                                  overlay, repository, owner, ["-O0", *LAYOUT_OPTIONS])
-                    evidence = local_evidence[owner] = LocalEvidence()
-                    layouts_in(local_obj, locals=evidence)
-                    layouts_in(unit_file(workdir / "layout", owner, ".base.o"), locals=evidence)
-                why = used_only_by_the_set(
-                    difference.of, owner,
-                    [n for n, d in defined_in(compiled[owner]["base"]).items() if d.kind == "FUNC"],
-                    all_before, still_entered, callers, local_evidence[owner],
-                    public=lambda n: any(s.dynamic for s in image.lookup(n)), reasons=reasons)
-            if why is None:
-                detail = f"; {reasons[0]}" if reasons else ""
-                raise refuse(difference.of, f"its layout differs between the base and the tree: {difference}{detail}",
-                             "a conversion run at bind that rewrites each live object to the tree's layout, "
-                             "with every function that uses its objects in the set; this version refuses")
-            admitted[difference.of] = {"difference": str(difference), "admittedBecause": why}
-        entry = {"name": name, "compared": True, "reachedBy": sorted(crossing[name]),
-                 "holds": sorted(held_types(name, all_before))}
-        differing = {held: admitted[held] for held in sorted(admitted) if held == name or held in entry["holds"]}
+    for root, reached_by in sorted(roots.items()):
+        try:
+            while difference := comparison.difference(root, admitted.keys()):
+                key = difference.key
+                why = None
+                reasons: list[str] = []
+                if key.unit:
+                    owner = key.unit
+                    if owner not in local_evidence:
+                        local_obj = unit_file(workdir / "layout", owner, ".locals.o")
+                        owner_build = compiled[owner]
+                        compile_for_source_comparison(owner_build["entry"], owner_build["baseSource"], local_obj,
+                                                      overlay, repository, owner, ["-O0", *LAYOUT_OPTIONS])
+                        evidence = local_evidence[owner] = LocalEvidence()
+                        layouts_in(local_obj, locals=evidence)
+                        layouts_in(unit_file(workdir / "layout", owner, ".base.o"), locals=evidence)
+                    why = used_only_by_the_set(
+                        key.name, owner, [n for n, d in defined_in(compiled[owner]["base"]).items() if d.kind == "FUNC"],
+                        comparison, still_entered, callers, local_evidence[owner],
+                        public=lambda n: any(s.dynamic for s in image.lookup(n)), reasons=reasons)
+                if why is None:
+                    detail = f"; {reasons[0]}" if reasons else ""
+                    raise refuse(key.name, f"its layout differs between the base and the tree: {difference}{detail}",
+                                 "provide a conversion at bind for live objects and deliver their users together")
+                admitted[key] = {"difference": str(difference), "admittedBecause": why}
+            held = comparison.held(root)
+        except LayoutEvidenceMissing as exc:
+            raise refuse(exc.key.name, str(exc), "provide complete, consistent type layouts in both builds") from exc
+        entry = {"name": root.name, "compared": True, "reachedBy": sorted(reached_by),
+                 "holds": sorted(k.describe() for k in held)}
+        if root.unit:
+            entry["unit"] = root.unit
+        differing = {k.describe(): admitted[k] for k in sorted(({root} | held) & admitted.keys())}
         if differing:
             entry["differs"] = differing
-        if added := enumerators_added(name, all_before, all_after):
-            # Base code outside the set that branches on the enum could receive a
-            # value unknown to it, so the plan lists the new values for that
-            # check.
+        old = comparison.definition(before_layouts, root)[0]
+        new = comparison.definition(after_layouts, root)[0]
+        if added := enumerators_added(old, new):
             entry["enumeratorsAdded"] = added
         layouts.append(entry)
     # 9: the headers to be accepted by the load, from the units as compiled

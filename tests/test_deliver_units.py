@@ -174,14 +174,14 @@ int inner() { static outer::Inner held{1}; return held.a; }
         self.assertIn("outer::(anonymous namespace)::Inner", base)
         self.assertIsNone(deliver_units.layout_difference("outer::Kind", base, added),
                           "an added enumerator leaves the meaning of every stored value unchanged")
-        self.assertEqual(deliver_units.enumerators_added("outer::Kind", base, added), ["Third"])
+        self.assertEqual(deliver_units.enumerators_added(base["outer::Kind"], added["outer::Kind"]), ["Third"])
         self.assertIn("First", deliver_units.layout_difference("outer::Kind", base, moved))
 
     def test_a_held_class_that_changed_is_found_through_its_holder(self) -> None:
-        base = {"Outer": deliver_units.Layout("Outer", 16, [("inner", 0, "Inner")]),
-                "Inner": deliver_units.Layout("Inner", 16, [("a", 0, "long"), ("b", 8, "long")])}
-        tree = {"Outer": deliver_units.Layout("Outer", 16, [("inner", 0, "Inner")]),
-                "Inner": deliver_units.Layout("Inner", 16, [("a", 0, "long"), ("c", 8, "long")])}
+        base = {"Outer": deliver_units.Layout("Outer", 16, [("inner", 0, "Inner")], dependencies={"Inner"}),
+                "Inner": deliver_units.Layout("Inner", 16, [("a", 0, "long"), ("b", 8, "long")], dependencies=set())}
+        tree = {"Outer": deliver_units.Layout("Outer", 16, [("inner", 0, "Inner")], dependencies={"Inner"}),
+                "Inner": deliver_units.Layout("Inner", 16, [("a", 0, "long"), ("c", 8, "long")], dependencies=set())}
         self.assertIn("Inner", deliver_units.layout_difference("Outer", base, tree))
 
 
@@ -269,7 +269,7 @@ class UsedOnlyByTheSet(unittest.TestCase):
     # and of its caller visit.
     CONSIDER = "_ZN2ns12_GLOBAL__N_18considerERKNS0_6TablesE"
     VISIT = "_ZN2ns12_GLOBAL__N_15visitEv"
-    LAYOUTS = {LOCAL: deliver_units.Layout(LOCAL, 8, [("a", 0, "long")])}
+    LAYOUTS = {LOCAL: deliver_units.Layout(LOCAL, 8, [("a", 0, "long")], dependencies=set(), unit_local=True)}
 
     def callers(self, name: str) -> list[str]:
         return [self.VISIT] if name == self.CONSIDER else []
@@ -364,10 +364,10 @@ extern "C" int independent(int arg) { int local = arg * 2; return local; }
                                 lambda name: name == "independent", lambda _: [], deliver_units.LocalEvidence()))
 
     def test_the_difference_reports_its_class_and_skips_an_admitted_one(self) -> None:
-        base = {"Outer": deliver_units.Layout("Outer", 8, [("inner", 0, "Inner*")]),
-                "Inner": deliver_units.Layout("Inner", 8, [("a", 0, "long")])}
-        tree = {"Outer": deliver_units.Layout("Outer", 8, [("inner", 0, "Inner*")]),
-                "Inner": deliver_units.Layout("Inner", 16, [("a", 0, "long"), ("b", 8, "long")])}
+        base = {"Outer": deliver_units.Layout("Outer", 8, [("inner", 0, "Inner*")], dependencies={"Inner"}),
+                "Inner": deliver_units.Layout("Inner", 8, [("a", 0, "long")], dependencies=set())}
+        tree = {"Outer": deliver_units.Layout("Outer", 8, [("inner", 0, "Inner*")], dependencies={"Inner"}),
+                "Inner": deliver_units.Layout("Inner", 16, [("a", 0, "long"), ("b", 8, "long")], dependencies=set())}
         found = deliver_units.layout_difference("Outer", base, tree)
         self.assertEqual(found.of, "Inner")
         self.assertIsNone(deliver_units.layout_difference("Outer", base, tree, admitted={"Inner"}))
