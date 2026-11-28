@@ -158,9 +158,9 @@ The tooling has these limits:
   pointer store, and that store is atomic. When several threads may run the
   target, every one of them must be accounted for before the install, so a
   quiescence policy that cannot account for every thread refuses it.
-- It does not drain calls in flight. A store into the slot affects the next
-  call that loads the slot, and a call already in progress continues in its
-  current code.
+- It does not drain the calls in progress. A store into the slot affects the
+  next call that loads the slot, and a call already in progress continues in
+  its current code.
 - It does not unload modules. The host keeps every module that loaded
   successfully and closes a module whose load failed.
 - It does not reflect application state that is held outside QObjects. The
@@ -298,18 +298,20 @@ the expected test names, and shows how to inspect a prepared entry by hand.
                 snippet.so
 ```
 
-The normal control plane remains semantic. Raw symbols, private-field access,
-memory writes, and machine-code patching are deliberate escalation paths.
+Normal control goes through the semantic interface: QObjects, their properties
+and their actions. Raw symbols, access to private fields, memory writes and
+machine-code patching bypass that interface, and a client uses them only
+deliberately.
 
 ## Prerequisites on Debian/Ubuntu-like systems
 
-The included dependency script runs the following class of installation:
+The included dependency script installs the packages:
 
 ```bash
 sudo ./scripts/install_deps_debian.sh
 ```
 
-Its Debian package command is:
+It runs this package command:
 
 ```bash
 apt-get install -y --no-install-recommends \
@@ -318,15 +320,16 @@ apt-get install -y --no-install-recommends \
   libgl1-mesa-dri mesa-utils xvfb xauth
 ```
 
-Required application components are Qt 6 Core, Gui, Widgets, Network,
-Concurrent, OpenGL, and OpenGLWidgets. The CMake project currently requires Qt
-6.4 or later.
+The application needs these Qt 6 components: Core, Gui, Widgets, Network,
+Concurrent, OpenGL and OpenGLWidgets. The CMake project requires Qt 6.4 or
+later.
 
 One snippet has a dependency of its own. `agent_snippet_audio_pulse` reads the
-system audio mix through PulseAudio, which on Debian-like systems means
-`libpulse-dev`. The list above leaves it out, and the build looks for it with
-`pkg-config` and skips that one target when it is absent, so everything else
-configures and builds either way. Install it to get the beat visualizer:
+system audio mix through PulseAudio, and on Debian-like systems that needs the
+`libpulse-dev` package. The package command above does not install it. The
+build looks for it with `pkg-config` and skips only that target when it is
+missing, so everything else configures and builds either way. Install it to
+get the beat visualizer:
 
 ```bash
 apt-get install -y --no-install-recommends libpulse-dev
@@ -334,7 +337,8 @@ apt-get install -y --no-install-recommends libpulse-dev
 
 ## More builds
 
-`./scripts/build.sh release` is these three commands:
+`./scripts/build.sh release` runs these three commands as background work
+(`tools/cpu_weight.py`):
 
 ```bash
 cmake --preset release
@@ -343,36 +347,38 @@ ctest --preset release
 ```
 
 `release` asks for `-fcf-protection=none`. Distributions ship GCC with branch
-protection on by default, so a build that says nothing about it emits landing
-pads and carries the IBT property note, which would make it a second copy of the
-CET build rather than the control for it.
+protection on by default, so a build without that flag emits landing pads and
+has the IBT property note. Such a build would duplicate the CET build instead
+of serving as its control.
 
-Two more builds exist for the codegen the patcher has to survive. The LTO one,
-where `-fno-lto` on the target is what keeps callers from seeing its body:
+Two more builds test the patcher against other code generation. In the LTO
+build, `-fno-lto` on the target's source file keeps the target's body out of
+link-time optimization, so callers in other files cannot inline it:
 
 ```bash
 ./scripts/build.sh release-lto
 ```
 
-The Intel CET/IBT one, where the entry begins with a landing pad the patcher
-has to leave alone:
+In the Intel CET/IBT build, the entry begins with a landing pad, and the
+patcher must keep it intact:
 
 ```bash
 ./scripts/build.sh release-cet
 ```
 
-The build exports `compile_commands.json`, which is the build oracle's source of
-compiler, include, macro, language, target, and ABI context. GCC and Clang
-record `/qtra/source` and `/qtra/build` in debug information and `__FILE__`
-in place of the checkout and build directory. `hello` reports their actual
-locations as `sourceDir` and `buildDir`. To display source in GDB, use
+The build exports `compile_commands.json`, and the build oracle reads the
+compiler, include paths, macros, language, target and ABI settings from it.
+With GCC and Clang, the build passes `-ffile-prefix-map`, so debug information
+and `__FILE__` contain `/qtra/source` and `/qtra/build` in place of the
+checkout and build directories. `hello` reports their actual locations as
+`sourceDir` and `buildDir`. To display source in GDB, use
 `set substitute-path /qtra/source /path/to/checkout` and
 `set substitute-path /qtra/build /path/to/build`.
 
 ## Run options
 
-Without a display of your own, let the wrapper create an Xvfb one and force
-Mesa software rendering:
+Without a display of your own, use the wrapper. It starts the application on
+an Xvfb display and forces Mesa software rendering:
 
 ```bash
 ./scripts/run_xvfb.sh
@@ -385,9 +391,9 @@ By default the Unix socket is:
 ```
 
 Override it with `--agent-socket PATH` or `QT_RUNTIME_AGENT_SOCKET`.
-Add `--unsafe-agent` for raw memory read and write and the deliberate crash
-command. Snippets and function patches need none of them, so the commands below
-work without it.
+Add `--unsafe-agent` to enable raw memory reads and writes and the command that
+crashes the process on purpose. Snippets and function patches do not need this
+option, so the commands below work without it.
 
 ## Basic control
 
@@ -405,18 +411,18 @@ python3 tools/agentctl.py events --prefix operation. --prefix patch. --seconds 6
 python3 tools/agentctl.py history --after 100 --prefix operation.
 ```
 
-`--seconds` bounds how long `events` streams for. `--timeout` is a different
-setting: it is a client option, so it goes before the subcommand name, and it
-sets how long a single read waits. A quiet
-stream simply starts another read interval, so raising it does not extend the
-session.
+`--seconds` sets the maximum duration of the `events` stream. `--timeout` is a
+different setting. It is a client option, so it goes before the subcommand
+name, and it sets the maximum wait of a single read. When the stream is quiet,
+the client starts another read interval, so raising `--timeout` does not
+extend the session.
 
-The protocol is one compact JSON object per line. Requests have `id`, `command`,
-and `params`. Replies have matching `id`, `ok`, and either `result` or `error`.
-Events have `event`, monotonically increasing `sequence`, `monotonicNs`, and
-`data`.
+The protocol sends one compact JSON object per line. A request has `id`,
+`command` and `params`. A reply has the request's `id`, `ok`, and either
+`result` or `error`. An event has `event`, a monotonically increasing
+`sequence`, `monotonicNs` and `data`.
 
-See [`docs/protocol.md`](docs/protocol.md) for the command inventory.
+See [`docs/protocol.md`](docs/protocol.md) for the list of commands.
 
 ## Runtime-native snippets
 
@@ -427,26 +433,28 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet*
 runtime_agent_snippet_init();
 ```
 
-Its descriptor points to a function receiving `RuntimeAgentHost`. The host ABI
-provides logging, structured events, QObject lookup, dynamic-symbol lookup,
-request JSON, completion/failure, and monotonic time.
+The descriptor returned by the initializer points to a function that receives
+a `RuntimeAgentHost`. The host ABI provides logging, structured events, QObject
+lookup, dynamic-symbol lookup, the request's JSON, the reporting of completion
+or failure, and monotonic time.
 
-A module this project builds exports that initializer and nothing else.
-`limit_module_exports` in
-`CMakeLists.txt` compiles it with hidden visibility and links it with
-`include/agent/agent_module.map`, and the build oracle (`agentctl.py compile`) does the same
-for a context built that way. Every other symbol binds to the module's own
-definition, so a function-local static of an inline function or a static data
-member of a class template belongs to the module. Exported, GCC would make such
-data one address in the whole process, and a newer generation of the module
-would go on using an older generation's copy (`tests/test_module_statics.py`).
-Calls into the host and into Qt stay ordinary imports.
+Each module built by this project exports only that initializer.
+`limit_module_exports` in `CMakeLists.txt` compiles the module with hidden
+visibility and links it with `include/agent/agent_module.map`, and the build
+oracle (`agentctl.py compile`) does the same when the compile context has
+hidden visibility. Every other symbol binds to the module's own definition, so
+a function-local static of an inline function, or a static data member of a
+class template, belongs to the module. If such data were exported, GCC would
+mark it `STB_GNU_UNIQUE`, the dynamic linker would give the whole process one
+copy of it, and a newer generation of the module would keep using an older
+generation's copy (`tests/test_module_statics.py`). Calls into the host and
+into Qt remain ordinary imports.
 
-The sample `snippets/inspect_cube.cpp` is intentionally compiled with GCC
-`-fno-access-control`. It includes the actual application header and directly
-reads/writes private `CubeWidget` fields. This bypasses setters, signals,
-clamping, undo, and every other invariant. That is the point of the unsafe
-native path.
+The sample `snippets/inspect_cube.cpp` is compiled with GCC's
+`-fno-access-control` on purpose. It includes the application's own header and
+reads and writes private `CubeWidget` fields directly. Doing so bypasses
+setters, signals, clamping, undo and every other invariant, and the unsafe
+native path exists for exactly this kind of access.
 
 Load and run a prebuilt snippet:
 
@@ -457,7 +465,7 @@ python3 tools/agentctl.py snippet \
   --request '{"nudgeAngle":15,"setSpeed":120}'
 ```
 
-Run inside the next OpenGL paint callback:
+To run a snippet inside the next OpenGL paint callback:
 
 ```bash
 python3 tools/agentctl.py snippet SOME_RENDER_SNIPPET.so \
@@ -468,7 +476,7 @@ The prebuilt `agent_snippet_render_probe.so` reports the current GL context,
 thread, vendor, renderer, viewport, program, framebuffer, and sample count from
 inside `paintGL()`.
 
-Run on the event loop owning a selected QObject:
+To run a snippet on the event loop of a selected QObject's thread:
 
 ```bash
 python3 tools/agentctl.py snippet SOME_SNIPPET.so \
@@ -477,10 +485,11 @@ python3 tools/agentctl.py snippet SOME_SNIPPET.so \
 
 ### Ready-made scene modifications
 
-Eight prebuilt snippets change what the widget draws. Each installs a direct
-connection to `CubeWidget::frameRendered`, which is emitted at the end of
-`paintGL()` while the context is still current and the depth buffer still holds
-the cube, so a hook there gets correct occlusion without touching `paintGL()`.
+Eight prebuilt snippets change the widget's rendering. Each installs a direct
+connection to `CubeWidget::frameRendered`. The widget emits this signal at the
+end of `paintGL()`, while the context is still current and the depth buffer
+still holds the cube, so a hook connected to it gets correct occlusion without
+changes to `paintGL()`.
 All eight read private `CubeWidget` state for the frame's angle, scale, tint,
 elapsed time, and projection, and all eight are compiled with
 `-fno-access-control`.
@@ -504,21 +513,22 @@ python3 tools/agentctl.py snippet \
   build/release/agent_snippet_tesseract.so --executor render --request '{}'
 ```
 
-| module | what it does | parameters |
+| module | effect | parameters |
 | --- | --- | --- |
 | `agent_snippet_orbit_sphere` | shaded sphere on a tilted orbit | none |
 | `agent_snippet_catmull_clark` | replaces the cube with its Catmull-Clark subdivision surface, keeping the six face colors | `level` 0 to 5, default 2 |
 | `agent_snippet_pillow_cube` | turns each side into a stuffed pillow panel with sewn edges and stitching | `puff`, `roundness`, `tuck`, `resolution`, `seam`, `stitches`, `fabric` |
-| `agent_snippet_mobius_ring` | rotating Mobius strip, translucent surface and opaque rim | `radius`, `width`, `tilt`, `spin`, `alpha`, `edgeInset` |
+| `agent_snippet_mobius_ring` | a rotating Mobius strip with a translucent surface and an opaque rim | `radius`, `width`, `tilt`, `spin`, `alpha`, `edgeInset` |
 | `agent_snippet_jack_in_the_box` | hollows one face and puts a sprung jack inside it | `side`, one of `front`, `back`, `left`, `right`, `top`, `bottom`, default `front`; the spring's `zeta`, `stiffness`, `damping`, `smoothing`, `defaultTuning`, and `chart`; see [Tuning the jack's spring](#tuning-the-jacks-spring) |
-| `agent_snippet_audio_pulse` | drives the cube and a rig around it from the system audio mix | `device`, `sensitivity`, `dynamicRangeDb`, `events` |
+| `agent_snippet_audio_pulse` | sets the cube's angle, tint and scale and draws geometry around it from the system audio mix | `device`, `sensitivity`, `dynamicRangeDb`, `events` |
 | `agent_snippet_kangaroo_planet` | turns the cube into a planet with a mob of kangaroos on it, under the cube's real gravity | `mob`, `gravity`, `water`, `seed`, `inertia`, `spinShare`, `contours`, `events`, `hopEvents`; see [A planet with kangaroos on it](#a-planet-with-kangaroos-on-it) |
-| `agent_snippet_tesseract` | turns the cube into a tesseract turning through the fourth dimension, in perspective, stereographically or sliced | `view`, `direction`, `sweep`, `position`, `rates`, `faces`, `corners`, `events`; see [A tesseract](#a-tesseract) |
+| `agent_snippet_tesseract` | turns the cube into a tesseract that rotates through the fourth dimension, shown in perspective, stereographically or sliced | `view`, `direction`, `sweep`, `position`, `rates`, `faces`, `corners`, `events`; see [A tesseract](#a-tesseract) |
 
-### Switching them on and off
+### Switching the scene modifications on and off
 
-All eight add a checkable entry to the application's Cube menu when the snippet
-is loaded, under a separator that marks off everything added at runtime:
+Each of the eight snippets adds a checkable entry to the application's Cube
+menu when it is loaded, below a separator that divides the entries added at
+run time from the application's own:
 
 | entry | shortcut | object name |
 | --- | --- | --- |
@@ -531,14 +541,14 @@ is loaded, under a separator that marks off everything added at runtime:
 | Kangaroo planet | `Ctrl+Shift+K` | `actionKangarooPlanet` |
 | Tesseract | `Ctrl+Shift+T` | `actionTesseract` |
 
-The application has no knowledge of these snippets and must not acquire any:
-they are separate shared objects that may never be loaded at all. Each entry is
-therefore created by the snippet once it is in the process, and its handler is
-code inside that module, which is one more reason a loaded snippet is
-never unloaded.
+The application's code does not refer to these snippets, and it must not,
+because they are separate shared objects that may not be loaded at all. Each
+entry is therefore created by its snippet once the snippet is in the process,
+and the entry's handler is code inside that module. This is one more reason
+why the host does not unload a loaded snippet.
 
 Because the entry is an ordinary `QAction` in the application's object tree, the
-semantic API drives it like any other:
+semantic API can trigger and query it like any other action:
 
 ```bash
 python3 tools/agentctl.py call action.trigger --params '{"objectName":"actionPillowMode"}'
@@ -546,45 +556,49 @@ python3 tools/agentctl.py call object.get \
   --params '{"objectName":"actionMobiusRing","property":"checked"}'
 ```
 
-The same flip is available over the socket as `{"toggle": true}`, and the
-checkbox follows the effect whichever way it was switched:
+The same toggle is available over the socket as the request
+`{"toggle": true}`, and the checkbox shows the effect's state whichever way it
+was switched:
 
 ```bash
 python3 tools/agentctl.py call snippet.run \
   --params '{"moduleId":1,"executor":"render","request":{"toggle":true}}'
 ```
 
-A menu click arrives on the GUI thread with no current OpenGL context, and both
-installing and removing need one, so the handler defers the work to the next
-`paintGL()` through `CubeWidget::enqueueRenderCallback()`, where a context is
-current. Parameters survive being switched off: a snippet keeps
-the values it was last given and reuses them when it comes back on.
+A menu click arrives on the GUI thread while no OpenGL context is current, and
+both installing and removing need a current context, so the handler defers the
+work to the next `paintGL()` through `CubeWidget::enqueueRenderCallback()`; a
+context is current there. Parameters are kept while an effect is switched off:
+a snippet keeps its most recent parameter values and uses them again when it
+is switched back on.
 
-A second copy of the same snippet loaded from a different path does not add a
-second entry. It would carry the same name while driving different state, so the
-module that got there first keeps the menu, and the later one is reachable only
-through its own `moduleId`.
+A second copy of the same snippet, loaded from a different path, does not add a
+second entry. That entry would have the same name but control different state,
+so the module that was loaded first keeps the menu entry, and the later one can
+be reached only through its own `moduleId`.
 
-**They exclude each other through the claims they leave in the stash.** Five of
-them replace part of the mesh: `catmull_clark`, `pillow_cube`,
-`jack_in_the_box`, `kangaroo_planet` and `tesseract` displace some region of the widget's vertex buffer by
-overwriting it with zeros, and record that in the host's byte stash: the
-displaced originals under `cube.vertexBuffer/<offset>+<length>`, and a claim
-alongside it saying a displacement is in effect. Installing asks whether any
-claim overlaps the region it wants and refuses if one does, naming the region
-and the snippet that holds it.
+**The mesh replacements exclude each other through claims recorded in the
+stash.** Five of the eight snippets replace part of the mesh. `catmull_clark`,
+`pillow_cube`, `jack_in_the_box`, `kangaroo_planet` and `tesseract` each
+displace a region of the widget's vertex buffer by overwriting it with zeros,
+and they record this in the host's byte stash: the displaced originals under
+`cube.vertexBuffer/<offset>+<length>`, and beside them a claim that says a
+displacement is in effect. Before installing, a snippet checks whether any
+claim overlaps its region. When one does, the snippet refuses to install and
+reports the region and the snippet that holds the claim.
 
-A claim is a record, so overlap between two of them is arithmetic: a one-face
-displacement and a whole-mesh one compare directly, and neither has to guess the
-other's granularity. It also means a snippet needs no list of its siblings, so a
-snippet written later is accounted for without touching any of the ones already
-here.
+A claim records a float range, so the overlap of two claims is computed
+arithmetically: a one-face displacement and a whole-mesh one are compared
+directly, and neither snippet has to guess the other's granularity. A snippet
+also does not need a list of the other snippets, so a snippet written later is
+taken into account without changes to the existing ones.
 
-A value check also runs, answering a different question. The claim says who
-owns a region; the values say whether it is displaced right now. Both are needed,
-because a release that could not recover the originals leaves a region collapsed
-with no claim on it, and recording those zeros as the originals is how a face is
-lost for good:
+A check of the values also runs, and it answers a different question: the
+claim identifies the snippet that holds a region, and the values show whether
+the region is displaced right now. Both checks are needed. A release that could
+not recover the originals leaves a region of zeros without a claim, and if a
+later install recorded those zeros as the originals, the face would be lost
+permanently:
 
 ```text
 floats 0..36 of the widget's mesh are already displaced by "hollow one side of
@@ -592,71 +606,72 @@ the cube and hide a jack in the box in it"; saving what it wrote as the
 originals would lose them
 ```
 
-A byte record outlives its claim, so a region can be free while its record still
-names the snippet that last displaced it. Whether that record stops a later
-install depends on which of two rules applies, and the two work at different
+A byte record can remain after its claim is released, so a region can be free
+while its record still identifies the snippet that displaced it last. Two rules
+decide whether that record stops a later install, and they work at different
 granularities on purpose.
 
 Claims are compared arithmetically. `cube_mesh::overlappingClaim` reads every
-`/claimed` entry out of `stash_list` and intersects the float ranges, so a
-six-vertex displacement and a thirty-six-vertex one see each other whatever
+`/claimed` entry from `stash_list` and intersects the float ranges, so it finds
+the overlap of a six-vertex displacement and a thirty-six-vertex one whatever
 offsets they use.
 
 Records are compared by exact key. `stash_put` refuses an overwrite when an
-entry under *that key* belongs to another snippet, and returns -2 so the caller
-can report it. Two snippets wanting the identical key therefore exclude each
-other: running `pillow_cube` against a `catmull_clark` record left at
-`cube.vertexBuffer/0+216` is refused with the key named. Two snippets at
-different granularities do not: `jack_in_the_box` deposits at
-`cube.vertexBuffer/0+36`, which is a different key, so it installs even though
-that range sits wholly inside the record above.
+entry under *that key* belongs to another snippet, and returns -2 so that the
+caller can report it. Two snippets that need the same key therefore exclude
+each other: `pillow_cube` is refused when a `catmull_clark` record remains at
+`cube.vertexBuffer/0+216`, and the refusal contains the key. Two snippets at
+different granularities do not exclude each other: `jack_in_the_box` writes its
+record at `cube.vertexBuffer/0+36`, a different key, so it installs even though
+that range lies entirely inside the record above.
 
-This is the host's boundary, and it is deliberate. `stash_put` cannot know that
-`0+216` and `0+36` denote overlapping float ranges without parsing a key schema,
-and a host that parsed keys would not be the byte store described below, which
-never interprets what it stores. Exact-key ownership is the strongest rule
-available to something that does not read its own keys.
-Range arithmetic needs to know what a key means, so it belongs to the domain,
-which is why the overlap test lives in `snippets/cube_mesh.h` next to the layout
-it understands. `stash_list` reports every key with its owner, which is all a
-domain needs to build such a test.
+The host compares only exact keys, on purpose. To know that `0+216` and `0+36`
+describe overlapping float ranges, `stash_put` would have to parse a key
+schema, and the byte store described below does not interpret the data in its
+entries. Ownership by exact key is the strongest rule available to a store that
+does not read its keys. Range arithmetic needs the meaning of a key, so it
+belongs to the application: the overlap test is in `snippets/cube_mesh.h`, next
+to the definition of the mesh layout. `stash_list` reports every key with its
+owner, and that is all the information an application needs to build such a
+test.
 
-The consequence is worth stating, because it cuts against what an entry is
-declared to mean further down: an entry is *what the displacement currently in
-effect displaced*, and a `catmull_clark` record at `0+216` stops meaning that
-once `catmull_clark` has released and the jack owns `0+36` inside it. A repair
-module replaying `0+216` would put factory vertices back over the face the jack
-is holding open. Nothing is corrupted, because the jack replays only onto its
-own zeros and declines when the face holds anything else, but the record is
-stale in a way the host cannot detect and no claim marks. Clearing a record
-nothing claims is a `stash.drop` the driver makes.
+This has a consequence for the meaning of an entry. Further down, an entry is
+declared to hold *the data displaced by the displacement currently in effect*.
+A `catmull_clark` record at `0+216` stops matching that declaration once
+`catmull_clark` has released and the jack owns `0+36` inside it. A repair
+module that replayed `0+216` would write the widget's original vertices over
+the face held open by the jack. The mesh stays intact, because the jack replays
+only onto its own zeros and declines when the face holds anything else. The
+record is stale all the same: the host does not parse keys, so it does not
+detect that, and the claims do not mark it. A client clears an unclaimed record
+with `stash.drop`.
 
-Also worth knowing from the menu: a refused install shows only as the checkbox
-snapping back. The reason is in the module's log line and in the result of the
-same install driven over the socket.
+When an install started from the menu is refused, the only visible sign is that
+the checkbox returns to unchecked. The reason is in the module's log line and in
+the result of the same install requested over the socket.
 
-The overlays are a different matter: the sphere, the ring and the beat
-visualizer only add draw passes, so they take no claim, compose with each other,
-and compose with any of the mesh replacements.
+The overlays work differently: the sphere, the ring and the beat visualizer
+only add draw passes, so they do not take a claim, and they combine with each
+other and with any of the mesh replacements.
 
-Each also accepts `{"restore": true}` to take itself back off. The Catmull-Clark and
-pillow ones have to suppress the widget's own draw, because `paintGL()` calls
-`glDrawArrays(GL_TRIANGLES, 0, 36)` with the count baked into compiled code and
-a denser mesh cannot go through that buffer. They keep the widget's 36 original
-vertices, overwrite them with zeros so that draw rasterizes only degenerate
-triangles, and put them back on restore.
+Each snippet also accepts `{"restore": true}` to remove its effect. The
+Catmull-Clark and pillow snippets must suppress the widget's own draw call,
+because `paintGL()` calls `glDrawArrays(GL_TRIANGLES, 0, 36)` with the count as
+a constant in compiled code, so that call draws only 36 vertices. These two
+snippets save the widget's 36 original vertices, overwrite them with zeros so
+that the widget's draw call rasterizes only degenerate triangles, and write the
+saved vertices back on `restore`.
 
 The pillow's six panels are separate grids that share their border curves, so
-the surface stays closed while each panel keeps its own normals along the seam
-and shades as a crease. Its parameters trade off against each other: pushing
-`puff` much past the corner radius set by `roundness` and `tuck` puts the panel
-centers as far from the middle as the corners are, and the silhouette becomes a
-ball. `fabric` fades the six saturated face colors toward a
-linen tone; it defaults to 0, which keeps them exactly as the widget draws them.
-Re-running the loaded module keeps any parameter the new request omits.
+the surface is closed while each panel has its own normals along the seam, and
+the seam is shaded as a crease. The pillow's parameters interact: when `puff` is
+much larger than the corner radius set by `roundness` and `tuck`, the panel
+centers are as far from the middle as the corners, and the silhouette becomes a
+ball. `fabric` fades the six saturated face colors toward a linen tone; its
+default of 0 keeps the colors exactly as the widget draws them. When the loaded
+module is run again, it keeps every parameter omitted from the new request.
 
-Re-run a loaded module, so that the module's static
-state is the one that gets updated:
+Run a loaded module again, so that its static state is updated:
 
 ```bash
 python3 tools/agentctl.py call snippet.run \
@@ -666,15 +681,15 @@ python3 tools/agentctl.py call snippet.run \
 ```
 
 Loading a *different* path gives a separate module with its own copy of that
-state, which for these means a second draw hook, leaving the first in place.
-`agentctl.py snippet SOURCE --context ...` writes a fresh path every time, so `dlopen()`
-cannot hand back an already loaded object, so recompiling one of these and
-running it again does stack a second copy.
+state; for these snippets, that means a second draw hook beside the first.
+`agentctl.py snippet SOURCE --context ...` writes the module to a new path
+every time, so `dlopen()` does not return an already loaded object, and
+recompiling one of these snippets and running it again adds a second copy.
 
-Loading the *same* path twice is safe. The agent records a new module id per
-load, but `dlopen()` returns the same handle, so both ids address one copy of
-the module's static state and the second run reports that the modification is
-already installed instead of installing another one. Either id works as
+Loading the *same* path twice is safe. The agent records a new module id for
+each load, but `dlopen()` returns the same handle, so both ids refer to one copy
+of the module's static state, and the second run reports that the modification
+is already installed and does not install another. Either id works as
 `moduleId`.
 
 ### Tuning the jack's spring
@@ -688,12 +703,14 @@ x'' = k (r - x) - c x'
 
 `k` and `c` are per unit mass. The defaults, `k = 62` and `c = 2.2`, put the
 poles at -1.10 ± 7.80j: a natural frequency of 1.25 Hz and a damping ratio of
-0.14, about a seventh of critical. A unit step would overshoot by 64%, and each
-swing keeps 41% of the one before. One ratio sets both the overshoot and how
-long the ringing lasts, so damping cannot trade one for the other. The target
-passes through a first-order filter with a time constant of 0.18 s on its way
-in instead, which adds a pole at -5.6 on the input side without moving the
-oscillator's poles: it shrinks the first swing and leaves the decay alone.
+0.14, about a seventh of critical damping. A unit step would overshoot by 64%,
+and each peak of the ringing would be 41% as high as the one before. The one
+ratio determines both the overshoot and the duration of the ringing, so
+changing the damping changes both together. Instead, the target passes through
+a first-order filter with a time constant of 0.18 s before it reaches the
+spring. The filter adds a pole at -5.6 on the input side and does not move the
+oscillator's poles, so it reduces the first swing and does not change the
+decay.
 
 Requests change the tuning while the jack runs, and the change applies from
 the next frame:
@@ -703,15 +720,15 @@ the next frame:
 | `{"zeta": 1}` | damping ratio; sets `c = 2 zeta sqrt(k)` |
 | `{"stiffness": 62}`, `{"damping": 2.2}` | `k` and `c` directly |
 | `{"smoothing": 0.18}` | the filter's time constant in seconds; 0 passes the target straight through |
-| `{"defaultTuning": true}` | back to the defaults |
-| `{"chart": true}` | charts over the cube: the head and its target as they move, the poles in the s-plane, and the response from rest on each pass, one curve per tuning with its measured first swing, so tunings tried one after another end up side by side; `false` takes them away, and so does taking the jack off |
+| `{"defaultTuning": true}` | restores the defaults |
+| `{"chart": true}` | draws charts over the cube: the head and its target as they move, the poles in the s-plane, and the response from rest on each pass, with one curve per tuning and its measured first swing, so tunings tried one after another are shown side by side; `false` removes the charts, and so does removing the jack |
 
-Every reply carries `tuning`: the values, `zeta`, `naturalHz`, the `poles` and
+Every reply includes `tuning`: the values, `zeta`, `naturalHz`, the `poles` and
 `stepOvershootPercent`, the overshoot of a unit step. After each pass of the
 open side past the camera, a `jack.peaked` event reports how far the first
-swing went, as `peak` and as `overshootPercent` past fully out, and a pass that
-reaches fully out also emits one `jack.popped`. Measured on the cube at its
-default 75 deg/s:
+swing went, as `peak` and as `overshootPercent` beyond fully out, and when a
+pass reaches fully out, the snippet also emits one `jack.popped` event.
+Measured on the cube at its default rate of 75 deg/s:
 
 | tuning | unit step overshoot | first swing measured |
 | --- | --- | --- |
@@ -721,24 +738,26 @@ default 75 deg/s:
 | zeta 0.03 | 91.0% | 35.6% |
 | defaults, filter off | 64.2% | 49.1% |
 
-The measured swings sit below the unit-step figures because the side's own
-sweep is a gradual rise of the target. For this linear system a rise that never
-goes back down is a step blurred by a kernel that is never negative, and the
+The measured swings are smaller than the unit-step figures because the side's
+sweep raises the target gradually. For this linear system, a rise that does not
+decrease is a step smoothed by a kernel that is not negative anywhere, so the
 response to it peaks no higher than the response to the step. Below the
-default damping the first swing hardly grows, but the ringing lasts much
-longer: the decay's time constant `1 / (zeta * omega_n)` is 0.9 s at the
+default damping, the first swing grows only a little, but the ringing lasts
+much longer: the decay's time constant `1 / (zeta * omega_n)` is 0.9 s at the
 defaults and 4.2 s at zeta 0.03.
 
-The integrator is semi-implicit Euler, with steps capped at 50 ms. With step
-`h` it is stable while `k h^2 + 2 c h < 4` and `c h < 2`; requests are held to
-`k` between 1 and 200 and `c` up to 30, which keeps that true at the longest
-step. The end stop at 1.75 sits above any swing the default tuning produces,
-and catches a step violent enough to throw the head out of the scene.
+The integrator is semi-implicit Euler, with steps limited to 50 ms. With step
+`h` it is stable while `k h^2 + 2 c h < 4` and `c h < 2`; requests are limited
+to `k` between 1 and 200 and `c` up to 30, and these limits keep both
+conditions true at the longest step. The end stop at 1.75 is above every swing
+produced by the default tuning, and it stops a step large enough to move the
+head out of the scene.
 
 ### Changing the application's own dialogs
 
 `agent_snippet_about_signature` adds a line to the About box of a process that
-is already running, with no edit to `src/main_window.cpp` and no restart:
+is already running, without an edit to `src/main_window.cpp` and without a
+restart:
 
 ```bash
 python3 tools/agentctl.py snippet \
@@ -746,17 +765,18 @@ python3 tools/agentctl.py snippet \
   --executor gui --request '{"line":"claude was here"}'
 ```
 
-The snippet installs an application-wide event filter. `QMessageBox` sees
-`QEvent::Show` before it reaches the screen, so the application builds its
-dialog exactly as it always does and the line is appended to whatever text that
-box turned out to carry.
+The snippet installs an application-wide event filter. The filter receives a
+`QMessageBox`'s `QEvent::Show` before the box appears on the screen, so the
+application builds its dialog exactly as it always does, and the snippet
+appends the line to the box's text at that point.
 
-Appending is what keeps this correct. The wording lives in a lambda in
-`main_window.cpp`, and a snippet cannot read a string literal out of compiled
-code, so the only text a snippet can depend on is the text the application
-itself produced. The filter appends to that and needs to know none of it.
+Appending keeps this correct. The wording is in a lambda in `main_window.cpp`,
+and a snippet that depended on it would have to find that string literal in
+the compiled code. The filter depends only on the text produced by the
+application at run time: it appends the line to that text and does not depend
+on its contents.
 
-Reading it back while the dialog is open gives:
+Reading the text back while the dialog is open gives:
 
 ```text
 An optimized Qt 6/OpenGL process with semantic RPC, runtime-compiled C++
@@ -765,39 +785,40 @@ snippets, and function replacement by entry rewriting.
 claude was here
 ```
 
-`{"restore": true}` removes the filter and reports how many dialogs it changed.
+`{"restore": true}` removes the filter and reports the number of dialogs it
+changed.
 
-### Writing through the seam that owns the value
+### Changing a value recomputed every frame
 
-`agent_snippet_audio_pulse` drives the cube from whatever the machine is
-playing. What generalizes from it is a rule about which seam to write through,
-and that rule applies to any process this tooling is pointed at.
+`agent_snippet_audio_pulse` moves and colours the cube from the audio the
+machine is playing. It follows a rule that applies to any process this tooling
+works on: change a value through the code that writes it.
 
-A value the target recomputes every frame has an owner: the code that writes it
-each tick. Only writes made through that owner survive. Write the same field
-from anywhere else and the write itself succeeds, the field holds the new value
-for part of a frame, and the next tick overwrites it before anything draws with
-it. Nothing reports an error, so the wrong seam reads like a bug in your own
-code.
+A value recomputed by the target every frame has an owner: the code that writes
+it on each tick. Only writes made through that owner persist. A write to the
+same field from anywhere else succeeds, and the field holds the new value for
+part of a frame, but the next tick overwrites it before anything draws with it.
+The write fails silently, so a write in the wrong place looks like a bug in your
+own code.
 
-The cube's tint is exactly that. `advanceAnimation()` writes `m_angleDegrees`,
-`m_tint` and `m_scale` from the step function's output once per tick, and it
-does so before the next `paintGL()` reads them. Tinting the cube from the
-`frameRendered` hook, where the other scene snippets do their work, therefore
-has no effect at all.
+The cube's tint is such a value. `advanceAnimation()` writes `m_angleDegrees`,
+`m_tint` and `m_scale` from the step function's output once per tick, before
+the next `paintGL()` reads them. Setting the tint from the `frameRendered`
+hook, where the other scene snippets do their work, therefore has no effect.
 
-So this snippet uses both seams at once, according to which owns what:
+This snippet therefore uses two mechanisms at once, each for the values it can
+change:
 
-| seam | what it drives | why that one |
+| mechanism | changes | reason |
 | --- | --- | --- |
-| a host patch binding | the cube's angle, tint and scale | the widget recomputes all three every tick from its step function's output, so replacing that function is the only way to reach them |
-| `frameRendered` hook | the geometry drawn around the cube | it runs while the context is current and the depth buffer still holds the cube, so the drawing is occluded by the cube for free |
+| a host patch binding | the cube's angle, tint and scale | the widget recomputes all three every tick from its step function's output, so a replacement of that function sets them on every tick |
+| `frameRendered` hook | the geometry drawn around the cube | it runs while the context is current and the depth buffer still holds the cube, so the cube occludes the drawing without extra work |
 
-The snippet asks the host to bind its own step function, through
-`patch_bind`, and releases that binding when it is switched off. The
-application holds no pointer for this: the host rewrites the target
-function's entry and records the binding, so a replacement bound after this
-one keeps the cube when this one lets go.
+The snippet asks the host, through `patch_bind`, to bind the snippet's own step
+function, and it releases that binding when it is switched off. The application
+does not hold a function pointer for this: the host rewrites the target
+function's entry and records the binding, so when this binding is released, a
+replacement bound after it stays in effect.
 
 ```bash
 python3 tools/agentctl.py snippet \
@@ -805,22 +826,23 @@ python3 tools/agentctl.py snippet \
 python3 tools/agentctl.py --timeout 12 events --prefix audio.
 ```
 
-Audio arrives from PulseAudio's `@DEFAULT_MONITOR@`, which is the monitor of
-whatever the default sink currently is, so it follows the output the machine is
-already using without being told which device that is. A capture thread runs a
-2048-point FFT every 512 samples and reduces it to 64 log-spaced bands, spectral
-flux onset detection with a separate detector over the low bands for kicks, and
-a tempo estimate from the median interval between onsets. The GUI thread only
-ever copies the result struct.
+The snippet reads audio from PulseAudio's `@DEFAULT_MONITOR@`, the monitor of
+the current default sink, so it follows the machine's current output without
+being told the device. A capture thread runs a 2048-point FFT every 512 samples
+and reduces it to 64 log-spaced bands. It detects onsets from the spectral
+flux, with a separate detector over the low bands for kicks, and estimates the
+tempo from the median interval between onsets. The GUI thread only copies the
+result struct.
 
-Each detected onset is published as an `audio.beat` event carrying its strength,
-spectral centroid and the current tempo estimate, so a client can consume the
-analysis without drawing anything. `{"events": false}` turns that off.
-`sensitivity` and `dynamicRangeDb` tune detection and display range, and
-`device` names a monitor source explicitly.
+Each detected onset is published as an `audio.beat` event with its strength,
+its spectral centroid and the current tempo estimate, so a client can consume
+the analysis without drawing anything. `{"events": false}` turns the events
+off. `sensitivity` and `dynamicRangeDb` adjust the detection and the display
+range, and `device` selects a monitor source explicitly.
 
-Its CMake target sits behind a `pkg-config` check for `libpulse-simple`. A
-machine without that library loses this one target and configures normally.
+Its CMake target is built only when a `pkg-config` check finds
+`libpulse-simple`. On a machine without that library, cmake skips this target
+and configures everything else normally.
 
 ### A planet with kangaroos on it
 
