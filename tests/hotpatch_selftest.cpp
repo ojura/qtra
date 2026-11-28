@@ -30,13 +30,13 @@ bool approximatelyEqual(float a, float b)
     return std::abs(a - b) < 0.0001F;
 }
 
-// How much of the address space this process has mapped, in bytes.
+// Returns the number of bytes of address space mapped by this process.
 //
-// Compared before and after an install that refuses, to check the pages it took
-// went back. A count of mappings would not do: a returned mapping can leave the
-// count unchanged by splitting or merging a neighbour. Returns 0 if the file
-// cannot be read, which the caller treats as not having measured rather than as
-// nothing being mapped.
+// The test compares it before and after an install that refuses, to check that
+// the pages taken by the install were returned. A count of mappings would not
+// do: a returned mapping can leave the count unchanged by splitting or merging
+// a neighbour. Returns 0 if the file cannot be read, and the caller treats 0
+// as a missing measurement, not as an empty address space.
 std::size_t mappedByteCount()
 {
     std::ifstream maps("/proc/self/maps");
@@ -60,8 +60,8 @@ std::size_t mappedByteCount()
     return total;
 }
 
-// Lets the mapping be made writable and refuses to put it back, which leaves
-// the bytes changed after the write reports that it did not finish.
+// Lets the mapping be made writable and refuses to put it back. The bytes are
+// then changed although the write reports that it did not finish.
 int failRestoreProtect(void* address, std::size_t length, int protection)
 {
     if ((protection & PROT_WRITE) != 0) {
@@ -84,8 +84,9 @@ public:
 int replacementMemcpyCalls = 0;
 char gotScratch[64] = {};
 
-// What the fixtures reach once their prologues have been moved. Distinct
-// answers, so a test cannot pass by the original having run.
+// The fixtures reach these functions once their prologues have been moved.
+// Each returns a distinct answer, so a test does not pass when the original
+// ran.
 extern "C" int replacementAddsOne(int value)
 {
     return value * 101;
@@ -96,8 +97,8 @@ extern "C" int replacementCounter()
     return -1;
 }
 
-// Copies without calling memcpy, which would come straight back through the
-// slot this replaces.
+// Copies without calling memcpy: a call to memcpy would come straight back
+// through the slot replaced by this function.
 extern "C" void* countingMemcpy(void* destination, const void* source, std::size_t count)
 {
     ++replacementMemcpyCalls;
@@ -109,14 +110,14 @@ extern "C" void* countingMemcpy(void* destination, const void* source, std::size
     return destination;
 }
 
-// Out of line, with both the length and the destination read through volatiles
-// so the compiler can see neither.
+// Out of line, with both the length and the destination read through
+// volatiles, so the compiler knows neither.
 //
-// Two things stop this reaching memcpy otherwise, and both cost a version of
-// this test that reported the redirect had not worked. A constant length lets
-// the copy be expanded where it stands. A destination whose size is visible
-// lets _FORTIFY_SOURCE call __memcpy_chk instead, which is a different symbol
-// with a different slot.
+// Without that, two things would keep this from reaching memcpy, and the test
+// would report that the redirect did not work. A constant length lets the
+// compiler expand the copy in place. A destination whose size is visible lets
+// _FORTIFY_SOURCE call __memcpy_chk instead, and __memcpy_chk is a different
+// symbol with a different slot.
 __attribute__((noinline)) void copyThroughTheTable(char* to, const char* from,
                                                    const std::size_t count)
 {
@@ -125,13 +126,13 @@ __attribute__((noinline)) void copyThroughTheTable(char* to, const char* from,
     std::memcpy(opaqueDestination, from, opaqueCount);
 }
 
-// The two operations composed, which is what a caller wanting "make this run"
-// does. Stated here so every use below reads the same and the admission is
-// written down once.
+// Installs the gateway and binds the replacement, the two operations performed
+// by a caller who wants "make this run". They are composed here so every use
+// below reads the same and the admission is written down once.
 //
-// AlreadyQuiescent is the truth here: this runs before anything else in the
-// process can reach the target, and no manifest is involved at all. A
-// manifest-shaped admission would be a claim the self-test has no evidence for.
+// AlreadyQuiescent is true here: this runs before anything else in the process
+// can reach the target, and a manifest is not involved. An admission based on
+// a manifest would make a claim without evidence in the self-test.
 bool installAndBind(runtime_agent::PatchManager& manager,
                     const runtime_agent::PatchSite& site,
                     void* replacement,
@@ -173,8 +174,8 @@ int main(int argc, char** argv)
         return 2;
     }
 
-    // The loader knows this object by its file name, which is what the GOT
-    // lookup below matches by suffix.
+    // The loader knows this object by its file name, and the GOT lookup below
+    // matches that name by suffix.
     const std::string patchModulePath = argv[1];
     const std::string patchModuleName =
         patchModulePath.substr(patchModulePath.find_last_of('/') + 1);
@@ -203,7 +204,7 @@ int main(int argc, char** argv)
         return 6;
     }
 
-    // Where the compiler says this function may be patched.
+    // The site where the compiler says this function may be patched.
     runtime_agent::PatchSite site;
     std::string resolveError;
     if (!runtime_agent::resolvePatchSite(reinterpret_cast<void*>(&cube_step_builtin),
@@ -238,7 +239,8 @@ int main(int argc, char** argv)
         return 9;
     }
 
-    // An area holding anything but its reserved NOPs takes no gateway.
+    // An area that holds anything other than its reserved NOPs does not take a
+    // gateway.
     std::array<std::uint8_t, 20> occupied{};
     occupied.fill(0xCCU);
     runtime_agent::PatchSite occupiedSite;
@@ -252,7 +254,7 @@ int main(int argc, char** argv)
     }
 
     // Behind a CET landing pad the jump is indirect, so its destination has to
-    // be one too.
+    // begin with a landing pad too.
     runtime_agent::PatchSite cetSite;
     cetSite.entry = occupied.data();
     cetSite.patchAddress = occupied.data();
@@ -266,10 +268,10 @@ int main(int argc, char** argv)
         return 11;
     }
 
-    // A site whose own function has no landing pad, which nocf_check produces,
-    // in a build that tracks indirect branches. The gateway still reaches the
-    // replacement through an indirect jump, so the requirement comes from the
-    // build and not from the target's first four bytes.
+    // A site whose own function does not have a landing pad, as nocf_check
+    // produces, in a build that tracks indirect branches. The gateway still
+    // reaches the replacement through an indirect jump, so the requirement
+    // comes from the build and not from the target's first four bytes.
     runtime_agent::PatchSite padlessSite = cetSite;
     padlessSite.requiresEndbr64 = false;
     refusal.clear();
@@ -288,13 +290,13 @@ int main(int argc, char** argv)
         return 117;
     }
 
-    // A call into a library this build does not produce, redirected without a
+    // A call into a library not produced by this build, redirected without a
     // prepared area and without writing anyone's code.
     //
-    // This is the case the entry patcher cannot serve. Reserving space at a
-    // function's entry means building the object that defines it, and libc is
-    // not ours to build. The relocation is, because it belongs to the object
-    // doing the calling.
+    // The entry patcher does not serve this case: reserving space at a
+    // function's entry means building the object that defines the function,
+    // and this build does not build libc. The relocation is under the caller's
+    // control, because it belongs to the calling object.
     {
         std::string gotError;
         runtime_agent::GotSite site;
@@ -345,13 +347,14 @@ int main(int argc, char** argv)
             return 48;
         }
 
-        // The permissions the loader chose come back, whatever they were.
+        // The page's permissions chosen by the loader come back, whatever they
+        // were.
         //
         // This executable is bound eagerly, so its table is read-only once the
         // loader has finished. A module bound lazily keeps its table writable
-        // because the loader still has symbols to resolve into it, and handing
-        // that back read-only would fault the next call it tried to resolve.
-        // The patch module under test is the second kind.
+        // because the loader still has symbols to resolve into it, and a table
+        // left read-only would make the loader fault when it resolves the next
+        // call. The patch module under test is bound lazily.
         {
             runtime_agent::GotSite inModule;
             std::string moduleError;
@@ -374,7 +377,8 @@ int main(int argc, char** argv)
             }
         }
 
-        // Naming something the caller never calls has to say so, not guess.
+        // A request for a function not called by the caller has to be refused
+        // with an error, not answered with a guess.
         runtime_agent::GotSite absent;
         gotError.clear();
         if (runtime_agent::resolveGotSlot(runtime_agent::CallerQuery::byName(""),
@@ -387,21 +391,22 @@ int main(int argc, char** argv)
 
     runtime_agent::SingleThreadQuiescer quiet;
 
-    // A function with no space reserved at its entry, redirected by moving the
+    // A function without space reserved at its entry, redirected by moving the
     // instructions that were there.
     //
-    // The entry patcher needs an area the compiler set aside, so it reaches
-    // only what this build prepares. A call through the table needs the call to
-    // cross an object boundary, so it reaches only what is called from outside.
-    // A function called from inside its own object, built without the flag, is
-    // reachable by neither, and these fixtures are that.
+    // The entry patcher needs an area set aside by the compiler, so it reaches
+    // only the functions prepared by this build. A redirect through the table
+    // needs the call to cross an object boundary, so it reaches only the
+    // functions called from outside their object. A function called from
+    // inside its own object and built without the flag is reached by neither,
+    // and these fixtures are such functions.
     {
         std::string why;
         runtime_agent::ProloguePlan plan;
         const auto writer = runtime_agent::processTextWriter();
 
-        // Each refusal, checked before anything that writes, because a refusal
-        // arriving after the bytes changed would be no refusal at all.
+        // Each refusal is checked before anything writes, because a refusal
+        // that arrives after the bytes changed would not prevent the change.
         if (runtime_agent::planPrologueRelocation(
                 reinterpret_cast<void*>(&fixtureUndecodable), plan, why)
             || why.find("not one this decoder reads") == std::string::npos) {
@@ -420,8 +425,8 @@ int main(int argc, char** argv)
             return 79;
         }
 
-        // A direct jump in the opening is re-encoded, so what refuses this one
-        // is where it goes: strictly inside the bytes taken.
+        // A direct jump in the opening is re-encoded, so this one is refused
+        // because its destination is strictly inside the bytes taken.
         why.clear();
         if (runtime_agent::planPrologueRelocation(
                 reinterpret_cast<void*>(&fixtureOpensWithABranch), plan, why)
@@ -452,12 +457,13 @@ int main(int argc, char** argv)
 
         // An address inside a function is not that function's entry.
         //
-        // dladdr answers with the nearest symbol at or before an address, so
-        // asking about a byte partway into a function gets that function back
-        // and nothing says the caller pointed elsewhere. Planning on that
-        // answer would sweep the right body, take bytes from the entry, and
-        // write the jump there, none of which is what was asked for. One byte
-        // in is enough to tell the two apart.
+        // dladdr answers with the nearest symbol at or before an address, so a
+        // question about a byte partway into a function gets that function
+        // back, and the answer does not show that the caller pointed
+        // elsewhere. A plan built on that answer would sweep the right body,
+        // take bytes from the entry and write the jump there, and the request
+        // did not ask for any of that. One byte in is enough to tell the two
+        // apart.
         why.clear();
         {
             auto* const inside = reinterpret_cast<std::uint8_t*>(&fixtureAddsOne) + 1;
@@ -469,7 +475,7 @@ int main(int argc, char** argv)
             }
         }
 
-        // And a data symbol holds no instructions.
+        // A data symbol does not hold instructions either.
         why.clear();
         if (runtime_agent::planPrologueRelocation(
                 reinterpret_cast<void*>(&fixtureNotAFunction), plan, why)
@@ -479,21 +485,23 @@ int main(int argc, char** argv)
             return 107;
         }
 
-        // A function that leaves something in r11 among the bytes being moved
-        // still returns it.
+        // A function that leaves a value in r11 among the bytes being moved
+        // still returns that value.
         //
         // r11 is caller-saved, so a gateway at an entry may use it. The jump
         // back at the end of a copy is not at an entry: the instructions just
-        // copied are the function's own, and one of them putting a value in
-        // r11 that the rest of the function reads is this. A jump through r11
-        // there returns a different number with nothing crashing.
+        // copied are the function's own, and this fixture's copied
+        // instructions put a value in r11 that the rest of the function reads.
+        // A jump through r11 there would return a different number, and the
+        // process would not crash, so only the returned value shows the fault.
         {
             const int expected = fixtureKeepsAValueInR11();
             runtime_agent::ProloguePlan r11Plan;
             std::string r11Why;
-            // Required to plan, not tried. This fixture is written so it can be,
-            // so a refusal here is a regression in the planner and not a
-            // reason to skip the check the fixture exists for.
+            // The plan is required to succeed, not just tried. This fixture is
+            // written so that it can be planned, so a refusal here is a
+            // regression in the planner and not a reason to skip this
+            // fixture's check.
             if (!runtime_agent::planPrologueRelocation(
                     reinterpret_cast<void*>(&fixtureKeepsAValueInR11), r11Plan, r11Why)) {
                 std::cerr << "the r11 fixture could not be planned: " << r11Why << '\n';
@@ -550,10 +558,11 @@ int main(int argc, char** argv)
 
         // Forms that decode to a known length and still must not be moved.
         //
-        // A length the decoder is sure of does not make an instruction
-        // movable. XBEGIN is the one that matters: it shares its opcode with an
-        // ordinary move, and carries a distance to where the processor goes if
-        // the region aborts, so moving it sends an abort somewhere else.
+        // A length known for certain by the decoder does not make an
+        // instruction movable. XBEGIN is the case that matters: it shares its
+        // opcode with an ordinary move, and it contains a distance to the
+        // place where the processor goes if the region aborts, so moving it
+        // sends an abort somewhere else.
         {
             struct Form {
                 const char* name;
@@ -623,7 +632,7 @@ int main(int argc, char** argv)
             }
         }
 
-        // A plan that succeeds, and what it says about the site.
+        // A plan that succeeds, and its report about the site.
         why.clear();
         if (!runtime_agent::planPrologueRelocation(
                 reinterpret_cast<void*>(&fixtureAddsOne), plan, why)) {
@@ -635,8 +644,8 @@ int main(int argc, char** argv)
             return 54;
         }
         // A landing pad exists to be kept only where the build emits one. The
-        // fixtures carry one exactly when the build does, so this asks the same
-        // question of the plan that the build answers for the fixture.
+        // fixtures have one exactly when the build emits landing pads, so the
+        // plan must keep a landing pad exactly when the build emits them.
         const bool fixtureHasLandingPad = runtime_agent::processRequiresLandingPads();
         if (plan.keepsLandingPad != fixtureHasLandingPad) {
             std::cerr << "the plan disagrees with the build about whether this entry has a "
@@ -672,8 +681,8 @@ int main(int argc, char** argv)
         }
 
         // The copy runs the instructions that were at the entry and then
-        // continues into the rest of the body, so calling it is calling what
-        // the function did before.
+        // continues into the rest of the body, so calling the copy behaves
+        // like calling the function before the move.
         const auto original = reinterpret_cast<int (*)(int)>(moved.original);
         if (original(10) != 11) {
             std::cerr << "the copy of the prologue does not run the original behaviour\n";
@@ -691,13 +700,14 @@ int main(int argc, char** argv)
 
         // The same record, used a second time.
         //
-        // After the restore above, the entry holds the function's own bytes and
-        // not what installing wrote. This record no longer describes it. A
-        // restore that only checks its own fields would write the saved bytes
-        // over whatever holds the entry now, and report success. Here that is
-        // the original, so nothing visible breaks; the case worth refusing is
-        // the one where something else has claimed the entry in between, and
-        // the check that refuses this refuses that.
+        // After the restore above, the entry holds the function's own bytes
+        // and not the bytes written by the install, so this record does not
+        // describe the entry. A restore that only checked its own fields would
+        // write the saved bytes over the entry's current contents and report
+        // success. Here the current contents are the original, so the damage
+        // would not show; it would show when something else had claimed the
+        // entry in between, and the check that refuses this case also refuses
+        // that one.
         why.clear();
         if (runtime_agent::restoreRelocatedPrologue(moved, quiet, *writer, why)
             || why.find("no longer holds what installing wrote") == std::string::npos) {
@@ -710,13 +720,13 @@ int main(int argc, char** argv)
             return 109;
         }
 
-        // A restore that puts the bytes back and cannot put the permission
+        // A restore that puts the bytes back and fails to put the permission
         // back.
         //
         // The entry holds the function's own instructions again, so calling it
-        // runs the original. Reporting that as a failure would say the restore
-        // did not happen, and what is actually left is a page to make read-only
-        // again.
+        // runs the original. Reporting that as a failure would say that the
+        // restore did not happen, while the only thing left to do is to make a
+        // page read-only again.
         why.clear();
         {
             runtime_agent::ProloguePlan againPlan;
@@ -755,8 +765,8 @@ int main(int argc, char** argv)
                 return 123;
             }
 
-            // Put the permission back, so nothing after this runs with writable
-            // text.
+            // Put the permission back, so the rest of the test does not run
+            // with writable text.
             const std::uint8_t* const entry =
                 static_cast<const std::uint8_t*>(againPlan.patchAddress);
             std::vector<std::uint8_t> asFound(entry, entry + againPlan.takenBytes);
@@ -771,15 +781,14 @@ int main(int argc, char** argv)
         // An install that maps pages and then refuses gives them back.
         //
         // The copy is mapped before the entry is revalidated, so every refusal
-        // after that point has pages to return. Nothing reclaims them later:
-        // once an install succeeds the mapping is kept for the life of the
-        // process, because a replacement was handed the copy's address and a
-        // thread can be inside it. That makes the failure paths the only ones
-        // that can give anything back, and the only place a leak would go
-        // unnoticed.
+        // after that point has pages to return. The pages are not reclaimed
+        // later: once an install succeeds, the mapping is kept for the life of
+        // the process, because a replacement was handed the copy's address and
+        // a thread can be inside the copy. So only the failure paths give
+        // pages back, and a leak there would go unnoticed.
         //
-        // Staged by writing a byte into the body between planning and
-        // installing, which is what the body digest is compared for.
+        // The case is staged by writing a byte into the body between planning
+        // and installing; the body digest is compared to detect such a change.
         why.clear();
         {
             runtime_agent::ProloguePlan stalePlan;
@@ -796,8 +805,8 @@ int main(int argc, char** argv)
                 return 111;
             }
 
-            // Late in the body, past the bytes the plan takes, so what changes
-            // is the digest and not the opening.
+            // The byte is late in the body, past the bytes taken by the plan,
+            // so the change affects the digest and not the opening.
             auto* const body = static_cast<std::uint8_t*>(stalePlan.entry)
                 + stalePlan.functionBytes - 1U;
             const std::uint8_t was = *body;
@@ -829,9 +838,10 @@ int main(int argc, char** argv)
             }
         }
 
-        // An operand naming its address as a distance has to name the same
-        // address once moved. The copy sits somewhere else entirely, so an
-        // uncorrected distance would read whatever happens to be near it.
+        // An operand that gives its address as a distance has to give the same
+        // address once moved. The copy is somewhere else entirely, so an
+        // uncorrected distance would read whatever happens to be near the
+        // copy.
         why.clear();
         runtime_agent::ProloguePlan counterPlan;
         if (!runtime_agent::planPrologueRelocation(
@@ -877,14 +887,12 @@ int main(int argc, char** argv)
             return 68;
         }
 
-        // A replacement in a module the loader placed, which is the case this
+        // A replacement in a module placed by the loader, the case this
         // backend exists for.
         //
-        // The old entry jump named its destination as a thirty-two bit
-        // distance, so a module mapped terabytes away could not be reached and
-        // the request was refused for its distance. The entry now reads its
-        // destination from a word placed near itself, so where the replacement
-        // sits stops mattering.
+        // The entry reads its destination from a word placed near the entry,
+        // so the replacement can be anywhere: a thirty-two bit distance in the
+        // jump itself could not reach a module mapped terabytes away.
 #if defined(FAR_REPLACEMENT_MODULE)
         {
             void* const far = ::dlopen(FAR_REPLACEMENT_MODULE, RTLD_NOW | RTLD_LOCAL);
@@ -900,9 +908,10 @@ int main(int argc, char** argv)
                 return 81;
             }
 
-            // The distance is the reason this test exists, so it is measured
-            // and not assumed. A module close enough to reach would make
-            // everything below pass without exercising anything.
+            // The distance is the reason for this test, so the test measures
+            // it and does not assume it. A module close enough for a
+            // thirty-two bit distance would make everything below pass without
+            // exercising the far case.
             const auto entryAt =
                 reinterpret_cast<std::intptr_t>(&fixtureAddsOne);
             const auto replacementAt = reinterpret_cast<std::intptr_t>(farAddsOne);
@@ -958,11 +967,11 @@ int main(int argc, char** argv)
                 return 89;
             }
 
-            // The same entry driven by PatchManager, which is what owns
-            // generations, checks who releases what, and allows a release out
-            // of order. An entry with no prepared area now leaves the same
-            // arrangement a prepared one does, so all of that is the same code
-            // and this proves it runs.
+            // PatchManager manages the same entry: it owns generations, checks
+            // which owner releases which binding, and allows a release out of
+            // order. An entry without a prepared area ends up with the same
+            // arrangement as a prepared entry, so all of that runs the same
+            // code, and this case shows that the code runs.
             auto* const farCounter = reinterpret_cast<int (*)(void)>(::dlsym(far, "farCounter"));
             auto* const farChained =
                 reinterpret_cast<int (*)(void)>(::dlsym(far, "farCounterChained"));
@@ -1002,11 +1011,11 @@ int main(int argc, char** argv)
                 return 94;
             }
 
-            // The jump written at the entry reads its destination from a
-            // word, so it is an indirect branch. Where the build asks for
-            // landing pads, a replacement that does not begin with one faults
-            // on a machine enforcing them, and refusing is the only way to say
-            // so before it runs.
+            // The jump written at the entry reads its destination from a word,
+            // so it is an indirect branch. Where the build asks for landing
+            // pads, a replacement that does not begin with one faults on a
+            // machine that enforces them, so the planner refuses such a
+            // replacement before it runs.
             if (counterPlan.keepsLandingPad) {
                 runtime_agent::PatchBinding padless;
                 std::string padError;
@@ -1032,15 +1041,15 @@ int main(int argc, char** argv)
                 return 96;
             }
 
-            // What a binding reports as the original is the copy of the moved
-            // instructions, which runs what the function did.
+            // A binding reports the copy of the moved instructions as the
+            // original, and the copy behaves like the original function.
             if (reinterpret_cast<int (*)(void)>(farBinding.original)() != 42) {
                 std::cerr << "the original a binding names does not run the function\n";
                 return 104;
             }
 
-            // A replacement bound over another chains by calling what it
-            // displaced, which is the one underneath it and not the copy.
+            // A replacement bound over another chains by calling the displaced
+            // binding: the one underneath it, not the copy.
             runtime_agent::PatchBinding chainedBinding;
             if (!relocated.bind(reinterpret_cast<void*>(farChained), 8, chainedBinding, why)) {
                 std::cerr << "binding over an existing replacement failed: " << why << '\n';
@@ -1053,8 +1062,9 @@ int main(int argc, char** argv)
                 return 98;
             }
 
-            // Released in the order they were not bound, and by owners that do
-            // not hold them.
+            // The bindings are released out of the order of binding, and the
+            // first attempt comes from an owner that does not hold the
+            // binding.
             if (relocated.unbind(chainedBinding.id, 7, why) || why.empty()) {
                 std::cerr << "an owner released a binding it does not hold\n";
                 return 99;
@@ -1101,8 +1111,8 @@ int main(int argc, char** argv)
         }
 
         // Only under CET is a destination without a landing pad unreachable.
-        // Where the site does not require one, any address is a valid target
-        // and there is nothing here to refuse.
+        // Where the site does not require one, any address is a valid target,
+        // so the case is not refused.
         if (site.requiresEndbr64) {
             std::array<std::uint8_t, 8> notALandingPad{};
             notALandingPad.fill(0x90U);
@@ -1118,7 +1128,7 @@ int main(int argc, char** argv)
             }
         }
 
-        // Nothing was written, so the function still is what it was.
+        // The refusal did not write anything, so the function is unchanged.
         const CubeStepOutput untouched = cube_step_builtin(&input);
         if (!approximatelyEqual(untouched.angle_degrees, before.angle_degrees)) {
             std::cerr << "a refused replacement changed what the function does\n";
@@ -1126,9 +1136,9 @@ int main(int argc, char** argv)
         }
     }
 
-    // With a thread nobody can account for, refusing is the answer, and the
-    // entry has to be exactly as it was afterwards. A caller acts on this by
-    // installing earlier, so the refusal is worth more than a write would be.
+    // When a thread cannot be accounted for, the install refuses, and the
+    // entry has to be exactly as it was afterwards. A caller acts on the
+    // refusal by installing earlier, so a refusal is more useful than a write.
     {
         std::atomic<bool> keepRunning{true};
         std::thread worker([&keepRunning] {
@@ -1229,7 +1239,7 @@ int main(int argc, char** argv)
         return 20;
     }
 
-    // The gateway stays. Rolling back is a store naming the continuation, and
+    // The gateway stays. Rolling back stores the continuation's address, and
     // the original runs again through an entry that is still rewritten.
     if (!patches.unbind(first.id, 1, error)) {
         std::cerr << "unbind failed: " << error << '\n';
@@ -1246,7 +1256,7 @@ int main(int argc, char** argv)
         return 23;
     }
 
-    // Selecting again writes no code at all.
+    // Selecting again does not write any code.
     runtime_agent::PatchBinding second;
     if (!installAndBind(patches, site, reinterpret_cast<void*>(patch->step), 1, quiet, second, error)) {
         std::cerr << "rebinding failed: " << error << '\n';
@@ -1294,7 +1304,8 @@ int main(int argc, char** argv)
               << " selected and deselected through a permanent gateway; the GOT and"
                  " relocated-prologue checks passed; an unaccounted-thread refusal changed"
                  " nothing\n";
-    // Intentionally do not dlclose: the running app follows the same policy.
+    // Intentionally do not dlclose: the running application does not unload
+    // modules either.
     return 0;
 #endif
 }
