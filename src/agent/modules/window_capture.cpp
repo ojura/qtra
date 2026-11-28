@@ -1,32 +1,34 @@
-// Captures a top-level window of the application the agent runs in, to an
-// image file the caller names or as PNG bytes in the reply. It works on any
-// Qt application and names none.
+// Captures a top-level window of the agent's application, either to an image
+// file at a path given by the caller or as PNG bytes in the reply. It works
+// with any Qt application and does not refer to a particular one.
 //
-// A request picks the window by its object name, {"window": "<name>"}, among
-// the top-level widgets and then the top-level windows; without a name it
-// takes the active window, or else the largest visible top-level one.
-// {"path": "<file>"} writes the image there, in the format the file's suffix
-// names; {"bytes": true} answers it as base64 PNG under "png". Either way the
-// reply names the window and gives its size in logical pixels, the image's
-// size in device pixels and the device pixel ratio.
+// A request selects the window by its object name, {"window": "<name>"},
+// first among the top-level widgets and then among the top-level windows.
+// Without a name, the module takes the active window, or else the largest
+// visible top-level window. {"path": "<file>"} writes the image to that file,
+// in the format given by the file's suffix; {"bytes": true} returns it as
+// base64 PNG under "png". Either way, the reply contains the window's object
+// name, its size in logical pixels, the image's size in device pixels and the
+// device pixel ratio.
 //
 // A widget window is captured by painting it into a pixmap (QWidget::grab),
-// which includes what OpenGL widgets render; a window with no widget is
-// captured from the screen (QScreen::grabWindow). Both draw the window, so a
-// capture runs on the GUI thread, which the gui executor its descriptor
-// declares gives it, and not while a widget is drawing (qtra::drawingWidget,
-// painting.h), which it refuses with the reason.
+// and the pixmap includes the output of the window's OpenGL widgets. A window
+// without a widget is captured from the screen (QScreen::grabWindow). Both
+// ways draw the window, so a capture runs on the GUI thread (the module
+// declares the gui executor in its descriptor), and it is refused, with the
+// reason, while a widget is drawing (qtra::drawingWidget, painting.h).
 //
 // QWidget::grab() draws each OpenGL widget in the window through the widget's
-// grabFramebuffer() (in Qt 6.9.3, QWidgetPrivate::drawWidget asks a widget that
-// renders to a texture for its framebuffer's image and paints that), which
-// runs the widget's paintGL() outside any paint event and returns with the
-// widget's context current. The capture puts back the context that was current
-// before (qtra::CurrentContextScope, current_context.h).
+// grabFramebuffer(): in Qt 6.9.3, QWidgetPrivate::drawWidget asks a widget
+// that renders to a texture for its framebuffer's image and paints that image.
+// grabFramebuffer() runs the widget's paintGL() outside any paint event and
+// returns with the widget's context current. The capture puts back the
+// context that was current before (qtra::CurrentContextScope,
+// current_context.h).
 //
 // The module follows the agent's module conventions (module_handover.h): it
 // records its installed generation in the host's stash, and drops that record
-// on release. It keeps no other state.
+// on release. That record and the `installed` flag are its only state.
 #include "agent/agent_abi.h"
 #include "agent/current_context.h"
 #include "agent/module_handover.h"
@@ -50,10 +52,10 @@ namespace {
 constexpr const char* name = "window capture";
 bool installed = false;
 
-// Why a capture must not run now, or an empty string. The host runs the
-// module on the GUI thread, from the event loop; a widget is drawing there
-// only when a paint spins an event loop of its own, and a capture would then
-// draw that widget again inside its paint.
+// Returns the reason why a capture must not run now, or an empty string. The
+// host runs the module on the GUI thread, from the event loop. A widget is
+// drawing at that point only when a paint runs an event loop of its own, and a
+// capture would then draw that widget again inside its paint.
 QByteArray refusal()
 {
     if (QWidget* drawing = qtra::drawingWidget())
@@ -63,7 +65,8 @@ QByteArray refusal()
 
 struct Target { QWidget* widget = nullptr; QWindow* window = nullptr; QString name; };
 
-// The windows a request can name, for the error that lists them.
+// The object names of the visible top-level widgets and windows, for the error
+// that lists them when the requested window is not found.
 QStringList names()
 {
     QStringList all;

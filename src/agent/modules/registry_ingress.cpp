@@ -10,9 +10,11 @@
 #include <vector>
 
 namespace {
-// The existing command layer API calls these handlers on the agent thread.
-// The executor and its posted finish remain tracked by the host's own
-// operationsInProgress. A closed request layer does not establish that drain.
+// The host calls these handlers on the agent's thread, through its command
+// layers (command_install). A forwarded request that starts work on an
+// executor posts its completion later, and the host tracks that work in its
+// own operationsInProgress, not here. Closing these layers stops new requests,
+// but does not show that the work already started has drained.
 struct Ingress {
     decltype(RuntimeAgentHost::command_answer) answer = nullptr;
     decltype(RuntimeAgentHost::command_continue) forward = nullptr;

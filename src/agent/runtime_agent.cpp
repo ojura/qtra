@@ -50,8 +50,8 @@ namespace {
 
 constexpr qsizetype maximumRequestBytes = 1024 * 1024;
 constexpr qsizetype maximumUnsafeTransferBytes = 64 * 1024;
-// How many events one event.history answer holds when the request names no
-// limit; a client reads the rest with afterSequence.
+// The number of events in one event.history answer when the request does not
+// give a limit; a client reads the rest with afterSequence.
 constexpr int defaultHistoryPage = 256;
 constexpr double maximumExactJsonInteger = 9'007'199'254'740'991.0;
 
@@ -260,8 +260,9 @@ RuntimeAgent::RuntimeAgent(QObject* root,
     setObjectName(QStringLiteral("runtimeAgent"));
     m_monotonicClock.start();
     registerCoreCommands();
-    // Coalesces the stash file's writes: at most one per interval, and only
-    // when a persisted entry changed. It runs once stash.persist names a file.
+    // Combines the stash file's writes: at most one write per interval, and only
+    // when a persisted entry changed. The timer runs once stash.persist has set
+    // a file.
     m_stashWrite.setInterval(RUNTIME_AGENT_STASH_WRITE_INTERVAL_MS);
     connect(&m_stashWrite, &QTimer::timeout, this, [this] {
         if (m_stashDirty.exchange(false)) writeStashFile();
@@ -284,17 +285,18 @@ RuntimeAgent::RuntimeAgent(QObject* root,
 
 RuntimeAgent::~RuntimeAgent()
 {
-    // A clean exit leaves the stash file as current as the stash.
+    // On a clean exit, the stash file is brought up to date with the stash.
     m_stashWrite.stop();
     if (m_stashDirty.exchange(false)) writeStashFile();
-    // Stop new native callbacks and executor work, then wait until anything that
-    // already entered has stopped using agent-owned state.
+    // Stop new native callbacks and executor work, then wait until the calls
+    // that already entered have stopped using the agent's state.
     m_callbackLifetime->stop();
 
     // Accepted sockets are QObject children of this agent, so QObject deletes
-    // them after the agent's members. Each socket aborts on the way out and emits
-    // disconnected, which would reach removeClient after m_clients was gone. Cut
-    // those connections while every member is still alive.
+    // them after the agent's members. Each socket aborts while it is deleted and
+    // emits disconnected, and that signal would reach removeClient after
+    // m_clients was destroyed. The connections are cut here, while every member
+    // is still alive.
     for (auto iterator = m_clients.cbegin(); iterator != m_clients.cend(); ++iterator) {
         disconnect(iterator.key(), nullptr, this, nullptr);
     }
@@ -310,7 +312,8 @@ RuntimeAgent::~RuntimeAgent()
     m_boundSocket.reset();
 
     // The pathname may have been unlinked and reused while this server was
-    // alive. Remove it only when it still names the socket this instance bound.
+    // alive. Remove it only when it is still the socket bound by this instance
+    // (the same device and inode).
     if (boundSocket.has_value()) {
         const QByteArray encodedPath = QFile::encodeName(boundSocket->path);
         struct stat current {};
@@ -360,9 +363,10 @@ bool RuntimeAgent::start(QString& error)
         return false;
     }
 
-    // Only a filesystem socket that definitively has no listener may be removed.
-    // A timeout or resource error says nothing about whether a live server owns
-    // it, and unlinking a non-socket would destroy somebody else's file.
+    // Only a filesystem socket that definitely has no listener may be removed.
+    // A timeout or a resource error does not show whether a live server owns the
+    // socket, and unlinking something that is not a socket would destroy another
+    // program's file.
     struct stat endpointStatus {};
     if (::lstat(encodedSocketName.constData(), &endpointStatus) == 0) {
         if (!S_ISSOCK(endpointStatus.st_mode)) {
@@ -441,8 +445,9 @@ bool RuntimeAgent::start(QString& error)
         }
     };
 
-    // The node exists before listen, so setting 0600 here admits no connection
-    // under broader umask-derived permissions.
+    // The node exists before listen() is called, so setting its mode to 0600
+    // here gives the node that mode before it can accept a connection, whatever
+    // broader permissions the umask gave it.
     if (::chmod(encodedSocketName.constData(), S_IRUSR | S_IWUSR) != 0) {
         error = failedCall("chmod(runtime-agent socket)", errno);
         (void)::close(listener);
@@ -499,8 +504,9 @@ void RuntimeAgent::publishEvent(const QString& name, const QJsonObject& data)
     };
 
     // Every event is kept for the life of the process, so event.history can
-    // answer what happened since any sequence number. Its line is written once,
-    // counted for hello's eventHistory, and sent as it is to each subscriber.
+    // return the events since any sequence number. The event's line is
+    // serialized once, counted for hello's eventHistory, and sent unchanged to
+    // each subscriber.
     QByteArray line = QJsonDocument(message).toJson(QJsonDocument::Compact);
     line.append('\n');
     m_eventHistoryBytes += line.size();
@@ -573,12 +579,13 @@ void RuntimeAgent::readClient(QLocalSocket* socket)
         }
     }
 
-    // A handler can run a nested event loop, and anything can happen inside it:
-    // this client can disconnect, others can connect, and this one can send
-    // more lines, which reach this function again. So the client is looked up
-    // afresh for every line, never through an iterator held across a handler,
-    // which an insert into m_clients would invalidate; and removeClient leaves
-    // the socket itself alive until the outermost handler has returned.
+    // A handler can run a nested event loop. Inside it, this client can
+    // disconnect, other clients can connect, and this client can send more
+    // lines, and those lines reach this function again. So the client is looked
+    // up again for every line, and not through an iterator held across a
+    // handler, because an insert into m_clients would invalidate the iterator;
+    // and removeClient keeps the socket alive until the outermost handler has
+    // returned.
     ++m_dispatchDepth;
     while (true) {
         auto iterator = m_clients.find(socket);
@@ -608,13 +615,15 @@ void RuntimeAgent::readClient(QLocalSocket* socket)
 void RuntimeAgent::removeClient(QLocalSocket* socket)
 {
     m_clients.remove(socket);
-    // A handler further up the stack may still hold this socket, waiting in a
-    // nested event loop to send its reply. deleteLater() does not protect it:
-    // Qt runs a deferred delete in the event loop that asked for it, and a
-    // modal dialog's loop is one. Deleting it then is what crashed the
-    // application when the About box was opened over the socket, its client
-    // gave up waiting, and the dialog was closed. It is no longer a client, so
-    // a reply sent to it is dropped; it is deleted once the handlers are done.
+    // A handler further up the stack may still hold this socket while it waits
+    // in a nested event loop to send its reply. deleteLater() does not protect
+    // the socket: Qt runs a deferred delete in the event loop that requested
+    // it, and a modal dialog's loop is such a loop. When a request opens a modal
+    // dialog and its client disconnects while the dialog is shown, the socket
+    // would be deleted inside the dialog's loop, and the handler would then use
+    // a deleted socket after the dialog closes. The socket has been removed
+    // from m_clients, so a reply sent to it is dropped, and it is deleted once
+    // the handlers have returned.
     if (m_dispatchDepth > 0) {
         m_closedWhileDispatching.append(socket);
         return;
@@ -644,13 +653,15 @@ void RuntimeAgent::handleLine(QLocalSocket* socket, const QByteArray& line)
     dispatchRequest(socket, requestId, command, parameters);
 }
 
-// One entry per command the core answers itself, and the only place that set is
-// written down. help enumerates the table instead of restating it, so a command
-// cannot be reachable but undiscoverable, or listed with no handler behind it.
+// Registers one entry for every command that the core answers itself, except
+// snippet.replace: dispatchRequest registers that command when a request first
+// asks for it or for help. help lists the commands from the table, so every
+// command that can be reached is listed, and every listed command has a
+// handler.
 //
-// An application's commands land in the same table through registerCommand, so
-// they answer to the same dispatch and the same two refusals, and help lists
-// them beside these.
+// An application's commands go into the same table through registerCommand, so
+// the same dispatch and the same two refusals apply to them, and help lists
+// them beside the core's commands.
 void RuntimeAgent::registerCoreCommands()
 {
     const auto add = [this](const char* name,
@@ -725,9 +736,9 @@ bool RuntimeAgent::registerCommand(QString name,
 
 bool RuntimeAgent::registerExecutor(QString name, SnippetExecutor executor)
 {
-    // "gui" and "object" are the core's own, and the empty name is what a
-    // request that says nothing falls back to, so none is an application's to
-    // take.
+    // "gui" and "object" are the core's executors, and a request that does not
+    // specify an executor falls back to the empty name, so an application may
+    // not register any of these three names.
     if (name.isEmpty() || !executor || name == QStringLiteral("gui")
         || name == QStringLiteral("object") || m_executors.contains(name)) {
         return false;
@@ -776,17 +787,19 @@ void RuntimeAgent::dispatchRequest(QLocalSocket* socket,
                                    const QString& command,
                                    const QJsonObject& parameters)
 {
-    // A delivery can add this operation to a host whose command table already
-    // exists and whose candidates were loaded earlier. Install its handler
-    // before either discovery or invocation, without loading a module again.
+    // A delivery can add this command to a host whose command table already
+    // exists and whose candidate modules were loaded earlier. The handler is
+    // installed here, before help lists the command or a request invokes it,
+    // without loading a module again.
     const auto replace = QStringLiteral("snippet.replace");
     if (command == replace || command == QStringLiteral("help")) {
         (void)registerCommand(replace, {QStringLiteral("pairs"), QStringLiteral("apply")},
             [this](Client client, const QJsonValue& id, const QJsonObject& args) { replaceSnippets(client, id, args); });
     }
-    // Modules' layers on this command (command_install), asked before the
-    // host's own handler. What a command reads is its host entry's list, or,
-    // for a command a module added, the list of the layer that added it.
+    // The modules' layers on this command (command_install) are asked before
+    // the host's own handler. The parameters of a command are those listed in
+    // its host entry, or, for a command added by a module, those listed by the
+    // layer that added it.
     std::vector<CommandLayer> layers;
     const CommandLayer* adding = nullptr;
     for (const CommandLayer& layer : m_commandLayers) {
@@ -838,10 +851,10 @@ void RuntimeAgent::dispatchRequest(QLocalSocket* socket,
         if (command != entry.name) {
             continue;
         }
-        // A parameter nobody reads makes a request that succeeds and does
-        // nothing, and the caller cannot tell the difference from one that
-        // worked. Refusing turns that into a failure the first time it is
-        // sent.
+        // A parameter that the handler does not read would make a request
+        // succeed without doing the requested work, and the caller could not
+        // tell it from a request that worked. Refusing the parameter makes the
+        // request fail the first time it is sent.
         for (auto it = parameters.begin(); it != parameters.end(); ++it) {
             if (!entry.parameters.contains(it.key())) {
                 sendError(socket, requestId, QStringLiteral("unknown_parameter"),
@@ -862,8 +875,10 @@ void RuntimeAgent::dispatchRequest(QLocalSocket* socket,
 void RuntimeAgent::dispatchToLayers(LayeredRequest& request, const QJsonObject& parameters)
 {
     if (request.next == 0) {
-        // Below every layer: the host's own handler, which answers itself,
-        // now or later, or nothing when a module added the command.
+        // Below every layer is the host's own handler, and it answers the
+        // request itself, now or later. A command added by a module does not
+        // have a host handler, and its request is answered with the error
+        // command_unanswered.
         request.answered = true;
         for (const CommandEntry& entry : m_commands) {
             if (entry.name == request.name) {
@@ -893,8 +908,9 @@ void RuntimeAgent::handleHelp(QLocalSocket* socket,
                                  const QJsonValue& requestId,
                                  const QJsonObject& parameters)
 {
-    // The names, or with detail each command with what it reads, whether the
-    // host handles it, and every module's layer on it with its owner.
+    // Answers with the command names, or, with detail, with each command's
+    // parameters, whether the host handles it, and every module's layer on it
+    // with the layer's owner.
     sendSuccess(socket, requestId,
                 parameters.value(QStringLiteral("detail")).toBool() ? commandDetail()
                                                                     : commandList());
@@ -995,16 +1011,17 @@ void RuntimeAgent::handleObjectSet(QLocalSocket* socket,
         }
         written = property.write(object, value);
     } else {
-        // A JSON null clears a dynamic property: QObject removes one that is
-        // set to an invalid QVariant, while QJsonValue::toVariant() of a null
-        // gives a valid variant holding nullptr, which would keep it.
+        // A JSON null clears a dynamic property. QObject removes a dynamic
+        // property that is set to an invalid QVariant, but
+        // QJsonValue::toVariant() of a null gives a valid variant that holds
+        // nullptr, and setting that variant would keep the property.
         const QJsonValue requested = parameters.value(QStringLiteral("value"));
         const bool clearing = requested.isNull();
         (void)object->setProperty(propertyUtf8.constData(),
                                   clearing ? QVariant() : requested.toVariant());
         // QObject::setProperty() returns false both when it creates a
         // dynamic property and when it removes one, so the outcome is read
-        // from the object's list of dynamic properties instead.
+        // from the object's list of dynamic properties.
         written = object->dynamicPropertyNames().contains(propertyUtf8) != clearing;
     }
     if (!written) {
@@ -1134,10 +1151,10 @@ void RuntimeAgent::handleEventHistory(QLocalSocket* socket,
         return;
     }
 
-    // Sequence numbers rise through the history, with gaps where a number went
-    // to an event that is not kept (agent.connected, sent only to the client
-    // that connected), so the first event after afterSequence is found by
-    // bisection.
+    // Sequence numbers increase through the history, with gaps where a number
+    // was given to an event that is not kept (agent.connected is sent only to
+    // the client that connected), so the first event after afterSequence is
+    // found by bisection.
     QJsonArray events;
     const auto first = std::partition_point(
         m_eventHistory.cbegin(), m_eventHistory.cend(), [afterSequence](const QJsonObject& event) {
@@ -1171,8 +1188,8 @@ void RuntimeAgent::handlePatchEntries(QLocalSocket* socket,
     sendSuccess(socket, requestId, runtime_agent::PatchService::instance().entries());
 }
 
-// An operator releasing bindings without their modules' help: by id, or every
-// binding on one entry, named by its dynamic symbol or its address.
+// Lets an operator release bindings without their modules: by id, or every
+// binding on one entry, identified by its dynamic symbol or its address.
 void RuntimeAgent::handlePatchRelease(QLocalSocket* socket,
                                       const QJsonValue& requestId,
                                       const QJsonObject& parameters)
@@ -1248,8 +1265,8 @@ void RuntimeAgent::handlePatchCheck(QLocalSocket* socket,
     }
     QJsonArray result;
     for (const QJsonValue& value : symbols.toArray()) {
-        // A name, an address, or a name in one object, picked by offset among
-        // several local functions of that name.
+        // Each element is a name, an address, or a name in one object, where
+        // the offset selects one of several local functions with that name.
         result.append(runtime_agent::PatchService::instance().checkNamed(value));
     }
     sendSuccess(socket, requestId, result);
@@ -1400,7 +1417,8 @@ void RuntimeAgent::replaceSnippets(Client client, const QJsonValue& requestId, c
         selections.push_back({next, runtime, hostFor(next, nullptr)});
     }
     if (apply) {
-        // No event processing between validation and the last selection.
+        // Events are not processed between the validation and the last
+        // selection.
         for (auto& selection : selections) {
             auto* module = selection.incoming;
             const ModuleRegistry::Borrow::NativeCall native(borrow, ModuleRegistry::selected(m_modules).slot(module->id));
@@ -1436,9 +1454,10 @@ void RuntimeAgent::handleSnippetRun(QLocalSocket* socket,
         return;
     }
 
-    // A module that declares its executor in its descriptor runs there: a
-    // request that names none gets it, and one that names another is refused,
-    // since running a widget-building module under render corrupts the heap.
+    // A module that declares its executor in its descriptor runs on that
+    // executor: a request that does not specify an executor gets the declared
+    // one, and a request that specifies another one is refused, because
+    // running a module that builds widgets under render corrupts the heap.
     namespace declared = runtime_agent::declared_executor;
     QString executor = parameters.value(QStringLiteral("executor")).toString();
     if (!module->declaredExecutor.isEmpty()) {
@@ -1496,26 +1515,27 @@ void RuntimeAgent::handleSnippetRelease(QLocalSocket* socket,
                   QStringLiteral("snippet module was not found"));
         return;
     }
-    // A module that declares no release is answering, not failing. The
-    // caller needs to tell that apart from a release that ran and broke,
-    // which is the whole reason this is a declaration and not a convention.
+    // A module with a null release declares that it does not need one, and
+    // the error no_release_declared reports that declaration and not a failure.
+    // The caller can tell it apart from a release that ran and broke, and that
+    // distinction is the reason for declaring a release in the descriptor.
     if (!module->declaresRelease()) {
         sendError(socket, requestId, QStringLiteral("no_release_declared"),
                   QStringLiteral("this module declares no release entry point"));
         return;
     }
 
-    // Release has to run where install ran: an event filter on a
-    // worker-thread object comes off under that object's thread, and GL
-    // teardown needs the context current.
-    // Preference order: what the caller said, then where the module last
-    // ran successfully, then where it last ran at all. The third exists
-    // because a run that installs and then fails records no success while
-    // leaving state behind, and its attempt is the only place that state
-    // can safely be torn down from. Reported so a caller can tell which
-    // was used without having to assume.
-    // A declared executor comes before everything else, and a request naming
-    // another is refused, as for snippet.run.
+    // A release has to run where the install ran: an event filter on a
+    // worker-thread object is removed on that object's thread, and GL teardown
+    // needs the context current. The executor is chosen in this order: the
+    // executor declared by the module, then the one in the request, then the
+    // executor of the module's last successful run, then the executor of its
+    // last attempted run. A request that specifies an executor other than the
+    // declared one is refused, as for snippet.run. The last step exists
+    // because a run that installs and then fails does not record a success but
+    // leaves state behind, and that state can then be torn down safely only on
+    // the executor of that attempt. The answer reports the choice
+    // (executorSource), so a caller can tell which executor was used.
     const bool executorGiven = parameters.contains(QStringLiteral("executor"));
     QString executor;
     QString executorSource;
@@ -1561,11 +1581,11 @@ void RuntimeAgent::handleSnippetRelease(QLocalSocket* socket,
                 return;
             }
         } else {
-            // Follows whichever record supplied the executor, so an
-            // attempted release carries the target that attempt used. A
-            // recorded target can be gone by now: say so instead of quietly
-            // running the release somewhere else, because where it
-            // runs is the caller's decision to make.
+            // The target comes from the record that supplied the executor, so
+            // a release that uses the attempt's executor also uses the
+            // attempt's target. A recorded target may be gone by now; the
+            // release then reports that and does not run on another target,
+            // because the caller decides where a release runs.
             target = executorSource == QStringLiteral("attempted")
                 ? module->lastAttemptedTarget.data()
                 : module->lastTarget.data();
@@ -1650,9 +1670,9 @@ void RuntimeAgent::handleStashPersist(QLocalSocket* socket,
                                       const QJsonValue& requestId,
                                       const QJsonObject& parameters)
 {
-    // The application names the file. A host its launcher has just started,
-    // after a crash, takes the entries back first (restore true); a host that
-    // was already running keeps its own and writes them there.
+    // The application chooses the file. A host just started by its launcher
+    // after a crash takes the entries back first (restore true); a host that
+    // was already running keeps its own entries and writes them to the file.
     const QString path = parameters.value(QStringLiteral("path")).toString();
     if (path.isEmpty() || !QFileInfo(path).isAbsolute()) {
         sendError(socket, requestId, QStringLiteral("invalid_parameter"),
@@ -1686,8 +1706,8 @@ QJsonObject RuntimeAgent::restoreStashFile(const QString& path)
         file.close();
         const QJsonValue entries = document.object().value(QStringLiteral("entries"));
         if (!entries.isArray()) {
-            // Kept beside the new file, which the next write would otherwise
-            // put in its place.
+            // The unreadable file is kept beside the new file, with the suffix
+            // .unreadable, because the next write would otherwise replace it.
             unreadable.append(path);
             QFile::remove(path + QStringLiteral(".unreadable"));
             QFile::rename(path, path + QStringLiteral(".unreadable"));
@@ -1759,13 +1779,14 @@ void RuntimeAgent::handleSymbolResolve(QLocalSocket* socket,
     const QString object = parameters.value(QStringLiteral("object")).toString();
     void* address = nullptr;
     if (object.isEmpty() && !parameters.contains(QStringLiteral("offset"))) {
-        // Any dynamic symbol, data as well as functions.
+        // Looks up any dynamic symbol, data as well as functions.
         ::dlerror();
         address = ::dlsym(RTLD_DEFAULT, name.constData());
     }
     if (address == nullptr) {
-        // A function by the one rule patch targets are named by, which also
-        // reads the .symtab.
+        // Otherwise looks up a function by the rule that resolves patch
+        // targets (PatchService::targetFrom), and that rule also reads the
+        // .symtab.
         QString unknown;
         address = runtime_agent::PatchService::targetFrom(
             parameters.value(QStringLiteral("name")), parameters.value(QStringLiteral("object")),
@@ -2005,31 +2026,32 @@ QJsonObject RuntimeAgent::coreHello()
         {QStringLiteral("compiler"), QString::fromLatin1(__VERSION__)},
         {QStringLiteral("optimizedBuild"), optimizedBuild},
         {QStringLiteral("unsafeEnabled"), m_unsafeEnabled},
-        // The build a module has to have been compiled against for the loader
-        // to accept it, readable without loading anything.
+        // The GNU build id of this process's executable. It identifies one
+        // build of the host, and the build's coverage manifest is in a file
+        // named after it.
         {QStringLiteral("buildId"), runtime_agent::hostBuildId()},
-        // The commit the binary was built from, and the files it compiled that
-        // were not that commit's, from its own interface record
+        // The binary's source commit, and the compiled files whose content
+        // differs from that commit's, from the binary's own interface record
         // (tools/module_interface.py, "revision"); null for a binary recorded
         // outside a git checkout.
         {QStringLiteral("builtFrom"), runtime_agent::hostBuiltFrom().isEmpty()
              ? QJsonValue() : QJsonValue(runtime_agent::hostBuiltFrom())},
-        // Where this process reads what its build decided about replacing each
-        // function, and beside it the build's inline graph: the one place
-        // tools learn it from.
+        // The path of the coverage manifest: the file with the build's decision
+        // about replacing each function, and the build's inline graph beside
+        // it. Tools learn the path only from this field.
         {QStringLiteral("coverageManifest"),
          runtime_agent::coverageManifestPath(runtime_agent::hostBuildId())},
-        // The stash file stash.persist named, and the entries it held that
+        // The stash file set by stash.persist, and the entries in it that
         // could not be read back.
         {QStringLiteral("stash"), QJsonObject{
             {QStringLiteral("file"), m_stashFile},
             {QStringLiteral("unreadable"), QJsonArray::fromStringList(m_stashUnreadable)},
         }},
-        // The history event.history answers from, which keeps every event: how
-        // many, the first and last sequence number, and the bytes of their
-        // lines as published.
-        // Every snippet operation started and not finished.
+        // Every snippet operation that started and has not finished.
         {QStringLiteral("operationsInProgress"), operationsInProgress()},
+        // The history that event.history answers from, and that keeps every
+        // event: the number of events, the first and the last sequence number,
+        // and the total size in bytes of their lines as published.
         {QStringLiteral("eventHistory"), QJsonObject{
             {QStringLiteral("events"), static_cast<qint64>(m_eventHistory.size())},
             {QStringLiteral("firstSequence"), m_eventHistory.isEmpty()
@@ -2038,9 +2060,10 @@ QJsonObject RuntimeAgent::coreHello()
                  ? QJsonValue() : m_eventHistory.last().value(QStringLiteral("sequence"))},
             {QStringLiteral("bytes"), m_eventHistoryBytes},
         }},
-        // The trap gateways as a whole (trap_gateway.h): the sites the handler
-        // knows, the traps taken at all of them, and whether SIGTRAP still
-        // reaches the gateways' handler, read now.
+        // Totals for all trap gateways (trap_gateway.h): the number of sites
+        // known to the handler, the traps taken at all of them, and whether
+        // SIGTRAP still reaches the gateways' handler, read at the time of the
+        // request.
         {QStringLiteral("trapGateways"), [] {
              const runtime_agent::TrapGatewayTotals totals = runtime_agent::trapGatewayTotals();
              return QJsonObject{
@@ -2137,10 +2160,12 @@ RuntimeAgent::ModuleContext* RuntimeAgent::contextForModule(const LoadedModule* 
         return nullptr;
     }
     auto& registry = ModuleRegistry::selected(m_modules);
-    // A legacy agent can still have entries in its context cache. Find the
-    // allocation in this code's owner before reading the current context type.
-    // A module may still call through the old context after its cache entry
-    // changes, so keep that allocation with its original owner.
+    // An agent of an earlier build can still have entries in its context
+    // cache, and those entries point to contexts with the earlier layout.
+    // Before this code reads a context as the current type, it checks that the
+    // context is one of its own allocations (ownedContexts). A module may still
+    // call through an old context after its cache entry changes, so the old
+    // allocation is kept, and the code that made it stays its owner.
     static auto* const ownedContexts = new std::unordered_map<ModuleContext*, std::unique_ptr<ModuleContext>>();
     static auto* const ownedContextsMutex = new std::mutex();
     std::lock_guard lock(*ownedContextsMutex);
@@ -2179,15 +2204,17 @@ RuntimeAgent::recordOf(void* agentContext)
 
 RuntimeAgentHost RuntimeAgent::hostFor(LoadedModule* module, SnippetInvocation* invocation)
 {
-    // Record-reading callbacks have distinct symbols from those that received
-    // a historical direct-record context. A new table must resolve its slot
-    // callbacks in the new code, without rebinding any old saved address.
+    // The callbacks that read the record through a slot (the ForSlot
+    // functions) have different symbols from the earlier callbacks that
+    // received a context pointing directly to the record. A new table takes
+    // its slot callbacks from the new code, and does not rebind an address
+    // that an older module saved.
     return RuntimeAgentHost{
         RUNTIME_AGENT_ABI,
         sizeof(RuntimeAgentHost),
-        // Not the agent itself: the module's own context, so that a callback
-        // made later from a draw hook or a menu handler still identifies the
-        // module it came from.
+        // The module's own context and not the agent, so that a callback made
+        // later from a draw hook or a menu handler still identifies the module
+        // that made it.
         contextForModule(module),
         invocation,
         &RuntimeAgent::hostLogForSlot,
@@ -2246,17 +2273,19 @@ void RuntimeAgent::runSnippet(ModuleRegistry::Borrow borrow, LoadedModule* modul
         {QStringLiteral("executor"), executor},
     });
 
-    // The executor and posted completion belong to this scheduled invocation.
-    // They must not dispatch through an entry that a later implementation
-    // could replace with code expecting a different invocation layout.
+    // The executor's call and the posted completion belong to this scheduled
+    // invocation, so they must not call through an entry that a later
+    // implementation could replace with code that expects a different layout
+    // of the invocation.
     const auto finish = [](RuntimeAgent& agent, LoadedModule* module,
                            const std::shared_ptr<SnippetInvocation>& invocation) {
         Q_ASSERT(QThread::currentThread() == agent.thread());
         const auto borrow = std::move(invocation->recordBorrow);
         agent.m_operationsInProgress.erase(invocation->operationId);
 
-        // All process-lifetime module bookkeeping belongs to the agent thread. The
-        // native entry may have run elsewhere, but its observed result arrives here.
+        // The module records that last for the whole process are updated only
+        // on the agent's thread. The native entry may have run on another
+        // thread, but its result is handled here.
         if (invocation->enteredModule && invocation->entry == SnippetEntry::Run) {
             module->lastAttemptedExecutor = invocation->executor;
             module->lastAttemptedTarget = invocation->target;
@@ -2271,9 +2300,9 @@ void RuntimeAgent::runSnippet(ModuleRegistry::Borrow borrow, LoadedModule* modul
             {QStringLiteral("name"), module->name},
         };
         if (invocation->error.isEmpty()) {
-            // Only a run that got this far is worth remembering as the way to reach
-            // this module. Recording a failed attempt would send its release to the
-            // executor that already turned it away.
+            // Only a successful run is recorded as the way to reach this module:
+            // recording a failed attempt here would send the module's release to
+            // the executor that already refused the run.
             if (invocation->entry == SnippetEntry::Run) {
                 module->lastExecutor = invocation->executor;
                 module->lastTarget = invocation->target;
@@ -2286,14 +2315,16 @@ void RuntimeAgent::runSnippet(ModuleRegistry::Borrow borrow, LoadedModule* modul
             event.insert(QStringLiteral("error"), invocation->error);
         }
         agent.publishEvent(QStringLiteral("operation.finished"), event);
-        // A completed release has just written its handover: the file gets it at
-        // once rather than at the next interval.
+        // A completed release has just written its handover, so the stash file
+        // is written now and not at the next interval.
         if (invocation->entry == SnippetEntry::Release && agent.m_stashDirty.exchange(false)) agent.writeStashFile();
     };
     auto callback = [lifetime = m_callbackLifetime, module, invocation, finish] {
         CallbackLease lease(lifetime);
         if (!lease) {
-            // The executor may retain the callable after canceling its run.
+            // The executor may keep this callable after it cancels the run, so
+            // the record borrow is released here and not when the callable is
+            // destroyed.
             const auto borrow = std::move(invocation->recordBorrow);
             return;
         }
@@ -2469,8 +2500,8 @@ void* RuntimeAgent::hostFindSymbol(void*, const char* symbolName)
     if (void* found = ::dlsym(RTLD_DEFAULT, symbolName != nullptr ? symbolName : "")) {
         return found;
     }
-    // A function of the main program known only to its .symtab, when the name
-    // is that of exactly one.
+    // Otherwise a function of the main program that only its .symtab lists,
+    // when exactly one function has the name.
     QString ignored;
     return symbolName != nullptr && symbolName[0] != '\0'
         ? runtime_agent::PatchService::targetFrom(QJsonValue(QString::fromUtf8(symbolName)), ignored)
@@ -2479,10 +2510,10 @@ void* RuntimeAgent::hostFindSymbol(void*, const char* symbolName)
 
 const char* RuntimeAgent::hostRequestJson(void* invocationContext)
 {
-    // A module that kept a by-value copy of the host for a callback outliving
-    // its invocation has invocation_context cleared, as the ABI tells it to.
-    // Calling this from there is a mistake, but it is a mistake that would
-    // otherwise dereference null inside the host, so it is reported instead.
+    // A module that kept a copy of the host by value, for a callback that runs
+    // after its invocation, has invocation_context cleared, as agent_abi.h
+    // requires. Calling this function from such a callback is a mistake, and
+    // the host reports it with a warning instead of dereferencing null.
     if (invocationContext == nullptr) {
         qWarning("runtime-agent: %s called outside an invocation; "
                  "invocation_context is null", __func__);
@@ -2505,7 +2536,8 @@ std::int32_t RuntimeAgent::hostCommandInstallForSlot(void* agentContext,
         return -2;
     }
     RuntimeAgent* const agent = lease.get();
-    // Layers are read by dispatch on the agent's thread, so they change there.
+    // Dispatch reads the layers on the agent's thread, so they are changed only
+    // on that thread.
     if (QThread::currentThread() != agent->thread()) {
         return -2;
     }
@@ -2559,8 +2591,8 @@ std::int32_t RuntimeAgent::hostCommandRemoveForSlot(void* agentContext, const st
     if (QThread::currentThread() != agent->thread()) {
         return -1;
     }
-    // A request on its way down holds its own copy of the layers, so taking
-    // one away here does not change a request already dispatched.
+    // A request on its way down the layers holds its own copy of them, so
+    // removing a layer here does not change a request already dispatched.
     const auto found = std::find_if(agent->m_commandLayers.begin(), agent->m_commandLayers.end(),
                                     [&](const CommandLayer& layer) {
                                         return layer.id == layerId
@@ -2624,8 +2656,8 @@ void RuntimeAgent::hostCommandContinue(void* requestContext, const char* paramet
 
 const char* RuntimeAgent::hostInvocationExecutor(void* invocationContext)
 {
-    // Outside an invocation there is no executor to name, and a module that
-    // asks there gets null, as the ABI says, not a guess.
+    // Outside an invocation, the call returns null, as the ABI says, and not a
+    // guessed executor.
     if (invocationContext == nullptr) {
         return nullptr;
     }
@@ -2634,10 +2666,10 @@ const char* RuntimeAgent::hostInvocationExecutor(void* invocationContext)
 
 void RuntimeAgent::hostCompleteJson(void* invocationContext, const char* resultJson)
 {
-    // A module that kept a by-value copy of the host for a callback outliving
-    // its invocation has invocation_context cleared, as the ABI tells it to.
-    // Calling this from there is a mistake, but it is a mistake that would
-    // otherwise dereference null inside the host, so it is reported instead.
+    // A module that kept a copy of the host by value, for a callback that runs
+    // after its invocation, has invocation_context cleared, as agent_abi.h
+    // requires. Calling this function from such a callback is a mistake, and
+    // the host reports it with a warning instead of dereferencing null.
     if (invocationContext == nullptr) {
         qWarning("runtime-agent: %s called outside an invocation; "
                  "invocation_context is null", __func__);
@@ -2654,10 +2686,10 @@ void RuntimeAgent::hostCompleteJson(void* invocationContext, const char* resultJ
 
 void RuntimeAgent::hostFail(void* invocationContext, const char* error)
 {
-    // A module that kept a by-value copy of the host for a callback outliving
-    // its invocation has invocation_context cleared, as the ABI tells it to.
-    // Calling this from there is a mistake, but it is a mistake that would
-    // otherwise dereference null inside the host, so it is reported instead.
+    // A module that kept a copy of the host by value, for a callback that runs
+    // after its invocation, has invocation_context cleared, as agent_abi.h
+    // requires. Calling this function from such a callback is a mistake, and
+    // the host reports it with a warning instead of dereferencing null.
     if (invocationContext == nullptr) {
         qWarning("runtime-agent: %s called outside an invocation; "
                  "invocation_context is null", __func__);
@@ -2768,7 +2800,7 @@ std::int32_t RuntimeAgent::hostPatchBindSetForSlot(void* agentContext,
         set.push_back(runtime_agent::PatchRequest{requests[index].target,
                                                   requests[index].replacement});
     }
-    // Handed to the module before anything is selected, so a replacement can
+    // out is filled before any replacement is selected, so a replacement can
     // read its original from out on its first call.
     std::vector<runtime_agent::PatchBinding> bindings;
     std::size_t failed = 0;
@@ -2863,12 +2895,12 @@ std::int32_t RuntimeAgent::hostStashPutForSlot(void* agentContext,
     if (existed && overwrite == 0) {
         return -1;
     }
-    // Overwrite rights are the one thing identity decides. A record belongs to
-    // a snippet, not to one loaded generation of it, so a distinct successor may
-    // replace its predecessor's entry while an unrelated module may not. Reads
-    // stay open on purpose: a repair module written after the fact has a
-    // different name by construction, and shutting it out would remove the
-    // reason the namespace is flat.
+    // The writer's identity decides only who may overwrite. An entry belongs to
+    // a snippet, by its descriptor name, and not to one loaded generation of
+    // it, so a successor may replace its predecessor's entry and an unrelated
+    // module may not. Reads are deliberately not restricted: a repair module
+    // written later has a different name, and keeping it out would defeat the
+    // reason why the namespace is flat.
     if (existed) {
         const QString owner = agent->m_stash.value(name).moduleName;
         if (!owner.isEmpty() && owner != module->name) {
@@ -2928,15 +2960,15 @@ std::int32_t RuntimeAgent::hostStashDropForSlot(void* agentContext, const char* 
     RuntimeAgent* const agent = lease.get();
     const QString name = QString::fromUtf8(key);
 
-    // The same rule the overwrite check applies, for the same reason. Without
-    // it the rule is trivially avoidable: drop the entry, then put it back as
-    // a new one under your own name. It would also let any module drop another
-    // one's only good copy, or its claim, which is what protects a region from
-    // being taken while it is still displaced.
+    // Dropping follows the rule of the overwrite check, for the same reason:
+    // without it, a module could get around the rule by dropping an entry and
+    // putting it back as a new one under its own name. Any module could also
+    // drop another module's only good copy, or its claim, and a claim is what
+    // protects a region from being taken while it is still displaced.
     //
-    // The protocol-level stash.drop stays unrestricted. Deciding that a
-    // restore worked, or that a dead module's claim should be released, is the
-    // driver's judgement, and it is not a module.
+    // The protocol's stash.drop is not restricted. The driver, and not a
+    // module, judges whether a restore worked or whether a dead module's claim
+    // should be released.
     QMutexLocker lock(&agent->m_stashMutex);
     const auto found = agent->m_stash.find(name);
     if (found == agent->m_stash.end()) {
