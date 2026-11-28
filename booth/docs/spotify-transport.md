@@ -136,9 +136,9 @@ reorder keeps every occurrence and identifies each one by its UID, not by its
 URI. The expected list must equal the whole explicit queue in a fresh
 observation. The current occurrence's UID and the ID of the active device must
 match the expectations given by the caller before the operation goes on, and
-that device must be controllable and observable. An empty queue, a queue with one
-item and a queue already in the desired order return a no-op with fresh state,
-after the same checks. Immediately before it returns, the no-op reads the
+that device must be controllable and observable. An empty queue, a queue with
+one item and a queue already in the desired order return a no-op with fresh
+state, after the same checks. Immediately before it returns, the no-op reads the
 playback state again and checks the device, the current occurrence, the queue
 revision and the full order again, so a pause that happens during the checks
 is published, and the bridge does not send a queue command.
@@ -199,9 +199,9 @@ Spotify's own `PlayerAPI.reorderQueue(items, {before: anchor})` drops the
 promise returned by its queue manager. The bridge therefore awaits that
 manager's `setInternalPlayerQueue({revision, next_items, previous_items}, deviceId,
 {ignoreRevision: false})` directly. It supplies the observed active device and
-keeps the normal revision check. When the manager does not offer
-this method, the operation fails, and the bridge does not fall back to an
-untargeted command.
+keeps the normal revision check. When the manager does not offer this method,
+the operation fails, and the bridge does not fall back to an untargeted
+command.
 
 The move reuses the full internal queue objects and changes only their order.
 It keeps the current playback, the previous items, the context tracks, repeated
@@ -209,8 +209,8 @@ context UIDs and delimiters. The public status contains only a short context
 preview, and the bridge does not use it to reconstruct the internal queue.
 Immediately before sending, the bridge reads the current occurrence, the active
 device, the queue revision and the complete internal order again, and the
-device must still be controllable and observable. Synthetic state, a restriction or a concurrent
-change cancels the dispatch.
+device must still be controllable and observable. Synthetic state, a
+restriction or a concurrent change cancels the dispatch.
 
 The bridge sends exactly one targeted command. After its acknowledgement, the
 bridge observes for up to eight seconds until the explicit UIDs appear in the
@@ -245,12 +245,12 @@ a caller inspects fresh state and does not replay the command.
 The bridge's `enqueue(uri, operationId)` is exposed in Python as
 `SpotifyClient.enqueue(uri, request_id)`. The bridge keeps each operation's
 outcome under its ID and returns the kept outcome when it is called again with
-the same ID. An outcome with `dispatched:false` is dropped, so that the same ID
-can be sent again. The bridge keeps the outcomes of the 500 most recent IDs, and
-they stay in the page when a new bridge version replaces the old one. The request
-service uses the saved request's UUID as the ID. The Python client holds its
-lock from the dispatch through the acknowledgement and the confirmation, so
-queue writes do not overlap.
+the same ID. An outcome with `dispatched:false` is dropped, so that the same
+ID can be sent again. The bridge keeps the outcomes of the 500 most recent IDs,
+and they stay in the page when a new bridge version replaces the old one. The
+request service uses the saved request's UUID as the ID. The Python client
+holds its lock from the dispatch through the acknowledgement and the
+confirmation, so queue writes do not overlap.
 
 The bridge awaits the queue manager's `addToQueue([uri], deviceId)`. Spotify's
 public `PlayerAPI.addToQueue` passes the call to an asynchronous queue wrapper
