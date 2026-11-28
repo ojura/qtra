@@ -247,11 +247,8 @@ private:
         CommandHandler handler;
     };
 
-    // Registers every command that the core answers itself, except
-    // snippet.replace: dispatchRequest registers that command when a request
-    // first asks for it or for help, so that a delivery can add it to a host
-    // whose command table already exists. Called from the constructor, before
-    // any request can be dispatched.
+    // Registers every command that the core answers itself. Called from the
+    // constructor, before any request can be dispatched.
     void registerCoreCommands();
 
     void handleHello(QLocalSocket* socket,

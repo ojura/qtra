@@ -653,11 +653,9 @@ void RuntimeAgent::handleLine(QLocalSocket* socket, const QByteArray& line)
     dispatchRequest(socket, requestId, command, parameters);
 }
 
-// Registers one entry for every command that the core answers itself, except
-// snippet.replace: dispatchRequest registers that command when a request first
-// asks for it or for help. help lists the commands from the table, so every
-// command that can be reached is listed, and every listed command has a
-// handler.
+// Registers one entry for every command that the core answers itself. help
+// lists the commands from the table, so every command that can be reached is
+// listed, and every listed command has a handler.
 //
 // An application's commands go into the same table through registerCommand, so
 // the same dispatch and the same two refusals apply to them, and help lists
@@ -703,6 +701,15 @@ void RuntimeAgent::registerCoreCommands()
     add("snippet.load", {"path", "acceptUnchecked", "acceptHeaders"}, &RuntimeAgent::handleSnippetLoad);
     add("snippet.run", {"moduleId", "executor", "target", "request"}, &RuntimeAgent::handleSnippetRun);
     add("snippet.release", {"moduleId", "executor", "target", "request"}, &RuntimeAgent::handleSnippetRelease);
+    // replaceSnippets takes the Client and not the socket, so its entry is
+    // registered with a handler of its own instead of through add().
+    const bool replaceAdded = registerCommand(
+        QStringLiteral("snippet.replace"), {QStringLiteral("pairs"), QStringLiteral("apply")},
+        [this](Client client, const QJsonValue& requestId, const QJsonObject& parameters) {
+            replaceSnippets(client, requestId, parameters);
+        });
+    Q_ASSERT_X(replaceAdded, "registerCoreCommands", "snippet.replace");
+    Q_UNUSED(replaceAdded);
     add("stash.list", {}, &RuntimeAgent::handleStashList);
     add("stash.get", {"key"}, &RuntimeAgent::handleStashGet);
     add("stash.drop", {"key"}, &RuntimeAgent::handleStashDrop);
@@ -787,15 +794,6 @@ void RuntimeAgent::dispatchRequest(QLocalSocket* socket,
                                    const QString& command,
                                    const QJsonObject& parameters)
 {
-    // A delivery can add this command to a host whose command table already
-    // exists and whose candidate modules were loaded earlier. The handler is
-    // installed here, before help lists the command or a request invokes it,
-    // without loading a module again.
-    const auto replace = QStringLiteral("snippet.replace");
-    if (command == replace || command == QStringLiteral("help")) {
-        (void)registerCommand(replace, {QStringLiteral("pairs"), QStringLiteral("apply")},
-            [this](Client client, const QJsonValue& id, const QJsonObject& args) { replaceSnippets(client, id, args); });
-    }
     // The modules' layers on this command (command_install) are asked before
     // the host's own handler. The parameters of a command are those listed in
     // its host entry, or, for a command added by a module, those listed by the
