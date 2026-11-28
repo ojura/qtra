@@ -4974,16 +4974,17 @@ public:
             result.insert(QStringLiteral("deliveries"), lane);
             result.insert(QStringLiteral("des"), desStatus());
             result.insert(QStringLiteral("footprints"), footprintStatus());
-            // The act's keep-clear regions as the last scene frame used them,
+            // The act's keep-clear regions as used by the last scene frame,
             // and how far each performer moved out of them.
             QJsonArray regions;
             for (const auto& region : keepClear_)
                 regions.append(QJsonObject{{QStringLiteral("name"), region.name}, {QStringLiteral("shown"), region.shown},
                     {QStringLiteral("kind"), region.kind},
                     {QStringLiteral("box"), rectJson(region.box)}});
-            // What each performer keeps clear of (avoids), and each name tag
-            // (tagAvoids), apart: a tag is not a performer. Both are the
-            // kinds clearRules lists, the same for every one of them.
+            // The kinds of region kept clear by each performer (avoids) and by
+            // each name tag (tagAvoids), listed apart because a tag is not a
+            // performer. Both lists come from clearRules and are the same for
+            // every performer and every tag.
             QJsonObject shifts, avoids, tagAvoids;
             for (const auto& [key, clearing] : clearings_) {
                 shifts.insert(key, QJsonArray{clearing.offset.x(), clearing.offset.y()});
@@ -4992,13 +4993,13 @@ public:
             for (const auto& tag : tags_) tagAvoids.insert(tag, avoidedKinds());
             result.insert(QStringLiteral("keepClear"), QJsonObject{{QStringLiteral("regions"), regions}, {QStringLiteral("shifts"), shifts},
                                                                    {QStringLiteral("avoids"), avoids}, {QStringLiteral("tagAvoids"), tagAvoids}});
-            // Per performer, the sides it keeps of the actors it overlaps, by
-            // the floor points or held, and the changes of side it refused
-            // (OverlapSides).
+            // For each performer, its kept side of each overlapping actor,
+            // decided by the floor points or held, and its refused changes of
+            // side (OverlapSides).
             result.insert(QStringLiteral("overlapSides"), overlapSides_.status());
-            // The motion rule and what moves by it now: each move out of the
-            // way in pixels per second, each delivery's size in its fraction
-            // per second.
+            // The motion rule and the elements moving by it now: each move out
+            // of the way in pixels per second, and each delivery's change of
+            // size as a fraction per second.
             QJsonObject motion = scene::motion::report(width()), moving, resizing;
             const double now = seconds();
             for (const auto& [key, clearing] : clearings_)
@@ -5009,8 +5010,8 @@ public:
                     resizing.insert(QStringLiteral("fleet-delivery-") + robotName(delivery.kind), delivery.fit.size.rate());
             motion.insert(QStringLiteral("moving"), moving); motion.insert(QStringLiteral("resizing"), resizing);
             result.insert(QStringLiteral("motion"), motion);
-            // The marks the last scene frame read, and whether an act that shares
-            // this stage's marks registry provides them.
+            // The marks read by the last scene frame, and whether an act that
+            // shares this stage's marks registry provides them.
             QJsonArray walkers, flyers;
             for (const auto& mark : marks_.walkers) walkers.append(QJsonArray{mark.ground.x(), mark.ground.y()});
             for (const auto& mark : marks_.flyers) flyers.append(QJsonArray{mark.ground.x(), mark.ground.y(), mark.altitude});
@@ -5036,7 +5037,7 @@ public:
     }
     // The service's switches, each changed in one place: /postavi and the
     // commands that change the same thing (/govor, /vic, /slika) call these.
-    // `on` empty asks for the state without changing it.
+    // An empty `on` returns the state without changing it.
     void configureSpeech(std::optional<bool> on, party::CommandReply reply)
     {
         QJsonObject body; if (on) body.insert(QStringLiteral("speechEnabled"), *on);
@@ -5143,7 +5144,8 @@ protected:
         drawing.draw(&frame);
         paintMs_ = paintMs_ * (1 - paintTimingWeight) + paintClock.nsecsElapsed() / nsPerMs * paintTimingWeight;
     }
-    // Time-driven parts of the overlay, drawn over the cached layer.
+    // Draws the parts of the overlay that change with time, over the cached
+    // layer.
     void paintAnimated(QPainter& p, const QRect& dirty)
     {
         animatedText_.clear(); textPass_ = &animatedText_;
@@ -5179,8 +5181,8 @@ protected:
         const double side = std::min({C::side * u, w * C::widthShare, h * C::heightShare});
         return QRectF(w / 2 - side * C::aspect / 2, h * C::centreY - side / 2, side * C::aspect, side);
     }
-    // A huge number per second with a sweeping ring, a beat on each second and
-    // the finale word at zero.
+    // Draws the countdown: a huge number for each second with a sweeping ring,
+    // a beat on each second and the finale word at zero.
     void drawCountdown(QPainter& p, double w, double h, double u, QColor orange)
     {
         const double age = seconds() - countdownStart_, left = countdownSeconds_ - age;
@@ -5238,7 +5240,7 @@ protected:
         const QRectF band(area.x(), area.center().y() - half, area.width(), 2 * half);
         return {band, fitIn(band)};
     }
-    // The track's progress line on the card of the song playing, in the
+    // Returns the track's progress line on the playing song's card, in the
     // card's own layout unit (paintLayer).
     QRectF progressBar() const
     {
@@ -5246,14 +5248,15 @@ protected:
         if (playingBounds_.isEmpty() || number(now, "durationMs", 0) <= 0 || !trackClockKnown_) return {};
         return progressLine(playingBounds_, playingUnit_);
     }
-    // Where a song card's progress line runs, for a card at `card` in its unit `u`.
+    // Returns the place of a song card's progress line, for a card at `card`
+    // in its unit `u`.
     static QRectF progressLine(const QRectF& card, double u)
     {
         return QRectF(card.x() + SongCard::barInset * u, card.bottom() - SongCard::barBottom * u,
                       card.width() - 2 * SongCard::barInset * u, SongCard::barHeight * u);
     }
-    // How far an act covers `box` (Formation::covers): 0 where it does not,
-    // and where it does, how far the cover has faded in (covered_).
+    // Returns how far an act covers `box` (Formation::covers): 0 where it does
+    // not cover it, and otherwise the cover's fade-in level (covered_).
     double coverOver(const QRectF& box) const
     {
         const bool under = std::any_of(covers_.begin(), covers_.end(), [&](const QRectF& cover) { return cover.intersects(box); });
@@ -5292,14 +5295,14 @@ protected:
     // cube's (scene::Scene::onFrame): a repaint asked for between two frames
     // waits for the next step, so the window composites once per frame.
     void requestRepaint() { repaintDue_ = true; }
-    // The stage window's pace and limits: its frame and state poll
-    // intervals, how often it repeats the karaoke report, how long it waits
-    // to reload a changed commands file, the largest state or commands file
-    // it reads, the largest QR code and book photograph it loads, how often
-    // it announces a request at most, how far a repainted region reaches
-    // past what moved, how long before a bubble shows it is repainted, how
-    // long each automatic scene mode lasts. A time long ago starts a clock
-    // that has not run.
+    // The stage window's pace and limits: its frame and state poll intervals,
+    // how often it repeats the karaoke report, how long it waits to reload a
+    // changed commands file, the size limits of the state or commands file
+    // read by it and of the QR code and book photograph loaded by it, the
+    // shortest interval between its request announcements, how far a repainted
+    // region reaches past the moved elements, how long before a bubble appears
+    // its region is repainted, and how long each automatic scene mode lasts. A
+    // time long ago starts a clock that has not run yet.
     struct Pace {
         static constexpr int frameMs = 33, pollMs = 250, karaokeReportMs = 10000, commandsReloadMs = 150, repaintSlack = 4;
         // The scene's frame clock counts as stopped when it has not stepped
@@ -5326,10 +5329,10 @@ protected:
         textPass_->insert(name, text_fit::record(fit));
         return fit;
     }
-    // Draws one of the stage's panels and records it, under `name`, for the
-    // pass's panels: what the stage publishes as its panels over the set
-    // (panelRegions), which acts' props and controls keep clear of. A panel
-    // the act's set takes in is drawn unpublished.
+    // Draws one of the stage's panels and records it, under `name`, among the
+    // pass's panels. These are the panels published by the stage over the set
+    // (panelRegions), and the acts' props and controls keep clear of them. A
+    // panel taken into the act's set is drawn without being published.
     void drawPanel(QPainter& p, const QString& name, const QRectF& box, const QColor& stroke, double opacity = Panel::opacity,
                    bool published = true)
     {
@@ -5345,7 +5348,8 @@ protected:
     // A widget the stage shows over the set, such as its playback button and
     // shortcut buttons, published while visible as the panels are.
     template <class W> W* overSet(W* widget) { overSet_.emplace_back(widget); return widget; }
-    // State-driven overlay: header, now playing, request card, book photograph and queue.
+    // Draws the parts of the overlay that change with the state: the header,
+    // the playing song, the request card, the book photograph and the queue.
     void paintLayer(QPainter& p)
     {
         for (auto& mover : movers_) { mover.leftOut = mover.leaves(); mover.framePaints = 0; }
@@ -5390,21 +5394,23 @@ protected:
             const auto now = state_.value(QStringLiteral("nowPlaying")).toObject();
             const QRectF usual = SongCard::usual(w, u);
             // While an act keeps a place for the card (Formation::songCard),
-            // the card is drawn there, as wide as the place and at the scale
-            // its height allows; while an act only covers the usual place,
-            // the card is left out there. As the cover fades in, the card
-            // fades out of its usual place and into the act's; as it fades
-            // out, back.
+            // the card is drawn there, as wide as the place and at the largest
+            // scale allowed by the place's height; while an act only covers
+            // the usual place, the card is left out there. As the cover fades
+            // in, the card fades out of its usual place and into the act's,
+            // and as the cover fades out, the card goes back.
             const double usualShown = 1 - coverOver(usual), placeShown = songCard_.isEmpty() ? 0 : covered_.value();
             const double placeUnit = songCard_.isEmpty() ? u : std::min(u, songCard_.height() / SongCard::height);
             const QRectF place = songCard_.isEmpty() ? QRectF()
                 : QRectF(QPointF(songCard_.left(), songCard_.center().y() - SongCard::height * placeUnit / 2), QSizeF(songCard_.width(), SongCard::height * placeUnit));
-            // The card in the place an act keeps for it is part of the act's
-            // set: it is not published, and nothing keeps clear of it there.
+            // The card in the place kept for it by an act is part of the act's
+            // set: it is not published, so performers and props do not keep
+            // clear of it there.
             if (usualShown > 0) drawSongCard(p, now, usual, u, usualShown, orange, white, true);
             if (placeShown > 0) drawSongCard(p, now, place, placeUnit, placeShown, orange, white, false);
-            // The card counts where it shows more: its status, its progress
-            // line and the panel the act's props keep clear of.
+            // The card counts at the place where it shows more: its status,
+            // its progress line and the panel to be kept clear by the act's
+            // props follow that place.
             if (placeShown > usualShown) { playingBounds_ = place; playingUnit_ = placeUnit; }
             else if (usualShown > 0) { playingBounds_ = usual; playingUnit_ = u; }
             else { playingBounds_ = QRectF(); playingUnit_ = u; }
@@ -5442,10 +5448,10 @@ protected:
     struct QueueMove { QJsonObject track; int from = -1, to = -1; };
     struct QueuePassage { std::vector<QueueMove> moves; int shownBefore = 0, shown = 0; double progress = 1; };
     static QString queueKey(const QJsonObject& track) { return text(track, "uid", text(track, "uri") + QLatin1Char('\n') + text(track, "title")); }
-    // How far the queue's passage has come, from 0 when the queue changed to
-    // 1 once its cards stand at their new places.
+    // Returns how far the queue's passage has come, from 0 when the queue
+    // changed to 1 once its cards are at their new places.
     double queueProgress() const { return std::clamp((seconds() - queueChanged_) / scene::Fade::seconds, 0.0, 1.0); }
-    // Each card's move from the queue `before` to the queue now.
+    // Returns each card's move from the queue `before` to the current queue.
     QueuePassage queuePassage(const QJsonArray& before, double w, double u) const
     {
         using Q = QueueStrip;
@@ -5467,11 +5473,11 @@ protected:
             if (const auto track = queue[i].toObject(); !was.contains(queueKey(track))) result.moves.push_back({track, -1, i});
         return result;
     }
-    // Where a queue card is drawn on its move: the box it leaves and the box
-    // it stands in now (empty where it is not on the strip), whether it stays
-    // where it was, and where its move starts and ends: its old place, or the
-    // place to the right of its new one, and its new place, the place past
-    // the strip's end, or the place to the left of its old one.
+    // Where a queue card is drawn on its move: the box it leaves and its
+    // current box (empty where it is not on the strip), whether it stays where
+    // it was, and where its move starts and ends: its old place, or the place
+    // to the right of its new one, and its new place, the place past the
+    // strip's end, or the place to the left of its old one.
     struct QueueCardMove { QRectF from, to; QPointF origin, destination; bool still = false; };
     static QueueCardMove queueCardMove(const QueueMove& move, const QueuePassage& passage, double w, double h, double u)
     {
@@ -5486,15 +5492,15 @@ protected:
                                            : Q::box(move.from - 1, passage.shownBefore, w, h, u).topLeft();
         return result;
     }
-    // The queue's cards at their places, or passing to them while the queue
-    // changes (QueueStrip).
+    // Returns true while the queue's cards pass to their new places after a
+    // change (QueueStrip).
     bool queuePassing() const { return queueProgress() < 1; }
     void drawQueue(QPainter& p, double w, double h, double u, QColor orange, QColor white)
     {
         if (movers_[QueueMover].leftOut) {
-            // The cards pass in the time-driven pass (drawQueuePassage); the
-            // layer records the cards standing at their new places, for
-            // status and for the panels an act keeps clear of, and draws none.
+            // The cards pass in the time-driven pass (drawQueuePassage). The
+            // layer records the cards at their new places, for status and for
+            // the panels kept clear by an act, without drawing them.
             QImage scratch(1, 1, QImage::Format_ARGB32_Premultiplied); QPainter record(&scratch);
             const auto passage = queuePassage(queueBefore_, w, u);
             for (const auto& move : passage.moves)
@@ -5512,21 +5518,21 @@ protected:
         using W = scene::Fade::Way;
         return card.from.isEmpty() ? W::Arrives : card.to.isEmpty() ? W::Leaves : W::Moves;
     }
-    // The stage's moving elements: what it shows that moves or fades over
-    // time and is otherwise part of the cached layer, the queue's passage, a
-    // cover that comes in after its song, and the photograph's fade. Each
-    // says whether it moves now (leaves), where the frame draws it (region),
-    // how the frame draws it from images rendered once for the move (draw),
-    // and what it drops once it is at rest (settle). Every element goes
-    // through this one list, in three places: the layer records which
-    // elements it leaves out each time it is drawn (paintLayer), the tick
-    // draws the layer again when an element starts or ends a move, and the
-    // frame draws an element exactly while the last layer left it out,
-    // whatever the clock says at that paint (paintAnimated). The layer is
-    // drawn again only at the next tick, so an element whose move ended
-    // between two ticks stays drawn by the frame at its end until the layer
-    // takes it over, and in every paint exactly one of the two draws it.
-    // Status: movers, with each element's drawer.
+    // The stage's moving elements: the parts of the cached layer that move or
+    // fade over time, namely the queue's passage, a cover that comes in after
+    // its song, and the photograph's fade. For each element, `leaves` returns
+    // whether it moves now, `region` returns where the frame draws it, `draw`
+    // draws it from images rendered once for the move, and `settle` drops
+    // those images once the element is at rest. Every element goes through
+    // this one list, in three places: each time the layer is drawn, it records
+    // the elements it left out (paintLayer); the tick draws the layer again
+    // when an element starts or ends a move; and the frame draws an element
+    // exactly while the last layer left it out, regardless of the clock's
+    // value at that paint (paintAnimated). The layer is drawn again only at
+    // the next tick, so an element whose move ended between two ticks stays
+    // drawn by the frame at its end until the layer takes it over, and in
+    // every paint exactly one of the two draws it. Status reports the elements
+    // under movers, with each element's drawer.
     struct Mover {
         QString name;
         std::function<bool()> leaves;
@@ -5553,9 +5559,9 @@ protected:
             },
             [this](QPainter& p) { drawMovingBook(p); }, [this] { bookSprite_ = {}; }};
     }
-    // Every wait the stage and its desk show, with the table of wait texts
-    // (WaitWords); a wait text appears on the screen only through one of
-    // these.
+    // Returns every wait shown by the stage and its desk, with the table of
+    // wait texts (WaitWords); a wait text appears on the screen only through
+    // one of these waits.
     QJsonObject waitsStatus() const
     {
         QJsonObject lyrics = waitStatus(lyricsWait_);
@@ -5574,7 +5580,7 @@ protected:
     }
     // The queue's passage, drawn in the time-driven pass over the strip only
     // (animatedRegion), each card from a sprite rendered once for the passage
-    // (queueSprite): a frame copies images, it lays out no text.
+    // (queueSprite): a frame copies images and does not lay out text.
     static constexpr double spriteMargin = 2; // pixels around a card for its edge
     void drawQueuePassage(QPainter& p, double w, double h, double u)
     {
@@ -5594,8 +5600,8 @@ protected:
                 drawQueueSprite(p, move.to, move.track, card.to, pass.at - card.to.topLeft(), way == W::Arrives ? pass.strength : pass.after, u);
         }
     }
-    // Where the passage draws: every place a card leaves, stands in or moves
-    // through.
+    // Returns the area drawn by the passage: every place left, occupied or
+    // crossed by a card.
     QRectF queuePassageBounds(double w, double h, double u) const
     {
         QRectF bounds;
@@ -5631,10 +5637,10 @@ protected:
         p.save(); p.setOpacity(p.opacity() * shown);
         p.drawImage(box.topLeft() + offset - QPointF(spriteMargin, spriteMargin), sprite); p.restore();
     }
-    // One queue card at `place` (0 for the first), laid out in `box` and
-    // drawn moved by `offset` at `shown` of its opacity. The card that
-    // stands at its place now is recorded for status at that place and
-    // published there as a panel; a copy leaving its old place is drawn only.
+    // Draws one queue card at `place` (0 for the first), laid out in `box` and
+    // moved by `offset`, at `shown` of its opacity. The card at its current
+    // place is recorded for status at that place and published there as a
+    // panel; a copy leaving its old place is only drawn.
     void drawQueueCard(QPainter& p, int place, const QJsonObject& track, const QRectF& box, QPointF offset, double shown,
                        double u, QColor orange, QColor white, bool stands)
     {
@@ -5668,12 +5674,11 @@ protected:
             {QStringLiteral("detailFontPixels"), detailFit.font.pixelSize()},
             {QStringLiteral("uid"), text(track, "uid")}, {QStringLiteral("bounds"), rectJson(box)}});
     }
-    // The queue's last passage for status: how far it has come, and each
-    // card that changed its place, with its places counted from 1 (0 where it
-    // is not on the strip), whether it left the queue, its boxes, the way it
-    // goes, where it is now and how strongly it shows, and how much of that
-    // its old and its new number take. A card that stays where it was is
-    // left out.
+    // The queue's last passage for status: how far it has come, and each card
+    // that changed its place, with its places counted from 1 (0 where it is
+    // not on the strip), whether it left the queue, its boxes, its way, its
+    // current place and strength, and the shares of that strength taken by its
+    // old and its new number. A card that stays where it was is left out.
     QJsonObject queuePassageStatus() const
     {
         const double w = width(), h = height(), u = layoutUnit(w, h);
@@ -5706,8 +5711,8 @@ protected:
                 {QStringLiteral("passStrength"), scene::Fade::passStrength}, {QStringLiteral("cards"), cards},
                 {QStringLiteral("layerLeftOut"), movers_[QueueMover].leftOut}, {QStringLiteral("spritesLastFrame"), passageSprites_}};
     }
-    // A card of the song playing at `playing`, in its own layout unit `cu`,
-    // at opacity `shown`.
+    // Draws the card of the playing song at `playing`, in its own layout unit
+    // `cu`, at opacity `shown`.
     void drawSongCard(QPainter& p, const QJsonObject& now, const QRectF& playing, double cu, double shown, const QColor& orange, const QColor& white,
                       bool published)
     {
@@ -5721,7 +5726,8 @@ protected:
         p.drawRoundedRect(cover, C::coverRadius * cu, C::coverRadius * cu);
         // A cover that arrives after its song comes in over the note at the
         // fade's pace (scene::Fade), drawn meanwhile in the time-driven pass
-        // (drawMovingCover); one read before its song is there with it.
+        // (drawMovingCover); a cover read before its song started is shown
+        // with the song at once.
         coverRect_ = cover; coverCardOpacity_ = p.opacity();
         if (!artwork_.isNull() && !movers_[CoverMover].leftOut) drawCover(p, cover);
         else { p.setPen(alpha(orange, C::noteAlpha)); p.setFont(stageFont(C::noteSize * cu)); p.drawText(cover, Qt::AlignCenter, QStringLiteral("♪")); }
@@ -5743,9 +5749,9 @@ protected:
         }
         p.restore();
     }
-    // The request card at the top right, its top at `top`, fading out under
-    // an act's cover; requestRect_ and qrBounds_ say where it and its QR code
-    // are.
+    // Draws the request card at the top right, its top at `top`, fading out
+    // under an act's cover; requestRect_ and qrBounds_ record the places of
+    // the card and its QR code.
     void drawRequestCard(QPainter& p, double w, double u, double top, const QColor& cyan, const QColor& white)
     {
         using R = RequestCard;
@@ -5784,7 +5790,7 @@ protected:
             drawFitted(p, QStringLiteral("request.body"), QStringLiteral("Skeniraj i pošalji pjesmu DJ-u."), uiFont(u, UiMetrics::secondary),
                        QRectF(requestHeading.x(), requestRect_.y() + R::bodyTop * u, labelWidth, R::bodyHeight * u), Qt::AlignLeft | Qt::AlignTop, 2);
         }
-        // The key in bold cyan, then what it does in the card's text colour.
+        // The key in bold cyan, then its action in the card's text colour.
         p.setPen(StageInk::requestBody());
         const QString searchKey = shortcutKey(GuestShortcut::Search);
         drawFitted(p, QStringLiteral("request.shortcut"), searchKey + (wideQr ? QStringLiteral("  zatraži") : QString()),
@@ -5825,14 +5831,15 @@ private:
         }
     }
     // How long an observation of Spotify holds: a playing track's clock runs
-    // on from it this long, and an older one is stale. One stamped up to
-    // clockSkewMs in the future still counts, for the service's clock. A
-    // position more than restartBackMs earlier, within restartBackMs of where
-    // the restart began, is a restart; Ctrl+B restarts a song played longer
-    // than previousRestartsMs and goes back otherwise.
+    // on from it this long, and an older observation is stale. An observation
+    // stamped up to clockSkewMs in the future still counts, to allow for the
+    // service's clock. A position at least restartBackMs earlier than before,
+    // and within restartBackMs of the song's start plus the time since the
+    // request, is a restart; Ctrl+B restarts a song played longer than
+    // previousRestartsMs and goes back otherwise.
     struct TrackClock { static constexpr double holdsMs = 10000, clockSkewMs = 1000, restartBackMs = 1000, previousRestartsMs = 3000; };
-    // Whether the track clock is known, trusted and, while playing, observed
-    // recently enough to run on.
+    // Returns whether the track clock is known, trusted and, while playing,
+    // observed recently enough to run on.
     bool trackClockValid() const
     {
         return trackClockKnown_ && trackClockTrusted_ && (!trackClockPlaying_ || QDateTime::currentMSecsSinceEpoch() <= trackClockStamp_ + TrackClock::holdsMs);
@@ -5868,11 +5875,11 @@ private:
         } else { trackClockPosition_ = held; trackClockPlaying_ = false; }
     }
     // A transport command: its binding, the job that sends it, the job's
-    // label, the direction the service's request names (none for pause and
+    // label, the direction given in the service's request (empty for pause and
     // resume) and whether the request pauses. /pauza is one input with two
     // jobs: the rules start the pausing job while Spotify plays and the
-    // resuming job while it is paused, and each sends an explicit pause or
-    // resume, never a toggle.
+    // resuming job while it is paused, and each job sends an explicit pause or
+    // resume, not a toggle.
     struct Transport { party::DesCommand command; QString job, label, direction; bool pauses = false; };
     static const std::array<Transport, 4>& transports()
     {
@@ -5887,11 +5894,12 @@ private:
         bool enabled = false, known = false, paused = true;
         QString uid, device, reason;
     };
-    // A transport command holds Spotify from its dispatch until the canonical
+    // A transport command holds Spotify from its dispatch until the service's
     // state has been read again.
     bool transportBusy() const { return transportToken_ != 0; }
-    // What the playback controls may do now. ready leaves out the command in
-    // flight: it is the resource's own state, which the controller is told.
+    // Returns the actions available to the playback controls now. With
+    // `ready`, the command in flight is left out: it is part of the resource's
+    // own state, and the controller is told about it.
     PlaybackView playbackView(bool ready = false) const
     {
         PlaybackView view;
@@ -5981,11 +5989,12 @@ private:
         applyControlCover();
         updateSourceLyrics();
     }
-    // How the playback controls look. Through a wait shorter than the
-    // threshold (scene::Fade::Wait), such as a pause being confirmed, a
-    // control keeps its look and the status line stays empty; what a control
-    // may do follows playbackView and the controller at once, and a press
-    // the controller cannot take now is refused there.
+    // waitsOnPlayback and applyPlaybackLook set how the playback controls
+    // look. Through a wait shorter than the threshold (scene::Fade::Wait),
+    // such as a pause being confirmed, a control keeps its look and the status
+    // line stays empty. The control's available actions follow playbackView
+    // and the controller at once, and the controller refuses a press while it
+    // cannot take one.
     static bool waitsOnPlayback(GuestShortcut kind)
     {
         return kind == GuestShortcut::Playback || kind == GuestShortcut::Previous || kind == GuestShortcut::Next;
@@ -6053,10 +6062,10 @@ private:
     using PlaybackDone = std::function<void(bool ok, const QString& notice)>;
     // A shortcut, a button or a command asks for a transport change. The
     // request is an input that may not wait: while Spotify is out of service
-    // or another command is being confirmed it is refused, because a decision
+    // or another command is being confirmed, it is refused, because a decision
     // taken on an older observation must not be sent later. A command's run
-    // lists what was missing; the refusal says why.
-    // Returns whether the transport job started.
+    // lists the missing elements, and the refusal gives the reason. Returns
+    // whether the transport job started.
     bool dispatchPlayback(const Transport& transport, PlaybackDone done = {}, const party::CommandCall* call = nullptr,
                           const PlaybackIntent* intent = nullptr)
     {
@@ -6076,9 +6085,10 @@ private:
         if (done) done(false, party::DesCommand::refusalSentence(offer));
         return false;
     }
-    // The transport job: one guarded request to the service, never repeated.
-    // It is complete when the service has answered and the canonical state has
-    // been read again.
+    // The transport job sends one request to the service, guarded by the
+    // expected current track and device (expectedCurrentUid,
+    // expectedDeviceId), and does not repeat it. The job is complete when the
+    // service has answered and the service's state has been read again.
     void sendTransport(const Transport& transport, const qtra::DesToken& part)
     {
         const PlaybackDone done = takeRun(part).done;
@@ -6182,10 +6192,10 @@ private:
         if (const auto* cached = artworkCache_.object(wanted)) { artwork_ = *cached; return; }
         readCover(wanted);
     }
-    // Ends every read the stage has in flight together with its
-    // bookkeeping, so that nothing is left naming a reply that will not
-    // finish: the covers, the lyrics, and the control requests, whose
-    // transport job the controller ends with this owner (removeOwner).
+    // Ends every read in flight together with its bookkeeping, so that the
+    // stage does not keep a reference to a reply that will not finish: the
+    // covers, the lyrics, and the control requests. The controller ends the
+    // control requests' transport job with this owner (removeOwner).
     void stopReads()
     {
         for (const auto& reply : std::as_const(coverReads_)) dropReply(reply, this);
@@ -6205,13 +6215,14 @@ private:
         if (artwork_.isNull() || coverRect_.isEmpty()) return;
         p.save(); p.setOpacity(coverCardOpacity_ * coverShown_.value()); drawCover(p, coverRect_); p.restore();
     }
-    // The songs ahead are the service's to name (its state's 'ahead',
-    // booth/service/server.py SONGS_AHEAD): the next song and those the next
-    // skips reach. The stage reads exactly their covers as soon as they are
-    // named, so a song that starts after a skip or two has its cover, and the
-    // cache holds them with the song playing's and the one before's
-    // (besidesAhead), which keeps its cover from when it played. A song
-    // further back is read when the service names it.
+    // The service lists the songs ahead (its state's 'ahead',
+    // booth/service/server.py SONGS_AHEAD): the next song and the songs
+    // reached by the next skips. The stage reads exactly their covers as soon
+    // as they are listed, so a song that starts after a skip or two has its
+    // cover. The cache holds them together with the playing song's cover and
+    // the previous song's (besidesAhead), so the previous song keeps the cover
+    // it had while it played. A song further back is read when the service
+    // lists it.
     void readCoversAhead(const QJsonArray& ahead)
     {
         coversAhead_.clear();
@@ -6236,9 +6247,9 @@ private:
             QImage cover;
             if (reply->error() == QNetworkReply::NoError && error->isEmpty()) cover = decodeCover(*bytes, Cover::cardSide, *error);
             else if (error->isEmpty()) *error = reply->errorString();
-            // A cover is kept for the song playing or a song ahead; one that
-            // arrives after its song left both is not, so it takes no place
-            // in the cache from the ones it holds.
+            // A cover is kept for the playing song or a song ahead. A cover
+            // that arrives after its song has left both is dropped, so it does
+            // not take a place in the cache from the covers held there.
             if (!cover.isNull() && (wanted == artworkUrl_ || coversAhead_.contains(wanted))) { artworkCache_.insert(wanted, new QImage(cover)); coverRetryAt_.remove(wanted); }
             else if (!cover.isNull()) coverRetryAt_.remove(wanted);
             else coverRetryAt_.insert(wanted, QDateTime::currentMSecsSinceEpoch() + Cover::retryMs);
@@ -6255,11 +6266,11 @@ private:
         return {{QStringLiteral("uid"), text(now, "uid")}, {QStringLiteral("uri"), text(now, "uri")},
                 {QStringLiteral("deviceId"), text(playback.value(QStringLiteral("device")).toObject(), "id")}};
     }
-    // The provider's lines of the song playing are read whenever the
-    // service has not prepared karaoke for it, whether the lyrics screen is
-    // open or not, so that opening it shows them at once
-    // (scene::Fade::Wait). The read goes through the service to Spotify's own
-    // client and changes nothing on its screen (booth/service/lyrics.py).
+    // The provider's lines of the playing song are read whenever the service
+    // has not prepared karaoke for it, whether the lyrics screen is open or
+    // not, so that opening the screen shows them at once (scene::Fade::Wait).
+    // The read goes through the service to Spotify's own client and leaves
+    // Spotify's screen unchanged (booth/service/lyrics.py).
     bool sourceLyricsNeeded() const { return !karaokeFrame().available; }
     bool sourceLyricsShown() const { return lyricsMode_ && sourceLyricsNeeded(); }
     void clearSourceLyrics()
@@ -6272,11 +6283,12 @@ private:
         sourceLyricsAttempted_ = false; sourceLyricsOverflow_ = false;
         if (sourceLyricsText_) { sourceLyricsText_->clear(); sourceLyricsText_->hide(); }
     }
-    // A lyrics payload comes from the service's /api/admin/lyrics, which
-    // checks every answer against its rules before serving it
-    // (booth/service/lyrics.py, validate_result). The stage takes one that
-    // answers its own request (its requestId and target) within
-    // sourceLyricsByteLimit bytes, and keeps no second copy of those rules.
+    // A lyrics payload comes from the service's /api/admin/lyrics, and the
+    // service checks every answer against its rules before serving it
+    // (booth/service/lyrics.py, validate_result). The stage takes a payload
+    // that answers its own request (its requestId and target) within
+    // sourceLyricsByteLimit bytes, and does not keep a second copy of those
+    // rules.
     void updateSourceLyrics()
     {
         const QJsonObject target = sourceLyricsTarget();
@@ -6289,8 +6301,9 @@ private:
             sourceLyricsBase_ = base; sourceLyricsFile_ = stateFile_;
         }
         if (!needed) return;
-        // Reads use the same fresh, private occurrence/device observation as
-        // transport. A clock-only poll never reissues an admitted lyric read.
+        // Reads use the same fresh, private observation of the occurrence and
+        // the device as the transport. A poll for the clock alone does not
+        // issue an admitted lyric read again.
         const auto guard = playbackView();
         if (sourceLyricsAttempted_ || !guard.enabled || !fileError_.isEmpty()
             || text(target, "uri").isEmpty()) return;
@@ -6369,9 +6382,9 @@ private:
         frame.title = text(now, "title", QStringLiteral("Nema potvrđene pjesme"));
         frame.state = sourceLyricsState_;
         if (!sourceLyricsNeeded()) return frame;
-        // The lines belong to the occurrence they were read for. While
-        // Spotify's connection or the state file is away they stay, with
-        // their clock held, so a short drop never blanks them.
+        // The lines belong to the occurrence that was current when they were
+        // read. While Spotify's connection or the state file is away, they
+        // stay, with their clock held, so a short drop does not blank them.
         const auto target = sourceLyricsTarget();
         const bool matches = !text(target, "uid").isEmpty() && !text(target, "uri").isEmpty()
             && !text(target, "deviceId").isEmpty() && target == sourceLyricsTarget_
@@ -6536,9 +6549,9 @@ private:
         if (frame.status == QStringLiteral("waiting") || frame.status == QStringLiteral("finished")) frame.phase = frame.status;
         return frame;
     }
-    // Whether the lyrics card is in a wait (scene::Fade::Wait): its lines
-    // are not there yet, or their clock is held. An outcome, such as no
-    // lines for the song or a failed read, is not a wait.
+    // Returns whether the lyrics card is in a wait (scene::Fade::Wait): its
+    // lines are not there yet, or their clock is held. An outcome, such as a
+    // song without lines or a failed read, is not a wait.
     bool lyricsWaiting() const
     {
         if (sourceLyricsNeeded()) {
@@ -6550,15 +6563,16 @@ private:
         const auto karaoke = karaokeFrame();
         return karaoke.status == QStringLiteral("waiting") || (karaoke.available && karaoke.status == QStringLiteral("held"));
     }
-    // Draws what a wait shows, at the strength the wait has reached; nothing
-    // while it is shorter than the wait's threshold.
+    // Draws a wait's content at the wait's current strength; while the wait is
+    // shorter than its threshold, the content is not drawn.
     template <class Draw> static void drawWait(QPainter& p, const scene::Fade::Wait& wait, Draw draw)
     {
         if (wait.value() <= 0) return;
         p.save(); p.setOpacity(p.opacity() * wait.value()); draw(); p.restore();
     }
-    // Where the lyrics card's parts go: across in the layout unit, down in
-    // the card's own unit `v`. The card is empty when it is too small to show.
+    // The places of the lyrics card's parts: across in the layout unit, and
+    // down in the card's own unit `v`. The card rectangle is empty when the
+    // card is too small to show.
     struct LyricsPlaces { QRectF card, line, next, title, state, nextLabel; QPointF ruleFrom, ruleTo; double v = 1; };
     LyricsPlaces lyricsPlaces(double w, double h, double u, double nextHeight) const
     {
@@ -6593,7 +6607,7 @@ private:
         p.setPen(StageInk::lyricsState());
         drawFitted(p, QStringLiteral("lyrics.state"), label, uiFont(u, UiMetrics::secondary), at.state, Qt::AlignRight | Qt::AlignVCenter);
     }
-    // Why the card shows no lines, and the hint under it.
+    // Draws the reason the card does not show lines, and the hint under it.
     void drawLyricsReason(QPainter& p, const LyricsPlaces& at, double u, const QString& reason, const QString& hint, int hintLines)
     {
         using L = LyricsCard;
@@ -6610,20 +6624,21 @@ private:
         p.setPen(StageInk::lyricsNextLabel());
         drawFitted(p, QStringLiteral("lyrics.nextLabel"), QStringLiteral("SLJEDEĆE"), uiFont(u, UiMetrics::small, true), at.nextLabel, Qt::AlignCenter);
     }
-    // The lyrics card has two layers, each coming and going by scene::Fade:
-    // its content (lines, or an outcome such as no lines for the song),
-    // which comes in at the fade's pace when it arrives and is there at once
-    // when the card opens on it; and its wait, which shows only once it has
-    // lasted and fades out as the content comes in. A wait in the state slot
-    // crossfades with the slot's own label.
+    // The lyrics card has two layers, each coming and going by scene::Fade.
+    // Its content (lines, or an outcome such as a song without lines) comes in
+    // at the fade's pace when it arrives, and is there at once when the card
+    // opens on it. Its wait shows only once it has lasted, and fades out as
+    // the content comes in. A wait in the state slot crossfades with the
+    // slot's own label.
     bool lyricsContentPresent() const
     {
         if (sourceLyricsNeeded()) return sourceLyricsFrame().available || !lyricsWaiting();
         return karaokeFrame().available || !lyricsWaiting();
     }
-    // Whose content the card shows in `state`: the song playing's occurrence,
-    // from a prepared sheet or from the provider. A change of it is a change
-    // of content: the old content fades out as the new comes in.
+    // Returns the key of the content shown by the card in `state`: the playing
+    // song's occurrence, from a prepared sheet or from the provider. A change
+    // of the key is a change of content: the old content fades out as the new
+    // comes in.
     static QString lyricsContentKeyOf(const QJsonObject& state)
     {
         const QString uid = text(state.value(QStringLiteral("nowPlaying")).toObject(), "uid");
@@ -6686,9 +6701,9 @@ private:
         if (!frame.available) {
             if (!lyricsWaiting()) drawLyricsContent(p, [&] { drawLyricsReason(p, at, u, frame.reason, hint, 1); });
         } else if (frame.untimed) {
-            // The untimed text is a widget, so it comes and goes with the
-            // card and its content through an opacity effect, which is on
-            // only while it is partly shown; an image of the card takes it
+            // The untimed text is a widget, so it comes and goes with the card
+            // and its content through an opacity effect that is on only while
+            // the text is partly shown; an image of the card captures the text
             // as it is (takeLyricsLeaving).
             if (!lyricsImaging_) {
                 sourceLyricsText_->setGeometry(at.card.adjusted(inset, L::untimedTop * v, -inset, -L::untimedBottom * v).toAlignedRect());
@@ -6915,7 +6930,7 @@ private:
     void tick()
     {
         ticked_.restart(); ++ticks_;
-        // The waits move with the frame; what they show changes only once
+        // The waits move with the frame; their shown content changes only once
         // they have lasted (scene::Fade::Wait).
         const double waited = lapSeconds(waitClock_);
         if (const auto control = playbackView(); playbackWait_.advance(control.enabled ? QString() : control.reason, waited))
