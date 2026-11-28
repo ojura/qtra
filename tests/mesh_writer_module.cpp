@@ -1,15 +1,19 @@
 // This module writes the cube's original vertices back into the widget's vertex
-// buffer while a whole-mesh replacement is installed. Every such replacement
-// saves the originals in the host's stash under cube.vertexBuffer/0+<floats>
-// (snippets/cube_mesh.h), and this module copies that entry into the buffer.
-// It ends the replacement's displacement the way the widget's own
-// initializeGL() does when the widget's context is created again, so
-// tests/test_patch_activation.py can check what a replacement does with its
-// claim when it is released after such a write.
+// buffer. A mesh replacement saves the originals of its displaced region in
+// the host's stash under cube.vertexBuffer/<offset>+<floats>
+// (cube_mesh::regionKey in snippets/cube_mesh.h), and this module copies that
+// entry into the region. The request gives the region as
+// {"offsetFloats": n, "lengthFloats": m}, and without them the region is the
+// whole mesh. Written while the replacement is installed, the originals end
+// its displacement the way the widget's own initializeGL() does when the
+// widget's context is created again, so tests/test_patch_activation.py can
+// check what a replacement does with its claim when it is released after such
+// a write. Written after a release that could not read the buffer back, they
+// repair the region.
 //
 // It runs under the render executor, declared in its descriptor, where the
 // widget's OpenGL context is current. It answers {"wroteBytes": <size of the
-// buffer>} and installs nothing, so it does not declare a release.
+// region>} and installs nothing, so it does not declare a release.
 
 #include "agent/agent_abi.h"
 #include "cube_mesh.h"
@@ -17,6 +21,8 @@
 
 #include <QApplication>
 #include <QByteArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QOpenGLContext>
 
 #include <cstdint>
@@ -45,17 +51,26 @@ void run(const RuntimeAgentHost* host)
                    "the cube's OpenGL context is not current; run this module with executor=render");
         return;
     }
-    const auto bytes = cubeVertexFloats * static_cast<std::int64_t>(sizeof(float));
-    std::vector<float> originals(cubeVertexFloats);
-    const QByteArray key = cube_mesh::regionKey(0, cubeVertexFloats);
+    const QJsonObject request =
+        QJsonDocument::fromJson(QByteArray(host->request_json(host->invocation_context))).object();
+    const int offsetFloats = request.value(QStringLiteral("offsetFloats")).toInt(0);
+    const int lengthFloats = request.value(QStringLiteral("lengthFloats")).toInt(cubeVertexFloats);
+    if (offsetFloats < 0 || lengthFloats <= 0 || offsetFloats + lengthFloats > cubeVertexFloats) {
+        host->fail(host->invocation_context, "the region must lie inside the widget's mesh");
+        return;
+    }
+    const auto bytes = lengthFloats * static_cast<std::int64_t>(sizeof(float));
+    std::vector<float> originals(static_cast<std::size_t>(lengthFloats));
+    const QByteArray key = cube_mesh::regionKey(offsetFloats, lengthFloats);
     if (host->stash_get(host->agent_context, key.constData(), originals.data(), bytes) != bytes) {
         host->fail(host->invocation_context,
-                   "the stash does not hold the originals of the whole mesh; install a whole-mesh "
-                   "replacement first");
+                   QByteArray("the stash does not hold the originals of " + key
+                              + "; install a replacement of that region first").constData());
         return;
     }
     cube->m_vertexBuffer.bind();
-    cube->m_vertexBuffer.write(0, originals.data(), static_cast<int>(bytes));
+    cube->m_vertexBuffer.write(offsetFloats * static_cast<int>(sizeof(float)), originals.data(),
+                               static_cast<int>(bytes));
     cube->m_vertexBuffer.release();
     cube->update();
     host->complete_json(host->invocation_context,

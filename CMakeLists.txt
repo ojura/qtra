@@ -1009,6 +1009,15 @@ if(BUILD_TESTING)
     set_target_properties(test_mesh_writer PROPERTIES PREFIX "" OUTPUT_NAME "test_mesh_writer")
     agent_module(test_mesh_writer)
 
+    # This module makes one module's reads of a vertex buffer fail and records
+    # a stash entry under a replacement's key, for the tests of the
+    # replacements' claims (tests/test_patch_activation.py, MeshClaims).
+    add_library(test_mesh_fault MODULE tests/mesh_fault_module.cpp)
+    target_include_directories(test_mesh_fault PRIVATE include)
+    target_link_libraries(test_mesh_fault PRIVATE Qt6::Core)
+    set_target_properties(test_mesh_fault PROPERTIES PREFIX "" OUTPUT_NAME "test_mesh_fault")
+    agent_module(test_mesh_fault)
+
     # A scene provider that moves a widget inside the cube's paint, for the
     # scene's record of such changes (tests/test_scene_provider_changes.py).
     add_library(test_scene_provider_probe MODULE tests/scene_provider_probe.cpp)

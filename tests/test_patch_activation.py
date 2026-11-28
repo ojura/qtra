@@ -671,9 +671,12 @@ class MixedGenerations(unittest.TestCase):
 
 
 # The replacements that displace the whole mesh, by the suffix of their module
-# file, and the module that writes the originals back behind their back.
+# file, the module that writes the originals back behind their back, and the
+# module that injects faults into a replacement's reads and records.
 WHOLE_MESH = ("catmull_clark", "pillow_cube", "tesseract", "kangaroo_planet")
 WRITER = BUILD / "test_mesh_writer.so"
+FAULT = BUILD / "test_mesh_fault.so"
+JACK = BUILD / "agent_snippet_jack_in_the_box.so"
 
 
 @unittest.skipUnless(CAN_DRAW, "no display can be had on this machine")
@@ -687,18 +690,20 @@ class MeshClaims(unittest.TestCase):
 
     def setUp(self) -> None:
         requireArtifacts()
-        if not WRITER.exists():
-            self.fail(f"this build did not produce {WRITER}")
+        for module in (WRITER, FAULT):
+            if not module.exists():
+                self.fail(f"this build did not produce {module}")
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.agent = Agent(Path(directory.name) / "agent.sock")
         self.addCleanup(self.agent.close)
         self.modules: dict[Path, str] = {}
 
-    def run_module(self, path: Path, outcome: str = "completed", **request: object) -> dict:
+    def run_module(self, path: Path, outcome: str = "completed", executor: str = "render",
+                   **request: object) -> dict:
         if path not in self.modules:
             self.modules[path] = self.agent.ok("snippet.load", path=str(path))["moduleId"]
-        started = self.agent.ok("snippet.run", moduleId=self.modules[path], executor="render", request=request)
+        started = self.agent.ok("snippet.run", moduleId=self.modules[path], executor=executor, request=request)
         finished = self.agent.connection.wait_for_operation(started["operationId"], timeout=20)["data"]
         self.assertEqual(finished["outcome"], outcome, finished)
         return finished.get("result", finished)
@@ -706,6 +711,17 @@ class MeshClaims(unittest.TestCase):
     def claims(self) -> list[str]:
         return sorted(entry["key"] for entry in self.agent.ok("stash.list")["entries"]
                       if entry["key"].endswith("/claimed"))
+
+    def fault(self, **request: object) -> dict:
+        return self.run_module(FAULT, executor="gui", **request)
+
+    def write_back(self, claim: str) -> None:
+        """Write the originals recorded for a claim's region back into the
+        buffer. A claim's key is the region's key (cube.vertexBuffer/<offset>+
+        <floats>) followed by "/claimed"."""
+        region = claim.removeprefix("cube.vertexBuffer/").removesuffix("/claimed")
+        offset, length = (int(part) for part in region.split("+"))
+        self.assertGreater(self.run_module(WRITER, offsetFloats=offset, lengthFloats=length)["wroteBytes"], 0)
 
     def drop_records(self) -> None:
         """Drop the region records left after a case, as a driver does once it
@@ -757,6 +773,51 @@ class MeshClaims(unittest.TestCase):
                     self.assertIn("cube.vertexBuffer/0+", refused["error"])
                 finally:
                     self.drop_records()
+
+    def test_a_release_keeps_the_claim_when_the_buffer_cannot_be_read_back(self) -> None:
+        # The fault module makes the replacement's reads of the buffer fail, so
+        # its release cannot tell whether the region still holds its zeros.
+        for path, install in [(BUILD / f"agent_snippet_{name}.so", {}) for name in WHOLE_MESH] + [
+                (JACK, {"side": "front"})]:
+            with self.subTest(module=path.name):
+                claims: list[str] = []
+                try:
+                    self.run_module(path, **install)
+                    claims = self.claims()
+                    self.assertEqual(len(claims), 1, "the install claims its region")
+                    self.assertEqual(self.fault(action="failReads", caller=path.name)["code"], 0)
+                    released = self.run_module(path, restore=True)
+                    self.assertEqual(self.claims(), claims,
+                                     "the release dropped its claim without knowing what the region holds")
+                    # Catmull-Clark, pillow and the jack report the kept claim
+                    # in their answer; tesseract and the kangaroo planet log it.
+                    if "note" in released:
+                        self.assertIn("could not be read back", released["note"])
+                finally:
+                    restored = self.fault(action="restoreReads")
+                    self.assertEqual(restored["code"], 0, restored)
+                    if claims:
+                        self.assertGreater(restored["failedReads"], 0, "the release did not read the buffer")
+                        # The region still holds the replacement's zeros, so the
+                        # originals are written back for the next case.
+                        self.write_back(claims[0])
+                    self.drop_records()
+
+    def test_the_jacks_refusal_over_another_modules_record_reports_the_records_key(self) -> None:
+        # A normal install of the jack shows the key of its face's record.
+        # After the release, the fault module records under that key, so the
+        # jack refuses to record its originals over another module's entry.
+        try:
+            self.run_module(JACK, side="front")
+            [claim] = self.claims()
+            key = claim.removesuffix("/claimed")
+            self.run_module(JACK, restore=True)
+            self.drop_records()
+            self.assertEqual(self.fault(action="record", key=key)["code"], 0)
+            refused = self.run_module(JACK, outcome="failed", side="front")
+            self.assertIn(f"could not be recorded: {key} belongs to another snippet", refused["error"])
+        finally:
+            self.drop_records()
 
 
 if __name__ == "__main__":
