@@ -6,9 +6,9 @@
 #if defined(__linux__) && defined(__x86_64__)
 
 extern "C" {
-// Defined by the linker for any object that refers to them, because the
-// section's name is a valid C identifier. Declaring them is what causes them to
-// exist; they are absent from the symbol table otherwise.
+// The linker defines these for an object that refers to them, because the
+// section's name is a valid C identifier. These declarations are what make the
+// symbols exist; without a reference, the symbol table does not contain them.
 extern const std::uint8_t __start___patchable_function_entries[] __attribute__((weak));
 extern const std::uint8_t __stop___patchable_function_entries[] __attribute__((weak));
 }
@@ -22,12 +22,13 @@ std::string addressString(const void* address)
     return stream.str();
 }
 
-// Whether a recorded point belongs to this function.
+// Whether a recorded address belongs to this function.
 //
-// Proximity alone would accept the entry of whatever function follows a short
-// one. The compiler records either the function's own address, or four bytes in
-// when a CET landing pad comes first, so those are the two answers that can be
-// checked against the bytes present.
+// Accepting the nearest recorded address would accept the entry of the
+// function after a short one. The compiler records either the function's own
+// address or, when a CET landing pad comes first, the address four bytes in.
+// Only those two addresses are accepted, and the second only when the
+// function's first bytes are an ENDBR64.
 bool associatedWith(const std::uint8_t* function,
                     const std::uintptr_t recorded,
                     bool& behindLandingPad)
@@ -59,9 +60,10 @@ bool runtime_agent::resolvePatchSite(void* function,
         return false;
     }
 
-    // Taken as pointers before anything is compared, because the linker gives
-    // these as arrays and comparing two arrays directly is deprecated in C++20.
-    // Weak, so an image that prepared nothing links and leaves them null.
+    // The bounds are declared as arrays, and comparing two arrays directly is
+    // deprecated in C++20, so they are taken as pointers before any
+    // comparison. The declarations are weak, so an image without the section
+    // still links, and both pointers are then null.
     const std::uint8_t* first = __start___patchable_function_entries;
     const std::uint8_t* last = __stop___patchable_function_entries;
     if (first == nullptr || last == nullptr || last <= first) {
@@ -92,9 +94,9 @@ bool runtime_agent::resolvePatchSite(void* function,
         return false;
     }
 
-    // Bounded by what the build says it reserved. Counting until the NOPs stop
-    // would run into whatever follows the area, and ordinary code and alignment
-    // padding can both begin with NOPs.
+    // The count stops at declaredBytes, the size reserved by the build.
+    // Counting until the NOPs end would run into whatever follows the area, and
+    // both ordinary code and alignment padding can begin with NOPs.
     const auto* area = reinterpret_cast<const std::uint8_t*>(recorded);
     std::size_t available = 0;
     while (available < declaredBytes && area[available] == 0x90U) {

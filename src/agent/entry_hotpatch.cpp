@@ -77,9 +77,10 @@ TextWriteResult writeText(void* address,
                             static_cast<char*>(address) + size);
 
     // Past this point the bytes have changed, so every exit reports that. The
-    // demo target lives in the executable's text segment; a patcher for
-    // arbitrary mappings should record and restore each one's prior
-    // permissions, which requires reading them first.
+    // mapping is set back to read and execute whatever its permissions were
+    // before, and that matches the text segments of the executable and of the
+    // loaded objects. Restoring a mapping with other permissions exactly would
+    // need those permissions recorded first, for example from /proc/self/maps.
     if (change(mapping, mapping_size, PROT_READ | PROT_EXEC) != 0) {
         result.outcome = TextWriteOutcome::WrittenProtectionNotRestored;
         result.failedOperation = "mprotect(RX)";
@@ -102,31 +103,32 @@ std::vector<std::uint8_t> encodeGateway(void* slotAddress, const std::size_t are
     bytes.assign(areaBytes, 0x90U);
 
     // movabs r11, <slot address>. r11 is caller-saved under the System V AMD64
-    // ABI, so a callee is free to clobber it and no caller depends on it here.
+    // ABI, so a callee may overwrite it, and a caller does not expect its value
+    // to survive the call.
     bytes[0] = 0x49U;
     bytes[1] = 0xBBU;
     const auto slot = reinterpret_cast<std::uintptr_t>(slotAddress);
     static_assert(sizeof(slot) == 8);
     std::memcpy(bytes.data() + 2, &slot, sizeof(slot));
 
-    // jmp qword ptr [r11]. The destination comes from memory, which is what
-    // makes changing it a store instead of another code write.
+    // jmp qword ptr [r11]. The destination is read from memory, so changing it
+    // is a store and not another code write.
     bytes[10] = 0x41U;
     bytes[11] = 0xFFU;
     bytes[12] = 0x23U;
 
-    // endbr64, the continuation. Reached only through the indirect jump above,
-    // so under CET it has to be a landing pad.
+    // endbr64, the continuation. It is reached only through the indirect jump
+    // above, so under CET it has to be a landing pad.
     static_assert(sizeof(endbr64Bytes) == 4);
     std::memcpy(bytes.data() + 13, endbr64Bytes, sizeof(endbr64Bytes));
     return bytes;
 }
 
-// The answer, with nothing said about it and nothing allocated to say it.
+// The answer alone, without a message and without allocating.
 //
-// This runs with every thread parked, so it touches no string. The reasons live
-// in the form below, which asks the same questions in the same order and is
-// called once execution is running again.
+// This overload runs while every other thread is parked, so it does not touch
+// a string. The overload below asks the same questions in the same order and
+// gives the reasons, and it is called once the threads run again.
 bool siteAcceptsGateway(const PatchSite& site) noexcept
 {
     if (!site.valid() || site.availableBytes < GatewayLayout::totalBytes) {
@@ -155,16 +157,16 @@ bool siteAcceptsGateway(const PatchSite& site, std::string& error)
         return false;
     }
 
-    // Confirmed against what is there now. The site is a measurement taken
-    // earlier and this is the last moment before the write.
+    // The site is a measurement taken earlier, so the bytes are checked again
+    // here, at the last moment before the write.
     //
-    // This is also what stops an instrumented target being overwritten.
-    // Measuring a function usually costs a byte of it: a uprobe writes 0xCC
+    // The check also keeps an instrumented target from being overwritten.
+    // Measuring a function usually changes a byte of it: a uprobe writes 0xCC
     // over an instruction, and only a hardware execution breakpoint leaves the
-    // text alone, of which there are four. So a target being measured does not
-    // hold its reserved NOPs, and refusing here is correct: measurement ends
-    // before installation begins, and a probe left in place is a reason to stop
-    // and not something to write through.
+    // text unchanged (a processor has four of them). A target that is being
+    // measured therefore does not hold its reserved NOPs, and the install is
+    // refused: measurement has to end before installation begins, and a probe
+    // left in place stops the install instead of being overwritten.
     const auto* bytes = static_cast<const std::uint8_t*>(site.patchAddress);
     for (std::size_t index = 0; index < site.availableBytes; ++index) {
         if (bytes[index] != 0x90U) {
@@ -194,20 +196,22 @@ bool replacementIsReachable(const PatchSite& site, const void* replacement, std:
         return false;
     }
 
-    // Two reasons to require a landing pad, and either one is enough.
+    // Either of two reasons requires a landing pad.
     //
-    // site.requiresEndbr64 says the target function begins with one, which is a
-    // fact about how that function was compiled. The process is the thing that
-    // enforces branch tracking, and a function carrying nocf_check has no pad
-    // while tracking is still on around it, so the site alone admits a
-    // replacement that faults on the first call through the gateway.
+    // site.requiresEndbr64 records that the target function begins with one,
+    // a fact about how that function was compiled. Branch tracking is enforced
+    // for the whole process, and a function compiled with nocf_check does not
+    // begin with a pad even while tracking is on around it, so checking the
+    // site alone would accept a replacement that faults on the first call
+    // through the gateway.
     //
-    // What the build asked for answers the process question. __CET__ carries
-    // bit 1 where -fcf-protection turned branch tracking on, and it is the same
-    // build that writes the indirect jump this rule is about. Where the loader
-    // has switched tracking off because some object lacks the property, this
-    // asks for a pad that nothing checks, which costs a replacement that would
-    // have worked and never admits one that faults.
+    // The build's setting answers the question for the process. Bit 1 of
+    // __CET__ is set where -fcf-protection turned branch tracking on, and the
+    // same build writes the gateway's indirect jump, so the setting applies to
+    // that jump. Where the loader has switched tracking off because some
+    // object lacks the property, the check asks for a pad that is not
+    // enforced: it may refuse a replacement that would have worked, and it
+    // does not accept one that faults.
     const bool processTracksBranches = processRequiresLandingPads();
     if ((site.requiresEndbr64 || processTracksBranches)
         && std::memcmp(replacement, endbr64Bytes, sizeof(endbr64Bytes)) != 0) {
