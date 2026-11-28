@@ -723,7 +723,7 @@ class DeliveryPlan(unittest.TestCase):
         self.git("commit", "-qm", "fixture")
         return self.git("rev-parse", "HEAD")
 
-    def build_host(self, name, symbols, amend_record=None):
+    def build_host(self, name, symbols, amend_record=None, *, compile_options=()):
         from analyze_coverage import graph_path
 
         binary = self.build / name
@@ -733,8 +733,8 @@ class DeliveryPlan(unittest.TestCase):
         for unit in (*symbols, "main.cpp"):
             source = self.repo / unit
             output = f"objects/{unit}.o"
-            (self.build / output).parent.mkdir(exist_ok=True)
-            args = ["c++", "-O2", "-fPIE", "-c", str(source), "-o", output]
+            (self.build / output).parent.mkdir(parents=True, exist_ok=True)
+            args = ["c++", "-O2", "-fPIE", *compile_options, "-c", str(source), "-o", output]
             subprocess.run(args, cwd=self.build, check=True)
             compilations.append((args, self.build, source))
             objects.append({"output": output, "source": str(source)})
@@ -841,7 +841,7 @@ extern "C" int unrelated() { return 5; }
         own, = plan.own
         self.assertEqual((own["name"], own["size"], own["usedBy"]),
                          (table["name"], 16, ["other", "value"]))
-        assembly = (self.build / "plan/tree/unit.members.s").read_text()
+        assembly = deliver_units.unit_file(self.build / "plan/tree", self.UNIT, ".members.s").read_text()
         self.assertRegex(assembly, r"\.long\s+19\b")
 
         named = self.plan(name="both", functions=["value", "other"])

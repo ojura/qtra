@@ -58,6 +58,7 @@ if str(TOOLS) not in sys.path:
 
 from delivery_dwarf import Layout, LocalEvidence, debug_entries, layouts_in  # noqa: E402
 import delivery_history  # noqa: E402
+from delivery_history import unit_file  # noqa: E402
 import delivery_supersession  # noqa: E402
 import elf_file  # noqa: E402
 import immutable_readers  # noqa: E402
@@ -101,7 +102,9 @@ SOURCE_OPTIONS = ["-O0", "-fmerge-constants", "-ffunction-sections", "-fdata-sec
 # Without -femit-class-debug-always, the debug information describes a class
 # with a vtable only in the unit that emits the vtable (for a QObject, the moc
 # unit), and only declares the class elsewhere.
-LAYOUT_OPTIONS = ["-ffunction-sections", "-fdata-sections", "-g", "-gno-split-dwarf", "-femit-class-debug-always"]
+# Keep type definitions and their references in one uncompressed .debug_info section.
+LAYOUT_OPTIONS = ["-ffunction-sections", "-fdata-sections", "-g", "-gno-split-dwarf",
+                  "-fno-debug-types-section", "-gz=none", "-femit-class-debug-always"]
 
 
 def git(repository: pathlib.Path, *args: str, check: bool = True) -> str:
@@ -800,7 +803,7 @@ def compare_proposed_delivery(delivery: EarlierDelivery, image: HostImage,
         if current is None:
             history.proposed[unit] = {"missing": "the proposed build did not supply this unit's assembly"}
             continue
-        older, selected = delivery_history.retained_assembly(pathlib.Path(delivery.path), unit)
+        older, selected = delivery_history.retained_assembly(pathlib.Path(delivery.path), unit, delivery.units)
         if not older.is_file() or not selected.is_file():
             history.proposed[unit] = {"missing": "the historical full or selected assembly is absent"}
             continue
@@ -809,7 +812,8 @@ def compare_proposed_delivery(delivery: EarlierDelivery, image: HostImage,
         history.proposed[unit] = report
         if previous == proposed:
             continue
-        objects = [scratch / (pathlib.Path(unit).stem + suffix) for suffix in (".old.o", ".proposed.o")]
+        objects = [unit_file(scratch, unit, suffix) for suffix in (".old.o", ".proposed.o")]
+        objects[0].parent.mkdir(parents=True, exist_ok=True)
         for source, output in zip((older, current), objects):
             run_command([checks["compiler"], "-c", str(source), "-o", str(output)], scratch)
         left, right = map(defined_in, objects)
@@ -836,14 +840,15 @@ def compare_proposed_layouts(delivery: EarlierDelivery, entries: list[CompileEnt
     history = delivery.history
     for unit in history.units:
         report = history.proposed.setdefault(unit, {})
-        layout_name = pathlib.Path(unit).stem + ".tree.o"
-        path = pathlib.Path(delivery.path).parent / "layout" / layout_name
+        path = delivery_history.retained_file(pathlib.Path(delivery.path).parent / "layout", unit,
+                                              ".tree.o", delivery.units)
         if not path.is_file():
             report["layoutEvidenceMissing"] = str(path)
             continue
         try:
             entry, _ = unit_entry(entries, graph, repository, unit)
-            out = scratch / layout_name
+            out = unit_file(scratch, unit, ".tree.o")
+            out.parent.mkdir(parents=True, exist_ok=True)
             compile_unit(entry, repository / unit, out, LAYOUT_OPTIONS, None, repository)
             old, new = layouts_in(path), layouts_in(out)
         except (OSError, ValueError, BuildOracleError, PatchRefused) as exc:
@@ -1169,7 +1174,7 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
             place = workdir / "base" / commit[:12] / unit
             place.parent.mkdir(parents=True, exist_ok=True)
             place.write_bytes(source)
-            obj = place.with_suffix(".o")
+            obj = unit_file(workdir / "base" / commit[:12], unit, ".o")
             compile_unit(entry, place, obj, ANALYSIS_OPTIONS, overlay, repository, unit=unit)
             file = pathlib.Path(unit).name
             for name, defined in defined_in(obj).items():
@@ -1219,15 +1224,14 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
     identities: dict[str, str] = {}
 
     def rebuild_assembly(unit: str, entry: CompileEntry) -> None:
-        assembly = workdir / "tree" / f"{unit}.s"
+        assembly = unit_file(workdir / "tree", unit, ".s")
         assembly.parent.mkdir(parents=True, exist_ok=True)
         identities[unit] = delivery_assembly(entry, repository / unit, assembly, repository)
         assembly_paths[unit] = assembly
 
     for unit in units:
         work = compiled[unit]
-        stem = pathlib.Path(unit).stem
-        tree_obj = workdir / "tree" / (stem + ".o")
+        tree_obj = unit_file(workdir / "tree", unit, ".o")
         tree_obj.parent.mkdir(parents=True, exist_ok=True)
         work["treeCommand"] = compile_unit(work["entry"], repository / unit, tree_obj, ANALYSIS_OPTIONS,
                                            None, repository)
@@ -1246,8 +1250,8 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
                 optimized_differs.add(name)
         missing_from_tree = [name for name, defined in before.items()
                              if defined.kind == "FUNC" and name not in after and image.lookup(name)]
-        source_base = workdir / "source" / (stem + ".base.o")
-        source_tree = workdir / "source" / (stem + ".tree.o")
+        source_base = unit_file(workdir / "source", unit, ".base.o")
+        source_tree = unit_file(workdir / "source", unit, ".tree.o")
         source_base.parent.mkdir(parents=True, exist_ok=True)
         compile_for_source_comparison(work["entry"], work["baseSource"], source_base, overlay, repository, unit)
         compile_for_source_comparison(work["entry"], repository / unit, source_tree, None, repository, unit)
@@ -1809,7 +1813,7 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
                            if re.search(rf"(?<![\w.$]){re.escape(name)}(?![\w.$])", text))
             own.append({"name": name, "symbol": alias, "size": sizes.get(name, 0), "usedBy": users,
                         "blocksRelease": own_blocks_release(users, host_function)})
-        source = workdir / "tree" / (pathlib.Path(unit).stem + ".members.s")
+        source = unit_file(workdir / "tree", unit, ".members.s")
         source.write_text(extractor.assembly())
         extracted_sources.append((work["entry"], source))
         # 7: host objects missing from the tree.
@@ -1853,8 +1857,8 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
                             "fileBytes": file_bytes.hex() if not zero else "zero-filled at load",
                             "usedBy": referencing})
         # 8: class layouts reached by the members.
-        base_g = workdir / "layout" / (pathlib.Path(unit).stem + ".base.o")
-        tree_g = workdir / "layout" / (pathlib.Path(unit).stem + ".tree.o")
+        base_g = unit_file(workdir / "layout", unit, ".base.o")
+        tree_g = unit_file(workdir / "layout", unit, ".tree.o")
         base_g.parent.mkdir(parents=True, exist_ok=True)
         compile_unit(work["entry"], work["baseSource"], base_g, LAYOUT_OPTIONS, overlay, repository, unit=unit)
         compile_unit(work["entry"], repository / unit, tree_g, LAYOUT_OPTIONS, None, repository)
@@ -1924,13 +1928,13 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
             reasons: list[str] = []
             if owner and "(anonymous namespace)" in difference.of:
                 if owner not in local_evidence:
-                    local_obj = workdir / "layout" / f"{pathlib.Path(owner).stem}.locals.o"
+                    local_obj = unit_file(workdir / "layout", owner, ".locals.o")
                     owner_build = compiled[owner]
                     compile_for_source_comparison(owner_build["entry"], owner_build["baseSource"], local_obj,
                                                   overlay, repository, owner, ["-O0", *LAYOUT_OPTIONS])
                     evidence = local_evidence[owner] = LocalEvidence()
                     layouts_in(local_obj, locals=evidence)
-                    layouts_in(workdir / "layout" / f"{pathlib.Path(owner).stem}.base.o", locals=evidence)
+                    layouts_in(unit_file(workdir / "layout", owner, ".base.o"), locals=evidence)
                 why = used_only_by_the_set(
                     difference.of, owner,
                     [n for n, d in defined_in(compiled[owner]["base"]).items() if d.kind == "FUNC"],

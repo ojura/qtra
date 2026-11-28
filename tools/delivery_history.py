@@ -17,7 +17,7 @@ import struct
 import subprocess
 import tarfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 import elf_file
 import module_interface
@@ -102,12 +102,34 @@ def _file_for(name: str, source: Path, build: Path, old_source: Path, old_build:
     return path
 
 
-def retained_assembly(module: Path, unit: str) -> tuple[Path, Path]:
+def unit_file(folder: Path, unit: str, suffix: str) -> Path:
+    """Keep the full source path, including its extension, in each unit's output name."""
+    source = Path(unit)
+    if source.is_absolute() or ".." in source.parts or not source.name:
+        raise ValueError(f"expected a source path relative to the repository: {unit!r}")
+    return folder / (unit + suffix)
+
+
+def retained_file(folder: Path, unit: str, suffix: str, units: Iterable[str]) -> Path:
+    """Find a retained file. A shorter historical name is evidence only when
+    it identifies one of the recorded units."""
+    exact = unit_file(folder, unit, suffix)
+    if exact.is_file():
+        return exact
+    def shorter(u: str) -> tuple[Path, Path]:
+        return Path(u).with_suffix(suffix), Path(Path(u).stem + suffix)
+
+    others = {name for u in units if u != unit for name in shorter(u)}
+    for name in shorter(unit):
+        if name not in others and (folder / name).is_file():
+            return folder / name
+    return exact
+
+
+def retained_assembly(module: Path, unit: str, units: Iterable[str]) -> tuple[Path, Path]:
     root = module.parent / "tree"
-    whole = root / Path(unit).with_suffix(".s")
-    if not whole.is_file():
-        whole = root / (Path(unit).stem + ".s")
-    return whole, whole.with_suffix(".members.s")
+    units = tuple(units)
+    return retained_file(root, unit, ".s", units), retained_file(root, unit, ".members.s", units)
 
 
 def _entry(entries: list[CompileEntry], source: Path, output: str | None) -> CompileEntry:
@@ -286,21 +308,22 @@ def _verify(history: History, path: Path, image_file: Path, identity: dict, live
         entry = replay_entry(unit)
         if module_interface.layout_digest(entry.arguments) != record.get("layout"):
             history.differences.append(f"{unit}: layout options differ from the interface record")
-        stem = Path(unit).stem
-        whole, selected = retained_assembly(path, unit)
+        whole, selected = retained_assembly(path, unit, (r["unit"] for r in rows))
         obj = selected.with_suffix(".o")
         product = history.units.setdefault(unit, {"compiler": entry.arguments[0]})
         for artifact in (whole, selected, obj):
             if not artifact.is_file():
                 history.missing.append(str(artifact))
         if whole.is_file():
-            replay_s = scratch / (stem + ".s")
+            replay_s = unit_file(scratch / "units", unit, ".s")
+            replay_s.parent.mkdir(parents=True, exist_ok=True)
             run_command(derive_unit_command(entry, "assemble", replay_s, extra=REBUILD_OPTIONS), entry.directory)
             product["assemblyMatches"] = replay_s.read_bytes() == whole.read_bytes()
             if not product["assemblyMatches"]:
                 history.differences.append(f"{unit}: whole-unit assembly differs")
         if selected.is_file() and obj.is_file():
-            replay_o = scratch / obj.name
+            replay_o = unit_file(scratch / "units", unit, ".members.o")
+            replay_o.parent.mkdir(parents=True, exist_ok=True)
             run_command([entry.arguments[0], "-c", str(selected), "-o", str(replay_o)], entry.directory)
             product["objectMatches"] = replay_o.read_bytes() == obj.read_bytes()
             if not product["objectMatches"]:
