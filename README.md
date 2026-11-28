@@ -1191,62 +1191,65 @@ python3 tools/agentctl.py call snippet.release --params '{"moduleId":1}'
 ### Project-aware on-demand compilation
 
 `agentctl.py compile` is the build oracle (`tools/compile_snippet.py`). It
-compiles a source with the command the build recorded for a context in
-`compile_commands.json`, at that context's own optimisation level, links it with
-the libraries the build's link record for the module target names, writes its
-interface record, and renames the object onto the target's output, so a host
-that has the previous file mapped keeps it.
+compiles a source with the command recorded by the build for a context in
+`compile_commands.json`, at that context's own optimisation level, links it
+with the libraries listed in the build's link record for the module target,
+writes its interface record, and renames the object to the target's output
+path, so a host that has mapped the previous file keeps that file.
 The build writes one link record per module target in
 `build/release/module-links/` (`write_module_link_record` in `CMakeLists.txt`),
-because the compile database holds compile options only. For a source a module
-target builds, one call with no flags rebuilds that module:
+because the compile database holds compile options only. For a source that
+belongs to a module target, one call without flags rebuilds that module:
 
 ```bash
 python3 tools/agentctl.py compile booth/stage/stage.cpp
 ```
 
-A source is built with the build tree of the checkout it belongs to: the
-tree the `release` preset in that checkout's `CMakePresets.json` writes (its
-`binaryDir`, `build/release` today) unless `--build-dir` names another,
-configured with that preset when it does not exist. The tools read the tree's
-place from the presets file (`preset_tree` in `tools/compile_snippet.py`), as
-agentctl's default `--build-dir` and the tests' default build directory do. That
-configure uses the Qt the host was built against: `CMAKE_PREFIX_PATH` from the
+A source is built with the build tree of the source's checkout: the tree
+written by the `release` preset in that checkout's `CMakePresets.json` (its
+`binaryDir`, `build/release` today), unless `--build-dir` gives another tree.
+When that tree does not exist, the oracle configures it with that preset. The
+tools read the tree's location from the presets file (`preset_tree` in
+`tools/compile_snippet.py`), and agentctl's default `--build-dir` and the
+tests' default build directory come from the same place. That configure uses
+the Qt installation used to build the host: `CMAKE_PREFIX_PATH` from the
 environment when it is set, otherwise the `CMAKE_PREFIX_PATH` or `Qt6_DIR` in
-the `CMakeCache.txt` of the main worktree's tree, which git finds from any
-worktree. The answer says which, under `configured`; without either, the
-oracle refuses and names both ways to supply it. A tree
-configured for another checkout is refused, because its include paths, its
-generated files and its records describe that checkout's sources, so a source
-in a worktree is built with the worktree's tree and never with the main
-checkout's. Such a tree needs no build: the oracle builds a module target's
-autogen step itself when it compiles the target's generated unit. For both
-Ninja and Unix Makefiles, it reads the configured build's own regeneration
-inputs and autogen rules, and refuses an autogen step that requires a separate
-build recipe. The `autogen` result identifies the generator that supplied the
-rules. Every step that regenerates or builds the tree (its configure, the
-autogen steps, and the reading of the compile database and link records they
-write) runs under one exclusive lock on the tree (`qtra-build.lock` in it,
-`tools/file_lock.py`), so compiles started together in one tree take turns
-there and compile and link their modules in parallel; an answer that had to
-wait for the lock says so under `buildTreeLock` (`waitedMs`). `--host <pid>`
-builds the module against a running host's interface,
-whose record comes from the host, so a worktree's configured tree makes a
-module that fits the live host. Both the compiler and Qt's moc read the host's
-headers. The oracle writes the generated files to a private directory and uses
-them without changing the ordinary build's autogen output. If AUTOMOC discovers
-a different working-tree header when it reads a `moc_*.cpp` include, list that
-header in the CMake target's sources so the oracle can substitute the host's
-version. A running host should not be bound to a development
-worktree, so what it loads comes from a place that stays when the worktree is
-removed (AGENTS.md, "Deploy into the running host"). `--host <executable>`
-does the same for a host
-binary that is not running, with the record embedded in it. The reported
+the `CMakeCache.txt` of the main worktree's tree; git finds the main worktree
+from any worktree. The answer reports the source of the Qt location under
+`configured`; when neither is available, the oracle refuses and describes both
+ways to supply it. The oracle refuses a tree configured for another checkout,
+because its include paths, generated files and records describe that
+checkout's sources; a source in a worktree is therefore built with the
+worktree's tree and not with the main checkout's. Such a tree does not have to
+be built first: the oracle runs a module target's autogen step itself when it
+compiles the target's generated unit. For both Ninja and Unix Makefiles, it
+reads the configured build's own regeneration inputs and autogen rules, and
+refuses an autogen step that requires a separate build recipe. The `autogen`
+result identifies the generator that supplied the rules. Every step that
+regenerates or builds the tree (its configure, the autogen steps, and the
+reading of the compile database and link records written by those steps) runs
+under one exclusive lock on the tree (`qtra-build.lock` in the tree,
+`tools/file_lock.py`). Compiles started at the same time in one tree therefore
+run those steps one at a time, and then compile and link their modules in
+parallel; when a compile had to wait for the lock, its answer reports the wait
+under `buildTreeLock` (`waitedMs`). `--host <pid>` builds the module against a
+running host's interface and reads that interface's record from the host, so a
+module built in a worktree's configured tree matches the live host. Both the
+compiler and Qt's moc read the host's headers. The oracle writes the generated
+files to a private directory and uses them without changing the ordinary
+build's autogen output. If AUTOMOC discovers a different working-tree header
+when it reads a `moc_*.cpp` include, list that header in the CMake target's
+sources so the oracle can substitute the host's version. A running host should
+not depend on a development worktree, so the files loaded by the host come
+from a location that remains when the worktree is removed (AGENTS.md, "Deploy
+into the running host"). `--host <executable>` does the same for a host binary
+that is not running, and reads the record embedded in the binary. The reported
 revision is the commit of the source's checkout.
 
-A source that no module target builds takes another compilation's flags with
-`--context` and names its output; a source outside any checkout, as below,
-takes the tree of the context's checkout:
+A source that does not belong to any module target takes another
+compilation's flags with `--context` and needs an explicit `--output`; a
+source outside any checkout, as below, takes the tree of the context's
+checkout:
 
 ```bash
 python3 tools/agentctl.py compile /tmp/my_probe.cpp \
@@ -1255,8 +1258,9 @@ python3 tools/agentctl.py compile /tmp/my_probe.cpp \
 ```
 
 `snippet`, `reload` and `patch` take a source as well and compile it first; with
-`--context`, the object goes to a fresh path beside the build's copies. Compile,
-load, execute on the GUI loop, and wait for its completion event:
+`--context`, the object is written to a new path beside the build's copies. To
+compile a snippet, load it, run it on the GUI loop and wait for its completion
+event:
 
 ```bash
 python3 tools/agentctl.py snippet /tmp/my_probe.cpp \
@@ -1265,43 +1269,49 @@ python3 tools/agentctl.py snippet /tmp/my_probe.cpp \
   --request '{"anything":"the snippet expects"}'
 ```
 
-Compile and immediately hot-activate a replacement generation:
+To compile a replacement generation and activate it immediately in the
+running process:
 
 ```bash
 python3 tools/agentctl.py patch patches/wobble_patch.cpp \
   --context hotpatch_selftest.dir/src/cube_step.cpp.o
 ```
 
-The context names an object and not the source, because the application and the
-self-test each compile `src/cube_step.cpp` and the oracle refuses a context that
-matches more than one compilation. Add `--accept-incomplete` to activate where
-the build could not show the replacement reaches every call.
+The context refers to an object and not to the source, because the
+application and the self-test each compile `src/cube_step.cpp`, and the oracle
+refuses a context that matches more than one compilation. Add
+`--accept-incomplete` to activate a replacement even when the build could not
+show that it reaches every call.
 
-Each automatically named output uses a fresh path because `dlopen()` otherwise
-reuses an already loaded object with the same canonical filename.
+Each automatically named output gets a new path, because `dlopen()` would
+otherwise reuse an already loaded object with the same canonical filename.
 
-The compiler transformer preserves the original compiler and working directory,
-include ordering, defines, language dialect, architecture/ABI options, forced
-includes, and similar context. It removes the original input/output, dependency,
-optimization, LTO, profile, and PIE settings; then adds a chosen optimization,
-`-fPIC`, `-shared`, and by default `-fno-access-control`.
+The build oracle keeps the original compiler and working directory, the
+include order, the defines, the language dialect, the architecture and ABI
+options, the forced includes and similar settings of the context's command. It
+removes the original input, output, dependency, LTO, profile and PIE settings,
+and the original optimization level when `--optimization` gives another one.
+It then adds `-fPIC`, `-shared` for a linked module, and `-fno-access-control`
+unless `--respect-access-control` is given.
 
-Successful snippet modules are deliberately never unloaded. A snippet may have
-installed a Qt callback whose machine code or static state lives in the module.
-A real system would add generations and epoch/reference tracking before unload.
+The host does not unload a snippet module that loaded successfully, on
+purpose: a snippet may have installed a Qt callback whose machine code or
+static state is in the module. Before it could unload a module safely, the
+host would need to track generations and epochs or references to the module's
+code.
 
 ### Editing a loaded snippet without restarting
 
-`dlopen()` keys loaded objects by pathname, so asking for a path that is
-already loaded returns the resident handle and its code, whatever the file on
-disk now says, and the agent answers with the module id that path already has.
-Rebuilding a snippet target and loading it again therefore runs the resident
-module, and reports success while doing it: `snippet.run` completes, and
-nothing says the edit was ignored.
+`dlopen()` keys loaded objects by pathname, so a request for a path that is
+already loaded returns the handle and the code of the object already in memory,
+whatever the file on disk now contains, and the agent answers with the module
+id already assigned to that path. Rebuilding a snippet target and loading it
+again therefore runs the old module and reports success: `snippet.run`
+completes, and the edit is ignored silently.
 
-Getting the new code in takes two steps: tell the installed generation to
-release whatever it installed, and present the object under a pathname nothing
-has asked for yet. `agentctl.py reload` does both:
+Loading the new code takes two steps: tell the installed generation to release
+everything it installed, and load the object under a pathname that has not
+been loaded before. `agentctl.py reload` does both:
 
 ```bash
 cmake --build --preset release --target agent_snippet_jack_in_the_box
@@ -1310,71 +1320,79 @@ python3 tools/agentctl.py reload build/release/agent_snippet_jack_in_the_box.so 
   --request '{}'
 ```
 
-That copies the object to `runtime-snippets/<name>-<hash>.so`, loads it, finds
-the generation it supersedes, asks that one to release what it installed, and
-then runs the new one. The edited code is live in a process that was never
-restarted.
+`reload` copies the object to `runtime-snippets/<name>-<hash>.so`, loads the
+copy, finds the generation to be replaced, asks that generation to release
+everything it installed, and then runs the new one. The edited code then runs
+in the same process, without a restart.
 
-The handover needs no payload and no executor, because the outgoing module
-declares a release entry point and the agent knows where it ran. The new
-generation runs under the executor its descriptor declares, which `module.list`
-reports as `declaredExecutor`. A module that declares none runs where the
-generation it replaces ran (`lastExecutor` in `module.list`, or else
-`lastAttemptedExecutor`), and without such a record the request names no
-executor and the host decides; the output then reports the executor the host
-started it under (`host`). The output's `executor` says which executor was used
-and why. `--executor` names one executor for the handover and the new
-generation.
+The handover does not need a payload or an executor, because the outgoing
+module declares a release entry point and the agent has recorded where the
+module ran. The new generation runs on the executor declared in its
+descriptor, and `module.list` reports that executor as `declaredExecutor`. A
+module that does not declare an executor runs where the replaced generation
+ran (`lastExecutor` in `module.list`, or else `lastAttemptedExecutor`). Without
+such a record, the request does not specify an executor and the host chooses
+one; the output then reports the host's choice (`host`). The output's
+`executor` reports the executor used and the reason for it. `--executor`
+selects one executor for both the handover and the new generation.
 
-A widget module run under `render` would build its widgets inside the cube's
-`paintGL()`, in the middle of Qt's repaint, which corrupts the heap. The host
-refuses such a run for a module that declares `gui`, and
-`booth/tests/test_party_reload.py` reloads each party module and checks it ran under
-the executor it declares.
+A widget module run on `render` would build its widgets inside the cube's
+`paintGL()`, in the middle of Qt's repaint, and that corrupts the heap. The
+host refuses such a run for a module that declares `gui`, and
+`booth/tests/test_party_reload.py` reloads each party module and checks that
+it ran on its declared executor.
 
-The generation being replaced is the current one, which the host reports: an
-installed generation writes the stash entry `<descriptor name>/installed`, the
-host stamps it with the writer's module id (`stash.get`), and its release drops
-it. A module that does not follow that convention, as most sample snippets do
-not, writes no entry; then the newest generation of that name whose run
-completed stands in, and the output's `outgoingFrom` says so. A generation that
-never ran installed nothing, so a copy loaded and left unrun never stands in,
-and neither does one whose run failed, which `up` replaces again.
+The generation that is replaced is the current one, as reported by the host:
+an installed generation writes the stash entry `<descriptor name>/installed`,
+the host stamps the entry with the writer's module id (`stash.get`), and the
+generation's release drops the entry. A module that does not follow that
+convention (most sample snippets do not) does not write the entry; the newest
+generation with that name whose run completed is then treated as the current
+one, and the output's `outgoingFrom` reports this. A generation that has not
+run has not installed anything, so a copy that was loaded but not run is not
+treated as the current one, and neither is a generation whose run failed; `up`
+replaces such a generation again.
 
 A module hands its state to its next generation through the same stash
 (`include/agent/module_handover.h`, [protocol](docs/protocol.md#module-handover)):
-its release writes `<descriptor name>/handover`, and a generation coming up
-takes those fields as defaults under its run request's own. So a reload needs
-no `--request` to bring a module up as its predecessor was, and the state
-survives a new generation that fails to run: running the previous generation
-again takes it back. The output's `handedOver` is that entry as `reload` read
-it just before the new generation ran: its key, the id of the module that
-wrote it, its size and its record, or `null` when there was none. `up` reports
-the same for every module it replaces or loads, so the state a module came up
-from can be read after the fact.
+its release writes `<descriptor name>/handover`, and a starting generation uses
+those fields as defaults, with the fields of its own run request taking
+precedence. A reload therefore does not need `--request` to start a module in
+its predecessor's state, and the state is kept when a new generation fails to
+run: running the previous generation again restores it. The output's
+`handedOver` is the entry as `reload` read it just before the new generation
+ran: its key, the id of the module that wrote it, its size and its record, or
+`null` when the entry did not exist. `up` reports the same for each module
+that is replaced or loaded, so a module's starting state can be read
+afterwards.
 
-`reload` loads every candidate first and uses the shared-object planner's complete
-set. For a drawing-only change to the stage overlay or audio GL draw routine,
-`mode: coordinated` means the host kept the live runtime and selected all the
-new routines together. The editor, capture stream and animation keep running.
-Edit `booth/stage/stage_draw.cpp` or `snippets/audio_draw.cpp` to use this path.
-Changes to widget layout, the controller or the capture implementation require
-a full reinstall; the tool reports the incompatible pair before releasing it.
-`--release-first` requests that reinstall explicitly, for `reload` or `up`.
+`reload` loads every candidate first and works on the complete set given by
+the shared-object planner. For a change that affects only drawing, in the
+stage overlay or the audio GL draw routine, `mode: coordinated` means that the
+host kept the live runtime and selected all the new routines together. The
+editor, the capture stream and the animation keep running. Edit
+`booth/stage/stage_draw.cpp` or `snippets/audio_draw.cpp` to use this path.
+Changes to the widget layout, the controller or the capture implementation
+require a full reinstall; the tool reports the incompatible pair before it
+releases anything. `--release-first` requests that reinstall explicitly, for
+`reload` or `up`.
 
-A host from before `snippet.replace` can admit a drawing module and return its
-exact ID without understanding how to select its renderer. The new client
-recognizes the module's opt-in record in the file. By default it reports the
-loaded candidate IDs with `installed: false`, keeps the outgoing generations
-installed, and stops before release or run. After this refusal `up` also leaves
-new entries in the same manifest uninstalled. `--release-first` deliberately
-uses the older release/run sequence; it does not make the transition seamless.
+A host built before `snippet.replace` existed can admit a drawing module and
+return its exact ID, but it does not have the code to select the module's
+renderer. The current client recognizes the module's opt-in record in the
+file. By default it reports the loaded candidate IDs with `installed: false`,
+keeps the outgoing generations installed, and stops before release or run.
+After this refusal, `up` also leaves new entries in the same manifest
+uninstalled. `--release-first` uses the older release-then-run sequence on
+purpose; with it, the old generation is released before the new one runs, so
+the module's effect is absent between the two steps.
 
-For ordinary modules, `mode: release-first` means outgoing generations release
-in reverse dependency order, then incoming generations run in forward order.
-Admission failure leaves the outgoing set installed in both modes. Exact
-`snippet.load`, `snippet.run` and `snippet.release` still address individual files
-and IDs. See `docs/protocol.md`, “Module handover”, for explicit publication.
+For ordinary modules, `mode: release-first` means that the outgoing
+generations release in reverse dependency order, and then the incoming
+generations run in forward order. When admission fails, the outgoing set stays
+installed in both modes. `snippet.load`, `snippet.run` and `snippet.release`
+still work on individual files and IDs. See `docs/protocol.md`, "Module
+handover", for the explicit selection of a loaded candidate.
 
 `handover.outcome` is one of:
 
@@ -1382,41 +1400,42 @@ and IDs. See `docs/protocol.md`, “Module handover”, for explicit publication
 |---|---|
 | `retained` | the new drawing routine was selected on the existing runtime |
 | `released` | the module's release ran and completed |
-| `declared-none` | it declares no release; nothing was undone |
-| `never-ran` | it has never been run, so it installed nothing to undo |
-| `payload-sent` | `--handover-request` was sent instead; effect unverifiable |
+| `declared-none` | the module does not declare a release, so its effects were not undone |
+| `never-ran` | the module has not been run, so it has not installed anything to undo |
+| `payload-sent` | the `--handover-request` payload was sent instead; its effect cannot be verified |
 | `failed` | a release ran and did not complete |
 
-Only `failed` stops the new generation being run, and `--force` overrides that.
-Nothing can be unloaded, so the new module stays resident and inert instead.
-Without a handover the new generation would install alongside the old one, which
-for two `frameRendered` hooks means two copies both drawing.
+Only `failed` stops the new generation from running, and `--force` overrides
+that. The host does not unload modules, so in that case the new module stays
+loaded without running. Without a handover, the new generation would install
+beside the old one; with two `frameRendered` hooks, both copies would draw.
 
-`--handover-request` covers a module that declares no release. It sends a
-request payload and cannot report whether anything acted on it, which is the
-difference the declaration removes.
+`--handover-request` is for a module that does not declare a release. It sends
+a request payload, and it cannot report whether the module acted on the
+payload; a declared release entry point removes that uncertainty.
 
 Generations are matched by the descriptor's `name_utf8`, the same string in
 every build of one source. Reloads and compiled snippets do not share a
-filename stem, so the name is the only stable key. `--replace ID` picks the
-outgoing module explicitly.
+filename stem, so the descriptor name is the only key that stays the same.
+`--replace ID` selects the outgoing module explicitly.
 
-`agentctl.py reload SOURCE` compiles a source that a module target builds
-through the oracle, with the target's compile command, optimisation level and
-link libraries, and reloads the result. That is the module the build links,
-except that libraries the build names as CMake targets (Qt here) are not
-recorded as needed libraries; the module resolves them from the host, which
-links them.
+`agentctl.py reload SOURCE` compiles a source that belongs to a module target
+through the build oracle, with the target's compile command, optimisation
+level and link libraries, and reloads the result. The result matches the
+module linked by the build, except that libraries given to the build as CMake
+targets (Qt here) are not recorded as needed libraries; the module resolves
+their symbols from the host, and the host links them.
 
 Two properties hold across a reload:
 
-- Nothing is unloaded, so every iteration leaves its predecessor resident.
+- The host does not unload modules, so every iteration leaves its predecessor
+  loaded.
 - A menu entry created by `scene_toggle` is handed to the newest generation.
-  The entry is rebound, so the checkbox drives the code
-  that is installed. This assumes the handover ran first.
+  The entry's connection moves to the new generation, so the checkbox controls
+  the installed code. This requires the handover to have run first.
 
-Plain `agentctl.py snippet` on a path that is already loaded says so on stderr,
-naming the path and pointing at `reload`.
+When plain `agentctl.py snippet` is given a path that is already loaded, it
+reports this on stderr with the path and suggests `reload`.
 
 ### Bringing a set of modules up in a host
 
@@ -1431,75 +1450,81 @@ the manifest's modules up in it:
               "request": {"fullscreen": {"$var": "fullscreen"}}}]}
 ```
 
-A module's `defaults` are its configuration, which it gets at every bring-up,
-and its `request` is the state a generation with no predecessor starts from. A
-module with no installed generation is loaded from a fresh copy and run with
-both, the request's fields over the defaults'. A module whose installed
-generation runs other code than its build output is replaced through `reload`,
-all such modules in one call, and comes up with what its
-predecessor handed over; each default field the handover lacks is added
-(`defaultsAdded` in the report), so a field the manifest gained since the
-predecessor came up reaches the new generation, while what the handover holds
-stays as it was. When the predecessor handed nothing over, the defaults and the
-request apply as for a module loaded fresh. The rest are left as they are.
+A module's `defaults` are its configuration, and the module receives them at
+every bring-up. Its `request` is the starting state of a generation without a
+predecessor. A module without an installed generation is loaded from a fresh
+copy and run with both, and the request's fields take precedence over the
+defaults'. A module whose installed generation runs different code from its
+build output is replaced through `reload`, with all such modules in one call,
+and starts with the state handed over by its predecessor. Each default field
+missing from the handover is added (`defaultsAdded` in the report), so a field
+added to the manifest after the predecessor started reaches the new
+generation, while the fields in the handover keep their values. When the
+predecessor did not hand over any state, the defaults and the request apply as
+for a freshly loaded module. The other modules are left unchanged.
 
-Two files run the same code when every section the loader maps has the same
-name, type, flags, address and bytes, apart from the build ID note, their
+Two files run the same code when every section mapped by the loader has the
+same name, type, flags, address and bytes, apart from the build ID note, their
 symbol tables are equal, and their interface records are equal apart from the
-fields that say where a binary came from (`revision` and `sourceBlobs`,
-`module_interface.PROVENANCE`); `module_interface.same_code` states the rule. A
-module linked again after a commit, or compiled again after a header edit that
-changed only line numbers or comments, differs from the installed generation's
-file only in those fields, its build ID and its debug information, so it is
-kept, and its entry in the report and in `--plan` lists what differs under
-`sameCodeDespite`. A replaced module's entry lists what made its code differ
-under `codeDiffers`. The file a generation was loaded from is the record of its
-bytes: a fresh copy keeps them, while the build output's own path holds
-whatever was built last, so a generation loaded from it counts as changed, once.
+fields that record a binary's origin (`revision` and `sourceBlobs`,
+`module_interface.PROVENANCE`); `module_interface.same_code` implements the
+rule. A module linked again after a commit, or compiled again after a header
+edit that changed only line numbers or comments, differs from the installed
+generation's file only in those fields, its build ID and its debug
+information, so the installed generation is kept, and the module's entry in
+the report and in `--plan` lists the differences under `sameCodeDespite`. A
+replaced module's entry lists the reasons why its code differs under
+`codeDiffers`. The bytes of a generation are recorded by the file it was
+loaded from: a fresh copy keeps those bytes, while the build output's own path
+holds the latest build, so a generation loaded from the build output's path
+counts as changed, once.
 
-Before it loads anything, `up` asks `tools/module_interface.py` whether the host
-would admit each module file it is about to load or replace, from the module's
-interface record and the host's (see "Refusing a module built against a different host
-interface"). When one would
-be refused, `up` loads nothing, leaves every installed generation as it is, and
-reports each module's verdict. A host whose record the records cannot settle
-against, because it has none or the module has none, decides for itself at
-load. Each module's entry in the report keeps the prediction under
-`predictedAdmission`, and, for a module it loaded or replaced, the host's own
-answer from `module.list` under `admission`.
+Before it loads anything, `up` asks `tools/module_interface.py` whether the
+host would admit each module file to be loaded or replaced, from the module's
+interface record and the host's (see "Refusing a module built against a
+different host interface"). When one of them would be refused, `up` does not
+load any module, leaves every installed generation unchanged, and reports each
+module's verdict. When the records cannot be compared because the host or the
+module does not have one, the host decides at load time. Each module's entry in
+the report contains the prediction under `predictedAdmission` and, for a
+loaded or replaced module, the host's own answer from `module.list` under
+`admission`.
 
 `{"$var": NAME}` in a request or defaults takes the value of `--var NAME=VALUE`
 (JSON, or else a string), or the object's `"default"`; a field whose variable
-is not set and has no default is left out. `socket` and `buildDir` are always
+is not set and that does not have a default is omitted. `socket` and `buildDir` are always
 set. After a crash, `up` starts a new host and brings the same modules up with
-the manifest's defaults and requests, because the stash dies with the host.
-`--no-reload` reuses every installed generation; `--log` and `--pid-file`
-record the started host. `--stash-file` names the file the host keeps its
-persisted stash entries in, among them the modules' handovers: a host `up`
-starts takes them back from it, so after a crash the modules come up as they
-were rather than from the manifest's defaults and requests alone
-([protocol](docs/protocol.md#the-stash-file)).
+the manifest's defaults and requests, because the stash in memory is lost with
+the host. `--no-reload` reuses every installed generation; `--log` and
+`--pid-file` record the started host. `--stash-file` gives the path of the file
+for the host's persisted stash entries, among them the modules' handovers. A
+host started by `up` restores the entries from that file, so after a crash the
+modules start in their earlier state instead of from the manifest's defaults
+and requests alone ([protocol](docs/protocol.md#the-stash-file)).
 
 Work queued for the `render` executor runs inside `paintGL()`, and `update()`
-only asks for a repaint. A window the compositor has stopped sending frame
-callbacks to, whether covered, unfocused or minimised, may never provide one,
-and
-queued work would then wait for as long as the window stays hidden while the
-caller sees only its own request timing out. `CubeWidget` therefore starts a
-100 ms single-shot watchdog whenever it queues render work, and a queue still
-unserved when it fires is drained through `grabFramebuffer()`, which renders
-whatever the compositor is doing. A visible window never reaches it. This lives
-in the widget, so every caller gets it.
+only asks for a repaint. A window that no longer receives frame callbacks from
+the compositor, because it is covered, unfocused or minimised, may not repaint
+until it is shown again, and queued work would then wait for as long as the
+window stays hidden, while the caller sees only its own request time out.
+`CubeWidget` therefore starts a 100 ms single-shot watchdog whenever it queues
+render work. When the watchdog fires while the queue still holds work, the
+widget drains the queue through `grabFramebuffer()`, and that call renders
+regardless of the compositor's state. In a visible window, the next repaint
+serves the queue before the watchdog fires. The watchdog is part of the
+widget, so it works for every caller.
 
 `grabFramebuffer()` returns with the widget's context current and its
 framebuffer bound. The watchdog and the `cube.capture` command each draw inside
-a `qtra::CurrentContextScope` (`include/agent/current_context.h`), which makes
-the context that was current before current again afterwards, or releases the
-widget's when none was, so code that runs on the GUI thread after a forced
-frame finds the state it left. Work queued for `render` that runs in such a
-frame still runs inside `paintGL()`, where `qtra::drawingWidget()`
-(`include/agent/painting.h`) names the widget by Qt's own mark of its
-painting.
+a `qtra::CurrentContextScope` (`include/agent/current_context.h`). The scope
+makes the previously current context current again afterwards, or releases the
+widget's context when the thread did not have a current context before, so code
+that runs on the GUI thread after a forced frame finds the OpenGL state
+unchanged. Work queued for `render` that runs in such a frame still runs inside
+`paintGL()`, and there
+`qtra::drawingWidget()` (`include/agent/painting.h`) identifies the drawing
+widget from Qt's own records of a widget's painting: the widget's paint-event
+attribute and its context's default framebuffer.
 
 ### Sharing the CPU with tests and builds
 
