@@ -149,6 +149,47 @@ struct B { A convert(A a); }; A B::convert(A a){return a;}
         self.assertNotEqual(*local)
         self.assertIn({"A", "B"}, [ids for name, ids in types.items() if "convert" in name])
 
+    def test_local_method_linkage_from_low_pc_disambiguates_same_named_methods(self):
+        src = """extern "C" int first(int n) {struct Local {int data; __attribute__((noipa))
+int read() const {return data;}}; return Local{n}.read();}
+extern "C" long twice(long n) {struct Local {long data; __attribute__((noipa))
+long read() const {return data*2;}}; return Local{n}.read();}
+"""
+        obj = self.compile(src, '-O2')
+        evidence = delivery.LocalEvidence()
+        signatures = {}
+        layouts = delivery.layouts_in(obj, locals=evidence, signatures=signatures)
+        for symbol, size in (('_ZZ5firstENK5Local4readEv', 4), ('_ZZ5twiceENK5Local4readEv', 8)):
+            owner, = signatures[symbol]
+            self.assertEqual(layouts[owner].size, size)
+            self.assertIn(('this', {owner}), evidence.functions[symbol])
+
+    def test_an_address_shared_by_two_function_symbols_is_ambiguous_without_linkage(self):
+        src = 'extern "C" int f(int x){return x+2;} extern "C" int alias(int) __attribute__((alias("f")));'
+        obj = self.compile(src, '-O0')
+        signatures = {}
+        evidence = delivery.LocalEvidence()
+        delivery.layouts_in(obj, locals=evidence, signatures=signatures)
+        self.assertTrue(evidence.unowned)
+        self.assertIsNone(signatures['f'])
+        self.assertIsNone(signatures['alias'])
+
+    def test_a_persistent_or_reachable_private_enum_blocks_incompatible_values(self):
+        src = """namespace {enum class Hidden { A, B };} extern void use(const void*);
+extern "C" void f(){STORE Hidden choice=Hidden::B; use(&choice);}"""
+        for storage in ("static", ""):
+            with self.subTest(storage=storage):
+                obj = self.compile(src.replace('STORE', storage), '-O0')
+                layouts, evidence = self.read(obj)
+                name = '(anonymous namespace)::Hidden'
+                self.assertIn(('choice', {name}), evidence.functions['f'])
+                why = []
+                proof = delivery.used_only_by_the_set(name, 'unit.cpp', ['f'], layouts, lambda _: not storage,
+                                                      lambda _: [], evidence, reasons=why)
+                self.assertIsNone(proof)
+                self.assertIn('choice', why[0])
+                self.assertIn('static or thread storage' if storage else 'reachable host function', why[0])
+
     def test_the_demangler_preserves_c_names_and_distinguishes_abi_entries(self):
         self.assertEqual(demangle('f'), 'f')
         self.assertEqual([demangle('_ZN1AC1Ev'), demangle('_ZN1AC2Ev')], ['A::A()', 'A::A()'])
@@ -182,7 +223,7 @@ extern void see(const void*); void f(){see(&kept);}"""
                     delivery.layouts_in(obj)
                 self.assertIn('type unit', refused.exception.reasons[0]['reason'])
 
-    def variable(self, *, expr="", lists=None, tls=False, function=False, version=5, broken_ref=False):
+    def variable(self, *, expr="", lists=None, tls=False, function=False, version=5, broken_ref=False, storage_alias=None):
         """Describe an eight-byte variable in a complete CU, optionally over a PC range in a location list."""
         def uleb(value):
             return f".uleb128 {value}\n"
@@ -198,6 +239,8 @@ extern void see(const void*); void f(){see(&kept);}"""
             attrs.append(('loclists_base', 'sec_offset'))
         sections = ('.section .data.test_object,"aw",@progbits\n' if not tls else '.section .tdata,"awT",@progbits\n')
         sections += '.balign 8\n.type backing,@' + ('tls_object' if tls else 'object') + '\nbacking: .quad 0\n.size backing,8\n'
+        if storage_alias:
+            sections += f'.local {storage_alias}\n.set {storage_alias},backing\n'
         sections += '.text\n.Lcode: nop\n.Lpast:\n'
         sections += '.section .debug_abbrev,"",@progbits\n'
         sections += abbrev(1, 'compile_unit', True, *attrs) + abbrev(2, 'namespace', True)
@@ -259,6 +302,13 @@ extern void see(const void*); void f(){see(&kept);}"""
         self.assertIsNotNone(why, reasons)
         self.assertEqual(evidence.statics, [])
         self.assertEqual(evidence.uncertain_storage, [])
+
+    def test_a_local_static_symbol_is_retained_even_if_the_die_describes_its_value(self):
+        obj = self.variable(expr='.byte 0x37,0x9f', function=True, storage_alias='_ZZN12_GLOBAL__N_16readerEvE6record')
+        proof, reasons, evidence = self.private_type(obj)
+        self.assertIsNone(proof)
+        self.assertEqual(evidence.statics, [('record', {'(anonymous namespace)::Hidden'})])
+        self.assertIn('static or thread storage', reasons[0])
 
     def test_unresolved_storage_is_not_proof_that_a_private_type_can_change(self):
         # The pieces disagree about storage; a memory address computed with

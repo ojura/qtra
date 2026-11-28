@@ -182,7 +182,8 @@ class _Reader:
 
     def __init__(self, obj: pathlib.Path, *, storage: bool):
         data = elf_file.read(obj)
-        info = elf_file.debug_info(data)
+        image = elf_file.Image(data)
+        info = image.debug_info()
         self.dies: dict[int, DIE] = {}
         self.expressions: dict[int, _Expressions] = {}
         self.locations = LocationParser(info.location_lists())
@@ -196,17 +197,66 @@ class _Reader:
             self.dies.update((die.offset, die) for die in unit.iter_DIEs() if not die.is_null())
         if not self.dies:
             raise IncompleteDWARF("the object does not contain a compilation unit with debug information")
-        self.objects: set[str] = set()
-        self.complete_symbols = False
-        if storage:
-            image = elf_file.Image(data)
-            self.complete_symbols = any(section.type == elf_file.SHT_SYMTAB for section in image.sections)
-            self.objects = {s.name for s in image.table_symbols(".symtab") if s.in_section and s.kind in ("OBJECT", "TLS")}
+        symbols = image.table_symbols(".symtab")
+        self.pc_symbols, self.duplicate_symbols = self._function_symbols(image, symbols)
+        self.complete_symbols = any(section.type == elf_file.SHT_SYMTAB for section in image.sections)
+        self.objects = ({s.name for s in symbols if s.in_section and s.kind in ("OBJECT", "TLS")}
+                        if storage else set())
         self.object_names: dict[str, set[str]] | None = None
         self.names: dict[DIE, str] = {}
         self.private: dict[DIE, bool] = {}
         self.value_cache: dict[DIE, set[str] | None] = {}
         self.scope_numbers: dict[int, str] = {}
+
+    def _function_symbols(self, image, symbols) -> tuple[dict[int, set[str]], set[str]]:
+        """Match code addresses in DWARF to their symbols in the same input section.
+
+        In a relocatable object the first instruction of many functions has
+        offset zero. The relocation of DW_AT_low_pc, not its numeric value,
+        identifies the code section. An indexed PC is relocated in .debug_addr.
+        """
+        by_address: dict[tuple[int, int], set[str]] = {}
+        by_name: dict[str, set[tuple[int, int]]] = {}
+        for symbol in symbols:
+            if symbol.kind == "FUNC" and symbol.in_section and symbol.name:
+                key = symbol.section, symbol.value
+                by_address.setdefault(key, set()).add(symbol.name)
+                by_name.setdefault(symbol.name, set()).add(key)
+        fields: dict[str, dict[int, list[int]]] = {}
+        for die in self.dies.values():
+            if die.tag != "DW_TAG_subprogram" or "DW_AT_low_pc" not in die.attributes:
+                continue
+            pc = die.attributes["DW_AT_low_pc"]
+            if pc.form == "DW_FORM_addr":
+                section = ".debug_info"
+                # Each DW_FORM_indirect in a chain and the final DW_FORM_addr
+                # fit in one ULEB128 byte, before the relocated address.
+                offset = pc.offset + pc.indirection_length
+            elif pc.form.startswith("DW_FORM_addrx") or pc.form == "DW_FORM_GNU_addr_index":
+                section = ".debug_addr"
+                key = "DW_AT_GNU_addr_base" if pc.form == "DW_FORM_GNU_addr_index" else "DW_AT_addr_base"
+                base = die.cu.get_top_DIE().attributes.get(key)
+                if base is None:
+                    raise IncompleteDWARF(f"{pc.form} at DIE {die.offset:#x} lacks {key}")
+                offset = base.value + pc.raw_value * die.cu["address_size"]
+            else:
+                continue
+            fields.setdefault(section, {}).setdefault(offset, []).append(die.offset)
+        found: dict[int, set[str]] = {}
+        relocated = {t.info for t in image.sections if t.type in (elf_file.SHT_RELA, elf_file.SHT_REL)}
+        for section in image.sections:
+            wanted = fields.get(section.name)
+            if wanted is None or section.index not in relocated:
+                continue
+            for r in image.relocations_at(section.index, set(wanted)):
+                sym = r.symbol
+                if sym is None or not sym.in_section or r.type_name not in ("R_X86_64_64", "R_X86_64_32", "R_X86_64_32S"):
+                    continue
+                names = ({sym.name} if sym.kind == "FUNC" and not r.addend else
+                         by_address.get((sym.section, sym.value + r.addend), set()))
+                for die_offset in wanted[r.offset]:
+                    found.setdefault(die_offset, set()).update(names)
+        return found, {name for name, sites in by_name.items() if len(sites) != 1}
 
     def reference(self, die: DIE, attr: str) -> DIE:
         target = die.get_DIE_from_attribute(attr)
@@ -251,8 +301,19 @@ class _Reader:
         sources = list(self.sources(die))
         return sources[-1]
 
+    def linkage(self, die: DIE) -> str | None:
+        return self.value(die, "DW_AT_linkage_name") or self.value(die, "DW_AT_MIPS_linkage_name")
+
     def function(self, die: DIE) -> str | None:
-        return self.value(die, "DW_AT_linkage_name") or self.value(die, "DW_AT_MIPS_linkage_name") or self.value(die, "DW_AT_name")
+        pc = self.pc_symbols.get(die.offset, set())
+        explicit = self.linkage(die)
+        if len(pc) == 1:
+            name, = pc
+        elif pc and explicit not in pc:
+            return None
+        else:
+            name = explicit or self.value(die, "DW_AT_name")
+        return name if name not in self.duplicate_symbols else None
 
     def scope_component(self, die: DIE) -> str:
         cached = self.scope_numbers.get(die.offset)
@@ -295,7 +356,11 @@ class _Reader:
                 path.append(self.value(node, "DW_AT_name") or "(anonymous namespace)")
             elif tag in ("DW_TAG_subprogram", "DW_TAG_inlined_subroutine"):
                 function = self.declaration(node)
-                linkage = self.value(function, "DW_AT_linkage_name") or self.value(function, "DW_AT_MIPS_linkage_name")
+                linkage = self.linkage(function)
+                if not linkage:
+                    actual = self.function(node)
+                    if actual and actual.startswith("_Z"):
+                        linkage = actual
                 if linkage:
                     path = [linkage]
                 else:
@@ -534,7 +599,12 @@ class _Reader:
                 if die in seen:
                     continue
                 seen.add(die)
-                if die.tag in ("DW_TAG_base_type", "DW_TAG_enumeration_type", "DW_TAG_subroutine_type"):
+                if die.tag == "DW_TAG_enumeration_type":
+                    if "DW_AT_byte_size" not in die.attributes:
+                        break
+                    found.add(self.qualified(die))
+                    continue
+                if die.tag in ("DW_TAG_base_type", "DW_TAG_subroutine_type"):
                     continue
                 if die.tag in _CLASSES:
                     found.add(self.qualified(die))
@@ -560,7 +630,7 @@ class _Reader:
         folded away by DW_AT_const_value alone. A namespace-scope variable
         without DW_AT_linkage_name can still have a mangled ELF symbol.
         """
-        linkage = self.value(die, "DW_AT_linkage_name") or self.value(die, "DW_AT_MIPS_linkage_name")
+        linkage = self.linkage(die)
         if linkage:
             return True if linkage in self.objects else False if self.complete_symbols else None
         if self.object_names is None:
@@ -585,7 +655,7 @@ class _Reader:
             return True
         owner = self.scope_function(decl)
         if owner is not None:
-            symbol = self.value(owner, "DW_AT_linkage_name") or self.value(owner, "DW_AT_MIPS_linkage_name")
+            symbol = self.linkage(owner)
             if symbol:
                 try:
                     if demangle(symbol) + "::" + name in matches:
@@ -600,7 +670,7 @@ class _Reader:
     def storage(self, die: DIE) -> tuple[str, str]:
         decl = self.declaration(die)
         global_scope = self.scope_function(decl) is None
-        linkage = self.value(die, "DW_AT_linkage_name") or self.value(die, "DW_AT_MIPS_linkage_name")
+        linkage = self.linkage(die)
         if linkage and linkage in self.objects:
             return "persistent", ""
         if self.source(die, "DW_AT_location") is not None:
@@ -610,7 +680,8 @@ class _Reader:
                 return "unknown", f"the location description is not understood ({exc})"
             if places == {_Place.MEMORY} or (global_scope and places and places <= {_Place.MEMORY, _Place.REGISTER}):
                 return "persistent", ""
-            if not global_scope and places and places <= {_Place.VALUE, _Place.FRAME, _Place.REGISTER}:
+            if not global_scope and places & {_Place.FRAME, _Place.REGISTER} and places <= {
+                    _Place.VALUE, _Place.FRAME, _Place.REGISTER}:
                 return "automatic", ""
             if places != {_Place.VALUE}:
                 return "unknown", "the location descriptions do not establish the variable's storage duration"
@@ -626,13 +697,15 @@ class _Reader:
             return "unknown", "the debug entry gives a value, but its backing storage could not be identified"
         return "unknown", "the definition does not describe its storage"
 
-    def signature_types(self) -> dict[str, set[str]]:
-        """Class and enum identities in each function's declaration and emitted definition."""
-        found: dict[str, set[str]] = {}
+    def signature_types(self) -> dict[str, set[str] | None]:
+        """Return each signature by linkage or verified code symbol. None marks an ambiguous name."""
+        exact: dict[str, set[str]] = {}
+        by_source_name: dict[str, dict[int, set[str]]] = {}
+        ambiguous = set(self.duplicate_symbols)
         for die in self.dies.values():
-            if die.tag != "DW_TAG_subprogram" or not (name := self.function(die)):
+            if die.tag != "DW_TAG_subprogram":
                 continue
-            types = found.setdefault(name, set())
+            types: set[str] = set()
             for source in self.sources(die):
                 self.dependencies(self.typ(source), types)
                 if "DW_AT_containing_type" in source.attributes:
@@ -645,6 +718,25 @@ class _Reader:
                         self.dependencies(self.typ(param), types)
                 for param in self.template_args(source):
                     self.dependencies(self.typ(param), types)
+            linkage = self.linkage(die)
+            if linkage:
+                exact.setdefault(linkage, set()).update(types)
+            pc = self.pc_symbols.get(die.offset, set())
+            if len(pc) == 1:
+                name, = pc
+                exact.setdefault(name, set()).update(types)
+            elif pc:
+                # An explicit linkage name identifies that member of an alias
+                # group. The address alone does not identify its other names.
+                ambiguous.update(pc - {linkage})
+            elif not linkage and (name := self.value(die, "DW_AT_name")):
+                groups = by_source_name.setdefault(name, {})
+                groups.setdefault(self.declaration(die).offset, set()).update(types)
+        found: dict[str, set[str] | None] = {
+            name: next(iter(groups.values())) if len(groups) == 1 else None for name, groups in by_source_name.items()}
+        found.update(dict.fromkeys(ambiguous))
+        found.update(exact)
+        found.update(dict.fromkeys(self.duplicate_symbols))
         return found
 
     def evidence(self) -> LocalEvidence:
@@ -687,7 +779,7 @@ class _Reader:
 
 
 def layouts_in(obj: pathlib.Path, locals: LocalEvidence | None = None, *,
-               signatures: dict[str, set[str]] | None = None) -> dict[str, Layout]:
+               signatures: dict[str, set[str] | None] | None = None) -> dict[str, Layout]:
     """Read a unit's layouts and, when requested, add its variable and function evidence."""
     with _reading(obj):
         reader = _Reader(obj, storage=locals is not None)
@@ -695,7 +787,9 @@ def layouts_in(obj: pathlib.Path, locals: LocalEvidence | None = None, *,
         evidence = reader.evidence() if locals is not None else None
         if signatures is not None:
             for name, types in reader.signature_types().items():
-                signatures.setdefault(name, set()).update(types)
+                previous = signatures.setdefault(name, types)
+                if previous != types:
+                    signatures[name] = None
         if locals is not None:
             locals.extend(evidence)
         return layouts
