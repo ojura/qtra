@@ -182,12 +182,13 @@ The tooling has these limits:
 
 ## Cleanup and troubleshooting
 
-The only file the application leaves behind is its socket, and it removes the
-socket on a clean exit. A process killed with `SIGKILL` leaves a stale
-`/tmp/qtra-agent-<uid>.sock`. The next start tries to connect to it and removes
-the file when the connection is refused or finds no server. When the attempt
-fails in another way, the start reports that it could not prove the existing
-socket stale; delete the file and start again.
+Apart from files that you ask for, such as a stash file, the application
+creates only its socket, and it removes the socket on a clean exit. A process
+killed with `SIGKILL` leaves a stale `/tmp/qtra-agent-<uid>.sock`. The next
+start tries to connect to it and removes the file when the connection is
+refused or finds no server. When the attempt fails in another way, the start
+reports that it could not prove the existing socket stale; delete the file and
+start again.
 
 | symptom | cause |
 |---|---|
