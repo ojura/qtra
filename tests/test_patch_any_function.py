@@ -1,17 +1,18 @@
-"""A printf and a counter in host functions the cube does not own, put in and
-taken out while the host runs.
+"""These tests put a printf and a counter into functions of the running host
+that are not part of the cube's code, and take them out again.
 
-The module (tests/patch_tracer_module.cpp) binds replacements for two of the
-agent's own functions through patch_bind_set: RuntimeAgent::parseUnsignedInteger,
-which parses the module id of every snippet.run, and ModuleRegistry::nextId,
-which numbers every module loaded. Each replacement prints a line, counts, and
-calls the original. The test watches the lines appear on the host's standard
-error, checks that the functions still answer as before while traced, releases
-the set, and checks that the lines stop and the functions still answer.
+The module tests/patch_tracer_module.cpp binds replacements for two of the
+agent's own functions through patch_bind_set. RuntimeAgent::parseUnsignedInteger
+parses the module id of every snippet.run, and ModuleRegistry::nextId returns
+the id for each module that is loaded. Each replacement prints a line, counts
+its call, and calls the original. The test watches the lines appear on the
+host's standard error, checks that the functions still behave as before while
+they are traced, releases the set, and checks that the lines stop and that the
+functions still behave as before.
 
-The host draws with OpenGL on a private display, so dozens of Mesa threads
-with every signal blocked are running: the entry writes go through
-spin-and-drain, which delivers no signal.
+The host draws with OpenGL on a private display, so dozens of Mesa threads are
+running with every signal blocked. The entry writes go through spin-and-drain
+because it does not need to deliver a signal to those threads.
 """
 
 from __future__ import annotations
@@ -38,10 +39,10 @@ BINARY = BUILD / "qt_runtime_cube"
 TRACER = BUILD / "test_patch_tracer.so"
 LOCAL_TARGET = BUILD / "test_local_target.so"
 OTHER_MODULE = BUILD / "agent_snippet_protocol_probe.so"
-# A host whose main program defines a local function in two of its
-# translation units on purpose: host_twin, in tests/inline_fixture_host.cpp and
-# tests/host_twin.cpp. The example does not depend on how the core's own
-# sources name their helpers.
+# A host whose main program defines a local function, host_twin, in two of its
+# translation units: tests/inline_fixture_host.cpp and tests/host_twin.cpp. The
+# fixture defines both, so the test does not depend on whether the core's own
+# sources happen to contain two local helpers with the same name.
 FIXTURE_HOST = BUILD / "inline_fixture_host"
 HOST_TWIN = "_ZN12_GLOBAL__N_19host_twinEi"
 
@@ -61,7 +62,8 @@ def tearDownModule() -> None:
 
 
 class Host:
-    """The host on a private socket, its standard error kept in a file."""
+    """Starts the host on a private socket and writes its standard error to a
+    file."""
 
     def __init__(self, directory: Path, binary: Path = BINARY) -> None:
         missing = [str(p) for p in (binary, TRACER, OTHER_MODULE) if not p.exists()]
@@ -70,11 +72,13 @@ class Host:
         self.socket = directory / "agent.sock"
         self.log = directory / "host.log"
         environment = child_environment(DISPLAY)
-        # Freed memory is filled, so a teardown touching it fails here.
+        # glibc fills freed memory with a pattern, so a teardown that touches
+        # freed memory fails in this test.
         environment["GLIBC_TUNABLES"] = "glibc.malloc.tcache_count=0:glibc.malloc.perturb=165"
         self._log = open(self.log, "w")
-        # A copy taken once per test process, so a relink of the build's file
-        # during the run changes no host the run starts.
+        # The host runs from a copy of the binary taken once per test process,
+        # so every host started by this process runs the same copy, even when
+        # the build relinks the file during the run.
         self.process = subprocess.Popen([str(host_for_tests(binary)), "--agent-socket", str(self.socket)],
                                         env=environment, stdout=self._log, stderr=self._log)
         deadline = time.monotonic() + 20
@@ -128,8 +132,9 @@ class Host:
 
 
 def tracer_targets(host: Host, tracer: str) -> tuple[str, str]:
-    """The symbols of the two functions the tracer's "bind" traces
-    (parseUnsignedInteger and ModuleRegistry::nextId), as the tracer names them."""
+    """Returns the symbols of the two functions traced by the tracer's "bind"
+    action (parseUnsignedInteger and ModuleRegistry::nextId), as the tracer
+    reports them in its status answer."""
     targets = host.run(tracer, {"action": "status"})["targets"]
     return targets["parse"], targets["nextId"]
 
@@ -170,7 +175,8 @@ class PatchAnyFunction(unittest.TestCase):
             # The build analysed every function, and these two were not inlined.
             self.assertEqual(entry["coverage"]["coverage"], "complete", entry["coverage"])
 
-        # snippet.run parses its module id, and loading a module numbers it.
+        # snippet.run parses its module id, and loading a module takes the
+        # module's id from nextId.
         traced = self.host.run(self.tracer, {"action": "status"})
         self.assertGreater(traced["parseCalls"], 0)
         self.host.ok("snippet.load", path=str(OTHER_MODULE))
@@ -179,7 +185,8 @@ class PatchAnyFunction(unittest.TestCase):
         self.assertTrue(parsed, self.host.traced_lines())
         self.assertTrue(numbered, self.host.traced_lines())
 
-        # Traced, the parser still answers: a bad id is refused, a good one runs.
+        # While it is traced, the parser still works: snippet.run refuses a bad
+        # id, and the status request above ran with a good one.
         with self.assertRaises(ProtocolError):
             self.host.ok("snippet.run", moduleId="not a number", executor="gui", request={})
         self.assertTrue(self.wait_for_lines(len(parsed), "-> refused"))
@@ -204,7 +211,8 @@ class PatchAnyFunction(unittest.TestCase):
                          "a released replacement still printed")
 
     def test_an_operator_releases_bindings_their_module_keeps(self) -> None:
-        """patch.release, by binding id and by entry, without the module's help."""
+        """An operator's patch.release takes out a module's bindings, by binding
+        id and by entry, without a call from the module."""
         bound = self.host.run(self.tracer, {"action": "bind"})
         self.assertEqual(bound["code"], 0, bound)
         listed = self.host.entry(self.parse)
@@ -217,14 +225,15 @@ class PatchAnyFunction(unittest.TestCase):
         counted = self.host.run(self.tracer, {"action": "status"})["parseCalls"]
         self.assertEqual(self.host.run(self.tracer, {"action": "status"})["parseCalls"], counted)
 
-        # Every member checked first: one id that is not live releases none.
+        # patch.release checks every member first, so a release of a list with
+        # one id that is not live leaves every binding in place.
         again = self.host.run(self.tracer, {"action": "bind"})
         with self.assertRaises(ProtocolError):
             self.host.ok("patch.release", bindingIds=[again["bindingIds"][0], "999999"])
         self.assertEqual(self.host.entry(self.parse)["state"], "replacement")
 
-        # By entry, taking the gateway out as well: the function's own bytes are
-        # back and it answers as before.
+        # A release by entry with removeGateways also takes the gateway out:
+        # the function's original bytes are back, and it behaves as before.
         self.host.ok("patch.release", entry=self.parse, removeGateways=True)
         self.assertEqual(self.host.entry(self.parse), {})
         with self.assertRaises(ProtocolError):
@@ -242,8 +251,8 @@ class PatchAnyFunction(unittest.TestCase):
 
         for symbol in (self.parse, self.next_id):
             entry = self.host.entry(symbol)
-            # A gateway may have been installed for an earlier member; it selects
-            # the original.
+            # An earlier member of the set may have a gateway installed, and
+            # that gateway selects the original.
             self.assertNotEqual(entry.get("state"), "replacement", entry)
         self.host.run(self.tracer, {"action": "status"})
         self.host.ok("snippet.load", path=str(OTHER_MODULE))
@@ -253,8 +262,9 @@ class PatchAnyFunction(unittest.TestCase):
 
 @unittest.skipUnless(CAN_DRAW, "no display can be had on this machine")
 class LocalFunctions(unittest.TestCase):
-    """Functions that no dynamic symbol names: static ones in a loaded module,
-    found in its .symtab by name and offset, bound, counted and released."""
+    """The tests find static functions of a loaded module in its .symtab by
+    name and offset, bind them, count their calls and release them. These
+    functions are not in the module's dynamic symbol table."""
 
     def setUp(self) -> None:
         directory = tempfile.TemporaryDirectory()
@@ -290,7 +300,8 @@ class LocalFunctions(unittest.TestCase):
         entry = self.host.entry("local_hidden_step")
         self.assertEqual((entry["state"], entry["symbolTable"]), ("replacement", ".symtab"), entry)
         self.assertEqual(entry["installedUnder"]["provider"], "spin-and-drain", entry)
-        # The module has no coverage manifest of its own build id.
+        # The module does not have a coverage manifest for its build id, so the
+        # coverage reason contains the build id.
         self.assertIn(entry["objectBuildId"], entry["coverage"]["reason"], entry["coverage"])
 
         steps = sum((x * 37 + 11) // 5 * 3 + 1 for x in range(4))
@@ -315,8 +326,9 @@ class LocalFunctions(unittest.TestCase):
         offsets = re.findall(r"local_twin at offset (0x[0-9a-f]+)", refused["error"])
         self.assertEqual(len(offsets), 2, refused["error"])
 
-        # One of the two answers 104, the other 204; bind each in turn and see
-        # that only its own unit's calls are counted.
+        # For 1, one of the two local_twin functions returns 104 and the other
+        # 204. Bind each in turn and check that only the calls in its own
+        # translation unit are counted.
         answered = {}
         for offset in offsets:
             bound = self.count(1, "local_twin", offset=offset)
@@ -344,7 +356,8 @@ class LocalFunctions(unittest.TestCase):
         stripped = self.directory / "stripped-local-target.so"
         shutil.copyfile(LOCAL_TARGET, stripped)
         subprocess.run(["objcopy", "--strip-all", str(stripped)], check=True)
-        # Stripping took the interface record too, so the host checks nothing.
+        # Stripping also removed the interface record, so the host loads the
+        # module only with acceptUnchecked, without comparing interfaces.
         self.host.ok("snippet.load", path=str(stripped), acceptUnchecked=True)
         refused = self.host.run(self.tracer, {"action": "count", "slot": 0, "symbol": "local_hidden_step",
                                               "object": str(stripped)})
@@ -380,7 +393,8 @@ class LocalFunctions(unittest.TestCase):
         companion.write_bytes(good + b"x")
         self.assertIn(f"{companion}: GNU debuglink CRC mismatch", check("local_hidden_step")["error"])
 
-        # An invalid adjacent file does not prevent using the verified file in .debug/.
+        # A companion file that sits beside the module and fails the CRC check
+        # does not stop the host from using the valid copy in .debug/.
         valid = self.directory / ".debug" / companion.name
         valid.parent.mkdir()
         valid.write_bytes(good)
@@ -395,7 +409,8 @@ class LocalFunctions(unittest.TestCase):
         resolved = self.host.ok("symbol.resolve", name="local_hidden_step", object=str(stripped))
         self.assertEqual(resolved["address"], checked["entry"])
 
-        # The symbol table in the companion keeps both local functions of one name.
+        # The companion's symbol table contains both local functions called
+        # local_twin.
         ambiguity = check("local_twin")["error"]
         self.assertIn("2 functions are called local_twin", ambiguity)
         offsets = re.findall(r"local_twin at offset (0x[0-9a-f]+)", ambiguity)
@@ -408,23 +423,27 @@ class LocalFunctions(unittest.TestCase):
                              int(checked["entry"], 16) - int(checked["offset"], 16))
 
     def test_every_reader_names_a_function_by_one_rule(self) -> None:
-        """patch.check, symbol.resolve, patch.release and the tracer read a
-        request's {symbol, object, offset} by parseFunctionRequest
-        (src/agent/elf_object.h), so each takes the object as an address inside
-        it, and each refuses an offset that is not a number with the same words."""
+        """patch.check, symbol.resolve, patch.release and the tracer all read a
+        request's {symbol, object, offset} with parseFunctionRequest
+        (src/agent/elf_object.h). So each of them accepts an address inside the
+        object as "object", and each refuses an offset that is not a number with
+        the same message."""
         resolved = self.host.ok("symbol.resolve", name="local_hidden_step", object=str(LOCAL_TARGET))
         inside = resolved["address"]
         checked = self.host.ok("patch.check", symbols=[{"symbol": "local_hidden_step", "object": inside}])[0]
         self.assertEqual((checked["code"], checked["entry"]), (0, inside), checked)
-        # patch.check answers the build's coverage decision beside the planner's.
+        # patch.check reports the build's coverage decision next to the
+        # planner's result.
         self.assertIn("reason", checked["coverage"], checked)
 
         bound = self.count(0, "local_hidden_step", object=inside)
         self.assertEqual((bound["code"], bound["slots"][0]["entry"]), (0, inside), bound)
         self.assertEqual(self.host.run(self.tracer, {"action": "uncount", "slot": 0})["code"], 0)
 
-        # An offset that is not a number is refused before the name is looked
-        # up, so the name is the module's twice-defined local_twin in each.
+        # Each reader refuses an offset that is not a number before it looks the
+        # name up. Every request below uses local_twin, defined twice in the
+        # module, so a reader that looked the name up first would answer with
+        # the error about two functions with that name.
         words = "offset 0xzz is not a number"
         refused = self.host.ok("patch.check", symbols=[{"symbol": "local_twin", "offset": "0xzz"}])[0]
         self.assertEqual(refused["code"], -1, refused)
@@ -442,10 +461,11 @@ class LocalFunctions(unittest.TestCase):
 
 @unittest.skipUnless(CAN_DRAW, "no display can be had on this machine")
 class TrapAndSlotBindings(unittest.TestCase):
-    """patch_bind_trap and patch_bind_slot from a module: the tracer binds its
-    counting thunks at the local target's assembly functions, which open with
-    a one-byte push the jump redirect refuses, and at a slot of the local
-    target's own global offset table (tests/local_target_module.cpp)."""
+    """In these tests, a module calls patch_bind_trap and patch_bind_slot. The
+    tracer binds its counting thunks at the local target's assembly functions
+    and at a slot of the local target's own global offset table
+    (tests/local_target_module.cpp). Each assembly function opens with a
+    one-byte push, so the jump redirect refuses it."""
 
     def setUp(self) -> None:
         directory = tempfile.TemporaryDirectory()
@@ -488,8 +508,9 @@ class TrapAndSlotBindings(unittest.TestCase):
 
         bound = self.trap(0, "local_trap_one_byte", enteredOnlyOnBindingThread=True)
         self.assertEqual(bound["code"], 0, bound)
-        # The statement is about the thread the bind ran on: the agent's, which
-        # does not block SIGTRAP, unlike the blocker.
+        # The caller's statement (enteredOnlyOnBindingThread) is about the
+        # thread that ran the bind. That is the agent's thread, and unlike the
+        # blocker, it does not block SIGTRAP.
         self.assertEqual({key: bound["thread"][key] for key in ("executor", "onTheAgentsThread", "blocksSigtrap")},
                          {"executor": "gui", "onTheAgentsThread": True, "blocksSigtrap": False}, bound)
         self.assertNotEqual(bound["thread"]["threadId"], str(blocker))
@@ -503,7 +524,8 @@ class TrapAndSlotBindings(unittest.TestCase):
         self.assertEqual(entry["sigtrapAction"], "gateways", entry)
         self.assertNotIn("callOutcome", entry)
 
-        # The target's run calls it on the thread the bind was made on.
+        # The target's run function calls local_trap_one_byte on the thread
+        # that made the bind.
         answered = self.host.run(self.target, {"oneByteCalls": 3})
         self.assertEqual(answered["oneByte"], sum(x + 5 for x in range(3)))
         self.assertEqual(self.calls(0), 3)
@@ -565,14 +587,15 @@ class TrapAndSlotBindings(unittest.TestCase):
         self.assertEqual(len(listed), 1, listed)
         self.assertNotEqual(listed[0]["selected"], listed[0]["original"], listed[0])
         self.assertEqual(listed[0]["selectedBinding"], bound["slots"][0]["bindingId"], listed[0])
-        # The binding hands back the function as original, and what it
-        # displaced as previous, which is the function while nothing else is
-        # bound to the slot.
+        # The binding returns the function as original and the displaced
+        # destination as previous. While this is the only binding on the slot,
+        # previous is the function too.
         self.assertEqual(bound["slots"][0]["original"], listed[0]["original"], bound)
         self.assertEqual(bound["slots"][0]["previous"], listed[0]["original"], bound)
 
-        # Every run of the target calls toJson once through that slot; the
-        # tracer's own answers go through its own table and are not counted.
+        # Every run of the target calls toJson once through that slot. The
+        # tracer serializes its own answers with toJson through its own table,
+        # so those calls are not counted.
         for _ in range(3):
             self.host.run(self.target, {"calls": 0})
         self.assertEqual(self.calls(0), 3)
@@ -602,8 +625,9 @@ class TrapAndSlotBindings(unittest.TestCase):
     def test_a_host_callback_is_reached_through_the_word_that_holds_its_address(self) -> None:
         """The host copies each callback's address from a word of its own global
         offset table into every invocation's struct (runSnippet). Redirecting
-        that word, "&name" in the main executable, reaches the callback for
-        every invocation that starts afterwards, with no code written."""
+        that word, "&name" in the main executable, is a single store to a data
+        word, and it reaches the callback for every invocation that starts
+        afterwards."""
         symbol = self.host.run(self.tracer, {"action": "status"})["targets"]["clock"]
         bound = self.host.run(self.tracer, {"action": "slot", "slot": 0, "caller": "",
                                             "symbol": "&" + symbol})
@@ -623,9 +647,9 @@ class TrapAndSlotBindings(unittest.TestCase):
 
 @unittest.skipUnless(CAN_DRAW, "no display can be had on this machine")
 class MainProgramLocalNames(unittest.TestCase):
-    """The main program's own .symtab, in the fixture host, which defines
-    host_twin in two translation units so a local name is ambiguous there on
-    purpose."""
+    """These tests read the main program's own .symtab in the fixture host. The
+    fixture host defines host_twin in two translation units, so that local name
+    is ambiguous in its .symtab."""
 
     def setUp(self) -> None:
         directory = tempfile.TemporaryDirectory()
