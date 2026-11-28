@@ -445,14 +445,17 @@ class RetiredDelivery(unittest.TestCase):
             subprocess.run(["git", "-C", str(ROOT), "worktree", "add", "--quiet", "--detach", str(later), "HEAD"],
                            check=True)
             try:
-                # Copy tools/deliver_units.py and the module sources compiled
-                # by the delivery from the checkout into the worktree, so the
-                # delivery runs the code under test even when the checkout has
-                # uncommitted edits. The delivery reads the base version of the
-                # unit, the source of the host's build, from the blob listed in
-                # the host's interface record, so the worktree needs only the
+                # Copy the tools and the module sources compiled by the
+                # delivery from the checkout into the worktree, so the delivery
+                # runs the code under test even when the checkout has
+                # uncommitted edits, in deliver_units.py or in a tool it
+                # imports. The delivery reads the base version of the unit, the
+                # source of the host's build, from the blob listed in the
+                # host's interface record, so the worktree needs only the
                 # tree's version of the unit.
-                for relative in ("tools/deliver_units.py", "src/agent/inline_patch_module.cpp",
+                tools = subprocess.run(["git", "-C", str(ROOT), "ls-files", "tools"], capture_output=True,
+                                       text=True, check=True).stdout.split()
+                for relative in (*tools, "src/agent/inline_patch_module.cpp",
                                  "src/agent/elf_object.cpp", "src/agent/elf_object.h"):
                     shutil.copyfile(ROOT / relative, later / relative)
                 relative = "tests/inline_fixture.cpp"
